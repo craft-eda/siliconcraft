@@ -20,8 +20,10 @@
 //! the next round, which sees the routes before it. Like
 //! nets should not share a batch (`SPRoute`'s spatial dealing): the nets are cut, in position
 //! order, which is ascending size, into chunks of [`DEAL`] batches, and each chunk is dealt by
-//! the Morton order of the box centres, rank modulo the batches. The nets of a batch are of
-//! like size, so the count of nets is also a split by cost.
+//! the Morton order of the box centres, rank modulo the batches. When the estimated work of the
+//! nets is known (the searches of the last iteration), the chunks are cut in the order of the
+//! work instead, so the nets of a batch cost alike and no search of the batch is left running
+//! alone after the others; otherwise the nets of a batch are of like size.
 //!
 //! **Cost.** Sorting the keys, `O(n log n)` for `n` nets, in parallel; 24 bytes per net.
 
@@ -111,9 +113,11 @@ fn region_key(b: MazeBox, side: u32, region: u32, pos: u32) -> Key {
 }
 
 /// The schedule of the nets with boxes `boxes`, positions in the order of the slice (ascending
-/// size).
+/// size). `work` is the estimated work of each net, or empty: the bulk nets are then cut into
+/// chunks in the order of their work (ties by position), so that the nets of a batch cost alike,
+/// and not in the order of the slice.
 #[must_use]
-pub fn schedule(boxes: &[MazeBox], p: ScheduleParams) -> Schedule {
+pub fn schedule(boxes: &[MazeBox], work: &[u64], p: ScheduleParams) -> Schedule {
     let side = |b: &MazeBox| {
         let (w, h) = b.size();
         u32::try_from(w.max(h)).unwrap_or(u32::MAX)
@@ -128,6 +132,9 @@ pub fn schedule(boxes: &[MazeBox], p: ScheduleParams) -> Schedule {
         } else {
             keys.push(region_key(*b, s, p.region, pos32(k)));
         }
+    }
+    if work.len() == boxes.len() {
+        sort_by_key(&mut bulk, |&k| (work[k as usize], k));
     }
     let per = (p.bulk_nets.max(1)) as usize;
     for (c, chunk) in bulk.chunks(per * DEAL).enumerate() {
@@ -214,7 +221,7 @@ mod tests {
             bx(0, 0, 4, 4),
             bx(1, 1, 3, 3),
         ];
-        let s = schedule(&boxes, P);
+        let s = schedule(&boxes, &[], P);
         assert_eq!(s.order, [0, 5, 1, 2, 3, 4]);
         let units: Vec<Vec<(u32, u32)>> = s.phases.iter().map(|p| p.units.clone()).collect();
         assert_eq!(
@@ -232,7 +239,11 @@ mod tests {
 
     #[test]
     fn far_apart_nets_share_a_phase_in_their_own_squares() {
-        let s = schedule(&[bx(0, 0, 3, 3), bx(1, 1, 2, 2), bx(40, 40, 43, 43)], P);
+        let s = schedule(
+            &[bx(0, 0, 3, 3), bx(1, 1, 2, 2), bx(40, 40, 43, 43)],
+            &[],
+            P,
+        );
         assert_eq!(s.order, [0, 1, 2]);
         assert_eq!(
             s.phases,
@@ -266,7 +277,7 @@ mod tests {
     fn every_net_runs_once_and_the_squares_of_a_phase_are_disjoint() {
         for seed in 1..20 {
             let boxes = random_boxes(seed * 7919, 800);
-            let s = schedule(&boxes, P);
+            let s = schedule(&boxes, &[], P);
             let mut seen = s.order.clone();
             seen.sort_unstable();
             assert!(seen.iter().enumerate().all(|(i, &k)| i as u32 == k));
@@ -307,7 +318,7 @@ mod tests {
         // Eight equal nets side by side, as the bits of a bus, and a net that fits a region.
         let mut boxes: Vec<MazeBox> = (0..8).map(|k| bx(k, 0, k + 40, 40)).collect();
         boxes.push(bx(0, 0, 3, 3));
-        let s = schedule(&boxes, P);
+        let s = schedule(&boxes, &[], P);
         assert_eq!(s.order[0], 8);
         assert_eq!(s.phases[0].kind, PhaseKind::Regions);
         let batches = &s.phases[1..];
@@ -324,6 +335,37 @@ mod tests {
     }
 
     #[test]
+    fn bulk_chunks_are_cut_in_the_order_of_the_work_when_it_is_known() {
+        // 64 large nets of one size; the first 32 positions are expensive, the last 32 cheap.
+        // A chunk is 32 nets (2 per batch, 16 batches). Cut by position, the first batches hold
+        // the expensive nets; cut by work, the cheap nets go first and no batch mixes the two.
+        let boxes: Vec<MazeBox> = (0..64).map(|k| bx(k, 0, k + 40, 40)).collect();
+        let work: Vec<u64> = (0..64)
+            .map(|k| if k < 32 { 1000 + k } else { k - 32 })
+            .collect();
+        let first_batch = |w: &[u64]| {
+            let s = schedule(&boxes, w, P);
+            let b = &s.phases[0];
+            assert_eq!(b.kind, PhaseKind::Bulk);
+            let (a, e) = b.units[0];
+            let mut v: Vec<u32> = s.order[a as usize..e as usize].to_vec();
+            v.sort_unstable();
+            v
+        };
+        assert!(first_batch(&[]).iter().all(|&k| k < 32));
+        assert!(first_batch(&work).iter().all(|&k| k >= 32));
+        let s = schedule(&boxes, &work, P);
+        for b in &s.phases {
+            let (a, e) = b.units[0];
+            let v = &s.order[a as usize..e as usize];
+            assert!(
+                v.iter().all(|&k| k < 32) || v.iter().all(|&k| k >= 32),
+                "{v:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_chunk_holds_nets_of_like_size() {
         let params = ScheduleParams {
             region: 8,
@@ -333,7 +375,7 @@ mod tests {
         let boxes: Vec<MazeBox> = (0..u16::try_from(2 * DEAL).unwrap())
             .map(|k| bx(0, 0, k + 1, k + 1))
             .collect();
-        let s = schedule(&boxes, params);
+        let s = schedule(&boxes, &[], params);
         // The first chunk is the first DEAL positions, in any order; then the rest.
         assert!(s.order[..DEAL].iter().all(|&k| (k as usize) < DEAL));
         assert!(s.order[DEAL..].iter().all(|&k| (k as usize) >= DEAL));

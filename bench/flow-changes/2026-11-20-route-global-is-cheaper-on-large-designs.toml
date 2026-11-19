@@ -1,0 +1,4 @@
+subject = "perf(route): global routing is cheaper on large designs"
+date = "2026-11-20"
+text = "route.global rips up and reroutes the connections of a net that cross an overflowed edge and keeps the rest of its route, reads the cost of a tile from a cache, starts its parallel units by falling work and ends its main stage when the least overflow fell by less than 3 percent over 4 iterations (was 1 percent over 8); the global route of a congested design takes fewer iterations and about half the CPU, and its overflow is within 3 percent."
+stages = ["routing"]

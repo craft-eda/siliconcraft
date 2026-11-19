@@ -18,6 +18,7 @@
 
 pub mod access;
 pub mod codes;
+pub mod connection;
 pub mod cost;
 pub mod detailed;
 pub mod grid;

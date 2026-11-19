@@ -69,15 +69,20 @@ sc_api::knobs! {
         /// 2010, p. 1934); a share keeps the threshold the same measure on every grid. Proposed:
         /// our own value, see the global routing page.
         main_overflow_share: f64 = 0.0002, range(0.0, 1.0), proposed, experimental, semantic;
+        /// Rip up and reroute only the connections of a net that cross an overflowed edge and
+        /// layer, and keep the rest of its route, as NTHU-Route 2.0 does with the two-pin nets
+        /// of a Steiner tree (TCAD 2010, p. 1934); off rips up the whole net. A net on its
+        /// first maze route, and every net of the refinement stage, is ripped up whole.
+        rip_connections: bool = true, any, literature("nthuroute2-10"), experimental, semantic;
         /// The window of the stall rule of the main stage, in iterations: the stage ends when
         /// the least overflow seen fell by less than `route.global.stall_share` over the last
         /// window. 0 switches the rule off. NTHU-Route 2.0 has no such rule (TCAD 2010, p.
         /// 1934). Proposed: our own value, see the global routing page.
-        stall_window: i64 = 8, range(0, 1000), proposed, experimental, semantic;
+        stall_window: i64 = 4, range(0, 1000), proposed, experimental, semantic;
         /// The share of the least overflow at the start of the window by which it must fall
         /// over `route.global.stall_window` iterations for the main stage to go on. Proposed:
         /// our own value, see the global routing page.
-        stall_share: f64 = 0.01, range(0.0, 1.0), proposed, experimental, semantic;
+        stall_share: f64 = 0.03, range(0.0, 1.0), proposed, experimental, semantic;
         /// The iterations of the refinement stage without a better state after which it ends,
         /// 0 for none. The paper has no such rule. Proposed: our own value, see the global
         /// routing page.

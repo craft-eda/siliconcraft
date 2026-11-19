@@ -933,3 +933,40 @@ fn a_net_at_exactly_full_capacity_is_not_ripped_up() {
         .collect();
     assert_eq!(rows, vec![2]);
 }
+
+#[test]
+fn ripping_up_the_connections_on_overflow_searches_less_and_keeps_every_net_connected() {
+    // Nets of 2 to 4 pins on a congested middle: with the whole net ripped up every reroute
+    // searches all its pins again; with the connections on overflow only, the rest of the route
+    // stays and the searches are shorter.
+    let (g, view) = hotspot_case(3, 200);
+    let mut pops = [0_u64; 2];
+    for (k, on) in [false, true].into_iter().enumerate() {
+        let mut neg = negotiation();
+        neg.iterations = 6;
+        neg.refine_iterations = 0;
+        neg.stall_window = 0;
+        neg.refine_patience = 0;
+        neg.rip_connections = on;
+        let mut r = router_neg(&g, WINDOW, neg);
+        let rep = r.route(&view, &Job::new(None)).unwrap();
+        pops[k] = rep.iterations.iter().map(|i| i.maze.pops).sum();
+        assert!(rep.iterations.len() > 2, "the case must run its iterations");
+        // Every net of the final routes joins its pins.
+        let mut cells = Vec::new();
+        for &net in r.maze_nets() {
+            let net = net as usize;
+            r.pin_cells(net, &mut cells);
+            cells.sort_unstable();
+            cells.dedup();
+            let (runs, vias) = wires_of(&r, net);
+            if cells.len() > 1 {
+                assert!(
+                    crate::maze::connects(&g, &runs, &vias, &cells),
+                    "rip_connections {on}, net {net}: {cells:?} {runs:?} {vias:?}"
+                );
+            }
+        }
+    }
+    assert!(pops[1] < pops[0], "{pops:?}");
+}

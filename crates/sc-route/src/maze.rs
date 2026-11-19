@@ -48,7 +48,13 @@
 )]
 
 use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use sc_api::diag::Diagnostic;
+use sc_kernel::try_map;
+
+use crate::connection::Kept;
 use crate::cost::CostModel;
 use crate::grid::{GIdx, Leg, RouteGrid};
 use crate::pattern::{
@@ -131,6 +137,22 @@ pub struct MazeUnits {
     below: [Vec<i64>; 2],
     above: [Vec<i64>; 2],
     max_unit: u32,
+    /// The multiplier of every tile and layer under the demand now, when the units were made
+    /// with [`MazeUnits::with_cache`].
+    cache: Option<Arc<UnitCache>>,
+}
+
+/// The tiles per task when the cache of multipliers is filled.
+const CACHE_GRAIN: usize = 1 << 14;
+
+/// The multiplier of each tile and layer, as `DpCtx::unit` gives it for the demand and history
+/// of the iteration: a search reads a multiplier several times per node it takes from the
+/// queue, and the demand changes only where a route is taken out or added, so the value is
+/// kept and made again there ([`MazeUnits::refresh`]). 4 bytes per tile and layer.
+#[derive(Debug)]
+struct UnitCache {
+    tiles: usize,
+    v: Vec<AtomicU32>,
 }
 
 /// The aim of the shift: an empty `GCell` step costs about this much.
@@ -209,6 +231,43 @@ impl MazeUnits {
             below,
             above,
             max_unit: cost.max_unit(),
+            cache: None,
+        }
+    }
+
+    /// These units with a cache of the multipliers of `ctx` (its demand and history as they are
+    /// now). From then on every change of the demand of a tile and layer must be followed by
+    /// [`MazeUnits::refresh`] of it, or a search reads the old multiplier. Parallel over
+    /// blocks of tiles.
+    ///
+    /// # Errors
+    /// Never: the parallel map is the fallible form only.
+    pub fn with_cache(mut self, ctx: &DpCtx<'_>) -> Result<MazeUnits, Diagnostic> {
+        let nl = ctx.grid.layers();
+        let nt = ctx.grid.tiles().len();
+        let blocks: Vec<(usize, usize)> = (0..nl)
+            .flat_map(|l| (0..nt.div_ceil(CACHE_GRAIN)).map(move |b| (l, b)))
+            .collect();
+        let parts = try_map(&blocks, |_, &(l, b)| {
+            let end = ((b + 1) * CACHE_GRAIN).min(nt);
+            Ok((b * CACHE_GRAIN..end)
+                .map(|t| ctx.unit(l, t))
+                .collect::<Vec<u32>>())
+        })?;
+        let mut v = Vec::with_capacity(nl * nt);
+        for p in parts {
+            v.extend(p.into_iter().map(AtomicU32::new));
+        }
+        self.cache = Some(Arc::new(UnitCache { tiles: nt, v }));
+        Ok(self)
+    }
+
+    /// Makes the cached multiplier of tile `t` on layer `l` again from the demand `ctx` has now.
+    /// Two tasks never refresh a tile at the same time: the routes of one task lie in its own
+    /// box, and a bulk batch refreshes serially. Nothing to do without a cache.
+    pub fn refresh(&self, ctx: &DpCtx<'_>, l: usize, t: usize) {
+        if let Some(c) = &self.cache {
+            c.v[l * c.tiles + t].store(ctx.unit(l, t), Ordering::Relaxed);
         }
     }
 
@@ -281,12 +340,26 @@ pub struct MazeWork {
     pins: Vec<(GIdx, GIdx)>,
     done: Vec<bool>,
     sources: Vec<(u32, u64)>,
+    /// Per node: the net it is a node of an unjoined kept part for, and that part.
+    ctag: Vec<u32>,
+    cid: Vec<u32>,
+    /// The nodes of the kept parts, part after part, and the end of each, as node indexes.
+    part_nodes: Vec<u32>,
+    part_end: Vec<u32>,
+    part_box: Vec<MazeBox>,
+    part_left: Vec<bool>,
+    /// Per pin: the kept part that holds it, or `NONE`.
+    pin_part: Vec<u32>,
 }
 
 impl MazeWork {
     fn grow(&mut self, n: usize, cells: usize) {
         if self.tree.len() < n {
             self.tree.resize(n, 0);
+        }
+        if !self.ctag.is_empty() && self.ctag.len() < n {
+            self.ctag.resize(n, 0);
+            self.cid.resize(n, 0);
         }
         if self.target.len() < cells {
             self.target.resize(cells, 0);
@@ -306,6 +379,7 @@ impl MazeWork {
     fn next_net(&mut self) -> u32 {
         if self.net == u32::MAX {
             self.tree.iter_mut().for_each(|x| *x = 0);
+            self.ctag.iter_mut().for_each(|x| *x = 0);
             self.net = 0;
         }
         self.net += 1;
@@ -327,6 +401,9 @@ struct BoxGraph<'a> {
     /// Per `GCell` of the box the epoch at which it is an unconnected pin.
     target: &'a [u32],
     epoch: u32,
+    /// Per node the net it belongs to an unjoined kept part for; empty when there are none.
+    ctag: &'a [u32],
+    net: u32,
     /// Wire steps whose multiplier was held at the cost model's largest.
     saturated: Cell<u64>,
 }
@@ -340,7 +417,10 @@ impl BoxGraph<'_> {
 
     #[inline]
     fn unit(&self, l: usize, t: usize) -> u64 {
-        let u = self.ctx.unit(l, t);
+        let u = match &self.units.cache {
+            Some(c) => c.v[l * c.tiles + t].load(Ordering::Relaxed),
+            None => self.ctx.unit(l, t),
+        };
         if u >= self.units.max_unit {
             self.saturated.set(self.saturated.get() + 1);
         }
@@ -373,8 +453,11 @@ impl SearchGraph for BoxGraph<'_> {
     #[inline]
     fn stop(&self, v: u32, _back: &[u32]) -> Option<u64> {
         let (x, y, l) = self.cell_of(v as usize);
-        (self.target[y * self.size.0 + x] == self.epoch)
-            .then(|| stack_cost(self.ctx, self.units, l))
+        if self.target[y * self.size.0 + x] == self.epoch {
+            return Some(stack_cost(self.ctx, self.units, l));
+        }
+        // A node of a kept part that is not joined yet: no stack to pay.
+        (!self.ctag.is_empty() && self.ctag[v as usize] == self.net).then_some(0)
     }
 
     #[inline]
@@ -453,6 +536,34 @@ pub fn route_net(
     runs: &mut Vec<GridRun>,
     vias: &mut Vec<GVia>,
 ) -> MazeStats {
+    route_net_kept(ctx, units, area, pins, None, w, runs, vias)
+}
+
+/// [`route_net`] that keeps the parts `kept` of an earlier route of the net (see
+/// [`crate::connection::split`]) and joins them again: the tree starts as the part of pin 0, and
+/// every search aims at the nearest pin that is in no part, or at the nearest part, and stops at
+/// the first node of a part it reaches, which joins the tree whole. The route written is the
+/// kept parts and the new paths. `kept` is ignored (the net is routed whole) when a node of it
+/// lies outside the box.
+///
+/// # Panics
+/// Never for a box with fewer than 2^31 nodes; the caller bounds boxes by
+/// `route.maze.max_nodes`.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the inputs of one route, and the searches, the tree and the conversion of one net in one place"
+)]
+pub fn route_net_kept(
+    ctx: &DpCtx<'_>,
+    units: &MazeUnits,
+    area: (MazeBox, GIdx),
+    pins: &[(GIdx, GIdx)],
+    kept: Option<&Kept>,
+    w: &mut MazeWork,
+    runs: &mut Vec<GridRun>,
+    vias: &mut Vec<GVia>,
+) -> MazeStats {
     let (bx, search_margin) = area;
     let margin = usize::from(search_margin);
     runs.clear();
@@ -484,42 +595,125 @@ pub fn route_net(
     w.path.clear();
     let (x0, y0) = (usize::from(bx.lo.0), usize::from(bx.lo.1));
     let cell_of = |v: usize| (v % cells % bw, v % cells / bw, v / cells);
-    let stack = |l: usize| stack_cost(ctx, units, l);
-    let pops_before = w.search.pops;
+    // The kept parts: the part of pin 0 is the tree, the others are aims.
+    let kept = kept.filter(|k| {
+        k.nodes.iter().all(|&(x, y, l)| {
+            (bx.lo.0..=bx.hi.0).contains(&x)
+                && (bx.lo.1..=bx.hi.1).contains(&y)
+                && usize::from(l) < nl
+        })
+    });
+    let has_parts = kept.is_some_and(|k| k.parts() > 0);
+    w.part_nodes.clear();
+    w.part_end.clear();
+    w.part_box.clear();
+    w.part_left.clear();
+    w.pin_part.clear();
+    w.pin_part.resize(w.pins.len(), NONE);
     let mut first = true;
     // The pin connected last; the next search aims at the unconnected pin nearest to it.
     let mut last = root;
+    if let Some(k) = kept.filter(|_| has_parts) {
+        if w.ctag.len() < n {
+            w.ctag.resize(w.tree.len().max(n), 0);
+            w.cid.resize(w.tree.len().max(n), 0);
+        }
+        for j in 0..k.parts() {
+            let mut b = MazeBox {
+                lo: (GIdx::MAX, GIdx::MAX),
+                hi: (0, 0),
+            };
+            for &(x, y, l) in k.part(j) {
+                let v = usize::from(l) * cells + (usize::from(y) - y0) * bw + (usize::from(x) - x0);
+                w.part_nodes.push(u32::try_from(v).unwrap_or(0));
+                b.lo = (b.lo.0.min(x), b.lo.1.min(y));
+                b.hi = (b.hi.0.max(x), b.hi.1.max(y));
+                if let Ok(p) = w.pins.binary_search(&(x, y)) {
+                    w.pin_part[p] = u32::try_from(j).unwrap_or(0);
+                }
+            }
+            w.part_end
+                .push(u32::try_from(w.part_nodes.len()).unwrap_or(0));
+            w.part_box.push(b);
+            w.part_left.push(true);
+        }
+        let rootp = k.root.map(|j| j as usize);
+        for j in 0..k.parts() {
+            let lo = if j == 0 {
+                0
+            } else {
+                w.part_end[j - 1] as usize
+            };
+            for q in lo..w.part_end[j] as usize {
+                let v = w.part_nodes[q] as usize;
+                if Some(j) == rootp {
+                    w.tree[v] = net;
+                    w.nodes.push(u32::try_from(v).unwrap_or(0));
+                } else {
+                    w.ctag[v] = net;
+                    w.cid[v] = u32::try_from(j).unwrap_or(0);
+                }
+            }
+        }
+        if let Some(j) = rootp {
+            w.part_left[j] = false;
+            first = false;
+            for p in 0..w.pins.len() {
+                if w.pin_part[p] as usize == j {
+                    w.done[p] = true;
+                }
+            }
+        }
+    }
+    let stack = |l: usize| stack_cost(ctx, units, l);
+    let pops_before = w.search.pops;
     let reach = SOURCE_SLACK * units.step();
     loop {
-        // The pins left: every one stops a search; the nearest to the last one is the aim.
+        // The pins left and the parts left: every one stops a search; the nearest to the last
+        // pin connected is the aim.
         let epoch = w.next_epoch();
-        let mut aim: Option<((GIdx, GIdx), u32)> = None;
+        let mut aim: Option<(MazeBox, u32)> = None;
         let near = w.pins.len() <= NEAREST_MAX;
+        let dist = |b: MazeBox| {
+            let d = |v: GIdx, lo: GIdx, hi: GIdx| {
+                u32::from(lo.saturating_sub(v).max(v.saturating_sub(hi)))
+            };
+            d(last.0, b.lo.0, b.hi.0) + d(last.1, b.lo.1, b.hi.1)
+        };
         for (k, &(i, j)) in w.pins.iter().enumerate() {
-            if w.done[k] {
+            if w.done[k] || w.pin_part[k] != NONE {
                 continue;
             }
             let c = (usize::from(j) - y0) * bw + (usize::from(i) - x0);
             w.target[c] = epoch;
             w.pin[c] = u32::try_from(k).unwrap_or(u32::MAX);
-            let d = if near {
-                u32::from(i.abs_diff(last.0)) + u32::from(j.abs_diff(last.1))
-            } else {
-                0
+            let b = MazeBox {
+                lo: (i, j),
+                hi: (i, j),
             };
+            let d = if near { dist(b) } else { 0 };
             if aim.is_none_or(|(_, best)| d < best) {
-                aim = Some(((i, j), d));
+                aim = Some((b, d));
             }
         }
-        let Some((aim, _)) = aim else {
+        for (j, &b) in w.part_box.iter().enumerate() {
+            if !w.part_left[j] {
+                continue;
+            }
+            let d = if near { dist(b) } else { 0 };
+            if aim.is_none_or(|(_, best)| d < best) {
+                aim = Some((b, d));
+            }
+        }
+        let Some((tbox, _)) = aim else {
             break;
         };
-        let tbox = MazeBox { lo: aim, hi: aim };
         let h = |x: usize, y: usize| units.h(x0 + x, y0 + y, tbox);
         // The area of this search, in columns and rows of the box.
-        let (ax, ay) = (usize::from(aim.0) - x0, usize::from(aim.1) - y0);
+        let (ax, ay) = (usize::from(tbox.lo.0) - x0, usize::from(tbox.lo.1) - y0);
+        let (ax2, ay2) = (usize::from(tbox.hi.0) - x0, usize::from(tbox.hi.1) - y0);
         w.sources.clear();
-        let mut lim = (ax, ay, ax, ay);
+        let mut lim = (ax, ay, ax2, ay2);
         let mut hold = |x: usize, y: usize| {
             lim = (lim.0.min(x), lim.1.min(y), lim.2.max(x), lim.3.max(y));
         };
@@ -570,6 +764,8 @@ pub fn route_net(
             aim: tbox,
             target: &w.target,
             epoch,
+            ctag: if has_parts { &w.ctag } else { &[] },
+            net,
             saturated: Cell::new(0),
         };
         let found = w.search.run(&graph, w.sources.iter().copied());
@@ -583,6 +779,36 @@ pub fn route_net(
         let mut v = t;
         loop {
             w.path.push(u32::try_from(v).unwrap_or(0));
+            if has_parts && w.ctag[v] == net {
+                // A kept part: it joins the tree whole, with the pins it holds.
+                let j = w.cid[v] as usize;
+                if v == t {
+                    let (x, y, _) = cell_of(v);
+                    last = (
+                        GIdx::try_from(x0 + x).unwrap_or(GIdx::MAX),
+                        GIdx::try_from(y0 + y).unwrap_or(GIdx::MAX),
+                    );
+                }
+                let lo = if j == 0 {
+                    0
+                } else {
+                    w.part_end[j - 1] as usize
+                };
+                for q in lo..w.part_end[j] as usize {
+                    let u = w.part_nodes[q] as usize;
+                    w.ctag[u] = 0;
+                    if w.tree[u] != net {
+                        w.tree[u] = net;
+                        w.nodes.push(w.part_nodes[q]);
+                    }
+                }
+                w.part_left[j] = false;
+                for p in 0..w.pins.len() {
+                    if w.pin_part[p] as usize == j {
+                        w.done[p] = true;
+                    }
+                }
+            }
             if w.tree[v] != net {
                 w.tree[v] = net;
                 w.nodes.push(u32::try_from(v).unwrap_or(0));
@@ -635,6 +861,10 @@ pub fn route_net(
                 hi: gidx(ya.max(yb)),
             });
         }
+    }
+    if let Some(k) = kept.filter(|_| has_parts) {
+        runs.extend_from_slice(&k.runs);
+        vias.extend_from_slice(&k.vias);
     }
     crate::pattern::merge_runs(runs);
     // The stack of each pin from the lowest routing layer up to the lowest layer of the route

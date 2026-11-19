@@ -4,9 +4,10 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use sc_route::connection::split;
 use sc_route::cost::{CostModel, LogisticCost, NthuCost, UNIT};
 use sc_route::grid::{DemandMap, RouteGrid};
-use sc_route::maze::{GVia, MazeBox, MazeUnits, MazeWork, route_net, wire_lengths};
+use sc_route::maze::{GVia, MazeBox, MazeUnits, MazeWork, route_net, route_net_kept, wire_lengths};
 use sc_route::pattern::{DpCtx, GridRun, LengthWork, NetLengths};
 
 use crate::common::grid;
@@ -418,7 +419,12 @@ fn find(p: &mut [usize], mut a: usize) -> usize {
 
 /// The 3D points `(layer, x, y)` of a route in wires and vias, and whether they form one
 /// connected piece that reaches layer 0 in every pin `GCell`.
-fn connects(g: &RouteGrid, runs: &[GridRun], vias: &[GVia], pins: &[(u16, u16)]) -> bool {
+pub(crate) fn connects(
+    g: &RouteGrid,
+    runs: &[GridRun],
+    vias: &[GVia],
+    pins: &[(u16, u16)],
+) -> bool {
     use std::collections::BTreeMap;
     let mut id: BTreeMap<(u8, u16, u16), usize> = BTreeMap::new();
     let mut parent: Vec<usize> = Vec::new();
@@ -574,4 +580,250 @@ fn a_search_may_not_leave_its_area_even_at_a_higher_cost() {
     };
     assert_eq!(lines(0), [5]);
     assert!(!lines(1).contains(&5), "{:?}", lines(1));
+}
+
+/// A T of three pins on a grid of 9 by 8 and four layers: a horizontal run on layer 0 along row
+/// 2 from column 0 to 6 with pins at its ends, and a branch up column 3 on layer 1 to a pin at
+/// (3, 6), joined to the run and the pin by vias.
+fn the_t() -> (Vec<GridRun>, Vec<GVia>, Vec<(u16, u16)>) {
+    (
+        vec![run(0, 2, 0, 6), run(1, 3, 2, 6)],
+        vec![via(0, 3, 2), via(0, 3, 6)],
+        vec![(0, 2), (6, 2), (3, 6)],
+    )
+}
+
+#[test]
+fn a_connection_on_overflow_is_ripped_up_and_the_others_stay() {
+    let g = grid(9, 8, 4, &[]);
+    let (runs, vias, pins) = the_t();
+    let nt = g.tiles().len();
+    // The branch on layer 1 is on overflow: the run on row 2 stays whole, with both its pins.
+    let k = split(&g, &runs, &vias, &pins, |l, _| l == 1).unwrap();
+    assert_eq!(k.runs, vec![run(0, 2, 0, 6)]);
+    assert!(k.vias.is_empty(), "{:?}", k.vias);
+    assert_eq!(k.parts(), 1);
+    assert_eq!(k.root, Some(0));
+    assert_eq!(k.part(0).len(), 7);
+    // Only the edge into column 1 of layer 0 is on overflow (the tile holding the edge from
+    // column 0 to 1 is that of column 1 in row 2): the connection from pin 0 to the branch
+    // goes, and the rest stays as one part that does not hold pin 0.
+    let t = g.tiles().index(1, 2);
+    assert!(t < nt);
+    let k = split(&g, &runs, &vias, &pins, |l, tile| l == 0 && tile == t).unwrap();
+    assert_eq!(k.runs, vec![run(0, 2, 3, 6), run(1, 3, 2, 6)]);
+    // The via at the pin (3, 6) is its stack below the lowest wire there: the new route gives it.
+    assert_eq!(k.vias, vec![via(0, 3, 2)]);
+    assert_eq!(k.parts(), 1);
+    assert_eq!(k.root, None);
+    // Nothing on overflow: nothing to rip up.
+    assert!(split(&g, &runs, &vias, &pins, |_, _| false).is_none());
+    // Everything on overflow: nothing stays.
+    assert!(split(&g, &runs, &vias, &pins, |_, _| true).is_none());
+}
+
+#[test]
+fn a_branch_left_with_no_pin_is_ripped_up_with_its_connection() {
+    let g = grid(9, 8, 4, &[]);
+    // The T with a stub up column 1 that ends in no pin; the right half of the run is on
+    // overflow, so the stub, a branch that ends nowhere, goes as well.
+    let (mut runs, mut vias, pins) = the_t();
+    runs.push(run(1, 1, 2, 3));
+    vias.push(via(0, 1, 2));
+    let t = g.tiles().index(5, 2);
+    let k = split(&g, &runs, &vias, &pins, |l, tile| l == 0 && tile == t).unwrap();
+    assert_eq!(k.runs, vec![run(0, 2, 0, 3), run(1, 3, 2, 6)]);
+    assert_eq!(k.vias, vec![via(0, 3, 2)]);
+    assert_eq!(k.root, Some(0));
+    // A route all of whose pins end up alone has nothing to keep.
+    let t = g.tiles().index(2, 2);
+    let u = g.tiles().index(5, 2);
+    let none = split(&g, &runs, &vias, &pins, |l, tile| {
+        l == 0 && (tile == t || tile == u)
+    });
+    assert!(none.is_none(), "{none:?}");
+}
+
+#[test]
+fn only_the_connections_on_overflow_are_searched_again() {
+    let g = grid(9, 8, 4, &[]);
+    let (runs, vias, pins) = the_t();
+    let cost = flat();
+    let history = vec![0; g.layers() * g.tiles().len()];
+    let demand = DemandMap::new(g.layers(), g.tiles().len());
+    let c = ctx(&g, &cost, &demand, &history);
+    let u = MazeUnits::new(&g, &cost);
+    let bx = MazeBox::around(&pins, 3, &g);
+    let mut work = MazeWork::default();
+    let (mut a, mut av) = (Vec::new(), Vec::new());
+    for over_layer in [1_usize, 0] {
+        let t = g.tiles().index(1, 2);
+        let k = split(&g, &runs, &vias, &pins, |l, tile| {
+            if over_layer == 1 {
+                l == 1
+            } else {
+                l == 0 && tile == t
+            }
+        })
+        .unwrap();
+        let whole = route_net(
+            &c,
+            &u,
+            (bx, 3),
+            &pins,
+            &mut MazeWork::default(),
+            &mut a,
+            &mut av,
+        );
+        let (mut r, mut v) = (Vec::new(), Vec::new());
+        let part = route_net_kept(&c, &u, (bx, 3), &pins, Some(&k), &mut work, &mut r, &mut v);
+        assert!(connects(&g, &r, &v, &pins), "{r:?} {v:?}");
+        // What stays is in the new route, and the search looked at less than for the whole net.
+        for kr in &k.runs {
+            assert!(
+                r.iter().any(|x| x.layer == kr.layer
+                    && x.line == kr.line
+                    && x.lo <= kr.lo
+                    && kr.hi <= x.hi),
+                "{kr:?} not in {r:?}"
+            );
+        }
+        for kv in &k.vias {
+            assert!(v.contains(kv), "{kv:?} not in {v:?}");
+        }
+        assert!(
+            part.pops < whole.pops,
+            "{} against {}",
+            part.pops,
+            whole.pops
+        );
+    }
+}
+
+#[test]
+fn a_route_with_connections_kept_connects_its_pins_whatever_is_ripped() {
+    let g = grid(12, 10, 4, &[]);
+    let nt = g.tiles().len();
+    let mut rng = Rng(11);
+    let mut work = MazeWork::default();
+    let mut ripped_some = 0;
+    for case in 0..300 {
+        let demand = DemandMap::new(4, nt);
+        let mut history = vec![0; 4 * nt];
+        for l in 0..4 {
+            for t in 0..nt {
+                demand.add(l, t, i64::try_from(rng.below(1200)).unwrap());
+                history[l * nt + t] = u32::try_from(rng.below(u64::from(8 * UNIT))).unwrap();
+            }
+        }
+        let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 5 + rng.below(40)), 3);
+        let c = ctx(&g, &cost, &demand, &history);
+        let u = MazeUnits::new(&g, &cost);
+        let k = 3 + usize::try_from(rng.below(7)).unwrap();
+        let pins: Vec<(u16, u16)> = (0..k)
+            .map(|_| {
+                (
+                    u16::try_from(rng.below(12)).unwrap(),
+                    u16::try_from(rng.below(10)).unwrap(),
+                )
+            })
+            .collect();
+        let mut cells = pins.clone();
+        cells.sort_unstable();
+        cells.dedup();
+        if cells.len() < 3 {
+            continue;
+        }
+        let bx = MazeBox::around(&pins, 2, &g);
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        route_net(&c, &u, (bx, 2), &pins, &mut work, &mut runs, &mut vias);
+        assert!(
+            connects(&g, &runs, &vias, &cells),
+            "case {case}: whole route"
+        );
+        // A random share of the (layer, tile) pairs is on overflow.
+        let share = 1 + rng.below(4);
+        let bad: Vec<bool> = (0..4 * nt).map(|_| rng.below(share + 4) == 0).collect();
+        let over = |l: usize, t: usize| bad[l * nt + t];
+        let Some(kept) = split(&g, &runs, &vias, &pins, over) else {
+            continue;
+        };
+        ripped_some += 1;
+        // Nothing that stays is on overflow.
+        for r in &kept.runs {
+            let hz = g.horizontal(usize::from(r.layer));
+            for p in r.lo..r.hi {
+                let (x, y) = if hz {
+                    (usize::from(p) + 1, usize::from(r.line))
+                } else {
+                    (usize::from(r.line), usize::from(p) + 1)
+                };
+                assert!(
+                    !over(usize::from(r.layer), g.tiles().index(x, y)),
+                    "case {case}"
+                );
+            }
+        }
+        let (mut r2, mut v2) = (Vec::new(), Vec::new());
+        route_net_kept(
+            &c,
+            &u,
+            (bx, 2),
+            &pins,
+            Some(&kept),
+            &mut work,
+            &mut r2,
+            &mut v2,
+        );
+        assert!(
+            connects(&g, &r2, &v2, &cells),
+            "case {case}: {pins:?} kept {kept:?} -> {r2:?} {v2:?}"
+        );
+    }
+    assert!(ripped_some > 100, "{ripped_some}");
+}
+
+#[test]
+fn a_cached_multiplier_follows_the_demand_only_once_it_is_refreshed() {
+    // A two-pin net along row 2 of a grid of 9 by 5. The row is free; then its demand is raised
+    // so that the search takes a detour. The cache made before the change still sees the free
+    // row, and the refreshed one gives the route of units made without a cache.
+    let g = grid(9, 5, 4, &[]);
+    let nt = g.tiles().len();
+    let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 20), 3);
+    let demand = DemandMap::new(4, nt);
+    let history = vec![0; 4 * nt];
+    let c = ctx(&g, &cost, &demand, &history);
+    let cached = MazeUnits::new(&g, &cost).with_cache(&c).unwrap();
+    let plain = MazeUnits::new(&g, &cost);
+    let pins = [(0_u16, 2_u16), (8, 2)];
+    let bx = MazeBox::around(&pins, 2, &g);
+    let route = |u: &MazeUnits| {
+        let (mut r, mut v) = (Vec::new(), Vec::new());
+        route_net(
+            &c,
+            u,
+            (bx, 2),
+            &pins,
+            &mut MazeWork::default(),
+            &mut r,
+            &mut v,
+        );
+        (r, v)
+    };
+    assert_eq!(route(&cached), route(&plain));
+    // Fill every tile of row 2 on the lowest horizontal layer.
+    let mut touched = Vec::new();
+    for x in 0..9 {
+        let t = g.tiles().index(x, 2);
+        demand.add(0, t, 200_000);
+        touched.push(t);
+    }
+    let stale = route(&cached);
+    let fresh = route(&plain);
+    assert_ne!(stale, fresh, "the case must move the route");
+    for t in touched {
+        cached.refresh(&c, 0, t);
+    }
+    assert_eq!(route(&cached), fresh);
 }
