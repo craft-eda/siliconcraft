@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 mod chip;
 mod front_run;
 mod orfs;
+pub(crate) use orfs::synth_job;
 
 use front_run::FrontCtx;
 

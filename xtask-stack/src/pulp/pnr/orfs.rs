@@ -99,10 +99,59 @@ fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
 /// The job of ORFS for variant `v`: its RTL and the constraint file `sdc`, stopped at the stage
 /// `4_1_cts`.
 fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
+    job_for(
+        env.pkg,
+        env.o.kit,
+        env.o.threads,
+        env.o.cpu_limit_s.unwrap_or(STAGE_TIMEOUT_S),
+        env.o
+            .mem_cap_mib
+            .map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
+        v,
+        sdc,
+        CTS_STAGE,
+    )
+}
+
+/// The stage of ORFS that writes the synthesised netlist.
+const SYNTH_STAGE: &str = "1_synth";
+
+/// The job of ORFS for variant `v` on sky130, stopped after its synthesis stage
+/// (`bench synth-compare --reference orfs`). The inputs are those of the corpus run.
+pub(crate) fn synth_job(
+    pkg: &Path,
+    v: &Variant,
+    threads: u32,
+    timeout_s: u64,
+    sdc: &Path,
+) -> Result<FullJob> {
+    job_for(
+        pkg,
+        Kit::Sky130,
+        threads,
+        timeout_s,
+        STAGE_CAP_GIB,
+        v,
+        sdc,
+        SYNTH_STAGE,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "the inputs of one job of ORFS")]
+fn job_for(
+    pkg: &Path,
+    kit: Kit,
+    threads: u32,
+    timeout_s: u64,
+    mem_cap_gib: u64,
+    v: &Variant,
+    sdc: &Path,
+    stop_after: &'static str,
+) -> Result<FullJob> {
     let (family, name) =
         v.id.split_once('.')
             .context("the variant id is not design.variant")?;
-    let vdir = env.pkg.join(family).join("variants").join(name);
+    let vdir = pkg.join(family).join("variants").join(name);
     let list = crate::pulp::filelist::parse(&read(&vdir.join("filelist.f"))?, &vdir)?;
     let mut slang_args: Vec<String> = crate::pulp::slang_args::PACKAGE_ARGS
         .iter()
@@ -111,7 +160,7 @@ fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
         .collect();
     slang_args.extend(v.slang_args.iter().cloned());
     Ok(FullJob {
-        kit: match env.o.kit {
+        kit: match kit {
             Kit::Sky130 => crate::ref_pnr::Kit::Sky130,
             Kit::Asap7 => crate::ref_pnr::Kit::Asap7,
         },
@@ -126,14 +175,11 @@ fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
         utilisation: super::FLOORPLAN_UTILISATION,
         aspect_ratio: super::FLOORPLAN_ASPECT_RATIO,
         core_margin_um: super::FLOORPLAN_CORE_MARGIN_UM,
-        threads: env.o.threads,
+        threads,
         out: PathBuf::new(),
-        timeout_s: env.o.cpu_limit_s.unwrap_or(STAGE_TIMEOUT_S),
-        mem_cap_gib: env
-            .o
-            .mem_cap_mib
-            .map_or(STAGE_CAP_GIB, |m| m.div_ceil(1024)),
-        stop_after: Some(CTS_STAGE),
+        timeout_s,
+        mem_cap_gib,
+        stop_after: Some(stop_after),
     })
 }
 

@@ -416,6 +416,12 @@ pub enum Suite {
         /// (`out/synth-compare-cache/`); else a reference with an unchanged key is reused.
         #[arg(long)]
         fresh: bool,
+        /// The synthesis that ours is compared with: `yosys` (the script
+        /// `bench/reference/synth.ys`) or `orfs` (the synthesis stage of the pinned
+        /// OpenROAD-flow-scripts, `1_synth`, judged by the same timer, constraint text and
+        /// period). The default is `yosys`.
+        #[arg(long, value_enum, default_value = "yosys")]
+        reference: crate::synth_compare::RefKind,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1262,6 +1268,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             sweep,
             set,
             fresh,
+            reference,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1279,6 +1286,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         .transpose()?,
                     sets: set.clone(),
                     fresh: *fresh,
+                    reference: *reference,
                 },
             );
         }
