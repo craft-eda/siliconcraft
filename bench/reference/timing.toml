@@ -87,16 +87,16 @@ hold_max_abs_ps = 1.0
 # comparison of the terms cannot match by name.
 [[extracted]]
 name = "ibex.minimal"
-c_median_rel = 0.00658875    # measured 0.005271
-c_p99_rel = 0.125204         # measured 0.100163
+c_median_rel = 0.0033025     # measured 0.002642
+c_p99_rel = 0.061515         # measured 0.049212
 r_median_rel = 1e-05         # measured 1e-06, floor 1e-5
 r_p99_rel = 0.0043775        # measured 0.003502
-slack_median_abs_ps = 43.925 # measured 35.14
-slack_max_abs_ps = 107.325   # measured 85.86
+slack_median_abs_ps = 31.725 # measured 25.38
+slack_max_abs_ps = 96.525    # measured 77.22
 slack_rho = 0.9              # measured 0.9991
-sta_median_abs_ps = 10       # measured 13.61; target at most 10, NOT MET
-sta_p99_abs_ps = 29.1125     # measured 23.29
-sta_max_abs_ps = 35.6875     # measured 28.55
+sta_median_abs_ps = 10       # measured 3.15; target at most 10, met
+sta_p99_abs_ps = 11.375      # measured 9.10
+sta_max_abs_ps = 14.35       # measured 11.48
 unmatched_share_max = 0.0    # measured 0
 loose_max = 0                # measured 0
 unusable_max = 0             # measured 0
@@ -105,92 +105,92 @@ partial_ours_max = 0         # measured 0
 terms_unmatched_max = 0      # measured 0
 
 [extracted.terms.over0_fr]
-median_abs = 0.000127125 # measured 0.01017 %
-p99_abs = 0.0183753      # measured 1.47002 %
+median_abs = 0.000109125 # measured 0.00873 %
+p99_abs = 0.0148437      # measured 1.18750 %
 
 [extracted.terms.over0_cc]
-median_abs = 0.000481375 # measured 0.03851 %
-p99_abs = 0.0362745      # measured 2.90196 %
+median_abs = 0.0004405 # measured 0.03524 %
+p99_abs = 0.0312951    # measured 2.50361 %
 
 [extracted.terms.overn_fr]
-median_abs = 3.5e-05 # measured 0.00280 %
-p99_abs = 0.0231914  # measured 1.85531 %
+median_abs = 3.3875e-05 # measured 0.00271 %
+p99_abs = 0.0226552     # measured 1.81242 %
 
 [extracted.terms.overn_cc]
-median_abs = 2.9375e-05 # measured 0.00235 %
-p99_abs = 0.0143406     # measured 1.14725 %
+median_abs = 2.5125e-05 # measured 0.00201 %
+p99_abs = 0.0136863     # measured 1.09490 %
 
 [extracted.terms.under_fr]
-median_abs = 0.000797375 # measured 0.06379 %
-p99_abs = 0.0506839      # measured 4.05471 %
+median_abs = 0.00051225 # measured 0.04098 %
+p99_abs = 0.0274104     # measured 2.19283 %
 
 [extracted.terms.under_cc]
-median_abs = 0.00215438 # measured 0.17235 %
-p99_abs = 0.0733895     # measured 5.87116 %
+median_abs = 0.00126613 # measured 0.10129 %
+p99_abs = 0.058581      # measured 4.68648 %
 
 [extracted.terms.ou_fr]
-median_abs = 1.025e-05 # measured 0.00082 %
-p99_abs = 0.0282523    # measured 2.26018 %
+median_abs = 1e-06  # measured 0.00007 %, floor 1e-6
+p99_abs = 0.0250254 # measured 2.00203 %
 
 [extracted.terms.ou_cc]
-median_abs = 1e-06  # measured 0.00007 %
-p99_abs = 0.0248141 # measured 1.98513 %
+median_abs = 1e-06  # measured 0.00001 %, floor 1e-6
+p99_abs = 0.0244706 # measured 1.95765 %
 
 [extracted.terms.diag_fr]
-median_abs = 1e-06  # measured 0.00000 %
-p99_abs = 0.0317721 # measured 2.54177 %
+median_abs = 1e-06  # measured 0.00000 %, floor 1e-6
+p99_abs = 0.0302542 # measured 2.42034 %
 
 [extracted.classes."len 10-50 um"]
-c_median = 0.00796188 # measured 0.63695 %
-c_p99 = 0.069539      # measured 5.56312 %
+c_median = 0.00435262 # measured 0.34821 %
+c_p99 = 0.0347264     # measured 2.77811 %
 r_median = 1e-05      # measured 0.000070 %, floor 1e-5
 
 [extracted.classes."len 50-200 um"]
-c_median = 0.00507325 # measured 0.40586 %
-c_p99 = 0.0280569     # measured 2.24455 %
-r_median = 1e-05      # measured 0.000080 %, floor 1e-5
+c_median = 0.0023055 # measured 0.18444 %
+c_p99 = 0.0169681    # measured 1.35745 %
+r_median = 1e-05     # measured 0.000080 %, floor 1e-5
 
 [extracted.classes."len < 10 um"]
-c_median = 0.00610763 # measured 0.48861 %
-c_p99 = 0.170782      # measured 13.66254 %
+c_median = 0.00318237 # measured 0.25459 %
+c_p99 = 0.083651      # measured 6.69208 %
 r_median = 1e-05      # measured 0.000080 %, floor 1e-5
 
 [extracted.classes."len >= 200 um"]
-c_median = 0.00602212  # measured 0.48177 %
-c_p99 = 0.020432       # measured 1.63456 %
-r_median = 0.000646625 # measured 0.051730 %, floor 1e-5
+c_median = 0.00226463  # measured 0.18117 %
+c_p99 = 0.0108559      # measured 0.86847 %
+r_median = 0.000646625 # measured 0.051730 %
 
 [extracted.classes."main met1"]
-c_median = 0.00778888 # measured 0.62311 %
-c_p99 = 0.152486      # measured 12.19884 %
-r_median = 1e-05      # measured 0.000070 %, floor 1e-5
+c_median = 0.0034505 # measured 0.27604 %
+c_p99 = 0.0656126    # measured 5.24901 %
+r_median = 1e-05     # measured 0.000070 %, floor 1e-5
 
 [extracted.classes."main met2"]
-c_median = 0.00626625 # measured 0.50130 %
-c_p99 = 0.0917983     # measured 7.34386 %
+c_median = 0.00347562 # measured 0.27805 %
+c_p99 = 0.0603505     # measured 4.82804 %
 r_median = 1e-05      # measured 0.000080 %, floor 1e-5
 
 [extracted.classes."main met3"]
-c_median = 0.00389063 # measured 0.31125 %
-c_p99 = 0.0546331     # measured 4.37065 %
+c_median = 0.00210975 # measured 0.16878 %
+c_p99 = 0.0329185     # measured 2.63348 %
 r_median = 1e-05      # measured 0.000070 %, floor 1e-5
 
 [extracted.classes."main met4/5"]
-c_median = 0.00557513  # measured 0.44601 %
-c_p99 = 0.0776186      # measured 6.20949 %
-r_median = 0.000135875 # measured 0.010870 %, floor 1e-5
+c_median = 0.00301887  # measured 0.24151 %
+c_p99 = 0.072987       # measured 5.83896 %
+r_median = 0.000135875 # measured 0.010870 %
 
 [extracted.classes."vias 3-6"]
-c_median = 0.00512475 # measured 0.40998 %
-c_p99 = 0.103862      # measured 8.30897 %
+c_median = 0.00292063 # measured 0.23365 %
+c_p99 = 0.0606681     # measured 4.85345 %
 r_median = 1e-05      # measured 0.000070 %, floor 1e-5
 
 [extracted.classes."vias <= 2"]
-c_median = 0.0115371 # measured 0.92297 %
-c_p99 = 0.253101     # measured 20.24806 %
-r_median = 1e-05     # measured 0.000080 %, floor 1e-5
+c_median = 0.00404938 # measured 0.32395 %
+c_p99 = 0.101568      # measured 8.12548 %
+r_median = 1e-05      # measured 0.000080 %, floor 1e-5
 
 [extracted.classes."vias > 6"]
-c_median = 0.00719338 # measured 0.57547 %
-c_p99 = 0.0568779     # measured 4.55023 %
+c_median = 0.00345138 # measured 0.27611 %
+c_p99 = 0.0290981     # measured 2.32785 %
 r_median = 1e-05      # measured 0.000140 %, floor 1e-5
