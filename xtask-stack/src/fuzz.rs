@@ -39,6 +39,8 @@ pub enum Target {
     Spef,
     /// The `OpenRCX` rules reader.
     RcxRules,
+    /// The VCD reader (one read against reads cut into byte ranges).
+    Vcd,
     /// Differential fuzzing of synthesis against the sign-off checker (`--seed`, `--flow`;
     /// needs `nix develop .#ref`).
     SynthDiff,
@@ -47,7 +49,7 @@ pub enum Target {
 impl Target {
     /// Every cargo-fuzz target (`synth-diff` is not one).
     #[cfg(test)]
-    const ALL: [Target; 16] = [
+    const ALL: [Target; 17] = [
         Target::Liberty,
         Target::BusExpansion,
         Target::Lef,
@@ -64,6 +66,7 @@ impl Target {
         Target::Tiles,
         Target::Spef,
         Target::RcxRules,
+        Target::Vcd,
     ];
 
     fn name(self) -> &'static str {
@@ -84,6 +87,7 @@ impl Target {
             Target::Tiles => "tiles",
             Target::Spef => "spef",
             Target::RcxRules => "rcx_rules",
+            Target::Vcd => "vcd",
             Target::SynthDiff => "synth-diff",
         }
     }
@@ -141,10 +145,24 @@ fn dictionary(target: Target) -> Option<std::path::PathBuf> {
 /// Writes the seeds of a target to its corpus directory (`fuzz/corpus/<name>`, ignored by
 /// the repository): the examples of the format page for the Word IR text reader.
 fn seed_corpus(target: Target) -> Result<()> {
+    let dir = workspace_root().join(format!("fuzz/corpus/{}", target.name()));
+    if matches!(target, Target::Vcd) {
+        // The VCD files of the tests of the crate: hand written and from a simulator.
+        std::fs::create_dir_all(&dir)?;
+        let data = workspace_root().join("crates/sc-wave/tests/data");
+        for entry in std::fs::read_dir(data)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "vcd")
+                && let Some(name) = path.file_name()
+            {
+                std::fs::copy(&path, dir.join(name))?;
+            }
+        }
+        return Ok(());
+    }
     if !matches!(target, Target::WordText) {
         return Ok(());
     }
-    let dir = workspace_root().join(format!("fuzz/corpus/{}", target.name()));
     std::fs::create_dir_all(&dir)?;
     for (i, seed) in sc_word::fuzz::seeds().iter().enumerate() {
         std::fs::write(dir.join(format!("page_{i:03}")), seed)?;

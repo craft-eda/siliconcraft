@@ -217,6 +217,18 @@ pub const FORMATS: &[Format] = &[
         reference: "",
         edition: "",
     },
+    Format {
+        name: "VCD",
+        table: sc_wave::CONSTRUCTS,
+        inventory: sc_wave::INVENTORY,
+        page: "vcd.md",
+        title: "VCD coverage",
+        source: "sc_wave::CONSTRUCTS",
+        versions: sc_wave::VERSIONS,
+        writes: &[],
+        reference: "IEEE Std 1364-2005 clause 18 (value change dump files), four state format. The repository does not hold the text, so the clause numbers are from the published structure of the clause and are not checked against it, and no pages are given. Rows with the version extra are forms the clause does not show that the reader handles. The FST reader has no inventory.",
+        edition: "IEEE 1364-2005 cl. 18",
+    },
 ];
 
 impl Format {
