@@ -485,6 +485,10 @@ pub(super) struct WindowGraph {
     /// has no valid via (its pad would break a rule with the pin), so a path ends the
     /// run there with a via of its own only when nothing else connects.
     pub no_via: Vec<u64>,
+    /// Per grid node, or empty: the net whose pin has an access point with no line of the layer
+    /// above on a track near this site, so that a via here costs the other nets the grid price
+    /// (`initMazeCost_ap`); [`MANY`] for several nets.
+    pub ap_via: Vec<u32>,
     /// The conflict marks.
     pub marks: Marks,
     /// The access points made so far with the id of their net: layer, point, net.
@@ -711,6 +715,7 @@ impl WindowGraph {
         WindowGraph {
             grids,
             no_via: vec![0; nodes / 64 + 1],
+            ap_via: Vec::new(),
             n_nodes: base as u32,
             n_states: state as u32,
             owned: Vec::new(),
@@ -834,6 +839,62 @@ impl WindowGraph {
     #[inline]
     pub fn via_ok(&self, n: usize) -> bool {
         self.no_via[n / 64] >> (n % 64) & 1 == 0
+    }
+
+    /// The vias near an access point of the net `id` whose line on the layer `l` above it is no
+    /// track: along that line, in both directions, from the point to the first node at more than
+    /// `bloat` from it, the via up from the node and the via down to the layer below (the sites
+    /// are the node and the node on the layer below). Other nets pay the grid price there
+    /// (`initMazeCost_ap`). A line along which no wire may run has no such edge and no price.
+    pub fn ap_cost(&mut self, kit: &Kit<'_>, l: usize, at: Point, id: u32, bloat: i32) {
+        let Some(g) = self.grids.get(l) else { return };
+        let (a, b) = if kit.layers[l].horizontal {
+            (at.y, at.x)
+        } else {
+            (at.x, at.y)
+        };
+        let (Ok(i), Ok(c0)) = (g.lines.binary_search(&a), g.coords.binary_search(&b)) else {
+            return;
+        };
+        if g.off_track[i] && kit.on_grid(l) {
+            return;
+        }
+        let (i, nc) = (i as u32, g.coords.len());
+        let mut sites: Vec<u32> = Vec::new();
+        for up in [false, true] {
+            let (mut c, mut len) = (c0, 0);
+            while len <= bloat && (if up { c + 1 < nc } else { c > 0 }) {
+                let next = if up { c + 1 } else { c - 1 };
+                let at = |v: &[u32], k: usize| v.get(k).copied().unwrap_or(NONE);
+                if at(&g.up_line, c) != NONE && at(&g.up_coord, i as usize) != NONE {
+                    sites.push(g.node(i, c as u32));
+                }
+                if l > 0 {
+                    let (j, d) = (at(&g.dn_line, c), at(&g.dn_coord, i as usize));
+                    if j != NONE && d != NONE {
+                        sites.push(self.grids[l - 1].node(j, d));
+                    }
+                }
+                len += (g.coords[next] - g.coords[c]).abs();
+                c = next;
+            }
+        }
+        if self.ap_via.is_empty() {
+            self.ap_via = vec![EMPTY; self.n_nodes as usize];
+        }
+        for n in sites {
+            let m = &mut self.ap_via[n as usize];
+            *m = if *m == EMPTY || *m == id { id } else { MANY };
+        }
+    }
+
+    /// True when a via at the site `n` costs the net `me` the grid price for the access point of
+    /// another net.
+    #[inline]
+    pub fn ap_priced(&self, n: usize, me: u32) -> bool {
+        self.ap_via
+            .get(n)
+            .is_some_and(|&m| m != EMPTY && !is_own(m, me))
     }
 
     /// Records an access point at `at` on layer `l` of the net `id`: its own line is usable
