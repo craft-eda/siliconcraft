@@ -59,7 +59,8 @@ fn session(dir: &std::path::Path) -> (sc_app::Registry, Ctx) {
         "corners": [{ "name": "ss", "sclib": [sclibs[1]] }],
     });
     run(&reg, "lib.load", &mut ctx, load).unwrap();
-    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-timing/testdata");
+    let data = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../sc-timing/testdata");
     run(
         &reg,
         "io.read_verilog",
