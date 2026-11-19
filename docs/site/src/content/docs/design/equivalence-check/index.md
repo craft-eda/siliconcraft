@@ -75,7 +75,7 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-db`: no path at all.
 - `sc-check`: `Patterns`, `patterns`.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
-- `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`.
+- `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`, `try_map`.
 - `sc-format`: `Span`, `Spanned`, `span`.
 - `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `Library`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`.
 - `sc-verilog`: `Assign`, `Bit`, `Conns`, `Decl`, `DeclKind`, `Expr`, `Instance`, `Module`, `Netlist`, `Sel`, `model`, `read`.
@@ -89,7 +89,7 @@ Why:
 - `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word.
 - `sc-check`: sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued.
 - `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
-- `sc-kernel`: the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers.
+- `sc-kernel`: the checker uses the job runner, the random streams and the ordered parallel map of the replay of stored counterexample states; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers.
 - `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
 - `sc-liberty`: the checker uses the Liberty reader and its parse model only.
 - `sc-verilog`: the checker uses the Verilog reader and its parse model only; the loader that joins nets and ties constants is in sc-io, which the group never uses, and the checker maps the parse model itself.
