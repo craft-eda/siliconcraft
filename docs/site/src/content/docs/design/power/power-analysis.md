@@ -46,15 +46,17 @@ This is Najm's transition density [@najm-transition-density]. A function of more
 
 **Clocks.** A clock source toggles twice per period with the duty of its waveform. Buffers, inverters and clock gates after the source follow from their functions.
 
+**Source of an activity.** Every net has a source: `default`, `clock`, `propagated`, `user`, `uniform` (the one value of the uniform mode) or `constant` (a tie cell, case analysis and the logic they reach: density 0). The share note (`PWR0001`), `activity_share` and the file of `nets_out` report them, and the uniform note counts the nets by source.
+
 **Output pins no net carries.** An output pin that the instance leaves out, or connects to nothing, gets the activity of the rule of its function, like any output pin. The cell still dissipates at its output, so the power takes its internal power at the load 0 and no switching power. A register with no connected output keeps its state, and an unconnected complemented output takes the complement.
 
 **Uniform activity.** With `uniform`, every net takes one density and one probability and nothing is propagated. It is the counterpart of `set_power_activity -global` of the reference tool, which skips the propagation when it is set (`Power.cc` lines 906-907) and returns the global value for every pin that is not on the clock network (lines 1606 and 1639). The clock network keeps the activity of its clock in both tools. These parts are ours:
 
 - a net with a user value in `activity` keeps it, since a given value is more specific than a general one (the reference tool ignores pin values when the global value is set);
 - a net that is a constant of the timer (case analysis, tie cells and what they drive) stays a constant, since a constant does not toggle (the reference tool gives such nets the global value);
-- with several clocks the nets of the clock network take the first clock of the constraints (the reference tool takes the clock it finds at the pin).
+- nothing else differs for the clock network: a net of it takes the fastest clock that reaches its driver, which is the clock the reference tool finds at the pin (`findClk`, lines 1590-1604 and 1683-1697), so a design with several clocks or a generated clock gets each tree at its own density.
 
-A note says the mode is on (`PWR0029`). Its use is to compare the power of the cells with no activity model in between.
+A note says the mode is on and how many nets took the value (`PWR0029`); a value that is not valid is `PWR0030`. Its use is to compare the power of the cells with no activity model in between.
 
 **Registers.** A register output is not propagated through the flop as if it were combinational. With $a = P(\mathrm{next}=1 \mid q=0)$ and $b = P(\mathrm{next}=0 \mid q=1)$ from the next-state function, the state is a two-state chain under independence between captures. Its probability is $a/(a+b)$ and it changes at a capture with the probability $2ab/(a+b)$. The probability that the next state differs from the present state is the quantity of Ghosh, Devadas, Keutzer and White [@ghosh-switching-activity]. The system of state probabilities $P = F(P)$ is Monteiro and Devadas [@monteiro-devadas-sequential] and Tsui, Pedram and Despain [@tsui-pedram-despain-fsm], as summarised by Najm, Goel and Hajj [@najm-goel-hajj-sequential]; for one register it has a closed form, which the code uses. A plain D flop has $2p(1-p)$, an enable flop the enable probability times that. The density is the change probability times the capture rate, which is half the toggle rate of its clock. A data input that reads the register itself (a hold multiplexer, the inverter of a toggle flop) is looked through up to four levels of cells.
 
@@ -122,7 +124,7 @@ Each difference is a decision. The reference tool is OpenSTA 3.1.0; line numbers
 
 `cargo xtask bench timing-correlate --design ibex.minimal --power` (inside `nix develop .#ref`) runs both tools on the routed reference run of `ibex.minimal`: 39098 instances of the sky130 high-density library, the committed netlist, constraints and DEF, one clock of 13 ns. Our side stores the extracted networks (`route.extract`) and runs `power.report` with `timing.wire = none`. The reference tool reads the same netlist and constraints and our SPEF; with the SPEF of the reference extraction the default run changes by at most 0.15 percent. The groups are the reference tool's: sequential, combinational, clock, macro and pad. The registers are its sequential group. The design has no macro or pad. The test enable of the clock gate is named in one place, the constraints (`set_case_analysis 0`), which the timer reads as a constant; the reference tool ignores the test pin in its clock gate rule, so the two agree.
 
-Three runs use the same netlist, constraints and networks and differ in the activity.
+Three runs use the same netlist, constraints and networks and differ in the activity. With `--simulate` a fourth part compares the activity itself (see Random-input simulation below).
 
 - **Uniform** (gated). Every net takes 0.01 toggles per ns and duty 0.5, with no propagation: `uniform` on our side, `set_power_activity -global` on the reference side. This checks the power of the cells alone: the library tables, the slews, the loads, the conditions and the groups.
 - **Registers** (gated). The output of each of the 2053 connected flop outputs takes 0.01 toggles per ns and duty 0.5, the inputs take the default and the rest is propagated: `activity` on our side, `set_power_activity -pins` on the reference side. This adds the propagation through the combinational cells.
@@ -146,10 +148,10 @@ Three runs use the same netlist, constraints and networks and differ in the acti
 | | switching | 6.868 mW | 6.891 mW | -0.33 % |
 | | all | 18.533 mW | 18.563 mW | -0.16 % |
 
-The cells agree: the switching power of the clock and register groups agrees to 1e-7, so the loads and the voltage are the same, and the leakage agrees to 0.012 %. Two differences remain.
+The cells agree: the switching power of the clock and register groups agrees to 2e-7, so the loads and the voltage are the same, and the leakage agrees to 0.012 %. Two differences remain.
 
 - Combinational switching, -0.66 %. The 143 tie cells (`conb`) of the design are constants for us and carry no switching power. The reference tool gives their nets the uniform value. The run prints the switching of those cells in the reference tool, which equals the difference of the group (the tool prints both numbers).
-- Internal power, 0.05 to 0.06 % low in each group. The loads and the activities are the same, so the cause is in the slews or in the table interpolation. This run does not isolate it.
+- Internal power, 0.05 to 0.06 % low in each group. The loads and the activities are the same, so the cause is not isolated. The candidates are the weights of the related pins ($P(\mathrm{BD})$ with `when`, in the table above), the output groups without `related_pin`, the slews and the table interpolation.
 
 ### Registers run
 
@@ -169,7 +171,18 @@ The cells agree: the switching power of the clock and register groups agrees to 
 | | switching | 16.827 mW | 16.477 mW | +2.12 % |
 | | all | 33.439 mW | 33.000 mW | +1.33 % |
 
-With the register outputs equal, the registers and the leakage agree as in the uniform run. The combinational cells are higher here: 13481 propagated nets, density sum 729.7 toggles per ns here and 712.5 in the reference tool; 1392 nets differ by more than 0.1 %, 1273 of them higher here. The largest are nets of the multiplier array of the design, 4.24 toggles per ns here and 2.58 in the reference tool. The reference tool limits a density to 1 over the smallest slew at the pin, and we do not (see the table above). The run prints the three largest nets and the sums.
+With the register outputs equal, the registers and the leakage agree as in the uniform run. The combinational cells are higher here: 13471 propagated nets, density sum 729.7 toggles per ns here and 712.5 in the reference tool (+2.42 %).
+
+The reference tool limits the density of a net to one over the average of the minimum rise and fall slew at its driver (`Power.cc`, lines 740-744). The run prints those slews (the smallest average is 0.0226 ns) and counts the nets at the cap: 2 of the 13471. It then splits the propagated nets into four sets, in this order:
+
+| Set | Nets | Density sum here | Density sum, reference | Higher here, lower here |
+|---|---|---|---|---|
+| Constants of `sc` (density 0) | 10 | 0.000 | 0.069 | 0, 10 |
+| At the cap | 2 | 7.911 | 4.724 | 2, 0 |
+| Behind a net at the cap, through cells | 543 | 122.864 | 108.719 | 447, 0 |
+| The rest | 12926 | 598.969 | 599.015 | 824, 109 |
+
+The two nets at the cap and the cells behind them carry the whole difference of 17.2 toggles per ns (+3.19 and +14.15); the constants take 0.07 off, and the rest agrees to 0.05, 0.008 percent. The reference tool gives the output of a tie cell the input default (lines 952-966), which is the reason of the 10 constants being lower here. Of the 109 lower nets in the rest, the largest are `o21ai` cells of the fetch stage (the run prints three): 0.0084 toggles per ns in the reference tool and 0.0001 here. They add up to 0.09 toggles per ns, 0.012 percent of the total, and the cause is not isolated. The run does not split the power by set; the power differences of the combinational group (+1.66 % internal, +2.69 % switching) are those of the nets of the table. The register outputs on no net are none in both tools, so the premise of the run holds.
 
 ### Default run
 
@@ -202,7 +215,7 @@ The run prints the density of the register outputs by class. The classes come fr
 | Unclassified | 4 | 0.01642, 0.00017, 0.03836 | 0.05743, 0.04643, 0.07683 |
 | All | 2053 | 0.00106 | 0.04849 |
 
-Densities are in toggles per ns; one toggle per cycle is 0.0769. The rule finds 961 of the 992 flops that the design names `rf_reg_q_reg` (a cross-check the run prints; names do not classify) and 175 other flops, since the other register arrays of the design share their write data and enables the same way. The classes are an approximation of the register file, not an exact split.
+Densities are in toggles per ns; one toggle per cycle is 0.0769. The rule finds 961 of the 992 flops that the design names `rf_reg_q_reg` (a cross-check the run prints; names do not classify) and 175 other flops. The classes are an approximation of the register file, not an exact split.
 
 The reference tool gives the register file class a mean density of 0.061, 0.79 toggles per cycle per output, and ours is 0.0002. The two rules explain it. The run evaluates both on one register file flop and one plain flop, from the activities each tool reported, and prints the inputs.
 
@@ -213,15 +226,117 @@ The reference tool gives the register file class a mean density of 0.061, 0.79 t
 | Plain, `core_busy_q_reg[0]` | Here | leaf density 0.01018, probability 0.968; clock 0.15385 | $2ab/(a+b)$ with $a = 0.968$, $b = 0.032$, bound 0.0102 | 0.004743 | 0.004739 |
 | | Reference | data density 0.01739, duty 0.978; clock 0.15385 | data density passed through | 0.01739 | 0.01739 |
 
-Each tool follows its own rule to within 2.2 %; the run fails beyond 5 %. The reference rule passes the data density through, and the data of a register file flop is a hold loop: its next-state function reads the flop's own output, so the density of the loop is an input of its own data, and the passes of the reference tool raise it until the cap of its rule. Its register file flops reach 0.0717 toggles per ns of at most 0.0769 (one toggle per cycle). Ours gives the flop the probability that it is written ($P(\mathrm{we})$ times $2p(1-p)$ per capture).
+Each tool follows its own rule to within 2.2 %; the run fails beyond 5 %. The check of the reference rule uses only flops whose next-state function reads one pin, so it evaluates the pass-through branch (both flops are below half the clock density) and not the saturated one. The reference rule passes the data density through, and the data of a register file flop is a hold loop: its next-state function reads the flop's own output, so the density of the loop is an input of its own data, and the passes of the reference tool raise it toward the cap of its rule. Its register file flops reach 0.0717 toggles per ns of at most 0.0769 (one toggle per cycle). Ours gives the flop the probability that it is written ($P(\mathrm{we})$ times $2p(1-p)$ per capture).
 
 A bound by derivation, valid for any input sequence under the model both tools share (at most one change per capture): the register file has one write port, so at most 32 of its 992 flops change per cycle. The other 1061 register outputs change at most once per cycle each. The mean over the 2053 outputs is at most (32 + 1061) / 2053 = 0.53 changes per cycle, which is 0.041 toggles per ns. The reference tool's mean is 0.0485 toggles per ns, 0.63 per cycle, and ours is 0.0011, 0.014 per cycle. The reference tool is above the bound, so no input sequence gives its register activity. Neither tool is checked against a simulation, so the bound says which side is possible and not which side is right for a workload.
 
 ### Limits
 
-The gate is the two runs. A limit is the largest absolute relative difference `(sc - reference) / reference` of one part of one group, at most 1.25 times the measured value or the floor of its part when that is larger (1e-4 for leakage, 1e-6 for the switching power of the clock and register groups in the uniform run), so a result too low fails as a result too high does (`bench/reference/timing.toml`). The rules of the register outputs are gated by the 5 % above. The default run is printed and not gated: the register rule is a decision, and the run shows its size.
+The gate is the two runs. A limit is the largest absolute relative difference `(sc - reference) / reference` of one part of one group, at most 1.25 times the measured value or the floor of its part when that is larger (1e-4 for leakage, 1e-5 for the switching power of the clock and register groups, the bound of the single-precision sums of the reference tool over thousands of instances), so a result too low fails as a result too high does (`bench/reference/timing.toml`). The rules of the register outputs are gated by the 5 % above. The default run is printed and not gated: the register rule is a decision, and the run shows its size.
 
-The limits protect against a change that moves the result; they do not show that the result is right for a real workload. A comparison with simulated activity needs vector input.
+The limits protect against a change that moves the result; they do not show that the result is right for a real workload. The comparison with a simulation under the assumptions of the propagation is below; a comparison with the activity of a workload needs vector input.
+
+## Random-input simulation
+
+**Question.** The propagation assumes independent inputs, each with a given change rate and duty. How far is its activity from the activity of the same netlist simulated with inputs drawn by exactly these assumptions? The difference is the error of the method: reconvergence, the loops of the registers and the register rule. It is not the error of a workload. `cargo xtask bench timing-correlate --design ibex.minimal --power --simulate` (inside `nix develop .#ref`) answers it on the routed reference netlist for `sc` and for the reference tool, and prints everything below.
+
+### Setup
+
+- **Simulator.** Icarus Verilog [@icarus-verilog] with the functional Verilog models of all cells [@sky130-hd-models], zero delay (`SC_IVERILOG`, `SC_SKY130_MODELS`). The models describe no state at time 0, so the copies of their primitives that the run compiles start in state 0 and no register is unknown. The run fails when a net is unknown after the warm-up.
+- **Stimulus.** Each of the 420 input bits other than the clock is a two-state Markov chain that flips with the probability 0.1 at each active edge, so its duty is 0.5 and it changes 0.1 times per cycle, the input default of the propagation. The chains are independent and come from a fixed `splitmix64` stream (seed 20261119). The tool writes the rows of the stimulus to a file that the testbench reads; a unit test checks the change rate, the duty and the independence of neighbouring bits.
+- **Held inputs.** `test_en_i` is 0, and `rst_ni` is low in the first 4 cycles and high after. Both are the same on all three sides: rows of the stimulus in the simulation, `activity` with density 0 in `sc` (probability 1 for the reset, 0 for the test enable), and `set_power_activity -input_ports` in the reference tool. The test enable is also the case analysis of the constraints.
+- **Counting.** The testbench is generated from the netlist. Once per cycle, just before the active edge, it compares each net with its value at the previous sample and counts the change and the cycles at 1. A net that glitches within a cycle and comes back counts nothing. This is the measure of a cycle-based replay, and no waveform file is written. The 222 nets of the clock network are found from the structure (buffers, inverters and clock gates between the clock pins and the clock port). They are low at the sample, so they are counted by their rising edges: one pulse per cycle is the density 2 and the probability 0.5. The structural set and the nets that `sc` gives the source `clock` are the same.
+- **Length.** The warm-up is 20000 cycles, then 80000 cycles are counted in 10 batches of 8000. The simulation took 216 s and the compile 8 s (one process). The run prints the class means of the first and of the last batch for the register classes, to show that the warm-up leaves no trend: the register file density is 0.00204 and 0.00203, its probability 0.3996 and 0.4162, and the other classes differ by less than 0.02. The interval of a class mean is Student's $t$ over the 10 means of the batches [@nist-t-distribution], which holds for dependent cycles and dependent nets; a binomial interval of the counts does not. The target is an interval within 5 percent of the mean for the register classes. The densities reach 4.5, 1.8 and 2.0 percent (register file, other enable flops, plain flops) and the probabilities 3.4, 2.0 and 0.9.
+
+### What is compared
+
+The classes of the flop outputs are those of the table above, by structure. The other classes are the clock network, the primary inputs, the tie cells and the combinational nets by depth, the number of levels of cells between a net and the nearest port, flop or latch output. Densities are in toggles per cycle of the 13 ns clock, probabilities as they are.
+
+Najm's density counts the transitions of the inputs of a gate as if no two came at the same instant. A cycle-based simulation merges the changes of one cycle into at most one change of the net. So the density of a combinational net is not the same quantity in the two, and the simulation can only be lower. The static probability, the share of cycles at 1, is the same quantity in both. A flop output changes at most once per cycle in both, so the register rule is compared directly. The tool separates the effect of the formula from the error of its inputs: for each combinational net it evaluates the formula of `sc` on the simulated probabilities and densities of its inputs.
+
+### Result
+
+| Class | Nets | Density, simulation | `sc` | Reference | Probability, simulation | `sc` | Reference |
+|---|---|---|---|---|---|---|---|
+| Clock network | 222 | 2.0000 | 1.9962 | 2.0001 | 0.5000 | 0.4991 | 0.5000 |
+| Register file | 1136 | 0.00190 +- 0.00009 | 0.00269 | 0.78985 | 0.398 +- 0.014 | 0.087 | 0.097 |
+| Other enable flops | 815 | 0.00811 +- 0.00015 | 0.02490 | 0.43514 | 0.236 +- 0.005 | 0.230 | 0.248 |
+| Plain flops | 13 | 0.03508 +- 0.00071 | 0.10787 | 0.34791 | 0.267 +- 0.002 | 0.244 | 0.244 |
+| Inverted outputs | 85 | 0.01587 +- 0.00030 | 0.03221 | 0.40999 | 0.754 +- 0.006 | 0.648 | 0.638 |
+| Primary inputs | 420 | 0.09952 +- 0.00007 | 0.09952 | | 0.4996 +- 0.0008 | 0.5000 | |
+| Combinational, depth 1 | 594 | 0.03619 +- 0.00019 | 0.05149 | 0.38554 | 0.475 +- 0.010 | 0.492 | 0.510 |
+| depth 2 to 3 | 640 | 0.04319 +- 0.00031 | 0.06660 | 0.37340 | 0.568 +- 0.001 | 0.561 | 0.547 |
+| depth 4 to 7 | 2012 | 0.02095 +- 0.00026 | 0.03955 | 0.27548 | 0.637 +- 0.001 | 0.645 | 0.642 |
+| depth 8 to 15 | 2147 | 0.02631 +- 0.00043 | 0.08605 | 0.61043 | 0.496 +- 0.001 | 0.512 | 0.498 |
+| depth 16 and more | 8079 | 0.01977 +- 0.00023 | 0.11698 | 1.42195 | 0.465 +- 0.001 | 0.463 | 0.460 |
+
+The intervals are the 95 percent half widths. The 143 tie cells are constants in the simulation and in `sc`; the reference tool gives their nets 0.1 changes per cycle and probability 0.5. The primary inputs show that the stimulus has the assumed statistics: 0.0995 against 0.0995 and 0.4996 against 0.5.
+
+The run also prints, per class, the median, the 90th and the 99th percentile of the absolute error of each tool against the simulation, and the relative error over the nets with at least 100 simulated changes or cycles at 1 (a value of at least 0.00125 per cycle for 80000 cycles). The relative errors of `sc` for the density (median, 90th percentile) are:
+
+| Class | Nets above the floor | Median | 90th percentile |
+|---|---|---|---|
+| Register file | 20 | 1.89 | 15.2 |
+| Other enable flops | 251 | 1.23 | 2.79 |
+| Plain flops | 8 | 0.17 | 2.46 |
+| Combinational, depth 1 | 341 | 0.76 | 2.59 |
+| depth 2 to 3 | 440 | 0.80 | 3.42 |
+| depth 4 to 7 | 1748 | 0.76 | 4.88 |
+| depth 8 to 15 | 1744 | 0.95 | 4.92 |
+| depth 16 and more | 3725 | 3.24 | 25.8 |
+
+Most register file flops change less than the floor in 80000 cycles, so their relative error is over 20 of 1136 nets. The errors of the reference tool are larger in every class (the register file median is 51, the plain flops 0.98).
+
+### What explains the differences
+
+- **Probability of combinational nets.** It agrees: the class means differ from the simulation by at most 0.018, within a few intervals (depth 1: 0.492 against 0.475 +- 0.010). Fed with the simulated probabilities of the inputs, the formula gives the simulated probability of the depth 1 nets with a mean absolute difference of 0.0029. So the independence of the inputs costs little in the probability of the first level.
+- **Density of combinational nets.** The formula on the simulated inputs against the simulated net, and the propagated density against the simulated one:
+
+  | Depth | Formula / simulated | `sc` / simulated |
+  |---|---|---|
+  | 1 | 1.02 | 1.42 |
+  | 2 to 3 | 1.08 | 1.54 |
+  | 4 to 7 | 1.19 | 1.89 |
+  | 8 to 15 | 1.11 | 3.27 |
+  | 16 and more | 1.36 | 5.92 |
+
+  At the first level the formula is within 5 percent of the simulation whatever the sum of the input densities (1.05, 1.03, 1.01, 1.00 and 1.05 for the sums up to 0.02, 0.05, 0.1, 0.2 and above), so the merging of simultaneous changes is small there. One step of the formula is 2 to 36 percent too high. The propagated density is much higher than one step explains, and grows with the depth: it is the error of the inputs carried forward. At depth 1 the nets whose inputs are quiet in the simulation (a sum of 0.001 per cycle) have 0.010 in `sc`, 13 times the simulation, because the register outputs that feed them are too active in `sc` (below). The share of the excess that comes from the formula at each level and the share that comes from the inputs is not separated beyond this table.
+- **Register outputs, density.** The run evaluates the register rule of `sc` on the simulated probabilities and densities of the leaves of the next-state function and on the simulated clock of the flop:
+
+  | Class | Flops | Simulated | Rule on the simulated leaves | `sc` |
+  |---|---|---|---|---|
+  | Register file | 1064 | 0.00203 | 0.00200 | 0.00287 |
+  | Other enable flops | 415 | 0.01592 | 0.02616 | 0.04349 |
+  | Plain flops | 13 | 0.03508 | 0.05750 | 0.10787 |
+
+  The rule is right for the register file (1.0 against the simulation). For the other flops it is 1.6 times too high with the right leaves, and `sc` adds a factor of 1.7 and 1.9 from the leaves it propagated. The rule draws the leaves of its next-state function afresh at each capture, and the leaves do not do that: their simulated density is 0.017, 0.052 and 0.066 per cycle, against 0.045, 0.161 and 0.167 for independent draws with the same probabilities (2.6, 3.1 and 2.5 times slower). This is consistent with the 1.6, and the run does not isolate it from the dependence between the leaves. The run evaluates the rule for the flops for which it finds all the nets it needs: 1064 of 1136 register file flops, 415 of 815 enable flops and all 13 plain flops. The others are left out and not examined.
+- **Register outputs, probability.** For the register file the rule on the simulated leaves gives the probability 0.088, as `sc` does (0.082 on these flops, 0.087 over the class), and the simulation gives 0.425 on these flops (0.398 over the class). The mean absolute difference is 0.42 for the rule and 0.43 for `sc`. So the error is in the rule and not in the propagated leaves: the probability of a flop that holds its value is the probability of its data at the time it is written, and the rule takes the unconditional probability of the data, as if the data and the write enable were independent. The probability of the data given the enable is not measured. For the other classes the rule is closer (0.08 and 0.01) and `sc` is farther (0.14 and 0.06).
+- **Clock network.** `sc` is 0.19 percent below the simulation on the clock nets (a ratio of 0.9981). The simulated clock pulses in every counted cycle. The run prints no enable probability of the clock gate, so the cause is not isolated.
+- **Reference tool.** Its register outputs are 416 times (register file) to 10 times (plain flops) the simulated density, the mean over the 2053 outputs (computed from the table) is 0.63 toggles per cycle against 0.0056 simulated and 0.0138 in `sc`, and its combinational densities are 9 to 72 times the simulation. The rule of the reference tool is on the page above; the simulation shows its size against a stimulus with the assumed statistics.
+
+### Power
+
+The run also gives `power.report` the simulated activity of every net (`activity`, with the clock network by its pulses) and compares it with the power of `sc` with the propagated activity and of the reference tool. The power with the simulated activity is the power of `sc` under the stimulus assumed by the propagation; the reference tool is not given the simulated activity.
+
+| Group | Part | `sc`, propagated | `sc`, simulated | Reference, propagated | `sc` against simulated | Reference against simulated |
+|---|---|---|---|---|---|---|
+| Clock network | internal | 3.792 mW | 3.800 mW | 3.802 mW | -0.19 % | +0.06 % |
+| | switching | 2.900 mW | 2.906 mW | 2.906 mW | -0.20 % | 0.00 % |
+| Registers | leakage | 25.28 nW | 22.52 nW | 25.15 nW | +12.2 % | +11.7 % |
+| | internal | 6.284 mW | 6.218 mW | 8.525 mW | +1.06 % | +37.1 % |
+| | switching | 0.067 mW | 0.028 mW | 2.597 mW | +140 % | +9242 % |
+| Combinational | leakage | 32.04 nW | 32.91 nW | 32.66 nW | -2.6 % | -0.8 % |
+| | internal | 0.872 mW | 0.247 mW | 8.877 mW | +253 % | +3497 % |
+| | switching | 2.678 mW | 0.700 mW | 23.092 mW | +282 % | +3197 % |
+| Total | | 16.594 mW | 13.899 mW | 49.798 mW | +19.4 % | +258 % |
+
+The total of `sc` is 19 percent above the simulated one, because the clock network, which agrees, holds most of the power (3.8 mW internal and 2.9 mW switching of 13.9 mW). The combinational group, which depends on the density of the nets, is 3.5 (internal) and 3.8 (switching) times the simulated power in `sc`, and the switching power of the registers 2.4 times. The internal power of the registers agrees to 1 percent; the run does not split it by pin.
+
+### Limits
+
+Each value of the run has a band in `bench/reference/timing.toml` (`[power.simulate]`): the run fails when a value is farther from its entry than the larger of 25 percent of the entry and a floor (0.02 for the relative differences of the class means and for the per-net errors, 0.01 for the power), so a result too low fails as a result too high does. The values are the signed relative difference of the class mean of `sc` against the simulation, the median and the 90th percentile of the relative error per class, and the power differences above. The simulation is deterministic (fixed seed, one process), and the tool does not depend on the thread count. The run reports the interval of each class and fails when a register class is above 5 percent.
+
+What the simulation does not show: the activity of a workload. Its inputs are random, so the states it reaches are those of random instruction words. The comparison with a program is the replay, which needs a mapping from RTL to netlist.
 
 ## Serial parts and cost
 
@@ -231,6 +346,7 @@ The activity solution and the power evaluation run in parallel: the arcs, the le
 - The copy of a finished component into the table of the design, once per component.
 - The cut of a wave with fewer than 64 nets to evaluate, which is evaluated on the calling thread.
 - The user values and the clock sources, a few entries.
+- The lines of `nets_out` are formatted in parallel and joined in design order; the join and the write are as large as the output.
 - The copy of the lists of instances into the report: 32 bytes per instance, as large as the output.
 - The setup of the power run: the pin table (12 bytes per cell pin), the library cell of each instance, and the slews of the design-rule check, which are parallel by level but store about 5 ms per level serially.
 
@@ -239,5 +355,5 @@ On `ibex.minimal` the activity solution takes 60 sweeps, 0.15 s at one thread an
 ## Revisit when
 
 - A library with operating conditions per corner is used: the voltage comes from the scenario.
-- Vector or simulation activity exists: the defaults and the register rules are checked against it, and the difference above is measured against simulation, not against the reference tool.
+- Vector activity of a workload exists: the defaults and the register rules are checked against it. The simulation above checks the method under its own assumptions only.
 - A published rule for the correlation of slow inputs from cycle to cycle exists: it replaces the bound.

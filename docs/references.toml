@@ -1581,9 +1581,9 @@ year = 1997
 
 [sky130-hd-models]
 authors = ["The SkyWater PDK Authors"]
-title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog model of the dlclkp_1 clock gate"
+title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog models of the cells"
 url = "https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd"
-note = "Commit 9cb2d7cb8ed4619094263614039a61b6b2d22a88, cells/dlclkp/sky130_fd_sc_hd__dlclkp_1.functional.v and models/udp_dlatch_p/sky130_fd_sc_hd__udp_dlatch_p.v; Apache-2.0."
+note = "Commit 9cb2d7cb8ed4619094263614039a61b6b2d22a88, cells/*/sky130_fd_sc_hd__*.functional.v and models/*/*.v (the cell files and the user-defined primitives they include); Apache-2.0."
 
 [zeller02]
 authors = ["Andreas Zeller", "Ralf Hildebrandt"]
@@ -2893,3 +2893,15 @@ title = "Commands"
 publisher = "OpenSTA documentation"
 url = "https://github.com/parallaxsw/OpenSTA/blob/b3e1b3989809e1c70f265a9e7be33438c3ebf8bf/doc/Commands.md"
 note = "Commit b3e1b3989809e1c70f265a9e7be33438c3ebf8bf: the default input activity of 0.1 transitions per minimum clock period and the default input duty of 0.5."
+
+[icarus-verilog]
+title = "Icarus Verilog"
+url = "https://steveicarus.github.io/iverilog/"
+note = "The Verilog simulator that runs the testbench of the random-input simulation, with the functional models of the cells."
+
+[nist-t-distribution]
+authors = ["NIST/SEMATECH"]
+title = "Critical values of the Student's t distribution"
+publisher = "NIST/SEMATECH e-Handbook of Statistical Methods"
+url = "https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm"
+note = "The two-sided 95 % critical values for 1 to 30 degrees of freedom."
