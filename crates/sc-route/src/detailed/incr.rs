@@ -128,7 +128,8 @@ impl ClipMarks {
                 "a member marks with its own owner only"
             );
             self.now.clear();
-            self.now.extend(router.graph.marks.log.drain(..).map(|w| w.0));
+            self.now
+                .extend(router.graph.marks.log.drain(..).map(|w| w.0));
             self.now.sort_unstable();
             self.now.dedup();
             self.retake(j);
