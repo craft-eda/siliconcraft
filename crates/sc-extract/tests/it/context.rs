@@ -662,8 +662,8 @@ fn a_supply_wire_below_is_the_source_of_its_pair_with_its_width_and_context() {
     let over = Context::Over { below: 0 };
     let under = Context::Under { above: 2 };
     let own = row(over, 0.14, far);
-    let want = (10.0 - 0.339) * (row(over, 0.48, 0.49) + own)
-        + 0.339 * (row(under, 0.48, 0.49) + own);
+    let want =
+        (10.0 - 0.339) * (row(over, 0.48, 0.49) + own) + 0.339 * (row(under, 0.48, 0.49) + own);
     assert_ne!(row(under, 0.48, 0.49), row(over, 0.48, 0.49));
     assert!(
         close(total(rc_of(&out, a)), want),
@@ -677,7 +677,7 @@ fn a_wide_wire_is_measured_from_the_track_of_its_upper_edge() {
     use sc_extract::Group;
     let mut w = World::new();
     // A wire of 0.48 um (lower edge on track 3, upper edge on track 4) is a source of the pass
-    // to the high side in track 4 (`extCC.cpp:380-384`), through its copy there (`placeWire`),
+    // to the high side in track 4 (`extCC.cpp:377-379`), through its copy there (`placeWire`),
     // so the m3 wires up to track 7 are within 3 tracks. The reversed pass counts from track 3:
     // track 7 is 4 away and not seen. The m3 wire at track 7 gets the diagonal once, at the gap
     // from the upper edge of the wire, 0.88 um.
@@ -697,5 +697,9 @@ fn a_wide_wire_is_measured_from_the_track_of_its_upper_edge() {
         .unwrap()
         .fringe;
     let t = terms_of(&w, &rules, b);
-    assert!(close(t.fringe[Group::Diag as usize], 5.0 * fr), "{t:?} {}", 5.0 * fr);
+    assert!(
+        close(t.fringe[Group::Diag as usize], 5.0 * fr),
+        "{t:?} {}",
+        5.0 * fr
+    );
 }

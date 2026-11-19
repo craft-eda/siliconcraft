@@ -13,7 +13,7 @@
 //! target takes the capacitance (`computeAndStoreRC` returns when both sides are supply,
 //! `extmeasure.cpp:2404`). A wire that covers several tracks is placed in each of them, a copy
 //! in every track after the first (`placeWire`, `grids.cpp:1635-1668`); the pass to the high
-//! side takes it in the track of its upper edge only (`extCC.cpp:380-384`), so the tracks and
+//! side takes it in the track of its upper edge only (`extCC.cpp:377-379`), so the tracks and
 //! the context of its diagonal are counted from there, and the reversed pass takes the wire
 //! itself in the track of its lower edge. Copies are also targets, in each track they are in.
 //!
@@ -48,7 +48,7 @@
 
 use std::collections::BTreeMap;
 
-use rstar::AABB;
+use rstar::{AABB, RTree};
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::Csr;
@@ -226,6 +226,9 @@ struct Level<'a> {
     cursor: [usize; 7],
 }
 
+/// The wires of a track that are measured in its pass to the high side and in its reversed pass.
+type Lists<'a> = (Vec<Wire<'a>>, Vec<Wire<'a>>);
+
 /// One source track: the wires measured in its pass to the high side and in its reversed pass.
 struct Group<'a> {
     slot: usize,
@@ -235,7 +238,7 @@ struct Group<'a> {
     /// The wires whose upper edge is in this track: a wire is a source of the pass to the high
     /// side in the last track it covers, by the copy that `placeWire` puts in each track after
     /// its first (`grids.cpp:1635-1668`), which the source loop takes when the track of its upper
-    /// edge is the source track (`extCC.cpp:380-384`).
+    /// edge is the source track (`extCC.cpp:377-379`).
     high: Vec<Wire<'a>>,
     /// The wires whose lower edge is in this track: the wires of the reversed pass, not their
     /// copies.
@@ -301,19 +304,25 @@ impl<'a> Walker<'a, '_> {
                         if ff <= 0.0 || t.s.supply {
                             continue;
                         }
-                        let Ok(net) = u32::try_from(t.s.net.index()) else {
+                        let Ok(target_net) = u32::try_from(t.s.net.index()) else {
                             continue;
                         };
                         let tlayer = u32::try_from(lv.slot).unwrap_or(0);
                         if let Some(e) = entry_of(tlayer, t.s.rect, a0, a1, ff) {
-                            self.out.push((net, e));
+                            self.out.push((target_net, e));
                         }
                         if ff >= COUPLE_FF
                             && sig_src
                             && t.s.net != src.s.net
                             && let (Ok(sn), Some(e)) = (
                                 u32::try_from(src.s.net.index()),
-                                entry_of(u32::try_from(self.group.slot).unwrap_or(0), src.s.rect, a0, a1, ff),
+                                entry_of(
+                                    u32::try_from(self.group.slot).unwrap_or(0),
+                                    src.s.rect,
+                                    a0,
+                                    a1,
+                                    ff,
+                                ),
                             )
                         {
                             self.out.push((sn, e));
@@ -390,8 +399,7 @@ fn blocks_of(
             break;
         }
         let mut next: Vec<(i64, i64)> = Vec::new();
-        let mut it = parts.into_iter();
-        'parts: while let Some(mut part) = it.next() {
+        'parts: for mut part in parts {
             loop {
                 let Some(w2) = list.get(ptrs[ti]) else {
                     next.push(part);
@@ -453,153 +461,164 @@ fn blocks_of(
     blocks
 }
 
+/// The wires of `tree` that run `horiz` and are in the tracks `from..=to` of the grid with the
+/// first track at `base` and the pitch `pitch`, by track and in order along it. A wire is in
+/// every track from the one of its lower edge to the one of its upper edge (itself in the first,
+/// its copies in the others). `span` is the extent along the tracks that is wanted.
+fn track_lists<'a>(
+    tree: &'a RTree<Shape>,
+    horiz: bool,
+    span: (i64, i64),
+    grid: (i64, i64),
+    tracks: (i64, i64),
+) -> Vec<Vec<Wire<'a>>> {
+    let (base, pitch) = grid;
+    let (from, to) = tracks;
+    let low = if from <= 0 {
+        i64::MIN / 4
+    } else {
+        base + from * pitch
+    };
+    let high = base + (to + 1) * pitch;
+    let (along_x, along_y) = if horiz {
+        (span, (low, high))
+    } else {
+        ((low, high), span)
+    };
+    let query = AABB::from_corners([along_x.0, along_y.0], [along_x.1, along_y.1]);
+    let mut lists: Vec<Vec<Wire<'a>>> =
+        vec![Vec::new(); usize::try_from(to - from + 1).unwrap_or(0)];
+    for shape in tree.locate_in_envelope_intersecting(query) {
+        if is_horiz(shape.rect) != horiz {
+            continue;
+        }
+        let w = Wire::of(shape, horiz);
+        let (first, last) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
+        for tt in first.max(from)..=last.min(to) {
+            lists[usize::try_from(tt - from).unwrap_or(0)].push(w);
+        }
+    }
+    for list in &mut lists {
+        list.sort_by_key(Wire::key);
+    }
+    lists
+}
+
+/// The levels above a source track: the wires of the target layers at 0, +1, -1 ... tracks from
+/// the track whose base is the base of the source track (`buildDgContext`,
+/// `extCC.cpp:610-640`).
+fn levels_of<'a>(
+    group: &Group<'_>,
+    tech: &Tech,
+    index: &'a Index,
+    span: (i64, i64),
+    src_base: i64,
+) -> Vec<Level<'a>> {
+    tech.metals
+        .iter()
+        .copied()
+        .filter(|(k, _)| *k > group.metal && *k <= group.metal + LEVELS)
+        .map(|(metal, slot)| {
+            let mut level = Level {
+                metal,
+                slot,
+                wires: Default::default(),
+                cursor: [0; 7],
+            };
+            let pitch = tech.layers[slot].pitch;
+            if pitch > 0
+                && let Some(Some(tree)) = index.trees.get(slot)
+            {
+                let base = base_of(tech, slot, group.horiz);
+                let k0 = track_of(src_base, base, pitch);
+                let lists = track_lists(tree, group.horiz, span, (base, pitch), (k0 - 3, k0 + 3));
+                for (oi, o) in OFFSETS.iter().enumerate() {
+                    if let Some(list) = lists.get(usize::try_from(o + 3).unwrap_or(0)) {
+                        level.wires[oi].clone_from(list);
+                    }
+                }
+            }
+            level
+        })
+        .collect()
+}
+
 /// The diagonal entries of one source track.
 fn of_group(group: &Group<'_>, tech: &Tech, rules: &Rules, index: &Index) -> Vec<(u32, DiagEntry)> {
     let mut out = Vec::new();
-    let layer = &tech.layers[group.slot];
-    let pitch = layer.pitch;
+    let pitch = tech.layers[group.slot].pitch;
     if pitch <= 0 {
         return out;
     }
     let horiz = group.horiz;
-    let threshold = CC_MODEL * pitch;
     let base = base_of(tech, group.slot, horiz);
-    let t = group.track;
-    // The wires of the tracks on each side of the source track, by track distance.
+    let track = group.track;
+    let sources = || group.high.iter().chain(&group.low);
     let span = (
-        group
-            .high
-            .iter()
-            .chain(&group.low)
-            .map(|w| w.lo)
-            .min()
-            .unwrap_or(0),
-        group
-            .high
-            .iter()
-            .chain(&group.low)
-            .map(|w| w.hi)
-            .max()
-            .unwrap_or(0),
+        sources().map(|w| w.lo).min().unwrap_or(0),
+        sources().map(|w| w.hi).max().unwrap_or(0),
     );
-    let mut sides: Vec<Vec<Wire<'_>>> = vec![Vec::new(); 2 * CC_MODEL as usize + 1];
-    if let Some(Some(tree)) = index.trees.get(group.slot) {
-        let (lo_t, hi_t) = (t - CC_MODEL, t + CC_MODEL);
-        let a_lo = if lo_t <= 0 { i64::MIN / 4 } else { base + lo_t * pitch };
-        let a_hi = base + (hi_t + 1) * pitch;
-        let (x, y) = if horiz {
-            (span, (a_lo, a_hi))
-        } else {
-            ((a_lo, a_hi), span)
-        };
-        let q = AABB::from_corners([x.0, y.0], [x.1, y.1]);
-        for s in tree.locate_in_envelope_intersecting(q) {
-            if is_horiz(s.rect) != horiz {
-                continue;
-            }
-            // A wire is in every track from the one of its lower edge to the one of its upper
-            // edge (itself in the first, its copies in the others).
-            let w = Wire::of(s, horiz);
-            let (first, last) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
-            for tt in first.max(t - CC_MODEL)..=last.min(t + CC_MODEL) {
-                if tt != t {
-                    sides[usize::try_from(tt - t + CC_MODEL).unwrap_or(0)].push(w);
-                }
-            }
-        }
-        for v in &mut sides {
-            v.sort_by_key(Wire::key);
-        }
-    }
-    // Source wires the cover of the levels above.
-    let level_metals: Vec<(u8, usize)> = tech
-        .metals
-        .iter()
-        .copied()
-        .filter(|(k, _)| *k > group.metal && *k <= group.metal + LEVELS)
-        .collect();
-    // The context of the levels: the wires of the target layer at 0, +1, -1 ... tracks from the
-    // track whose base is the base of this track (`buildDgContext`, `extCC.cpp:610-640`).
-    let src_base = base + t * pitch;
-    let mut levels: Vec<Level<'_>> = Vec::new();
-    for &(km, kslot) in &level_metals {
-        let kl = &tech.layers[kslot];
-        let kp = kl.pitch;
-        let mut lv = Level {
-            metal: km,
-            slot: kslot,
-            wires: Default::default(),
-            cursor: [0; 7],
-        };
-        if kp > 0
-            && let Some(Some(tree)) = index.trees.get(kslot)
-        {
-            let kb = base_of(tech, kslot, horiz);
-            let k0 = track_of(src_base, kb, kp);
-            let a_lo = if k0 - 3 <= 0 { i64::MIN / 4 } else { kb + (k0 - 3) * kp };
-            let a_hi = kb + (k0 + 4) * kp;
-            let (x, y) = if horiz {
-                (span, (a_lo, a_hi))
-            } else {
-                ((a_lo, a_hi), span)
-            };
-            let q = AABB::from_corners([x.0, y.0], [x.1, y.1]);
-            for s in tree.locate_in_envelope_intersecting(q) {
-                if is_horiz(s.rect) != horiz {
-                    continue;
-                }
-                let w = Wire::of(s, horiz);
-                let (first, last) = (track_of(w.c0, kb, kp), track_of(w.c1, kb, kp));
-                for (oi, o) in OFFSETS.iter().enumerate() {
-                    if (first..=last).contains(&(k0 + o)) {
-                        lv.wires[oi].push(w);
-                    }
-                }
-            }
-            for v in &mut lv.wires {
-                v.sort_by_key(Wire::key);
-            }
-        }
-        levels.push(lv);
-    }
+    // The wires of the tracks on each side of the source track, by track distance.
+    let sides = index
+        .trees
+        .get(group.slot)
+        .and_then(Option::as_ref)
+        .map_or_else(
+            || vec![Vec::new(); usize::try_from(2 * CC_MODEL + 1).unwrap_or(0)],
+            |tree| {
+                track_lists(
+                    tree,
+                    horiz,
+                    span,
+                    (base, pitch),
+                    (track - CC_MODEL, track + CC_MODEL),
+                )
+            },
+        );
+    let mut levels = levels_of(group, tech, index, span, base + track * pitch);
     for pass in 0..2 {
         let high = pass == 0;
         for lv in &mut levels {
             lv.cursor = [0; 7];
         }
-        // The tracks of the pass: the nearest first.
-        let tracks: Vec<&[Wire<'_>]> = (1..=CC_MODEL)
-            .map(|d| {
-                let i = if high { CC_MODEL + d } else { CC_MODEL - d };
-                sides[usize::try_from(i).unwrap_or(0)].as_slice()
-            })
+        // The tracks of the pass: the nearest first. The track of the source is the middle of
+        // `sides` (its own wires are not neighbours of themselves).
+        let middle = usize::try_from(CC_MODEL).unwrap_or(0);
+        let tracks: Vec<&[Wire<'_>]> = (1..=middle)
+            .map(|d| sides[if high { middle + d } else { middle - d }].as_slice())
             .collect();
         let mut ptrs = vec![0usize; tracks.len()];
         for src in if high { &group.high } else { &group.low } {
-            let blocks = blocks_of(src, high, &tracks, &mut ptrs, threshold);
-            let blocks: Vec<Block> = if high {
-                blocks
-            } else {
-                // The reversed pass measures only the parts with no wire below.
-                blocks.into_iter().filter(|b| b.target_supply.is_none()).collect()
-            };
+            let blocks = blocks_of(src, high, &tracks, &mut ptrs, CC_MODEL * pitch);
+            // The reversed pass measures only the parts with no wire below.
+            let blocks: Vec<Block> = blocks
+                .into_iter()
+                .filter(|b| high || b.target_supply.is_none())
+                .collect();
             if blocks.is_empty() {
                 continue;
             }
-            let covers: Vec<Vec<(Dbu, Dbu)>> = level_metals
+            let covers: Vec<Vec<(Dbu, Dbu)>> = levels
                 .iter()
-                .map(|&(_, kslot)| {
-                    cover_runs(tech, index, kslot, horiz, (src.lo, src.hi), (src.c0, src.c1))
+                .map(|lv| {
+                    cover_runs(
+                        tech,
+                        index,
+                        lv.slot,
+                        horiz,
+                        (src.lo, src.hi),
+                        (src.c0, src.c1),
+                    )
                 })
                 .collect();
-            let mut w = Walker {
+            let mut walker = Walker {
                 rules,
                 group,
                 levels: &mut levels,
                 out: &mut out,
             };
             for b in &blocks {
-                w.measure(src, &covers, b);
+                walker.measure(src, &covers, b);
             }
         }
     }
@@ -621,7 +640,6 @@ pub(crate) fn pass(
     }
     // The tracks of every metal: the wires that run the same way and have the lower edge in
     // the same track of the layer.
-    type Lists<'a> = (Vec<Wire<'a>>, Vec<Wire<'a>>);
     let mut tracks: BTreeMap<(usize, bool, i64), Lists<'_>> = BTreeMap::new();
     let mut metal_of: BTreeMap<usize, u8> = BTreeMap::new();
     for &(metal, slot) in &tech.metals {
@@ -633,9 +651,9 @@ pub(crate) fn pass(
             continue;
         };
         metal_of.insert(slot, metal);
-        for s in tree.iter() {
-            let horiz = is_horiz(s.rect);
-            let w = Wire::of(s, horiz);
+        for shape in tree {
+            let horiz = is_horiz(shape.rect);
+            let w = Wire::of(shape, horiz);
             let base = base_of(tech, slot, horiz);
             let (lower, upper) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
             tracks.entry((slot, horiz, upper)).or_default().0.push(w);

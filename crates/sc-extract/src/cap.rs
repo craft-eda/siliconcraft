@@ -398,8 +398,14 @@ fn cut_wire(
         for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m != metal) {
             let key = if m < metal { u8::MAX - m } else { m };
             let list = if m < metal { &mut lbelow } else { &mut labove };
-            for (r0, r1) in cover_runs(tech, index, slot, horiz, (i64::from(n0), i64::from(n1)), n.own)
-            {
+            for (r0, r1) in cover_runs(
+                tech,
+                index,
+                slot,
+                horiz,
+                (i64::from(n0), i64::from(n1)),
+                n.own,
+            ) {
                 list.push((r0, r1, key));
             }
         }
