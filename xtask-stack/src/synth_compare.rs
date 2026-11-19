@@ -72,7 +72,8 @@ impl RefKind {
                 format!("ORFS synthesis (stage 1_synth, abc_speed.script) of {pin}")
             }
             (RefKind::Orfs, None) => "ORFS synthesis (stage 1_synth, abc_speed.script)".to_owned(),
-            (RefKind::AbcSpeed, _) => ABC_SPEED_LABEL.to_owned(),
+            (RefKind::AbcSpeed, Some(pin)) => format!("{ABC_SPEED_LABEL} of {pin}"),
+            (RefKind::AbcSpeed, None) => ABC_SPEED_LABEL.to_owned(),
         }
     }
 }
@@ -118,10 +119,16 @@ const ABC_SPEED_CAVEATS: &[&str] = &[
      number is written into the file for each run. It is not the ORFS synthesis stage: the \
      Yosys steps, the constraint file of ABC and the flow around it are those of the Yosys \
      reference.",
+    "In the pinned ABC `&nf -D` does not change the mapping (the same gates at every target, \
+     the same cell count at 8.45 and 13 ns on ibex.minimal); only `upsize` and `dnsize` use the \
+     target. The `-D` on `&nf` is kept and has no effect there, so the mapping of this reference \
+     is the same at every period and the period reaches only the sizing. The Yosys reference \
+     has the same property: its cell count is constant over the sweep of ibex.minimal.",
     "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, \
      fanout-of-4 load) and the reference script under its own constraint file (driving cell and \
      load of the library entry); both netlists are timed under the second, with io delays 0.",
-    "abc_speed.script ends in `buffer -c; upsize -c; dnsize -c`, so ABC buffers and sizes the \
+    "abc_speed.script ends in `buffer -c; topo; stime -c; upsize -D <p> -c; dnsize -D <p> -c` \
+     (`<p>` the target period), so ABC buffers and sizes the \
      reference netlist; ours has the buffer trees of opt.buffer and the copies of modules. The \
      area of both counts every module instance. The reference has no mapped netlist before \
      buffering (`map_netlist` is absent): that run cuts the default ABC script, not this one.",
@@ -908,12 +915,12 @@ fn reference_key(
     // reference the script with its `-script` call and the edited ABC script, which holds the
     // period.
     let script_text = if env.o.reference == RefKind::AbcSpeed {
-        let abc_script = speed_script(target_ps)?;
         tools = format!("abc-speed {tools} {}", cache::pin(&orfs_dir()?));
-        format!(
-            "{}\n{abc_script}",
-            crate::ref_synth::with_abc_script_file(&p.script, &dir.join("abc_speed.script"))?
-        )
+        abc_speed_key_text(
+            &p.script,
+            &dir.join("abc_speed.script"),
+            &speed_script(target_ps)?,
+        )?
     } else {
         format!(
             "{}\n{}",
@@ -929,6 +936,15 @@ fn reference_key(
         liberty: cache::files_hash(&libs)?,
         judge: crate::place_eval::sha256_hex(judged.as_bytes()),
     })
+}
+
+/// The script text of the key of the ABC speed reference: the filled Yosys script with its
+/// `-script` call, and the text of the edited ABC script, which holds the period.
+fn abc_speed_key_text(yosys_script: &str, abc_file: &Path, abc_script: &str) -> Result<String> {
+    Ok(format!(
+        "{}\n{abc_script}",
+        crate::ref_synth::with_abc_script_file(yosys_script, abc_file)?
+    ))
 }
 
 /// The edited `abc_speed.script` of the pinned ORFS flow scripts at `target_ps`.
@@ -1457,13 +1473,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         crate::benchmarks::require_recordable(root)?;
     }
     let orfs = match o.reference {
-        RefKind::Orfs => Some(cache::pin(&orfs_dir()?)),
+        // The ABC speed script is read from the pinned flow scripts; a missing SC_ORFS is an
+        // error.
+        RefKind::Orfs | RefKind::AbcSpeed => Some(cache::pin(&orfs_dir()?)),
         RefKind::Yosys => None,
-        RefKind::AbcSpeed => {
-            // The script is read from the pinned flow scripts; a missing SC_ORFS is an error now.
-            orfs_dir()?;
-            None
-        }
     };
     if o.reference == RefKind::Orfs && o.sweep.is_some() {
         bail!(
@@ -1852,6 +1865,11 @@ mod tests {
         assert!(l.contains("ABC speed script with the target period"), "{l}");
         assert!(!l.contains("ORFS") && !l.contains("Yosys+ABC"), "{l}");
         assert_ne!(l, RefKind::Yosys.label(None));
+        let p = RefKind::AbcSpeed.label(Some("/nix/store/abc-source"));
+        assert!(
+            p.contains("/nix/store/abc-source") && p.starts_with(&l),
+            "{p}"
+        );
         assert_ne!(l, RefKind::Orfs.label(None));
         let c = RefKind::AbcSpeed.caveats().join("\n");
         for must in [
@@ -1861,6 +1879,8 @@ mod tests {
             "dnsize",
             "{D}",
             "not the ORFS synthesis stage",
+            "does not change the mapping",
+            "stime -c; upsize -D <p> -c; dnsize -D <p> -c",
         ] {
             assert!(c.contains(must), "{must}");
         }
@@ -1871,16 +1891,25 @@ mod tests {
     fn the_abc_speed_key_covers_the_script_text_and_the_period() {
         let dir = Path::new("/run/d");
         let root = Path::new("/root");
+        let file = dir.join("abc_speed.script");
+        let yosys = "read_liberty x\nabc -D 5000 -constr c -liberty l\nopt_clean\n";
         let src = "&nf\nupsize\ndnsize\n";
         let hash = |abc: &str| {
-            cache::script_hash(&format!("abc -D 5000\n{abc}"), "c", &[], root, dir).unwrap()
+            let text = abc_speed_key_text(yosys, &file, abc).unwrap();
+            cache::script_hash(&text, "c", &[], root, dir).unwrap()
         };
         let a = crate::ref_synth::abc_speed_script(src, 5000).unwrap();
         let b = crate::ref_synth::abc_speed_script(src, 4500).unwrap();
         let c =
             crate::ref_synth::abc_speed_script(&src.replace("dnsize", "dnsize -c"), 5000).unwrap();
+        // The text of the key holds the edited ABC script and the `-script` call.
+        let text = abc_speed_key_text(yosys, &file, &a).unwrap();
+        assert!(
+            text.contains(&a) && text.contains("-script /run/d/abc_speed.script"),
+            "{text}"
+        );
         assert_eq!(hash(&a), hash(&a));
-        assert_ne!(hash(&a), hash(&b), "the period");
+        assert_ne!(hash(&a), hash(&b), "the period in the ABC script");
         assert_ne!(hash(&a), hash(&c), "the script text");
     }
 
