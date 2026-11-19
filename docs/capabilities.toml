@@ -123,7 +123,7 @@ need = "Read cell timing, power and function"
 reference = "OpenSTA liberty reader"
 status = "done"
 issues = [46]
-note = "sc-io `liberty/`; construct inventory and coverage page"
+note = "sc-io `liberty/`; construct inventory and coverage page; the reader keeps leakage and internal power, the compiled library does not yet"
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"
