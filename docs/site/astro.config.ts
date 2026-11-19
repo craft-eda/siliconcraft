@@ -272,6 +272,11 @@ export default defineConfig({
               ],
             },
             {
+              label: "Power",
+              collapsed: true,
+              items: ["design/power", "design/power/power-analysis"],
+            },
+            {
               label: "Equivalence",
               collapsed: true,
               items: [{ autogenerate: { directory: "design/equivalence-check" } }],

@@ -2833,7 +2833,6 @@ note = "The hypervolume of a front against a reference point."
 # Power
 
 [najm-transition-density]
-uncited = true
 authors = ["Farid N. Najm"]
 title = "Transition density: a new measure of activity in digital circuits"
 venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
@@ -2844,7 +2843,6 @@ doi = "10.1109/43.205010"
 note = "The transition density of a Boolean function: the sum over the inputs of the probability of the Boolean difference times the density of the input, for independent inputs."
 
 [ghosh-switching-activity]
-uncited = true
 authors = ["Abhijit Ghosh", "Srinivas Devadas", "Kurt Keutzer", "Jacob White"]
 title = "Estimation of Average Switching Activity in Combinational and Sequential Circuits"
 venue = "29th ACM/IEEE Design Automation Conference"
@@ -2854,7 +2852,6 @@ doi = "10.1109/DAC.1992.227826"
 note = "Switching rates of flip-flop outputs in sequential circuits under random input sequences."
 
 [monteiro-devadas-sequential]
-uncited = true
 authors = ["José Monteiro", "Srinivas Devadas", "Bill Lin"]
 title = "A Methodology for Efficient Estimation of Switching Activity in Sequential Logic Circuits"
 venue = "31st ACM/IEEE Design Automation Conference"
@@ -2864,7 +2861,6 @@ doi = "10.1145/196244.196252"
 note = "The state probabilities of a sequential circuit as the solution of P = F(P) under independent state lines, by Newton-Raphson."
 
 [tsui-pedram-despain-fsm]
-uncited = true
 authors = ["Chi-Ying Tsui", "Massoud Pedram", "Alvin M. Despain"]
 title = "Exact and Approximate Methods for Calculating Signal and Transition Probabilities in FSMs"
 venue = "31st ACM/IEEE Design Automation Conference"
@@ -2874,7 +2870,6 @@ doi = "10.1145/196244.196255"
 note = "The state probabilities of a finite state machine, by Picard-Peano iteration of P = F(P) and by unrolling the next-state logic."
 
 [najm-goel-hajj-sequential]
-uncited = true
 authors = ["Farid N. Najm", "Shashank Goel", "Ibrahim N. Hajj"]
 title = "Power Estimation in Sequential Circuits"
 venue = "32nd ACM/IEEE Design Automation Conference"
@@ -2884,7 +2879,6 @@ doi = "10.1145/217474.217602"
 note = "Summary of the state probability system P = F(P) and its solutions in the two 1994 papers, and the density of a signal per cycle as P(x(k) differs from x(k-1))."
 
 [mann-mean-value]
-uncited = true
 authors = ["W. Robert Mann"]
 title = "Mean value methods in iteration"
 venue = "Proceedings of the American Mathematical Society"
@@ -2895,7 +2889,6 @@ doi = "10.1090/S0002-9939-1953-0054846-3"
 note = "Iteration with the mean of the old value and the value of the map, which has the same fixed points as the map."
 
 [opensta-commands]
-uncited = true
 title = "Commands"
 publisher = "OpenSTA documentation"
 url = "https://github.com/parallaxsw/OpenSTA/blob/b3e1b3989809e1c70f265a9e7be33438c3ebf8bf/doc/Commands.md"

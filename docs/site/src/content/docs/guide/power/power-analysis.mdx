@@ -1,30 +1,163 @@
 ---
 title: Power analysis
 description: Leakage, internal and switching power, and activity.
+requires: getting-started
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Power analysis needs power models in the library and the switching activity of the nets.
+Power analysis needs power models in the library and the switching activity of the nets. `power.report` combines them for the committed design. Why it computes what it does is on the [power analysis](/design/power/power-analysis/) design page.
+
+The examples on this page use the library `out/hd.sclib` and the netlist and constraints of [Getting started](/guide/getting-started/). Run every command from the repository root.
 
 ## Power models in the library
 
-<GuideSection id="power-models-in-the-library">
-Leakage and internal power data of cells.
+<GuideSection id="power-models-in-the-library" written>
+The power data comes from the Liberty file. `lib build` compiles it with the timing data, so there is no option to set: the library holds the leakage of each cell, the energy tables of its pins and the supply voltage `nom_voltage`.
+
+Check three things before you trust a power number:
+
+- The Liberty file has `nom_voltage`. Without it `power.report` refuses to run, because it does not guess a voltage.
+- The file has `internal_power` groups for the cells that switch. A cell without them has no internal power.
+- The file is the corner you want. Power follows the library of the scenario, so a slow corner and a fast corner give different leakage and energy.
+
+Cells that have only a LEF view, such as fill and tap cells, have no power. The report leaves them out and says how many.
+
+The Liberty reader and the library build keep the power data as the [Liberty format](/formats/liberty/) page describes.
 </GuideSection>
 
 ## Activity
 
-<GuideSection id="activity">
-Switching activity from the user, vectors or defaults.
+<GuideSection id="activity" written>
+Activity is how often a net toggles and how often it is 1. `power.report` finds it for every net from three sources:
+
+- **Defaults.** An input port with no value of its own toggles `power.input_activity` times per cycle of the fastest clock (0.1) and is 1 for the share `power.input_duty` of the time (0.5). Change them with `--set power.input_activity=0.2`.
+- **Clocks.** The clocks of the constraints toggle twice per period. Buffers and clock gates that follow the source pass the clock on by their functions.
+- **Propagation.** Every other net takes its activity from the functions of the cells and the activity of their inputs. A register output follows its data and clock.
+
+For the nets you know, give the activity yourself with the `activity` parameter. A value replaces what propagation finds for that net, and the nets behind it use it. `density` is the toggles per ns and `prob` the probability that the net is 1:
+
+```toml write title="out/power-user.toml"
+[knobs.diag.policy]
+TIM0303 = "allow"
+TIM0304 = "allow"
+TIM0711 = "allow"
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "power"
+command = "power.report"
+params = { activity = [{ net = "d[0]", density = 0.0, prob = 0.5 }] }
+```
+
+A clock gate with a test enable that nothing drives takes the input default for it, and that keeps the gated clock running half the time. If the test enable is off in operation, give it `density = 0.0` and `prob = 0.0`. A note counts the gates that took the default.
+
+The [command reference](/reference/commands/power-report/) lists the parameters.
 </GuideSection>
 
 ## Power estimation
 
-<GuideSection id="power-estimation">
-Estimating power in the flow.
+<GuideSection id="power-estimation" written>
+Run `power.report` on a design with a library, a netlist and constraints. It ignores `timing.buffered`, so it reports the power of the real nets, and it changes nothing in the design.
+
+```sh run
+target/debug/sc run out/power-user.toml --run-dir out/power-user --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ constraints
+✓ power
+note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
+note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
+note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
+note[PWR0001]: 3 of 26 nets (11.5 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 3, clock 1, propagated 21, user 1; 17 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
+{
+  "activity_share": {
+    "default": 0.11538461538461538,
+    "clock": 0.038461538461538464,
+    "propagated": 0.8076923076923077,
+    "user": 0.038461538461538464
+  },
+  "scenarios": [
+    {
+      "scenario": "default",
+      "groups": [
+        {
+          "group": "clock network",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        },
+        {
+          "group": "registers",
+          "leakage_nw": 0.0337545,
+          "internal_nw": 169524.22253810434,
+          "switching_nw": 5634.360000000001,
+          "total_nw": 175158.61629260436
+        },
+        {
+          "group": "combinational",
+          "leakage_nw": 0.04540215795000001,
+          "internal_nw": 5339.1542262554485,
+          "switching_nw": 3698.6220000000003,
+          "total_nw": 9037.8216284134
+        },
+        {
+          "group": "macros",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        },
+        {
+          "group": "I/O",
+          "leakage_nw": 0.0,
+          "internal_nw": 0.0,
+          "switching_nw": 0.0,
+          "total_nw": 0.0
+        }
+      ],
+      "total": {
+        "leakage_nw": 0.07915665795000001,
+        "internal_nw": 174863.3767643598,
+        "switching_nw": 9332.982,
+        "total_nw": 184196.43792101773
+      },
+      "instances": []
+    }
+  ]
+}
+```
+
+Read the result from the top:
+
+- `activity_share` says where the activities came from. A large `default` share means the inputs, not the design, decide the result. Give the activity of the main inputs, or check that the constraints define the clocks.
+- `groups` has the leakage, internal and switching power of the clock network, the registers, the combinational cells, the macros and the I/O cells, in nW. `total` is their sum. The clock network is usually the largest part of a design with many registers.
+- The notes name what was assumed and give counts. Read them before you compare two numbers.
+
+To see where the power goes, set `per_instance = true`. The result then lists every instance of a library cell in instance order, and the list grows with the design. A design with more than one scenario reports each one, or only the one that `scenario` names.
+
+The power is for the activity of the inputs you gave, under independent inputs. The [design page](/design/power/power-analysis/) says how close this is to a reference tool, and what the method leaves out.
 </GuideSection>
 
 ## Power in optimisation moves
