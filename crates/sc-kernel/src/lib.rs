@@ -3,7 +3,7 @@
 //! - Jobs and pools: [`Job`] carries the work budget, progress and cancellation; [`pool()`]
 //!   and [`run_at()`] build and use thread pools.
 //! - Deterministic building blocks: [`try_map`], [`try_map_deps`], [`for_chunks_mut`], [`tree_reduce`], [`exclusive_scan`],
-//!   [`sort_by`], [`csr_from_pairs`], [`csr_by_rows`], [`compact`], [`cost_ranges`], [`levels()`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
+//!   [`sort_by`], [`csr_from_pairs`], [`csr_by_rows`], [`compact`], [`cost_ranges`], [`levels()`], [`cyclic_components`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
 //!   and the counter-based [`Rng`].
 //! - Views: [`View`] exports a snapshot as arrays cut to what one kernel needs.
 //! - Backends: [`Backend`] and [`select_backend`] choose the implementation per kernel.
@@ -54,6 +54,7 @@ pub mod reduce;
 pub mod rng;
 pub mod rows;
 pub mod scan;
+pub mod scc;
 pub mod sort;
 #[cfg(test)]
 mod testing;
@@ -80,6 +81,7 @@ pub use rows::{
 pub use sc_api::event::TaskKey;
 pub use sc_db::Csr;
 pub use scan::exclusive_scan;
+pub use scc::{Cyclic, cyclic_components, tarjan};
 pub use sort::{sort_by, sort_by_key};
 pub use view::{Chunked, View};
 pub use waves::{BATCH_CHUNKS_PER_THREAD, WaveStats, Waves, run_waves};
