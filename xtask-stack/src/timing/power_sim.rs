@@ -6,8 +6,11 @@
 //! difference to the propagated activity is the error of the method alone (reconvergence, the
 //! loops of the registers, the register rule), not of a workload.
 //!
-//! - **Simulator.** `iverilog` with the functional Verilog models of the cells, zero delay. The
-//!   testbench is generated here from the netlist, from nothing else.
+//! - **Simulator.** `iverilog` with the functional Verilog models of the cells, zero delay but
+//!   for one time unit at the output of each sequential primitive (`-DUNIT_DELAY=#1`). The
+//!   outputs of the flops then change one unit after the clock edge, so what a flop captures
+//!   does not depend on the order in which the simulator runs the events of the clock paths.
+//!   The testbench is generated here from the netlist, from nothing else.
 //! - **Stimulus.** Every input bit is a two-state Markov chain that flips with the probability
 //!   `q` at each active edge, so its duty is 0.5 and its change rate `q` per cycle. The bits
 //!   come from a fixed `splitmix64` stream. The values of all bits of all cycles are written
@@ -20,7 +23,8 @@
 //!   and counts the change, and counts the cycles at 1. This is the measure of a cycle-based
 //!   zero-delay replay: a net that glitches within a cycle and comes back counts nothing. The
 //!   work is proportional to the changes: an always block per net lists the net when it
-//!   changes, and the sample visits the listed nets only.
+//!   changes, and the sample visits the listed nets only. A net that is not 0 or 1 at a sample
+//!   (or at the end of a batch) is counted, and a run with such a value fails.
 //! - **Clock nets.** The nets of the clock network (found from the structure: the clock port
 //!   and what its buffers and clock gates drive) are low at the sample, so they are counted by
 //!   their rising edges instead. One pulse per cycle is a density of two toggles per cycle and
@@ -32,7 +36,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -47,6 +51,13 @@ pub const RESET_CYCLES: u32 = 4;
 
 /// Time units of a clock period in the testbench; the sample is at 4, the rising edge at 5.
 const PERIOD: u32 = 10;
+
+/// The delay of a sequential primitive of the models: the output changes one time unit after
+/// its clock, so the captures of one edge all see the values from before the edge.
+pub const UNIT_DELAY_DEFINE: &str = "-DUNIT_DELAY=#1";
+
+/// The wall time limit of the compile and of the simulation, each.
+pub const TOOL_LIMIT: Duration = Duration::from_mins(30);
 
 /// What one run simulates.
 #[derive(Debug, Clone, Copy)]
@@ -403,7 +414,7 @@ pub fn testbench(s: &Spec<'_>) -> String {
         "  reg clk;\n  reg [NIN-1:0] stim [0:{}];\n  reg [NIN-1:0] in;\n  \
          reg va [0:ND];\n  reg pv [0:ND];\n  reg fl [0:ND];\n  \
          integer lst [0:ND];\n  integer chg [0:ND];\n  integer one [0:ND];\n  \
-         integer since [0:ND];\n  integer pul [0:NC];\n  integer nl, c, b, j, k, fd, xn;",
+         integer since [0:ND];\n  integer pul [0:NC];\n  integer nl, c, b, j, k, fd, xn, xs;",
         p.total()
     );
     // The connections of the inputs: a scalar by its bit of `in`, a vector as a concatenation
@@ -462,6 +473,7 @@ pub fn testbench(s: &Spec<'_>) -> String {
         t,
         "  task sample(input integer cyc);\n    integer i, n;\n    begin\n      \
          for (i = 0; i < nl; i = i + 1) begin\n        n = lst[i]; fl[n] = 1'b0;\n        \
+         if (va[n] !== 1'b0 && va[n] !== 1'b1) xs = xs + 1;\n        \
          if (va[n] !== pv[n]) begin\n          chg[n] = chg[n] + 1;\n          \
          if (pv[n] === 1'b1) one[n] = one[n] + (cyc - since[n]);\n          \
          since[n] = cyc; pv[n] = va[n];\n        end\n      end\n      nl = 0;\n    end\n  \
@@ -473,6 +485,7 @@ pub fn testbench(s: &Spec<'_>) -> String {
         "  task dump(input integer batch, input integer end_cyc);\n    begin\n      \
          $fwrite(fd, \"B %0d\\n\", batch);\n      \
          for (k = 0; k < ND; k = k + 1) begin\n        \
+         if (pv[k] !== 1'b0 && pv[k] !== 1'b1) xs = xs + 1;\n        \
          if (pv[k] === 1'b1) one[k] = one[k] + (end_cyc - since[k]);\n        \
          since[k] = end_cyc;\n        $fwrite(fd, \"D %0d %0d\\n\", chg[k], one[k]);\n        \
          chg[k] = 0; one[k] = 0;\n      end\n      \
@@ -482,7 +495,7 @@ pub fn testbench(s: &Spec<'_>) -> String {
     let _ = writeln!(
         t,
         "  initial begin\n    fd = $fopen(\"{COUNTS_FILE}\", \"w\");\n    \
-         $readmemh(\"{STIM_FILE}\", stim);\n    clk = 1'b0;\n    in = stim[0];\n    nl = 0;\n    \
+         $readmemh(\"{STIM_FILE}\", stim);\n    clk = 1'b0;\n    in = stim[0];\n    nl = 0;\n    xs = 0;\n    \
          for (k = 0; k < ND; k = k + 1) fl[k] = 1'b0;\n    \
          for (k = 0; k < NC; k = k + 1) pul[k] = 0;\n    \
          for (c = 0; c < {total}; c = c + 1) begin\n      #{pre} ;\n      \
@@ -491,7 +504,8 @@ pub fn testbench(s: &Spec<'_>) -> String {
          if ((c - WARM) % BATCH == BATCH - 1) begin\n          \
          dump((c - WARM) / BATCH, c - WARM + 1);\n        end\n      end\n      \
          #{rise} clk = 1'b1;\n      in <= stim[c + 1];\n      #{fall} clk = 1'b0;\n    end\n    \
-         $fwrite(fd, \"END\\n\");\n    $fclose(fd);\n    $finish;\n  end\nendmodule",
+         $fwrite(fd, \"XS %0d\\n\", xs);\n    \
+         $fwrite(fd, \"END\\n\");\n    $fclose(fd);\n    $finish(0);\n  end\nendmodule",
         total = p.total(),
         pre = PERIOD / 2 - 1,
         rise = 1,
@@ -518,6 +532,8 @@ pub struct Counts {
     /// The data nets still unknown at the start of the counting: the count and the first
     /// indices.
     pub unknown: (u32, Vec<usize>),
+    /// The values that were not 0 or 1 at a sample or at the end of a batch of the counting.
+    pub unknown_counted: u32,
 }
 
 /// Reads the counts file of `nd` data nets and `nc` clock nets.
@@ -528,6 +544,7 @@ pub fn parse_counts(text: &str, nd: usize, nc: usize) -> Result<Counts> {
     let mut out = Counts::default();
     let mut cur: Option<Batch> = None;
     let mut ended = false;
+    let mut xs: Option<u32> = None;
     for l in text.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
         let num =
@@ -535,6 +552,7 @@ pub fn parse_counts(text: &str, nd: usize, nc: usize) -> Result<Counts> {
         match w.as_slice() {
             ["X", n] => out.unknown.0 = num(n)?,
             ["XN", k] => out.unknown.1.push(num(k)? as usize),
+            ["XS", n] => xs = Some(num(n)?),
             ["B", _] => {
                 out.batches.extend(cur.take());
                 cur = Some(Batch::default());
@@ -557,6 +575,7 @@ pub fn parse_counts(text: &str, nd: usize, nc: usize) -> Result<Counts> {
     if !ended {
         bail!("the counts end without END: the simulation did not finish");
     }
+    out.unknown_counted = xs.context("the counts have no XS line")?;
     for (i, b) in out.batches.iter().enumerate() {
         if b.changes.len() != nd || b.ones.len() != nd || b.pulses.len() != nc {
             bail!(
@@ -567,6 +586,42 @@ pub fn parse_counts(text: &str, nd: usize, nc: usize) -> Result<Counts> {
         }
     }
     Ok(out)
+}
+
+/// Runs `cmd` with its output in `log`, killed after `limit`. Returns whether it exited with
+/// success and its output.
+///
+/// # Errors
+/// The tool cannot start, or it ran past the limit.
+fn run_limited(
+    mut cmd: Command,
+    log: &Path,
+    limit: Duration,
+    what: &str,
+) -> Result<(bool, String)> {
+    let file =
+        std::fs::File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(file.try_clone()?))
+        .stderr(Stdio::from(file))
+        .spawn()
+        .with_context(|| format!("cannot run {what}"))?;
+    #[allow(clippy::disallowed_methods, reason = "a time limit, not a result")]
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() >= limit {
+            child.kill()?;
+            child.wait()?;
+            bail!("{what} ran longer than {limit:?} and was killed");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let text = String::from_utf8_lossy(&std::fs::read(log)?).into_owned();
+    Ok((status.success(), text))
 }
 
 /// What a run took.
@@ -673,29 +728,18 @@ pub fn run(
     std::fs::write(dir.join("tb.v"), testbench(spec))?;
     #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
     let t0 = Instant::now();
-    let out = Command::new(iverilog.join("bin/iverilog"))
-        .current_dir(dir)
-        .args(["-g2012", "-DUNIT_DELAY=", "-I"])
+    let mut cmd = Command::new(iverilog.join("bin/iverilog"));
+    cmd.current_dir(dir)
+        .args(["-g2012", UNIT_DELAY_DEFINE, "-I"])
         .arg(include)
         .args(["-o", "sim.vvp", "tb.v"])
         .arg(netlist)
-        .args(models)
-        .output()
-        .context("cannot run iverilog")?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    std::fs::write(dir.join("iverilog.log"), &text)?;
-    if !out.status.success() || !text.trim().is_empty() {
+        .args(models);
+    let (ok, text) = run_limited(cmd, &dir.join("iverilog.log"), TOOL_LIMIT, "iverilog")?;
+    if !ok || !text.trim().is_empty() {
         bail!(
             "iverilog printed {} (see {}):\n{}",
-            if out.status.success() {
-                "warnings"
-            } else {
-                "errors"
-            },
+            if ok { "warnings" } else { "errors" },
             dir.join("iverilog.log").display(),
             text.lines().take(10).collect::<Vec<_>>().join("\n")
         );
@@ -703,27 +747,30 @@ pub fn run(
     let compile = t0.elapsed();
     #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
     let t1 = Instant::now();
-    let out = Command::new(iverilog.join("bin/vvp"))
-        .current_dir(dir)
-        .arg("sim.vvp")
-        .output()
-        .context("cannot run vvp")?;
+    let mut cmd = Command::new(iverilog.join("bin/vvp"));
+    cmd.current_dir(dir).arg("sim.vvp");
+    let (ok, text) = run_limited(cmd, &dir.join("vvp.log"), TOOL_LIMIT, "vvp")?;
     let simulate = t1.elapsed();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    std::fs::write(dir.join("vvp.log"), &text)?;
-    if !out.status.success() {
+    if !ok || !text.trim().is_empty() {
         bail!(
-            "vvp exited with {} (see {}/vvp.log)",
-            out.status,
-            dir.display()
+            "vvp {} (see {}):\n{}",
+            if ok {
+                "printed output, which a clean run does not"
+            } else {
+                "failed"
+            },
+            dir.join("vvp.log").display(),
+            text.lines().take(10).collect::<Vec<_>>().join("\n")
         );
     }
     let counts = std::fs::read_to_string(dir.join(COUNTS_FILE)).context("no counts file")?;
     let counts = parse_counts(&counts, spec.data.len(), spec.clocks.len())?;
+    if counts.unknown_counted > 0 {
+        bail!(
+            "{} values were not 0 or 1 at a sample or at the end of a batch of the counting",
+            counts.unknown_counted
+        );
+    }
     Ok((counts, Timing { compile, simulate }))
 }
 
@@ -889,14 +936,17 @@ mod tests {
 
     #[test]
     fn the_counts_are_read_by_batch_and_an_unfinished_run_is_refused() {
-        let text = "X 0\nB 0\nD 2 3\nD 0 1\nP 4\nB 1\nD 1 1\nD 5 6\nP 7\nEND\n";
+        let text = "X 0\nB 0\nD 2 3\nD 0 1\nP 4\nB 1\nD 1 1\nD 5 6\nP 7\nXS 2\nEND\n";
         let c = parse_counts(text, 2, 1).unwrap();
+        assert_eq!(c.unknown_counted, 2);
         assert_eq!(c.batches.len(), 2);
         assert_eq!(c.batches[0].changes, [2, 0]);
         assert_eq!(c.batches[0].ones, [3, 1]);
         assert_eq!(c.batches[1].pulses, [7]);
         let e = parse_counts(&text.replace("END\n", ""), 2, 1).unwrap_err();
         assert!(e.to_string().contains("without END"), "{e}");
+        let e = parse_counts(&text.replace("XS 2\n", ""), 2, 1).unwrap_err();
+        assert!(e.to_string().contains("no XS line"), "{e}");
         let e = parse_counts(text, 3, 1).unwrap_err();
         assert!(
             e.to_string()
@@ -917,6 +967,7 @@ mod tests {
             reads: Vec::new(),
             function: None,
             depth: 0,
+            driver_pin: None,
         }
     }
 
@@ -983,6 +1034,51 @@ mod tests {
         );
         assert!(t.contains("for (c = 0; c < 13; c = c + 1)"), "{t}");
         assert!(t.contains("if (c == WARM - 1) start_counting;"), "{t}");
+        // An unknown value at a sample and at the end of a batch is counted and written.
+        assert!(
+            t.contains("if (va[n] !== 1'b0 && va[n] !== 1'b1) xs = xs + 1;"),
+            "{t}"
+        );
+        assert!(
+            t.contains("if (pv[k] !== 1'b0 && pv[k] !== 1'b1) xs = xs + 1;"),
+            "{t}"
+        );
+        assert!(t.contains("$fwrite(fd, \"XS %0d\\n\", xs);"), "{t}");
+    }
+
+    #[test]
+    fn the_flops_of_the_models_are_delayed_so_that_the_captures_do_not_race() {
+        assert_eq!(UNIT_DELAY_DEFINE, "-DUNIT_DELAY=#1");
+    }
+
+    #[test]
+    fn a_tool_that_runs_past_its_limit_is_killed_and_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let e = run_limited(
+            cmd,
+            &dir.path().join("l.log"),
+            Duration::from_millis(300),
+            "sleeper",
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("sleeper ran longer than 300ms and was killed"),
+            "{e}"
+        );
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo hello; exit 3"]);
+        let (ok, text) = run_limited(
+            cmd,
+            &dir.path().join("l2.log"),
+            Duration::from_secs(10),
+            "sh",
+        )
+        .unwrap();
+        assert!(!ok);
+        assert_eq!(text, "hello\n");
     }
 
     /// The counter against hand counts on a netlist of three gates (NAND, inverter, flop), with a
@@ -1074,6 +1170,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(counts.unknown.0, 0);
+        assert_eq!(counts.unknown_counted, 0);
         // Order a, b, n1, y, q. y = a and b, n1 its complement, q the y of the cycle before.
         assert_eq!(counts.batches[0].changes, [2, 0, 2, 2, 2]);
         assert_eq!(counts.batches[0].ones, [2, 3, 1, 2, 2]);
@@ -1081,5 +1178,100 @@ mod tests {
         assert_eq!(counts.batches[1].ones, [3, 1, 2, 1, 1]);
         assert_eq!(counts.batches[0].pulses, [3]);
         assert_eq!(counts.batches[1].pulses, [3]);
+    }
+
+    /// A shift register of two flops whose capture flop has a clock that passes two more cells
+    /// than the clock of the launch flop. With zero delay on the outputs the launch flop changes
+    /// before the capture flop looks at it, and the second output follows the first without a
+    /// cycle between them (the counts then depend on the order of the events); with the unit
+    /// delay of the models the second output lags the first by exactly one cycle. It also checks
+    /// that a stimulus with too few rows is refused, not read as unknown values.
+    #[test]
+    #[ignore = "needs iverilog and the cell models of `nix develop .#ref`"]
+    fn a_capture_flop_with_a_late_clock_sees_the_value_from_before_the_edge() {
+        let (Some(iverilog), Some(models)) = (
+            std::env::var_os("SC_IVERILOG"),
+            std::env::var_os("SC_SKY130_MODELS"),
+        ) else {
+            panic!("SC_IVERILOG and SC_SKY130_MODELS are not set");
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let netlist = dir.path().join("n.v");
+        std::fs::write(
+            &netlist,
+            "module top (clk_i, a, q1, q2);\n input clk_i; input a; output q1; output q2;\n \
+             wire c1, c2;\n \
+             sky130_fd_sc_hd__clkbuf_16 b1 (.A(clk_i), .X(c1));\n \
+             sky130_fd_sc_hd__clkbuf_16 b2 (.A(c1), .X(c2));\n \
+             sky130_fd_sc_hd__dfxtp_1 f1 (.D(a), .CLK(clk_i), .Q(q1));\n \
+             sky130_fd_sc_hd__dfxtp_1 f2 (.D(q1), .CLK(c2), .Q(q2));\nendmodule\n",
+        )
+        .unwrap();
+        let masters: Vec<String> = ["clkbuf_16", "dfxtp_1"]
+            .iter()
+            .map(|m| format!("sky130_fd_sc_hd__{m}"))
+            .collect();
+        let (files, include) =
+            model_files(Path::new(&models), &masters, &dir.path().join("models")).unwrap();
+        let inputs = vec![InBit {
+            port: "a".into(),
+            bit: None,
+            name: "a".into(),
+            role: Role::Random,
+        }];
+        let d: Vec<NetInfo> = ["a", "q1", "q2"].iter().map(|n| net(n, n, None)).collect();
+        let c = [net("clk_i", "clk_i", None), net("c2", "c2", None)];
+        let data: Vec<&NetInfo> = d.iter().collect();
+        let clocks: Vec<&NetInfo> = c.iter().collect();
+        let p = Plan {
+            seed: 0,
+            q: 0.0,
+            warmup: 2,
+            batches: 2,
+            batch_cycles: 4,
+            reset: 0,
+        };
+        // One pulse of `a` in cycle 4: q1 is high in cycle 5 and q2 in cycle 6, which is the
+        // first cycle of the second batch (the counted cycles are 2 to 9).
+        let rows: Vec<Vec<bool>> = (0..=10).map(|c| vec![c == 4]).collect();
+        let spec = Spec {
+            top: "top",
+            clock: "clk_i",
+            inputs: &inputs,
+            data: &data,
+            clocks: &clocks,
+            plan: &p,
+        };
+        let (counts, _) = run(
+            &dir.path().join("sim"),
+            Path::new(&iverilog),
+            &netlist,
+            &files,
+            &include,
+            &spec,
+            &rows,
+        )
+        .unwrap();
+        assert_eq!(counts.batches[0].ones, [1, 1, 0]);
+        assert_eq!(counts.batches[1].ones, [0, 0, 1]);
+        assert_eq!(counts.batches[0].changes, [2, 1, 0]);
+        assert_eq!(counts.batches[1].changes, [0, 1, 2]);
+        assert_eq!(counts.batches[0].pulses, [4, 4]);
+        // Too few rows: the inputs are unknown, and the run does not give counts.
+        let e = run(
+            &dir.path().join("short"),
+            Path::new(&iverilog),
+            &netlist,
+            &files,
+            &include,
+            &spec,
+            &rows[..3],
+        )
+        .unwrap_err();
+        let msg = format!("{e:#}");
+        assert!(
+            msg.contains("vvp printed output") || msg.contains("were not 0 or 1"),
+            "{msg}"
+        );
     }
 }

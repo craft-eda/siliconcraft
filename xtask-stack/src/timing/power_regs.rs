@@ -152,6 +152,10 @@ pub struct NetInfo {
     /// The levels of combinational cells between the net and the nearest source (a port, a flop
     /// or another sequential cell): 0 for a net that no combinational cell drives.
     pub depth: u32,
+    /// The driver pin as the reference tool names it (`<instance>/<pin>`), when a cell drives
+    /// the net. The reference tool may name a net other than the netlist reader does (a port
+    /// that an `assign` ties to a net), but it names the pin the same.
+    pub driver_pin: Option<String>,
 }
 
 /// One port of the top module: a scalar, or a vector with its declared range.
@@ -661,6 +665,13 @@ impl Netlist<'_> {
                     reads: reads(id32(i)),
                     function: function(id32(i)),
                     depth: depth[i].unwrap_or(0),
+                    driver_pin: self.driver.get(&id32(i)).map(|&(k, p)| {
+                        format!(
+                            "{}/{}",
+                            self.insts[k].name,
+                            self.libs.master(self.insts[k].lc).pins[p].name
+                        )
+                    }),
                 }
             })
             .collect()

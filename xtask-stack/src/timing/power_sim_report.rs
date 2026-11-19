@@ -11,10 +11,12 @@
 //! dependent nets, which a binomial interval of the counts does not.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use super::power_regs::{Class, Driver, NetInfo};
+use super::power_regs::{Class, Driver, Flop, NetInfo, OursRule, ours_rule};
 use super::power_sim::{Counts, Plan};
 use super::stats::quantile;
 
@@ -231,11 +233,25 @@ pub struct Side<'a> {
     pub name: &'a str,
     pub density: &'a [Option<f64>],
     pub prob: &'a [Option<f64>],
+    /// Per net: whether the tool must print a value for it. A net that no cell drives (a port)
+    /// has none in the dump of the reference tool, which lists the pins of cells.
+    pub expected: &'a [bool],
 }
 
-/// Prints the per-class tables and returns the measured values and the relative half width of
-/// the interval of each class mean. `ours` is the first side, and
-/// the quantities of the limits are measured on it.
+/// What [`report`] returns.
+pub struct Report {
+    /// The values of the limits.
+    pub measured: Measured,
+    /// The relative half width of the interval of each class mean, by name.
+    pub cis: Vec<(String, f64)>,
+    /// The nets that a tool had to print a value for and did not, as messages.
+    pub unmatched: Vec<String>,
+}
+
+/// Prints the per-class tables and returns the measured values, the relative half width of
+/// the interval of each class mean and the nets without a value. `ours` is the first side, and
+/// the quantities of the limits are measured on it. The mean of a side is over the nets it has
+/// a value for, and the simulated mean it is compared with is over the same nets.
 ///
 /// # Errors
 /// An interval that cannot be computed.
@@ -247,8 +263,9 @@ pub fn report(
     sim: &Sim,
     class: &[usize],
     sides: &[Side<'_>],
+    net_names: &[&str],
     total_cycles: u32,
-) -> Result<(Measured, Vec<(String, f64)>)> {
+) -> Result<Report> {
     let names = class_names();
     let floor = FLOOR_COUNT / f64::from(total_cycles);
     let mut measured = Measured::new();
@@ -303,10 +320,17 @@ pub fn report(
                 } else {
                     print!("  {:9.5}", mean(&vals));
                 }
-                if si == 0 && sim_mean > 0.0 && !vals.is_empty() {
+                // The simulated mean over the same nets as the tool's.
+                let same: Vec<f64> = idx
+                    .iter()
+                    .filter(|&&i| if density { s.density[i] } else { s.prob[i] }.is_some())
+                    .map(|&i| pick(i))
+                    .collect();
+                let same_mean = mean(&same);
+                if si == 0 && same_mean > 0.0 && !vals.is_empty() {
                     measured.insert(
                         format!("{name}/rel_{}", if density { "density" } else { "prob" }),
-                        mean(&vals) / sim_mean - 1.0,
+                        mean(&vals) / same_mean - 1.0,
                     );
                 }
             }
@@ -368,7 +392,63 @@ pub fn report(
             }
         }
     }
-    Ok((measured, cis))
+    let unmatched = net_matching(class, &names, sides, net_names);
+    Ok(Report {
+        measured,
+        cis,
+        unmatched,
+    })
+}
+
+/// Prints how many nets each side has a value for, class by class, and returns one message per
+/// class and side with a net that must have a value and has none, with the first names.
+fn net_matching(
+    class: &[usize],
+    names: &[String],
+    sides: &[Side<'_>],
+    net_names: &[&str],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    println!(
+        "  net matching (nets with a value of the tool against nets that must have one; a net \
+         that no cell drives has no value in the dump of the reference tool and need not):"
+    );
+    for s in sides {
+        let must: Vec<usize> = (0..class.len()).filter(|&i| s.expected[i]).collect();
+        let missing: Vec<usize> = must
+            .iter()
+            .copied()
+            .filter(|&i| s.density[i].is_none() || s.prob[i].is_none())
+            .collect();
+        println!(
+            "    {:<8} {} of {} nets that must have a value ({} nets of the netlist)",
+            s.name,
+            must.len() - missing.len(),
+            must.len(),
+            class.len()
+        );
+        for (c, name) in names.iter().enumerate() {
+            let m: Vec<usize> = missing.iter().copied().filter(|&i| class[i] == c).collect();
+            if m.is_empty() {
+                continue;
+            }
+            let first = m
+                .iter()
+                .take(5)
+                .map(|&i| net_names[i])
+                .collect::<Vec<_>>()
+                .join(", ");
+            let total = must.iter().filter(|&&i| class[i] == c).count();
+            let msg = format!(
+                "{} has no value for {} of {total} nets of the class `{name}`, first: {first}",
+                s.name,
+                m.len()
+            );
+            println!("      {msg}");
+            out.push(msg);
+        }
+    }
+    out
 }
 
 /// The floor of a quantity of the limits by its name: the difference allowed at 0.
@@ -571,24 +651,56 @@ pub fn simultaneity(sim: &Sim, nets: &[NetInfo], ours: &[Option<f64>]) {
     }
 }
 
-/// For each class of flops, the register rule of `sc` evaluated on the **simulated** probabilities
-/// and densities of the leaves of the next-state function, against the simulated register
-/// output and the propagated value of `sc` (mean per flop, in toggles per cycle and
-/// probability). What is left between the rule and the simulation is the rule (independent
-/// captures and independent leaves); what is left between the propagated value and the rule is
-/// the error of the leaves that `sc` propagated.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "p, d, r and s are the probability, density, rule and simulation of one flop"
-)]
-pub fn register_rule(
+/// The flop classes of the register tables.
+const REGISTER_CLASSES: [Class; 3] = [Class::RegisterFile, Class::Enable, Class::Plain];
+
+/// Why the register rule is not evaluated on a flop.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Skips {
+    /// The flop has no next-state function over leaves.
+    pub no_cone: Vec<String>,
+    /// The flop has no output net.
+    pub no_output: Vec<String>,
+    /// The output, a leaf or the clock of the flop is no net of the netlist, or `sc` has no
+    /// value for the output or a leaf.
+    pub net_missing: Vec<String>,
+    /// The rule is undefined: `a + b = 0`, a state that no leaf value changes.
+    pub undefined: Vec<String>,
+}
+
+/// One flop whose rule was evaluated on the simulated leaves.
+#[derive(Debug, Clone)]
+pub struct Evaluated {
+    pub name: String,
+    /// The index of the output net.
+    pub q: usize,
+    /// The indices of the leaf nets.
+    pub leaves: Vec<usize>,
+    /// The rule on the simulated leaves, in toggles per ns.
+    pub rule: OursRule,
+}
+
+impl Evaluated {
+    /// Whether the bound is the smaller term, so that it is the density of the rule. When the
+    /// two are equal the closed form is the one reported.
+    #[must_use]
+    pub fn bound_active(&self) -> bool {
+        self.rule.bound < self.rule.closed
+    }
+}
+
+/// The flops of `class` on which the rule of `sc` can be evaluated with the simulated
+/// probabilities and densities of the leaves and the simulated clock of the flop (a gated clock
+/// pulses only in some cycles), and why it cannot be on the others.
+#[must_use]
+pub fn evaluate_class(
     sim: &Sim,
     nets: &[NetInfo],
-    flops: &[super::power_regs::Flop],
+    flops: &[Flop],
+    class: Class,
     ours_d: &[Option<f64>],
     ours_p: &[Option<f64>],
-) {
-    use super::power_regs::ours_rule;
+) -> (Vec<Evaluated>, Skips) {
     let index: HashMap<&str, usize> = nets
         .iter()
         .enumerate()
@@ -733,6 +845,7 @@ mod tests {
             reads: Vec::new(),
             function: None,
             depth,
+            driver_pin: None,
         }
     }
 
@@ -808,6 +921,7 @@ mod tests {
                 },
             ],
             unknown: (0, Vec::new()),
+            unknown_counted: 0,
         };
         let sim = Sim::new(plan, 13.0, 2, &[0], &[1], &counts).unwrap();
         assert!((sim.nets[0].d - 0.3).abs() < 1e-12 && (sim.nets[0].p - 0.6).abs() < 1e-12);
@@ -875,6 +989,159 @@ mod tests {
             bad.iter()
                 .any(|b| b == "new/rel_density: measured +0.10000 has no limit"),
             "{bad:?}"
+        );
+    }
+
+    fn net_sim(d: f64, p: f64) -> NetSim {
+        NetSim {
+            d,
+            p,
+            d_batch: vec![d, d],
+            p_batch: vec![p, p],
+        }
+    }
+
+    fn flop(name: &str, leaf: &str, next: Vec<bool>) -> Flop {
+        Flop {
+            name: name.to_owned(),
+            cell: "sky130_fd_sc_hd__dfxtp_1".to_owned(),
+            class: Class::Plain,
+            q: Some(format!("q_{name}")),
+            clock: Some("clk".to_owned()),
+            data: Some(leaf.to_owned()),
+            data_pins: 1,
+            cone: Some(Cone {
+                leaves: vec![leaf.to_owned()],
+                next,
+            }),
+        }
+    }
+
+    /// Which term of the rule is reported, and why a flop is left out, are what the table says.
+    #[test]
+    fn the_active_term_of_the_rule_and_the_reasons_to_skip_a_flop_are_reported() {
+        // Period 10 ns. Leaf `slow` changes 0.1 and `fast` 0.5 times per cycle, both with
+        // probability 0.3; the clock changes twice per cycle, so the capture rate is 0.1 per
+        // ns. The closed form is 2 a b / (a + b) x 0.1 = 0.042 per ns for a plain flop.
+        // The bound is the density of the leaf: 0.01 (slow) and 0.05 (fast) per ns.
+        let nets = vec![
+            net("slow", Driver::None, 0, false),
+            net("fast", Driver::None, 0, false),
+            net("clk", Driver::None, 0, true),
+            net("q_s", Driver::Flop, 0, false),
+            net("q_f", Driver::Flop, 0, false),
+            net("q_h", Driver::Flop, 0, false),
+        ];
+        let sim = Sim {
+            plan: Plan {
+                seed: 0,
+                q: 0.1,
+                warmup: 0,
+                batches: 2,
+                batch_cycles: 10,
+                reset: 0,
+            },
+            period: 10.0,
+            nets: vec![
+                net_sim(0.1, 0.3),
+                net_sim(0.5, 0.3),
+                net_sim(2.0, 0.5),
+                net_sim(0.0, 0.0),
+                net_sim(0.0, 0.0),
+                net_sim(0.0, 0.0),
+            ],
+        };
+        let pass = vec![false, false, true, true];
+        let mut flops = vec![
+            flop("s", "slow", pass.clone()),
+            flop("f", "fast", pass.clone()),
+            // Holds its state: no leaf value changes it, the rule is undefined.
+            flop("h", "slow", vec![false, true, false, true]),
+            // A leaf that is no net.
+            flop("m", "gone", pass.clone()),
+        ];
+        flops[2].q = Some("q_h".to_owned());
+        let mut nocone = flop("c", "slow", pass);
+        nocone.cone = None;
+        flops.push(nocone);
+        let mut noq = flop("o", "slow", vec![false, false, true, true]);
+        noq.q = None;
+        flops.push(noq);
+        let some = vec![Some(0.0); nets.len()];
+        let (ev, skips) = evaluate_class(&sim, &nets, &flops, Class::Plain, &some, &some);
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0].name, "s");
+        assert!(ev[0].bound_active(), "{:?}", ev[0].rule);
+        assert!((ev[0].rule.bound - 0.01).abs() < 1e-12, "{:?}", ev[0].rule);
+        assert!(
+            (ev[0].rule.closed - 0.042).abs() < 1e-12,
+            "{:?}",
+            ev[0].rule
+        );
+        assert!((ev[0].rule.density - 0.01).abs() < 1e-12);
+        assert_eq!(ev[1].name, "f");
+        assert!(!ev[1].bound_active(), "{:?}", ev[1].rule);
+        assert!((ev[1].rule.density - 0.042).abs() < 1e-12);
+        assert_eq!(skips.undefined, ["h"]);
+        assert_eq!(skips.net_missing, ["m"]);
+        assert_eq!(skips.no_cone, ["c"]);
+        assert_eq!(skips.no_output, ["o"]);
+        // `sc` without a value for the output of a flop leaves it out as a net without a value.
+        let mut od = some.clone();
+        od[3] = None;
+        let (ev, skips) = evaluate_class(&sim, &nets, &flops, Class::Plain, &od, &some);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(skips.net_missing, ["s", "m"]);
+    }
+
+    #[test]
+    fn a_flop_without_a_reset_is_one_of_the_dfx_family() {
+        assert!(!has_reset("sky130_fd_sc_hd__dfxtp_1"));
+        assert!(!has_reset("sky130_fd_sc_hd__edfxtp_1"));
+        assert!(!has_reset("sky130_fd_sc_hd__dfxbp_2"));
+        assert!(has_reset("sky130_fd_sc_hd__dfrtp_1"));
+        assert!(has_reset("sky130_fd_sc_hd__dfstp_4"));
+    }
+
+    #[test]
+    fn the_lag_one_correlation_of_a_series() {
+        assert!((lag1(&[1.0, 2.0, 1.0, 2.0, 1.0, 2.0]) + 0.833_333).abs() < 1e-5);
+        assert!(lag1(&[1.0, 2.0, 3.0, 4.0, 5.0]) > 0.39);
+        assert_eq!(lag1(&[2.0, 2.0, 2.0]), 0.0);
+    }
+
+    /// A net that a tool had to print and did not is named with its class, and a net that no
+    /// cell drives need not be in the dump of the reference tool.
+    #[test]
+    fn nets_without_a_value_are_named_per_class_and_side() {
+        let class = [1, 1, 10, 7];
+        let names = class_names();
+        let net_names = ["a", "b", "c", "port"];
+        let full = [Some(1.0); 4];
+        let sta_d = [Some(1.0), None, None, None];
+        let must = [true, true, true, false];
+        let sides = [
+            Side {
+                name: "sc",
+                density: &full,
+                prob: &full,
+                expected: &[true; 4],
+            },
+            Side {
+                name: "OpenSTA",
+                density: &sta_d,
+                prob: &sta_d,
+                expected: &must,
+            },
+        ];
+        let out = net_matching(&class, &names, &sides, &net_names);
+        assert_eq!(
+            out,
+            [
+                "OpenSTA has no value for 1 of 2 nets of the class `register file`, first: b",
+                "OpenSTA has no value for 1 of 1 nets of the class `combinational depth 1`, \
+                 first: c",
+            ]
         );
     }
 }

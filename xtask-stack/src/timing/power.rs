@@ -55,6 +55,14 @@ const NETS_REGISTERS: &str = "out/nets_registers.tsv";
 /// `OpenSTA` prints the activity of a pin as a density per second; ours is per ns.
 const STA_DENSITY_TO_NS: f64 = 1e-9;
 
+/// The largest half width of the interval of the mean of a register class, relative to the
+/// mean.
+const REGISTER_INTERVAL: f64 = 0.05;
+
+/// The per-flop values of the register rule on the simulated leaves, relative to the work
+/// folder.
+const REGISTER_RULE_TSV: &str = "out/register_rule.tsv";
+
 /// How far a register output may be from its own tool's rule, as a ratio.
 const RULE_TOLERANCE: f64 = 0.05;
 
@@ -259,6 +267,9 @@ fn read_nets(path: &Path) -> Result<Nets> {
 
 /// What `OpenSTA` printed for the nets of the registers: by net name, the activity (density in
 /// toggles per ns, duty) and, for an output pin, its pin name.
+/// The activity, the library cell and the slews of a driver pin.
+type PinActs = (Act, String, Option<(f64, f64)>);
+
 #[derive(Debug, Default)]
 struct StaActs {
     nets: BTreeMap<String, Act>,
@@ -267,35 +278,110 @@ struct StaActs {
     slews: BTreeMap<String, (f64, f64)>,
     /// The `ALL` lines: the activity and the library cell of every driver, by net name.
     drivers: BTreeMap<String, (Act, String)>,
+    /// The same by the name of the driver pin (`<instance>/<pin>`), with the slews.
+    by_pin: BTreeMap<String, PinActs>,
 }
 
 /// Reads the `ACT <net> <pin> <direction> <density> <duty> <origin>` lines and the
-/// `ALL <net> <cell> <density> <duty> <origin>` lines of a run.
+/// `ALL <net> <cell> <pin> <density> <duty> <origin> [<min rise slew> <min fall slew>]` lines of a
+/// run (the slews are two numbers, or both left out when the tool has none for the pin). Every
+/// line that starts with `ACT` or `ALL` must read; the other lines of the output are the tables
+/// of the tool and are not read here.
+///
+/// # Errors
+/// An `ACT` or `ALL` line that does not read.
 fn parse_acts(text: &str) -> Result<StaActs> {
     let mut out = StaActs::default();
     for l in text.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
-        if let ["ALL", net, cell, d, p, _origin, sr, sf] = w.as_slice() {
-            let d: f64 = d.parse().with_context(|| format!("bad activity {l}"))?;
-            let p: f64 = p.parse().with_context(|| format!("bad activity {l}"))?;
-            out.drivers
-                .insert(plain(net), ((d * STA_DENSITY_TO_NS, p), (*cell).to_owned()));
-            // A pin without a slew prints nothing useful: the cap is then unknown.
-            if let (Ok(r), Ok(f)) = (sr.parse::<f64>(), sf.parse::<f64>()) {
-                out.slews.insert(plain(net), (r, f));
+        let num = |x: &str| -> Result<f64> {
+            x.parse()
+                .with_context(|| format!("bad number `{x}` in `{l}`"))
+        };
+        match w.as_slice() {
+            ["ALL", net, cell, pin, d, p, _origin, rest @ ..]
+                if rest.is_empty() || rest.len() == 2 =>
+            {
+                let (d, p) = (num(d)?, num(p)?);
+                let act = (d * STA_DENSITY_TO_NS, p);
+                out.drivers.insert(plain(net), (act, (*cell).to_owned()));
+                let slews = if let [sr, sf] = rest {
+                    let s = (num(sr)?, num(sf)?);
+                    out.slews.insert(plain(net), s);
+                    Some(s)
+                } else {
+                    None
+                };
+                out.by_pin
+                    .insert(plain(pin), (act, (*cell).to_owned(), slews));
             }
-        }
-        if let ["ACT", net, _pin, dir, d, p, ..] = w.as_slice() {
-            let net = plain(net);
-            let d: f64 = d.parse().with_context(|| format!("bad activity {l}"))?;
-            let p: f64 = p.parse().with_context(|| format!("bad activity {l}"))?;
-            if *dir == "output" {
-                out.outputs.insert(net.clone());
+            ["ACT", net, _pin, dir, d, p, ..] => {
+                let net = plain(net);
+                let (d, p) = (num(d)?, num(p)?);
+                if *dir == "output" {
+                    out.outputs.insert(net.clone());
+                }
+                out.nets.insert(net, (d * STA_DENSITY_TO_NS, p));
             }
-            out.nets.insert(net, (d * STA_DENSITY_TO_NS, p));
+            [tag, ..] if *tag == "ALL" || *tag == "ACT" => {
+                bail!("a line of the activity dump of OpenSTA does not read: `{l}`");
+            }
+            _ => {}
         }
     }
     Ok(out)
+}
+
+/// What [`match_drivers`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DriverMatch {
+    /// The nets that the reference tool names differently from the netlist reader and that are
+    /// matched by their driver pin.
+    by_pin: usize,
+    /// The nets with a cell driver that the dump has no value for, by either name.
+    missing: Vec<String>,
+}
+
+/// Gives every net that a cell drives its `ALL` line. The reference tool names some nets
+/// differently from the netlist reader (a port that an `assign` ties to a net takes the name of
+/// the net there and of the port here), but it names the driver pin the same: such a net takes
+/// the line of its driver pin. A net with a cell driver that neither name finds is `missing`.
+fn match_drivers(regs: &Registers, sta: &mut StaActs) -> DriverMatch {
+    let mut out = DriverMatch::default();
+    for n in &regs.nets {
+        let Some(pin) = &n.driver_pin else {
+            continue;
+        };
+        if sta.drivers.contains_key(&n.name) {
+            continue;
+        }
+        if let Some((act, cell, slews)) = sta.by_pin.get(pin).cloned() {
+            sta.drivers.insert(n.name.clone(), (act, cell));
+            if let Some(s) = slews {
+                sta.slews.insert(n.name.clone(), s);
+            }
+            out.by_pin += 1;
+        } else {
+            out.missing.push(n.name.clone());
+        }
+    }
+    out
+}
+
+/// The failure for the nets of `m` that the reference tool has no value for, naming the first.
+fn unmatched_failure(run: &str, m: &DriverMatch) -> Option<String> {
+    (!m.missing.is_empty()).then(|| {
+        format!(
+            "{run}: OpenSTA has no value for {} nets that a cell drives, first: {}",
+            m.missing.len(),
+            m.missing
+                .iter()
+                .take(5)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 /// The Tcl that dumps the activity of every pin of every flop (`ACT` lines).
@@ -314,7 +400,7 @@ const DUMP_ALL: &str = "foreach inst [get_cells *] {\n  \
     if {[get_property $pin direction] eq \"output\"} {\n        \
     set net [get_nets -quiet -of_objects $pin]\n        \
     if {$net ne \"\"} {\n          \
-    puts \"ALL [get_full_name $net] [get_property $inst ref_name] [get_property $pin activity] [get_property $pin slew_min_rise] [get_property $pin slew_min_fall]\"\n        }\n      }\n    }\n  }\n}\n";
+    puts \"ALL [get_full_name $net] [get_property $inst ref_name] [get_full_name $pin] [get_property $pin activity] [get_property $pin slew_min_rise] [get_property $pin slew_min_fall]\"\n        }\n      }\n    }\n  }\n}\n";
 
 /// The Tcl that reports the power of the tie cells (`conb`) of the reference tool.
 const TIE_POWER: &str =
@@ -951,10 +1037,15 @@ fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
         clocks: &clocks,
         plan: &PLAN,
     };
+    let held_bits = inputs
+        .iter()
+        .filter(|b| b.role != power_sim::Role::Random)
+        .count();
     println!(
-        "  simulation: {} input bits, {} nets counted by their changes and {} clock nets by their \
-         rising edges",
+        "  simulation: {} input bits ({} random, {held_bits} held or reset), {} nets counted by \
+         their changes and {} clock nets by their rising edges",
         inputs.len(),
+        inputs.len() - held_bits,
         data.len(),
         clocks.len()
     );
@@ -1017,6 +1108,14 @@ fn per_net(
     (d, p)
 }
 
+/// What the report of `--simulate` found: the measured values for the bands, and the failures
+/// that do not depend on the bands (a register class with a wide interval, a net a tool has no
+/// value for).
+struct SimOutcome {
+    measured: sim_report::Measured,
+    failures: Vec<String>,
+}
+
 /// The report of `--simulate`: the setup, the classes, the power by group and the measured
 /// values.
 #[allow(
@@ -1036,7 +1135,7 @@ fn report_simulation(
     ours_sim: &BTreeMap<String, [f64; 4]>,
     held: &ToolOut,
     held_text: &str,
-) -> Result<sim_report::Measured> {
+) -> Result<SimOutcome> {
     let sim = &sr.sim;
     let p = &sim.plan;
     println!("  --- simulation: random inputs as the propagation assumes (report, gated by bands)");
@@ -1072,7 +1171,13 @@ fn report_simulation(
             .join(", ")
     );
     let nets_held = read_nets(&work.join(NETS_HELD))?;
-    let sta = parse_acts(held_text)?;
+    let mut sta = parse_acts(held_text)?;
+    let matched = match_drivers(regs, &mut sta);
+    println!(
+        "  OpenSTA names {} nets differently from the netlist reader (a port that an assign ties \
+         to a net); they are matched by their driver pin",
+        matched.by_pin
+    );
     let (od, op) = per_net(regs, sim.period, |n| nets_held.acts.get(n).copied());
     let (sd, sp) = per_net(regs, sim.period, |n| sta.drivers.get(n).map(|x| x.0));
     let reg_class: std::collections::HashMap<&str, Class> = regs
@@ -1111,31 +1216,50 @@ fn report_simulation(
             name: "sc",
             density: &od,
             prob: &op,
+            expected: &vec![true; regs.nets.len()],
         },
         Side {
             name: "OpenSTA",
             density: &sd,
             prob: &sp,
+            // `OpenSTA` dumps the pins of cells: a net that a cell drives is in its dump.
+            expected: &regs
+                .nets
+                .iter()
+                .map(|n| n.driver != Driver::None)
+                .collect::<Vec<_>>(),
         },
     ];
-    let (mut measured, cis) = sim_report::report(sim, &class, &sides, p.counted())?;
+    let net_names: Vec<&str> = regs.nets.iter().map(|n| n.name.as_str()).collect();
+    let sim_report::Report {
+        mut measured,
+        cis,
+        unmatched,
+    } = sim_report::report(sim, &class, &sides, &net_names, p.counted())?;
     sim_report::stationarity(sim, &class);
+    sim_report::batch_independence(sim, &class);
     sim_report::simultaneity(sim, &regs.nets, &od);
-    sim_report::leaf_rates(sim, &regs.nets, &regs.flops, &op);
-    sim_report::register_rule(sim, &regs.nets, &regs.flops, &od, &op);
+    sim_report::register_rule(
+        sim,
+        &regs.nets,
+        &regs.flops,
+        &od,
+        &op,
+        Some(&work.join(REGISTER_RULE_TSV)),
+    )?;
+    sim_report::never_changing(sim, &regs.nets, &regs.flops);
+    let mut failures = unmatched;
     for (name, ci) in &cis {
-        if name.starts_with("flops") {
-            continue;
-        }
         let is_register = [Class::RegisterFile, Class::Enable, Class::Plain]
             .iter()
             .any(|c| name.starts_with(c.name()));
-        if is_register && *ci > 0.05 {
-            println!(
-                "  WARNING {name}: the interval is {:.1} % of the mean, above the 5 % target: \
-                 more cycles are needed",
-                ci * 100.0
-            );
+        if is_register && *ci > REGISTER_INTERVAL {
+            failures.push(format!(
+                "{name}: the interval is {:.1} % of the mean, above {:.0} %: more cycles are \
+                 needed",
+                ci * 100.0,
+                REGISTER_INTERVAL * 100.0
+            ));
         }
     }
     println!(
@@ -1168,7 +1292,7 @@ fn report_simulation(
             measured.insert(format!("power/{key}/{part}_sta"), b);
         }
     }
-    Ok(measured)
+    Ok(SimOutcome { measured, failures })
 }
 
 /// Runs the power correlation for the routed reference run.
@@ -1255,7 +1379,8 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
         );
     }
     // OpenSTA took the fixed activity on the registers of the second gated run.
-    let fixed_acts = parse_acts(&fixed_text)?;
+    let mut fixed_acts = parse_acts(&fixed_text)?;
+    let fixed_match = match_drivers(&regs, &mut fixed_acts);
     for o in &regs.outs {
         let a = fixed_acts
             .nets
@@ -1316,8 +1441,13 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
         regs.unconnected_outs,
         sta_nonet.map_or("unknown".to_owned(), |n| n.to_string())
     );
+    println!(
+        "    OpenSTA names {} nets differently from the netlist reader; they are matched by their \
+         driver pin",
+        fixed_match.by_pin
+    );
     print_propagation(&regs, &nets_regs, &fixed_acts);
-    let mut sim_measured = None;
+    let mut sim_outcome = None;
     if let Some(sr) = &simulated {
         let (held, held_text) = sta_run(
             t,
@@ -1328,7 +1458,7 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
             &held_tcl(),
             DUMP_ALL,
         )?;
-        sim_measured = Some(report_simulation(
+        sim_outcome = Some(report_simulation(
             &work,
             &regs,
             sr,
@@ -1343,6 +1473,7 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
         return Ok(());
     }
     let mut bad: Vec<String> = Vec::new();
+    bad.extend(unmatched_failure("registers run", &fixed_match));
     for (what, o, s, lim) in [
         ("uniform", &ours_uniform, &uniform, &l.uniform),
         ("registers", &ours_regs, &fixed, &l.registers),
@@ -1371,7 +1502,11 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
             ));
         }
     }
-    if let Some(m) = &sim_measured {
+    if let Some(o) = &sim_outcome {
+        for f in &o.failures {
+            bad.push(format!("simulation: {f}"));
+        }
+        let m = &o.measured;
         let b = sim_report::check_bands(m, &l.simulate);
         if !b.is_empty() {
             println!("  measured values of the simulation, as limits:");
@@ -1543,17 +1678,47 @@ mod tests {
     #[test]
     fn the_all_lines_carry_the_minimum_slews_of_the_driver() {
         let a = parse_acts(
-            "ALL n1 sky130_fd_sc_hd__nand2_1 1.5e8 0.25 propagated 0.034851 0.030116\n\
-             ALL n2 sky130_fd_sc_hd__inv_1 0 0.5 default 0.1 0.2\n",
+            "ALL n1 sky130_fd_sc_hd__nand2_1 u1/Y 1.5e8 0.25 propagated 0.034851 0.030116\n\
+             ALL n2 sky130_fd_sc_hd__inv_1 u2/Y 0 0.5 default 0.1 0.2\n",
         )
         .unwrap();
         assert_eq!(a.slews["n1"], (0.034_851, 0.030_116));
         assert_eq!(a.slews["n2"], (0.1, 0.2));
         assert!((a.drivers["n1"].0.0 - 0.15).abs() < 1e-12);
         assert!((a.drivers["n1"].0.1 - 0.25).abs() < 1e-12);
-        // A line without the slews is not read as an ALL line.
-        let a = parse_acts("ALL n3 inv 1 0.5 default\n").unwrap();
-        assert!(a.drivers.is_empty() && a.slews.is_empty());
+        // A line without the slews (the properties are empty) is an ALL line without slews.
+        let a = parse_acts("ALL n3 inv u3/Y 1 0.5 default\n").unwrap();
+        assert_eq!(a.drivers.len(), 1);
+        assert!(a.slews.is_empty());
+    }
+
+    /// A line of the activity dump that does not read fails the run, naming the line.
+    #[test]
+    fn an_activity_line_that_does_not_read_is_an_error() {
+        for (text, what) in [
+            ("ALL n4 inv u/Y 1 0.5 default 0.3\n", "one slew"),
+            ("ALL n5 inv\n", "too short"),
+            ("ALL n5 inv 1 0.5 default\n", "no pin"),
+            (
+                "ALL n6 inv u/Y x 0.5 default\n",
+                "a density that is no number",
+            ),
+            ("ACT n7 u/Q output 1e7\n", "too short"),
+            (
+                "ACT n8 u/Q output 1e7 nan! propagated\n",
+                "a duty that is no number",
+            ),
+        ] {
+            let e = parse_acts(text).unwrap_err();
+            let msg = format!("{e:#}");
+            assert!(
+                msg.contains("does not read") || msg.contains("bad number"),
+                "{what}: {msg}"
+            );
+            assert!(msg.contains(text.trim_end()), "{what}: {msg}");
+        }
+        // Other lines of the output (the tables) are not read.
+        assert!(parse_acts("Group  Internal\nALLOW nothing\n").is_ok());
     }
 
     #[test]
@@ -1581,5 +1746,77 @@ mod tests {
         };
         assert!(usable(&flop(1), Class::Plain, &a, &sta));
         assert!(!usable(&flop(2), Class::Plain, &a, &sta));
+    }
+
+    fn info(name: &str, pin: Option<&str>) -> super::super::power_regs::NetInfo {
+        super::super::power_regs::NetInfo {
+            name: name.to_owned(),
+            base: name.to_owned(),
+            bit: None,
+            driver: if pin.is_some() {
+                Driver::Tie
+            } else {
+                Driver::None
+            },
+            clock: false,
+            reads: Vec::new(),
+            function: None,
+            depth: 0,
+            driver_pin: pin.map(str::to_owned),
+        }
+    }
+
+    /// A net that the reference tool names differently takes the line of its driver pin, a net
+    /// that neither name finds is named as missing, and a port no cell drives is not asked for.
+    #[test]
+    fn a_net_with_another_name_in_the_reference_tool_is_matched_by_its_driver_pin() {
+        let regs = Registers {
+            flops: Vec::new(),
+            outs: Vec::new(),
+            nets: vec![
+                info("same", Some("u1/Y")),
+                info("outputs_o[3]", Some("tie_3/HI")),
+                info("lost", Some("u9/Y")),
+                info("in", None),
+            ],
+            ports: Vec::new(),
+            masters: Vec::new(),
+            unconnected_outs: 0,
+        };
+        let mut sta = parse_acts(
+            "ALL same inv u1/Y 1e7 0.5 propagated 0.1 0.2\n\
+             ALL net70 conb u/tie_3/HI 7e6 0.25 input 0 0\n",
+        )
+        .unwrap();
+        // The pin of the second line has an instance that the reader names `tie_3`: the names
+        // differ, so the pin is not found and the net is missing.
+        let m = match_drivers(&regs, &mut sta);
+        assert_eq!(m.by_pin, 0);
+        assert_eq!(m.missing, ["outputs_o[3]", "lost"]);
+        let f = unmatched_failure("registers run", &m).unwrap();
+        assert_eq!(
+            f,
+            "registers run: OpenSTA has no value for 2 nets that a cell drives, first: \
+             outputs_o[3], lost"
+        );
+        let mut sta = parse_acts(
+            "ALL same inv u1/Y 1e7 0.5 propagated 0.1 0.2\n\
+             ALL net70 conb tie_3/HI 7e6 0.25 input 0 0\n",
+        )
+        .unwrap();
+        let m = match_drivers(&regs, &mut sta);
+        assert_eq!(m.by_pin, 1);
+        assert_eq!(m.missing, ["lost"]);
+        assert!((sta.drivers["outputs_o[3]"].0.0 - 0.007).abs() < 1e-12);
+        assert_eq!(sta.slews["outputs_o[3]"], (0.0, 0.0));
+        assert!(unmatched_failure("x", &DriverMatch::default()).is_none());
+    }
+
+    #[test]
+    fn the_all_dump_names_the_driver_pin() {
+        assert!(
+            DUMP_ALL.contains("ref_name] [get_full_name $pin] [get_property $pin activity]"),
+            "{DUMP_ALL}"
+        );
     }
 }
