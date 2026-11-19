@@ -20,7 +20,7 @@
 //! (the slots only the search wrote) are set back to `base` as often as they come.
 //!
 //! Memory: the slots of the members of one clip, 8 bytes per slot and member in the lists and
-//! about 40 bytes per slot in the index, with the members' metal as the bound and never the size
+//! about 56 bytes per slot in the index, with the members' metal as the bound and never the size
 //! of the window; the slots to recompute are held until the next step, and the buffers of a step
 //! are kept for the next. The index is a hash map with a fixed multiplicative hash (the keys are
 //! dense integers, no hash flooding is possible) and is only looked up, never walked, so no order
@@ -34,7 +34,7 @@ use super::window::Router;
 
 /// A multiplicative hash of one `u64` key.
 #[derive(Default)]
-pub(super) struct SlotHasher(u64);
+struct SlotHasher(u64);
 
 impl Hasher for SlotHasher {
     #[inline]
@@ -59,7 +59,7 @@ impl Hasher for SlotHasher {
 /// The members that mark one slot, in index order, and the step that last queued the slot.
 #[derive(Debug, Default)]
 struct Members {
-    queued: u32,
+    queued: u64,
     list: Vec<u32>,
 }
 
@@ -77,7 +77,7 @@ pub(super) struct ClipMarks {
     /// The slots a member marked, while they are taken.
     now: Vec<u64>,
     /// The number of the step; slots queued in it carry it.
-    step: u32,
+    step: u64,
     /// The member the marks leave out now.
     left_out: Option<usize>,
     /// The marks start as `base`.
