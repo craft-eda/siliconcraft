@@ -37,7 +37,8 @@
 //! Nets are extracted in parallel and come back in net order, identical at any thread count.
 //! The serial parts are the grouping of segments, vias, pins and I/O pins by net (one counting
 //! sort over each table) and the fold of the diagnostics, small next to the work per net.
-//! Memory: one neighbour tree per metal layer over all routed segments, plus per thread the
+//! Memory: one neighbour tree per metal layer over all routed segments, the entries of the
+//! diagonal pass (a few per wire, for the whole design before the net pass), plus per thread the
 //! working set of the net it extracts, so at most the threads times the largest net.
 
 mod cap;
@@ -266,7 +267,11 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
     )]
     let far_dbu = (far_um * 1000.0).ceil() as i64;
     for l in &mut layers {
-        l.window = if l.pitch > 0 { CC_MODEL * l.pitch } else { far_dbu };
+        l.window = if l.pitch > 0 {
+            CC_MODEL * l.pitch
+        } else {
+            far_dbu
+        };
     }
     Some(Tech {
         layers,
@@ -690,6 +695,15 @@ mod tests {
         );
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].code().as_str(), "EXT0114");
+        assert!(
+            notes[0].message.contains("layer m")
+                && notes[0]
+                    .message
+                    .contains("no horizontal or vertical preferred direction")
+                && notes[0].message.contains("smaller pitch"),
+            "{}",
+            notes[0].message
+        );
         let mut notes = Vec::new();
         assert_eq!(
             grid_of(&layer(Some(Direction::Vertical), (0, 340), 170), &mut notes),
@@ -698,5 +712,10 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].code().as_str(), "EXT0115");
         assert!(notes[0].message.contains("layer m"), "{}", notes[0].message);
+        assert!(
+            notes[0].message.contains("no pitch or no width"),
+            "{}",
+            notes[0].message
+        );
     }
 }

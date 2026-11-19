@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. Builds the RC networks of routed nets from their segments and vias (`extract`): the graph of nodes and resistors per net (`network.rs`) the capacitance of each wire piece from the OpenRCX pattern tables (`cap.rs`, `sc_rcx_rules::Rules::lookup`) and the diagonal capacitance (`diag.rs`). The wire resistance comes from the `RESOVER` rows of the rules (`Rules::res_per_um`). It returns the networks for `Txn::set_parasitics`; it writes nothing itself.
+Layer 3, see `xtask/layers.toml`. Builds the RC networks of routed nets from their segments and vias (`extract`): the graph of nodes and resistors per net (`network.rs`) and the capacitance of each wire piece from the OpenRCX pattern tables (`cap.rs`, `sc_rcx_rules::Rules::lookup`) and the diagonal capacitance (`diag.rs`). The wire resistance comes from the `RESOVER` rows of the rules (`Rules::res_per_um`). It returns the networks for `Txn::set_parasitics`; it writes nothing itself.
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-drc`, `sc-kernel`, `sc-rcx-rules` and `rstar` (the neighbour index of each layer; the same crate and version as `sc-drc`). From `sc-drc`: the rectangle of a wire (`extract::seg_rect_at`) and the shapes of vias, the touching pairs and the union-find of the antenna check (`antenna::union`); connectivity and the attach of pins are decided on these shapes, not by a second implementation. Never on `sc-app`; the command is in `sc-app`.
 - Codes use the prefix `EXT`, in `codes.rs`. `sc-app` registers them.
@@ -11,15 +11,15 @@ Layer 3, see `xtask/layers.toml`. Builds the RC networks of routed nets from the
 
 ## Invariants
 
-- Per net in parallel (`try_map_costed`, cost = segments, vias and pins of the net), output in net order, identical at any thread count. Nothing iterates a hash map. Peak memory is the shared neighbour index (one tree per metal layer, the size of the routed shapes) plus, per thread, the working set of its current net, so threads times the largest net.
+- Per net in parallel (`try_map_costed`, cost = segments, vias and pins of the net), output in net order, identical at any thread count. Nothing iterates a hash map. Peak memory is the shared neighbour index (one tree per metal layer, the size of the routed shapes), the entries of the diagonal pass (materialised for the whole design before the net pass, a few per wire) plus, per thread, the working set of its current net, so threads times the largest net.
 - No silent defaults: a layer without a metal number, a missing table or a missing resistance gives a diagnostic naming net, layer and context (folded over nets, in input order), never a quiet zero.
-- Every term is computed as OpenRCX computes it, and a change is checked per term against OpenRCX (`bench timing-correlate --parasitics extracted`, the `terms` parameter of `route.extract`), not by the net total: the wire is its centre line plus the extensions (`Wire::reach`), metal above and below is the pixel cover of `cap::cover_runs`, the low side of a pair takes the row of its low neighbour as source, and a via adds no capacitance. A change of one of them needs the source lines of OpenRCX on the design page and a per-term table.
+- Every term is computed as OpenRCX computes it, and a change is checked per term against OpenRCX (`bench timing-correlate --parasitics extracted`, the `terms` parameter of `route.extract`), not by the net total: the wire is its centre line plus the extensions (`Wire::reach`), metal above and below is the pixel cover of `cap::cover_runs` read on the row of the lower edge, the low side of a pair takes the row of its low neighbour (supply wiring too) as source, and a via adds no capacitance. A change of one of them needs the source lines of OpenRCX on the design page and a per-term table.
 - Wire resistance is the `RESOVER` value per um times the length of the wire box, scaled by the default width over the width for a wider wire only; a via has its library resistance once.
-- The diagonal pass (`diag.rs`) runs over all wires in parallel, split by length, and groups its entries by net with one counting sort over a few entries per wire: that serial part is small next to the lookups. The tree order is the same at any thread count.
+- The diagonal pass (`diag.rs`) runs over the tracks of every metal in parallel (a track is the unit of the forward-only cursor of `getDgOverlap`), largest first by length, and groups its entries by net with one counting sort over a few entries per wire: that serial part is small next to the lookups. The tree order is the same at any thread count.
 - Coupling capacitance is added to the capacitance to ground (`COUPLING_FOLDED`). The networks have no coupling capacitors.
 - A wire end on nothing is a node with its resistance and capacitance, never dropped.
 - Connectivity and the attach of pins come from the shapes (touching on a layer), never from a nearest-wire search; a pin attaches only on the layers of its shapes.
-- Neighbours are shapes of other nets on the same layer within the largest table spacing, found through the tree, never by looping over all segments.
+- Neighbours are shapes of other nets on the same layer within `cc_model` (10) tracks of the layer (`LayerTech::window`), found through the tree, never by looping over all segments. The neighbourhood of a low neighbour is read only where it is the nearest.
 
 ## Recurring mistakes
 

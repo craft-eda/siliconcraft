@@ -1509,7 +1509,7 @@ need = "Signoff-grade extraction"
 reference = "rcx"
 status = "in-progress"
 issues = [85]
-note = "`route.extract` builds an RC network for each routed net from the pattern tables and the resistance tables of an OpenRCX rules file, term by term as OpenRCX computes them: wire box, metal above and below on its pixel grid, pair rows, diagonal capacitance; a via adds no capacitance as in OpenRCX; coupling is added to the capacitance to ground, so the networks have no coupling capacitors"
+note = "`route.extract` builds an RC network for each routed net from the pattern tables and the resistance tables of an OpenRCX rules file, from the rules of OpenRCX: wire box, metal above and below on its pixel grid, pair rows, diagonal capacitance; a via adds no capacitance as in OpenRCX; coupling is added to the capacitance to ground, so the networks have no coupling capacitors"
 
 [[capability]]
 guide = "timing/extraction#reduction-and-read-back"
