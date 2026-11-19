@@ -68,13 +68,13 @@ pub struct ReportParams {
     pub activity: Vec<UserActivity>,
     /// A uniform activity: one density and one probability for every net, with no propagation
     /// through the cells (the counterpart of `set_power_activity -global` of the reference
-    /// tool). Nets of the clock network keep the activity of their clock; constants and the
+    /// tool). Nets of the clock network keep the activity of the fastest clock that reaches them; constants and the
     /// nets of `activity` keep their values. Without it the activity is propagated.
     #[serde(default)]
     pub uniform: Option<UniformActivity>,
     /// A file to write the activity of every net of the top module to, one line per net in
     /// design order: the name, the density in toggles per ns, the probability and the source
-    /// (`default`, `clock`, `propagated` or `user`), separated by tabs. The file grows with the
+    /// (`default`, `clock`, `propagated`, `user`, `uniform` or `constant`), separated by tabs. The file grows with the
     /// design. Without it nothing is written.
     #[serde(default)]
     pub nets_out: Option<String>,
@@ -137,6 +137,10 @@ pub struct SharesOut {
     pub propagated: f64,
     /// Nets whose activity the user gave.
     pub user: f64,
+    /// Nets that took the one value of `uniform`.
+    pub uniform: f64,
+    /// Nets that are constants (tie cells, case analysis, logic of them).
+    pub constant: f64,
 }
 
 /// The power of one scenario.
@@ -187,18 +191,28 @@ fn write_nets(
 ) -> Result<(), Diagnostic> {
     use std::fmt::Write as _;
     let d = &snap.design;
-    let mut text = String::new();
-    for i in 0..d.nets.len() {
+    // One line per net, formatted in parallel (the work is the size of the output) and joined
+    // in design order.
+    let lines: Vec<String> = sc_kernel::map_range(d.nets.len() as usize, |k| {
+        let i = u32::try_from(k).unwrap_or(u32::MAX);
         let (Some(name), Some(a)) = (net_name(d, i), act.get(NetId::new(i))) else {
-            continue;
+            return String::new();
         };
         let source = match a.source {
             ActivitySource::Default => "default",
             ActivitySource::Clock => "clock",
             ActivitySource::Propagated => "propagated",
             ActivitySource::User => "user",
+            ActivitySource::Uniform => "uniform",
+            ActivitySource::Constant => "constant",
         };
-        let _ = writeln!(text, "{name}\t{}\t{}\t{source}", a.density, a.prob);
+        let mut line = String::new();
+        let _ = writeln!(line, "{name}\t{}\t{}\t{source}", a.density, a.prob);
+        line
+    });
+    let mut text = String::with_capacity(lines.iter().map(String::len).sum());
+    for l in &lines {
+        text.push_str(l);
     }
     std::fs::write(path, text).map_err(|e| {
         Diagnostic::new(
@@ -263,7 +277,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Computes the power of the committed design for each scenario (`timing.scenarios`) or for the one `scenario` names (an unknown name is `APP1439`). The result is the leakage, internal and switching power in nW of five groups (`clock network`, `registers`, `combinational`, `macros`, `I/O`) and their sum, and with `per_instance` the same for every instance of a library cell.\n\n\
-            The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a net given twice `PWR0028`, a value out of range `PWR0009`). `uniform` gives every net the same density and probability and propagates nothing (`PWR0029`; a bad value is `PWR0009`). `nets_out` writes the activity of every net to a file. `activity_share` gives the share of nets of each source: default, clock, propagated and user. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0027`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
+            The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a net given twice `PWR0028`, a value out of range `PWR0009`). `uniform` gives every net the same density and probability and propagates nothing (`PWR0029`; a bad value is `PWR0030`). `nets_out` writes the activity of every net to a file. `activity_share` gives the share of nets of each source: default, clock, propagated, user, uniform and constant. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0029`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
             The supply voltage is `nom_voltage` of the library; a library without it is `PWR0017`. The command builds the timer from the committed design, ignores `timing.buffered`, and changes nothing.",
         )
         .with_examples(const { &[
@@ -410,6 +424,8 @@ params = { per_instance = false }
                 clock: share[1],
                 propagated: share[2],
                 user: share[3],
+                uniform: share[4],
+                constant: share[5],
             },
             scenarios,
         })

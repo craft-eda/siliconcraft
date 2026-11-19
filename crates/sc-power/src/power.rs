@@ -984,8 +984,10 @@ impl Shared<'_> {
 
     /// Whether output pin `i` of the instance is in the clock network. A pin on a net is when
     /// its vertex is. A pin no net carries has no vertex of use, so it is judged by what drives
-    /// it: it is in the clock network when an input pin its function reads (or the clock pin of
-    /// a clock gate that drives it) is. A register output reads no pin, so it is not.
+    /// it, as the trace of the timer does: it is in the clock network when it is a buffer or an
+    /// inverter of an input pin that is, or a clock gate whose clock pin is. A gate with several
+    /// inputs leads to no clock pin (the trace cuts it), and a register output reads no pin, so
+    /// neither is.
     fn out_in_clock(&self, m: &Master, ip: &InstPins, i: usize) -> bool {
         let clock = self.timer.clock_net();
         let me = ip.pa[i];
@@ -1002,6 +1004,11 @@ impl Shared<'_> {
                 FnVar::Pin(k) => Some(k),
                 FnVar::State(_) => None,
             }));
+        }
+        inputs.sort_unstable();
+        inputs.dedup();
+        if inputs.len() != 1 {
+            inputs.clear();
         }
         if let Some(g) = m.seq.as_ref().and_then(|s| s.clock_gate.as_ref())
             && usize::from(g.out) == i

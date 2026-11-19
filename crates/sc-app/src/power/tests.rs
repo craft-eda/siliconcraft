@@ -133,6 +133,8 @@ fn power_report_lists_groups_and_shares() {
         sh["propagated"].as_f64().unwrap(),
         sh["user"].as_f64().unwrap(),
     );
+    assert_eq!(sh["uniform"], 0.0);
+    assert_eq!(sh["constant"], 0.0);
     assert!((d + c + p + u - 1.0).abs() < 1e-12, "{sh}");
     // 16 nets: clk, a, b, c and twelve more (na, nb, nab, x1, x2, q1, q2, q3, m1, m2, y, z).
     assert!((c - 1.0 / 16.0).abs() < 1e-12, "{sh}");
@@ -299,8 +301,9 @@ fn nets_out_lists_the_activity_of_every_net() {
     assert!(e.message.contains("no/such/dir/n.tsv"), "{}", e.message);
 }
 
-/// A uniform activity gives every net but the clock the same value: the share of the nets with a
-/// user value is 15 of 16, the note says the mode is in use, and a bad value is `PWR0009`.
+/// A uniform activity gives every net but the clock and the user's the same value, and the
+/// share and the `nets_out` source say so: 14 of 16 nets are uniform, one is the user's, one is
+/// the clock; the note says the mode is in use, and a bad value is `PWR0030`.
 #[test]
 fn a_uniform_activity_takes_every_net() {
     let reg = standard();
@@ -310,14 +313,33 @@ fn a_uniform_activity_takes_every_net() {
         &reg,
         "power.report",
         &mut ctx,
-        json!({"uniform": {"density": 0.02, "prob": 0.5}}),
+        json!({
+            "uniform": {"density": 0.02, "prob": 0.5},
+            "nets_out": dir.path().join("uniform.tsv").display().to_string(),
+            "activity": [{"net": "m1", "density": 0.25, "prob": 0.75}]
+        }),
     )
     .unwrap();
+    let text = std::fs::read_to_string(dir.path().join("uniform.tsv")).unwrap();
+    let source = |n: &str| {
+        text.lines()
+            .map(|l| l.split('\t').collect::<Vec<_>>())
+            .find(|r| r[0] == n)
+            .unwrap_or_else(|| panic!("{n}"))[3]
+            .to_owned()
+    };
+    assert_eq!(source("a"), "uniform");
+    assert_eq!(source("m1"), "user");
+    assert_eq!(source("clk"), "clock");
     let (diags, _) = events(&mut ctx);
     let sh = &out["activity_share"];
     assert!(
-        (sh["user"].as_f64().unwrap() - 15.0 / 16.0).abs() < 1e-12,
+        (sh["uniform"].as_f64().unwrap() - 14.0 / 16.0).abs() < 1e-12,
         "{sh}"
+    );
+    assert!(
+        (sh["user"].as_f64().unwrap() - 1.0 / 16.0).abs() < 1e-12,
+        "the user gave one net: {sh}"
     );
     assert!(
         (sh["clock"].as_f64().unwrap() - 1.0 / 16.0).abs() < 1e-12,
@@ -329,7 +351,7 @@ fn a_uniform_activity_takes_every_net() {
         .unwrap();
     assert!(
         note.message.starts_with(
-            "uniform activity: density 0.02 toggles per ns, probability 0.5 on 15 of 16 nets"
+            "uniform activity: density 0.02 toggles per ns, probability 0.5 on 14 of 16 nets"
         ),
         "{}",
         note.message
@@ -341,5 +363,5 @@ fn a_uniform_activity_takes_every_net() {
         json!({"uniform": {"density": -1.0, "prob": 0.5}}),
     )
     .unwrap_err();
-    assert_eq!(e.code().as_str(), "PWR0009");
+    assert_eq!(e.code().as_str(), "PWR0030");
 }

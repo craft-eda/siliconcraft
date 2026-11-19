@@ -9,8 +9,8 @@ use sc_core::id::NetId;
 use sc_db::library::{Aig, FnVar, Function};
 use sc_kernel::{Job, run_at};
 use sc_power::codes::{
-    ASYNC_DEFAULT, BAD_ACTIVITY, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION, NOT_SETTLED,
-    TEST_DEFAULT, UNCONNECTED, UNKNOWN_NET,
+    ASYNC_DEFAULT, BAD_ACTIVITY, BAD_UNIFORM, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION,
+    NOT_SETTLED, TEST_DEFAULT, UNCONNECTED, UNKNOWN_NET,
 };
 use sc_power::{
     Activities, Activity, ActivitySource, PowerKnobs, propagate, propagate_with, signal_prob,
@@ -1158,7 +1158,7 @@ fn a_uniform_activity_is_every_net_of_a_chain() {
         let x = act(&snap, &a, n);
         assert_eq!(x.density.to_bits(), 0.02_f64.to_bits(), "{n}");
         assert_eq!(x.prob.to_bits(), 0.3_f64.to_bits(), "{n}");
-        assert_eq!(x.source, ActivitySource::User, "{n}");
+        assert_eq!(x.source, ActivitySource::Uniform, "{n}");
     }
     // The unconnected output of a cell on a data net takes the value too.
     let u = net_pin(&snap, &a, "u_dat");
@@ -1216,22 +1216,139 @@ fn a_constant_stays_constant_under_a_uniform_activity() {
     let (a, _) = run_uniform(&snap, &[], (0.02, 0.3)).unwrap();
     let x = act(&snap, &a, "a");
     assert_eq!((x.density, x.prob), (0.0, 1.0));
+    assert_eq!(x.source, ActivitySource::Constant);
     // The constant goes through the inverters, as the timer's constants do.
     let n1 = act(&snap, &a, "n1");
     assert_eq!((n1.density, n1.prob), (0.0, 0.0));
+    assert_eq!(n1.source, ActivitySource::Constant);
+    // `count` is by source: default, clock, propagated, user, uniform, constant. The nets are
+    // clk, clkb, a, n1, n2 and y: the clock takes two and the constants the four others.
+    assert_eq!(a.count(), [0, 2, 0, 0, 0, 4]);
 }
 
-/// A uniform value that is not valid is `PWR0009` and names the uniform activity.
+/// A uniform value that is not valid is `PWR0030` and names the uniform activity; a bad value of
+/// one net stays `PWR0009`.
 #[test]
-fn a_bad_uniform_value_is_pwr0009() {
+fn a_bad_uniform_value_is_pwr0030() {
     let snap = design(CHAIN, SDC);
     for bad in [(-1.0, 0.5), (0.1, 1.5), (f64::NAN, 0.5)] {
         let e = run_uniform(&snap, &[], bad).unwrap_err();
-        assert_eq!(e.code(), BAD_ACTIVITY);
+        assert_eq!(e.code(), BAD_UNIFORM);
         assert!(
             e.message.starts_with("uniform activity: density"),
             "{}",
             e.message
         );
+    }
+}
+
+/// The note counts the nets by their source: a user value that equals the uniform value is a
+/// user net, not a uniform one, and the shares have a slot for the uniform source.
+#[test]
+fn the_uniform_note_counts_by_source_and_not_by_value() {
+    let snap = design(CHAIN, SDC);
+    let (a, diags) = run_uniform(&snap, &[("n1", 0.02, 0.3)], (0.02, 0.3)).unwrap();
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PWR0029")
+        .unwrap();
+    assert!(
+        note.message.contains("probability 0.3 on 3 of 6 nets"),
+        "{}",
+        note.message
+    );
+    assert_eq!(act(&snap, &a, "n1").source, ActivitySource::User);
+    // clk and clkb are clock nets, n1 is the user's, a, n2 and y are uniform.
+    assert_eq!(a.count(), [0, 2, 0, 1, 3, 0]);
+    let share = a.share();
+    close(share[4], 0.5);
+    close(share[3], 1.0 / 6.0);
+    let pwr1 = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PWR0001")
+        .unwrap();
+    assert!(
+        pwr1.message
+            .contains("by source: default 0, clock 2, propagated 0, user 1, uniform 3, constant 0"),
+        "{}",
+        pwr1.message
+    );
+}
+
+/// Two clocks of different period: the nets of each clock tree take the activity of their own
+/// clock under a uniform activity, the one of the propagated mode.
+#[test]
+fn a_uniform_activity_gives_each_clock_tree_its_own_clock() {
+    const TWO: &str = "module top(input clka, input clkb, input a, output qa, output qb);\n\
+        wire ca, cb, ca2;\n\
+        sky130_fd_sc_hd__clkbuf_1 ba (.A(clka), .X(ca));\n\
+        sky130_fd_sc_hd__clkbuf_1 ba2 (.A(ca), .X(ca2));\n\
+        sky130_fd_sc_hd__clkbuf_1 bb (.A(clkb), .X(cb));\n\
+        sky130_fd_sc_hd__dfxtp_1 fa (.CLK(ca2), .D(a), .Q(qa));\n\
+        sky130_fd_sc_hd__dfxtp_1 fb (.CLK(cb), .D(a), .Q(qb));\n\
+        sky130_fd_sc_hd__nand2_1 un (.A(cb), .B(a));\n\
+        sky130_fd_sc_hd__clkbuf_1 ub (.A(cb));\nendmodule\n";
+    let sdc = "create_clock -name ca -period 10 [get_ports clka]\n\
+               create_clock -name cb -period 2 [get_ports clkb]\n";
+    let snap = design(TWO, sdc);
+    let (uni, _) = run_uniform(&snap, &[], (0.02, 0.3)).unwrap();
+    let (prop, _) = run(&snap, &[]);
+    for (n, density) in [
+        ("clka", 0.2),
+        ("ca", 0.2),
+        ("ca2", 0.2),
+        ("clkb", 1.0),
+        ("cb", 1.0),
+    ] {
+        let x = act(&snap, &uni, n);
+        assert_eq!(
+            x.density.to_bits(),
+            f64::to_bits(density),
+            "{n} uniform: {x:?}"
+        );
+        assert_eq!(x.source, ActivitySource::Clock, "{n}");
+        close(act(&snap, &prop, n).density, density);
+    }
+    // The data net takes the uniform value.
+    assert_eq!(act(&snap, &uni, "a").density.to_bits(), 0.02_f64.to_bits());
+    // An output no net carries: a buffer on the clock of `cb` is on that clock, a gate with
+    // two inputs is data (the timer cuts a gate that leads to no clock pin).
+    let pin_of = |inst: &str, cell: &str, pin: &str| {
+        let design = &snap.design;
+        let at = (0..design.insts.name.len())
+            .find(|&k| &**design.names.get(design.insts.name.get(k).raw()) == inst)
+            .unwrap();
+        let lib = &common::sky130().libs[0].library;
+        let master = lib.masters.iter().find(|m| m.name == cell).unwrap();
+        let out = u16::try_from(master.pins.iter().position(|p| p.name == pin).unwrap()).unwrap();
+        *uni.pin(sc_core::id::InstId::new(at), out).unwrap()
+    };
+    let ub = pin_of("ub", "sky130_fd_sc_hd__clkbuf_1", "X");
+    assert_eq!(ub.density.to_bits(), 1.0_f64.to_bits(), "{ub:?}");
+    let un = pin_of("un", "sky130_fd_sc_hd__nand2_1", "Y");
+    assert_eq!(un.density.to_bits(), 0.02_f64.to_bits(), "{un:?}");
+}
+
+/// A generated clock: the buffers after its source net take the density of the generated clock
+/// (half of the master), the buffers of the master keep the master's.
+#[test]
+fn a_uniform_activity_gives_a_generated_clock_its_own_density() {
+    const DIV: &str = "module top(input clk, output q);\n\
+        wire g, gb, gq, nq, mb;\n\
+        sky130_fd_sc_hd__clkbuf_1 bm (.A(clk), .X(mb));\n\
+        sky130_fd_sc_hd__dfxtp_1 ff (.CLK(mb), .D(nq), .Q(g));\n\
+        sky130_fd_sc_hd__inv_1 iv (.A(g), .Y(nq));\n\
+        sky130_fd_sc_hd__clkbuf_1 bg (.A(g), .X(gb));\n\
+        sky130_fd_sc_hd__dfxtp_1 fg (.CLK(gb), .D(nq), .Q(q));\nendmodule\n";
+    let sdc = "create_clock -name clk -period 10 [get_ports clk]\n\
+               create_generated_clock -name gdiv -source [get_ports clk] -divide_by 2 \
+               [get_pins ff/Q]\n";
+    let snap = design(DIV, sdc);
+    let (uni, _) = run_uniform(&snap, &[], (0.02, 0.3)).unwrap();
+    let (prop, _) = run(&snap, &[]);
+    for (n, density) in [("clk", 0.2), ("mb", 0.2), ("g", 0.1), ("gb", 0.1)] {
+        let x = act(&snap, &uni, n);
+        assert_eq!(x.density.to_bits(), f64::to_bits(density), "{n}: {x:?}");
+        close(act(&snap, &prop, n).density, density);
     }
 }

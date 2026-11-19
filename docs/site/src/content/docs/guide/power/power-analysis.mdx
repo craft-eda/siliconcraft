@@ -115,16 +115,18 @@ target/debug/sc run out/power-uniform.toml --run-dir out/power-uniform --print-o
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
-note[PWR0029]: uniform activity: density 0.02 toggles per ns, probability 0.5 on 21 of 26 nets, with no propagation; nets of the clock network keep the activity of their clock, constants and user values stay
-note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 1, propagated 4, user 21; 0 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0029]: uniform activity: density 0.02 toggles per ns, probability 0.5 on 21 of 26 nets, with no propagation; nets of the clock network keep the activity of the fastest clock that reaches them, constants and user values stay
+note[PWR0001]: 0 of 26 nets (0.0 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 0, clock 1, propagated 0, user 0, uniform 21, constant 4; 0 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
 note[PWR0021]: 2 output edges with no slew at the related pin, neither from the timer nor from the design-rule check: left out of the mean of the energy, and a pair with no edge left out of the shares (first: cell sky130_fd_sc_hd__inv_1)
 note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
 {
   "activity_share": {
     "default": 0.0,
     "clock": 0.038461538461538464,
-    "propagated": 0.15384615384615385,
-    "user": 0.8076923076923077
+    "propagated": 0.0,
+    "user": 0.0,
+    "uniform": 0.8076923076923077,
+    "constant": 0.15384615384615385
   },
   "scenarios": [
     {
@@ -178,7 +180,7 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
 }
 ```
 
-Nets of the clock network keep the activity of their clock. A net you gave in `activity` keeps your value, and a constant stays a constant. A note (`PWR0029`) says the mode is on and how many nets took the value.
+Nets of the clock network keep the activity of the fastest clock that reaches them. A net you gave in `activity` keeps your value, and a constant stays a constant. A note (`PWR0029`) says the mode is on and how many nets took the value.
 
 Read the result like any other, with one difference: the activities do not depend on the design, so a change in the power between two runs comes from the cells, the loads and the slews. This is the way to compare the power of two netlists, two libraries or two placements at the same activity, and the way to compare `sc` with another tool at the same activity. Under a uniform activity the register outputs toggle as often as the inputs, so the result is not an estimate for a workload: use the propagated activity for that.
 </GuideSection>
@@ -200,14 +202,16 @@ target/debug/sc run out/power-user.toml --run-dir out/power-user --print-output
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
-note[PWR0001]: 3 of 26 nets (11.5 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 3, clock 1, propagated 21, user 1; 17 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
+note[PWR0001]: 3 of 26 nets (11.5 percent) take a default activity (power.input_activity 0.1 per cycle of the fastest clock = 0.1000 toggles per ns, power.input_duty 0.5); by source: default 3, clock 1, propagated 17, user 1, uniform 0, constant 4; 17 evaluations, 0 components with register feedback (largest 0 nets, at most 0 sweeps); inputs are independent
 note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew 0, as the timer does (first: cell sky130_fd_sc_hd__dfxtp_1)
 {
   "activity_share": {
     "default": 0.11538461538461538,
     "clock": 0.038461538461538464,
-    "propagated": 0.8076923076923077,
-    "user": 0.038461538461538464
+    "propagated": 0.6538461538461539,
+    "user": 0.038461538461538464,
+    "uniform": 0.0,
+    "constant": 0.15384615384615385
   },
   "scenarios": [
     {

@@ -40,6 +40,8 @@ pub const DUPLICATE_NET: Code = Code::error("PWR0028");
 
 /// The run takes one uniform activity for every net.
 pub const UNIFORM: Code = Code::note("PWR0029");
+/// The uniform activity has a value that is not valid.
+pub const BAD_UNIFORM: Code = Code::error("PWR0030");
 
 /// A library has no `nom_voltage`, so the switching power has no supply voltage.
 pub const NO_VOLTAGE: Code = Code::error("PWR0017");
@@ -79,7 +81,7 @@ pub const CODES: &[CodeInfo] = &[
                       the probability `power.input_duty` and the density 0) and the nets \
                       behind a combinational loop. The message gives the count, the share of \
                       all nets and the number of nets of each source (default, clock, \
-                      propagated, user). Severity: note.",
+                      propagated, user, uniform, constant). Severity: note.",
     },
     CodeInfo {
         code: NO_FUNCTION,
@@ -158,10 +160,17 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Uniform activity in use",
         explanation: "The run takes one density and one probability for every net, with no \
                       propagation through the cells: a uniform activity. Nets of the clock \
-                      network keep the activity of their clock, a net that is a constant \
-                      stays one, and a net with a user value keeps it. The message gives the \
-                      density, the probability and the number of nets that took the uniform \
-                      value. Severity: note.",
+                      network keep the activity of the fastest clock that reaches them, a \
+                      net that is a constant stays one, and a net with a user value keeps \
+                      it. The message gives the density, the probability and the number of \
+                      nets whose source is the uniform activity. Severity: note.",
+    },
+    CodeInfo {
+        code: BAD_UNIFORM,
+        summary: "Uniform activity not valid",
+        explanation: "The uniform activity has a density that is negative or not finite, or a \
+                      probability outside 0 to 1. The message gives the values. A value of \
+                      one net of `activity` is `PWR0009`. Severity: error.",
     },
     CodeInfo {
         code: DUPLICATE_NET,
@@ -334,9 +343,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0029 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 28);
-        for n in (1..=29).filter(|&n| n != 20) {
+        // PWR0001 to PWR0030 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 29);
+        for n in (1..=30).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"

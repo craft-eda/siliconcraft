@@ -46,9 +46,8 @@
 //! - A net with a **user** activity has it, and its inputs are not followed.
 //! - A **uniform activity** ([`propagate_uniform`]) gives every net one density and one probability
 //!   and propagates nothing, as `set_power_activity -global` of the reference tool does. Like
-//!   that tool, it keeps the nets of the clock network at the activity of their clock (the first
-//!   clock of the constraints, our rule for several), and it takes the output pins no net
-//!   carries too. Unlike it, a net with a user value keeps the value and a constant of the
+//!   that tool, it keeps the nets of the clock network at the activity of the fastest clock that
+//!   reaches them, and it takes the output pins no net carries too. Unlike it, a net with a user value keeps the value and a constant of the
 //!   timer (case analysis, tie cells and what they drive) stays a constant: both are our rules,
 //!   since a given value is more specific than a general one and a constant does not toggle.
 //! - An **output pin no net carries** (left out of the instance, or connected to nothing) gets
@@ -92,9 +91,9 @@ use sc_timing::source::PinKind;
 use sc_timing::types::VertexId;
 
 use crate::codes::{
-    ASYNC_DEFAULT, BAD_ACTIVITY, CLOCK_DUTY, CLOCK_PERIOD, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK,
-    NO_FUNCTION, NO_LIBRARY, NO_SEQ_FUNCTION, NOT_SETTLED, TEST_DEFAULT, TOO_MANY_INPUTS,
-    TOO_MANY_VARS, UNCONNECTED, UNIFORM, UNKNOWN_NET,
+    ASYNC_DEFAULT, BAD_ACTIVITY, BAD_UNIFORM, CLOCK_DUTY, CLOCK_PERIOD, CLOCK_SHARED, DEFAULTED,
+    LOOP, NO_CLOCK, NO_FUNCTION, NO_LIBRARY, NO_SEQ_FUNCTION, NOT_SETTLED, TEST_DEFAULT,
+    TOO_MANY_INPUTS, TOO_MANY_VARS, UNCONNECTED, UNIFORM, UNKNOWN_NET,
 };
 use crate::knobs::PowerKnobs;
 use crate::prob::MAX_VARS;
@@ -130,10 +129,15 @@ pub enum ActivitySource {
     Propagated,
     /// Given by the user.
     User,
+    /// The one value of a uniform activity (`propagate_uniform`), not given per net.
+    Uniform,
+    /// A net that is a constant (a tie cell, a case analysis, logic of them): density 0.
+    Constant,
 }
 
 impl ActivitySource {
-    /// The position of the source in a share array: default, clock, propagated, user.
+    /// The position of the source in a share array: default, clock, propagated, user, uniform,
+    /// constant.
     #[must_use]
     pub fn index(self) -> usize {
         match self {
@@ -141,9 +145,14 @@ impl ActivitySource {
             ActivitySource::Clock => 1,
             ActivitySource::Propagated => 2,
             ActivitySource::User => 3,
+            ActivitySource::Uniform => 4,
+            ActivitySource::Constant => 5,
         }
     }
 }
+
+/// The number of sources of an activity.
+pub const SOURCES: usize = 6;
 
 /// The activity of a net.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,27 +233,27 @@ impl Activities {
         &self.solve
     }
 
-    /// The share of nets of each source: default, clock, propagated, user.
+    /// The share of nets of each source: default, clock, propagated, user, uniform, constant.
     #[must_use]
-    pub fn share(&self) -> [f64; 4] {
+    pub fn share(&self) -> [f64; SOURCES] {
         self.count()
             .map(|count| percent(count, self.flat.len()) / 100.0)
     }
 
-    /// The number of nets of each source: default, clock, propagated, user.
+    /// The number of nets of each source: default, clock, propagated, user, uniform, constant.
     #[must_use]
-    pub fn count(&self) -> [u64; 4] {
+    pub fn count(&self) -> [u64; SOURCES] {
         sc_kernel::tree_reduce(
             &self.flat,
             sc_kernel::GRAIN,
             |chunk| {
-                let mut n = [0_u64; 4];
+                let mut n = [0_u64; SOURCES];
                 for a in chunk {
                     n[a.source.index()] += 1;
                 }
                 n
             },
-            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+            |a, b| std::array::from_fn(|i| a[i] + b[i]),
         )
         .unwrap_or_default()
     }
@@ -326,7 +335,7 @@ fn propagate_inner(
         && !(density.is_finite() && density >= 0.0 && (0.0..=1.0).contains(&prob))
     {
         return Err(Diagnostic::new(
-            BAD_ACTIVITY,
+            BAD_UNIFORM,
             format!(
                 "uniform activity: density {density} and probability {prob} are not valid \
                  (density >= 0, 0 <= probability <= 1)"
@@ -336,7 +345,7 @@ fn propagate_inner(
     let uniform = uniform.map(|(density, prob)| Activity {
         density,
         prob,
-        source: ActivitySource::User,
+        source: ActivitySource::Uniform,
     });
     let mut diags: Vec<Diagnostic> = Vec::new();
     let design = &snap.design;
@@ -450,6 +459,8 @@ fn propagate_inner(
 
     // Clock sources: the net of each source vertex.
     let mut clock_src: BTreeMap<u32, (Activity, &str)> = BTreeMap::new();
+    // The activity of each clock by its index, for the nets of the clock network.
+    let mut clock_act: BTreeMap<u32, Activity> = BTreeMap::new();
     for &(v, id) in &res.clock_sources {
         let c = &res.clocks[id.0 as usize];
         let src = graph.vertex_src[v.0 as usize].0;
@@ -466,6 +477,11 @@ fn propagate_inner(
             continue;
         }
         let duty = duty(&c.name, &c.edges, c.period, &mut diags);
+        clock_act.entry(id.0).or_insert(Activity {
+            density: 2000.0 / c.period,
+            prob: duty,
+            source: ActivitySource::Clock,
+        });
         if let Some((_, first)) = clock_src.get(&n) {
             diags.push(Diagnostic::new(
                 CLOCK_SHARED,
@@ -490,15 +506,22 @@ fn propagate_inner(
         );
     }
     let members = &timer.clock_net().members;
-    // With a uniform activity the nets of the clock network keep the activity of a clock: the
-    // first one of the constraints (our rule; the reference tool takes the clock found at the
-    // pin).
-    let first_clock: Option<Activity> = res.clock_sources.iter().find_map(|&(_, cid)| {
-        clock_src
-            .values()
-            .find(|(_, name)| *name == res.clocks[cid.0 as usize].name)
-            .map(|(a, _)| *a)
-    });
+    // With a uniform activity the nets of the clock network keep the activity of the clock that
+    // reaches them: the fastest of those that reach the driver (the clock the reference tool
+    // finds at a pin).
+    let fastest_clock = |dv: u32| -> Option<Activity> {
+        timer
+            .clock_net()
+            .reach_at(VertexId(dv))
+            .iter()
+            .filter_map(|&(_, cid, _)| {
+                clock_act
+                    .get(&cid.0)
+                    .map(|a| (res.clocks[cid.0 as usize].period, *a))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1)
+    };
 
     // Kind, function and inputs of every net, one net at a time in parallel.
     let mut model = Model {
@@ -616,7 +639,7 @@ fn propagate_inner(
             c.act = Activity {
                 density: 0.0,
                 prob: if graph.nets.val[n] { 1.0 } else { 0.0 },
-                source: ActivitySource::Propagated,
+                source: ActivitySource::Constant,
             };
             return c;
         }
@@ -627,9 +650,10 @@ fn propagate_inner(
         }
         if let Some(u) = uniform {
             c.kind = Kind::Fixed;
-            c.act = match first_clock {
-                Some(clk) if c.is_clock => clk,
-                _ => u,
+            c.act = if c.is_clock {
+                fastest_clock(dv).unwrap_or(u)
+            } else {
+                u
             };
             return c;
         }
@@ -657,24 +681,33 @@ fn propagate_inner(
     model.class = sc_kernel::map_range(n_all, classify);
     if let Some(u) = uniform {
         // The output pins no net carries take the uniform activity too, or the activity of the
-        // clock when a combinational cell or a clock gate on the clock network drives them.
-        let on_clock: Vec<bool> = sc_kernel::map_range(slots.len(), |k| {
+        // clock when a buffer, an inverter or a clock gate on the clock network drives them (the
+        // timer cuts a gate with several inputs that leads to no clock pin, so it is data).
+        let on_clock: Vec<Option<Activity>> = sc_kernel::map_range(slots.len(), |k| {
             let n = id(n_nets + k);
-            let mut hit = false;
-            if matches!(model.class[n as usize].kind, Kind::Comb | Kind::Gate) {
-                model.reads(n, |m, _| hit |= model.class[m as usize].is_clock);
+            let c = &model.class[n as usize];
+            let single = match c.kind {
+                Kind::Gate => true,
+                Kind::Comb => model.table(c).vars().len() == 1,
+                _ => false,
+            };
+            let mut best: Option<Activity> = None;
+            if single {
+                model.reads(n, |m, back| {
+                    let r = &model.class[m as usize];
+                    if !back && r.is_clock && best.is_none_or(|b| r.act.density > b.density) {
+                        best = Some(r.act);
+                    }
+                });
             }
-            hit
+            best
         });
         for (k, clock) in on_clock.into_iter().enumerate() {
             let c = &mut model.class[n_nets + k];
             c.kind = Kind::Fixed;
             c.why = 0;
             c.unconnected = 0;
-            c.act = match first_clock {
-                Some(clk) if clock => clk,
-                _ => u,
-            };
+            c.act = clock.unwrap_or(u);
         }
     }
     job.check()?;
@@ -827,12 +860,12 @@ fn propagate_inner(
     drop(loops);
     if let Some(u) = uniform {
         let n = sc_kernel::tree_reduce(
-            &model.class[..n_nets],
+            &acts[..n_nets],
             sc_kernel::GRAIN,
             |chunk| {
                 chunk
                     .iter()
-                    .filter(|c| c.kind == Kind::Fixed && c.act == u)
+                    .filter(|a| a.source == ActivitySource::Uniform)
                     .count() as u64
             },
             |a, b| a + b,
@@ -842,8 +875,8 @@ fn propagate_inner(
             UNIFORM,
             format!(
                 "uniform activity: density {} toggles per ns, probability {} on {n} of {} nets, \
-                 with no propagation; nets of the clock network keep the activity of their \
-                 clock, constants and user values stay",
+                 with no propagation; nets of the clock network keep the activity of the \
+                 fastest clock that reaches them, constants and user values stay",
                 u.density, u.prob, n_nets
             ),
         ));
@@ -870,7 +903,7 @@ fn propagate_inner(
         format!(
             "{} of {} nets ({:.1} percent) take a default activity (power.input_activity {} per \
              cycle of the fastest clock = {:.4} toggles per ns, power.input_duty {}); by source: \
-             default {}, clock {}, propagated {}, user {}; {} evaluations, {} components with \
+             default {}, clock {}, propagated {}, user {}, uniform {}, constant {}; {} evaluations, {} components with \
              register feedback (largest {} nets, at most {} sweeps); inputs are independent",
             by[0],
             out.flat.len(),
@@ -882,6 +915,8 @@ fn propagate_inner(
             by[1],
             by[2],
             by[3],
+            by[4],
+            by[5],
             st.evaluations,
             st.components,
             st.largest,

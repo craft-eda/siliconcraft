@@ -1281,3 +1281,42 @@ fn an_output_pin_without_a_net_takes_internal_power_at_load_zero() {
         "{notes:?}"
     );
 }
+
+/// An output no net carries on a plain gate with the clock on one input is data, as the gate on a
+/// dangling net is (the timer cuts a gate with several inputs that leads to no clock pin); a
+/// buffer with its output left out is on the clock network.
+#[test]
+fn a_plain_gate_on_the_clock_with_its_output_left_out_is_combinational() {
+    const GATES: &str = "module top(input clk, input a, input d);\n\
+        wire nd;\n\
+        sky130_fd_sc_hd__nand2_1 u_omit (.A(clk), .B(a));\n\
+        sky130_fd_sc_hd__nand2_1 u_dang (.A(clk), .B(a), .Y(nd));\n\
+        sky130_fd_sc_hd__clkbuf_1 u_buf (.A(clk));\n\
+        sky130_fd_sc_hd__dfxtp_1 u_ff (.CLK(clk), .D(d));\nendmodule\n";
+    let sdc = format!(
+        "{SDC}set_input_delay 0 -clock clk [get_ports {{a d}}]\n\
+         set_input_transition 0.2 [get_ports {{a d}}]\n"
+    );
+    let user = [("a", 0.5, 0.5), ("d", 0.5, 0.5)];
+    let snap = design_on(common::sky130(), GATES, &sdc);
+    let (rep, _, _) = run_power(&snap, &user).unwrap();
+    let of_inst = |n: &str| of(&rep, inst(&snap, n));
+    let (omit, dang, buf) = (of_inst("u_omit"), of_inst("u_dang"), of_inst("u_buf"));
+    assert!(omit.internal_nw > 0.0, "{omit:?}");
+    assert_eq!(
+        omit.internal_nw.to_bits(),
+        dang.internal_nw.to_bits(),
+        "the gate with its output left out and on a dangling net"
+    );
+    assert_eq!(
+        rep.groups[&Group::ClockNetwork],
+        buf,
+        "only the buffer is clock"
+    );
+    assert_eq!(rep.groups[&Group::Combinational], {
+        let mut s = InstPower::default();
+        s.add(&omit);
+        s.add(&dang);
+        s
+    });
+}

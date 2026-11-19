@@ -96,7 +96,7 @@ pub struct PowerReport {
     /// The power of every instance of a library cell, in instance order.
     pub per_inst: Vec<(InstId, InstPower)>,
     /// The share of nets whose activity is a default, a clock, propagated or given by the user.
-    pub activity_share: [f64; 4],
+    pub activity_share: [f64; crate::activity::SOURCES],
 }
 
 impl PowerReport {
