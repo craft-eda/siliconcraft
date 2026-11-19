@@ -3,12 +3,12 @@
 //! Before the search of member `i` the marks hold the marks of the shapes around the clip (`base`)
 //! with the metal of every member but `i` merged in, member by member in index order. Marking
 //! all those members again for each search costs the metal of the clip per search. Here each
-//! member keeps the slots its metal marks (one entry of one array of [`Marks`](super::graph::Marks)),
+//! member keeps the slots its metal marks (one entry of one array of [`Marks`]),
 //! and each slot the members that mark it. A step to the next search recomputes only the slots
 //! that changed: those of the member that was left out, those of the member that is left out now
 //! and those of the members whose metal changed, and the slots the last search wrote itself (the
 //! tree it grew). A slot is computed as the full marking does: `base`, then the members that mark
-//! it in index order, so the result is the same. [`add`](super::graph::add) is not associative
+//! it in index order, so the result is the same. [`add`] is not associative
 //! over every owner, which is why a slot is folded again and never updated in place.
 //!
 //! Every write of the metal of member `j` uses the owner of `j` (the marking functions pass it on
