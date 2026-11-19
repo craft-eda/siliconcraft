@@ -1057,7 +1057,11 @@ pub(crate) fn parse_our_map(text: &str) -> Result<Vec<OurTile>> {
         Ok(f64::from(1_u32 << bits.parse::<u32>()?))
     };
     let (ds, cs) = (scale("demand")?, scale("capacity")?);
-    let cols = lines.next().context("the tile map has no column line")?;
+    // The edge map of `route.estimate` has more header lines (`# directions`, `# extent`)
+    // between the scales and the column line.
+    let cols = lines
+        .find(|l| !l.starts_with('#'))
+        .context("the tile map has no column line")?;
     if !cols.starts_with("column\trow\tx\ty\tdemand\tcapacity") {
         bail!("the tile map columns are `{cols}`");
     }
@@ -3069,6 +3073,18 @@ dont_use = []
         assert!(parse_openroad_map("x\ty\n").is_err());
         assert!(parse_openroad_map("x\ty\tcapacity\tusage\toverflow\n0\t0\t1\n").is_err());
         assert!(parse_our_map("# nothing\ncolumn\trow\n").is_err());
+    }
+
+    /// The edge map of `route.estimate` has the directions and the extent between the scales
+    /// and the column line; its tiles read like those of `place.congestion`.
+    #[test]
+    fn the_edge_map_reads_past_its_extra_header_lines() {
+        let edge = OUR_MAP.replacen('\n', "\n# directions\th\n# extent\t50 10\n", 1);
+        assert_eq!(
+            parse_our_map(&edge).unwrap(),
+            parse_our_map(OUR_MAP).unwrap()
+        );
+        assert!(parse_our_map("# demand: DBU 2^0 capacity: DBU 2^0\n# directions\th\n").is_err());
     }
 
     /// The time of `global_route` comes from the last line that carries it, the wirelength
