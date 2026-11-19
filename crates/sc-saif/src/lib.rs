@@ -1,6 +1,6 @@
 //! The SAIF reader and model, without the database.
 //!
-//! [`read`] reads a backward, library forward or RTL forward SAIF file (IEEE Std 1801-2018,
+//! [`read()`] reads a backward, library forward or RTL forward SAIF file (IEEE Std 1801-2018,
 //! Annex I) into a [`Saif`]. [`names`] gives the full hierarchical name of every entry in the
 //! file form and a normalised form, and the bus bit of a name. [`Saif::stats`] counts what the
 //! file holds, by construct.
