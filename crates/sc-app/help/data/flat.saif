@@ -1,0 +1,29 @@
+(SAIFILE
+(SAIFVERSION "2.0")
+(DIRECTION "backward")
+(DESIGN "top")
+(DATE "Thu Nov 19 12:00:00 2026")
+(VENDOR "test")
+(PROGRAM_NAME "handwritten")
+(PROGRAM_VERSION "1")
+(DIVIDER /)
+(TIMESCALE 1 ns)
+(DURATION 1000)
+(INSTANCE top
+  (NET
+    (d\[0\] (T0 500) (T1 500) (TC 100))
+    (d\[1\] (T0 500) (T1 500) (TC 100))
+    (d[2] (T0 500) (T1 500) (TC 100))
+    (d[3] (T0 500) (T1 500) (TC 100))
+    (r0 (T0 500) (T1 500) (TC 100))
+    (r1 (T0 500) (T1 500) (TC 100))
+    (r2 (T0 500) (T1 500) (TC 100))
+    (r3 (T0 500) (T1 500) (TC 100))
+    (m0 (T0 750) (T1 250) (TC 80))
+    (m1 (T0 750) (T1 250) (TC 40))
+    (u_sim_only (T0 500) (T1 500) (TC 2)))
+  (PORT
+    (clk (T0 500) (T1 500) (TC 2000)))
+  (INSTANCE b0
+    (PORT (A (T0 500) (T1 500) (TC 100)) (X (T0 500) (T1 500) (TC 100)))))
+)

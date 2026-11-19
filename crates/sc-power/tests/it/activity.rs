@@ -1223,7 +1223,7 @@ fn a_constant_stays_constant_under_a_uniform_activity() {
     assert_eq!(n1.source, ActivitySource::Constant);
     // `count` is by source: default, clock, propagated, user, uniform, constant. The nets are
     // clk, clkb, a, n1, n2 and y: the clock takes two and the constants the four others.
-    assert_eq!(a.count(), [0, 2, 0, 0, 0, 4]);
+    assert_eq!(a.count(), [0, 2, 0, 0, 0, 4, 0]);
 }
 
 /// A uniform value that is not valid is `PWR0030` and names the uniform activity; a bad value of
@@ -1259,7 +1259,7 @@ fn the_uniform_note_counts_by_source_and_not_by_value() {
     );
     assert_eq!(act(&snap, &a, "n1").source, ActivitySource::User);
     // clk and clkb are clock nets, n1 is the user's, a, n2 and y are uniform.
-    assert_eq!(a.count(), [0, 2, 0, 1, 3, 0]);
+    assert_eq!(a.count(), [0, 2, 0, 1, 3, 0, 0]);
     let share = a.share();
     close(share[4], 0.5);
     close(share[3], 1.0 / 6.0);

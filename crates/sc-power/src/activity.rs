@@ -133,11 +133,13 @@ pub enum ActivitySource {
     Uniform,
     /// A net that is a constant (a tie cell, a case analysis, logic of them): density 0.
     Constant,
+    /// Measured by a simulation and read from a SAIF file (`io.read_saif`).
+    Annotated,
 }
 
 impl ActivitySource {
     /// The position of the source in a share array: default, clock, propagated, user, uniform,
-    /// constant.
+    /// constant, annotated.
     #[must_use]
     pub fn index(self) -> usize {
         match self {
@@ -147,12 +149,13 @@ impl ActivitySource {
             ActivitySource::User => 3,
             ActivitySource::Uniform => 4,
             ActivitySource::Constant => 5,
+            ActivitySource::Annotated => 6,
         }
     }
 }
 
 /// The number of sources of an activity.
-pub const SOURCES: usize = 6;
+pub const SOURCES: usize = 7;
 
 /// The activity of a net.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -233,14 +236,16 @@ impl Activities {
         &self.solve
     }
 
-    /// The share of nets of each source: default, clock, propagated, user, uniform, constant.
+    /// The share of nets of each source: default, clock, propagated, user, uniform, constant,
+    /// annotated.
     #[must_use]
     pub fn share(&self) -> [f64; SOURCES] {
         self.count()
             .map(|count| percent(count, self.flat.len()) / 100.0)
     }
 
-    /// The number of nets of each source: default, clock, propagated, user, uniform, constant.
+    /// The number of nets of each source: default, clock, propagated, user, uniform, constant,
+    /// annotated.
     #[must_use]
     pub fn count(&self) -> [u64; SOURCES] {
         sc_kernel::tree_reduce(
@@ -451,7 +456,12 @@ fn propagate_inner(
         fixed.insert(
             f,
             Activity {
-                source: ActivitySource::User,
+                // A value read from a SAIF file keeps its source; every other value is the user's.
+                source: if a.source == ActivitySource::Annotated {
+                    ActivitySource::Annotated
+                } else {
+                    ActivitySource::User
+                },
                 ..*a
             },
         );
@@ -903,7 +913,7 @@ fn propagate_inner(
         format!(
             "{} of {} nets ({:.1} percent) take a default activity (power.input_activity {} per \
              cycle of the fastest clock = {:.4} toggles per ns, power.input_duty {}); by source: \
-             default {}, clock {}, propagated {}, user {}, uniform {}, constant {}; {} evaluations, {} components with \
+             default {}, clock {}, propagated {}, user {}, uniform {}, constant {}, annotated {}; {} evaluations, {} components with \
              register feedback (largest {} nets, at most {} sweeps); inputs are independent",
             by[0],
             out.flat.len(),
@@ -917,6 +927,7 @@ fn propagate_inner(
             by[3],
             by[4],
             by[5],
+            by[6],
             st.evaluations,
             st.components,
             st.largest,

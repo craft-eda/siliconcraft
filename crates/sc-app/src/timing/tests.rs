@@ -100,7 +100,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, sdc: &str) -> Ctx {
 }
 
 /// A session with sky130 loaded and the Verilog file `verilog` with the SDC file `sdc` read.
-fn session_of(reg: &Registry, dir: &std::path::Path, verilog: &str, sdc: &str) -> Ctx {
+pub(crate) fn session_of(reg: &Registry, dir: &std::path::Path, verilog: &str, sdc: &str) -> Ctx {
     let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()

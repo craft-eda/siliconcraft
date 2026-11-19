@@ -7,6 +7,7 @@ mod bookshelf;
 mod def;
 mod gds;
 mod lib;
+mod saif;
 mod sdc;
 mod spef;
 mod verilog;
@@ -22,6 +23,7 @@ pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     def::add(reg);
     gds::add(reg);
     lib::add(reg);
+    saif::add(reg);
     sdc::add(reg);
     spef::add(reg);
     verilog::add(reg);

@@ -67,6 +67,52 @@ pub const NO_CLOCK_TIMES: Code = Code::note("PWR0027");
 /// A register has an asynchronous clear or preset on a net that takes the default activity.
 pub const ASYNC_DEFAULT: Code = Code::note("PWR0024");
 
+/// Entries of a SAIF file matched to nets.
+pub const SAIF_MATCHED: Code = Code::note("PWR0031");
+/// SAIF entries outside the scope.
+pub const SAIF_OUTSIDE: Code = Code::note("PWR0032");
+/// SAIF entries with no net in the netlist.
+pub const SAIF_NO_NET: Code = Code::warning("PWR0033");
+/// SAIF entries that are cell internals or instance pins.
+pub const SAIF_CELL_INTERNAL: Code = Code::note("PWR0034");
+/// Nets without a SAIF entry.
+pub const SAIF_NET_NOT_IN_FILE: Code = Code::note("PWR0035");
+/// SAIF entries for a net that another entry owns.
+pub const SAIF_DUPLICATE: Code = Code::warning("PWR0036");
+/// SAIF entries with TC and no T0 or T1.
+pub const SAIF_TC_NO_TIMES: Code = Code::warning("PWR0037");
+/// SAIF entries without TC.
+pub const SAIF_NO_TC: Code = Code::warning("PWR0038");
+/// SAIF entries whose times do not add up to the duration.
+pub const SAIF_DURATION: Code = Code::warning("PWR0039");
+/// SAIF entries with no time at a known value.
+pub const SAIF_ALL_UNKNOWN: Code = Code::warning("PWR0040");
+/// SAIF entries with a negative or not finite value.
+pub const SAIF_BAD_VALUE: Code = Code::warning("PWR0041");
+/// SAIF entries with time at X or Z.
+pub const SAIF_UNKNOWN_TIME: Code = Code::note("PWR0042");
+/// Glitch counts of the SAIF entries.
+pub const SAIF_GLITCHES: Code = Code::note("PWR0043");
+/// SAIF attributes that are not used.
+pub const SAIF_UNUSED: Code = Code::note("PWR0044");
+/// Annotated share of nets below the minimum.
+pub const SAIF_SHARE_LOW: Code = Code::error("PWR0045");
+/// SAIF file without a usable duration.
+pub const SAIF_NO_DURATION: Code = Code::error("PWR0046");
+/// SAIF file that holds no activity.
+pub const SAIF_NOT_BACKWARD: Code = Code::error("PWR0047");
+/// No SAIF entry under the scope.
+pub const SAIF_SCOPE_EMPTY: Code = Code::error("PWR0048");
+/// SAIF annotation names nets the design does not have.
+pub const SAIF_STALE: Code = Code::warning("PWR0049");
+/// Power uses a SAIF annotation.
+pub const SAIF_IN_USE: Code = Code::note("PWR0050");
+
+/// io.read_saif cannot write its list file.
+pub const SAIF_LIST_OUT: Code = Code::error("PWR0051");
+/// Minimum annotated share not valid.
+pub const SAIF_BAD_SHARE: Code = Code::error("PWR0052");
+
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -81,7 +127,7 @@ pub const CODES: &[CodeInfo] = &[
                       the probability `power.input_duty` and the density 0) and the nets \
                       behind a combinational loop. The message gives the count, the share of \
                       all nets and the number of nets of each source (default, clock, \
-                      propagated, user, uniform, constant). Severity: note.",
+                      propagated, user, uniform, constant, annotated). Severity: note.",
     },
     CodeInfo {
         code: NO_FUNCTION,
@@ -325,6 +371,116 @@ pub const CODES: &[CodeInfo] = &[
                       explicit. The message gives the number of registers and the first \
                       cell. Severity: note.",
     },
+    CodeInfo {
+        code: SAIF_MATCHED,
+        summary: "Entries of a SAIF file matched to nets",
+        explanation: "`io.read_saif` matched entries of the SAIF file to nets of the netlist, each by the first rule that found its net: `name` (the name as the netlist writes it), `divider` (the same name with the divider of the file replaced), `escape` (the name once its escapes are removed), `bus_bit` (`base[index]` as bit `index` of the bus `base`) or `port` (a `PORT` entry of the scope instance, to the net of the port of that name). The message gives the number of entries of each rule and the first names with the net each gave activity to. Entries that are matched but not used have their own codes (`PWR0036` to `PWR0041`). Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_OUTSIDE,
+        summary: "SAIF entries outside the scope",
+        explanation: "Entries of the SAIF file are in instances that are not the scope or below it, so they belong to something other than the netlist (a testbench, another module). They are left out. The message gives the number of entries and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_NO_NET,
+        summary: "SAIF entries with no net in the netlist",
+        explanation: "Entries of the SAIF file are under the scope but no net of the top module has their name by any rule, and they are not cell internals (`PWR0034`). The activity of these entries is not used. The message gives the number of entries and the first names. Check the scope and the names of the netlist. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_CELL_INTERNAL,
+        summary: "SAIF entries that are cell internals or instance pins",
+        explanation: "Entries of the SAIF file are `PORT` entries of an instance below the scope (the pins of a cell or a block), or nets of an instance that is an instance of the netlist (the inside of a cell). The netlist has no net of this kind; the net a pin sits on has its own entry. The message gives the number of entries and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_NET_NOT_IN_FILE,
+        summary: "Nets without a SAIF entry",
+        explanation: "Nets of the top module have no entry in the SAIF file under the scope, so they take their activity from the propagation, seeded with the annotated nets, and their source is `propagated` (or `default` for an input port or `clock` for a clock net). The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_DUPLICATE,
+        summary: "SAIF entries for a net that another entry owns",
+        explanation: "More than one entry of the SAIF file reaches the same net (by name, by another rule, or as a port and a net). The first entry in the file owns the net, even when its values are not used; the later entries are left out. The message gives the number of entries and the first names with the net. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_TC_NO_TIMES,
+        summary: "SAIF entries with TC and no T0 or T1",
+        explanation: "An entry of the SAIF file has a toggle count `TC` but lacks `T0` or `T1`, so the probability cannot be computed. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_NO_TC,
+        summary: "SAIF entries without TC",
+        explanation: "An entry of the SAIF file has no toggle count `TC`, so no density can be computed. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_DURATION,
+        summary: "SAIF entries whose times do not add up to the duration",
+        explanation: "For an entry of the SAIF file, `T0 + T1 + TX + TZ` is not the `DURATION` of the header (relative difference above 1e-6), so the entry does not describe the whole run. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_ALL_UNKNOWN,
+        summary: "SAIF entries with no time at a known value",
+        explanation: "For an entry of the SAIF file, `T0 + T1` is 0: the net is at X or Z for the whole run, so the probability is undefined. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_BAD_VALUE,
+        summary: "SAIF entries with a negative or not finite value",
+        explanation: "An entry of the SAIF file has a time or count that is negative or not finite. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_UNKNOWN_TIME,
+        summary: "SAIF entries with time at X or Z",
+        explanation: "Entries of the SAIF file that are used have `TX` or `TZ` time. The probability is `T1 / (T0 + T1)`, the share of the time with a known value, so this time is left out of it, and it is not hidden: the count and the first names are reported, and the time is kept for each net. The density is `TC` over the duration. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_GLITCHES,
+        summary: "Glitch counts of the SAIF entries",
+        explanation: "Entries of the SAIF file that are used have `IG` or `TG` counts (inertial and transport glitch edges). They are kept per net and added up, and they are not added to the density: the density is `TC` over the duration. The message gives the totals and the number of entries with each. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_UNUSED,
+        summary: "SAIF attributes that are not used",
+        explanation: "Entries of the SAIF file that are used also have attributes that the activity does not use: `TB` (bus contention time), `IK` (the de-rating factor of glitches), state-dependent toggle attributes (`COND`) or path-dependent toggle attributes (`IOPATH`) of a port. The message gives the number of entries with each and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_SHARE_LOW,
+        summary: "Annotated share of nets below the minimum",
+        explanation: "The share of the nets of the top module that the SAIF file annotates is below `min_annotated_share` of `io.read_saif`, so the step fails and stores nothing. The message gives the counts. Check the scope and the names, or lower the minimum. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_NO_DURATION,
+        summary: "SAIF file without a usable duration",
+        explanation: "The header of the SAIF file has no `DURATION`, or it is not above 0, so no toggle count can become a density. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_NOT_BACKWARD,
+        summary: "SAIF file that holds no activity",
+        explanation: "The file is a library forward or RTL forward SAIF file: it has directives or name mappings, no switching activity. Give the backward SAIF file of the simulation. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_SCOPE_EMPTY,
+        summary: "No SAIF entry under the scope",
+        explanation: "No net or port entry of the SAIF file is in the instance `scope` or below it. The message lists some instances of the file. Give the instance path of the file that is the top of the netlist, written with the divider of the file. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_STALE,
+        summary: "SAIF annotation names nets the design does not have",
+        explanation: "The annotation stored by `io.read_saif` names nets by their names. The netlist changed since the read and some of the names are not nets of the top module any more, so those entries give nothing. The message gives the number of names and the first. Read the SAIF file again. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_IN_USE,
+        summary: "Power uses a SAIF annotation",
+        explanation: "`power.report` takes the activity of the nets from the SAIF annotation stored by `io.read_saif`. The message gives the file, the scope, the number of nets annotated, and the nets whose `activity` values of the call replace the annotation (a user value wins). The other nets take propagation from the annotated nets. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_LIST_OUT,
+        summary: "io.read_saif cannot write its list file",
+        explanation: "The file that `list_out` of `io.read_saif` names cannot be created or written. The message gives the path and the reason of the system. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_BAD_SHARE,
+        summary: "Minimum annotated share not valid",
+        explanation: "`min_annotated_share` of `io.read_saif` is not a number from 0 to 1. The message gives the value. Nothing is stored. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -343,9 +499,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0030 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 29);
-        for n in (1..=30).filter(|&n| n != 20) {
+        // PWR0001 to PWR0052 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 51);
+        for n in (1..=52).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"
