@@ -576,8 +576,12 @@ pub struct Comparison {
     pub t1_half_less: u64,
     /// The nets with no activity in the list.
     pub missing: Vec<String>,
-    /// The nets whose `TC` or time at 1 is not what the two rules predict, with the values.
+    /// The nets counted by their changes whose `TC` or time at 1 is not what the two rules
+    /// predict, with the values. The two simulators differ in the flops (see the design page),
+    /// so these are counted and not failures.
     pub unexplained: Vec<String>,
+    /// The clock nets whose `TC` or time at 1 is not what the counts predict: failures.
+    pub clock_unexplained: Vec<String>,
     /// The largest difference of the density against the counts, relative to the density of the
     /// counts (nets with at least `FLOOR` changes).
     pub max_rel_density: f64,
@@ -640,14 +644,24 @@ pub fn compare(
         let tc = d * duration_ns;
         let t1_half = 2.0 * p * n;
         if (tc - tc.round()).abs() > 1e-3 || (t1_half - t1_half.round()).abs() > 1e-3 {
-            out.unexplained.push(format!(
+            let list = if clock {
+                &mut out.clock_unexplained
+            } else {
+                &mut out.unexplained
+            };
+            list.push(format!(
                 "{}: TC {tc} and 2 T1/period {t1_half} are not whole numbers",
                 net.name
             ));
             return;
         }
         if (tc - want_tc).abs() > 1e-3 || (t1_half - want_t1_half).abs() > 1e-3 {
-            out.unexplained.push(format!(
+            let list = if clock {
+                &mut out.clock_unexplained
+            } else {
+                &mut out.unexplained
+            };
+            list.push(format!(
                 "{}: TC {tc} (predicted {want_tc}), 2 T1/period {t1_half} (predicted \
                  {want_t1_half})",
                 net.name
@@ -712,17 +726,21 @@ pub fn describe(c: &Comparison) -> (Vec<String>, Vec<String>) {
     let mut bad = Vec::new();
     let data: u64 = c.data.iter().sum();
     lines.push(format!(
-        "per net, {data} nets counted by their changes and {} by their rising edges; each is \
-         predicted exactly from the counts (rules below), {} of them are not",
+        "per net, {data} nets counted by their changes: {} have the file values that the two end \
+         rules predict from the counts, {} differ (downstream of the flops, where the two \
+         simulators differ; counted, not gated per net); {} nets counted by their rising edges: \
+         {} differ from the prediction (gated)",
+        data - c.unexplained.len() as u64,
+        c.unexplained.len(),
         c.clocks,
-        c.unexplained.len()
+        c.clock_unexplained.len()
     ));
     lines.push(format!(
         "  start/end value of the nets counted by changes (0 or 1): 0/0 {}, 0/1 {}, 1/0 {}, 1/1 {}",
         c.data[0], c.data[1], c.data[2], c.data[3]
     ));
     lines.push(format!(
-        "  TC of the file against the changes of the counts: equal on {}, one more on {} (the \
+        "  TC of the file against the changes of the counts: equal on {}, one more on {} among the nets that match (the \
          nets that start at 1: the writer counts the 0 to 1 of the start; predicted {})",
         c.tc_equal,
         c.tc_plus1,
@@ -757,14 +775,14 @@ pub fn describe(c: &Comparison) -> (Vec<String>, Vec<String>) {
                 .join(", ")
         ));
     }
-    if !c.unexplained.is_empty() {
+    if !c.clock_unexplained.is_empty() {
         let mut why = String::new();
-        for u in c.unexplained.iter().take(5) {
+        for u in c.clock_unexplained.iter().take(5) {
             let _ = write!(why, "\n      {u}");
         }
         bad.push(format!(
-            "SAIF: {} nets differ from the counts in a way the rules do not predict, first:{why}",
-            c.unexplained.len()
+            "SAIF: {} clock nets differ from the counts, first:{why}",
+            c.clock_unexplained.len()
         ));
     }
     (lines, bad)
@@ -942,7 +960,8 @@ mod tests {
         assert_eq!(c.clocks, 1);
         let (lines, bad) = describe(&c);
         assert!(bad.is_empty(), "{bad:?}");
-        assert!(lines[0].contains("4 nets counted by their changes and 1 by their rising edges"));
+        assert!(lines[0].contains("4 nets counted by their changes: 4 have the file values"));
+        assert!(lines[0].contains("1 nets counted by their rising edges: 0 differ"));
     }
 
     #[test]
@@ -965,7 +984,8 @@ mod tests {
             bad[0].contains("1 nets have no activity from the file, first: d"),
             "{bad:?}"
         );
-        assert!(bad[1].contains("2 nets differ from the counts"), "{bad:?}");
+        // A data net off its prediction is counted in the line, not a failure.
+        assert_eq!(bad.len(), 1, "{bad:?}");
     }
 
     #[test]
@@ -974,11 +994,17 @@ mod tests {
         // The clock net with TC 10 (the rising edges only) instead of 20.
         let l = list_for([4.0, 4.0, 1.0, 7.0, 10.0], [10.0, 9.0, 20.0, 11.0, 10.0]);
         let c = compare(&nets, &[0, 1, 2, 3], &[4], &counts, &plan, &l, 10_000);
-        assert_eq!(c.unexplained.len(), 1);
+        assert_eq!(c.unexplained.len(), 0);
+        assert_eq!(c.clock_unexplained.len(), 1);
         assert!(
-            c.unexplained[0].contains("clk: TC 10 (predicted 20)"),
+            c.clock_unexplained[0].contains("clk: TC 10 (predicted 20)"),
             "{:?}",
-            c.unexplained
+            c.clock_unexplained
+        );
+        let (_, bad) = describe(&c);
+        assert!(
+            bad[0].contains("1 clock nets differ from the counts"),
+            "{bad:?}"
         );
     }
 

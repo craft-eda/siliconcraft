@@ -400,9 +400,64 @@ The run also gives `power.report` the simulated activity of every net (`activity
 
 Both are measured against a zero-delay simulation, which is a lower bound on the switching and internal power of the combinational group, because glitches are left out; the differences of that group are not all error. The total of `sc` is 19 percent above the simulated one, because the clock network, which agrees, holds most of the power (3.8 mW internal and 2.9 mW switching of 13.9 mW). The combinational group, which depends on the density of the nets, is 3.5 (internal) and 3.8 (switching) times the simulated power in `sc`, and the switching power of the registers 2.4 times. The internal power of the registers agrees to 1 percent; the run does not split it by pin.
 
+### SAIF check
+
+**Question.** Does `io.read_saif` read a file that another simulator wrote, and does the activity it gives agree with the counts of the simulation above? The same command prints the answer.
+
+**Setup.** Verilator 5.052 (`SC_VERILATOR`) simulates the same netlist with the same cell models (the copies of the primitives with the power-up state), `-DUNIT_DELAY=#1`, the same stimulus file and the same held inputs. The flags are `--cc --exe --trace-saif --trace-underscore --timescale 1ns/1ps -Wno-PINMISSING -DUNIT_DELAY=#1`; `-Wno-PINMISSING` is the only warning left out, because the netlist leaves the outputs of its load cells open, and any other output of the translation fails the run. The testbench is a Verilog module (the clock, the input vector and the design as `dut`) and a C++ main. The warm-up runs without tracing. The file opens at the sample before the first counted cycle, with the time at 0, and closes at the last sample, so `DURATION` is the counted cycles times the 13 ns period. The harness gives the writer the state after each rising and each falling edge. The flow then runs `io.read_saif` with the scope `TOP/sc_vtb/dut` and a `power.report` with the stored annotation.
+
+**What Verilator writes.** A backward file with one entry per bit, the root instance `TOP`, one instance per cell instance, names with a `/` unescaped and bus bits as `name\[i\]` (the [SAIF format](/formats/saif/) page). The reader accepts it with two notes and no refusal. A signal that is 1 when the file opens counts one transition, and the time between two states counts for the value of the first. So the file differs from the counts at the two ends of the window (TC one more for a net that starts at 1, T1 half a cycle off for a net whose first and last value differ), and a clock net has twice the rising edges of the counts. The run predicts each net from the counts with these rules.
+
+**The read report.** The run prints, and gates exactly (`count/...` in `[power.saif]`), how every entry and net matched:
+
+| Class | Entries | Reason |
+|---|---|---|
+| `matched:name` | 15505 | the name is the name of a net |
+| `matched:escape` | 805 | bus bits written `name\[i\]` |
+| `outside_scope` | 842 | the clock and the 420 input bits, in the root scope and in the testbench scope |
+| `cell_internal` | 164915 | the pins and the internal nets of the cell instances |
+| `no_net` | 134 | each is the right side of one of the 134 `assign` statements of the netlist: the netlist reader merges it into the port, the simulator keeps both |
+
+The file has 182201 entries. Of the 16312 nets of the design, 16310 are annotated. The other two, `VDD` and `VSS`, are added by the flow, are in no netlist file and have no signal in the simulator; they take the default source. A net of the netlist without an entry fails the run.
+
+**The race.** The per-net values of the file are not the counts. Verilator lowers the table of a sequential primitive to blocking assignments, ordered by the data, and ignores the delay of the instance (`UNIT_DELAY`), also with `--timing`. A flop that captures the output of another flop on the same clock can then take its new value, and the result depends on the order of the cells in the netlist. A test with a shift register of three flops declared in two orders shows it: the two simulators agree in one order and differ in the other (`a_shift_register_on_one_clock_depends_on_the_declaration_order_of_its_flops`, ignored, needs `nix develop .#ref`). In the netlist, a run of 80 cycles with a trace of all nets in both simulators is equal up to cycle 13; then a flop of the instruction fetch takes the new value of its data input, and the trajectories drift apart. Of the 16088 nets counted by their changes, 4334 have the values that the rules predict and 11754 do not; the 222 clock nets are all exact. The per-net values are therefore counted and not gated.
+
+**Result.** The class means of the file against the counts, relative difference of the density and of the probability, and the power by group:
+
+| Class | Nets | Density, counts | Density, file | Probability, counts | Probability, file |
+|---|---|---|---|---|---|
+| Clock network | 222 | 2.00000 | 2.00000 | 0.50000 | 0.50000 |
+| Register file | 1136 | 0.00190 | 0.00193 | 0.39788 | 0.39840 |
+| Other enable flops | 815 | 0.00811 | 0.00819 | 0.23585 | 0.23969 |
+| Plain flops | 13 | 0.03508 | 0.03524 | 0.26676 | 0.26651 |
+| Inverted outputs | 85 | 0.01587 | 0.01587 | 0.75409 | 0.75493 |
+| Primary inputs | 420 | 0.09952 | 0.09953 | 0.49963 | 0.49963 |
+| Combinational, depth 1 | 594 | 0.03619 | 0.03632 | 0.47470 | 0.47518 |
+| depth 2 to 3 | 640 | 0.04319 | 0.04316 | 0.56819 | 0.56708 |
+| depth 4 to 7 | 2012 | 0.02095 | 0.02097 | 0.63665 | 0.63640 |
+| depth 8 to 15 | 2147 | 0.02631 | 0.02650 | 0.49561 | 0.49539 |
+| depth 16 and more | 8079 | 0.01977 | 0.01999 | 0.46515 | 0.46574 |
+
+The relative differences of the density are at most 1.8 percent (the register file) and of the probability at most 1.6 percent (the other enable flops). The tie cells never change in the counts, and the file counts the start value of a net at 1 as one change, so their density has no relative difference; their probability is the same. The power with the activity from the file against the power with the activity from the counts:
+
+| Group | Part | Difference |
+|---|---|---|
+| Clock network | switching | 0 |
+| Registers | internal | +0.004 % |
+| | switching | +1.31 % |
+| Combinational | internal | +0.63 % |
+| | switching | +0.61 % |
+| Total | | +0.046 % |
+
+The leakage differs by at most 0.12 percent (registers). The differences are those of the trajectories of the two simulators, not of the reader.
+
+**Cost.** The translation took 16 s and 0.94 GiB, the C++ build 50 s (16 jobs, about 6 GiB summed over the compilers), the simulation 33 s and 0.06 GiB, and the file is 15 MiB; the counts path takes 502 s in the same run.
+
 ### Limits
 
 Each value of the run has a band in `bench/reference/timing.toml` (`[power.simulate]`): the run fails when a value is farther from its entry than the larger of 25 percent of the entry and a floor (0.02 for the relative differences of the class means and for the per-net errors, 0.01 for the power), so a result too low fails as a result too high does. The values are the signed relative difference of the class mean of `sc` against the simulation, the median and the 90th percentile of the relative error per class, and the power differences above. The simulation is deterministic (fixed seed, one process), and the tool does not depend on the thread count. The run reports the interval of each class and fails when a register class is above 5 percent. It also fails when `sc` has no value for a net of the netlist, or the reference tool for a net that a cell drives (a net that no cell drives, a port, is not in its dump). The reference tool names some nets differently from the netlist reader: a port that an `assign` ties to a net takes the name of the net there (134 nets, for example `outputs_o[393]` is `net70`). Such a net is matched by the name of its driver pin, which both agree on. The mean of a tool for a class is over the nets it has a value for, and the simulated mean it is compared with is over the same nets.
+
+The SAIF check has its own table `[power.saif]`: the counts of the read report are exact, the class means and the power of the file against the counts have the same bands, and the clock nets are checked exactly by the run.
 
 What the simulation does not show: the activity of a workload. Its inputs are random, so the states it reaches are those of random instruction words. The comparison with a program is the replay, which needs a mapping from RTL to netlist.
 

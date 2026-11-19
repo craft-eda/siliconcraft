@@ -387,3 +387,60 @@ switching_rel = 0.0 # measured 0
 "tie cells/err_prob_p50" = 0.00000
 "tie cells/err_prob_p90" = 0.00000
 "tie cells/rel_prob" = 0.00000
+
+# The SAIF check of `--simulate` (page `design/power/power-analysis`), measured on the routed ibex
+# netlist. `count/...` are the classes of the read report of `io.read_saif` and must be equal
+# exactly. `class/<class>/rel_density` and `rel_prob` are the relative differences of the class
+# means from the file against the counts of the simulation of the other tool, and
+# `power/<group>/<part>` the same for the power; each has the band of `[power.simulate]`
+# (|v - m| <= max(0.25 |m|, floor)). The per-net values differ downstream of the flops and are
+# not gated; the clock nets are checked exactly by the run.
+[power.saif]
+"class/clock network/rel_density" = 0.0
+"class/clock network/rel_prob" = 0.0
+"class/combinational depth 1/rel_density" = 3.63132e-3
+"class/combinational depth 1/rel_prob" = 1.02555e-3
+"class/combinational depth 16+/rel_density" = 1.11952e-2
+"class/combinational depth 16+/rel_prob" = 1.28340e-3
+"class/combinational depth 2-3/rel_density" = -7.51575e-4
+"class/combinational depth 2-3/rel_prob" = -1.95547e-3
+"class/combinational depth 4-7/rel_density" = 1.07852e-3
+"class/combinational depth 4-7/rel_prob" = -3.88026e-4
+"class/combinational depth 8-15/rel_density" = 7.57260e-3
+"class/combinational depth 8-15/rel_prob" = -4.57160e-4
+"class/inverted outputs/rel_density" = -2.96450e-4
+"class/inverted outputs/rel_prob" = 1.11032e-3
+"class/other enable flops/rel_density" = 1.06235e-2
+"class/other enable flops/rel_prob" = 1.63048e-2
+"class/other flops/rel_density" = -5.75458e-3
+"class/other flops/rel_prob" = -4.03230e-3
+"class/plain flops/rel_density" = 4.55019e-3
+"class/plain flops/rel_prob" = -9.58790e-4
+"class/primary inputs/rel_density" = 6.57927e-5
+"class/primary inputs/rel_prob" = -2.68057e-7
+"class/register file/rel_density" = 1.80886e-2
+"class/register file/rel_prob" = 1.28895e-3
+"class/tie cells/rel_prob" = 0.0
+"count/entry/cell_internal" = 164915
+"count/entry/matched:escape" = 805
+"count/entry/matched:name" = 15505
+"count/entry/no_net" = 134
+"count/entry/outside_scope" = 842
+"count/nets/annotated" = 16310
+"count/nets/no_entry" = 2
+"power/clock_network/internal" = 1.78991e-9
+"power/clock_network/leakage" = 1.73402e-6
+"power/clock_network/switching" = 0.0
+"power/combinational/internal" = 6.31517e-3
+"power/combinational/leakage" = 7.48339e-5
+"power/combinational/switching" = 6.10752e-3
+"power/io/internal" = 0.0
+"power/io/leakage" = 0.0
+"power/io/switching" = 0.0
+"power/macros/internal" = 0.0
+"power/macros/leakage" = 0.0
+"power/macros/switching" = 0.0
+"power/registers/internal" = 4.21017e-5
+"power/registers/leakage" = -1.19594e-3
+"power/registers/switching" = 1.31290e-2
+"power/total/total" = 4.64969e-4

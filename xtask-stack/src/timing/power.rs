@@ -118,10 +118,12 @@ struct Limits {
     /// The bands of `--simulate`, by quantity name (see `power_sim_report::check_bands`).
     #[serde(default)]
     simulate: BTreeMap<String, f64>,
-    /// The bounds of the power from the SAIF of the simulation against the power from its
-    /// counts, by `power/<group>/<part>`: the lowest and the highest relative difference.
+    /// The values of the SAIF check, by name: `count/...` the counts of the read report (exact),
+    /// `class/<class>/rel_density` and `rel_prob` the relative difference of a class mean of the
+    /// file against the counts, `power/<group>/<part>` the same for the power (bands as
+    /// `simulate`).
     #[serde(default)]
-    saif: BTreeMap<String, (f64, f64)>,
+    saif: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1179,6 +1181,25 @@ fn per_net(
     (d, p)
 }
 
+/// The class of every net, by the position in `Registers::nets`.
+fn net_classes(regs: &Registers, sr: &SimRun) -> Vec<usize> {
+    let reg_class: std::collections::HashMap<&str, Class> = regs
+        .outs
+        .iter()
+        .map(|o| (o.net.as_str(), o.class))
+        .collect();
+    let input_names: BTreeSet<&str> = sr
+        .inputs
+        .iter()
+        .map(String::as_str)
+        .chain([sr.clock.as_str()])
+        .collect();
+    regs.nets
+        .iter()
+        .map(|n| sim_report::class_of(n, &reg_class, input_names.contains(n.name.as_str())))
+        .collect()
+}
+
 /// What the report of `--simulate` found: the measured values for the bands, and the failures
 /// that do not depend on the bands (a register class with a wide interval, a net a tool has no
 /// value for).
@@ -1251,22 +1272,7 @@ fn report_simulation(
     );
     let (od, op) = per_net(regs, sim.period, |n| nets_held.acts.get(n).copied());
     let (sd, sp) = per_net(regs, sim.period, |n| sta.drivers.get(n).map(|x| x.0));
-    let reg_class: std::collections::HashMap<&str, Class> = regs
-        .outs
-        .iter()
-        .map(|o| (o.net.as_str(), o.class))
-        .collect();
-    let input_names: BTreeSet<&str> = sr
-        .inputs
-        .iter()
-        .map(String::as_str)
-        .chain([sr.clock.as_str()])
-        .collect();
-    let class: Vec<usize> = regs
-        .nets
-        .iter()
-        .map(|n| sim_report::class_of(n, &reg_class, input_names.contains(n.name.as_str())))
-        .collect();
+    let class = net_classes(regs, sr);
     // The structural clock network against the nets that sc gives the source `clock`.
     let (mut only_ours, mut only_struct) = (0_u32, 0_u32);
     for n in &regs.nets {
@@ -1440,6 +1446,13 @@ fn report_saif(
             .context("cannot read the list of io.read_saif")?,
     )?;
     let entries: u64 = list.entries.values().map(|e| e.0).sum();
+    let mut measured: BTreeMap<String, f64> = BTreeMap::new();
+    for (class, (n, _)) in &list.entries {
+        measured.insert(format!("count/entry/{class}"), *n as f64);
+    }
+    for (class, n) in &list.nets {
+        measured.insert(format!("count/nets/{class}"), *n as f64);
+    }
     println!(
         "  match of the entries of the file (io.read_saif, every entry in one class): {entries} entries"
     );
@@ -1531,11 +1544,56 @@ fn report_saif(
         println!("  {line}");
     }
     failures.extend(bad);
+    // The class means of the file against the counts. The per-net values differ downstream of
+    // the flops (the model of the sequential primitives races in Verilator), so the check is
+    // by class.
+    let classes = net_classes(regs, sr);
+    let period_ns = sr.period_ps as f64 / 1000.0;
+    println!(
+        "  class means per cycle, counts / SAIF (relative difference), density and probability:"
+    );
+    for (ci, name) in sim_report::class_names().iter().enumerate() {
+        let (mut n, mut sums) = (0_u32, [0.0_f64; 4]);
+        for (i, net) in regs.nets.iter().enumerate() {
+            let Some(&(d, p)) = list.annotated.get(&net.name) else {
+                continue;
+            };
+            if classes[i] != ci {
+                continue;
+            }
+            n += 1;
+            sums[0] += sr.sim.nets[i].d;
+            sums[1] += d * period_ns;
+            sums[2] += sr.sim.nets[i].p;
+            sums[3] += p;
+        }
+        if n == 0 {
+            continue;
+        }
+        // A class that never changes in the counts (the tie cells) has no relative difference;
+        // the file counts the start value of a net at 1 as one change.
+        let rd = (sums[0] > 0.0).then(|| rel(sums[1], sums[0]));
+        let rp = rel(sums[3], sums[2]);
+        println!(
+            "    {name:<24} {n:>6} nets  density {:.5} / {:.5} ({})  probability {:.5} / {:.5} \
+             ({rp:+.3e})",
+            sums[0] / f64::from(n),
+            sums[1] / f64::from(n),
+            rd.map_or("no changes in the counts".to_owned(), |r| format!(
+                "{r:+.3e}"
+            )),
+            sums[2] / f64::from(n),
+            sums[3] / f64::from(n)
+        );
+        if let Some(rd) = rd {
+            measured.insert(format!("class/{name}/rel_density"), rd);
+        }
+        measured.insert(format!("class/{name}/rel_prob"), rp);
+    }
     println!(
         "  power by group, nW (simulated activity from the counts / from the SAIF), relative \
          difference of the SAIF:"
     );
-    let mut measured = BTreeMap::new();
     for (key, _) in GROUPS.iter().copied().chain([("total", "Total")]) {
         let (Some(counts), Some(saif)) = (ours_sim.get(key), ours_saif.get(key)) else {
             bail!("a power row of {key} is missing");
@@ -1560,26 +1618,31 @@ fn report_saif(
     Ok(SaifOutcome { measured, failures })
 }
 
-/// The values of `measured` outside their bounds in `limits`, a measured value without bounds
-/// and bounds that were not measured.
-fn check_saif(
-    measured: &BTreeMap<String, f64>,
-    limits: &BTreeMap<String, (f64, f64)>,
-) -> Vec<String> {
+/// The values of the SAIF check outside their entries in `limits`, a value without an entry and
+/// an entry that was not measured. The counts of the read report (`count/`) are exact; the
+/// others have the band of `check_bands`.
+fn check_saif(measured: &BTreeMap<String, f64>, limits: &BTreeMap<String, f64>) -> Vec<String> {
     let mut bad = Vec::new();
     for (k, v) in measured {
-        match limits.get(k) {
-            None => bad.push(format!("{k}: measured {v:+.3e} has no bounds")),
-            Some((lo, hi)) if v.is_nan() || v < lo || v > hi => bad.push(format!(
-                "{k}: {v:+.3e} is outside [{lo:+.3e}, {hi:+.3e}] on the {} side",
-                if v < lo { "low" } else { "high" }
-            )),
-            Some(_) => {}
+        let Some(m) = limits.get(k) else {
+            bad.push(format!("{k}: measured {v:+.5e} has no entry"));
+            continue;
+        };
+        let tol = if k.starts_with("count/") {
+            0.0
+        } else {
+            (0.25 * m.abs()).max(sim_report::band_floor(k))
+        };
+        if v.is_nan() || (v - m).abs() > tol {
+            bad.push(format!(
+                "{k}: {v:+.5e} is outside {m:+.5e} +- {tol:.5e} on the {} side",
+                if *v < *m { "low" } else { "high" }
+            ));
         }
     }
     for k in limits.keys() {
         if !measured.contains_key(k) {
-            bad.push(format!("{k}: bounds that the run did not measure"));
+            bad.push(format!("{k}: an entry that the run did not measure"));
         }
     }
     bad
@@ -1823,14 +1886,18 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
         }
         let b = check_saif(&o.measured, &l.saif);
         if !b.is_empty() {
-            println!("  measured values of the SAIF power, as bounds:");
+            println!("  measured values of the SAIF check, as entries:");
             println!("  [power.saif]");
             for (k, v) in &o.measured {
-                println!("  \"{k}\" = [{v:.3e}, {v:.3e}]");
+                if k.starts_with("count/") {
+                    println!("  \"{k}\" = {v}");
+                } else {
+                    println!("  \"{k}\" = {v:.5e}");
+                }
             }
         }
         for b in b {
-            bad.push(format!("simulation: SAIF power {b}"));
+            bad.push(format!("simulation: SAIF {b}"));
         }
     }
     for b in &bad {
