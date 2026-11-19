@@ -36,7 +36,6 @@ sc-format = { path = "../crates/sc-format" }
 sc-io = { path = "../crates/sc-io" }
 sc-verilog = { path = "../crates/sc-verilog" }
 sc-liberty = { path = "../crates/sc-liberty" }
-sc-testdata = { path = "../crates/sc-testdata" }
 sc-text = { path = "../crates/sc-text" }
 sc-kernel = { path = "../crates/sc-kernel" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
@@ -65,4 +64,5 @@ xtask = { path = "../xtask" }
 zstd = { version = "0.13.3", default-features = false }
 
 [dev-dependencies]
+sc-testdata = { path = "../crates/sc-testdata" }
 sc-io = { path = "../crates/sc-io" }

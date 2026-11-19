@@ -4,7 +4,7 @@
 
 Layer 0, see `xtask/layers.toml`. Owns the test data that tests of other crates share: the paths of the external kits (`sky130_hd`, `asap7`, `sky130_sram`, `sky130_io`, `openroad_pad_test`, `ihp_io`, read from the `SC_*` variables that `nix develop` sets), the three SRAM macro names, the Bookshelf fixture folder, and the fixtures of `crates/sc-io/testdata/` that tests include as text (`SKY130_SMALL_V`, `SKY130_FLAT_V`, `SKY130_SMALL_DEF`, `SKY130_FLAT_DEF`, `ORFS_PINS_DEF`, `LEF60`, `SKY130_60_DEF`).
 
-- No dependencies and no codes. A crate takes it as a dev-dependency; only `xtask-stack` takes it as a normal dependency. The equivalence group never reaches it.
+- No dependencies and no codes. A crate takes it as a dev-dependency only. The equivalence group never reaches it.
 - The fixture files stay in `crates/sc-io/testdata/`, because help examples and the guide name those paths. This crate includes them with `include_str!("../../sc-io/testdata/...")`, so `cargo xtask` selects `sc-testdata` and its dependents when one changes, and the test cache counts them as fixtures.
 - Design page: `design/platform/crate-layering.md`.
 

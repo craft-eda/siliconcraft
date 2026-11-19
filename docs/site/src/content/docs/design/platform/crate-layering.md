@@ -17,7 +17,7 @@ What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): by
 |---|---|---|
 | `sc-text` | 0 | wildcard matcher, `Num` |
 | `sc-format` | 0 | spans, read result, coverage helpers, `IO` codes |
-| `sc-testdata` | 0 | kit paths and fixtures for tests; dev-dependency (`xtask-stack` also normal); never reached by the equivalence group |
+| `sc-testdata` | 0 | kit paths and fixtures for tests; dev-dependency only; never reached by the equivalence group |
 | `sc-liberty` | 1 | the Liberty reader and its parse model; reader |
 | `sc-verilog` | 1 | the Verilog reader and its parse model; reader; `sc-format` with `testing` is its only dev-dependency |
 | `sc-io` | 2 | readers, loaders and writers of the other file formats; reader |
@@ -27,7 +27,7 @@ The Liberty reader is its own crate, `sc-liberty` (layer 1, depends on `sc-api`,
 
 The Verilog reader is `sc-verilog` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` keeps the loader and the writer, which use the database, and reaches the reader through crate-private aliases. The equivalence group uses `sc-liberty` and `sc-verilog` and never `sc-io`: `sc-io` is on `forbidden` and has an empty path rule, `dev-allow` holds only `sc-alloc-probe`. `sc-io` is on neither `[isolated.equiv.shared]` nor `[isolated.equiv.shared-external]`; `sc-db` is on both because `sc-kernel` and `sc-word` reach it. `sc-verilog` is on `[isolated.equiv.shared]` and has no external crate.
 
-The test data that several crates share is `sc-testdata` (layer 0, no dependencies): the kit paths read from the `SC_*` variables, and the fixtures of `crates/sc-io/testdata/`, which it includes with `include_str!`. The files stay where the help examples and the guide name them. A crate takes it as a dev-dependency (`xtask-stack` as a normal one); the equivalence group never reaches it, so it has no `shared` entry.
+The test data that several crates share is `sc-testdata` (layer 0, no dependencies): the kit paths read from the `SC_*` variables, and the fixtures of `crates/sc-io/testdata/`, which it includes with `include_str!`. The files stay where the help examples and the guide name them. A crate takes it as a dev-dependency only; the equivalence group never reaches it, so it has no `shared` entry.
 
 ## Evidence
 

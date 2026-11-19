@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 
 [features]
 # The fuzz entry points of `fuzz.rs`, for `fuzz/` and the tests of other crates.
-testing = ["sc-io/testing", "sc-liberty/testing"]
+testing = ["sc-liberty/testing"]
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }
