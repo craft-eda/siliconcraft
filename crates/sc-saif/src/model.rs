@@ -7,6 +7,8 @@
 //!
 //! Memory: an entry costs its name and a fixed-size [`Activity`]; nothing is sized by a count
 //! read from the file. A [`Net`] is 96 bytes plus its name (the unit tests pin the size).
+//! The lists of an instance are shrunk to their length by the reader, so they keep no spare
+//! capacity.
 
 /// The three kinds of SAIF file (IEEE Std 1801-2018, Annex I).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

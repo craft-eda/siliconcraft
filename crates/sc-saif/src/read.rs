@@ -14,11 +14,15 @@
 //!   bytes. The model adds, for every net, `size_of::<Net>()` = 96 bytes and its name (one
 //!   allocation of the name length, rounded up by the allocator), and for every port
 //!   `size_of::<Port>()` = 144 bytes and its name; an operand of a condition is a 32-byte
-//!   `Expr` and its name. A list is a `Vec` that doubles, so while it grows the old and the new
-//!   buffer exist together, at most 3 times the used size of the largest list of one instance
-//!   (a flat instance with all nets in one list is the worst case). The only other temporary is
-//!   the index of the duplicate-name check: 16 bytes per net or port of one instance, freed at
-//!   the end of the instance. No vector or map is sized by a number read from the file.
+//!   `Expr` and its name. The lists of an instance (nets, ports, leakage, children), of an
+//!   RTL instance and of a library and its modules are `Vec`s that double while they grow and
+//!   are shrunk to their length at the end of their instance, so the model keeps no spare
+//!   capacity there. The shorter lists inside an entry (the items of a `COND`, the operands of
+//!   a chain) keep up to twice their length. While a list grows, its old and new buffer can
+//!   exist together, at most 3 times its used size (the largest list of one instance; a flat
+//!   instance with all nets in one list is the worst case). The only other temporary is the
+//!   index of the duplicate-name check: 16 bytes per net or port of one instance, freed at the
+//!   end of the instance. No vector or map is sized by a number read from the file.
 //! - Errors that leave the stream readable (an unknown keyword, a bad number, a repeated
 //!   attribute) are collected, at most [`MAX_ERRORS`]; the others stop the read. The result is
 //!   an error as soon as one error is recorded.
@@ -710,6 +714,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A `)` that ends `ctx` after its last group: a word, or a group that starts with one, is
+    /// misplaced (SAF0109 or SAF0108, as after any other item); anything else is SAF0103.
+    fn want_close_group(&mut self, ctx: &str) -> R<()> {
+        let t = self.need(ctx)?;
+        if t.k == K::Close {
+            Ok(())
+        } else {
+            self.unexpected_group(&t, &format!("`)` to end {ctx}"))
+        }
+    }
+
     fn want_word(&mut self, ctx: &str, what: &str) -> R<Tok<'a>> {
         let t = self.need(ctx)?;
         if t.k == K::Word {
@@ -1298,6 +1313,10 @@ impl<'a> Parser<'a> {
             self.dev(Dev::VirtualPorts, start_pos);
         }
         self.check_dups(&inst, start_pos);
+        inst.nets.shrink_to_fit();
+        inst.ports.shrink_to_fit();
+        inst.leakage.shrink_to_fit();
+        inst.children.shrink_to_fit();
         Ok(inst)
     }
 
@@ -1531,7 +1550,7 @@ impl<'a> Parser<'a> {
         match self.item("a toggle attribute")? {
             Item::Group(kw) => self.toggle_after_open(&kw),
             Item::Close => {
-                let pos = self.eof_pos();
+                let pos = self.prev;
                 self.fail(SAF0103, pos, "found `)`, expected a toggle attribute")
             }
         }
@@ -1568,7 +1587,7 @@ impl<'a> Parser<'a> {
             }
             Item::Group(kw) => Ok(Body::Simple(self.toggle_after_open(&kw)?)),
             Item::Close => {
-                let pos = self.eof_pos();
+                let pos = self.prev;
                 self.fail(SAF0103, pos, "found `)`, expected a toggle attribute")
             }
         }
@@ -1665,10 +1684,10 @@ impl<'a> Parser<'a> {
                 (K::Word, "IOPATH") => {}
                 (K::Word, "IOPATH_DEFAULT") => {
                     default = Some(self.toggle_group()?);
-                    self.want_close("IOPATH")?;
+                    self.want_close_group("IOPATH")?;
                     return Ok((PathDep { items, default }, None));
                 }
-                _ => return self.unexpected(&t, "`IOPATH`, `IOPATH_DEFAULT` or `)`"),
+                _ => return self.unexpected_group(&t, "`IOPATH`, `IOPATH_DEFAULT` or `)`"),
             }
         }
     }
@@ -1727,7 +1746,7 @@ impl<'a> Parser<'a> {
                             (K::Word, "COND") => {}
                             (K::Word, "COND_DEFAULT") => {
                                 default = Some(self.sd_attrs()?);
-                                self.want_close("a COND construct")?;
+                                self.want_close_group("a COND construct")?;
                                 break;
                             }
                             _ => {
@@ -1761,6 +1780,7 @@ impl<'a> Parser<'a> {
                 Item::Group(kw) => self.unknown_group(&kw, "LIBRARY")?,
             }
         }
+        modules.shrink_to_fit();
         Ok(Library {
             name: name.text.into(),
             dir,
@@ -1777,7 +1797,11 @@ impl<'a> Parser<'a> {
         };
         loop {
             match self.item("MODULE")? {
-                Item::Close => return Ok(m),
+                Item::Close => {
+                    m.ports.shrink_to_fit();
+                    m.leakage.shrink_to_fit();
+                    return Ok(m);
+                }
                 Item::Group(kw) if kw.text == "PORT" => self.port_decls(&mut m, kw.pos)?,
                 Item::Group(kw) if kw.text == "LEAKAGE" => loop {
                     match self.item("LEAKAGE")? {
@@ -1805,7 +1829,7 @@ impl<'a> Parser<'a> {
                 (K::Word, "COND") => {}
                 (K::Word, "COND_DEFAULT") => {
                     default = true;
-                    self.want_close("a COND directive")?;
+                    self.want_close_group("a COND directive")?;
                     break;
                 }
                 _ => return self.unexpected_group(&t, "`COND`, `COND_DEFAULT` or `)`"),
@@ -1942,10 +1966,7 @@ impl<'a> Parser<'a> {
                         "IOPATH" => {}
                         "IOPATH_DEFAULT" => {
                             // Syntax 35: `[IOPATH_DEFAULT]` is last.
-                            let c = self.need("IOPATH_DEFAULT")?;
-                            if c.k != K::Close {
-                                return self.unexpected(&c, "`)` after IOPATH_DEFAULT");
-                            }
+                            self.want_close_group("IOPATH_DEFAULT")?;
                             return Ok(PathDirective {
                                 items,
                                 default: true,
@@ -1992,12 +2013,27 @@ impl<'a> Parser<'a> {
             nets: Vec::new(),
             children: Vec::new(),
         };
+        let mut seen_child = false;
         loop {
             match self.item("INSTANCE")? {
-                Item::Close => return Ok(inst),
-                Item::Group(kw) if kw.text == "PORT" => self.mappings(&mut inst.ports, true)?,
-                Item::Group(kw) if kw.text == "NET" => self.mappings(&mut inst.nets, false)?,
+                Item::Close => {
+                    inst.ports.shrink_to_fit();
+                    inst.nets.shrink_to_fit();
+                    inst.children.shrink_to_fit();
+                    return Ok(inst);
+                }
+                Item::Group(kw) if kw.text == "PORT" || kw.text == "NET" => {
+                    if seen_child {
+                        self.dev(Dev::InstanceOrder, kw.pos);
+                    }
+                    if kw.text == "PORT" {
+                        self.mappings(&mut inst.ports, true)?;
+                    } else {
+                        self.mappings(&mut inst.nets, false)?;
+                    }
+                }
                 Item::Group(kw) if kw.text == "INSTANCE" => {
+                    seen_child = true;
                     let c = self.rtl_instance(depth + 1)?;
                     inst.children.push(c);
                 }
@@ -2036,7 +2072,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// True for a keyword of Table I.1.
+/// True for a keyword of Table I.1: the 34 constructs and the six time units.
 fn is_keyword(s: &str) -> bool {
     matches!(
         s,
@@ -2074,5 +2110,11 @@ fn is_keyword(s: &str) -> bool {
             | "TZ"
             | "VENDOR"
             | "VIRTUAL_INSTANCE"
+            | "s"
+            | "ms"
+            | "us"
+            | "ns"
+            | "ps"
+            | "fs"
     )
 }

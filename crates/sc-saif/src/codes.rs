@@ -82,7 +82,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAF0103,
         summary: "SAIF token not allowed here",
-        explanation: "A token that the grammar of the annex does not allow at this place: a parenthesis, string, operator or word where another is required, or text after the closing parenthesis of the file. The message gives the line, what was found and what the grammar allows. Severity: error.",
+        explanation: "A token that the grammar of the annex does not allow at this place, where the place takes no keyword: a parenthesis, string or operator where another token is required, a word that is no keyword where a name, a value, `(` or `)` is required, or text after the closing parenthesis of the file. A word at a place for a keyword is SAF0108 or SAF0109. The message gives the line, what was found and what the grammar allows. Severity: error.",
     },
     CodeInfo {
         code: SAF0104,
@@ -202,7 +202,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAF0127,
         summary: "SAIF instance items not in the order of the annex",
-        explanation: "A `NET`, `PORT` or `LEAKAGE` of a backward instance follows a nested instance. Syntax 22 puts them before. The reader keeps all of them and counts the cases. The message gives the count. Severity: note.",
+        explanation: "A `NET`, `PORT` or `LEAKAGE` of a backward instance, or a `PORT` or `NET` of an RTL instance declaration, follows a nested instance. Syntaxes 22 and 50 put them before. The reader keeps all of them and counts the cases. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: SAF0128,
@@ -222,7 +222,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAF0131,
         summary: "SAIF name is not an identifier",
-        explanation: "A name is not an identifier by I.2.9: it is empty, starts with a digit, or has a character that is not a letter, a digit or `_` and has no backslash (a divider that splits a path is allowed). The reader keeps the name as spelled and counts the cases. The message gives the count and the first name. Severity: note.",
+        explanation: "A name is not an identifier by I.2.9: it is empty, starts with a digit, or has a character that is not a letter, a digit or `_` and has no backslash (a divider that splits a path and a trailing `[digits]` are allowed). The reader keeps the name as spelled and counts the cases. The message gives the count and the first name. Severity: note.",
     },
     CodeInfo {
         code: SAF0132,

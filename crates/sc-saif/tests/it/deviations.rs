@@ -85,6 +85,30 @@ fn a_specification_after_a_nested_instance_is_saf0127() {
 }
 
 #[test]
+fn a_mapping_after_a_nested_rtl_instance_is_saf0127() {
+    let text = rtl("(INSTANCE a\n(INSTANCE b)\n(PORT (x y))\n(NET (p q)))");
+    check(
+        &text,
+        "SAF0127",
+        12,
+        "2 times of a NET, PORT or LEAKAGE after a nested instance",
+    );
+    let (s, _) = ok(&text);
+    let Content::Rtl(v) = &s.content else {
+        panic!("not an RTL file")
+    };
+    assert_eq!(
+        (v[0].ports.len(), v[0].nets.len(), v[0].children.len()),
+        (1, 1, 1)
+    );
+    // The grammar order of Syntax 50, and a nested declaration with its own mappings, are no cases.
+    no_note(
+        &rtl("(INSTANCE a (PORT (x y)) (NET (p q)) (INSTANCE b (PORT (u v))))"),
+        "SAF0127",
+    );
+}
+
+#[test]
 fn a_virtual_instance_without_exactly_one_port_is_saf0128() {
     let none = backward("(VIRTUAL_INSTANCE \"s\" v)");
     check(

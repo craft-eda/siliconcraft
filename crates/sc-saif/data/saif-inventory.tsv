@@ -2,18 +2,18 @@
 # name: a keyword or operator of the annex, or the name the construct table gives a form of the grammar.
 # context: the enclosing construct (sc_saif::CONSTRUCTS).
 # version: ieee1801-2018, or extra for a form that the grammar does not have and the reader accepts with a note.
-# reference: clause, the syntax boxes that hold the keyword and the printed page of each box (the page where the box stands); for an extra row, the reason.
+# reference: clause, the syntax boxes that hold the keyword and the printed page of each box (the page where the box stands); for a keyword in a place the grammar does not allow, the box of that place; for an extra row, the reason.
 # note: empty.
 name	context	version	reference	note
 SAIFILE	file	ieee1801-2018	I.3.2, Syntax 1, p. 518; I.4.2, Syntax 23, p. 534; I.5.2.1, Syntax 39, p. 542	
-SAIFVERSION	header	ieee1801-2018	I.3.3.2, Syntax 3, p. 519; I.4.3.1, Syntax 25, p. 535	
-DIRECTION	header	ieee1801-2018	I.3.3.3, Syntax 4, p. 519	
-DESIGN	header	ieee1801-2018	I.3.3.4, Syntax 5, p. 519	
-DATE	header	ieee1801-2018	I.3.3.5, Syntax 6, p. 519	
-VENDOR	header	ieee1801-2018	I.3.3.6, Syntax 7, p. 520	
-PROGRAM_NAME	header	ieee1801-2018	I.3.3.7, Syntax 8, p. 520	
-PROGRAM_VERSION	header	ieee1801-2018	I.3.3.8, Syntax 9, p. 520	
-DIVIDER	header	ieee1801-2018	I.3.3.9, Syntax 10, p. 520	
+SAIFVERSION	header	ieee1801-2018	I.3.3.2, Syntax 3, p. 519; I.4.3.1, Syntax 25, p. 535; I.5.2.3, Syntax 41, p. 543	
+DIRECTION	header	ieee1801-2018	I.3.3.3, Syntax 4, p. 519; I.4.3.2, Syntax 26, p. 535; I.5.2.4, Syntax 42, p. 543	
+DESIGN	header	ieee1801-2018	I.3.3.4, Syntax 5, p. 519; I.4.3.3, Syntax 27, p. 536; I.5.2.5, Syntax 43, p. 543	
+DATE	header	ieee1801-2018	I.3.3.5, Syntax 6, p. 519; I.4.3.4, Syntax 28, p. 536; I.5.2.6, Syntax 44, p. 543	
+VENDOR	header	ieee1801-2018	I.3.3.6, Syntax 7, p. 520; I.4.3.5, Syntax 29, p. 536; I.5.2.7, Syntax 45, p. 544	
+PROGRAM_NAME	header	ieee1801-2018	I.3.3.7, Syntax 8, p. 520; I.4.3.6, Syntax 30, p. 536; I.5.2.8, Syntax 46, p. 544	
+PROGRAM_VERSION	header	ieee1801-2018	I.3.3.8, Syntax 9, p. 520; I.4.3.7, Syntax 31, p. 537; I.5.2.9, Syntax 47, p. 544	
+DIVIDER	header	ieee1801-2018	I.3.3.9, Syntax 10, p. 520; I.4.3.8, Syntax 32, p. 537; I.5.2.10, Syntax 48, p. 545	
 TIMESCALE	header	ieee1801-2018	I.3.3.10, Syntax 11, p. 521	
 DURATION	header	ieee1801-2018	I.3.3.11, Syntax 12, p. 521	
 TIMESCALE	forward header	ieee1801-2018	I.4.3, Syntax 24, p. 535; I.5.2.2, Syntax 40, p. 542	
@@ -92,9 +92,9 @@ MODULE	LIBRARY	ieee1801-2018	I.4.8, Syntax 37, p. 540
 PORT	MODULE	ieee1801-2018	I.4.8, Syntax 37, p. 540	
 LEAKAGE	MODULE	ieee1801-2018	I.4.8, Syntax 37, p. 540	
 single port name form	PORT declaration	ieee1801-2018	I.4.8, Syntax 37, p. 540	
-list of ports form	PORT declaration	ieee1801-2018	I.4.8, examples, p. 541	
-COND	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 540	
-IOPATH	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 540	
+list of ports form	PORT declaration	extra	reader leniency: the example of I.4.8, p. 541, has a list of named ports and Syntax 37 has one name, noted (SAF0130)	
+COND	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.7, Syntax 36, p. 540	
+IOPATH	PORT declaration	ieee1801-2018	I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 540	
 COND_DEFAULT	COND directive	ieee1801-2018	I.4.5, Syntax 34, p. 538	
 RISE_FALL	COND directive	ieee1801-2018	I.4.5, Syntax 34, p. 538	
 IOPATH	COND directive	ieee1801-2018	I.4.7, Syntax 36, p. 540	
@@ -117,3 +117,6 @@ NET, PORT or LEAKAGE without an entry	backward instance	extra	reader leniency: S
 no PORT or several PORT	virtual instance	extra	reader leniency: Syntax 22 has exactly one PORT, noted (SAF0128)	
 PORT without a name	PORT declaration	extra	reader leniency: Syntax 37 needs a port name, noted (SAF0129)	
 name that is no identifier	lexical	extra	reader leniency: I.2.9 defines identifiers, names are kept as spelled, noted (SAF0131)	
+factor and unit in one word	TIMESCALE	extra	reader leniency: the annex shows two tokens (`1 ps`), one word is split, noted (SAF0122)	
+IOPATH pins in their own parentheses	COND	extra	reader leniency: the example of I.3.10.3 has the toggle attribute after the group of the pins and Syntax 18 inside it, noted (SAF0123)	
+PORT or NET after an instance	RTL instance	extra	reader leniency: Syntax 50 puts the mapping directives before the nested declarations, noted (SAF0127)	

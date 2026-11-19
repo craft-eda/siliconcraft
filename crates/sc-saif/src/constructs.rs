@@ -50,6 +50,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "items in another order");
     Supported("TIMESCALE", "a time unit";
         "s", "ms", "us", "ns", "ps", "fs");
+    Supported("TIMESCALE", "the annex shows the factor and the unit as two tokens (`1 ps`); one word (`1ps`) is split, with a note (SAF0122)";
+        "factor and unit in one word");
     Supported("backward info", "an instance of the top of the design";
         "INSTANCE", "VIRTUAL_INSTANCE");
     Error("backward info", "a library belongs to a library forward file (SAF0124)";
@@ -96,8 +98,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "COND_DEFAULT");
     Supported("COND", "the edge of an item";
         "RISE", "FALL");
-    Supported("COND", "path-dependent toggle attributes as the attribute of an item; the form of the annex example, with the toggle attribute after the pins, is read too (SAF0123)";
+    Supported("COND", "path-dependent toggle attributes as the attribute of an item";
         "IOPATH");
+    Supported("COND", "the form of the annex example of I.3.10.3, `(IOPATH B) (TC 2)`, with the toggle attribute after the group of the pins, is read with a note (SAF0123)";
+        "IOPATH pins in their own parentheses");
     Supported("COND", "the toggle attribute of an item";
         "TC", "TG", "IG", "IK");
     Supported("IOPATH", "the toggle attribute for the pins that no item names";
@@ -120,7 +124,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PORT", "LEAKAGE");
     Supported("PORT declaration", "`(PORT name directive...)`, the grammar of Syntax 37";
         "single port name form");
-    Supported("PORT declaration", "`(PORT (name directive...) ...)`, the form of the example of I.4.8, read with a note (SAF0130)";
+    Supported("PORT declaration", "`(PORT (name directive...) ...)`, the form of the example of I.4.8 that Syntax 37 does not have, read with a note (SAF0130)";
         "list of ports form");
     Supported("PORT declaration", "Syntax 37 needs a port name; `(PORT)` is read as no port, with a note (SAF0129)";
         "PORT without a name");
@@ -138,6 +142,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PORT", "NET");
     Supported("RTL instance", "a nested declaration; at most 256 levels (SAF0115)";
         "INSTANCE");
+    Supported("RTL instance", "Syntax 50 puts the mapping directives before the nested declarations; the reader accepts them after, with a note (SAF0127)";
+        "PORT or NET after an instance");
     Supported("lexical", "`//` to the end of the line";
         "line comment");
     Supported("lexical", "`/* */`, not nested";

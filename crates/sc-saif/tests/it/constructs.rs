@@ -156,6 +156,16 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::Fs)),
         ),
         (
+            "TIMESCALE",
+            "factor and unit in one word",
+            backward("").replace("1 ns", "10ps"),
+            Expect::Note("SAF0122", |s| {
+                s.header
+                    .timescale
+                    .is_some_and(|t| (t.factor, t.unit) == (10, TimeUnit::Ps))
+            }),
+        ),
+        (
             "backward info",
             "INSTANCE",
             backward("(INSTANCE t)"),
@@ -465,6 +475,25 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
         ),
         (
             "COND",
+            "IOPATH pins in their own parentheses",
+            backward(
+                "(INSTANCE t (PORT (p (COND A (RISE) (IOPATH B) (TC 2) COND_DEFAULT (TC 0)))))",
+            ),
+            Expect::Note("SAF0123", |s| {
+                matches!(
+                    &top(s).ports[0].cond[0].items[0].body,
+                    Body::Path(p) if p.items.len() == 1
+                        && p.items[0].ports == ["B".into()]
+                        && p.items[0].toggle
+                            == Toggle {
+                                attr: Attr::Tc,
+                                value: 2.0,
+                            }
+                )
+            }),
+        ),
+        (
+            "COND",
             "TC",
             backward("(INSTANCE t (PORT (p (COND A (TC 3)))))"),
             Expect::Ok(|s| {
@@ -703,6 +732,17 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "INSTANCE",
             rtl("(INSTANCE t (INSTANCE c))"),
             Expect::Ok(|s| s.stats().rtl_instances == 2),
+        ),
+        (
+            "RTL instance",
+            "PORT or NET after an instance",
+            rtl("(INSTANCE a (INSTANCE b) (PORT (x y)) (NET (p q)))"),
+            Expect::Note("SAF0127", |s| {
+                let Content::Rtl(v) = &s.content else {
+                    panic!("not an RTL file")
+                };
+                v[0].children.len() == 1 && v[0].ports.len() == 1 && v[0].nets.len() == 1
+            }),
         ),
         (
             "lexical",

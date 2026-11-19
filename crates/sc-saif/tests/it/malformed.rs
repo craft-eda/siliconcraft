@@ -455,15 +455,128 @@ fn grammar_errors_are_saf0103_with_what_was_found() {
 }
 
 #[test]
+fn the_same_fault_after_a_default_or_a_path_item_has_the_code_of_the_same_fault_after_a_cond() {
+    // A group or a word that is not allowed after the last group of a leakage `COND_DEFAULT`,
+    // a library timing `COND_DEFAULT`, a backward `IOPATH` item or its default, and the
+    // directive default: the code is that of the same fault after a `COND` item.
+    for (text, code, detail) in [
+        (
+            backward("(INSTANCE t (LEAKAGE (COND A (T1 1) COND_DEFAULT (T1 1) (TX 2))))"),
+            "SAF0109",
+            "`TX` is not allowed here, expected `)` to end a COND construct",
+        ),
+        (
+            backward("(INSTANCE t (LEAKAGE (COND A (T1 1) COND_DEFAULT (T1 1) COND B)))"),
+            "SAF0109",
+            "`COND` is not allowed here",
+        ),
+        (
+            backward("(INSTANCE t (LEAKAGE (COND A (T1 1) COND_DEFAULT (T1 1) FROB)))"),
+            "SAF0108",
+            "`FROB` is no keyword of the annex",
+        ),
+        (
+            library("(LIBRARY \"l\" (MODULE M (LEAKAGE (COND A COND_DEFAULT COND B))))"),
+            "SAF0109",
+            "`COND` is not allowed here, expected `)` to end a COND directive",
+        ),
+        (
+            backward("(INSTANCE t (PORT (p (IOPATH A (TC 1) COND B (TC 2)))))"),
+            "SAF0109",
+            "`COND` is not allowed here",
+        ),
+        (
+            backward("(INSTANCE t (PORT (p (IOPATH A (TC 1) (TG 1)))))"),
+            "SAF0109",
+            "`TG` is not allowed here",
+        ),
+        (
+            backward("(INSTANCE t (PORT (p (IOPATH A (TC 1) IOPATH_DEFAULT (TC 2) (TG 1)))))"),
+            "SAF0109",
+            "`TG` is not allowed here, expected `)` to end IOPATH",
+        ),
+        (
+            library("(LIBRARY \"l\" (MODULE M (PORT Y (IOPATH A IOPATH_DEFAULT X))))"),
+            "SAF0108",
+            "`X` is no keyword of the annex, expected `)` to end IOPATH_DEFAULT",
+        ),
+    ] {
+        let line = if text.contains("LIBRARY") { 10 } else { 12 };
+        first_error(&text, code, line, detail);
+    }
+    // The fault after a COND item, for comparison.
+    first_error(
+        &backward("(INSTANCE t (PORT (p (COND A (TC 1) (TX 2)))))"),
+        "SAF0109",
+        12,
+        "`TX` is not allowed here",
+    );
+}
+
+#[test]
+fn the_time_units_of_table_i1_are_keywords() {
+    for unit in ["s", "ms", "us", "ns", "ps", "fs"] {
+        first_error(
+            &backward(&format!("(INSTANCE t (NET (n ({unit} 1))))")),
+            "SAF0109",
+            12,
+            &format!("`{unit}` is not allowed in a net entry"),
+        );
+    }
+    // A word that is no unit stays SAF0108.
+    first_error(
+        &backward("(INSTANCE t (NET (n (min 1))))"),
+        "SAF0108",
+        12,
+        "`min` is no keyword of a net entry",
+    );
+}
+
+#[test]
+fn a_close_where_a_toggle_attribute_is_needed_is_at_the_close() {
+    // The `)` of a `COND` item without a toggle attribute, and of an `IOPATH_DEFAULT`.
+    for (body, at) in [
+        ("(INSTANCE t\n(PORT (p (COND A\n)\n)\n))", "\n)\n)\n))"),
+        (
+            "(INSTANCE t\n(PORT (p (IOPATH A (TC 1)\nIOPATH_DEFAULT\n)\n)\n))",
+            "\n)\n)\n))",
+        ),
+        (
+            "(INSTANCE t\n(PORT (p (COND A (RISE)\n)\n)\n))",
+            "\n)\n)\n))",
+        ),
+    ] {
+        let text = backward(body);
+        let d = errs(&text);
+        assert_eq!(d[0].code().as_str(), "SAF0103", "{d:#?}");
+        assert!(
+            d[0].message
+                .contains("found `)`, expected a toggle attribute")
+        );
+        let want = text.find(at).unwrap() + 1;
+        let Some(sc_api::diag::Location::Span { start, end, .. }) = d[0].locations.first() else {
+            panic!("no span: {:?}", d[0])
+        };
+        assert_eq!((*start as usize, *end as usize), (want, want + 1), "{body}");
+        assert_eq!(&text[want..=want], ")");
+    }
+}
+
+#[test]
 fn nothing_follows_iopath_default_in_a_path_directive() {
     let dir = |tail: &str| {
         library(&format!(
             "(LIBRARY \"l\" (MODULE M (PORT Y (IOPATH A IOPATH_DEFAULT {tail}))))"
         ))
     };
-    // A pin, an IOPATH and a second IOPATH_DEFAULT after the default are errors.
-    for tail in ["X", "IOPATH B", "IOPATH_DEFAULT"] {
-        first_error(&dir(tail), "SAF0103", 10, "`)` after IOPATH_DEFAULT");
+    // A pin, an IOPATH and a second IOPATH_DEFAULT after the default are errors, with the code
+    // of a word that is misplaced anywhere else.
+    for (tail, code) in [
+        ("X", "SAF0108"),
+        ("IOPATH B", "SAF0109"),
+        ("IOPATH_DEFAULT", "SAF0109"),
+    ] {
+        first_error(&dir(tail), code, 10, "`)` to end IOPATH_DEFAULT");
     }
     // The grammar form reads, and a default needs an item before it.
     ok(&dir(""));
@@ -476,9 +589,9 @@ fn nothing_follows_iopath_default_in_a_path_directive() {
     // The same in the directive of an SDPD item.
     first_error(
         &library("(LIBRARY \"l\" (MODULE M (PORT Y (COND A (IOPATH B IOPATH_DEFAULT C)))))"),
-        "SAF0103",
+        "SAF0108",
         10,
-        "`)` after IOPATH_DEFAULT",
+        "`)` to end IOPATH_DEFAULT",
     );
 }
 

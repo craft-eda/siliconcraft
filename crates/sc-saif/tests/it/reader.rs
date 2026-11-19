@@ -626,3 +626,63 @@ fn stats_name_every_count() {
     assert_eq!(named["COND group"], 1);
     assert_eq!(named["IOPATH group"], 1);
 }
+
+#[test]
+fn the_lists_of_an_instance_keep_no_spare_capacity() {
+    // 1025 entries: a list that only doubles would hold 2048 slots.
+    let nets: String = (0..1025).map(|i| format!("(n{i} (T0 1))")).collect();
+    let ports: String = (0..1025).map(|i| format!("(p{i} (T0 1))")).collect();
+    let kids: String = (0..1025).map(|i| format!("(INSTANCE c{i})")).collect();
+    let (s, _) = ok(&backward(&format!(
+        "(INSTANCE t (NET {nets}) (PORT {ports}) {kids})"
+    )));
+    let t = top(&s);
+    assert_eq!(
+        (t.nets.len(), t.ports.len(), t.children.len()),
+        (1025, 1025, 1025)
+    );
+    assert_eq!(t.nets.capacity(), t.nets.len());
+    assert_eq!(t.ports.capacity(), t.ports.len());
+    assert_eq!(t.children.capacity(), t.children.len());
+    // Leakage: one list entry per `LEAKAGE` construct.
+    let leaks: String = (0..1025)
+        .map(|i| format!("(LEAKAGE (COND a{i} (T1 1)))"))
+        .collect();
+    let (s, _) = ok(&backward(&format!("(INSTANCE t {leaks})")));
+    assert_eq!(top(&s).leakage.len(), 1025);
+    assert_eq!(top(&s).leakage.capacity(), 1025);
+    // The RTL instance and the library.
+    let maps: String = (0..1025).map(|i| format!("(x{i} y{i})")).collect();
+    let kids: String = (0..1025).map(|i| format!("(INSTANCE c{i})")).collect();
+    let (s, _) = ok(&rtl(&format!(
+        "(INSTANCE a (PORT {maps}) (NET {maps}) {kids})"
+    )));
+    let Content::Rtl(v) = &s.content else {
+        panic!("not an RTL file")
+    };
+    assert_eq!(v[0].ports.capacity(), 1025);
+    assert_eq!(v[0].nets.capacity(), 1025);
+    assert_eq!(v[0].children.capacity(), 1025);
+    let mods: String = (0..1025).map(|i| format!("(MODULE m{i})")).collect();
+    let (s, _) = ok(&library(&format!("(LIBRARY \"l\" {mods})")));
+    let Content::Library(l) = &s.content else {
+        panic!("not a library file")
+    };
+    assert_eq!(l[0].modules.len(), 1025);
+    assert_eq!(l[0].modules.capacity(), 1025);
+    let ports: String = (0..1025).map(|i| format!("(PORT p{i})")).collect();
+    let leaks: String = (0..1025).map(|i| format!("(COND a{i})")).collect();
+    let (s, _) = ok(&library(&format!("(LIBRARY \"l\" (MODULE m {ports}))")));
+    let Content::Library(l) = &s.content else {
+        panic!("not a library file")
+    };
+    assert_eq!(l[0].modules[0].ports.capacity(), 1025);
+    let (s, _) = ok(&library(&format!(
+        "(LIBRARY \"l\" (MODULE m (LEAKAGE {leaks})))"
+    )));
+    let Content::Library(l) = &s.content else {
+        panic!("not a library file")
+    };
+    assert_eq!(l[0].modules[0].leakage.len(), 1025);
+    assert_eq!(l[0].modules[0].leakage.capacity(), 1025);
+}
