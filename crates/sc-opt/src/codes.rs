@@ -525,7 +525,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REMAP_NO_GATE,
         summary: "a remap round made no edit",
-        explanation: "A round of `opt.remap_timing` made no edit: no gate was in the scope, every region was constant or unchanged (its cover is its cells, or it touches a constant net), or no cell needed another size. The rounds end. The message gives the counts. Severity: note.",
+        explanation: "A round of `opt.remap_timing` made no edit: no gate was in the scope, no region could be read or every region touched a constant net, or every region was unchanged (its cover is its cells) and there was nothing to size. The rounds end. The message gives the counts. Severity: note.",
     },
     CodeInfo {
         code: REMAP_NO_SLACK,

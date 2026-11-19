@@ -105,6 +105,11 @@ impl Side {
         self.below(0.0)
     }
 
+    /// The number of endpoints with a slack below zero, without the list.
+    fn violating_count(&self) -> usize {
+        self.set.range(..(order_key(0.0 + 0.0), 0)).count()
+    }
+
     /// The endpoints with a slack below `limit`, worst first, ties by endpoint index.
     fn below(&self, limit: f64) -> Vec<(usize, f64)> {
         self.set
@@ -232,6 +237,16 @@ impl Timer {
             "the figures are not current"
         );
         self.sv[self.cur].figures.sides[el.idx()].violating()
+    }
+
+    /// The number of violating endpoints of `el` (the length of [`Timer::figure_violating`]
+    /// without building it); the figures are current.
+    pub(crate) fn figure_violating_count(&self, el: El) -> usize {
+        debug_assert!(
+            self.sv[self.cur].figures.current(),
+            "the figures are not current"
+        );
+        self.sv[self.cur].figures.sides[el.idx()].violating_count()
     }
 
     /// The number of timed endpoints of `el`; the figures are current.

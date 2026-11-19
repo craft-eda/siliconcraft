@@ -5,12 +5,18 @@
 //! buffered-net model. A round is one `rewrite_round` with `CriticalRemap` (the gates within
 //! epsilon of the worst slack, grown by `map.scope_halo`, covered for delay and then for area
 //! under the required times, with cells that have two outputs as candidates beside
-//! single-output cells), then the gain sizing of the cells the round created and of the drivers
-//! of the leaf nets of its regions (they only grow), in one transaction. The timer syncs once
-//! and the round is kept only when the worst setup slack is strictly better in fixed point;
-//! otherwise the transaction is undone and the rounds end. After the rounds, one area remap of
-//! the cells the kept rounds made (`AreaRemap`, Chen and Chu 2004) is kept only when the worst
-//! slack is not worse and the cell area is smaller.
+//! single-output cells), then the gain sizing of the cells the round created and of the cells
+//! it left (the drivers of the leaf nets of its regions and the cells of the regions left as
+//! they are; they only grow), in one reverse topological order. A round is two commits, the
+//! splice and the sizing, each followed by a timer sync, so the round reports the figures after
+//! the remap alone and after the sizing. It is kept only when the worst setup slack after the
+//! sizing is strictly better in fixed point; otherwise both commits are undone and the rounds
+//! end. A kept round is followed by the area recovery (`recover_area`: the cells it made or
+//! sized take the next smaller drive while the cone of the move keeps the endpoints met, the
+//! net is not in the tree regime of M1 and a cell that only grew stays at or above the master
+//! it had). After the rounds, one area remap of the cells the kept rounds made (`AreaRemap`,
+//! Chen and Chu 2004) is kept only when the worst slack is not worse or is still met, and the
+//! cell area is smaller.
 //!
 //! Hold is never read before the clock tree. Per round: the slack reads run in parallel
 //! (`net_slack_ready`), the covers and region checks run in parallel (waves of regions), the
@@ -224,9 +230,9 @@ impl Command<Ctx> for RemapTimingCmd {
             &[],
         )
         .with_description(
-            "Step 2 of the synthesis flow. It needs a mapped netlist that has no design-rule buffers yet, a library and constraints. The timer is the step model `m1` of the synthesis step: the fitted delay of each arc at its actual gain, a net above `timing.gain_target` priced as an ideal buffer tree, no wire. Without `opt.remap_timing.enabled` the command changes nothing.\n\n\
+            "Step 2 of the synthesis flow. It needs a mapped netlist that has no design-rule buffers yet, a library and constraints. The timer is the step model `m1` of the synthesis step: the fitted delay of each arc at its actual gain, a net above `timing.gain_target` times the input capacitance of the largest cell of its driver's family priced as an ideal buffer tree (a net below that is unbuffered at its real gain), no wire. Without `opt.remap_timing.enabled` the command changes nothing.\n\n\
             A round takes the gates within the epsilon of `map.critical = wns_range` of the worst slack, grows the region by `map.scope_halo` levels of fan-in gates and covers each region (at most `map.region_cost` each, in parallel) for delay and then for area under the required times. The cover chooses per node between a half or full adder and the single-output cells, whichever is faster for the critical output (`map.multi_output`). A region whose cover is its own cells, and a region that touches a constant net, is left as it is. Each region is read again after the splice and compared with the one before it by simulation (`SYN0429` fails the command). Then the cells the round made are sized: each takes the smallest member of its family whose gain on its net is at most `timing.gain_target`, deepest cells first with the loads updated, and the drivers of the nets the regions read may only grow.\n\n\
-            A round is two commits: the remap, then the sizing of the cells it touched. The timer syncs after each, so the round reports the figures after the remap alone (`after_remap`) and after the sizing (`after`), and the round is kept only when the worst setup slack after the sizing is strictly better (fixed point). Otherwise the round is taken back and the rounds end (`OPT0080`). A kept round is followed by the area recovery (phase `recover`, `recovered` and `recovered_area_um2` of the round): each cell the round made or sized, in topological order, takes the next smaller drive of its family when the cone of that move keeps every endpoint it reaches met, or no worse than it is, its net is not in the tree regime of the step model (a load above `timing.gain_target` times the input capacitance of the largest cell of its family, priced as an ideal tree with no area), and a cell that only grew does not go below the master it had before the round. The moves of a pass are one transaction and one sync, and the pass is kept only when the worst slack (at or above the smaller of its value and zero), the total negative slack and the number of violating endpoints are all no worse; else it is taken back (`OPT0087` when that fails) and the recovery ends. The figures of the round are those after the recovery. A met worst slack at the start changes nothing (`OPT0081`). The rounds stop at `opt.remap_timing.rounds` (`OPT0082` when they still gained), when a round makes no edit (`OPT0085`: no gate in its scope, every region constant or unchanged, nothing to size) or when the design has no worst slack (`OPT0086`). With `opt.remap_timing.area_remap` one area remap of the cells the kept rounds made follows; it is kept only when the worst slack is not worse or is still met, and the area is smaller (`OPT0083`; `OPT0084` and `OPT0087` when an undo fails). Hold is not read. The output has the figures at the start and the end, the rounds, the area remap and the work of the timer. A failed run leaves the design as it was. The result is the same at any thread count.",
+            A round is two commits: the remap, then the sizing of the cells it touched. The timer syncs after each, so the round reports the figures after the remap alone (`after_remap`) and after the sizing (`after`), and the round is kept only when the worst setup slack after the sizing is strictly better (fixed point). Otherwise the round is taken back and the rounds end (`OPT0080`). A kept round is followed by the area recovery (phase `recover`, `recovered` and `recovered_area_um2` of the round): each cell the round made or sized, in topological order, takes the next smaller drive of its family when the cone of that move keeps every endpoint it reaches met, or no worse than it is, its net is not in the tree regime of the step model (a load above `timing.gain_target` times the input capacitance of the largest cell of its family, priced as an ideal tree with no area), and a cell that only grew does not go below the master it had before the round. The moves of a pass are one transaction and one sync, and the pass is kept only when the worst slack (at or above the smaller of its value and zero), the total negative slack and the number of violating endpoints are all no worse; else it is taken back (`OPT0087` when that fails) and the recovery ends. The figures of the round are those after the recovery. A met worst slack at the start changes nothing (`OPT0081`). The rounds stop at `opt.remap_timing.rounds` (`OPT0082` when they still gained), when a round makes no edit (`OPT0085`: no gate in its scope, no region that could be read or every region touches a constant net, or every region unchanged and nothing to size) or when the design has no worst slack (`OPT0086`). With `opt.remap_timing.area_remap` one area remap of the cells the kept rounds made follows; it is kept only when the worst slack is not worse or is still met, and the area is smaller (`OPT0083`; `OPT0084` and `OPT0087` when an undo fails). Hold is not read. The output has the figures at the start and the end, the rounds, the area remap and the work of the timer. A failed run leaves the design as it was. The result is the same at any thread count.",
         )
         .with_examples(const { &[Example::flow(
             "Remap the critical region of a small mapped netlist",
@@ -612,14 +618,14 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         // The remap alone is the first commit of the round: its figures are read before the
         // sizing. A round with nothing spliced has the figures of the start of the round.
         let mut round_commits = 0u32;
+        // The notes of the commits of a round are emitted when the round is kept.
+        let mut round_notes: Vec<Diagnostic> = Vec::new();
         let (remap_f, splice_delta) = if spliced {
             let delta = area_delta(&snap.design, t.design(), &rep);
             let change = t.commit("opt.remap_timing remap");
             *commits += 1;
             round_commits += 1;
-            for n in change.notes {
-                ctx.env.emit(n);
-            }
+            round_notes.extend(change.notes);
             let sync_phase = ctx.env.live.phase("sync");
             prov.sync(&ctx.db, &ctx.env.job)?;
             let f0 = prov.figures()?;
@@ -668,9 +674,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             let change = t.commit("opt.remap_timing size");
             *commits += 1;
             round_commits += 1;
-            for n in change.notes {
-                ctx.env.emit(n);
-            }
+            round_notes.extend(change.notes);
             let sync_phase = ctx.env.live.phase("sync");
             prov.sync(&ctx.db, &ctx.env.job)?;
             let f1 = prov.figures()?;
@@ -709,6 +713,9 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         let mut recovery = Recovery::default();
         if kept {
             st.keep_round();
+            for n in round_notes {
+                ctx.env.emit(n);
+            }
             let mut cands = created.clone();
             cands.extend(resized.changed.iter().copied());
             // A cell that only grew has the master it had before the round as its floor.
@@ -837,9 +844,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 let delta = area_delta(&snap.design, t.design(), &rep);
                 let change = t.commit("opt.remap_timing");
                 *commits += 1;
-                for n in change.notes {
-                    ctx.env.emit(n);
-                }
+                let commit_notes = change.notes;
                 prov.sync(&ctx.db, &ctx.env.job)?;
                 let f = prov.figures()?;
                 let after_area = cur.area_um2 + delta;
@@ -873,6 +878,9 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 if kept {
                     cur = after;
                     st.keep_round();
+                    for n in commit_notes {
+                        ctx.env.emit(n);
+                    }
                 } else {
                     undo_round(ctx, &mut st, &mut prov, commits, true, 1)?;
                     ctx.env.emit(Diagnostic::new(
@@ -1019,11 +1027,12 @@ fn recover_area(
             }
             let tree = {
                 let pl = |n| prov.port_load_ff(n);
+                let unit = |c| prov.tree_unit_ff(c);
                 let rv = RoundView {
                     nets: st.view(),
                     port_load: &pl,
                 };
-                in_tree_regime(d, &rv, input.sizes, i, input.gain_target)?
+                in_tree_regime(d, &rv, &unit, i, input.gain_target)?
             };
             if !tree && prov.downsize_fits(&place, i, to, &mut budget, &ctx.env.job)? {
                 saved += area(to) - area(cur);

@@ -593,6 +593,7 @@ impl Timer {
         if mode == DelayMode::Gain {
             let (buffer, note) = reference_buffer(libs, "")?;
             diags.extend(note);
+            lib.set_family_caps(libs);
             lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
         }
         let lib = std::sync::Arc::new(lib);
@@ -1789,6 +1790,14 @@ impl Timer {
     #[must_use]
     pub fn is_constrained(&self, i: usize) -> bool {
         self.constrained.get(i).copied().unwrap_or(false)
+    }
+
+    /// The gain unit of the tree regime of a net that cell `id` drives in gain mode
+    /// ([`PackedLib::tree_unit_ff`] of the first scenario); the unit of the cell itself in
+    /// another mode, which has no tree.
+    #[must_use]
+    pub fn tree_unit_ff(&self, id: sc_core::id::LibCellId) -> f64 {
+        self.sv[0].lib.tree_unit_ff(id)
     }
 
     /// The graph.

@@ -1016,8 +1016,10 @@ fn an_m1_provider_gives_the_hand_computed_gain_arrival() {
 /// above it is a tree of the gain of that cell. By hand with `d = 10 + 2h` and the input arrival
 /// 12 at `u3`: at 12 fF the gain is 12 and the delay 34, so `y` is 46 and its slack 754; at 20 fF
 /// the tree gain is 20 / 4 = 5, one stage of the reference buffer (18 ps) after the driver at
-/// gain 4 (18 ps): 36, `y` 48, slack 752. Without the family the 12 fF net is a tree as well
-/// (the driver at gain 4 and one stage, 36 ps).
+/// gain 4 (18 ps): 36, but the net is not faster than the driver unbuffered at the threshold
+/// load (16 fF, gain 16: `10 + 32 = 42`), so the delay is 42, `y` 54, slack 746: the delay does
+/// not fall across the threshold. Without the family the 12 fF net is a tree (the driver at
+/// gain 4 and one stage, 36 ps).
 #[test]
 fn a_net_is_a_tree_only_above_the_target_times_the_largest_input_of_the_family() {
     let m = BModuleId::new(0);
@@ -1028,7 +1030,7 @@ fn a_net_is_a_tree_only_above_the_target_times_the_largest_input_of_the_family()
         p.slack(m, &[lit(7)], &job).unwrap()[0]
     };
     assert_eq!(y_slack(libs_with(true), "12").to_bits(), 754.0f64.to_bits());
-    assert_eq!(y_slack(libs_with(true), "20").to_bits(), 752.0f64.to_bits());
+    assert_eq!(y_slack(libs_with(true), "20").to_bits(), 746.0f64.to_bits());
     // No family: the same 12 fF net is a tree at the gain of `INV`: 36 ps, slack 752.
     assert_eq!(y_slack(libs(), "12").to_bits(), 752.0f64.to_bits());
 }

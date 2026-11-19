@@ -272,18 +272,21 @@ fn family_of(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<(LibCellId, f
 }
 
 /// Whether a net of `inst` is in the tree regime of the step model: its load is above
-/// `target` times the input capacitance of the largest cell of the sizing family of `inst`, so
-/// sizing alone cannot bring it to the target gain and the timer prices it as an ideal buffer
-/// tree. The regime is a property of the net and the family, not of the drive of `inst`. A cell
-/// without a family uses its own input capacitance. The area recovery leaves such a driver
-/// alone: a smaller drive of it would save area that buffering spends again.
+/// `target` times the gain unit of the largest cell of the sizing family of `inst`, so sizing
+/// alone cannot bring it to the target gain and the timer prices it as an ideal buffer tree.
+/// `unit_ff` gives that unit of a cell: the timer's own (`NetlistTiming::tree_unit_ff`), the
+/// smallest over the arcs of the cell of the same arc of the largest cell of its family, so
+/// the regime has one source and one input capacitance, the per-arc pin of the timer. The
+/// regime is a property of the net and the family, not of the drive of `inst`. A cell without
+/// a family uses its own. The area recovery leaves such a driver alone: a smaller drive of it
+/// would save area that buffering spends again.
 ///
 /// # Errors
 /// The error of the port load.
 pub(crate) fn in_tree_regime(
     d: &Design,
     view: &RoundView<'_>,
-    sizes: &Sizes,
+    unit_ff: &dyn Fn(LibCellId) -> f64,
     inst: InstId,
     target: f64,
 ) -> Result<bool, Diagnostic> {
@@ -292,8 +295,7 @@ pub(crate) fn in_tree_regime(
     else {
         return Ok(false);
     };
-    let largest = sizes.larger(cur).last().unwrap_or(cur);
-    let cin = gain_cin(libs, cur).max(gain_cin(libs, largest));
+    let cin = unit_ff(cur);
     if cin <= 0.0 {
         return Ok(false);
     }
@@ -504,10 +506,10 @@ pub(crate) struct Sized {
 /// nets outside the regions and the cells of the regions left as they are) the same pick only
 /// when it is larger than the cell it has: those cells only grow. The load of a net is
 /// the input capacitance of its live pins as the masters are now, plus the load of its ports,
-/// so a pick changes the load its drivers see. The created cells go in reverse topological
-/// order of the cover (deepest first), then the other cells in instance order, each once.
-/// Returns the number
-/// of cells whose master changed and the area they changed by.
+/// so a pick changes the load its drivers see. All the cells, created and grow-only, go in one
+/// reverse topological order (deepest first, ties by instance), each once, so a cell sees the
+/// size of the cells it drives. Returns the number of cells whose master changed and the area
+/// they changed by.
 ///
 /// Serial and edit-sized: the cells of one round, the pins on their nets; deterministic.
 ///
@@ -524,10 +526,17 @@ pub(crate) fn size_by_gain(
     let Some(libs) = t.design().libs.clone() else {
         return Ok(Sized::default());
     };
-    let level = levels(t.design(), &libs, created);
-    let mut order: Vec<InstId> = created.to_vec();
-    order.sort_by(|a, b| level.get(&b.raw()).cmp(&level.get(&a.raw())).then(a.cmp(b)));
     let made: BTreeSet<InstId> = created.iter().copied().collect();
+    let all: Vec<InstId> = made
+        .iter()
+        .copied()
+        .chain(grow_only.iter().copied().filter(|i| !made.contains(i)))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let level = levels(t.design(), &libs, &all);
+    let mut order = all;
+    order.sort_by(|a, b| level.get(&b.raw()).cmp(&level.get(&a.raw())).then(a.cmp(b)));
     let mut out = Sized::default();
     let mut step = |t: &mut Txn<'_>, i: InstId, only_grow: bool| -> Result<(), Diagnostic> {
         let d = t.design();
@@ -558,15 +567,7 @@ pub(crate) fn size_by_gain(
         Ok(())
     };
     for &i in &order {
-        step(t, i, false)?;
-    }
-    let rest: BTreeSet<InstId> = grow_only
-        .iter()
-        .copied()
-        .filter(|i| !made.contains(i))
-        .collect();
-    for i in rest {
-        step(t, i, true)?;
+        step(t, i, !made.contains(&i))?;
     }
     Ok(out)
 }
@@ -771,7 +772,11 @@ pub(crate) mod tests {
                 nets: &view,
                 port_load: &move |_| Ok(port_ff),
             };
-            in_tree_regime(d, &rv, &sizes, u1, target).unwrap()
+            let unit = |c: LibCellId| {
+                let largest = sizes.larger(c).last().unwrap_or(c);
+                gain_cin(libs, c).max(gain_cin(libs, largest))
+            };
+            in_tree_regime(d, &rv, &unit, u1, target).unwrap()
         };
         let max = cin("nand2_8");
         assert!(max > cin("nand2_1"));
@@ -789,6 +794,41 @@ pub(crate) mod tests {
         let g = load / max;
         assert!(!at(20.0, g));
         assert!(at(20.0, g - 1e-9));
+    }
+
+    /// The grow-only cells go in the reverse topological order with the others, not in the
+    /// order of their instances: `g0` (a nand) drives `g1` (an inverter), and with neither
+    /// created `g0` is met first by instance order. In reverse topological order `g1` grows
+    /// first and `g0` sizes for the capacitance of the new `g1`.
+    #[test]
+    fn the_grow_only_cells_are_sized_deepest_first() {
+        let libs = sky130();
+        let (mut db, u1, u2) = chain(12);
+        let snap = db.snapshot();
+        let view = NetView::new(&snap.design);
+        let sizes = Sizes::new(libs, |_| false);
+        let rv = RoundView {
+            nets: &view,
+            port_load: &|_| Ok(0.0),
+        };
+        let mut t = db.begin();
+        let out = size_by_gain(&mut t, &rv, &sizes, &[], &[u1, u2], 4.0).unwrap();
+        assert_eq!(out.changed.first(), Some(&u2), "deepest first");
+        let master = |t: &Txn<'_>, i: InstId| match *t.design().insts.master.get(i.raw()) {
+            MasterRef::LibCell(c) => c,
+            MasterRef::Module(_) => unreachable!(),
+        };
+        let load1 = libs
+            .master(master(&t, u2))
+            .pins
+            .iter()
+            .find(|p| p.name == "A")
+            .unwrap()
+            .cap_ff;
+        let fam1 = family_of(libs, &sizes, libs.cell("sky130_fd_sc_hd__nand2_1").unwrap());
+        let want1 = pick_drive(&fam1, load1, 4.0).unwrap();
+        assert_ne!(want1, libs.cell("sky130_fd_sc_hd__nand2_1").unwrap());
+        assert_eq!(master(&t, u1), want1);
     }
 
     #[test]

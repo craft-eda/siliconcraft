@@ -902,6 +902,13 @@ impl NetlistTiming {
             .is_some_and(|f| self.timer.graph().nets.tie[f as usize])
     }
 
+    /// The gain unit of the tree regime of a net that `cell` drives: the timer's own
+    /// (`Timer::tree_unit_ff`), the one source of the regime for the recovery of the step.
+    #[must_use]
+    pub fn tree_unit_ff(&self, cell: sc_core::id::LibCellId) -> f64 {
+        self.timer.tree_unit_ff(cell)
+    }
+
     /// The load in fF of the ports on design net `n`: the `set_load` of the output ports of its
     /// flat net (the timer's load of the sinks that are no pin of a cell).
     ///
@@ -1090,7 +1097,7 @@ impl NetlistTiming {
             };
             out.tns_fixed = out.tns_fixed.saturating_add(tns_fixed);
             out.tns_ps += tns_ps;
-            out.violators += tr.violating_endpoints(El::Late).len() as u64;
+            out.violators += tr.violating_count(El::Late) as u64;
         }
         Ok(out)
     }

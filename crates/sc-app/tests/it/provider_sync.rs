@@ -118,7 +118,7 @@ fn the_m1_region_model_reads_the_gain_target_and_the_fanout_term() {
 }
 
 #[test]
-fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1428() {
+fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
     let mut k = KnobValues::new();
     for r in registry().knobs() {
         k.insert(r.name.clone(), r.default.clone());

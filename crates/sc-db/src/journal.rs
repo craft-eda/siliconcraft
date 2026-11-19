@@ -564,8 +564,8 @@ pub struct Dirty {
     /// it was deleted, or the net was deleted with its module or by `delete_nets`. Every net
     /// of it is also in `nets`.
     pub port_nets: Vec<NetId>,
-    /// The ports that were connected, disconnected or deleted by themselves (not with their
-    /// module).
+    /// The ports that were connected, disconnected or deleted, by themselves or with their
+    /// module (`delete_modules` lists the ports of the modules it deletes).
     pub ports: Vec<PortId>,
     /// Changed datapath regions: added, dissolved or merged ones.
     pub dp_regions: Vec<DpRegionId>,

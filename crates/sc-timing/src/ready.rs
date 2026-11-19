@@ -83,6 +83,13 @@ impl<'a> TimingReady<'a> {
         self.t.figure_violating(el)
     }
 
+    /// The number of endpoints with a slack below zero for `el`: the length of
+    /// [`TimingReady::violating_endpoints`], counted without building the list.
+    #[must_use]
+    pub fn violating_count(&self, el: El) -> usize {
+        self.t.figure_violating_count(el)
+    }
+
     /// The endpoints with a slack below `limit` for `el`, worst first, ties by endpoint index;
     /// the cost follows their number. With `limit` 0 it is
     /// [`TimingReady::violating_endpoints`].

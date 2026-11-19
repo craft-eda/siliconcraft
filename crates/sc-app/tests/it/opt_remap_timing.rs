@@ -642,6 +642,11 @@ fn two_drivers_ctx(period: f64, leaf: Option<&str>, r_sinks: usize, s_sinks: usi
     let a1 = if let Some(cell) = leaf {
         let n9 = net(&mut t, "n9", None);
         put(&mut t, "g9", cell, &[("A", a), ("B", cc), ("Y", n9)]);
+        // Sinks of the leaf net outside the regions: its driver has to grow to carry them.
+        for k in 0..4 {
+            let o = net(&mut t, &format!("l{k}"), Some(sc_db::PortDir::Output));
+            put(&mut t, &format!("q{k}"), "inv_4", &[("A", n9), ("Y", o)]);
+        }
         n9
     } else {
         a
@@ -769,16 +774,25 @@ fn a_driver_in_the_tree_regime_does_not_shrink() {
 
 #[test]
 fn a_leaf_driver_that_grew_is_not_taken_below_the_master_it_had() {
-    let mut c = two_drivers_ctx(1000.0, Some("nand2_2"), 4, 6);
+    let mut c = two_drivers_ctx(1000.0, Some("nand2_2"), 12, 6);
     assert!(m1_wns(&c) < 0.0);
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
-    let out = remap(&mut c);
-    assert_eq!(out["rounds"][0]["kept"], true, "{out}");
-    let area = |n: &str| {
+    let area = |c: &Ctx, n: &str| {
         let snap = c.db.snapshot();
         let libs = snap.design.libs.as_deref().unwrap();
         libs.master(libs.cell(n).unwrap()).area_um2.unwrap()
     };
+    let before = area(&c, &driver_of(&c, "n9"));
+    let out = remap(&mut c);
+    assert_eq!(out["rounds"][0]["kept"], true, "{out}");
+    // The sizing grew `g9` several steps (four `inv_4` and the new `g1` load it), and the
+    // recovery took it back down, but not below the master it had: `nand2_2`. Without the
+    // floor it goes to `nand2_1` (the test fails with `below_floor` always false).
     let g9 = driver_of(&c, "n9");
-    assert!(area(&g9) >= area("sky130_fd_sc_hd__nand2_2"), "{g9}: {out}");
+    let after = area(&c, &g9);
+    assert!(
+        out["rounds"][0]["recovered"].as_u64().unwrap() > 0,
+        "the recovery shrank something: {out}"
+    );
+    assert!(after >= before - 1e-9, "{g9}: {out}");
 }

@@ -583,14 +583,16 @@ impl PackedLib {
             .libs
             .iter()
             .flat_map(|l| l.library.masters.iter().map(|m| (&*l.library, m)));
-        let (mut p, notes) = Self::pack_cells(cells, job, allocation)?;
-        p.set_family_caps(libs);
-        Ok((p, notes))
+        Self::pack_cells(cells, job, allocation)
     }
 
     /// Sets [`ArcRec::family_cap_ff`] of every arc: the gain unit of the same arc of the largest
-    /// cell of the sizing family of its cell. Work: the cells times the cells of their family.
-    fn set_family_caps(&mut self, libs: &LibSet) {
+    /// cell of the sizing family of its cell, the unit `Master::gain_cap_ff` of the `from` pin.
+    /// Only gain mode reads it, so only gain mode calls this. The family is the one of
+    /// `sc_buffer::Sizes` without a name filter: the cells with a Liberty `dont_use` flag and
+    /// the special cells are no root of a tree, a `synth.dont_use` pattern is not known to the
+    /// timer. Work: the cells times the groups of the sizing, once.
+    pub fn set_family_caps(&mut self, libs: &LibSet) {
         let sizes = sc_buffer::Sizes::new(libs, |_| false);
         for (i, cell) in self.cells.iter().enumerate() {
             let Ok(raw) = u32::try_from(i) else {
@@ -605,6 +607,18 @@ impl PackedLib {
                 a.family_cap_ff = a.from_cap_ff.max(m.gain_cap_ff(a.from_pin));
             }
         }
+    }
+
+    /// The gain unit of the tree regime of a net that cell `id` drives: the smallest
+    /// [`ArcRec::family_cap_ff`] over its combinational arcs with a unit, the arc that enters
+    /// the regime first. Zero when the cell has no such arc.
+    #[must_use]
+    pub fn tree_unit_ff(&self, id: LibCellId) -> f64 {
+        self.arcs_of(id)
+            .iter()
+            .filter(|a| a.kind == ArcKind::Combinational && a.family_cap_ff > 0.0)
+            .map(|a| a.family_cap_ff)
+            .fold(0.0, |m: f64, c| if m == 0.0 || c < m { c } else { m })
     }
 
     /// Packs the cells `cells` (each with the library its tables and thresholds come from) in

@@ -105,6 +105,7 @@ fn characterise(
     let (mut lib, _) = PackedLib::build_with_job(libs, &env.job)?;
     if mode == DelayMode::Gain {
         let (buffer, _) = reference_buffer(libs, "")?;
+        lib.set_family_caps(libs);
         lib.gain = Some(gain_model(libs, &lib, tk.gain_target, buffer));
     }
     let ctx = sc_timing::para::wire_ctx(libs, tk, wk)?;

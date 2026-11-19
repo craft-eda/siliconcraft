@@ -15,7 +15,9 @@
 //! gain `h`, each at the reference slew of its library; the output slew is the slew line of the
 //! reference buffer at `h`. This is the `ceil(log_h(C / C_in))` stages of logical effort
 //! (I. Sutherland, B. Sproull, D. Harris, *Logical Effort*, Morgan Kaufmann, 1999) with the
-//! root as large as the family allows. An arc without a fit reads its tables, as in
+//! root as large as the family allows. The delay of a net never falls as its load rises: above
+//! the threshold a net costs at least the driver unbuffered at the threshold load, `fit(h *
+//! C_max / C_in)`, so no local move gains from the step between the two regimes. An arc without a fit reads its tables, as in
 //! estimate mode, and a fixed-delay library gives its delay.
 
 use sc_api::diag::Diagnostic;
@@ -211,8 +213,17 @@ impl Gain {
             let n = g.buffer_stages(h_tree);
             if n > 0 {
                 let stage = g.stage[out.idx()];
+                let tree = fit.delay_ps(g.target, in_slew) + f64::from(n) * stage.delay_ps;
+                // The driver of a family is not the root of the tree: above the threshold the
+                // net costs at least what the driver has unbuffered at the threshold load
+                // `target * family_cap_ff`, so the delay does not fall as the load rises.
+                let at_threshold = if a.family_cap_ff > a.from_cap_ff && a.from_cap_ff > 0.0 {
+                    fit.delay_ps(g.target * a.family_cap_ff / a.from_cap_ff, in_slew)
+                } else {
+                    0.0
+                };
                 let r = super::finish(ArcOut {
-                    delay: fit.delay_ps(g.target, in_slew) + f64::from(n) * stage.delay_ps,
+                    delay: tree.max(at_threshold),
                     slew: stage.slew_ps,
                     clamped: false,
                     gain_clamped: false,
@@ -402,6 +413,41 @@ mod tests {
         assert!(near(r.delay, 42.75) && r.clamped, "{r:?}");
     }
 
+    /// A driver whose family has a larger cell: the delay does not fall as the load rises
+    /// across the threshold `target * family_cap_ff`, where the net becomes a tree. The
+    /// threshold is `4 * 8 = 32` fF; just below it the driver (2 fF) is unbuffered at gain 15.95
+    /// (`10 + 47.85 + 20`), just above it the tree alone would give `42 + 30 = 72`.
+    #[test]
+    fn the_delay_does_not_fall_across_the_tree_threshold() {
+        let (set, mut p) = inv_lib();
+        let id = set.cell("INV").unwrap();
+        let mut a = p.arcs_of(id)[0].clone();
+        a.family_cap_ff = 8.0;
+        p.gain = Some(model(4.0));
+        let g = calc(DelayMode::Gain);
+        for out in Rf::ALL {
+            let below = g.arc(&p, &a, 100.0, 31.9, out).unwrap();
+            let above = g.arc(&p, &a, 100.0, 32.1, out).unwrap();
+            assert!(
+                above.delay >= below.delay,
+                "below {below:?}, above {above:?}"
+            );
+            // The unbuffered delay of the driver at the threshold load: gain 16.
+            assert!(near(above.delay, 10.0 + 48.0 + 20.0), "{above:?}");
+            // Far above the threshold the tree is the larger one: 4^3 * 8 >= 400, two stages.
+            let far = g.arc(&p, &a, 100.0, 400.0, out).unwrap();
+            assert!(near(far.delay, 42.0 + 60.0), "{far:?}");
+        }
+        // A sweep of the load never lowers the delay.
+        let mut last = 0.0;
+        for k in 0..2000 {
+            let load = f64::from(k) * 0.25;
+            let d = g.arc(&p, &a, 100.0, load, Rf::Rise).unwrap().delay;
+            assert!(d >= last, "load {load}: {d} after {last}");
+            last = d;
+        }
+    }
+
     fn with_fn(mut p: MasterPin, input: u16) -> MasterPin {
         p.function = Some(Function::TruthTable {
             vars: vec![FnVar::Pin(input)],
@@ -477,5 +523,34 @@ mod tests {
             assert!(near(s.delay_ps, 28.0) && near(s.slew_ps, 9.0), "{s:?}");
         }
         assert_eq!(g.buffer, "BUF_X1");
+    }
+
+    /// `set_family_caps`: each arc takes the gain unit of the same arc of the largest cell of
+    /// its family (at least its own). Before the call, in any mode but gain, the unit is the
+    /// cell's own.
+    #[test]
+    fn the_family_cap_is_the_unit_of_the_largest_cell_of_the_family() {
+        let mut x4 = buffer("BUF_X4", 4.0, 10.0, 1.0);
+        x4.pins[0].cap_ff = 4.0;
+        let set = one(vec![
+            buffer("BUF_X1", 1.0, 20.0, 2.0),
+            buffer("BUF_X2", 2.0, 15.0, 1.0),
+            x4,
+        ]);
+        let (mut p, _) = PackedLib::build(&set).unwrap();
+        let (x1, x2, x4) = (
+            set.cell("BUF_X1").unwrap(),
+            set.cell("BUF_X2").unwrap(),
+            set.cell("BUF_X4").unwrap(),
+        );
+        assert!(near(p.arcs_of(x1)[0].family_cap_ff, 1.0));
+        assert!(near(p.tree_unit_ff(x1), 1.0));
+        p.set_family_caps(&set);
+        for c in [x1, x2, x4] {
+            assert!(near(p.arcs_of(c)[0].family_cap_ff, 4.0), "{c:?}");
+            assert!(near(p.tree_unit_ff(c), 4.0));
+        }
+        // The own unit of the smaller cell is unchanged.
+        assert!(near(p.arcs_of(x1)[0].from_cap_ff, 1.0));
     }
 }
