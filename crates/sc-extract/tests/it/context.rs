@@ -224,8 +224,12 @@ fn only_wires_across_count_as_metal_above_and_below_but_every_supply_shape_does(
     let out = run(&w, &rules, &metal_of);
     let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
     let under = side_c(&rules, 1, Context::Under { above: 3 }, 0.14);
+    // The parallel m3 wire is not metal above, but it is a diagonal neighbour: leave that
+    // term out.
+    let diag = terms_of(&w, &rules, a).fringe[sc_extract::Group::Diag as usize];
+    assert!(diag > 0.0);
     assert!(
-        close(total(rc_of(&out, a)), 10.14 * 2.0 * over),
+        close(total(rc_of(&out, a)) - diag, 10.14 * 2.0 * over),
         "{}",
         total(rc_of(&out, a))
     );
@@ -292,4 +296,118 @@ fn terms_split_the_capacitance_by_table_group_and_column() {
     // The terms are the capacitance of the network.
     let out = run(&w, &rules, &metal_of);
     assert!(close(t.total(), total(rc_of(&out, a))), "{}", t.total());
+}
+
+/// A path of `net` on `layer` from `a` to `b` without extensions.
+fn bare(
+    net: sc_core::id::NetId,
+    layer: sc_core::id::LayerId,
+    a: sc_core::geom::Point,
+    b: sc_core::geom::Point,
+) -> sc_db::Seg {
+    sc_db::Seg {
+        ext_a: Some(0),
+        ext_b: Some(0),
+        ..wire(net, layer, a, b, 140)
+    }
+}
+
+/// The fringe of `Metal 1 DIAGUNDER 3` at the gap `gap_um` for a wire of 0.14 um.
+fn diag_fringe(rules: &Rules, gap_um: f64) -> f64 {
+    let r = rules
+        .lookup(1, Context::DiagUnder { above: 3 }, 0.14, gap_um)
+        .unwrap();
+    assert!(r.fringe > 0.0);
+    r.fringe
+}
+
+#[test]
+fn a_wire_above_and_beside_adds_diagonal_capacitance_to_the_upper_wire() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // The m1 wire is at y = 1.0 um, the m3 wire 1.0 um further, running the same way. They are
+    // 0.86 um apart edge to edge and 3 tracks of m3 (0.34 um) apart.
+    let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(bare(a, M1, pt(0, 1_000), pt(5_000, 1_000)))
+            .unwrap();
+        t.add_seg(bare(b, M3, pt(0, 2_000), pt(5_000, 2_000)))
+            .unwrap();
+    });
+    let rules = rules();
+    let want = 5.0 * diag_fringe(&rules, 0.86);
+    assert!(want < 0.1, "{want}");
+    let (ta, tb) = (terms_of(&w, &rules, a), terms_of(&w, &rules, b));
+    let i = Group::Diag as usize;
+    // Under the coupling threshold it is ground capacitance of the upper wire only.
+    assert!(close(tb.fringe[i], want), "{tb:?} {want}");
+    assert_eq!(ta.fringe[i], 0.0, "{ta:?}");
+    assert_eq!(tb.coupling[i], 0.0);
+}
+
+#[test]
+fn a_diagonal_capacitance_of_a_coupling_size_goes_to_both_wires() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(bare(a, M1, pt(0, 1_000), pt(30_000, 1_000)))
+            .unwrap();
+        t.add_seg(bare(b, M3, pt(0, 2_000), pt(30_000, 2_000)))
+            .unwrap();
+    });
+    let rules = rules();
+    let want = 30.0 * diag_fringe(&rules, 0.86);
+    assert!(want >= 0.1, "{want}");
+    let i = Group::Diag as usize;
+    for n in [a, b] {
+        let t = terms_of(&w, &rules, n);
+        assert!(close(t.fringe[i], want), "{t:?} {want}");
+    }
+}
+
+#[test]
+fn metal_directly_above_takes_its_part_of_the_wire_out_of_the_diagonal_term() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // An m2 wire crosses over the m1 wire at x = 4 um: its pixels cover 3.74 to 4.079 um, which
+    // the m3 wire beside it does not see as diagonal.
+    let [_, b, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
+        t.add_seg(bare(a, M1, pt(0, 1_000), pt(5_000, 1_000)))
+            .unwrap();
+        t.add_seg(bare(b, M3, pt(0, 2_000), pt(5_000, 2_000)))
+            .unwrap();
+        t.add_seg(bare(c, M2, pt(4_000, -2_000), pt(4_000, 4_000)))
+            .unwrap();
+    });
+    let rules = rules();
+    let t = terms_of(&w, &rules, b);
+    let want = (5.0 - 0.339) * diag_fringe(&rules, 0.86);
+    assert!(close(t.fringe[Group::Diag as usize], want), "{t:?} {want}");
+}
+
+#[test]
+fn the_nearest_track_takes_the_position_first() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // A second m3 wire on a nearer track (gap 0.03 um) over the first 2 um of the m1 wire takes
+    // that part; the far wire keeps the rest.
+    let [_, far, near] = w.route(["a", "far", "near"], |t, [a, far, near]| {
+        t.add_seg(bare(a, M1, pt(0, 1_000), pt(5_000, 1_000)))
+            .unwrap();
+        t.add_seg(bare(far, M3, pt(0, 2_000), pt(5_000, 2_000)))
+            .unwrap();
+        t.add_seg(bare(near, M3, pt(0, 1_170), pt(2_000, 1_170)))
+            .unwrap();
+    });
+    let rules = rules();
+    let i = Group::Diag as usize;
+    let tf = terms_of(&w, &rules, far);
+    assert!(
+        close(tf.fringe[i], 3.0 * diag_fringe(&rules, 0.86)),
+        "{tf:?}"
+    );
+    let tn = terms_of(&w, &rules, near);
+    assert!(
+        close(tn.fringe[i], 2.0 * diag_fringe(&rules, 0.03)),
+        "{tn:?}"
+    );
 }

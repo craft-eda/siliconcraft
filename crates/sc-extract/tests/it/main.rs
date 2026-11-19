@@ -3,7 +3,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::float_cmp,
-    reason = "test code with hand-made numbers"
+    clippy::many_single_char_names,
+    reason = "test code with hand-made numbers and nets named a, b and c"
 )]
 
 mod common;

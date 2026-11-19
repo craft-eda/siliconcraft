@@ -23,16 +23,17 @@ use sc_db::{Design, RouteKind, SegsByLayer};
 use sc_drc::extract::seg_rect_at;
 use sc_rcx_rules::{Context, Rules};
 
+use crate::diag::DiagEntry;
 use crate::network::{Graph, Wire};
 use crate::terms::{Group, Terms};
 use crate::{Issue, IssueKind, Tech};
 
 /// One routed shape in the index.
 pub(crate) struct Shape {
-    rect: Rect,
-    net: NetId,
+    pub rect: Rect,
+    pub net: NetId,
     /// Special wiring: the supply grid.
-    supply: bool,
+    pub supply: bool,
 }
 
 impl RTreeObject for Shape {
@@ -116,7 +117,12 @@ fn candidates(below: u8, above: Option<u8>) -> Vec<Context> {
 
 /// The coordinates and capacitance contribution: the ground capacitance of every node of
 /// `graph` (fF), one value per node.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the net, the shared tables and the outputs of one net"
+)]
 pub(crate) fn node_caps(
+    diag: &[DiagEntry],
     graph: &Graph,
     net: NetId,
     tech: &Tech,
@@ -211,6 +217,7 @@ pub(crate) fn node_caps(
             gnd[p.b as usize] += total / 2.0;
         }
     }
+    add_diag(diag, graph, terms, &mut gnd);
     // A via adds no capacitance: `OpenRCX` computes the fringe of its pad (`getViaCapacitance`)
     // and drops it, because `setResAndCap` stores a capacitance only for a scaled corner and
     // `_batchScaleExt` is true in every run, so no corner is scaled.
@@ -345,57 +352,9 @@ fn cut_wire(
     // of its upper edge, both included. Only shapes across the wire are painted, and all
     // supply shapes. A wire is looked up on the rows of pixels from the one of its lower edge
     // to its width further (`gs::getSeq`).
-    let (wx, wy) = (
-        if horiz { along } else { across },
-        if horiz { across } else { along },
-    );
     let covers = |slot: usize, key: u8, list: &mut Vec<(Dbu, Dbu, u8)>| {
-        let Some(Some(tree)) = index.trees.get(slot) else {
-            return;
-        };
-        let (rx, ry) = tech.layers[slot].grid;
-        let q = AABB::from_corners([wx.0 - rx, wy.0 - ry], [wx.1 + rx, wy.1 + ry]);
-        // Along and across the wire: origin and pixel size.
-        let ((o_al, r_al), (o_ac, r_ac)) = if horiz {
-            ((tech.origin.0, rx), (tech.origin.1, ry))
-        } else {
-            ((tech.origin.1, ry), (tech.origin.0, rx))
-        };
-        let row_of = |v: i64| (v - o_ac).div_euclid(r_ac);
-        // The pixel rows of the wire.
-        let k0 = row_of(across.0);
-        let k1 = k0 + (across.1 - across.0) / r_ac;
-        let mut runs: Vec<(i64, i64)> = Vec::new();
-        for s in tree.locate_in_envelope_intersecting(q) {
-            let shape_horiz = s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y;
-            if !s.supply && shape_horiz == horiz {
-                continue;
-            }
-            let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
-            if row_of(i64::from(c1)) < k0 || row_of(i64::from(c0)) > k1 {
-                continue;
-            }
-            let lo = o_al + (i64::from(s0) - o_al).div_euclid(r_al) * r_al;
-            let hi = o_al + ((i64::from(s1) - o_al).div_euclid(r_al) + 1) * r_al;
-            runs.push((lo, hi));
-        }
-        // Touching pixels are one run, which ends one database unit before its last pixel
-        // does (`gs::getSeq`: `(end + 1) * resolution + origin - 1`).
-        runs.sort_unstable();
-        let mut merged: Vec<(i64, i64)> = Vec::new();
-        for (lo, hi) in runs {
-            match merged.last_mut() {
-                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
-                _ => merged.push((lo, hi)),
-            }
-        }
-        for (lo, hi) in merged {
-            let (a0, a1) = (lo.max(along.0), (hi - 1).min(along.1));
-            if let (Ok(a0), Ok(a1)) = (Dbu::try_from(a0), Dbu::try_from(a1))
-                && a0 < a1
-            {
-                list.push((a0, a1, key));
-            }
+        for (a0, a1) in cover_runs(tech, index, slot, horiz, along, across) {
+            list.push((a0, a1, key));
         }
     };
     for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m < metal) {
@@ -430,4 +389,115 @@ fn cut_wire(
             high: high.at(w[0]),
         })
         .collect()
+}
+
+/// The runs along a wire (`along`, with the wire `across` its tracks, `horiz` when it runs
+/// along x) that the shapes of the layer `slot` paint on the context grid of that layer, as
+/// `OpenRCX` measures metal above and below: the pixel of a layer is its pitch across the
+/// tracks and its width along them, counted from the die origin, and a shape paints every
+/// pixel from the one of its lower edge to the one of its upper edge, both included. Only
+/// signal shapes across the wire are painted, and all supply shapes. A wire is looked up on
+/// the rows of pixels from the one of its lower edge to its width further (`gs::getSeq`). The
+/// runs are in order and clipped to the wire.
+pub(crate) fn cover_runs(
+    tech: &Tech,
+    index: &Index,
+    slot: usize,
+    horiz: bool,
+    along: (i64, i64),
+    across: (i64, i64),
+) -> Vec<(Dbu, Dbu)> {
+    let (wx, wy) = (
+        if horiz { along } else { across },
+        if horiz { across } else { along },
+    );
+    let Some(Some(tree)) = index.trees.get(slot) else {
+        return Vec::new();
+    };
+    let (rx, ry) = tech.layers[slot].grid;
+    let q = AABB::from_corners([wx.0 - rx, wy.0 - ry], [wx.1 + rx, wy.1 + ry]);
+    // Along and across the wire: origin and pixel size.
+    let ((org_along, res_along), (org_across, res_across)) = if horiz {
+        ((tech.origin.0, rx), (tech.origin.1, ry))
+    } else {
+        ((tech.origin.1, ry), (tech.origin.0, rx))
+    };
+    let row_of = |v: i64| (v - org_across).div_euclid(res_across);
+    // The pixel rows of the wire.
+    let k0 = row_of(across.0);
+    let k1 = k0 + (across.1 - across.0) / res_across;
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    for s in tree.locate_in_envelope_intersecting(q) {
+        let shape_horiz = s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y;
+        if !s.supply && shape_horiz == horiz {
+            continue;
+        }
+        let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
+        if row_of(i64::from(c1)) < k0 || row_of(i64::from(c0)) > k1 {
+            continue;
+        }
+        let lo = org_along + (i64::from(s0) - org_along).div_euclid(res_along) * res_along;
+        let hi = org_along + ((i64::from(s1) - org_along).div_euclid(res_along) + 1) * res_along;
+        runs.push((lo, hi));
+    }
+    // Touching pixels are one run, which ends one database unit before its last pixel does
+    // (`gs::getSeq`: `(end + 1) * resolution + origin - 1`).
+    runs.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (lo, hi) in runs {
+        match merged.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => merged.push((lo, hi)),
+        }
+    }
+    merged
+        .into_iter()
+        .filter_map(|(lo, hi)| {
+            let a0 = Dbu::try_from(lo.max(along.0)).ok()?;
+            let a1 = Dbu::try_from((hi - 1).min(along.1)).ok()?;
+            (a0 < a1).then_some((a0, a1))
+        })
+        .collect()
+}
+
+/// Adds the diagonal capacitance of the entries to the nodes of the pieces they lie on: an
+/// entry is spread over the pieces of the wire it overlaps in proportion to the overlap, half
+/// to each end node of a piece. The end pieces reach to the ends of the metal.
+fn add_diag(diag: &[DiagEntry], graph: &Graph, terms: &mut Terms, gnd: &mut [f64]) {
+    if diag.is_empty() {
+        return;
+    }
+    let mut entries = diag.to_vec();
+    entries.sort_by_key(|e| (e.layer, e.horiz, e.fixed, e.lo, e.hi));
+    for (wi, wire) in graph.wires.iter().enumerate() {
+        let pieces = &graph.pieces[wi];
+        let Some(first) = pieces.first() else {
+            continue;
+        };
+        let key = (wire.layer.raw(), wire.horiz, wire.fixed);
+        let (reach_lo, reach_hi) = wire.reach();
+        let from = entries.partition_point(|e| (e.layer, e.horiz, e.fixed) < key);
+        let last = pieces.len() - 1;
+        for e in entries[from..]
+            .iter()
+            .take_while(|e| (e.layer, e.horiz, e.fixed) == key)
+        {
+            if e.hi <= reach_lo || e.lo >= reach_hi {
+                continue;
+            }
+            let len = f64::from(e.hi - e.lo);
+            for (k, p) in pieces.iter().enumerate() {
+                let s0 = if k == 0 { reach_lo.min(first.c0) } else { p.c0 };
+                let s1 = if k == last { reach_hi.max(p.c1) } else { p.c1 };
+                let ov = e.hi.min(s1) - e.lo.max(s0);
+                if ov <= 0 {
+                    continue;
+                }
+                let ff = e.ff * f64::from(ov) / len;
+                gnd[p.a as usize] += ff / 2.0;
+                gnd[p.b as usize] += ff / 2.0;
+                terms.fringe[Group::Diag as usize] += ff;
+            }
+        }
+    }
 }

@@ -113,6 +113,7 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
 pub const LONG: LibCellId = LibCellId::new(1);
 pub const TIE: LibCellId = LibCellId::new(2);
 
+#[allow(clippy::too_many_lines, reason = "one fixture library")]
 fn library() -> LibSet {
     let square = Rect {
         lo: pt(-100, -100),

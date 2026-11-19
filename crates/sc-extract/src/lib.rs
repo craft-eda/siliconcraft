@@ -42,6 +42,7 @@
 
 mod cap;
 pub mod codes;
+mod diag;
 mod network;
 pub mod terms;
 
@@ -75,6 +76,10 @@ pub(crate) struct LayerTech {
     /// The size of a cell of the context grid of the layer along x and along y, in database
     /// units: the pitch across the tracks and the default width along them.
     pub grid: (i64, i64),
+    /// The track pitch across the tracks of the layer and the offset of its first track on x
+    /// and on y, in database units.
+    pub pitch: i64,
+    pub offset: (i64, i64),
 }
 
 /// The layers and the largest spacing of the tables.
@@ -214,6 +219,12 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
                 } else {
                     (1, 1)
                 },
+                pitch: match l.direction {
+                    Some(sc_db::library::model::Direction::Horizontal) => i64::from(l.pitch.y),
+                    Some(sc_db::library::model::Direction::Vertical) => i64::from(l.pitch.x),
+                    _ => i64::from(l.pitch.x.min(l.pitch.y)),
+                },
+                offset: (i64::from(l.offset.x), i64::from(l.offset.y)),
             }
         })
         .collect();
@@ -404,6 +415,8 @@ pub fn extract_terms(
         lib: lib_vias,
         design: design_vias,
     };
+    // The diagonal capacitance of every wire, by the net that has it.
+    let diag = diag::pass(&tech, rules, &index, n_nets)?;
     let outs = try_map_costed(
         &nets,
         |n| {
@@ -464,7 +477,16 @@ pub fn extract_terms(
             };
             let mut terms = Terms::default();
             let rc = network::build(&shapes, &mut issues).map(|g| {
-                let gnd = cap::node_caps(&g, net, &tech, rules, &index, &mut terms, &mut issues);
+                let gnd = cap::node_caps(
+                    diag.row(i),
+                    &g,
+                    net,
+                    &tech,
+                    rules,
+                    &index,
+                    &mut terms,
+                    &mut issues,
+                );
                 RcNet {
                     nodes: g.nodes,
                     res: g.res,
