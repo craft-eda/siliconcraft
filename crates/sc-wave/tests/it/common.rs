@@ -6,9 +6,10 @@ use sc_wave::{Activity, BitActivity, Wave};
 
 /// A file of `tests/data`.
 pub fn data(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data")
-        .join(name)
+    // Read at run time: a test binary cloned from another worktree has the folder of that
+    // worktree compiled in.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    Path::new(&manifest).join("tests/data").join(name)
 }
 
 /// A file in the temp directory that is removed at the end of the test.
@@ -57,7 +58,16 @@ pub fn act(z: u64, o: u64, x: u64, zz: u64, u: u64, tr: u64, xz: u64) -> BitActi
         z: zz,
         unset: u,
         transitions: tr,
+        excursions: 0,
         xz_transitions: xz,
+    }
+}
+
+/// Like [`act`], with the excursions.
+pub fn act_ig(z: u64, o: u64, x: u64, zz: u64, u: u64, tr: u64, ig: u64, xz: u64) -> BitActivity {
+    BitActivity {
+        excursions: ig,
+        ..act(z, o, x, zz, u, tr, xz)
     }
 }
 

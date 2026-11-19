@@ -1,0 +1,127 @@
+# VCD inventory: the constructs of IEEE Std 1364-2005 clause 18 (value change dump files), one per line, tab separated.
+# name: a keyword, a value form or a word of the grammar, or the name the construct table gives a form of the grammar.
+# context: the enclosing construct (sc_wave::CONSTRUCTS).
+# version: ieee1364-2005, or extra for a form that the clause does not have or does not show, with the reason in the reference column.
+# reference: the clause. The repository does not hold the text of IEEE Std 1364-2005, so every clause number is from the published structure of clause 18 and is not checked against the text, and no page is given.
+# note: empty.
+name	context	version	reference	note
+$comment	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
+$date	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
+$version	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
+$enddefinitions	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
+$scope	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
+$upscope	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
+$timescale	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
+$var	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
+time stamp #t	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+$comment	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+$dumpvars	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+$dumpall	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+$dumpon	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+$dumpoff	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+value change before the first time stamp	simulation	extra	a file whose first value precedes `#0`; the grammar allows the order and gives no time	
+time stamp that is no unsigned decimal integer	simulation	extra	a real number or text after `#`; clause 18 has decimal numbers only	
+time stamp below an earlier one	simulation	extra	order of the time stamps; the changes have no order without it	
+$end without a command	simulation	extra	a stray `$end`	
+unknown command	simulation	extra	a word that clause 18 does not list	
+declaration command in the body	simulation	extra	clause 18 puts the declarations before the values	
+command not closed	simulation	extra	a cut file	
+0	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
+1	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
+x	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
+X	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
+z	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
+Z	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
+scalar value for a vector variable	scalar value	extra	clause 18 extends short values; read the same for a scalar	
+word that is no value change	scalar value	extra	a word outside the grammar of the body	
+value without identifier code	scalar value	extra	a value with no code	
+b	vector value	ieee1364-2005	cl. 18.2.2 (unverified)	
+B	vector value	ieee1364-2005	cl. 18.2.2 (unverified)	
+r	vector value	ieee1364-2005	cl. 18.2.2 (unverified)	
+R	vector value	ieee1364-2005	cl. 18.2.2 (unverified)	
+s	vector value	extra	string values come from SystemVerilog dumps, not from clause 18	
+S	vector value	extra	string values come from SystemVerilog dumps, not from clause 18	
+vector value shorter than its variable	vector value	ieee1364-2005	cl. 18.2.2 (unverified)	
+vector value longer than its variable	vector value	extra	a value that does not fit its variable	
+digit outside 0, 1, x, X, z and Z	vector value	extra	the other states of a nine state dump are no VCD values	
+value of another kind than its variable	vector value	extra	a real value for a bit vector and the like	
+identifier code that no variable declares	vector value	extra	a file whose header and body disagree	
+integer	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+parameter	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+reg	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+supply0	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+supply1	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+time	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+tri	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+triand	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+trior	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+trireg	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+tri0	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+tri1	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+wand	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+wire	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+wor	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+real	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+realtime	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+event	var type	ieee1364-2005	cl. 18.2.3 (unverified)	
+logic	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+bit	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+int	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+shortint	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+longint	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+byte	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+enum	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+string	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+shortreal	var type	extra	types that SystemVerilog dumps use and clause 18 does not list	
+other type word	var type	extra	a type outside both lists	
+size	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
+size that is not from 1 to 1048576	var command	extra	a size the reader cannot take	
+identifier code	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
+identifier code with a character outside ! to ~	var command	extra	a code outside the grammar	
+identifier	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
+bit select index	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
+msb and lsb index	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
+alias	var command	extra	clause 18 gives one code to every variable that shares a value	
+alias of another size or kind	var command	extra	one code with two meanings	
+field count	var command	extra	a declaration that does not fit the grammar	
+begin	scope command	ieee1364-2005	cl. 18.2.3 (unverified)	
+fork	scope command	ieee1364-2005	cl. 18.2.3 (unverified)	
+function	scope command	ieee1364-2005	cl. 18.2.3 (unverified)	
+module	scope command	ieee1364-2005	cl. 18.2.3 (unverified)	
+task	scope command	ieee1364-2005	cl. 18.2.3 (unverified)	
+struct	scope command	extra	types that SystemVerilog dumps use and clause 18 does not list	
+union	scope command	extra	types that SystemVerilog dumps use and clause 18 does not list	
+class	scope command	extra	types that SystemVerilog dumps use and clause 18 does not list	
+interface	scope command	extra	types that SystemVerilog dumps use and clause 18 does not list	
+package	scope command	extra	types that SystemVerilog dumps use and clause 18 does not list	
+program	scope command	extra	types that SystemVerilog dumps use and clause 18 does not list	
+other type word	scope command	extra	a type outside both lists	
+nesting above 256	scope command	extra	a limit of the reader	
+without an open scope	upscope command	extra	unbalanced scopes	
+1	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+10	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+100	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+s	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+ms	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+us	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+ns	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+ps	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+fs	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
+other number	timescale command	extra	a time scale clause 18 does not allow	
+other unit	timescale command	extra	a time scale clause 18 does not allow	
+missing $timescale	timescale command	extra	clause 18 does not require the command	
+second $timescale	timescale command	extra	one time scale per file	
+number and unit in one word	timescale command	extra	one word forms are common in dumps	
+$dumpports	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+$dumpportsoff	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+$dumpportson	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+$dumpportsall	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+$vcdclose	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+port value	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+white space	lexical	ieee1364-2005	cl. 18.2.1 (unverified)	
+name that is not UTF-8	lexical	extra	names are strings; a file that is not UTF-8 is read as it is	
+word longer than the read window	lexical	extra	a limit of the reader	
+more than 16 errors	lexical	extra	a limit of the reader	
+text outside a command in the header	lexical	extra	clause 18 has commands only in the header	
+simulation command in the header	lexical	extra	clause 18 puts values after the declarations	
+values after $enddefinitions on its line	lexical	extra	the grammar allows it; some writers do it	

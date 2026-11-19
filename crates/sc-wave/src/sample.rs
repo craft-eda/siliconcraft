@@ -18,7 +18,7 @@
 use sc_api::diag::Diagnostic;
 
 use crate::codes::{WAV0118, WAV0120, WAV0121, WAV0122};
-use crate::stream::{Flow, State, state_of};
+use crate::stream::{Flow, State};
 use crate::wave::{VarKind, Wave};
 
 /// Which edge of the clock starts a cycle.
@@ -148,7 +148,7 @@ impl<F: FnMut(&SampleBlock)> Sampler<'_, F> {
         self.block.unknown.fill(0);
     }
 
-    fn change(&mut self, t: u64, slot: usize, bv: wellen::BitVecRef<'_>) -> Flow {
+    fn change(&mut self, t: u64, slot: usize, bv: &[u8]) -> Flow {
         if let Some(tp) = self.pending
             && t > tp
         {
@@ -160,7 +160,7 @@ impl<F: FnMut(&SampleBlock)> Sampler<'_, F> {
         }
         let (base, width) = self.slots[slot];
         if slot == self.clock_slot {
-            let (new, _) = state_of(u8::from(bv.get_bit(0)));
+            let new = State::of(bv[0]);
             let old = self.clock_state;
             let edge = match (old, new) {
                 (State::Zero, State::One) => self.opts.edge != Edge::Falling,
@@ -178,9 +178,9 @@ impl<F: FnMut(&SampleBlock)> Sampler<'_, F> {
                 self.pending = Some(t);
             }
         }
-        for (p, bit) in bv.iter_lsb_to_msb().take(width).enumerate() {
+        for (p, &bit) in bv.iter().take(width).enumerate() {
             let u = base + p;
-            let (s, _) = state_of(u8::from(bit));
+            let s = State::of(bit);
             if self.last[u] != t {
                 self.prev[u] = self.cur[u];
                 self.last[u] = t;
@@ -206,10 +206,8 @@ impl Wave {
         mut on_block: impl FnMut(&SampleBlock),
     ) -> Result<SampleReport, Diagnostic> {
         let (mut sampler, signals, mut diagnostics) = self.sampler(vars, opts, &mut on_block)?;
-        // The scan of the time stamps runs after the pass: the pass is serial, and the scan is
-        // a read of the file in blocks, much cheaper than the parse.
-        self.pass(&signals, |t, slot, bv| sampler.change(t, slot, bv))?;
-        diagnostics.extend(self.time_regressions()?);
+        let out = self.pass(&signals, |t, slot, bv| sampler.change(t, slot, bv))?;
+        diagnostics.extend(out.diagnostics);
         if let Some(tp) = sampler.pending.take()
             && sampler.end.is_none_or(|e| tp <= e)
         {

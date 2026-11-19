@@ -49,6 +49,7 @@ fn vcd_and_fst_of_one_simulation_give_the_same_numbers() {
                 begin,
                 end,
                 threads,
+                range_bytes: 0,
             };
             let av = v.activity(&all(&v), &o).unwrap();
             let af = f.activity(&all(&f), &o).unwrap();

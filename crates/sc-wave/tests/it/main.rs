@@ -13,14 +13,19 @@
     clippy::similar_names,
     clippy::semicolon_if_nothing_returned,
     clippy::assertions_on_result_states,
+    clippy::too_many_arguments,
+    clippy::format_collect,
     reason = "test helpers unwrap, the oracle and the generators are long, and the measure tests print floats"
 )]
 
 mod activity;
 mod common;
+mod constructs;
+mod fuzz;
 mod generated;
 mod malformed;
 mod measure;
 mod names;
 mod sample;
+mod semantics;
 mod vcd_fst;

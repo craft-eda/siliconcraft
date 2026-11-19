@@ -4,7 +4,7 @@
 //! [`crate::sample`], never all at once.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -13,9 +13,14 @@ use wellen::{FileFormat, ItemRef, LoadOptions, SignalEncoding, TimescaleUnit};
 
 use crate::codes::{
     WAV0101, WAV0102, WAV0103, WAV0105, WAV0106, WAV0107, WAV0108, WAV0109, WAV0110, WAV0112,
-    WAV0119, WAV0124, WAV0125,
+    WAV0119, WAV0124, WAV0144,
 };
-use crate::names::{bus_bit, push_segment};
+use crate::names::{push_segment, split_bus_bit};
+use crate::vcd::Source;
+use crate::vcd::body::{self, Sink};
+use crate::vcd::header::{self, Sig};
+use crate::vcd::ids::IdTable;
+use crate::vcd::lex::{LexError, Windows, is_space};
 
 /// How many names a message of a summary diagnostic lists.
 const NAMES_IN_MESSAGE: usize = 3;
@@ -61,28 +66,28 @@ impl Timescale {
 
 /// A scope of the hierarchy.
 #[derive(Clone, Debug)]
-struct ScopeInfo {
+pub(crate) struct ScopeInfo {
     /// The name as the file spells it.
-    name: String,
+    pub(crate) name: String,
     /// The path in file form (`a.b.c`).
-    file: String,
+    pub(crate) file: String,
     /// The path in normalised form (`a/b/c`).
-    norm: String,
+    pub(crate) norm: String,
 }
 
 /// A variable of the hierarchy: one declaration of the file.
 #[derive(Clone, Debug)]
 pub struct Var {
-    scope: u32,
-    name: String,
-    width: u32,
-    range: Option<(i64, i64)>,
-    kind: VarKind,
-    sref: u32,
+    pub(crate) scope: u32,
+    pub(crate) name: String,
+    pub(crate) width: u32,
+    pub(crate) range: Option<(i64, i64)>,
+    pub(crate) kind: VarKind,
+    pub(crate) sref: u32,
 }
 
 /// The scope index of a variable that is not in a scope.
-const ROOT: u32 = u32::MAX;
+pub(crate) const ROOT: u32 = u32::MAX;
 
 impl Var {
     /// The name as the file spells it, without the scope.
@@ -123,6 +128,13 @@ impl Var {
         }
     }
 
+    /// True when the name is a Verilog escaped identifier (it starts with `\`), so brackets in
+    /// it are part of the name and no bit select.
+    #[must_use]
+    pub fn escaped(&self) -> bool {
+        self.name.starts_with('\\')
+    }
+
     /// The index of the signal in the file: variables that share it are aliases.
     #[must_use]
     pub fn signal(&self) -> u32 {
@@ -137,8 +149,13 @@ pub struct BitEntry<'a> {
     pub var: usize,
     /// The position of the bit in the variable (0 is the least significant bit).
     pub position: u32,
-    /// The bit index of the name, if the bit has one (see [`Var::bit_index`]).
-    pub index: Option<i64>,
+    /// The bus bit of the name: the trailing `[digits]` of the normalised name, which is the
+    /// index of the range or the index the name itself ends in. `None` for a name without one,
+    /// and for an index below 0 or above `u32::MAX` (the name still shows it).
+    pub index: Option<u32>,
+    /// True when the bus bit is part of an escaped identifier (`\a[3] `) and not a bit
+    /// select, as `a\[3\]` is in SAIF.
+    pub escaped: bool,
     /// The full name as the file spells it, with the bit index appended.
     pub file: &'a str,
     /// The normalised full name, with the bit index appended.
@@ -151,12 +168,39 @@ pub struct BitEntry<'a> {
 #[derive(Debug)]
 pub struct Wave {
     pub(crate) path: PathBuf,
+    pub(crate) src: Source,
+    vcd: Option<VcdInfo>,
     format: Format,
     scopes: Vec<ScopeInfo>,
     vars: Vec<Var>,
     timescale: Option<Timescale>,
     pub(crate) file_end: Option<u64>,
     diagnostics: Vec<Diagnostic>,
+}
+
+/// What a VCD header gives for the passes.
+#[derive(Debug)]
+pub(crate) struct VcdInfo {
+    pub(crate) ids: IdTable,
+    pub(crate) sigs: Vec<Sig>,
+    pub(crate) body_offset: u64,
+    pub(crate) len: u64,
+}
+
+/// The error of a list of faults of a file: the first with the others related, and a note when
+/// the list was cut.
+pub(crate) fn errors_of(mut errors: Vec<Diagnostic>, more: bool, name: &str) -> Diagnostic {
+    if more {
+        errors.push(Diagnostic::new(
+            WAV0144,
+            format!(
+                "more errors in {name}, the list stops at {}",
+                header::MAX_ERRORS
+            ),
+        ));
+    }
+    let first = errors.remove(0);
+    first.with_related(&errors)
 }
 
 /// The text of a panic payload.
@@ -206,10 +250,14 @@ pub(crate) fn load_options() -> LoadOptions {
 impl Wave {
     /// Opens `path` and reads its header.
     ///
+    /// A file whose first word starts with `$` is read as a VCD by the reader of this crate; any
+    /// other file is tried as an FST.
+    ///
     /// # Errors
     ///
-    /// `WAV0101` when the file cannot be read, `WAV0102` for another format, `WAV0103` for a
-    /// header that is not valid and `WAV0105` when the reader library stops on the file.
+    /// `WAV0101` when the file cannot be read, `WAV0102` for another format, the header codes
+    /// of a VCD (`WAV0126` to `WAV0133`, `WAV0141`, `WAV0143`, `WAV0144`) or `WAV0103` and
+    /// `WAV0105` for an FST.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Diagnostic> {
         let path = path.as_ref().to_path_buf();
         let mut file = File::open(&path).map_err(|e| {
@@ -224,48 +272,95 @@ impl Wave {
                 format!("{} is not a regular file", path.display()),
             ));
         }
-        let len = meta.len();
+        let mut head = Vec::new();
+        file.by_ref()
+            .take(4096)
+            .read_to_end(&mut head)
+            .map_err(|e| {
+                Diagnostic::new(WAV0101, format!("cannot read {}: {e}", path.display()))
+            })?;
+        drop(file);
+        if head.iter().find(|&&b| !is_space(b)) == Some(&b'$') {
+            Self::open_vcd(path.clone(), Source::File(path))
+        } else {
+            Self::open_fst(path)
+        }
+    }
+
+    /// Opens a VCD held in memory (for the fuzz target and tests).
+    ///
+    /// # Errors
+    ///
+    /// The header codes of a VCD.
+    pub fn from_vcd_bytes(bytes: &[u8]) -> Result<Self, Diagnostic> {
+        Self::open_vcd(PathBuf::from("<memory>"), Source::Mem(bytes.into()))
+    }
+
+    fn open_vcd(path: PathBuf, src: Source) -> Result<Self, Diagnostic> {
+        let p = header::parse(&src)?;
+        let len = src
+            .len()
+            .map_err(|e| Diagnostic::new(WAV0101, format!("cannot read {}: {e}", src.name())))?;
+        let mut diagnostics = p.notes;
+        let (file_end, cut) = tail_scan(&src, &p.ids, &p.sigs, p.body_offset, len)?;
+        if file_end.is_none() {
+            diagnostics.push(Diagnostic::new(
+                WAV0119,
+                "no time stamp in the last 16 MiB of the file; the end of the trace is its last change"
+                    .to_owned(),
+            ));
+        }
+        if cut {
+            diagnostics.push(Diagnostic::new(
+                WAV0124,
+                "the file ends after a value that has no identifier code: it is cut".to_owned(),
+            ));
+        }
+        let mut wave = Self {
+            path,
+            src,
+            vcd: Some(VcdInfo {
+                ids: p.ids,
+                sigs: p.sigs,
+                body_offset: p.body_offset,
+                len,
+            }),
+            format: Format::Vcd,
+            scopes: p.scopes,
+            vars: p.vars,
+            timescale: p.timescale,
+            file_end,
+            diagnostics,
+        };
+        let all: Vec<usize> = (0..wave.vars.len()).collect();
+        let mut more = wave.uncounted(&all);
+        more.extend(wave.range_notes(&all));
+        wave.diagnostics.extend(more);
+        Ok(wave)
+    }
+
+    fn open_fst(path: PathBuf) -> Result<Self, Diagnostic> {
         let stream = guard("the header", || {
             wellen::stream::read_from_file(&path, &load_options())
         })?
         .map_err(|e| wellen_error(WAV0103, &e))?;
         let h = stream.hierarchy();
-        let format = match h.file_format() {
-            FileFormat::Vcd => Format::Vcd,
-            FileFormat::Fst => Format::Fst,
-            FileFormat::Ghw | FileFormat::Unknown => {
-                return Err(Diagnostic::new(
-                    WAV0102,
-                    "the file is neither VCD nor FST (GHW is not supported)".to_owned(),
-                ));
-            }
-        };
+        if h.file_format() != FileFormat::Fst {
+            return Err(Diagnostic::new(
+                WAV0102,
+                "the file is neither VCD nor FST (GHW is not supported)".to_owned(),
+            ));
+        }
         let mut diagnostics = Vec::new();
         let timescale = resolve_timescale(h, &mut diagnostics);
-
         let (scopes, vars) = read_items(h)?;
         drop(stream);
-
-        let file_end = match format {
-            Format::Vcd => vcd_last_time(&mut file, len),
-            Format::Fst => Some(fst_last_time(&path)?),
-        };
-        if format == Format::Vcd && file_end.is_none() {
-            diagnostics.push(Diagnostic::new(
-                WAV0119,
-                "no time stamp in the end of the file; the end of the trace is its last change"
-                    .to_owned(),
-            ));
-        }
-        if format == Format::Vcd && vcd_ends_inside_value(&mut file, len) {
-            diagnostics.push(Diagnostic::new(
-                WAV0124,
-                "the last line is a value without an identifier: the file is cut".to_owned(),
-            ));
-        }
+        let file_end = Some(fst_last_time(&path)?);
         let mut wave = Self {
+            src: Source::File(path.clone()),
             path,
-            format,
+            vcd: None,
+            format: Format::Fst,
             scopes,
             vars,
             timescale,
@@ -277,6 +372,15 @@ impl Wave {
         more.extend(wave.range_notes(&all));
         wave.diagnostics.extend(more);
         Ok(wave)
+    }
+
+    /// What the header of a VCD gave. Only called for a VCD.
+    #[allow(
+        clippy::expect_used,
+        reason = "an internal call on a format that the caller checked"
+    )]
+    pub(crate) fn vcd_info(&self) -> &VcdInfo {
+        self.vcd.as_ref().expect("vcd_info is only called on a VCD")
     }
 
     /// The format of the file.
@@ -389,25 +493,23 @@ impl Wave {
                 norm.push_str(self.scope_normalised_path(v));
                 push_segment(&mut norm, &var.name);
                 let base_len = norm.len();
-                let index = var.bit_index(position);
-                if let Some(i) = index {
-                    let suffix = format!("[{i}]");
-                    file.push_str(&suffix);
-                    norm.push_str(&suffix);
-                }
-                // A name that already ends in a bus bit (`a[3]`, one bit) has the bit as its
-                // base too.
-                let base = if index.is_some() {
-                    &norm[..base_len]
-                } else if let Some((b, _)) = bus_bit(&norm) {
-                    b
+                let (index, escaped, base) = if let Some(i) = var.bit_index(position) {
+                    use std::fmt::Write as _;
+                    let _ = write!(file, "[{i}]");
+                    let _ = write!(norm, "[{i}]");
+                    (u32::try_from(i).ok(), false, &norm[..base_len])
+                } else if let Some((b, i)) = split_bus_bit(&norm) {
+                    // The name itself ends in a bus bit: a bit select, or part of an escaped
+                    // identifier.
+                    (Some(i), var.escaped(), b)
                 } else {
-                    &norm[..]
+                    (None, false, &norm[..])
                 };
                 f(&BitEntry {
                     var: v,
                     position,
                     index,
+                    escaped,
                     file: &file,
                     normalised: &norm,
                     base,
@@ -490,183 +592,82 @@ impl Wave {
     }
 }
 
-/// The last time stamp of a VCD, found by reading the end of the file in blocks. At most
-/// `MAX_TAIL` bytes are read, so a file whose end is one huge value dump gives `None`.
-fn vcd_last_time(file: &mut File, len: u64) -> Option<u64> {
-    const BLOCK: u64 = 1 << 16;
-    const MAX_TAIL: u64 = 16 << 20;
-    const CARRY: usize = 32;
-    let mut end = len;
-    let mut carry: Vec<u8> = Vec::new();
-    let mut scanned = 0u64;
-    while end > 0 && scanned < MAX_TAIL {
-        let start = end.saturating_sub(BLOCK);
-        let mut buf = vec![0u8; usize::try_from(end - start).ok()?];
-        file.seek(SeekFrom::Start(start)).ok()?;
-        file.read_exact(&mut buf).ok()?;
-        buf.extend_from_slice(&carry);
-        if let Some(t) = last_time_stamp(&buf, start == 0) {
-            return Some(t);
-        }
-        carry = buf[..buf.len().min(CARRY)].to_vec();
-        scanned += end - start;
-        end = start;
-    }
-    None
-}
+/// The sink of the scan of the end of a file: the time stamps only.
+struct NullSink;
 
-impl Wave {
-    /// For a VCD, the diagnostic `WAV0125` when a time stamp is lower than an earlier one. The
-    /// reader library drops the changes under such a stamp without a trace, so the file is
-    /// scanned for the stamps here. The scan reads the file once in blocks and keeps no more
-    /// than one block; it is one task next to the passes of a read.
-    ///
-    /// # Errors
-    ///
-    /// `WAV0101` when the file cannot be read.
-    pub(crate) fn time_regressions(&self) -> Result<Option<Diagnostic>, Diagnostic> {
-        if self.format != Format::Vcd {
-            return Ok(None);
-        }
-        let io = |e: std::io::Error| {
-            Diagnostic::new(WAV0101, format!("cannot read {}: {e}", self.path.display()))
-        };
-        let mut file = File::open(&self.path).map_err(io)?;
-        let mut buf = vec![0u8; 1 << 20];
-        let mut scan = StampScan::default();
-        loop {
-            let n = file.read(&mut buf).map_err(io)?;
-            if n == 0 {
-                break;
-            }
-            for &b in &buf[..n] {
-                scan.byte(b);
-            }
-        }
-        scan.end();
-        Ok((scan.regressions > 0).then(|| {
-            Diagnostic::new(
-                WAV0125,
-                format!(
-                    "{} time stamps are lower than an earlier one, the first is #{} after #{}; the changes under them are dropped",
-                    scan.regressions, scan.first.1, scan.first.0
-                ),
-            )
-        }))
+impl Sink for NullSink {
+    fn time(&mut self, _: u64) -> crate::stream::Flow {
+        crate::stream::Flow::Continue
+    }
+
+    fn change(&mut self, _: u32, _: &[u8]) -> crate::stream::Flow {
+        crate::stream::Flow::Continue
     }
 }
 
-/// The scan of the time stamps of a VCD, token by token. Tokens in a `$comment` are skipped.
-#[derive(Default)]
-struct StampScan {
-    token: Vec<u8>,
-    /// Bytes of the token that did not fit in `token`.
-    long: bool,
-    in_body: bool,
-    in_comment: bool,
-    max: u64,
-    regressions: u64,
-    /// The highest stamp before the first regression, and the stamp that went back.
-    first: (u64, u64),
-}
-
-impl StampScan {
-    fn byte(&mut self, b: u8) {
-        if b.is_ascii_whitespace() {
-            self.end();
-        } else if self.token.len() < 24 {
-            self.token.push(b);
-        } else {
-            self.long = true;
-        }
-    }
-
-    fn end(&mut self) {
-        let long = std::mem::take(&mut self.long);
-        if self.token.is_empty() {
-            return;
-        }
-        let token = std::mem::take(&mut self.token);
-        if !self.in_body {
-            self.in_body = token == b"$enddefinitions";
-        } else if self.in_comment {
-            self.in_comment = token != b"$end";
-        } else if token == b"$comment" {
-            self.in_comment = true;
-        } else if let (Some(b'#'), false) = (token.first(), long) {
-            let t = std::str::from_utf8(&token[1..])
-                .ok()
-                .and_then(|d| d.parse::<u64>().ok());
-            if let Some(t) = t {
-                if t < self.max {
-                    if self.regressions == 0 {
-                        self.first = (self.max, t);
+/// The offset of the first line of `src` in `[from, to)` that is a time stamp (`#` and digits
+/// alone in their word, at the start of a line), if there is one. A scan can begin there: the
+/// word is a time stamp unless it is the code of a vector value on the line before, which the
+/// scan of the range checks at its end.
+pub(crate) fn find_stamp_line(src: &Source, from: u64, to: u64) -> Result<Option<u64>, Diagnostic> {
+    let io =
+        |e: std::io::Error| Diagnostic::new(WAV0101, format!("cannot read {}: {e}", src.name()));
+    let reader = src.open_at(from).map_err(io)?;
+    let mut windows = Windows::new(reader, from, to.saturating_sub(from));
+    // The byte before the window: a window starts after white space, but a range may start in
+    // the middle of a line.
+    let mut prev: u8 = b'x';
+    loop {
+        match windows.next_window() {
+            Ok(Some((base, win))) => {
+                for i in 0..win.len() {
+                    if win[i] != b'#' {
+                        continue;
                     }
-                    self.regressions += 1;
-                } else {
-                    self.max = t;
+                    let before = if i == 0 { prev } else { win[i - 1] };
+                    if before != b'\n' {
+                        continue;
+                    }
+                    let rest = &win[i + 1..];
+                    let n = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+                    if n > 0 && (n == rest.len() || is_space(rest[n])) {
+                        return Ok(Some(base + i as u64));
+                    }
                 }
+                prev = win.last().copied().unwrap_or(prev);
             }
+            Ok(None) | Err(LexError::WordTooLong(_)) => return Ok(None),
+            Err(LexError::Io(e)) => return Err(io(e)),
         }
-        self.token = token;
-        self.token.clear();
     }
 }
 
-/// True when the last line of the file is one token that starts a vector, real or string value
-/// (`b`, `r`, `s`) and the file does not end in white space: the identifier is missing. A
-/// scalar value starts with 0, 1, x or z, so a lone token with another start is such a value.
-fn vcd_ends_inside_value(file: &mut File, len: u64) -> bool {
-    const TAIL: u64 = 4096;
-    let start = len.saturating_sub(TAIL);
-    let mut buf = Vec::new();
-    let read = file
-        .seek(SeekFrom::Start(start))
-        .and_then(|_| file.take(TAIL).read_to_end(&mut buf));
-    if read.is_err() {
-        return false;
-    }
-    let Some(&last) = buf.last() else {
-        return false;
-    };
-    if last.is_ascii_whitespace() {
-        return false;
-    }
-    let line_start = buf.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
-    let line = &buf[line_start..];
-    let single_token = !line.iter().any(u8::is_ascii_whitespace);
-    single_token && matches!(line.first(), Some(b'b' | b'B' | b'r' | b'R' | b's' | b'S'))
-}
-
-/// The last `#<digits>` token in `buf` that starts a token (after white space, or at the start
-/// of `buf` when `at_start`).
-fn last_time_stamp(buf: &[u8], at_start: bool) -> Option<u64> {
-    let mut i = buf.len();
-    while i > 0 {
-        i -= 1;
-        if buf[i] != b'#' {
-            continue;
-        }
-        let starts_token = if i == 0 {
-            at_start
+/// The last time stamp of a VCD and whether the file ends after a value without its code. The
+/// end of the file is scanned from a line that starts a time stamp, in tails of 1 MiB and then
+/// 16 MiB; a file whose last 16 MiB hold no such line has no known end.
+fn tail_scan(
+    src: &Source,
+    ids: &IdTable,
+    sigs: &[Sig],
+    body_offset: u64,
+    len: u64,
+) -> Result<(Option<u64>, bool), Diagnostic> {
+    for size in [1u64 << 20, 16 << 20] {
+        let from = len.saturating_sub(size);
+        let start = if from <= body_offset {
+            body_offset
         } else {
-            buf[i - 1].is_ascii_whitespace()
-        };
-        if !starts_token {
-            continue;
-        }
-        let digits: &[u8] = {
-            let rest = &buf[i + 1..];
-            let n = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-            // The token must end at white space or at the end of the file.
-            if n == 0 || (n < rest.len() && !rest[n].is_ascii_whitespace()) {
-                continue;
+            match find_stamp_line(src, from, len)? {
+                Some(s) => s,
+                None => continue,
             }
-            &rest[..n]
         };
-        return std::str::from_utf8(digits).ok()?.parse().ok();
+        let info = body::scan(src, ids, sigs, start, len, true, &mut NullSink)?;
+        if info.max_stamp.is_some() || from <= body_offset {
+            return Ok((info.max_stamp, info.cut_value));
+        }
     }
-    None
+    Ok((None, false))
 }
 
 /// The time scale of the hierarchy, with a note when it is missing or its unit is not known.
@@ -773,20 +774,4 @@ fn fst_last_time(path: &Path) -> Result<u64, Diagnostic> {
     })?
     .map_err(|e| wellen_error(WAV0103, &e))?;
     Ok(body.time_table.last().copied().unwrap_or(0))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::last_time_stamp;
-
-    #[test]
-    fn tail_time_stamps() {
-        assert_eq!(last_time_stamp(b"#0\n1!\n#10\n0!\n#25\n", true), Some(25));
-        assert_eq!(last_time_stamp(b"#0\n1!\n#10", true), Some(10));
-        // A `#` inside a token is not a time stamp.
-        assert_eq!(last_time_stamp(b"#7\nb1 a#9\n", true), Some(7));
-        // Cut at the start of a block: the token may be cut, so it is not taken.
-        assert_eq!(last_time_stamp(b"#12\n", false), None);
-        assert_eq!(last_time_stamp(b"1!\n0!\n", true), None);
-    }
 }

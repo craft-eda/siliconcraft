@@ -1,4 +1,5 @@
 use sc_wave::Wave;
+use sc_wave::names::{BusBit, bus_bit, normalised};
 
 use crate::common::{data, var};
 
@@ -16,7 +17,7 @@ fn bits_have_file_and_normalised_names() {
             b.position,
         ));
     });
-    let row = |f: &str, n: &str, b: &str, i: Option<i64>, v: usize, p: u32| {
+    let row = |f: &str, n: &str, b: &str, i: Option<u32>, v: usize, p: u32| {
         (f.to_owned(), n.to_owned(), b.to_owned(), i, v, p)
     };
     assert_eq!(
@@ -83,4 +84,143 @@ fn scopes_are_selected_with_their_children() {
     assert!(e.message.contains("top/nothing"));
     // A prefix of a name is not a scope.
     assert_eq!(w.select_scope("to").unwrap_err().code().as_str(), "WAV0117");
+}
+
+/// Names of a VCD and the same net in SAIF. The expected strings are those of `sc-saif`
+/// (`names::normalised` and `names::bus_bit` of its tests `escaped_characters_stand_for_the_character`,
+/// `bus_bits_in_both_forms` and `things_that_look_like_a_bit_but_are_not`): the normalised
+/// form, the base of the bus bit, its index and whether the file wrote the bracket as part of
+/// an escaped identifier.
+#[allow(clippy::type_complexity)]
+const SHARED: &[(&str, &str, &str, Option<(&str, u32, bool)>)] = &[
+    // VCD name, SAIF name, normalised, bus bit (base, index, escaped)
+    ("clk", "clk", "clk", None),
+    (
+        "\\data[3] ",
+        "data\\[3\\]",
+        "data[3]",
+        Some(("data", 3, true)),
+    ),
+    (
+        "\\data[3]",
+        "data\\[3\\]",
+        "data[3]",
+        Some(("data", 3, true)),
+    ),
+    ("bus[2]", "bus[2]", "bus[2]", Some(("bus", 2, false))),
+    (
+        "\\mem[3][0]",
+        "mem\\[3\\]\\[0\\]",
+        "mem[3][0]",
+        Some(("mem[3]", 0, true)),
+    ),
+    (
+        "mem[3][0]",
+        "mem[3][0]",
+        "mem[3][0]",
+        Some(("mem[3]", 0, false)),
+    ),
+    ("\\a/b", "a\\/b", "a\\/b", None),
+    ("\\a\\b", "a\\\\b", "a\\\\b", None),
+    ("\\q[12]", "q\\[12\\]", "q[12]", Some(("q", 12, true))),
+    ("a[x]", "a[x]", "a[x]", None),
+    ("a[]", "a[]", "a[]", None),
+    ("a[3]b", "a[3]b", "a[3]b", None),
+    ("a[-1]", "a[-1]", "a[-1]", None),
+    ("a[4294967296]", "a[4294967296]", "a[4294967296]", None),
+    (
+        "a[4294967295]",
+        "a[4294967295]",
+        "a[4294967295]",
+        Some(("a", u32::MAX, false)),
+    ),
+    ("[3]", "[3]", "[3]", Some(("", 3, false))),
+];
+
+#[test]
+fn names_have_the_forms_and_the_bus_bits_of_sc_saif() {
+    for &(vcd, _saif, norm, bus) in SHARED {
+        assert_eq!(normalised(vcd.trim_end()), norm, "{vcd}");
+        let got = bus_bit(vcd.trim_end());
+        let want = bus.map(|(b, i, e)| BusBit {
+            base: b.to_owned(),
+            index: i,
+            escaped: e,
+        });
+        assert_eq!(got, want, "{vcd}");
+    }
+}
+
+#[test]
+fn bits_of_flat_netlist_names_match_the_saif_forms() {
+    // A flattened netlist: split bits with escaped names, names with two trailing indices and
+    // buses with a range. One variable per `$var`; nothing is merged.
+    let vcd = "$timescale 1 ps $end\n$scope module top $end\n\
+               $var wire 1 ! \\q[0]  $end\n$var wire 1 \" \\q[1]  $end\n\
+               $var wire 1 # \\mem[3][0]  $end\n$var wire 2 $ mem[3] [1:0] $end\n\
+               $var wire 1 % w [5] $end\n$var wire 1 & plain $end\n\
+               $upscope $end\n$enddefinitions $end\n#0\n0!\n0\"\n0#\nb00 $\n0%\n0&\n";
+    let f = crate::common::Temp::new("flat.vcd", vcd.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    let mut rows = Vec::new();
+    w.walk_bits(&(0..w.vars().len()).collect::<Vec<_>>(), |b| {
+        rows.push((
+            b.file.to_owned(),
+            b.normalised.to_owned(),
+            b.base.to_owned(),
+            b.index,
+            b.escaped,
+        ));
+    });
+    let r = |f: &str, n: &str, b: &str, i: Option<u32>, e: bool| {
+        (f.to_owned(), n.to_owned(), b.to_owned(), i, e)
+    };
+    assert_eq!(
+        rows,
+        [
+            r("top.\\q[0]", "top/q[0]", "top/q", Some(0), true),
+            r("top.\\q[1]", "top/q[1]", "top/q", Some(1), true),
+            r(
+                "top.\\mem[3][0]",
+                "top/mem[3][0]",
+                "top/mem[3]",
+                Some(0),
+                true
+            ),
+            r(
+                "top.mem[3][0]",
+                "top/mem[3][0]",
+                "top/mem[3]",
+                Some(0),
+                false
+            ),
+            r(
+                "top.mem[3][1]",
+                "top/mem[3][1]",
+                "top/mem[3]",
+                Some(1),
+                false
+            ),
+            r("top.w[5]", "top/w[5]", "top/w", Some(5), false),
+            r("top.plain", "top/plain", "top/plain", None, false),
+        ]
+    );
+}
+
+#[test]
+fn a_negative_or_huge_range_index_has_no_bus_bit_index_but_keeps_its_name() {
+    let vcd = "$timescale 1 ps $end\n$scope module t $end\n$var wire 2 ! n [-1:-2] $end\n\
+               $var wire 1 \" h [4294967296] $end\n$upscope $end\n$enddefinitions $end\n#0\nb00 !\n0\"\n";
+    let f = crate::common::Temp::new("neg.vcd", vcd.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    let mut rows = Vec::new();
+    w.walk_bits(&[0, 1], |b| rows.push((b.file.to_owned(), b.index)));
+    assert_eq!(
+        rows,
+        [
+            ("t.n[-2]".to_owned(), None),
+            ("t.n[-1]".to_owned(), None),
+            ("t.h[4294967296]".to_owned(), None),
+        ]
+    );
 }

@@ -3,7 +3,7 @@
 
 use sc_wave::{ActivityOptions, BitActivity, Wave};
 
-use crate::common::Temp;
+use crate::common::{Temp, codes};
 
 /// A value of a bit: 0, 1, 2 (x) or 3 (z).
 type V = u8;
@@ -91,7 +91,8 @@ fn generate(vars: usize, steps: u64, seed: u64) -> Generated {
     Generated { vcd, bits, end }
 }
 
-/// The activity of one bit by brute force over the ticks of the window.
+/// The activity of one bit by brute force over the ticks of the window, and the toggles by a
+/// walk over the list of changes that follows the definitions of the module `activity`.
 fn oracle(changes: &[(u64, V)], begin: u64, end: u64) -> BitActivity {
     let mut a = BitActivity::default();
     // The value at tick t is the last change at or before t, in file order.
@@ -105,21 +106,34 @@ fn oracle(changes: &[(u64, V)], begin: u64, end: u64) -> BitActivity {
             _ => a.unset += 1,
         }
     }
-    // Transitions: each change in (begin, end] against the value before it in file order.
+    // Each change in (begin, end] against the value before it in file order.
     let mut prev: Option<V> = None;
+    let mut last_known: Option<V> = None;
     for &(t, v) in changes {
         if t > begin && t <= end {
             if let Some(p) = prev
                 && p != v
             {
-                if p < 2 && v < 2 {
-                    a.transitions += 1;
-                } else {
+                if v < 2 {
+                    if p < 2 {
+                        a.transitions += 1;
+                    } else if let Some(k) = last_known {
+                        if k == v {
+                            a.excursions += 1;
+                        } else {
+                            a.transitions += 1;
+                        }
+                    }
+                }
+                if p >= 2 || v >= 2 {
                     a.xz_transitions += 1;
                 }
             }
         }
         prev = Some(v);
+        if v < 2 {
+            last_known = Some(v);
+        }
     }
     a
 }
@@ -141,27 +155,42 @@ fn many_chunks_and_any_thread_count_give_the_oracle() {
         let b = begin.unwrap_or(0);
         let e = end.unwrap_or(g.end);
         let mut reference: Option<Vec<BitActivity>> = None;
-        for threads in [1, 2, 3, 8] {
-            let a = w
-                .activity(
-                    &all,
-                    &ActivityOptions {
-                        begin,
-                        end,
-                        threads,
-                    },
-                )
-                .unwrap();
-            assert_eq!((a.begin, a.end), (b, e));
-            assert_eq!(a.bits.len(), g.bits.len());
-            match &reference {
-                None => {
-                    for (k, bit) in a.bits.iter().enumerate() {
-                        assert_eq!(*bit, oracle(&g.bits[k], b, e), "bit {k} window {b} {e}");
+        // Every cut of the body into byte ranges, at every thread count, gives one result.
+        for range_bytes in [0usize, 1, 50, 777, 4096] {
+            for threads in [1, 2, 3, 8] {
+                let a = w
+                    .activity(
+                        &all,
+                        &ActivityOptions {
+                            begin,
+                            end,
+                            threads,
+                            range_bytes,
+                        },
+                    )
+                    .unwrap();
+                // The identifier codes of this file include `#0` to `#9` on vectors: no
+                // diagnostic, in particular no time stamps that go back.
+                assert_eq!(
+                    codes(&a.diagnostics),
+                    Vec::<String>::new(),
+                    "{:?}",
+                    a.diagnostics
+                );
+                assert_eq!((a.begin, a.end), (b, e));
+                assert_eq!(a.bits.len(), g.bits.len());
+                match &reference {
+                    None => {
+                        for (k, bit) in a.bits.iter().enumerate() {
+                            assert_eq!(*bit, oracle(&g.bits[k], b, e), "bit {k} window {b} {e}");
+                        }
+                        reference = Some(a.bits);
                     }
-                    reference = Some(a.bits);
+                    Some(r) => assert_eq!(
+                        &a.bits, r,
+                        "threads {threads} range {range_bytes} window {b} {e}"
+                    ),
                 }
-                Some(r) => assert_eq!(&a.bits, r, "threads {threads} window {b} {e}"),
             }
         }
     }

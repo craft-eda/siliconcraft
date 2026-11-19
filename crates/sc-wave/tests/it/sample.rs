@@ -25,7 +25,7 @@ fn rising_edges_take_the_value_before_the_edge() {
     // clk rises at 5 and 15. Bits: esc, bus[0..3], y.
     let (b, r) = blocks(
         &w,
-        &["top.\\esc", "top.bus", "top.sub.y"],
+        &["top.\\esc[1]", "top.bus", "top.sub.y"],
         &opts(&w, "top.clk", Edge::Rising, 1),
     );
     assert_eq!(b.len(), 1);
@@ -45,7 +45,7 @@ fn rising_edges_take_the_value_before_the_edge() {
 #[test]
 fn both_edges_and_falling_edges() {
     let w = Wave::open(data("basic.vcd")).unwrap();
-    let names = ["top.\\esc", "top.bus", "top.sub.y"];
+    let names = ["top.\\esc[1]", "top.bus", "top.sub.y"];
     // Edges at 5, 10, 15. esc: 0, 0, 1. bus[0]: 0, 1, 1. y: x, 1, z.
     let (b, r) = blocks(&w, &names, &opts(&w, "top.clk", Edge::Both, 1));
     assert_eq!(b[0].cycles, 3);
@@ -65,7 +65,7 @@ fn both_edges_and_falling_edges() {
 #[test]
 fn the_window_selects_edges() {
     let w = Wave::open(data("basic.vcd")).unwrap();
-    let names = ["top.\\esc"];
+    let names = ["top.\\esc[1]"];
     let mut o = opts(&w, "top.clk", Edge::Rising, 1);
     o.begin = Some(10);
     let (b, _) = blocks(&w, &names, &o);

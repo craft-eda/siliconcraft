@@ -254,6 +254,7 @@ fn measure_activity() {
                 begin: None,
                 end: None,
                 threads,
+                range_bytes: 0,
             },
         )
         .unwrap();
@@ -322,6 +323,7 @@ fn measure_vcd_and_fst_of_one_simulation() {
                     begin: None,
                     end: None,
                     threads,
+                    range_bytes: 0,
                 },
             )
             .unwrap();

@@ -25,18 +25,53 @@ pub fn push_segment(out: &mut String, seg: &str) {
     }
 }
 
+/// A bus bit at the end of a name, as `sc-saif` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusBit {
+    /// The name without the bit; the leading `\` of an escaped identifier is removed.
+    pub base: String,
+    /// The bit index.
+    pub index: u32,
+    /// True when the name is a Verilog escaped identifier (it starts with `\`), so the
+    /// brackets are part of the identifier, like `a\[3\]` in SAIF.
+    pub escaped: bool,
+}
+
 /// The bus bit at the end of `name`: the part before it and the index. `a[3]` gives
-/// `("a", 3)`; `a[x]`, `a[]`, `a[3]b`, `a[-1]` and an index above `i64::MAX` do not have one.
+/// `("a", 3)`; `a[x]`, `a[]`, `a[3]b`, `a[-1]` and an index above `u32::MAX` do not have one.
 #[must_use]
-pub fn bus_bit(name: &str) -> Option<(&str, i64)> {
+pub(crate) fn split_bus_bit(name: &str) -> Option<(&str, u32)> {
     let head = name.strip_suffix(']')?;
     let open = head.rfind('[')?;
     let digits = &head[open + 1..];
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let index = digits.parse::<i64>().ok()?;
+    let index = digits.parse::<u32>().ok()?;
     Some((&head[..open], index))
+}
+
+/// The bus bit at the end of the variable name `name` as the file spells it (with the leading
+/// `\` of an escaped identifier). The base is in the spelling of the normalised form.
+#[must_use]
+pub fn bus_bit(name: &str) -> Option<BusBit> {
+    let escaped = name.starts_with('\\');
+    let mut norm = String::new();
+    push_segment(&mut norm, name);
+    let (base, index) = split_bus_bit(&norm)?;
+    Some(BusBit {
+        base: base.to_owned(),
+        index,
+        escaped,
+    })
+}
+
+/// The normalised form of the variable name `name` as the file spells it.
+#[must_use]
+pub fn normalised(name: &str) -> String {
+    let mut s = String::new();
+    push_segment(&mut s, name);
+    s
 }
 
 #[cfg(test)]
@@ -55,12 +90,13 @@ mod tests {
 
     #[test]
     fn bus_bits() {
-        assert_eq!(bus_bit("a[3]"), Some(("a", 3)));
-        assert_eq!(bus_bit("a[x]"), None);
-        assert_eq!(bus_bit("a[]"), None);
-        assert_eq!(bus_bit("a[3]b"), None);
-        assert_eq!(bus_bit("a[-1]"), None);
-        assert_eq!(bus_bit("a[99999999999999999999]"), None);
-        assert_eq!(bus_bit("[3]"), Some(("", 3)));
+        assert_eq!(split_bus_bit("a[3]"), Some(("a", 3)));
+        assert_eq!(split_bus_bit("a[x]"), None);
+        assert_eq!(split_bus_bit("a[]"), None);
+        assert_eq!(split_bus_bit("a[3]b"), None);
+        assert_eq!(split_bus_bit("a[-1]"), None);
+        assert_eq!(split_bus_bit("a[4294967296]"), None);
+        assert_eq!(split_bus_bit("a[4294967295]"), Some(("a", u32::MAX)));
+        assert_eq!(split_bus_bit("[3]"), Some(("", 3)));
     }
 }

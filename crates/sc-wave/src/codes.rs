@@ -6,9 +6,9 @@ use sc_api::diag::{Code, CodeInfo};
 pub const WAV0101: Code = Code::error("WAV0101");
 /// Waveform format not supported.
 pub const WAV0102: Code = Code::error("WAV0102");
-/// Waveform header not valid.
+/// FST header not valid.
 pub const WAV0103: Code = Code::error("WAV0103");
-/// Waveform values not valid.
+/// FST values not valid.
 pub const WAV0104: Code = Code::error("WAV0104");
 /// Waveform reader failed on the file.
 pub const WAV0105: Code = Code::error("WAV0105");
@@ -50,8 +50,44 @@ pub const WAV0122: Code = Code::warning("WAV0122");
 pub const WAV0123: Code = Code::error("WAV0123");
 /// File ends inside a value.
 pub const WAV0124: Code = Code::warning("WAV0124");
+/// Variable declaration not valid.
+pub const WAV0126: Code = Code::error("WAV0126");
+/// Variable type not known.
+pub const WAV0127: Code = Code::error("WAV0127");
+/// Scope declaration not valid.
+pub const WAV0128: Code = Code::error("WAV0128");
+/// Timescale given more than once.
+pub const WAV0129: Code = Code::warning("WAV0129");
+/// Timescale factor not 1, 10 or 100.
+pub const WAV0130: Code = Code::warning("WAV0130");
+/// Type word of a later standard read in its general form.
+pub const WAV0131: Code = Code::note("WAV0131");
+/// Word not allowed at this place.
+pub const WAV0132: Code = Code::error("WAV0132");
+/// Command not closed.
+pub const WAV0133: Code = Code::error("WAV0133");
+/// Time stamp not valid.
+pub const WAV0134: Code = Code::error("WAV0134");
+/// Value change not valid.
+pub const WAV0135: Code = Code::error("WAV0135");
+/// Value wider than its variable.
+pub const WAV0136: Code = Code::error("WAV0136");
 /// Time stamps go back.
-pub const WAV0125: Code = Code::warning("WAV0125");
+pub const WAV0137: Code = Code::error("WAV0137");
+/// Value changes of identifier codes that no variable declares.
+pub const WAV0138: Code = Code::warning("WAV0138");
+/// Dump off periods counted as X.
+pub const WAV0139: Code = Code::note("WAV0139");
+/// Extended VCD not supported.
+pub const WAV0140: Code = Code::error("WAV0140");
+/// Limit of the reader exceeded.
+pub const WAV0141: Code = Code::error("WAV0141");
+/// Resource not available.
+pub const WAV0142: Code = Code::error("WAV0142");
+/// Identifier code declared with different widths.
+pub const WAV0143: Code = Code::error("WAV0143");
+/// More errors than listed.
+pub const WAV0144: Code = Code::error("WAV0144");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -67,18 +103,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WAV0103,
-        summary: "waveform header not valid",
-        explanation: "The header (the declarations before the first value) could not be read. The message gives the reason of the reader. The header of a VCD ends at `$enddefinitions`; an FST has its hierarchy in a block of its own. Severity: error.",
+        summary: "FST header not valid",
+        explanation: "The header of an FST file (its hierarchy block) could not be read. The message gives the reason of the reader. The header faults of a VCD have the codes `WAV0126` to `WAV0133`. Severity: error.",
     },
     CodeInfo {
         code: WAV0104,
-        summary: "waveform values not valid",
-        explanation: "A value, a time stamp or a block of the trace could not be read. The message gives the reason of the reader and the first signals of the pass that failed. The file may be truncated or written by a tool that does not follow the format. Severity: error.",
+        summary: "FST values not valid",
+        explanation: "A block of the values of an FST file could not be read. The message gives the reason of the reader and the first signals of the pass that failed. The file may be truncated. The value faults of a VCD have the codes `WAV0134` to `WAV0137`. Severity: error.",
     },
     CodeInfo {
         code: WAV0105,
         summary: "waveform reader failed on the file",
-        explanation: "The library that reads the trace stopped on the file with a failure it does not report as an error. The result of that read is dropped. The message gives the stage and the text of the failure. Report the file. Severity: error.",
+        explanation: "The library that reads an FST file stopped on the file with a failure it does not report as an error. The result of that read is dropped. The message gives the stage and the text of the failure. Report the file. Severity: error.",
     },
     CodeInfo {
         code: WAV0106,
@@ -148,7 +184,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0119,
         summary: "last time of the trace not found",
-        explanation: "The last time stamp of a VCD could not be found in the end of the file, so the end of the trace is the time of its last change, and a window without an end stops there. Time after the last change is not counted. Severity: warning.",
+        explanation: "The last time stamp of a VCD could not be found in the last 16 MiB of the file, so the end of the trace is the time of its last change, and a window without an end stops there. Time after the last change is not counted. Severity: warning.",
     },
     CodeInfo {
         code: WAV0120,
@@ -173,11 +209,101 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0124,
         summary: "file ends inside a value",
-        explanation: "The last line of a VCD is a vector or real value that has no identifier after it, so the file was cut. The reader drops that value. The values before it are counted. Severity: warning.",
+        explanation: "The file ends after a vector, real or string value that has no identifier code after it, so it was cut. The reader drops that value. The values before it are counted. Severity: warning.",
     },
     CodeInfo {
-        code: WAV0125,
+        code: WAV0126,
+        summary: "variable declaration not valid",
+        explanation: "A `$var` command of a VCD has the wrong number of fields, a size that is not a decimal number from 1, an identifier code with a character outside `!` to `~`, or a fifth field that is not an index `[i]` or `[msb:lsb]`. The message gives the byte offset and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0127,
+        summary: "variable type not known",
+        explanation: "The type of a `$var` command is neither one of IEEE Std 1364-2005 clause 18 nor one of the types of a later standard that the reader accepts (`WAV0131`). The message gives the word and the byte offset. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0128,
+        summary: "scope declaration not valid",
+        explanation: "A `$scope` command has no type or no name, has a type that is not known, or a `$upscope` has no open scope to close. The message gives the byte offset and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0129,
+        summary: "timescale given more than once",
+        explanation: "A VCD has more than one `$timescale`. The first is used and the later ones are ignored. The message gives how many were ignored. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAV0130,
+        summary: "timescale factor not 1, 10 or 100",
+        explanation: "The number of the `$timescale` is not 1, 10 or 100, or is not a number. The times stay in ticks of the file, and no conversion to seconds is made. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAV0131,
+        summary: "type word of a later standard read in its general form",
+        explanation: "A `$scope` or `$var` has a type word that IEEE Std 1364-2005 does not list but SystemVerilog dumps use. A scope of such a type is read as a scope, a variable of such a type as a bit vector of its size (`string` and `shortreal` as the string and real variables of `WAV0109` and `WAV0108`). The message gives how many and the first words. Severity: note.",
+    },
+    CodeInfo {
+        code: WAV0132,
+        summary: "word not allowed at this place",
+        explanation: "A word of a VCD is where it cannot be: a `$` word that is no command of clause 18, a declaration command after `$enddefinitions`, a simulation command in the header, `$end` without a command, or text outside a command in the header. The message gives the word and the byte offset. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0133,
+        summary: "command not closed",
+        explanation: "The file ends before the `$end` of a command. For a header this means the file has no `$enddefinitions`. The message gives the command. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0134,
+        summary: "time stamp not valid",
+        explanation: "A `#` word of the body is not followed by an unsigned decimal integer that fits in 64 bits. A real number such as `#1.5e3` is not a time stamp of IEEE Std 1364-2005. The message gives the word and the byte offset. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0135,
+        summary: "value change not valid",
+        explanation: "A word of the body is not a value change of IEEE Std 1364-2005 clause 18: it does not start with 0, 1, x, X, z, Z, b, B, r, R, or has digits outside 0, 1, x, X, z, Z in a vector, or a value has no identifier code. The message gives the word and the byte offset. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0136,
+        summary: "value wider than its variable",
+        explanation: "A vector value has more digits than the size of the variable with its identifier code. A shorter value is extended on the left as clause 18 says. The message gives the sizes and the byte offset. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0137,
         summary: "time stamps go back",
-        explanation: "A VCD has a time stamp lower than an earlier one. The reader library drops every change under such a stamp, so those changes are not counted. The message gives how many stamps and the first. Fix the tool that wrote the file. Severity: warning.",
+        explanation: "A time stamp of a VCD is lower than an earlier one, so the order of the changes is not defined. The message gives the two stamps and the byte offset of the second. Equal stamps are allowed. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0138,
+        summary: "value changes of identifier codes that no variable declares",
+        explanation: "The body of a VCD has value changes with identifier codes that no `$var` declares. They are not counted. The message gives how many changes and the first codes. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAV0139,
+        summary: "dump off periods counted as X",
+        explanation: "The file has `$dumpoff` commands. IEEE Std 1364-2005 dumps every variable as X when dumping stops, so the window has X time in these periods, which the counts include. The message gives the periods and their ticks in the window. Severity: note.",
+    },
+    CodeInfo {
+        code: WAV0140,
+        summary: "extended VCD not supported",
+        explanation: "The file uses extended VCD (clause 18.3 and 18.4): a `$dumpports` command, `$vcdclose` or a port value change `p`. The reader reads the four state format only. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0141,
+        summary: "limit of the reader exceeded",
+        explanation: "A fixed limit of the reader is exceeded: scopes nested deeper than 256, a variable of more than 1048576 bits, variables of more than 268435456 bits in all, a word longer than the read window of 1 MiB, or a header of more than 2^32 identifier codes. The message names the limit and the byte offset. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0142,
+        summary: "resource not available",
+        explanation: "The process could not get a resource it asked for: the memory for the bits of a read or for one block of a sampling, or the threads of the pool. The message gives the size or the reason. Ask for fewer bits or give the process more. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0143,
+        summary: "identifier code declared with different widths",
+        explanation: "Two `$var` commands share an identifier code (they are aliases) but have different sizes or kinds. The message gives the code and both declarations. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0144,
+        summary: "more errors than listed",
+        explanation: "The reader lists at most 16 errors of a file and stops reading at the 17th. The result is an error whatever the later part of the file holds. Severity: error.",
     },
 ];

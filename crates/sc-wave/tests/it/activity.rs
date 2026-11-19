@@ -7,6 +7,7 @@ fn opts(begin: Option<u64>, end: Option<u64>) -> ActivityOptions {
         begin,
         end,
         threads: 1,
+        range_bytes: 0,
     }
 }
 
@@ -31,9 +32,9 @@ fn whole_file_counts_every_bit() {
             act(15, 0, 5, 0, 0, 0, 1),
         ]
     );
-    assert_eq!(bits(&a, &w, "top.\\esc"), [act(10, 10, 0, 0, 0, 1, 0)]);
+    assert_eq!(bits(&a, &w, "top.\\esc[1]"), [act(10, 10, 0, 0, 0, 1, 0)]);
     // x at 0, 1 at 5, z at 10, 0 at 15
-    assert_eq!(bits(&a, &w, "top.sub.y"), [act(5, 5, 5, 5, 0, 0, 3)]);
+    assert_eq!(bits(&a, &w, "top.sub.y"), [act(5, 5, 5, 5, 0, 1, 3)]);
     // Every bit adds up to the window.
     for b in &a.bits {
         assert_eq!(b.zero + b.one + b.x + b.z + b.unset, 20);
@@ -43,7 +44,10 @@ fn whole_file_counts_every_bit() {
 #[test]
 fn uncounted_variables_are_named_with_their_codes() {
     let w = Wave::open(data("basic.vcd")).unwrap();
-    assert_eq!(codes(w.diagnostics()), ["WAV0108", "WAV0109", "WAV0110"]);
+    assert_eq!(
+        codes(w.diagnostics()),
+        ["WAV0131", "WAV0108", "WAV0109", "WAV0110"]
+    );
     let msg = |c: &str| {
         w.diagnostics()
             .iter()
@@ -76,7 +80,7 @@ fn window_inside_the_file() {
     // bus bit 0: 1 at 5, 1 at 10, x at 15
     assert_eq!(bits(&a, &w, "top.bus")[0], act(0, 10, 0, 0, 0, 0, 1));
     // y: 1 at 5, z at 10, 0 at 15
-    assert_eq!(bits(&a, &w, "top.sub.y"), [act(0, 5, 0, 5, 0, 0, 2)]);
+    assert_eq!(bits(&a, &w, "top.sub.y"), [act(0, 5, 0, 5, 0, 1, 2)]);
 }
 
 #[test]
@@ -142,19 +146,6 @@ fn time_before_the_first_value_is_unset() {
     assert_eq!(bits(&a, &w, "t.a"), [act(12, 0, 0, 0, 0, 0, 0)]);
     assert_eq!(codes(&a.diagnostics), ["WAV0116"]);
     assert!(a.diagnostics[0].message.contains("t.b"));
-}
-
-#[test]
-fn values_outside_zero_one_x_z_are_counted_and_reported() {
-    let vcd = "$timescale 1 ps $end\n$scope module t $end\n$var wire 1 ! a $end\n$upscope $end\n\
-               $enddefinitions $end\n#0\n0!\n#5\nh!\n#8\n1!\n#10\n";
-    let f = crate::common::Temp::new("nine.vcd", vcd.as_bytes());
-    let w = Wave::open(&f.0).unwrap();
-    let a = w.activity(&all(&w), &opts(None, None)).unwrap();
-    // `h` is counted as X: 0 -> X -> 1 is two transitions through X.
-    assert_eq!(bits(&a, &w, "t.a"), [act(5, 2, 3, 0, 0, 0, 2)]);
-    assert_eq!(codes(&a.diagnostics), ["WAV0111"]);
-    assert!(a.diagnostics[0].message.contains("t.a"));
 }
 
 #[test]
