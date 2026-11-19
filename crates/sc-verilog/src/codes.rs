@@ -2,6 +2,7 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
 /// A Verilog construct the reader rejects (error).
 pub const VLG0002: Code = Code::error("VLG0002");

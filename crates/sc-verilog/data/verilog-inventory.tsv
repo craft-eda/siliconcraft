@@ -1,6 +1,6 @@
 # Verilog inventory: the constructs of IEEE Std 1800-2023 that the structural Verilog reader uses, drops or rejects, one per line, tab separated.
 # name: a reserved keyword, a compiler directive with its backtick, or a syntax form. A syntax form has a snake case name chosen by the reader and cites the clause that defines the form.
-# context: keyword, directive or syntax, as in the construct table (sc_io::verilog::CONSTRUCTS).
+# context: keyword, directive or syntax, as in the construct table (sc_verilog::CONSTRUCTS).
 # version: 1800-2023, or `extra` for a row the table keeps on purpose.
 # reference: cl. is the clause number, p is the printed page where the clause starts, then the clause title. The keyword rows are the 248 reserved keywords of Annex B, Table B.1 (pages 1219 and 1220). The directive rows are the compiler directives of clause 22.
 # note: a note that starts with `context` is counted as a context not shown in the reference.

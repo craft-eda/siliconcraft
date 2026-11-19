@@ -18,13 +18,13 @@ What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): by
 | `sc-text` | 0 | wildcard matcher, `Num` |
 | `sc-format` | 0 | spans, read result, coverage helpers, `IO` codes |
 | `sc-liberty` | 1 | the Liberty reader and its parse model; reader |
-| `sc-verilog` | 1 | the Verilog reader and its parse model; reader |
+| `sc-verilog` | 1 | the Verilog reader and its parse model; reader; `sc-format` with `testing` is its only dev-dependency |
 | `sc-io` | 2 | readers, loaders and writers of the other file formats; reader |
 | `sc-timing`, `sc-synth` | 3 | algorithms; `sc-io` only as a dev-dependency |
 
 The Liberty reader is its own crate, `sc-liberty` (layer 1, depends on `sc-api`, `sc-format`, `sc-text` and `winnow`, never on the database). The equivalence crates read Liberty from it, and `sc-libbuild` maps its parse model into library data. Its tests and the fuzz seeds are in the crate. `sc-liberty` and its external crate `winnow` are on `[isolated.equiv.shared]` and `[isolated.equiv.shared-external]`.
 
-The Verilog reader is `sc-verilog` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` keeps the loader and the writer, which use the database, and reaches the reader through crate-private aliases. The equivalence group uses `sc-liberty` and `sc-verilog` and never `sc-io`: `sc-io` is on `forbidden` and has an empty path rule, `dev-allow` holds only `sc-alloc-probe`, and `sc-io` is gone from `[isolated.equiv.shared]` and `[isolated.equiv.shared-external]`. `sc-db` stays there: `sc-kernel` and `sc-word` still reach it. `sc-verilog` is on `[isolated.equiv.shared]` and has no external crate.
+The Verilog reader is `sc-verilog` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` keeps the loader and the writer, which use the database, and reaches the reader through crate-private aliases. The equivalence group uses `sc-liberty` and `sc-verilog` and never `sc-io`: `sc-io` is on `forbidden` and has an empty path rule, `dev-allow` holds only `sc-alloc-probe`. `sc-io` is on neither `[isolated.equiv.shared]` nor `[isolated.equiv.shared-external]`; `sc-db` is on both because `sc-kernel` and `sc-word` reach it. `sc-verilog` is on `[isolated.equiv.shared]` and has no external crate.
 
 ## Evidence
 

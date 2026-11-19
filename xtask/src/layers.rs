@@ -411,7 +411,6 @@ fn closure(
     // A crate and the chain from the root to it.
     let mut queue: VecDeque<(&Package, Vec<&str>)> = VecDeque::new();
     queue.push_back((root, vec![root.name.as_str()]));
-    let mut unlisted: BTreeSet<&str> = BTreeSet::new();
     while let Some((pkg, chain)) = queue.pop_front() {
         let is_root = std::ptr::eq(pkg, root);
         for dep in &pkg.dependencies {
@@ -461,19 +460,15 @@ fn closure(
                         root.name, next.name
                     ))
                 }
-            } else if let Some(list) = iso.shared.get(&pkg.name) {
-                if list.contains(&next.name) {
-                    None
-                } else {
-                    Some(format!(
-                        "[isolated.{group}] {} reaches {} through {}, which may not depend on \
-                         it: {path}",
-                        root.name, next.name, pkg.name
-                    ))
-                }
+            } else if iso.shared[&pkg.name].contains(&next.name) {
+                // A crate is queued only with a `shared` list.
+                None
             } else {
-                // A reached crate always has a `shared` list: it is queued only with one.
-                continue;
+                Some(format!(
+                    "[isolated.{group}] {} reaches {} through {}, which may not depend on \
+                     it: {path}",
+                    root.name, next.name, pkg.name
+                ))
             };
             if let Some(message) = message {
                 out.push(message);
@@ -484,12 +479,10 @@ fn closure(
                 if !iso.shared.contains_key(&next.name) {
                     // Also a crate without workspace dependencies: its external crates are
                     // judged by the `shared-external` check, which needs the key.
-                    if unlisted.insert(next.name.as_str()) {
-                        out.push(format!(
-                            "[isolated.{group}] {} reaches {}, which has no `shared` list: {path}",
-                            root.name, next.name
-                        ));
-                    }
+                    out.push(format!(
+                        "[isolated.{group}] {} reaches {}, which has no `shared` list: {path}",
+                        root.name, next.name
+                    ));
                     continue;
                 }
                 let mut c = chain.clone();
@@ -2017,8 +2010,8 @@ mod tests {
             ("use sc_verilog::*;", "`sc_verilog`"),
         ] {
             let v = bans("sc-equiv-net", text);
-            assert!(!v.is_empty(), "{text}");
-            assert!(v.iter().any(|m| m.contains(want)), "{text}: {v:?}");
+            assert_eq!(v.len(), 1, "{text}: {v:?}");
+            assert!(v[0].contains(want), "{text}: {v:?}");
         }
         // Spelled out, the same items are allowed.
         none(
@@ -2096,36 +2089,33 @@ mod tests {
     #[test]
     fn sc_io_is_banned_for_the_group() {
         for krate in ["sc-equiv-net", "sc-equiv", "sc-equiv-model", "sc-equiv-aig"] {
-            each_hits(
-                krate,
-                &[
-                    "use sc_io::verilog::read;",
-                    "use sc_io::verilog::model::Netlist;",
-                    "use sc_io::verilog::load;",
-                    "let n = sc_io::verilog::read(src);",
-                    "use sc_io::liberty::read;",
-                    "use sc_io::lef::read;",
-                    "use sc_io::testdata::X;",
-                    "use sc_io::{verilog::read};",
-                    "use sc_io::*;",
-                    "use sc_io as io;",
-                ],
-            );
+            for text in [
+                "use sc_io::verilog::read;",
+                "use sc_io::verilog::model::Netlist;",
+                "use sc_io::verilog::load;",
+                "let n = sc_io::verilog::read(src);",
+                "use sc_io::liberty::read;",
+                "use sc_io::lef::read;",
+                "use sc_io::testdata::X;",
+                "use sc_io::{verilog::read};",
+                "use sc_io::*;",
+                "use sc_io as io;",
+            ] {
+                assert_eq!(bans(krate, text).len(), 1, "{krate}: {text}");
+            }
             for root_item in [
                 "codes", "CODES", "IO0001", "coverage", "fuzz", "num", "Span",
             ] {
                 let text = format!("use sc_io::{root_item};");
-                assert!(!bans(krate, &text).is_empty(), "{krate}: {text}");
+                assert_eq!(bans(krate, &text).len(), 1, "{krate}: {text}");
             }
         }
         // As a dev-dependency too.
         let t = real();
         for krate in ["sc-equiv-net", "sc-equiv", "sc-equiv-model"] {
             let v = found_one(&t, krate, &["dev:sc-io"]);
-            assert!(
-                v.iter().any(|m| m.contains(&format!("{krate} -> sc-io"))),
-                "{krate}: {v:?}"
-            );
+            assert_eq!(v.len(), 1, "{krate}: {v:?}");
+            assert!(v[0].contains(&format!("{krate} -> sc-io")), "{v:?}");
         }
     }
 

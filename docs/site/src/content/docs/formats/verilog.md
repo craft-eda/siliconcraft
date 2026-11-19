@@ -18,4 +18,4 @@ Reading the written text with the library set of the design and the same top giv
 
 The reference is IEEE Std 1800-2023 [@ieee1800-2023]. Every reserved keyword of Annex B and every compiler directive of clause 22 has a row, and each construct is supported, ignored with a note, or an error.
 
-See the [Verilog netlist coverage](/coverage/verilog/), which also lists what the writer emits, and the codes with prefix `VLG` in the [code reference](/reference/codes/). Code: `crates/sc-io/src/verilog/`.
+See the [Verilog netlist coverage](/coverage/verilog/), which also lists what the writer emits, and the codes with prefix `VLG` in the [code reference](/reference/codes/). Code: `crates/sc-io/src/verilog/`. Code: the reader is in `crates/sc-verilog/src/`, the loader and the writer are in `crates/sc-io/src/verilog/`.

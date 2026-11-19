@@ -202,7 +202,7 @@ build-allow = []
 # mention of the crate (in a path, a `use` tree, an `extern crate`, a macro or an attribute
 # argument) must be followed by `::` and a listed path, so a glob, `self`, a rename
 # (`use sc_word as w;`, `extern crate`), the bare name, a root re-export that is not listed and
-# the import of a module that only leads to a listed path (`use sc_io::verilog;`) all fail. An
+# the import of a module that only leads to a listed path (`use sc_word::text;`) all fail. An
 # empty list bans the crate. The crate also has to be on the allow list of the group crate that
 # names it (the edge check).
 [isolated.equiv.paths.sc-word]
