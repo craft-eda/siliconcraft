@@ -867,6 +867,49 @@ pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// The wire RC of [`rc_args`] as the [`sc_libbuild::TechRc`] of an in-process build
+/// (`sc_libbuild::build_files_multi`), so a library built here has the layers of the kit library.
+///
+/// # Errors
+/// The kit data of `text` is missing or a row does not read.
+pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
+    #[derive(serde::Deserialize)]
+    struct Via {
+        layer: String,
+        resistance_kohm: f64,
+    }
+    #[derive(serde::Deserialize)]
+    struct LayerRow {
+        layer: String,
+        resistance_kohm_per_um: f64,
+        capacitance_ff_per_um: f64,
+    }
+    let mut rc = sc_libbuild::TechRc::default();
+    let args = rc_args(text, kit)?;
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, json] if flag == "--via-rc" => {
+                let rows: Vec<Via> = serde_json::from_str(json)?;
+                rc.vias.extend(rows.into_iter().map(|v| sc_libbuild::ViaRc {
+                    layer: v.layer,
+                    resistance_kohm: v.resistance_kohm,
+                }));
+            }
+            [flag, json] if flag == "--layer-rc" => {
+                let rows: Vec<LayerRow> = serde_json::from_str(json)?;
+                rc.layers
+                    .extend(rows.into_iter().map(|l| sc_libbuild::LayerRc {
+                        layer: l.layer,
+                        resistance_kohm_per_um: l.resistance_kohm_per_um,
+                        capacitance_ff_per_um: l.capacitance_ff_per_um,
+                    }));
+            }
+            other => anyhow::bail!("unexpected wire RC arguments {other:?}"),
+        }
+    }
+    Ok(rc)
+}
+
 /// `sc lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
 /// `--extra-liberty`, one library) with its LEF files into `out/designs/<name>.sclib`.
 fn build_kit(
@@ -925,6 +968,25 @@ mod tests {
         let args = rc_args(&text, Kit::Sky130).unwrap();
         assert_eq!(args, crate::ref_designs::via_rc_args(&text).unwrap());
         assert_eq!(args.first().map(String::as_str), Some("--via-rc"));
+    }
+
+    /// The in-process builds (the stub views and the I/O cells of rtl-bench) get the same wire
+    /// RC as the `sc lib build` of the kit library: every via row, and the layer rows on ASAP7.
+    #[test]
+    fn an_in_process_build_gets_the_wire_rc_of_the_kit_library() {
+        let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
+        let sky = tech_rc(&text, Kit::Sky130).unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&rc_args(&text, Kit::Sky130).unwrap()[1]).unwrap();
+        assert_eq!(sky.vias.len(), rows.len());
+        assert!(!sky.vias.is_empty() && sky.layers.is_empty());
+        assert_eq!(sky.vias[0].layer, rows[0]["layer"].as_str().unwrap());
+        assert_eq!(
+            sky.vias[0].resistance_kohm,
+            rows[0]["resistance_kohm"].as_f64().unwrap()
+        );
+        let asap7 = tech_rc(&text, Kit::Asap7).unwrap();
+        assert!(!asap7.layers.is_empty() && !asap7.vias.is_empty());
     }
 
     #[test]

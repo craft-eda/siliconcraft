@@ -185,6 +185,7 @@ impl RtlMacroData {
         };
         let tlef = kit_dir.join(&k.tech_lef);
         let tech = Tech::from_lef(&tlef, &profile)?;
+        let rc = kit_tech_rc(kit)?;
         let ex = exchange_of(runner, job)?;
         std::fs::create_dir_all(dir)?;
         let mut out = VariantViews {
@@ -236,12 +237,14 @@ impl RtlMacroData {
                 if sclib.exists() {
                     std::fs::remove_file(&sclib)?;
                 }
-                sc_libbuild::build_files(
+                sc_libbuild::build_files_multi(
                     &lib,
+                    &[],
                     &tlef,
                     std::slice::from_ref(&lef),
                     &sclib,
                     &sc_libbuild::FitKnobs::default(),
+                    &rc,
                     env!("CARGO_PKG_VERSION"),
                 )
                 .map_err(|d| {
@@ -265,6 +268,13 @@ impl RtlMacroData {
         }
         Ok(out)
     }
+}
+
+/// The wire RC of the kit library (`kit::tech_rc`): a library that joins it has its layers, or
+/// `lib.load` refuses the set (`DB0203`).
+fn kit_tech_rc(kit: Kit) -> Result<sc_libbuild::TechRc> {
+    let config = std::fs::read_to_string(crate::workspace_root().join(crate::ref_synth::CONFIG))?;
+    super::kit::tech_rc(&config, kit)
 }
 
 /// The directory of the I/O cell package of `kit`: the `SC_SKY130_IO` of the sky130 kit.
@@ -323,12 +333,14 @@ pub(crate) fn io_library(
     if sclib.exists() {
         std::fs::remove_file(&sclib)?;
     }
-    sc_libbuild::build_files(
+    sc_libbuild::build_files_multi(
         &liberty,
+        &[],
         &tlef,
         &lefs,
         &sclib,
         &sc_libbuild::FitKnobs::default(),
+        &kit_tech_rc(kit)?,
         env!("CARGO_PKG_VERSION"),
     )
     .map_err(|d| {
