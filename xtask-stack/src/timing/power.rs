@@ -39,6 +39,7 @@ use serde::Deserialize;
 use super::correlate::{INPUT_ACTIVITY, INPUT_DUTY, Script, ToolOut, parse_tool, plain, script};
 use super::extracted::{DESIGN, FLOW, LIMITS, TOP, setup_with};
 use super::power_regs::{Class, Cone, Driver, Flop, Registers, ours_rule, reference_rule};
+use super::power_saif;
 use super::power_sim::{self, Plan};
 use super::power_sim_report::{self as sim_report, Side, Sim};
 use super::stats::quantile;
@@ -117,6 +118,10 @@ struct Limits {
     /// The bands of `--simulate`, by quantity name (see `power_sim_report::check_bands`).
     #[serde(default)]
     simulate: BTreeMap<String, f64>,
+    /// The bounds of the power from the SAIF of the simulation against the power from its
+    /// counts, by `power/<group>/<part>`: the lowest and the highest relative difference.
+    #[serde(default)]
+    saif: BTreeMap<String, (f64, f64)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -466,10 +471,17 @@ struct SimSteps {
     held: Vec<(String, f64, f64)>,
     /// The activity of every net by the simulation.
     all: Vec<(String, f64, f64)>,
+    /// The SAIF file of the simulation of the other tool.
+    saif: PathBuf,
 }
 
 /// The file of the activity of every net of the held run, relative to the work folder.
 const NETS_HELD: &str = "out/nets_held.tsv";
+
+/// The files of the SAIF run, relative to the work folder: the class of every entry and net
+/// (`io.read_saif`), and the activity of every net as `power.report` took it.
+const SAIF_LIST: &str = "out/saif_list.tsv";
+const NETS_SAIF: &str = "out/nets_saif.tsv";
 
 /// The steps appended to the flow: the uniform run, the registers run and, with `--simulate`,
 /// the held run (the propagation with the held inputs) and the simulated run (the activity of
@@ -532,6 +544,26 @@ fn extra_steps(outs: &[String], sim: Option<&SimSteps>) -> Result<String> {
             knobs(&mut t);
             steps.push(toml::Value::Table(t));
         }
+        // The SAIF of the simulation of the other tool, read back, and the power from it. The
+        // read comes last: the annotation it stores stays for the steps after it.
+        let mut read = toml::Table::new();
+        read.insert("path".into(), "saif_read".into());
+        read.insert("command".into(), "io.read_saif".into());
+        let mut p = toml::Table::new();
+        p.insert("path".into(), sim.saif.display().to_string().into());
+        p.insert("scope".into(), power_saif::SCOPE.into());
+        p.insert("list_out".into(), SAIF_LIST.into());
+        read.insert("params".into(), toml::Value::Table(p));
+        steps.push(toml::Value::Table(read));
+        let mut t = toml::Table::new();
+        t.insert("path".into(), "power_saif".into());
+        t.insert("command".into(), "power.report".into());
+        let mut p = toml::Table::new();
+        p.insert("per_instance".into(), false.into());
+        p.insert("nets_out".into(), NETS_SAIF.into());
+        t.insert("params".into(), toml::Value::Table(p));
+        knobs(&mut t);
+        steps.push(toml::Value::Table(t));
     }
     let mut doc = toml::Table::new();
     doc.insert("step".into(), toml::Value::Array(steps));
@@ -1004,9 +1036,22 @@ struct SimRun {
     steps: SimSteps,
     inputs: Vec<String>,
     clock: String,
+    /// The counts of the simulation, and the positions in `Registers::nets` of the nets they
+    /// count by their changes and by their rising edges.
+    counts: power_sim::Counts,
+    data_idx: Vec<usize>,
+    clock_idx: Vec<usize>,
+    /// The clock period in ps.
+    period_ps: u64,
+    /// The simulation of the other tool: the time it took, and its SAIF file.
+    saif_timing: power_saif::Timing,
 }
 
 /// Simulates the netlist of `plain_dir` with the inputs drawn as the propagation assumes.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the two simulators of one run, one after the other"
+)]
 fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
     let var = |v: &str| {
         std::env::var_os(v)
@@ -1014,6 +1059,7 @@ fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
             .with_context(|| format!("{v} is not set (run inside `nix develop .#ref`)"))
     };
     let (iverilog, models) = (var("SC_IVERILOG")?, var("SC_SKY130_MODELS")?);
+    let verilator = var("SC_VERILATOR")?;
     let sdc =
         std::fs::read_to_string(plain_dir.join("flow.sdc")).context("cannot read flow.sdc")?;
     let (clock, period) = read_clock(&sdc)?;
@@ -1079,9 +1125,29 @@ fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
         &clock_idx,
         &counts,
     )?;
+    // The same netlist, models, stimulus and window under the other simulator, which writes a
+    // SAIF file.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a clock period of a few ns in ps"
+    )]
+    let period_ps = (period * 1000.0).round() as u64;
+    let (saif, saif_timing) = power_saif::run(
+        &work.join(power_saif::DIR),
+        &verilator,
+        &plain_dir.join("netlist.v"),
+        &files,
+        &include,
+        &spec,
+        &power_sim::stimulus(&inputs, &PLAN),
+        period_ps,
+        sc_kernel::pool::threads().min(16),
+    )?;
     let steps = SimSteps {
         held: held_activities(),
         all: sim.activity(&regs.nets),
+        saif,
     };
     Ok(SimRun {
         sim,
@@ -1089,6 +1155,11 @@ fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
         steps,
         inputs: inputs.iter().map(|b| b.name.clone()).collect(),
         clock,
+        counts,
+        data_idx,
+        clock_idx,
+        period_ps,
+        saif_timing,
     })
 }
 
@@ -1295,6 +1366,225 @@ fn report_simulation(
     Ok(SimOutcome { measured, failures })
 }
 
+/// What the SAIF check found: the relative differences of the power by group, and the failures
+/// that do not depend on the bounds.
+struct SaifOutcome {
+    measured: BTreeMap<String, f64>,
+    failures: Vec<String>,
+}
+
+/// The classes of entries that are expected in the file of the simulation, in report order;
+/// every other class is a failure.
+const EXPECTED_ENTRY_CLASSES: [&str; 8] = [
+    "matched:name",
+    "matched:divider",
+    "matched:escape",
+    "matched:bus_bit",
+    "matched:port",
+    "outside_scope",
+    "cell_internal",
+    "no_net",
+];
+
+/// The report of the SAIF check: the setup, how every entry and net of the file matched, the
+/// comparison with the counts net by net, and the power by group.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "one report: the setup, the match, the nets, the power; sizes are far below 2^52"
+)]
+fn report_saif(
+    work: &Path,
+    regs: &Registers,
+    sr: &SimRun,
+    ours_sim: &BTreeMap<String, [f64; 4]>,
+    ours_saif: &BTreeMap<String, [f64; 4]>,
+) -> Result<SaifOutcome> {
+    let mut failures: Vec<String> = Vec::new();
+    let vl = &sr.saif_timing;
+    let plan = &sr.sim.plan;
+    let kb = |k: u64| {
+        if k == 0 {
+            "n/a".to_owned()
+        } else {
+            format!("{:.2} GiB", k as f64 / 1_048_576.0)
+        }
+    };
+    println!(
+        "  --- SAIF: Verilator writes the file, io.read_saif reads it back (report, gated by bounds)"
+    );
+    println!(
+        "  setup: {}, flags `{}`, models and stimulus of the counts path, 2-state, no --timing; \
+         the file opens at the sample before the first counted cycle and closes at the last, \
+         {} cycles of {} ps; scope {}",
+        vl.version,
+        power_saif::FLAGS.join(" "),
+        plan.counted(),
+        sr.period_ps,
+        power_saif::SCOPE
+    );
+    println!(
+        "  cost: translate {:.1} s (peak {}), C++ build {:.1} s (peak {}), simulation {:.1} s \
+         (peak {}), file {:.1} MiB; counts path: simulation {:.1} s",
+        vl.translate.as_secs_f64(),
+        kb(vl.peak_kb[0]),
+        vl.build.as_secs_f64(),
+        kb(vl.peak_kb[1]),
+        vl.simulate.as_secs_f64(),
+        kb(vl.peak_kb[2]),
+        vl.saif_bytes as f64 / 1_048_576.0,
+        sr.timing.simulate.as_secs_f64()
+    );
+    let list = power_saif::parse_list(
+        &std::fs::read_to_string(work.join(SAIF_LIST))
+            .context("cannot read the list of io.read_saif")?,
+    )?;
+    let entries: u64 = list.entries.values().map(|e| e.0).sum();
+    println!(
+        "  match of the entries of the file (io.read_saif, every entry in one class): {entries} entries"
+    );
+    let mut classes: Vec<&String> = list.entries.keys().collect();
+    classes.sort_by_key(|class| {
+        EXPECTED_ENTRY_CLASSES
+            .iter()
+            .position(|e| e == &class.as_str())
+            .unwrap_or(usize::MAX)
+    });
+    for class in classes {
+        let (n, first) = &list.entries[class];
+        println!(
+            "    {class:<16} {n:>8}  {}; first: {}",
+            power_saif::entry_reason(class),
+            first.join(", ")
+        );
+        if !EXPECTED_ENTRY_CLASSES.contains(&class.as_str()) {
+            failures.push(format!(
+                "SAIF: {n} entries of the class `{class}` ({}), first: {}",
+                power_saif::entry_reason(class),
+                first.join(", ")
+            ));
+        }
+    }
+    // The root scope of the model and the testbench hold the clock and the input vector of the
+    // testbench each, and nothing else.
+    let want_outside = 2 * (1 + sr.inputs.len()) as u64;
+    let got_outside = list.entries.get("outside_scope").map_or(0, |e| e.0);
+    println!(
+        "    outside_scope expected from the testbench: its clock and {} input bits in two scopes \
+         (TOP and {}), {want_outside}",
+        sr.inputs.len(),
+        power_saif::TB_MODULE
+    );
+    if got_outside != want_outside {
+        failures.push(format!(
+            "SAIF: {got_outside} entries outside the scope, the testbench explains {want_outside}"
+        ));
+    }
+    let annotated = list.nets.get("annotated").copied().unwrap_or(0);
+    let no_entry = list.nets.get("no_entry").copied().unwrap_or(0);
+    let unusable = list.nets.get("unusable").copied().unwrap_or(0);
+    let names: std::collections::HashSet<&str> =
+        regs.nets.iter().map(|n| n.name.as_str()).collect();
+    let netlist = std::fs::read_to_string(work.join("reference/netlist.v"))
+        .context("cannot read the netlist")?;
+    let (lines, bad) = power_saif::explain_unmatched(&list, &names, &netlist);
+    for line in lines {
+        println!("    {line}");
+    }
+    failures.extend(bad);
+    let extra = list
+        .no_entry
+        .iter()
+        .filter(|n| !names.contains(n.as_str()))
+        .count() as u64;
+    println!(
+        "  match of the nets of the design: {} nets, {annotated} annotated, {unusable} with an \
+         entry that is not used, {no_entry} with no entry ({extra} of them not in the netlist \
+         file)",
+        annotated + no_entry + unusable
+    );
+    if annotated + no_entry + unusable != regs.nets.len() as u64 + extra {
+        failures.push(format!(
+            "SAIF: the nets of the list ({}) are not the nets of the netlist ({}) and the nets \
+             the flow adds ({extra})",
+            annotated + no_entry + unusable,
+            regs.nets.len()
+        ));
+    }
+    let nets_saif = read_nets(&work.join(NETS_SAIF))?;
+    let mut sources: BTreeMap<&str, u64> = BTreeMap::new();
+    for src in nets_saif.source.values() {
+        *sources.entry(src.as_str()).or_default() += 1;
+    }
+    println!("  activity source of the nets in power.report: {sources:?}");
+    let cmp = power_saif::compare(
+        &regs.nets,
+        &sr.data_idx,
+        &sr.clock_idx,
+        &sr.counts,
+        plan,
+        &list,
+        sr.period_ps,
+    );
+    let (lines, bad) = power_saif::describe(&cmp);
+    for line in lines {
+        println!("  {line}");
+    }
+    failures.extend(bad);
+    println!(
+        "  power by group, nW (simulated activity from the counts / from the SAIF), relative \
+         difference of the SAIF:"
+    );
+    let mut measured = BTreeMap::new();
+    for (key, _) in GROUPS.iter().copied().chain([("total", "Total")]) {
+        let (Some(counts), Some(saif)) = (ours_sim.get(key), ours_saif.get(key)) else {
+            bail!("a power row of {key} is missing");
+        };
+        for (part, i) in [
+            ("leakage", 2),
+            ("internal", 0),
+            ("switching", 1),
+            ("total", 3),
+        ] {
+            if (key != "total" && part == "total") || (key == "total" && part != "total") {
+                continue;
+            }
+            let diff = rel(saif[i], counts[i]);
+            println!(
+                "    {key:<14} {part:<9} {:14.2} {:14.2}   {diff:+10.3e}",
+                counts[i], saif[i]
+            );
+            measured.insert(format!("power/{key}/{part}"), diff);
+        }
+    }
+    Ok(SaifOutcome { measured, failures })
+}
+
+/// The values of `measured` outside their bounds in `limits`, a measured value without bounds
+/// and bounds that were not measured.
+fn check_saif(
+    measured: &BTreeMap<String, f64>,
+    limits: &BTreeMap<String, (f64, f64)>,
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (k, v) in measured {
+        match limits.get(k) {
+            None => bad.push(format!("{k}: measured {v:+.3e} has no bounds")),
+            Some((lo, hi)) if v.is_nan() || v < lo || v > hi => bad.push(format!(
+                "{k}: {v:+.3e} is outside [{lo:+.3e}, {hi:+.3e}] on the {} side",
+                if v < lo { "low" } else { "high" }
+            )),
+            Some(_) => {}
+        }
+    }
+    for k in limits.keys() {
+        if !measured.contains_key(k) {
+            bad.push(format!("{k}: bounds that the run did not measure"));
+        }
+    }
+    bad
+}
+
 /// Runs the power correlation for the routed reference run.
 ///
 /// # Errors
@@ -1448,6 +1738,7 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
     );
     print_propagation(&regs, &nets_regs, &fixed_acts);
     let mut sim_outcome = None;
+    let mut saif_outcome = None;
     if let Some(sr) = &simulated {
         let (held, held_text) = sta_run(
             t,
@@ -1466,6 +1757,13 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
             &ours(&work, 4)?,
             &held,
             &held_text,
+        )?);
+        saif_outcome = Some(report_saif(
+            &work,
+            &regs,
+            sr,
+            &ours(&work, 4)?,
+            &ours(&work, 5)?,
         )?);
     }
     if !t.set.is_empty() {
@@ -1517,6 +1815,22 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
         }
         for b in b {
             bad.push(format!("simulation: {b}"));
+        }
+    }
+    if let Some(o) = &saif_outcome {
+        for f in &o.failures {
+            bad.push(format!("simulation: {f}"));
+        }
+        let b = check_saif(&o.measured, &l.saif);
+        if !b.is_empty() {
+            println!("  measured values of the SAIF power, as bounds:");
+            println!("  [power.saif]");
+            for (k, v) in &o.measured {
+                println!("  \"{k}\" = [{v:.3e}, {v:.3e}]");
+            }
+        }
+        for b in b {
+            bad.push(format!("simulation: SAIF power {b}"));
         }
     }
     for b in &bad {

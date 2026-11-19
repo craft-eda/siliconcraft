@@ -386,6 +386,31 @@ pub const STIM_FILE: &str = "stim.hex";
 /// The counts file.
 pub const COUNTS_FILE: &str = "counts.txt";
 
+/// The instance of the design under test in a testbench, named `dut`: the clock on `clk` and the
+/// input bits on the vector `in` (a scalar by its bit of `in`, a vector as a concatenation from
+/// its first declared bit).
+#[must_use]
+pub fn dut_instance(s: &Spec<'_>) -> String {
+    let mut conns: Vec<String> = vec![format!(".{}(clk)", reference(s.clock, None))];
+    let mut i = 0;
+    while i < s.inputs.len() {
+        let port = &s.inputs[i].port;
+        let n = s.inputs[i..].iter().take_while(|b| &b.port == port).count();
+        if s.inputs[i].bit.is_none() {
+            conns.push(format!(".{}(in[{i}])", reference(port, None)));
+        } else {
+            let parts: Vec<String> = (i..i + n).map(|k| format!("in[{k}]")).collect();
+            conns.push(format!(
+                ".{}({{{}}})",
+                reference(port, None),
+                parts.join(", ")
+            ));
+        }
+        i += n;
+    }
+    format!("  {} dut ({});\n", reference(s.top, None), conns.join(", "))
+}
+
 /// The text of the testbench.
 #[must_use]
 #[allow(
@@ -417,31 +442,7 @@ pub fn testbench(s: &Spec<'_>) -> String {
          integer since [0:ND];\n  integer pul [0:NC];\n  integer nl, c, b, j, k, fd, xn, xs;",
         p.total()
     );
-    // The connections of the inputs: a scalar by its bit of `in`, a vector as a concatenation
-    // from its first declared bit.
-    let mut conns: Vec<String> = vec![format!(".{}(clk)", reference(s.clock, None))];
-    let mut i = 0;
-    while i < s.inputs.len() {
-        let port = &s.inputs[i].port;
-        let n = s.inputs[i..].iter().take_while(|b| &b.port == port).count();
-        if s.inputs[i].bit.is_none() {
-            conns.push(format!(".{}(in[{i}])", reference(port, None)));
-        } else {
-            let parts: Vec<String> = (i..i + n).map(|k| format!("in[{k}]")).collect();
-            conns.push(format!(
-                ".{}({{{}}})",
-                reference(port, None),
-                parts.join(", ")
-            ));
-        }
-        i += n;
-    }
-    let _ = writeln!(
-        t,
-        "  {} dut ({});",
-        reference(s.top, None),
-        conns.join(", ")
-    );
+    t.push_str(&dut_instance(s));
     for (k, n) in s.data.iter().enumerate() {
         let r = reference(&n.base, n.bit);
         let _ = writeln!(
@@ -466,7 +467,9 @@ pub fn testbench(s: &Spec<'_>) -> String {
          if (va[k] !== 1'b0 && va[k] !== 1'b1) begin\n          \
          if (xn < 10) $fwrite(fd, \"XN %0d\\n\", k);\n          xn = xn + 1;\n        end\n      \
          end\n      nl = 0;\n      for (k = 0; k < NC; k = k + 1) pul[k] = 0;\n      \
-         $fwrite(fd, \"X %0d\\n\", xn);\n    end\n  endtask"
+         $fwrite(fd, \"X %0d\\n\", xn);\n      $fwrite(fd, \"A0 \");\n      \
+         for (k = 0; k < ND; k = k + 1) $fwrite(fd, \"%b\", pv[k]);\n      \
+         $fwrite(fd, \"\\n\");\n    end\n  endtask"
     );
     // The sample of cycle j: the changed nets against the previous sample.
     let _ = writeln!(
@@ -504,6 +507,9 @@ pub fn testbench(s: &Spec<'_>) -> String {
          if ((c - WARM) % BATCH == BATCH - 1) begin\n          \
          dump((c - WARM) / BATCH, c - WARM + 1);\n        end\n      end\n      \
          #{rise} clk = 1'b1;\n      in <= stim[c + 1];\n      #{fall} clk = 1'b0;\n    end\n    \
+         $fwrite(fd, \"A1 \");\n    \
+         for (k = 0; k < ND; k = k + 1) $fwrite(fd, \"%b\", pv[k]);\n    \
+         $fwrite(fd, \"\\n\");\n    \
          $fwrite(fd, \"XS %0d\\n\", xs);\n    \
          $fwrite(fd, \"END\\n\");\n    $fclose(fd);\n    $finish(0);\n  end\nendmodule",
         total = p.total(),
@@ -534,6 +540,24 @@ pub struct Counts {
     pub unknown: (u32, Vec<usize>),
     /// The values that were not 0 or 1 at a sample or at the end of a batch of the counting.
     pub unknown_counted: u32,
+    /// Per data net: the value at the sample before the first counted cycle.
+    pub first: Vec<bool>,
+    /// Per data net: the value at the last sample of the counting.
+    pub last: Vec<bool>,
+}
+
+/// The values of a line of `0` and `1` characters.
+fn bit_string(v: &str, line: &str) -> Result<Vec<bool>> {
+    v.chars()
+        .map(|c| match c {
+            '0' => Ok(false),
+            '1' => Ok(true),
+            _ => bail!(
+                "a value that is not 0 or 1 in `{}`",
+                &line[..line.len().min(20)]
+            ),
+        })
+        .collect()
 }
 
 /// Reads the counts file of `nd` data nets and `nc` clock nets.
@@ -553,6 +577,10 @@ pub fn parse_counts(text: &str, nd: usize, nc: usize) -> Result<Counts> {
             ["X", n] => out.unknown.0 = num(n)?,
             ["XN", k] => out.unknown.1.push(num(k)? as usize),
             ["XS", n] => xs = Some(num(n)?),
+            ["A0", v] => out.first = bit_string(v, l)?,
+            ["A1", v] => out.last = bit_string(v, l)?,
+            ["A0"] => out.first = Vec::new(),
+            ["A1"] => out.last = Vec::new(),
             ["B", _] => {
                 out.batches.extend(cur.take());
                 cur = Some(Batch::default());
@@ -584,6 +612,13 @@ pub fn parse_counts(text: &str, nd: usize, nc: usize) -> Result<Counts> {
                 b.pulses.len()
             );
         }
+    }
+    if out.first.len() != nd || out.last.len() != nd {
+        bail!(
+            "the counts give {} values at the start and {} at the end, expected {nd} of each",
+            out.first.len(),
+            out.last.len()
+        );
     }
     Ok(out)
 }
@@ -936,7 +971,7 @@ mod tests {
 
     #[test]
     fn the_counts_are_read_by_batch_and_an_unfinished_run_is_refused() {
-        let text = "X 0\nB 0\nD 2 3\nD 0 1\nP 4\nB 1\nD 1 1\nD 5 6\nP 7\nXS 2\nEND\n";
+        let text = "X 0\nA0 10\nB 0\nD 2 3\nD 0 1\nP 4\nB 1\nD 1 1\nD 5 6\nP 7\nA1 01\nXS 2\nEND\n";
         let c = parse_counts(text, 2, 1).unwrap();
         assert_eq!(c.unknown_counted, 2);
         assert_eq!(c.batches.len(), 2);
@@ -947,6 +982,16 @@ mod tests {
         assert!(e.to_string().contains("without END"), "{e}");
         let e = parse_counts(&text.replace("XS 2\n", ""), 2, 1).unwrap_err();
         assert!(e.to_string().contains("no XS line"), "{e}");
+        assert_eq!(c.first, [true, false]);
+        assert_eq!(c.last, [false, true]);
+        let e = parse_counts(&text.replace("A1 01\n", ""), 2, 1).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("the counts give 2 values at the start and 0 at the end, expected 2"),
+            "{e}"
+        );
+        let e = parse_counts(&text.replace("A0 10", "A0 1x"), 2, 1).unwrap_err();
+        assert!(e.to_string().contains("not 0 or 1"), "{e}");
         let e = parse_counts(text, 3, 1).unwrap_err();
         assert!(
             e.to_string()
@@ -1044,6 +1089,10 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("$fwrite(fd, \"XS %0d\\n\", xs);"), "{t}");
+        // The values at the first and at the last sample, which the comparison with the SAIF
+        // of the other simulator needs.
+        assert!(t.contains("$fwrite(fd, \"A0 \");"), "{t}");
+        assert!(t.contains("$fwrite(fd, \"A1 \");"), "{t}");
     }
 
     #[test]
@@ -1176,6 +1225,10 @@ mod tests {
         assert_eq!(counts.batches[0].ones, [2, 3, 1, 2, 2]);
         assert_eq!(counts.batches[1].changes, [0, 2, 2, 2, 2]);
         assert_eq!(counts.batches[1].ones, [3, 1, 2, 1, 1]);
+        // The first counted sample is cycle 1 (a = b = 1, so y = 1, n1 = 0, and q is the y of
+        // cycle 0, which is 0), the last is cycle 7 (a = b = 1, q is the y of cycle 6, 0).
+        assert_eq!(counts.first, [true, true, false, true, false]);
+        assert_eq!(counts.last, [true, true, false, true, false]);
         assert_eq!(counts.batches[0].pulses, [3]);
         assert_eq!(counts.batches[1].pulses, [3]);
     }

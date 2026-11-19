@@ -1138,6 +1138,8 @@ mod tests {
             ],
             unknown: (0, Vec::new()),
             unknown_counted: 0,
+            first: vec![false],
+            last: vec![false],
         };
         let sim = Sim::new(plan, 13.0, 2, &[0], &[1], &counts).unwrap();
         assert!((sim.nets[0].d - 0.3).abs() < 1e-12 && (sim.nets[0].p - 0.6).abs() < 1e-12);

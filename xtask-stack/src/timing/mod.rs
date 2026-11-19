@@ -39,6 +39,7 @@ pub mod extract;
 mod extracted;
 mod power;
 mod power_regs;
+mod power_saif;
 mod power_sim;
 mod power_sim_report;
 pub mod stages;
