@@ -12,7 +12,7 @@
 //! 3. While the core has more than [`TARJAN_BOUND`] nodes, one forward-backward step of the same
 //!    paper: the pivot is the node with the largest product of in-degree and out-degree (the
 //!    lowest index on a tie), the nodes it reaches and the nodes that reach it are two parallel
-//!    searches ([`reach`](crate::reach)), and their intersection is the component of the pivot.
+//!    searches ([`reach`]), and their intersection is the component of the pivot.
 //!    Take it out, trim what is left (step 1 and 2 again) and repeat, at most [`MAX_STEPS`]
 //!    times. A core that is one giant component (every design whose clock gates and registers
 //!    feed each other) is gone in the first step.
