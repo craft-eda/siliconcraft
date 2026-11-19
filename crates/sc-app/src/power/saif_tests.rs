@@ -138,6 +138,8 @@ fn every_entry_and_every_net_ends_in_one_class() {
         ]
     );
     assert_eq!(count(&m["divider"]), 0);
+    assert_eq!(count(&m["flat"]), 0);
+    assert_eq!(count(&m["driver_pin"]), 0);
     assert_eq!(count(&m["escape"]), 2);
     assert_eq!(
         names(&m["escape"]),
@@ -150,13 +152,20 @@ fn every_entry_and_every_net_ends_in_one_class() {
     assert_eq!(names(&m["port"]), ["tb/top/clk as `clk`"]);
     assert_eq!(names(&out["outside_scope"]), ["tb/tbclk", "tb/other/n1"]);
     assert_eq!(names(&out["no_net"]), ["tb/top/ghost"]);
-    assert_eq!(count(&out["cell_internal"]), 3);
-    assert_eq!(
-        names(&out["cell_internal"]),
-        ["tb/top/u1/zz", "tb/top/u1/A", "tb/top/u1/Y"]
-    );
+    // `u1` is a cell of the netlist: `zz` is no pin of it, `A` is an input pin, and the output
+    // pin `Y` drives `n1`, which the entry `n1` owns.
+    assert_eq!(names(&out["cell_internal"]), ["tb/top/u1/zz"]);
+    assert_eq!(names(&out["input_pin"]), ["tb/top/u1/A"]);
+    assert_eq!(count(&out["pin_no_net"]), 0);
     let u = &out["unusable"];
-    assert_eq!(names(&u["duplicate"]), ["tb/top/a (net `a`)"]);
+    assert_eq!(
+        names(&u["duplicate"]),
+        [
+            "tb/top/a (net `a`, density 0.001 against 0.06)",
+            "tb/top/u1/Y (net `n1`, density 0.001 against 0.1)"
+        ]
+    );
+    assert_eq!(count(&u["duplicate_same"]), 0);
     assert_eq!(names(&u["tc_without_times"]), ["tb/top/q (net `q`)"]);
     assert_eq!(names(&u["no_tc"]), ["tb/top/y (net `y`)"]);
     assert_eq!(names(&u["duration_mismatch"]), ["tb/top/n3 (net `n3`)"]);
@@ -166,7 +175,9 @@ fn every_entry_and_every_net_ends_in_one_class() {
     let n = &out["nets"];
     assert_eq!(n["total"], 13);
     assert_eq!(n["annotated"], 8);
-    assert_eq!(n["unusable"], 4);
+    assert_eq!(count(&n["unusable"]), 4);
+    assert_eq!(count(&n["joined"]), 0);
+    assert_eq!(count(&n["shared_name"]), 0);
     assert_eq!(names(&n["no_entry"]), ["blk/n9"]);
     assert!((out["annotated_net_share"].as_f64().unwrap() - 8.0 / 13.0).abs() < 1e-15);
     // Time at X, and the glitch totals, by hand.
@@ -191,14 +202,20 @@ fn every_entry_and_every_net_ends_in_one_class() {
     );
     assert!(by("PWR0032").starts_with("2 entries are not under the scope"));
     assert!(by("PWR0033").starts_with("1 entries have no net"));
-    assert!(by("PWR0034").starts_with("3 entries are cell internals"));
+    assert!(by("PWR0034").starts_with("1 entries are names inside a cell"));
+    assert!(by("PWR0054").starts_with("1 entries name an input pin"));
     assert!(by("PWR0035").starts_with("1 of 13 nets have no entry"));
-    assert!(by("PWR0036").starts_with("1 entries reach a net"));
+    assert!(by("PWR0036").starts_with("2 entries reach a net"));
     assert!(by("PWR0037").starts_with("1 entries have TC without T0 or T1"));
     assert!(by("PWR0038").starts_with("1 entries have no TC"));
     assert!(by("PWR0039").starts_with("1 entries have times that do not add up"));
     assert!(by("PWR0040").starts_with("1 entries have no time at a known value"));
     assert!(by("PWR0042").starts_with("1 used entries have time at X or Z"));
+    assert!(
+        by("PWR0042").contains("(100.000000 ns in all)"),
+        "{}",
+        by("PWR0042")
+    );
     assert!(by("PWR0043").contains("IG 3 and TG 2"));
     assert!(by("PWR0044").contains("TB 1 (tb/top/n2)"));
     assert!(diags.iter().all(|d| d.code().as_str() != "PWR0041"));
@@ -214,7 +231,9 @@ fn every_entry_and_every_net_ends_in_one_class() {
     assert_eq!(lines[0], "entry\ttb/tbclk\toutside_scope\t");
     assert!(lines.contains(&"entry\ttb/top/x[01]\tmatched:bus_bit\tx[1]"));
     assert!(lines.contains(&"entry\ttb/top/a\tduplicate\ta"));
-    assert!(lines.contains(&"net\tn1\tannotated\t0.1\t0.4\t3\t2"));
+    assert!(lines.contains(&"net\tn1\tannotated\t0.1\t0.4\t3\t2\t0"));
+    assert!(lines.contains(&"net\tn2\tannotated\t0.05\t0.5555555555555556\t0\t0\t100"));
+    assert_eq!(out["txz_total_ns"], 100.0);
     assert!(lines.contains(&"net\tblk/n9\tno_entry"));
     assert!(lines.contains(&"net\tq\tunusable"));
 }
@@ -458,47 +477,58 @@ fn a_user_value_replaces_an_annotated_one_and_a_netlist_edit_is_counted() {
     assert!(nets.lines().any(|l| l == "n1\t0.5\t0.5\tuser"));
 }
 
+/// Everything a read and a report give, with the directory of the run taken out.
+fn whole_run(threads: usize) -> (Value, String, Value, String, Vec<String>) {
+    sc_kernel::run_at(threads, || {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut ctx) = start(dir.path());
+        let file = write(dir.path(), "full.saif", &full_saif());
+        let list = dir.path().join("l.tsv");
+        let nets = dir.path().join("nets.tsv");
+        let mut out = run(
+            &reg,
+            "io.read_saif",
+            &mut ctx,
+            json!({"path": file, "scope": "tb/top", "list_out": list.display().to_string()}),
+        )
+        .unwrap();
+        out.as_object_mut().unwrap().remove("path");
+        let mut pw = run(
+            &reg,
+            "power.report",
+            &mut ctx,
+            json!({"per_instance": true, "nets_out": nets.display().to_string()}),
+        )
+        .unwrap();
+        pw["saif"].as_object_mut().unwrap().remove("file");
+        let here = dir.path().display().to_string();
+        let (diags, _) = events(&mut ctx);
+        let notes = diags
+            .iter()
+            .map(|d| format!("{} {}", d.code().as_str(), d.message.replace(&here, "DIR")))
+            .collect();
+        (
+            out,
+            std::fs::read_to_string(list).unwrap(),
+            pw,
+            std::fs::read_to_string(nets).unwrap(),
+            notes,
+        )
+    })
+    .unwrap()
+}
+
 #[test]
 fn the_results_are_identical_at_1_and_8_threads() {
-    let go = |threads: usize| {
-        sc_kernel::run_at(threads, || {
-            let dir = tempfile::tempdir().unwrap();
-            let (reg, mut ctx) = start(dir.path());
-            let file = write(dir.path(), "full.saif", &full_saif());
-            let list = dir.path().join("l.tsv");
-            let out = run(
-                &reg,
-                "io.read_saif",
-                &mut ctx,
-                json!({"path": file, "scope": "tb/top", "list_out": list.display().to_string()}),
-            )
-            .unwrap();
-            let pw = run(
-                &reg,
-                "power.report",
-                &mut ctx,
-                json!({"per_instance": true}),
-            )
-            .unwrap();
-            (
-                out.to_string(),
-                std::fs::read_to_string(list).unwrap(),
-                pw["scenarios"].to_string(),
-            )
-        })
-        .unwrap()
-    };
-    // The path of the file is in the output; it differs by directory, so compare the rest.
-    let strip = |s: &str| {
-        s.replace(
-            |c: char| c == '/' || c.is_ascii_alphanumeric() || c == '_' || c == '.',
-            "x",
-        )
-    };
-    let (a, b) = (go(1), go(8));
+    let (a, b) = (whole_run(1), whole_run(8));
+    // The output of the read, the list, the power report, the activity of every net and every
+    // note, compared as they are: a digit or a name that differs fails.
+    assert_eq!(a.0, b.0);
     assert_eq!(a.1, b.1);
     assert_eq!(a.2, b.2);
-    assert_eq!(strip(&a.0).len(), strip(&b.0).len());
+    assert_eq!(a.3, b.3);
+    assert_eq!(a.4, b.4);
+    assert!(a.0["entries"] == 19 && a.4.len() > 10, "{:?}", a.4);
 }
 
 #[test]
@@ -544,4 +574,731 @@ fn the_annotation_survives_a_checkpoint() {
     assert_eq!(rows.len(), 8);
     assert_eq!(rows, get(&ctx.db).3);
     assert_eq!(rows[0].net, "clk");
+}
+
+// ---- more netlists and helpers ----
+
+type Ctx = sc_kernel::Ctx;
+type Reg = crate::registry::Registry;
+
+fn start_with(dir: &std::path::Path, verilog: &str, sdc: &str) -> (Reg, Ctx) {
+    let reg = standard();
+    let v = write(dir, "n.v", verilog);
+    let c = write(dir, "n.sdc", sdc);
+    let ctx = session_of(&reg, dir, &v, &c);
+    (reg, ctx)
+}
+
+fn read_saif(
+    reg: &Reg,
+    ctx: &mut Ctx,
+    dir: &std::path::Path,
+    text: &str,
+    scope: &str,
+    extra: &Value,
+) -> Result<Value, sc_api::diag::Diagnostic> {
+    let f = write(dir, "r.saif", text);
+    let mut p = json!({"path": f, "scope": scope});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    run(reg, "io.read_saif", ctx, p)
+}
+
+/// The match of a file without the command, to look at its counts.
+fn match_of(ctx: &Ctx, dir: &std::path::Path, text: &str, scope: &str) -> sc_power::saif::Matched {
+    let f = write(dir, "d.saif", text);
+    let (saif, _) = sc_saif::read(text.as_bytes(), &f).unwrap();
+    sc_power::saif::annotate(&saif, scope, &f, &ctx.db.snapshot().design, true).unwrap()
+}
+
+/// The first diagnostic with `code`, as text.
+fn note(ctx: &mut Ctx, code: &str) -> Option<String> {
+    let (d, _) = events(ctx);
+    d.into_iter()
+        .find(|d| d.code().as_str() == code)
+        .map(|d| d.message)
+}
+
+/// A netlist with a module `blk` inside the top, a flop with an output pin that drives no net.
+const HIER: &str = "module blk (i, o);
+  input i;
+  output o;
+  wire m;
+  sky130_fd_sc_hd__inv_1 b1 (.A(i), .Y(m));
+  sky130_fd_sc_hd__inv_1 b2 (.A(m), .Y(o));
+endmodule
+module top (clk, a, q);
+  input clk;
+  input a;
+  output q;
+  wire n1, n2;
+  sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n1));
+  blk ub (.i(n1), .o(n2));
+  sky130_fd_sc_hd__dfxbp_1 uf (.CLK(clk), .D(n2), .Q(q));
+endmodule
+";
+
+const SIMPLE_SDC: &str = "set_units -time ns -capacitance pF
+create_clock -name clk -period 1 -waveform {0 0.5} [get_ports clk]
+set_input_delay 0.2 -clock clk [get_ports a]
+set_output_delay 0.2 -clock clk [get_ports q]
+set_load 0.01 [get_ports q]
+";
+
+/// An entry of the usual form: half the time at 1, `tc` toggles over 1000 ns.
+fn e(name: &str, tc: u32) -> String {
+    format!("({name} (T0 500) (T1 500) (TC {tc}))")
+}
+
+fn file(body: &str) -> String {
+    format!(
+        "{}(INSTANCE top\n{body})\n)\n",
+        header('/', "(DURATION 1000)")
+    )
+}
+
+#[test]
+fn the_nets_of_a_submodule_are_nets_of_the_design_and_the_share_counts_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    // Only the nets of the top module have entries: 5 of the 8 nets of the design, and 2 more
+    // that the boundary of `ub` joins to them. `ub/m` has none.
+    let top_only = file(&format!(
+        "(NET {} {} {} {} {})",
+        e("n1", 100),
+        e("n2", 50),
+        e("a", 60),
+        e("q", 40),
+        e("clk", 2000)
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &top_only, "top", &json!({})).unwrap();
+    let n = &out["nets"];
+    assert_eq!(n["total"], 8);
+    assert_eq!(n["annotated"], 5);
+    assert_eq!(names(&n["joined"]), ["ub/i", "ub/o"]);
+    assert_eq!(names(&n["no_entry"]), ["ub/m"]);
+    assert_eq!(out["annotated_net_share"], 7.0 / 8.0);
+    assert_eq!(count(&out["no_net"]), 0);
+    assert!(
+        note(&mut ctx, "PWR0060")
+            .unwrap()
+            .starts_with("2 of 8 nets have no entry of their own")
+    );
+    // The gate sees all 8 nets: 87.5 percent fails a minimum of 90.
+    let e = read_saif(
+        &reg,
+        &mut ctx,
+        dir.path(),
+        &top_only,
+        "top",
+        &json!({"min_annotated_share": 0.9}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "PWR0045");
+    assert_eq!(
+        e.message,
+        "7 of 8 nets (87.5 percent) are annotated, below the minimum of 90.0 percent"
+    );
+    // The match of the file adds up: every entry and every net is in one class.
+    let m = match_of(&ctx, dir.path(), &top_only, "top");
+    assert!(m.report.adds_up());
+    assert_eq!(m.report.nets, 8);
+    // The report of the power says the same: the flat nets that no entry reaches propagate.
+    read_saif(
+        &reg,
+        &mut ctx,
+        dir.path(),
+        &top_only,
+        "top",
+        &json!({"min_annotated_share": 0.8}),
+    )
+    .unwrap();
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    // 5 of the 6 flat nets: `n1`, `n2`, `a`, `q`, `clk` and the net `m` inside `ub`.
+    let share = pw["activity_share"]["annotated"].as_f64().unwrap();
+    assert!((share - 5.0 / 6.0).abs() < 1e-12, "{share}");
+}
+
+#[test]
+fn entries_of_a_submodule_match_by_their_hierarchical_names_and_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    let text = file(&format!(
+        "(NET {} {} {} {} {})
+ (INSTANCE ub
+  (NET {} {})
+  (PORT {})
+  (INSTANCE b1 (PORT {})))",
+        e("n1", 100),
+        e("n2", 50),
+        e("a", 60),
+        e("q", 40),
+        e("clk", 2000),
+        e("m", 30),
+        e("zz", 30),
+        e("o", 50),
+        e("Y", 30)
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    // `ub/m` is a net of the module `ub`, and the PORT entry of `ub` is the net of its port
+    // `o` (the same as `n2`, with the same value: a duplicate that changes nothing).
+    // The class keeps five names; `ub/m` is the sixth.
+    assert_eq!(count(&out["matched"]["name"]), 6);
+    assert_eq!(
+        names(&out["matched"]["name"]),
+        [
+            "top/n1 as `n1`",
+            "top/n2 as `n2`",
+            "top/a as `a`",
+            "top/q as `q`",
+            "top/clk as `clk`"
+        ]
+    );
+    assert_eq!(out["nets"]["annotated"], 7);
+    assert_eq!(names(&out["no_net"]), ["top/ub/zz"]);
+    assert_eq!(names(&out["matched"]["port"]), ["top/ub/o as `ub/o`"]);
+    // `b1` is a cell of the netlist and its output pin `Y` drives `ub/m`.
+    assert_eq!(
+        names(&out["unusable"]["duplicate_same"]),
+        ["top/ub/b1/Y (net `ub/m`)"]
+    );
+    assert_eq!(count(&out["cell_internal"]), 0);
+    // 8 nets: 5 + `ub/m` + `ub/o` annotated, and `ub/i` joined to `n1`.
+    assert_eq!(out["nets"]["annotated"], 7);
+    assert_eq!(names(&out["nets"]["joined"]), ["ub/i"]);
+    assert_eq!(out["annotated_net_share"], 1.0);
+    let m = match_of(&ctx, dir.path(), &text, "top");
+    assert!(m.report.adds_up());
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["activity_share"]["annotated"], 1.0);
+}
+
+#[test]
+fn two_annotated_nets_of_one_flat_net_with_different_values_are_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    let body = |tc: u32| {
+        file(&format!(
+            "(NET {} {} {} {} {})
+ (INSTANCE ub (NET {} {}))",
+            e("n1", 100),
+            e("n2", 50),
+            e("a", 60),
+            e("q", 40),
+            e("clk", 2000),
+            e("i", tc),
+            e("m", 30)
+        ))
+    };
+    read_saif(&reg, &mut ctx, dir.path(), &body(100), "top", &json!({})).unwrap();
+    run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(note(&mut ctx, "PWR0063"), None);
+    // `ub/i` and `n1` are one flat net: 0.1 and 0.5 toggles per ns.
+    read_saif(&reg, &mut ctx, dir.path(), &body(500), "top", &json!({})).unwrap();
+    run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    let m = note(&mut ctx, "PWR0063").unwrap();
+    assert!(
+        m.starts_with("1 flat nets are joined from annotated nets of different values"),
+        "{m}"
+    );
+    assert!(m.ends_with("the first: ub/i"), "{m}");
+}
+
+#[test]
+fn a_user_value_wins_over_an_annotated_net_that_is_joined_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    let text = file(&format!(
+        "(NET {} {} {} {} {})
+ (INSTANCE ub (NET {}))",
+        e("n1", 100),
+        e("n2", 50),
+        e("a", 60),
+        e("q", 40),
+        e("clk", 2000),
+        e("i", 100)
+    ));
+    read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    let nets = dir.path().join("nets.tsv");
+    // `n1` is the user's; `ub/i` (annotated, a higher net ID) is one flat net with it.
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": nets.display().to_string(),
+               "activity": [{"net": "n1", "density": 0.7, "prob": 0.5}]}),
+    )
+    .unwrap();
+    let t = std::fs::read_to_string(nets).unwrap();
+    assert!(t.lines().any(|l| l == "n1\t0.7\t0.5\tuser"), "{t}");
+}
+
+#[test]
+fn a_module_with_two_instances_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let two = HIER.replace(
+        "  blk ub (.i(n1), .o(n2));",
+        "  blk ub (.i(n1), .o(n2));\n  blk uc (.i(a), .o());",
+    );
+    let (reg, mut ctx) = start_with(dir.path(), &two, SIMPLE_SDC);
+    let text = file(&format!("(NET {})", e("n1", 100)));
+    let e = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "PWR0058");
+    assert!(
+        e.message.contains("the module `blk` is instantiated more than once (1 instances beyond the first; the first of them is `uc`)"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("design.uniquify"), "{}", e.message);
+}
+
+#[test]
+fn pins_of_cells_give_the_activity_of_the_net_they_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    // The form that writes the activity on cell pins: the output pin `Y` of `u1` (as a PORT)
+    // drives `n1`, the net entry `Q` of the flop (a NET inside the cell) drives `q`, `Q_N` drives
+    // no net, `A` and `D` are input pins, `X` is no pin of the cell.
+    let text = file(&format!(
+        "(INSTANCE u1 (PORT {} {}))
+ (INSTANCE uf (NET {} {} {} {}))",
+        e("A", 60),
+        e("Y", 100),
+        e("Q", 40),
+        e("Q_N", 40),
+        e("D", 50),
+        e("X", 50)
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    assert_eq!(
+        names(&out["matched"]["driver_pin"]),
+        ["top/u1/Y as `n1`", "top/uf/Q as `q`"]
+    );
+    assert_eq!(names(&out["input_pin"]), ["top/u1/A", "top/uf/D"]);
+    assert_eq!(names(&out["pin_no_net"]), ["top/uf/Q_N"]);
+    assert_eq!(names(&out["cell_internal"]), ["top/uf/X"]);
+    assert_eq!(out["entries"], 6);
+    assert_eq!(out["nets"]["annotated"], 2);
+    let (diags, _) = events(&mut ctx);
+    let by = |c: &str| {
+        diags
+            .iter()
+            .find(|d| d.code().as_str() == c)
+            .unwrap()
+            .message
+            .clone()
+    };
+    assert!(by("PWR0054").starts_with("2 entries name an input pin of a cell of the netlist"));
+    assert!(
+        by("PWR0055").starts_with(
+            "1 entries name an output pin of a cell of the netlist that drives no net"
+        )
+    );
+    assert!(by("PWR0031").contains("driver_pin 2 (top/u1/Y as `n1`, top/uf/Q as `q`)"));
+    // 2 of the 8 nets (a quarter, and 2 of 8 nets with the boundaries joined to them: `ub/i`
+    // is joined to `n1`): the low share without a minimum is a warning.
+    let w = by("PWR0057");
+    assert!(
+        w.starts_with("3 of 8 nets (37.5 percent) are annotated, and no `min_annotated_share`"),
+        "{w}"
+    );
+    // The power of the annotated nets is the same as the same values on the nets.
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["saif"]["nets"], 2);
+}
+
+#[test]
+fn a_read_that_annotates_no_net_is_an_error_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    // Only entries for a pin that is an input, and one with no net of that name.
+    let text = file(&format!(
+        "(NET {})
+ (INSTANCE u1 (PORT {}))",
+        e("ghost", 10),
+        e("A", 10)
+    ));
+    for extra in [json!({}), json!({"min_annotated_share": 0.0})] {
+        let e = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &extra).unwrap_err();
+        assert_eq!(e.code().as_str(), "PWR0056");
+        assert_eq!(
+            e.message,
+            format!(
+                "no entry of {} gives activity to a net of the design at the scope `top`; the 2 \
+                 entries under the scope by class: no_net 1 (top/ghost); input_pin 1 (top/u1/A)",
+                dir.path().join("r.saif").display()
+            )
+        );
+    }
+    let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert!(out["saif"].is_null(), "nothing is stored");
+}
+
+#[test]
+fn the_first_usable_entry_wins_and_duplicates_with_equal_values_are_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    // `a`: the NET has no TC, so it is not used and does not own the net; the PORT after it
+    // does. `clk`: a NET and a PORT with the same values, a note. `q`: values that differ.
+    let text = file(&format!(
+        "(NET (a (T0 500) (T1 500)) {} {})
+ (PORT {} {} {})",
+        e("clk", 2000),
+        e("q", 40),
+        e("a", 60),
+        e("clk", 2000),
+        e("q", 90)
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    assert_eq!(names(&out["unusable"]["no_tc"]), ["top/a (net `a`)"]);
+    assert_eq!(names(&out["matched"]["port"]), ["top/a as `a`"]);
+    assert_eq!(
+        names(&out["matched"]["name"]),
+        ["top/clk as `clk`", "top/q as `q`"]
+    );
+    assert_eq!(
+        names(&out["unusable"]["duplicate_same"]),
+        ["top/clk (net `clk`)"]
+    );
+    assert_eq!(
+        names(&out["unusable"]["duplicate"]),
+        ["top/q (net `q`, density 0.09 against 0.04)"]
+    );
+    let (diags, _) = events(&mut ctx);
+    let sev = |c: &str| {
+        diags
+            .iter()
+            .find(|d| d.code().as_str() == c)
+            .map(sc_api::diag::Diagnostic::severity)
+    };
+    assert_eq!(sev("PWR0053"), Some(sc_api::diag::Severity::Note));
+    assert_eq!(sev("PWR0036"), Some(sc_api::diag::Severity::Warning));
+    let pw = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": dir.path().join("n.tsv").display().to_string()}),
+    )
+    .unwrap();
+    assert_eq!(pw["saif"]["nets"], 3);
+    let t = std::fs::read_to_string(dir.path().join("n.tsv")).unwrap();
+    assert!(t.lines().any(|l| l == "a\t0.06\t0.5\tannotated"), "{t}");
+}
+
+const ESC_NETLIST: &str = "module esc (clk, a, y);
+  input clk;
+  input a;
+  output y;
+  wire \\a/b ;
+  wire \\c\\d ;
+  wire [1:0] x;
+  sky130_fd_sc_hd__buf_1 u1 (.A(a), .X(\\a/b ));
+  sky130_fd_sc_hd__buf_1 u2 (.A(\\a/b ), .X(\\c\\d ));
+  sky130_fd_sc_hd__buf_1 u3 (.A(\\c\\d ), .X(x[0]));
+  sky130_fd_sc_hd__buf_1 u4 (.A(\\c\\d ), .X(x[1]));
+  sky130_fd_sc_hd__buf_1 u6 (.A(x[0]), .X(y));
+endmodule
+";
+
+const ESC_SDC: &str = "set_units -time ns -capacitance pF
+create_clock -name clk -period 1 -waveform {0 0.5} [get_ports clk]
+set_input_delay 0.2 -clock clk [get_ports a]
+set_output_delay 0.2 -clock clk [get_ports y]
+set_load 0.01 [get_ports y]
+";
+
+fn esc_file(divider: char, body: &str) -> String {
+    format!(
+        "{}(INSTANCE esc\n{body})\n)\n",
+        header(divider, "(DURATION 1000)")
+    )
+}
+
+#[test]
+fn names_with_a_slash_or_a_backslash_match_the_names_a_flat_netlist_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), ESC_NETLIST, ESC_SDC);
+    // A writer spells the `/` of a flat name `\/` and its `\` `\\`; the net `\a/b ` is the
+    // name `a/b` and `\c\d ` is `c\d`.
+    let text = esc_file(
+        '/',
+        &format!(
+            "(NET {} {} {})",
+            e("a\\/b", 10),
+            e("c\\\\d", 20),
+            e("x\\[1\\]", 30)
+        ),
+    );
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "esc", &json!({})).unwrap();
+    assert_eq!(
+        names(&out["matched"]["escape"]),
+        [
+            "esc/a\\/b as `a/b`",
+            "esc/c\\\\d as `c\\d`",
+            "esc/x\\[1\\] as `x[1]`"
+        ]
+    );
+    assert_eq!(count(&out["no_net"]), 0);
+    // The instance `a` with the net `b` is the same net, written with the hierarchy.
+    let text = esc_file('/', &format!("(INSTANCE a (NET {}))", e("b", 10)));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "esc", &json!({})).unwrap();
+    assert_eq!(names(&out["matched"]["flat"]), ["esc/a/b as `a/b`"]);
+    // The values are those of the entry: `a/b` takes 0.01 toggles per ns.
+    let nets = dir.path().join("n.tsv");
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    let t = std::fs::read_to_string(nets).unwrap();
+    assert!(t.lines().any(|l| l == "a/b\t0.01\t0.5\tannotated"), "{t}");
+}
+
+#[test]
+fn the_label_of_a_match_follows_what_the_spelling_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), ESC_NETLIST, ESC_SDC);
+    let go = |ctx: &mut Ctx, divider: char, body: &str, scope: &str| {
+        let f = write(dir.path(), "l.saif", &esc_file(divider, body));
+        run(
+            &reg,
+            "io.read_saif",
+            ctx,
+            json!({"path": f, "scope": scope}),
+        )
+        .unwrap()
+    };
+    // The divider `.`: the instance path and the net use it; no escape, so `divider`.
+    let o = go(
+        &mut ctx,
+        '.',
+        &format!("(INSTANCE a (NET {}))", e("b", 1)),
+        "esc",
+    );
+    assert_eq!(names(&o["matched"]["divider"]), ["esc.a.b as `a/b`"]);
+    // A name that is one segment with an unescaped `.` in a `.` file is two segments, so the
+    // file did not write it as the netlist does: `divider`, though the instance part is empty.
+    let o = go(&mut ctx, '.', &format!("(NET {})", e("a.b", 1)), "esc");
+    assert_eq!(names(&o["matched"]["divider"]), ["esc.a.b as `a/b`"]);
+    // An escape in a `.` file: `escape`, the first rule that the spelling needs in the order
+    // name, divider, escape.
+    let o = go(&mut ctx, '.', &format!("(NET {})", e("c\\\\d", 1)), "esc");
+    assert_eq!(names(&o["matched"]["escape"]), ["esc.c\\\\d as `c\\d`"]);
+    // A plain name, and a bus bit written with leading zeros.
+    let o = go(
+        &mut ctx,
+        '/',
+        &format!("(NET {} {})", e("a", 1), e("x[01]", 1)),
+        "esc",
+    );
+    assert_eq!(names(&o["matched"]["name"]), ["esc/a as `a`"]);
+    assert_eq!(names(&o["matched"]["bus_bit"]), ["esc/x[01] as `x[1]`"]);
+    // A PORT entry with a bus bit: `d[1]` of the scope is the net of that port bit.
+    let (reg2, mut ctx2) = start(dir.path());
+    let f = write(
+        dir.path(),
+        "p.saif",
+        &file_of("tb/top", "(PORT (d[01] (T0 500) (T1 500) (TC 7)))"),
+    );
+    let o = run(
+        &reg2,
+        "io.read_saif",
+        &mut ctx2,
+        json!({"path": f, "scope": "tb/top"}),
+    )
+    .unwrap();
+    assert_eq!(names(&o["matched"]["port"]), ["tb/top/d[01] as `d[1]`"]);
+}
+
+/// A file with the instance path `path` (instances joined by `/`) holding `body`.
+fn file_of(path: &str, body: &str) -> String {
+    let mut s = header('/', "(DURATION 1000)");
+    for p in path.split('/') {
+        s.push_str("(INSTANCE ");
+        s.push_str(p);
+        s.push('\n');
+    }
+    s.push_str(body);
+    s.push_str(&")".repeat(path.split('/').count()));
+    s.push_str("\n)\n");
+    s
+}
+
+#[test]
+fn an_annotated_clock_that_runs_at_another_rate_than_the_constraints_is_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    let go = |ctx: &mut Ctx, tc: u32| {
+        let text = file(&format!("(NET {} {})", e("clk", tc), e("a", 60)));
+        read_saif(&reg, ctx, dir.path(), &text, "top", &json!({})).unwrap();
+        run(&reg, "power.report", ctx, json!({})).unwrap();
+        note(ctx, "PWR0062")
+    };
+    // The clock of the constraints has 1 ns period: 2 toggles per ns. 2000 toggles in 1000 ns
+    // is that, and 2100 is within the tolerance of 10 percent.
+    assert_eq!(go(&mut ctx, 2000), None);
+    assert_eq!(go(&mut ctx, 2150), None);
+    // A simulation at a 4 ns clock (0.5 toggles per ns) is a quarter of it.
+    let m = go(&mut ctx, 500).unwrap();
+    assert_eq!(
+        m,
+        "clock clk: the SAIF density of its source net is 0.5 toggles per ns, the constraints \
+         give 2 (2 over the period), a ratio of 0.250; the nets with no entry, the input \
+         defaults and the slews use the constraints"
+    );
+    assert!(
+        go(&mut ctx, 2300).is_some(),
+        "above the tolerance on the fast side too"
+    );
+}
+
+#[test]
+fn a_netlist_edit_is_reported_and_the_vanished_nets_are_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "full.saif", &full_saif());
+    run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": file, "scope": "tb/top"}),
+    )
+    .unwrap();
+    // Before an edit: the netlist is the one of the read.
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["saif"]["stale"], 0);
+    assert_eq!(pw["saif"]["netlist_changed"], false);
+    let (d, _) = events(&mut ctx);
+    assert!(
+        d.iter()
+            .all(|d| !["PWR0049", "PWR0061"].contains(&d.code().as_str()))
+    );
+    // An edit that keeps every name: the instance `u3` goes, the nets `n2` and `n3` stay.
+    edit(&mut ctx, &["u3"], &[]);
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["saif"]["stale"], 0);
+    assert_eq!(pw["saif"]["netlist_changed"], true);
+    let m = note(&mut ctx, "PWR0061").unwrap();
+    assert!(
+        m.contains(
+            "it had 13 nets and has 13, and 0 names of the annotation are not nets any more"
+        ),
+        "{m}"
+    );
+    // An edit that removes a net with an annotation: `x[1]` (matched by the bus bit rule).
+    edit(&mut ctx, &["ux1"], &["x[1]"]);
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["saif"]["stale"], 1);
+    assert_eq!(pw["saif"]["netlist_changed"], true);
+    assert_eq!(pw["saif"]["nets"], 7);
+    let (d, _) = events(&mut ctx);
+    let by = |c: &str| {
+        d.iter()
+            .find(|d| d.code().as_str() == c)
+            .map(|d| d.message.clone())
+    };
+    assert_eq!(
+        by("PWR0049").unwrap(),
+        "1 nets of the SAIF annotation are not nets of the design any more; the first: x[1]"
+    );
+    let c = by("PWR0061").unwrap();
+    assert!(
+        c.contains(
+            "it had 13 nets and has 12, and 1 names of the annotation are not nets any more"
+        ),
+        "{c}"
+    );
+    assert!(c.contains("full.saif at the scope `tb/top`"), "{c}");
+}
+
+/// Deletes the instances and then the nets of these names from the top module.
+fn edit(ctx: &mut Ctx, insts: &[&str], nets: &[&str]) {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let inst_ids: Vec<sc_core::id::InstId> = (0..d.insts.len())
+        .filter(|&i| {
+            d.insts.is_alive(sc_core::id::InstId::new(i))
+                && insts.contains(&&**d.names.get(d.insts.name.get(i).raw()))
+        })
+        .map(sc_core::id::InstId::new)
+        .collect();
+    let net_ids: Vec<sc_core::id::NetId> = (0..d.nets.len())
+        .filter(|&i| sc_power::saif::net_name(d, i).is_some_and(|n| nets.contains(&n.as_str())))
+        .map(sc_core::id::NetId::new)
+        .collect();
+    assert_eq!((inst_ids.len(), net_ids.len()), (insts.len(), nets.len()));
+    drop(snap);
+    let mut t = ctx.db.begin();
+    for i in inst_ids {
+        t.delete_inst(i).unwrap();
+    }
+    t.delete_nets(&net_ids).unwrap();
+    let _ = t.commit("edit");
+}
+
+#[test]
+fn the_message_of_the_use_note_names_the_file_the_scope_and_the_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "full.saif", &full_saif());
+    run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": file, "scope": "tb/top"}),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"activity": [{"net": "n1", "density": 0.5, "prob": 0.5}, {"net": "n2", "density": 0.5, "prob": 0.5}]}),
+    )
+    .unwrap();
+    let (d, _) = events(&mut ctx);
+    let m = d.iter().find(|d| d.code().as_str() == "PWR0050").unwrap();
+    assert_eq!(
+        m.message,
+        format!(
+            "the activity of 6 nets is read from the SAIF file {file} at the scope `tb/top` \
+             (annotated); 2 of them are replaced by `activity`; the other nets take propagation \
+             from them"
+        )
+    );
+}
+
+#[test]
+fn nets_with_one_name_are_a_class_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    // The escaped scalar `\x[1] ` and bit 1 of the bus `x` have the name `x[1]`.
+    let v = "module top (clk, a, y);
+  input clk;
+  input a;
+  output y;
+  wire [1:0] x;
+  wire \\x[1] ;
+  sky130_fd_sc_hd__buf_1 u1 (.A(a), .X(x[0]));
+  sky130_fd_sc_hd__buf_1 u2 (.A(a), .X(x[1]));
+  sky130_fd_sc_hd__buf_1 u3 (.A(a), .X(\\x[1] ));
+  sky130_fd_sc_hd__buf_1 u4 (.A(x[0]), .X(y));
+endmodule
+";
+    let (reg, mut ctx) = start_with(dir.path(), v, ESC_SDC);
+    let text = file(&format!("(NET {} {})", e("x[1]", 10), e("x[0]", 10)));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    // The first net in design order takes the entry; the other has the same name and cannot.
+    assert_eq!(count(&out["nets"]["shared_name"]), 1);
+    assert_eq!(names(&out["nets"]["shared_name"]).len(), 1);
+    assert_eq!(out["nets"]["annotated"], 2);
+    assert_eq!(out["nets"]["total"], 6);
+    assert!(
+        note(&mut ctx, "PWR0059")
+            .unwrap()
+            .starts_with("1 of 6 nets have the name of an earlier net")
+    );
+    let m = match_of(&ctx, dir.path(), &text, "top");
+    assert!(m.report.adds_up());
 }

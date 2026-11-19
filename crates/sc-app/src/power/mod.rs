@@ -158,6 +158,8 @@ pub struct SaifUsed {
     pub nets: u64,
     /// The names of the annotation that are not nets of the design any more.
     pub stale: u64,
+    /// True when the netlist is not the one `io.read_saif` read the file against (`PWR0061`).
+    pub netlist_changed: bool,
     /// The annotated nets whose activity `activity` replaced.
     pub overridden: u64,
 }
@@ -186,7 +188,7 @@ pub struct ReportOut {
     pub scenarios: Vec<ScenarioOut>,
 }
 
-use sc_power::saif::net_name;
+use sc_power::saif::{DesignNets, net_name};
 
 /// Writes the activity of every net of the top module to `path`.
 ///
@@ -236,12 +238,16 @@ fn write_nets(
 fn annotated_nets(
     ctx: &mut Ctx,
     user: BTreeMap<NetId, Activity>,
-) -> (BTreeMap<NetId, Activity>, Option<SaifUsed>) {
+) -> Result<(BTreeMap<NetId, Activity>, Option<SaifUsed>), Diagnostic> {
     let snap = ctx.db.snapshot();
     let Some(ann) = snap.design.ext::<SaifAnnotation>(&SAIF) else {
-        return (user, None);
+        return Ok((user, None));
     };
-    let applied = ann.apply(&snap.design);
+    let nets_of_design = DesignNets::of(&snap.design)?;
+    let applied = ann.apply(&snap.design, &nets_of_design);
+    if let Some(n) = sc_power::saif::changed_note(&applied, ann) {
+        ctx.env.emit(n);
+    }
     if let Some(n) = sc_power::saif::stale_note(&applied) {
         ctx.env.emit(n);
     }
@@ -254,6 +260,7 @@ fn annotated_nets(
         scope: ann.scope().to_owned(),
         nets,
         stale: applied.stale.count,
+        netlist_changed: applied.changed.is_some(),
         overridden,
     };
     ctx.env.emit(Diagnostic::new(
@@ -263,7 +270,7 @@ fn annotated_nets(
             saif_used.nets, saif_used.file, saif_used.scope, saif_used.overridden
         ),
     ));
-    (all, Some(saif_used))
+    Ok((all, Some(saif_used)))
 }
 
 /// The nets of the top module by the names in `user`, as the propagation takes them.
@@ -322,7 +329,7 @@ impl Command<Ctx> for ReportCmd {
         .with_description(
             "Computes the power of the committed design for each scenario (`timing.scenarios`) or for the one `scenario` names (an unknown name is `APP1441`). The result is the leakage, internal and switching power in nW of five groups (`clock network`, `registers`, `combinational`, `macros`, `I/O`) and their sum, and with `per_instance` the same for every instance of a library cell.\n\n\
             The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a net given twice `PWR0028`, a value out of range `PWR0009`). `uniform` gives every net the same density and probability and propagates nothing (`PWR0029`; a bad value is `PWR0030`). `nets_out` writes the activity of every net to a file. `activity_share` gives the share of nets of each source: default, clock, propagated, user, uniform, constant and annotated. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0029`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
-            When `io.read_saif` stored an annotation, the nets it matched take their measured activity (source `annotated`; the output `saif` names the file and the scope, `PWR0050`) and the other nets take propagation from them. An annotated net keeps its measured values also when it is a net of a clock: the annotation is a measurement and takes the place of the rule of the clock. Values in `activity` replace annotated ones. Names of the annotation that are not nets of the design any more are `PWR0049`.\n\n\
+            When `io.read_saif` stored an annotation, the nets it matched take their measured activity (source `annotated`; the output `saif` names the file and the scope, `PWR0050`) and the other nets take propagation from them. An annotated net keeps its measured values also when it is a net of a clock: the annotation is a measurement and takes the place of the rule of the clock; a clock source whose measured density differs from `2 / period` of its clock by more than 10 percent is `PWR0062`. Two annotated nets that are one flat net and have different values are `PWR0063`. Values in `activity` replace annotated ones. Names of the annotation that are not nets of the design any more are `PWR0049`, and a netlist that is not the one of the read is `PWR0061`.\n\n\
             The supply voltage is `nom_voltage` of the library; a library without it is `PWR0017`. The command builds the timer from the committed design, ignores `timing.buffered`, and changes nothing.",
         )
         .with_examples(const { &[
@@ -356,7 +363,7 @@ params = { per_instance = false }
         ]})
         .with_see_also(&["timing.report", "timing.scenarios"])
         .with_diagnostics(&[
-            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "APP1441", "APP1440",
+            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "PWR0058", "PWR0061", "PWR0062", "PWR0063", "APP1441", "APP1440",
         ])
         .with_plain_strings(&["scenario", "nets_out", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance", "saif.file", "saif.scope"])
         .with_phases(&["build", "update", "power"])
@@ -370,7 +377,7 @@ params = { per_instance = false }
     fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
         let knobs = PowerKnobs::from_values(&ctx.env.knobs)?;
         let user = user_nets(ctx, &p.activity)?;
-        let (user, saif) = annotated_nets(ctx, user);
+        let (user, saif) = annotated_nets(ctx, user)?;
         let mut t = timer_without_model(ctx)?;
         let list: Vec<(u16, String)> = {
             let all: Vec<&str> = t.scenarios().iter().map(|s| s.name.as_str()).collect();

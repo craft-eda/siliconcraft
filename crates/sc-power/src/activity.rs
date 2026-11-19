@@ -154,6 +154,10 @@ impl ActivitySource {
     }
 }
 
+/// The relative difference between the density of an annotated clock net and the density of its
+/// clock in the constraints above which `PWR0062` is raised.
+pub const CLOCK_TOLERANCE: f64 = 0.1;
+
 /// The number of sources of an activity.
 pub const SOURCES: usize = 7;
 
@@ -432,39 +436,68 @@ fn propagate_inner(
     drop(lc_pairs);
     job.check()?;
 
-    // User values.
+    // User values and annotated values: the annotated ones first, so that a user value wins on a
+    // net that both reach, also through two design nets of one flat net.
     let mut fixed: BTreeMap<u32, Activity> = BTreeMap::new();
-    for (&net, a) in user {
-        if !(a.density.is_finite() && a.density >= 0.0 && (0.0..=1.0).contains(&a.prob)) {
-            return Err(Diagnostic::new(
-                BAD_ACTIVITY,
-                format!(
-                    "net {}: density {} and probability {} are not valid (density >= 0, \
-                     0 <= probability <= 1)",
-                    net.raw(),
-                    a.density,
-                    a.prob
-                ),
-            ));
-        }
-        let Some(f) = timer.graph_net(net) else {
-            return Err(Diagnostic::new(
-                UNKNOWN_NET,
-                format!("net {} is not a net of the flat design", net.raw()),
-            ));
-        };
-        fixed.insert(
-            f,
-            Activity {
-                // A value read from a SAIF file keeps its source; every other value is the user's.
-                source: if a.source == ActivitySource::Annotated {
-                    ActivitySource::Annotated
-                } else {
-                    ActivitySource::User
+    let mut conflicts: (u64, Vec<String>) = (0, Vec::new());
+    for annotated_pass in [true, false] {
+        for (&net, a) in user {
+            if (a.source == ActivitySource::Annotated) != annotated_pass {
+                continue;
+            }
+            if !(a.density.is_finite() && a.density >= 0.0 && (0.0..=1.0).contains(&a.prob)) {
+                return Err(Diagnostic::new(
+                    BAD_ACTIVITY,
+                    format!(
+                        "net {}: density {} and probability {} are not valid (density >= 0, \
+                         0 <= probability <= 1)",
+                        net.raw(),
+                        a.density,
+                        a.prob
+                    ),
+                ));
+            }
+            let Some(f) = timer.graph_net(net) else {
+                return Err(Diagnostic::new(
+                    UNKNOWN_NET,
+                    format!("net {} is not a net of the flat design", net.raw()),
+                ));
+            };
+            if annotated_pass
+                && let Some(prev) = fixed.get(&f)
+                && (prev.density.to_bits() != a.density.to_bits()
+                    || prev.prob.to_bits() != a.prob.to_bits())
+            {
+                conflicts.0 += 1;
+                if conflicts.1.len() < 5 {
+                    conflicts.1.push(timer.net_name(f));
+                }
+            }
+            fixed.insert(
+                f,
+                Activity {
+                    // A value read from a SAIF file keeps its source; every other value is the
+                    // user's.
+                    source: if annotated_pass {
+                        ActivitySource::Annotated
+                    } else {
+                        ActivitySource::User
+                    },
+                    ..*a
                 },
-                ..*a
-            },
-        );
+            );
+        }
+    }
+    if conflicts.0 > 0 {
+        diags.push(Diagnostic::new(
+            crate::codes::SAIF_ALIAS_CONFLICT,
+            format!(
+                "{} flat nets are joined from annotated nets of different values; the one with \
+                 the higher net ID is used; the first: {}",
+                conflicts.0,
+                conflicts.1.join(", ")
+            ),
+        ));
     }
 
     // Clock sources: the net of each source vertex.
@@ -515,6 +548,31 @@ fn propagate_inner(
             ),
         );
     }
+    // An annotated clock source keeps the measured density; a simulation at another clock than
+    // the constraints is a mix of two time bases, so it is a warning.
+    for (n, (clock, name)) in &clock_src {
+        let Some(a) = fixed
+            .get(n)
+            .filter(|a| a.source == ActivitySource::Annotated)
+        else {
+            continue;
+        };
+        if clock.density > 0.0
+            && (a.density - clock.density).abs() > CLOCK_TOLERANCE * clock.density
+        {
+            diags.push(Diagnostic::new(
+                crate::codes::SAIF_CLOCK_MISMATCH,
+                format!(
+                    "clock {name}: the SAIF density of its source net is {} toggles per ns, the \
+                     constraints give {} (2 over the period), a ratio of {:.3}; the nets with no \
+                     entry, the input defaults and the slews use the constraints",
+                    a.density,
+                    clock.density,
+                    a.density / clock.density
+                ),
+            ));
+        }
+    }
     let members = &timer.clock_net().members;
     // With a uniform activity the nets of the clock network keep the activity of the clock that
     // reaches them: the fastest of those that reach the driver (the clock the reference tool
@@ -555,7 +613,10 @@ fn propagate_inner(
             .count())
     })?;
     let slots: Vec<(u32, u16)> = sc_kernel::fill_rows(&slot_start, (0, 0), |i, row| {
-        let lc = lcs.row(i).first().copied().unwrap_or(NONE);
+        // An instance of a module has no cell: no slots.
+        let Some(&lc) = lcs.row(i).first() else {
+            return;
+        };
         let m = &model.masters[lc as usize];
         let outs =
             (0..m.pins.len()).filter(|&p| m.is_output(p) && model.net_of(id(i), pin_id(p)) == NONE);
@@ -886,7 +947,7 @@ fn propagate_inner(
             format!(
                 "uniform activity: density {} toggles per ns, probability {} on {n} of {} nets, \
                  with no propagation; nets of the clock network keep the activity of the \
-                 fastest clock that reaches them, constants and user values stay",
+                 fastest clock that reaches them, constants, user values and annotated values stay",
                 u.density, u.prob, n_nets
             ),
         ));

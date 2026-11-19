@@ -5379,6 +5379,7 @@ dependencies = [
 name = "sc-power"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "sc-api",
  "sc-core",
  "sc-db",

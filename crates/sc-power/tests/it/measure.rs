@@ -452,7 +452,8 @@ fn measure_saif(threads: usize, wide: bool) {
                     println!("{} {}", d.code().as_str(), d.message);
                 }
             }
-            let a = m.annotation.apply(&snap.design);
+            let dn = sc_power::saif::DesignNets::of(&snap.design).unwrap();
+            let a = m.annotation.apply(&snap.design, &dn);
             (
                 (m.report.annotated, m.report.nets, a.nets.len()),
                 (t_read, t_ann, start.elapsed().as_secs_f64()),

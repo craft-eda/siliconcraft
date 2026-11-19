@@ -3,26 +3,42 @@
 //!
 //! [`annotate`] takes a backward file ([`Saif`]), the instance path `scope` of the file whose
 //! subtree is the top of the netlist, and the design. Every entry of the file and every net of
-//! the top module ends in exactly one [`Class`] (entries) or [`NetClass`] (nets); each class is
+//! the design ends in exactly one [`Class`] (entries) or [`NetClassKind`] (nets); each class is
 //! counted and keeps its first names (`FIRST`).
 //!
-//! # Names
+//! # Nets and names
 //!
-//! The name of a net is `name`, or `name[bit]` for a bit of a bus, with `/` between the
-//! instances of a flattened name (`power.report` names nets the same way). The relative name of
-//! an entry is its path below the scope, in the normalised form of `sc_saif::names` (escapes
-//! removed, segments joined with `/`). The rules, in order, for the first that finds a net:
+//! The nets are every live net of every module the top reaches ([`DesignNets`]). The name of a
+//! net is the path of module instances, then `name`, or `name[bit]` for a bit of a bus, with `/`
+//! between the parts. A flat netlist keeps such a path inside one name (`blk/n9`), a hierarchical
+//! one builds it from the instances; both give the same text, which is what the file is matched
+//! to. A design in which one module has two instances has no such name and is refused
+//! (`PWR0058`).
 //!
-//! 1. `name`: the file wrote the name the way the design does (no escapes, no other divider).
-//! 2. `divider`: the same name, but the file separates instances with another divider (`.`).
-//! 3. `escape`: the same name once the escapes of the file are removed (`a\[3\]` is `a[3]`).
-//! 4. `bus_bit`: the name is `base[index]` and the design has a bus net `base` with the bit
-//!    `index` (`a[03]` is `a[3]`).
-//! 5. `port`: a `PORT` entry of the scope instance names a port of the top module; its net.
+//! The key of an entry is its path below the scope in the normalised form of `sc_saif::names`
+//! with the escapes removed (`a\/b` and `a/b` are both `a/b`, `a\\b` is `a\b`), so the key is
+//! the text of the design name whatever way the file spelled it.
 //!
-//! A `PORT` entry of an instance below the scope, and a net of an instance below the scope that
-//! is an instance of the netlist, are cell internals: no net of ours. The first entry of the
-//! file for a net owns it; later entries for the same net are duplicates.
+//! # Rules
+//!
+//! The rules, in order, for the first that finds a net:
+//!
+//! 1. `NET` entries, by the key: the label is `escape` when the file wrote a backslash,
+//!    else `divider` when the file separates names with another divider than `/`, else `flat`
+//!    when the entry is in an instance and the design keeps the name flat, else `name`.
+//! 2. `bus_bit`: the key is `base[index]` and the design has a bit `index` of a bus `base`
+//!    (`a[03]` is `a[3]`).
+//! 3. `port`: a `PORT` entry of the scope instance, or of a module instance below it, names a
+//!    port of that module (also by the bus bit rule); the net of the port.
+//! 4. `driver_pin`: an entry (`NET` or `PORT`) in an instance that is a library cell of the
+//!    netlist names an output pin of the cell; the net the pin drives. An input pin is the class
+//!    `input_pin`, an output pin with no net `pin_no_net`, any other name in the cell
+//!    `cell_internal`.
+//!
+//! The first usable entry of the walk (the nets of an instance, then its ports, then the
+//! instances below it) owns a net; a later usable entry is a duplicate, with the same values
+//! (a note) or other values (a warning). An entry that is not usable never owns a net and has
+//! the class of its fault.
 //!
 //! # Values
 //!
@@ -32,31 +48,44 @@
 //! without `TC`, with `TC` and no `T0` or `T1`, whose times do not add up to the duration, with
 //! no time at a known value, or with a negative or not finite value, is not used.
 //!
-//! # Cost
+//! # Cost and parallelism
 //!
-//! One serial pass over the tree of the file (the walk of the reader), which keeps a record of
-//! the name of each entry under the scope; the classification of the records runs in parallel;
-//! the owner of each net is found in a serial pass over integers in file order (the order is
-//! the rule). Memory: the name of each entry under the scope, and a table by net of the top
-//! module. The tables of the design are built with one hash insert per net, which is small
-//! beside the read of the file.
+//! The tree of the file is cut into tasks of at most `CHUNK` entries of one instance, in file
+//! order, and the tasks run in parallel; a task keeps no strings, only the class, the net and
+//! the values of each of its entries. The lookups over the nets are sorted tables built with the
+//! stable parallel sort and searched by binary search. The serial parts are the walk over the
+//! instances of the file (one step per instance, with its path), the pass that gives each net
+//! to its first usable entry (integers in file order: the order is the rule), the folds of the
+//! counts, and the union-find of the module boundaries (hierarchical designs only); each is a
+//! pass of integers over the entries or nets, small beside the classification. The pin counts
+//! and the optional list run in parallel by chunk. Memory: one record of 64 bytes for each
+//! entry of the file, and a few words for each net of the design.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{DpRegionId, NetId, PortId};
+use sc_core::id::{DpRegionId, InstId, NetId, PinId};
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef};
-use sc_saif::{Activity as SaifActivity, Content, Entry, EntryKind, Kind, Saif, names};
+use sc_db::library::PinDirection;
+use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef, MasterRef};
+use sc_saif::{Activity as SaifActivity, Content, EntryKind, Instance, Kind, Saif, names};
 
 use crate::activity::{Activity, ActivitySource};
 use crate::codes::{
-    SAIF_NO_DURATION, SAIF_NOT_BACKWARD, SAIF_SCOPE_EMPTY, SAIF_SHARE_LOW, SAIF_STALE,
+    SAIF_CHANGED, SAIF_LOW_SHARE, SAIF_NO_DURATION, SAIF_NONE_ANNOTATED, SAIF_NOT_BACKWARD,
+    SAIF_SCOPE_EMPTY, SAIF_SHARE_LOW, SAIF_SHARED_MODULE, SAIF_STALE,
 };
 
 /// How many names a class keeps.
 pub const FIRST: usize = 5;
+
+/// The entries of one task: a task is a run of the entries of one instance.
+const CHUNK: usize = 2048;
+
+const NONE: u32 = u32::MAX;
 
 const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc {
     SectionDoc { name, kind, doc }
@@ -65,8 +94,9 @@ const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc
 /// The extension definition of [`SaifAnnotation`].
 pub static SAIF: ExtensionDef = ExtensionDef {
     name: "saif",
-    about: "The activity of the nets read by `io.read_saif`: the file, the scope, and for each \
-            annotated net its density, probability and glitch counts.",
+    about: "The activity of the nets read by `io.read_saif`: the file, the scope, the \
+            fingerprint of the netlist at the read, and for each annotated net its density, \
+            probability and glitch counts.",
     sections: &[
         sd(
             "saif.density",
@@ -81,22 +111,22 @@ pub static SAIF: ExtensionDef = ExtensionDef {
         sd(
             "saif.meta.bytes",
             ElemKind::U8,
-            "The text of the file name, the scope and the design name.",
+            "The text of the file name, the scope, the design name and the fingerprint of the netlist.",
         ),
         sd(
             "saif.meta.offsets",
             ElemKind::U64,
-            "The end of each of the three texts: the file, the scope, the design name.",
+            "The end of each of the four texts: the file, the scope, the design name, the fingerprint.",
         ),
         sd(
             "saif.meta_num",
             ElemKind::U64,
-            "Two values: the duration in time units as the bits of an f64, and the time unit in femtoseconds.",
+            "Three values: the duration in time units as the bits of an f64, the time unit in femtoseconds, and the number of nets of the design at the read.",
         ),
         sd(
             "saif.nets.bytes",
             ElemKind::U8,
-            "The text of the net names, `name` or `name[bit]`.",
+            "The text of the net names, the hierarchical `name` or `name[bit]`.",
         ),
         sd(
             "saif.nets.offsets",
@@ -125,7 +155,7 @@ pub static SAIF: ExtensionDef = ExtensionDef {
 /// One annotated net.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// The name of the net, `name` or `name[bit]`.
+    /// The hierarchical name of the net, `name` or `name[bit]`.
     pub net: String,
     /// The transition density in toggles per ns.
     pub density: f64,
@@ -139,9 +169,19 @@ pub struct Row {
     pub txz: f64,
 }
 
+/// What a netlist edit left of the annotation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// The nets of the design when the file was read.
+    pub nets_then: u64,
+    /// The nets of the design now.
+    pub nets_now: u64,
+}
+
 /// The activity of the nets read from a SAIF file, stored in the design under the extension
-/// `saif`. It names nets, so a netlist edit does not touch it: a name that no net has any more
-/// is counted when the annotation is applied (`PWR0049`).
+/// `saif`. It names nets and keeps a fingerprint of the netlist at the read: a netlist edit
+/// does not touch it, [`SaifAnnotation::apply`] says that the netlist changed (`PWR0061`) and
+/// counts the names that no net has any more (`PWR0049`).
 #[derive(Clone, Debug, Default)]
 pub struct SaifAnnotation {
     meta: Column<Arc<str>>,
@@ -154,25 +194,40 @@ pub struct SaifAnnotation {
     txz: Column<u64>,
 }
 
+/// What a [`SaifAnnotation`] is made from.
+pub struct AnnotationSource<'a> {
+    /// The file the activity was read from.
+    pub file: &'a str,
+    /// The instance path of the file that is the top of the netlist.
+    pub scope: &'a str,
+    /// The design name of the header, empty when it has none.
+    pub design: &'a str,
+    /// The fingerprint of the netlist ([`fingerprint`]).
+    pub fingerprint: &'a str,
+    /// The duration in time units of the file.
+    pub duration: f64,
+    /// The time unit of the file in femtoseconds.
+    pub unit_fs: u64,
+    /// The number of nets of the design.
+    pub design_nets: u64,
+}
+
 impl SaifAnnotation {
-    /// The annotation of `rows` read from `file` at `scope`.
+    /// The annotation of `rows` read from a file.
     #[must_use]
-    pub fn new(
-        file: &str,
-        scope: &str,
-        design: &str,
-        duration: f64,
-        unit_fs: u64,
-        rows: &[Row],
-    ) -> Self {
+    pub fn new(src: &AnnotationSource<'_>, rows: &[Row]) -> Self {
         let mut s = Self::default();
-        for t in [file, scope, design] {
+        for t in [src.file, src.scope, src.design, src.fingerprint] {
             s.meta.push(Arc::from(t));
         }
-        s.num.push(duration.to_bits());
-        s.num.push(unit_fs);
-        for r in rows {
-            s.nets.push(Arc::from(r.net.as_str()));
+        s.num.push(src.duration.to_bits());
+        s.num.push(src.unit_fs);
+        s.num.push(src.design_nets);
+        // The names are made in parallel; the columns are filled in order.
+        let names: Vec<Arc<str>> =
+            sc_kernel::map_range(rows.len(), |i| Arc::from(rows[i].net.as_str()));
+        for (r, name) in rows.iter().zip(names) {
+            s.nets.push(name);
             s.density.push(r.density.to_bits());
             s.prob.push(r.prob.to_bits());
             s.ig.push(r.ig.to_bits());
@@ -182,22 +237,38 @@ impl SaifAnnotation {
         s
     }
 
+    fn text(&self, i: usize) -> &str {
+        self.meta.iter().nth(i).map_or("", |s| &**s)
+    }
+
     /// The SAIF file the activity was read from.
     #[must_use]
     pub fn file(&self) -> &str {
-        self.meta.iter().next().map_or("", |s| &**s)
+        self.text(0)
     }
 
     /// The instance path of the file that is the top of the netlist.
     #[must_use]
     pub fn scope(&self) -> &str {
-        self.meta.iter().nth(1).map_or("", |s| &**s)
+        self.text(1)
     }
 
     /// The design name of the file header, empty when it has none.
     #[must_use]
     pub fn design(&self) -> &str {
-        self.meta.iter().nth(2).map_or("", |s| &**s)
+        self.text(2)
+    }
+
+    /// The fingerprint of the netlist at the read.
+    #[must_use]
+    pub fn fingerprint(&self) -> &str {
+        self.text(3)
+    }
+
+    /// The number of nets of the design at the read.
+    #[must_use]
+    pub fn design_nets(&self) -> u64 {
+        self.num.iter().nth(2).copied().unwrap_or(0)
     }
 
     /// The duration of the file in ns.
@@ -237,28 +308,28 @@ impl SaifAnnotation {
         }
     }
 
-    /// The annotation as activities of the nets of the top module of `d`, and the rows whose
-    /// net `d` does not have (a netlist edit since the read).
+    /// The annotation as activities of the nets of `nets` (the nets of `d`), the rows whose net
+    /// `d` does not have (a netlist edit since the read), and whether the netlist changed.
     #[must_use]
-    pub fn apply(&self, d: &Design) -> Applied {
-        let mut by_name: HashMap<&str, u32> = HashMap::with_capacity(self.nets.len() as usize);
-        for i in 0..self.nets.len() {
-            by_name.entry(&**self.nets.get(i)).or_insert(i);
-        }
-        let hit: Vec<Option<u32>> = sc_kernel::map_range(d.nets.len() as usize, |k| {
-            let i = u32::try_from(k).unwrap_or(u32::MAX);
-            net_name(d, i).and_then(|n| by_name.get(n.as_str()).copied())
+    pub fn apply(&self, d: &Design, nets: &DesignNets) -> Applied {
+        let names: Vec<Arc<str>> = (0..self.nets.len())
+            .map(|i| Arc::clone(self.nets.get(i)))
+            .collect();
+        let keys = Keys::of(&names);
+        let hit: Vec<Option<u32>> = sc_kernel::map_range(nets.names.len(), |k| {
+            if nets.shared[k] {
+                None
+            } else {
+                keys.get(&nets.names[k])
+            }
         });
-        let mut found = vec![false; self.nets.len() as usize];
-        let mut nets = BTreeMap::new();
+        let mut found = vec![false; names.len()];
+        let mut out = BTreeMap::new();
         for (k, h) in hit.into_iter().enumerate() {
             let Some(row) = h else { continue };
-            // A name twice in the design (two modules of one name cannot both be the top).
-            if std::mem::replace(&mut found[row as usize], true) {
-                continue;
-            }
-            nets.insert(
-                NetId::new(u32::try_from(k).unwrap_or(u32::MAX)),
+            found[row as usize] = true;
+            out.insert(
+                nets.nets[k],
                 Activity {
                     density: f64::from_bits(*self.density.get(row)),
                     prob: f64::from_bits(*self.prob.get(row)),
@@ -270,11 +341,23 @@ impl SaifAnnotation {
         for (i, f) in found.iter().enumerate() {
             if !f {
                 let i = u32::try_from(i).unwrap_or(u32::MAX);
-                stale.add(None, self.nets.get(i).to_string());
+                if stale.wants() {
+                    stale.add(None, self.nets.get(i).to_string());
+                } else {
+                    stale.count += 1;
+                }
             }
         }
         stale.first.clone_from(&stale.detail);
-        Applied { nets, stale }
+        let changed = (fingerprint(d, nets) != self.fingerprint()).then(|| Changed {
+            nets_then: self.design_nets(),
+            nets_now: nets.names.len() as u64,
+        });
+        Applied {
+            nets: out,
+            stale,
+            changed,
+        }
     }
 }
 
@@ -285,6 +368,8 @@ pub struct Applied {
     pub nets: BTreeMap<NetId, Activity>,
     /// The rows of the annotation whose net the design does not have.
     pub stale: Fold,
+    /// Set when the netlist is not the one of the read.
+    pub changed: Option<Changed>,
 }
 
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
@@ -304,11 +389,11 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         tg: r.column("saif.tg", Some::<u64>)?,
         txz: r.column("saif.txz", Some::<u64>)?,
     };
-    if s.meta.len() != 3 {
-        return Err(r.malformed("saif.meta.offsets", "not three texts"));
+    if s.meta.len() != 4 {
+        return Err(r.malformed("saif.meta.offsets", "not four texts"));
     }
-    if s.num.len() != 2 {
-        return Err(r.malformed("saif.meta_num", "not two values"));
+    if s.num.len() != 3 {
+        return Err(r.malformed("saif.meta_num", "not three values"));
     }
     r.same_len(&[
         ("saif.nets.offsets", s.nets.len()),
@@ -378,13 +463,209 @@ pub fn net_name(d: &Design, i: u32) -> Option<String> {
     if !*d.nets.alive.get(i) || Some(*d.nets.parent.get(i)) != d.top {
         return None;
     }
+    Some(local_name(d, i))
+}
+
+/// `name` or `name[bit]` of net row `i`.
+fn local_name(d: &Design, i: u32) -> String {
     let name = d.names.get(d.nets.name.get(i).raw()).to_string();
     let bit = *d.nets.bit.get(i);
-    Some(if bit == i32::MIN {
+    if bit == i32::MIN {
         name
     } else {
         format!("{name}[{bit}]")
-    })
+    }
+}
+
+/// The nets of a design as a SAIF file names them: every live net of every module the top
+/// reaches, with its hierarchical name (the prefix of the module, then `name` or `name[bit]`).
+#[derive(Debug)]
+pub struct DesignNets {
+    /// The nets, in design order.
+    pub nets: Vec<NetId>,
+    /// The hierarchical name of each net.
+    pub names: Vec<String>,
+    /// The bytes of the module prefix at the start of each name.
+    prefix_len: Vec<u32>,
+    /// True for a bit of a bus.
+    is_bit: Vec<bool>,
+    /// True for a net whose name an earlier net has.
+    shared: Vec<bool>,
+    /// The position in `nets` of each design net row, `NONE` for a net not in `nets`.
+    index: Vec<u32>,
+    /// The path prefix of each module the top reaches (`""` for the top).
+    prefix: Vec<Option<String>>,
+}
+
+impl DesignNets {
+    /// The nets of `d`. Work: one parallel pass over the net rows, one parallel sort of the
+    /// names and one pass of integers.
+    ///
+    /// # Errors
+    /// `PWR0058` when a module has more than one instance.
+    pub fn of(d: &Design) -> Result<Self, Diagnostic> {
+        let prefix = sc_db::hier::module_prefixes(d).map_err(|s| {
+            Diagnostic::new(
+                SAIF_SHARED_MODULE,
+                format!(
+                    "the module `{}` is instantiated more than once ({} instances beyond the \
+                     first; the first of them is `{}`), so its nets have no one hierarchical \
+                     name. Run `design.uniquify` first",
+                    s.module, s.count, s.inst
+                ),
+            )
+        })?;
+        let n = d.nets.len() as usize;
+        let all: Vec<Option<(String, u32)>> = sc_kernel::map_range(n, |k| {
+            let k = u32::try_from(k).unwrap_or(u32::MAX);
+            if !*d.nets.alive.get(k) {
+                return None;
+            }
+            let p = prefix[d.nets.parent.get(k).index()].as_deref()?;
+            Some((
+                format!("{p}{}", local_name(d, k)),
+                u32::try_from(p.len()).unwrap_or(u32::MAX),
+            ))
+        });
+        let mut s = DesignNets {
+            nets: Vec::new(),
+            names: Vec::new(),
+            prefix_len: Vec::new(),
+            is_bit: Vec::new(),
+            shared: Vec::new(),
+            index: vec![NONE; n],
+            prefix,
+        };
+        for (k, e) in all.into_iter().enumerate() {
+            let Some((name, plen)) = e else { continue };
+            let k = u32::try_from(k).unwrap_or(u32::MAX);
+            s.index[k as usize] = u32::try_from(s.nets.len()).unwrap_or(NONE);
+            s.nets.push(NetId::new(k));
+            s.is_bit.push(*d.nets.bit.get(k) != i32::MIN);
+            s.prefix_len.push(plen);
+            s.names.push(name);
+        }
+        s.shared = Keys::of(&s.names).repeats(s.names.len());
+        Ok(s)
+    }
+
+    /// The number of nets.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// True when the design has no net below the top.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The nets with a name that an earlier net has.
+    #[must_use]
+    pub fn shared_names(&self) -> usize {
+        self.shared.iter().filter(|s| **s).count()
+    }
+
+    fn name_of(&self, net: NetId) -> Option<&str> {
+        let i = *self.index.get(net.index())?;
+        self.names.get(i as usize).map(String::as_str)
+    }
+
+    fn module_prefix(&self, m: sc_core::id::ModuleId) -> Option<&str> {
+        self.prefix.get(m.index())?.as_deref()
+    }
+}
+
+/// A sorted table of keys with a value each (the position of the key in its source), built with
+/// the stable parallel sort, so equal keys keep their source order and the first of a run is
+/// the first in the source.
+struct Keys<'a> {
+    v: Vec<(&'a str, u32)>,
+}
+
+impl<'a> Keys<'a> {
+    fn of<S: AsRef<str> + Sync>(keys: &'a [S]) -> Self {
+        let mut v: Vec<(&'a str, u32)> = sc_kernel::map_range(keys.len(), |i| {
+            (keys[i].as_ref(), u32::try_from(i).unwrap_or(NONE))
+        });
+        sc_kernel::sort_by(&mut v, |a, b| a.0.cmp(b.0));
+        Keys { v }
+    }
+
+    /// The first source position of `key`.
+    fn get(&self, key: &str) -> Option<u32> {
+        let i = self.v.partition_point(|e| e.0 < key);
+        self.v.get(i).filter(|e| e.0 == key).map(|e| e.1)
+    }
+
+    /// A flag by source position: true for a key that an earlier position has.
+    fn repeats(&self, len: usize) -> Vec<bool> {
+        let mut out = vec![false; len];
+        for w in self.v.windows(2) {
+            if w[0].0 == w[1].0 {
+                out[w[1].1 as usize] = true;
+            }
+        }
+        out
+    }
+}
+
+/// A fingerprint of the netlist: the hierarchical names of the nets and, for every pin of every
+/// instance, its instance, its name and the net it is on. It is the same at any thread count
+/// (the chunks are fixed) and the same after a checkpoint, as it reads names only.
+#[must_use]
+pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
+    let chunk = sc_kernel::GRAIN;
+    let nn = nets.names.len();
+    let a = sc_kernel::map_range(nn.div_ceil(chunk), |c| {
+        let mut h = blake3::Hasher::new();
+        for name in &nets.names[c * chunk..((c + 1) * chunk).min(nn)] {
+            h.update(name.as_bytes());
+            h.update(&[0]);
+        }
+        *h.finalize().as_bytes()
+    });
+    let np = d.pins.len() as usize;
+    let b = sc_kernel::map_range(np.div_ceil(chunk), |c| {
+        let mut h = blake3::Hasher::new();
+        for p in c * chunk..((c + 1) * chunk).min(np) {
+            let p = u32::try_from(p).unwrap_or(u32::MAX);
+            let inst = *d.pins.inst.get(p);
+            if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) {
+                continue;
+            }
+            let Some(prefix) = nets.module_prefix(*d.insts.parent.get(inst.raw())) else {
+                continue;
+            };
+            h.update(prefix.as_bytes());
+            h.update(d.names.get(d.insts.name.get(inst.raw()).raw()).as_bytes());
+            h.update(&[0]);
+            h.update(d.names.get(d.pins.port.get(p).raw()).as_bytes());
+            h.update(&[0]);
+            h.update(
+                &d.pins
+                    .bit_of(PinId::new(p))
+                    .unwrap_or(i32::MIN)
+                    .to_le_bytes(),
+            );
+            let net = (*d.pins.net.get(p)).and_then(|n| nets.name_of(n));
+            h.update(net.unwrap_or("-").as_bytes());
+            h.update(&[0]);
+        }
+        *h.finalize().as_bytes()
+    });
+    let mut h = blake3::Hasher::new();
+    h.update(&(nn as u64).to_le_bytes());
+    for x in a.iter().chain(&b) {
+        h.update(x);
+    }
+    h.finalize().as_bytes()[..16]
+        .iter()
+        .fold(String::with_capacity(32), |mut out, x| {
+            let _ = write!(out, "{x:02x}");
+            out
+        })
 }
 
 /// The time unit of the file in femtoseconds. The reader resolves an absent `TIMESCALE` of a
@@ -412,21 +693,32 @@ pub enum Class {
     Name,
     /// Matched: the name with the divider of the file replaced.
     Divider,
+    /// Matched: an entry in an instance, to a net whose name the design keeps flat (`a/b`).
+    Flat,
     /// Matched: the name with the escapes of the file removed.
     Escape,
     /// Matched: `base[index]` found as bit `index` of the bus `base`.
     BusBit,
-    /// Matched: a `PORT` entry of the scope instance, to the net of the port.
+    /// Matched: a `PORT` entry of the scope instance or of a module instance, to the net of
+    /// the port.
     Port,
+    /// Matched: an entry that names an output pin of a cell of the netlist, to the net the pin
+    /// drives.
+    DriverPin,
     /// Not matched: the entry is not under the scope.
     Outside,
     /// Not matched: no net of the design has the name.
     NoNet,
-    /// Not matched: a `PORT` entry of an instance below the scope, or a net of an instance of
-    /// the netlist: a cell internal.
+    /// Not matched: a name inside a library cell of the netlist that is no pin of the cell.
     CellInternal,
-    /// Not used: an earlier entry owns the net.
-    Duplicate,
+    /// Not matched: an input pin of a cell of the netlist.
+    InputPin,
+    /// Not matched: an output pin of a cell of the netlist that drives no net.
+    PinNoNet,
+    /// Not used: a usable entry earlier in the walk owns the net, with the same values.
+    DuplicateSame,
+    /// Not used: a usable entry earlier in the walk owns the net, with other values.
+    DuplicateDiff,
     /// Not used: `TC` without `T0` or `T1`.
     TcNoTimes,
     /// Not used: no `TC`.
@@ -441,16 +733,21 @@ pub enum Class {
 
 impl Class {
     /// Every class in report order.
-    pub const ALL: [Class; 14] = [
+    pub const ALL: [Class; 19] = [
         Class::Name,
         Class::Divider,
+        Class::Flat,
         Class::Escape,
         Class::BusBit,
         Class::Port,
+        Class::DriverPin,
         Class::Outside,
         Class::NoNet,
         Class::CellInternal,
-        Class::Duplicate,
+        Class::InputPin,
+        Class::PinNoNet,
+        Class::DuplicateSame,
+        Class::DuplicateDiff,
         Class::TcNoTimes,
         Class::NoTc,
         Class::Mismatch,
@@ -464,13 +761,18 @@ impl Class {
         match self {
             Class::Name => "matched:name",
             Class::Divider => "matched:divider",
+            Class::Flat => "matched:flat",
             Class::Escape => "matched:escape",
             Class::BusBit => "matched:bus_bit",
             Class::Port => "matched:port",
+            Class::DriverPin => "matched:driver_pin",
             Class::Outside => "outside_scope",
             Class::NoNet => "no_net",
             Class::CellInternal => "cell_internal",
-            Class::Duplicate => "duplicate",
+            Class::InputPin => "input_pin",
+            Class::PinNoNet => "pin_no_net",
+            Class::DuplicateSame => "duplicate_same",
+            Class::DuplicateDiff => "duplicate",
             Class::TcNoTimes => "tc_without_times",
             Class::NoTc => "no_tc",
             Class::Mismatch => "duration_mismatch",
@@ -484,7 +786,13 @@ impl Class {
     pub fn is_matched(self) -> bool {
         matches!(
             self,
-            Class::Name | Class::Divider | Class::Escape | Class::BusBit | Class::Port
+            Class::Name
+                | Class::Divider
+                | Class::Flat
+                | Class::Escape
+                | Class::BusBit
+                | Class::Port
+                | Class::DriverPin
         )
     }
 }
@@ -523,14 +831,19 @@ pub struct Fold {
     /// The first names, at most [`FIRST`], in file or design order. Until the names are read
     /// again, an entry holds its position in the file in `seq`.
     pub first: Vec<String>,
-    seq: Vec<Option<u32>>,
+    seq: Vec<Option<usize>>,
     detail: Vec<String>,
 }
 
 impl Fold {
-    fn add(&mut self, seq: Option<u32>, detail: String) {
+    /// True while the fold still keeps names: a caller builds the name only then.
+    fn wants(&self) -> bool {
+        self.seq.len() < FIRST
+    }
+
+    fn add(&mut self, seq: Option<usize>, detail: String) {
         self.count += 1;
-        if self.seq.len() < FIRST {
+        if self.wants() {
             self.seq.push(seq);
             self.detail.push(detail);
         }
@@ -551,15 +864,19 @@ impl Fold {
     }
 }
 
-/// The class of a net of the top module.
+/// The class of a net of the design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NetClass {
-    /// An entry gave it activity.
+pub enum NetClassKind {
+    /// A usable entry gave it activity.
     Annotated,
+    /// It has no usable entry, and a module boundary joins it to an annotated net.
+    Joined,
+    /// Its entries are not used (an unusable class): it takes propagation.
+    Unusable,
     /// No entry names it: it takes propagation from the annotated nets.
     NoEntry,
-    /// Its entry is not used (an unusable class): it takes propagation.
-    Unusable,
+    /// Its name is the name of an earlier net: no entry can be given to it.
+    SharedName,
 }
 
 /// What [`annotate`] found.
@@ -569,22 +886,28 @@ pub struct Report {
     pub entries: u64,
     classes: Vec<Fold>,
     flags: Vec<Fold>,
-    /// The nets of the top module.
+    /// The nets of the design (every module below the top).
     pub nets: u64,
-    /// The nets with an entry that gives activity.
+    /// The nets with a usable entry.
     pub annotated: u64,
-    /// The nets with an entry that is not used.
-    pub unusable: u64,
+    /// The nets with no usable entry that a module boundary joins to an annotated net.
+    pub joined: Fold,
+    /// The nets whose entries are all unusable.
+    pub unusable: Fold,
     /// The nets without an entry, with the first names.
     pub no_entry: Fold,
-    /// The instance pins on the nets of the top module.
+    /// The nets that share a name with an earlier net.
+    pub shared_name: Fold,
+    /// The instance pins on the nets of the design.
     pub pins: u64,
-    /// The instance pins on annotated nets.
+    /// The instance pins on annotated or joined nets.
     pub annotated_pins: u64,
     /// The sum of `IG` over the annotated nets.
     pub ig_total: f64,
     /// The sum of `TG` over the annotated nets.
     pub tg_total: f64,
+    /// The sum of `TX` and `TZ` time over the annotated nets, in ns.
+    pub txz_total_ns: f64,
     /// The duration of the file in ns.
     pub duration_ns: f64,
 }
@@ -602,10 +925,17 @@ impl Report {
         &self.flags[f as usize]
     }
 
-    /// The share of the nets that are annotated, 1 for a design without nets.
+    /// The nets that take measured activity: annotated and joined.
+    #[must_use]
+    pub fn covered(&self) -> u64 {
+        self.annotated + self.joined.count
+    }
+
+    /// The share of the nets that are annotated or joined to an annotated net, 1 for a design
+    /// without nets.
     #[must_use]
     pub fn net_share(&self) -> f64 {
-        share(self.annotated, self.nets)
+        share(self.covered(), self.nets)
     }
 
     /// The share of the instance pins that sit on annotated nets, 1 without pins.
@@ -618,7 +948,23 @@ impl Report {
     #[must_use]
     pub fn adds_up(&self) -> bool {
         let entries: u64 = self.classes.iter().map(|f| f.count).sum();
-        entries == self.entries && self.annotated + self.unusable + self.no_entry.count == self.nets
+        entries == self.entries
+            && self.annotated
+                + self.joined.count
+                + self.unusable.count
+                + self.no_entry.count
+                + self.shared_name.count
+                == self.nets
+    }
+
+    /// The entries under the scope by class, with the first names, for a message.
+    fn summary(&self) -> String {
+        Class::ALL
+            .iter()
+            .filter(|c| **c != Class::Outside && self.class(**c).count > 0)
+            .map(|c| format!("{} {}", c.name(), self.class(*c).shown()))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 
@@ -685,154 +1031,359 @@ fn measure(a: &SaifActivity, duration: f64, dur_ns: f64) -> Result<Measured, Cla
     })
 }
 
-/// An entry under the scope, with what the classification needs.
-struct Rec {
-    /// The path below the scope in the normalised form.
-    rel: String,
-    /// The length of the instance part of `rel` (0 for the scope instance).
-    inst_len: u32,
-    escape: bool,
-    kind: EntryKind,
-    act: SaifActivity,
-    /// The position of the entry in the file.
-    seq: u32,
-    /// State-dependent (1) and path-dependent (2) toggle attributes of a port.
-    toggles: u8,
+/// An instance of the file, with what its entries need.
+struct Inst<'a> {
+    tree: &'a Instance,
+    /// The path from the top as the file spells it.
+    scope: String,
+    /// The instance is the scope or below it.
+    under: bool,
+    /// The path below the scope as the design writes it (escapes removed, `/` between names).
+    rel_path: String,
+    /// The path below the scope has a backslash.
+    esc: bool,
+    /// The position in the file of the first entry.
+    seq0: usize,
 }
 
-/// The lookups of the nets of the top module.
-struct Lookup<'a> {
-    by_name: HashMap<&'a str, u32>,
-    by_bit: HashMap<(&'a str, i32), u32>,
-    /// The net of each port of the top module by its name.
-    ports: HashMap<String, u32>,
-    insts: HashSet<&'a str>,
+impl Inst<'_> {
+    fn len(&self) -> usize {
+        self.tree.nets.len() + self.tree.ports.len()
+    }
 }
 
-enum Outcome {
-    NoNet,
-    CellInternal,
-    Net(u32, Class, Result<Measured, Class>),
+/// Appends the instance to `out`, with `scope` and `norm` its path in the file and normalised
+/// forms.
+fn push_inst<'a>(
+    out: &mut Vec<Inst<'a>>,
+    inst: &'a Instance,
+    scope: &str,
+    norm: &str,
+    seq: &mut usize,
+    at: (&str, usize, char),
+) {
+    let (scope_norm, scope_segments, divider) = at;
+    let under = scope_norm.is_empty()
+        || norm == scope_norm
+        || (norm.starts_with(scope_norm) && norm.as_bytes().get(scope_norm.len()) == Some(&b'/'));
+    let rel = if scope_norm.is_empty() {
+        norm
+    } else {
+        norm.get(scope_norm.len() + 1..).unwrap_or("")
+    };
+    let (rel_path, esc) = if under {
+        (
+            names::decode(rel),
+            names::segments(scope, divider)
+                .skip(scope_segments)
+                .any(|s| s.contains('\\')),
+        )
+    } else {
+        (String::new(), false)
+    };
+    let seq0 = *seq;
+    *seq += inst.nets.len() + inst.ports.len();
+    out.push(Inst {
+        tree: inst,
+        scope: scope.to_owned(),
+        under,
+        rel_path,
+        esc,
+        seq0,
+    });
 }
 
-impl Rec {
-    fn classify(&self, lk: &Lookup<'_>, divider: char, duration: f64, dur_ns: f64) -> Outcome {
-        let inst = &self.rel[..self.inst_len as usize];
-        let found = match self.kind {
-            EntryKind::Port if self.inst_len == 0 => {
-                return lk.ports.get(&self.rel).map_or(Outcome::NoNet, |&n| {
-                    Outcome::Net(n, Class::Port, measure(&self.act, duration, dur_ns))
-                });
-            }
-            EntryKind::Port => return Outcome::CellInternal,
-            EntryKind::Net => lk.by_name.get(self.rel.as_str()).map(|&n| {
-                let rule = if self.escape {
-                    Class::Escape
-                } else if self.inst_len > 0 && divider != '/' {
-                    Class::Divider
-                } else {
-                    Class::Name
-                };
-                (n, rule)
-            }),
-        };
-        let found = found.or_else(|| {
-            let bb = names::bus_bit(&self.rel, '/')?;
-            let index = i32::try_from(bb.index).ok()?;
-            let key = if inst.is_empty() {
-                bb.base
-            } else {
-                format!("{inst}/{}", bb.base)
+/// The instances of the file in the order of the walk of the reader, with the position of
+/// their first entry. The walk is iterative, so a deep tree cannot overflow the stack.
+fn instances<'a>(
+    saif: &'a Saif,
+    divider: char,
+    scope_norm: &str,
+    scope_segments: usize,
+) -> Vec<Inst<'a>> {
+    let Content::Backward(top) = &saif.content else {
+        return Vec::new();
+    };
+    let at = (scope_norm, scope_segments, divider);
+    let mut out: Vec<Inst<'a>> = Vec::new();
+    let mut seq = 0_usize;
+    let mut scope = String::new();
+    let mut norm = String::new();
+    // (instance, next child, scope length, normalised scope length) of the path above it.
+    let mut stack: Vec<(&Instance, usize, usize, usize)> = Vec::new();
+    let enter = |inst: &Instance, scope: &mut String, norm: &mut String| {
+        if !scope.is_empty() {
+            scope.push(divider);
+        }
+        scope.push_str(&inst.path);
+        names::push_normalised(norm, &inst.path, divider);
+    };
+    let mut top_next = 0;
+    loop {
+        let Some(&(inst, next, ..)) = stack.last() else {
+            let Some(inst) = top.get(top_next) else {
+                return out;
             };
-            lk.by_bit
-                .get(&(key.as_str(), index))
-                .map(|&n| (n, Class::BusBit))
-        });
-        match found {
-            Some((n, rule)) => Outcome::Net(n, rule, measure(&self.act, duration, dur_ns)),
-            None if !inst.is_empty() && lk.insts.contains(inst) => Outcome::CellInternal,
-            None => Outcome::NoNet,
-        }
-    }
-}
-
-/// The nets of the top module, their names and the lookups over them.
-struct TopNets {
-    nets: Vec<NetId>,
-    names: Vec<String>,
-}
-
-impl TopNets {
-    fn of(d: &Design) -> Self {
-        let n = d.nets.len() as usize;
-        let all: Vec<Option<String>> =
-            sc_kernel::map_range(n, |k| net_name(d, u32::try_from(k).unwrap_or(u32::MAX)));
-        let mut s = TopNets {
-            nets: Vec::new(),
-            names: Vec::new(),
+            top_next += 1;
+            scope.clear();
+            norm.clear();
+            enter(inst, &mut scope, &mut norm);
+            push_inst(&mut out, inst, &scope, &norm, &mut seq, at);
+            stack.push((inst, 0, 0, 0));
+            continue;
         };
-        for (k, name) in all.into_iter().enumerate() {
-            if let Some(name) = name {
-                s.nets
-                    .push(NetId::new(u32::try_from(k).unwrap_or(u32::MAX)));
-                s.names.push(name);
+        if let Some(child) = inst.children.get(next) {
+            if let Some(f) = stack.last_mut() {
+                f.1 += 1;
+            }
+            let (sl, nl) = (scope.len(), norm.len());
+            enter(child, &mut scope, &mut norm);
+            push_inst(&mut out, child, &scope, &norm, &mut seq, at);
+            stack.push((child, 0, sl, nl));
+        } else {
+            let (_, _, sl, nl) = stack.pop().unwrap_or((inst, 0, 0, 0));
+            if !stack.is_empty() {
+                scope.truncate(sl);
+                norm.truncate(nl);
             }
         }
-        s
+    }
+}
+
+/// What the match of one entry found.
+enum Found {
+    /// A net of the design, by the rule of the class.
+    Net(u32, Class),
+    /// No net: the class says why.
+    No(Class),
+}
+
+/// The result for one entry.
+#[derive(Clone, Copy)]
+struct Out {
+    class: Class,
+    /// The net the entry reached, in [`DesignNets`] order, or `NONE`.
+    net: u32,
+    /// The values, when the entry is usable.
+    m: Option<Measured>,
+    /// `TB` (1), `IK` (2), state toggles (4), path toggles (8).
+    flags: u8,
+}
+
+/// A run of the entries of one instance: entries `start..end`, the nets first.
+struct Task {
+    inst: usize,
+    start: usize,
+    end: usize,
+}
+
+/// The lookups over the nets of the design and the constants of the file.
+struct Matcher<'a> {
+    d: &'a Design,
+    nets: &'a DesignNets,
+    by_name: Keys<'a>,
+    ports: Keys<'a>,
+    /// The net (in [`DesignNets`] order) of each port key, by position of the key.
+    port_net: &'a [u32],
+    /// The leaf instances by path, with their row.
+    insts: Keys<'a>,
+    inst_row: &'a [u32],
+    divider: char,
+    duration: f64,
+    dur_ns: f64,
+}
+
+impl Matcher<'_> {
+    /// The name as the design writes it (`names::decode` of the normalised form), and the
+    /// canonical `base[index]` form of a bus bit, with the instance path in front.
+    fn key(inst: &Inst<'_>, local: &str, divider: char) -> String {
+        let ld: Cow<'_, str> = if divider == '/' && !local.contains('\\') {
+            Cow::Borrowed(local)
+        } else {
+            Cow::Owned(names::decode(&names::normalised(local, divider)))
+        };
+        if inst.rel_path.is_empty() {
+            ld.into_owned()
+        } else {
+            format!("{}/{ld}", inst.rel_path)
+        }
     }
 
-    fn lookup<'a>(&'a self, d: &'a Design) -> Lookup<'a> {
-        let mut by_name = HashMap::with_capacity(self.nets.len());
-        let mut by_bit = HashMap::new();
-        for (i, (&net, name)) in self.nets.iter().zip(&self.names).enumerate() {
-            let i = u32::try_from(i).unwrap_or(u32::MAX);
-            by_name.entry(name.as_str()).or_insert(i);
-            if let Some(bit) = d.nets.bit_of(net) {
-                let base: &str = d.names.get(d.nets.name.get(net.raw()).raw());
-                by_bit.entry((base, bit)).or_insert(i);
+    /// `base[index]` of a name that ends in a bus bit, in the form of the design: the instance
+    /// path, the other segments of the name, the decoded base and the index without zeros.
+    fn bus_key(inst: &Inst<'_>, local: &str, divider: char) -> Option<String> {
+        let ln = names::normalised(local, divider);
+        let bb = names::bus_bit(&ln, '/')?;
+        let last = names::segments(&ln, '/').last()?;
+        let head = names::decode(&ln[..ln.len() - last.len()]);
+        let sep = if inst.rel_path.is_empty() { "" } else { "/" };
+        Some(format!(
+            "{}{sep}{head}{}[{}]",
+            inst.rel_path, bb.base, bb.index
+        ))
+    }
+
+    /// The class of the rule that matched a `NET` entry by its name.
+    fn name_label(&self, inst: &Inst<'_>, local: &str, net: u32) -> Class {
+        let escape = inst.esc || local.contains('\\');
+        let split = self.divider != '/'
+            && (!inst.rel_path.is_empty() || names::segments(local, self.divider).nth(1).is_some());
+        if escape {
+            Class::Escape
+        } else if split {
+            Class::Divider
+        } else if !inst.rel_path.is_empty()
+            && self.nets.prefix_len[net as usize] as usize != inst.rel_path.len() + 1
+        {
+            Class::Flat
+        } else {
+            Class::Name
+        }
+    }
+
+    /// A name in a library cell of the netlist: an output pin gives its net.
+    fn pin(&self, inst: &Inst<'_>, local: &str) -> Found {
+        let Some(row) = self
+            .insts
+            .get(&inst.rel_path)
+            .map(|k| self.inst_row[k as usize])
+        else {
+            return Found::No(Class::NoNet);
+        };
+        let ld = names::decode(&names::normalised(local, self.divider));
+        let MasterRef::LibCell(lc) = *self.d.insts.master.get(row) else {
+            return Found::No(Class::NoNet);
+        };
+        let Some(libs) = self.d.libs.as_deref() else {
+            return Found::No(Class::CellInternal);
+        };
+        let Some(mp) = libs.master(lc).pins.iter().find(|p| p.name == ld) else {
+            return Found::No(Class::CellInternal);
+        };
+        match mp.direction {
+            PinDirection::Input => Found::No(Class::InputPin),
+            PinDirection::Internal => Found::No(Class::CellInternal),
+            PinDirection::Output | PinDirection::Inout => {
+                let net = self
+                    .d
+                    .pins_of(InstId::new(row))
+                    .into_iter()
+                    .find(|p| **self.d.names.get(self.d.pins.port.get(p.raw()).raw()) == ld)
+                    .and_then(|p| *self.d.pins.net.get(p.raw()))
+                    .map(|n| self.nets.index[n.index()])
+                    .filter(|&i| i != NONE);
+                net.map_or(Found::No(Class::PinNoNet), |i| {
+                    Found::Net(i, Class::DriverPin)
+                })
             }
         }
-        let mut ports = HashMap::new();
-        if let Some(top) = d.top {
-            for p in d.module_ports(top) {
-                let Some(net) = d.ports.net_of(PortId::new(p)) else {
-                    continue;
-                };
-                if let Ok(i) = self.nets.binary_search(&net) {
-                    ports
-                        .entry(d.port_names(p).0)
-                        .or_insert(u32::try_from(i).unwrap_or(u32::MAX));
+    }
+
+    fn find(&self, kind: EntryKind, inst: &Inst<'_>, local: &str) -> Found {
+        let key = Self::key(inst, local, self.divider);
+        let bus = || Self::bus_key(inst, local, self.divider);
+        match kind {
+            EntryKind::Net => {
+                if let Some(i) = self.by_name.get(&key) {
+                    return Found::Net(i, self.name_label(inst, local, i));
+                }
+                if let Some(i) = bus()
+                    .and_then(|b| self.by_name.get(&b))
+                    .filter(|&i| self.nets.is_bit[i as usize])
+                {
+                    return Found::Net(i, Class::BusBit);
+                }
+            }
+            EntryKind::Port => {
+                if let Some(k) = self
+                    .ports
+                    .get(&key)
+                    .or_else(|| bus().and_then(|b| self.ports.get(&b)))
+                {
+                    return Found::Net(self.port_net[k as usize], Class::Port);
                 }
             }
         }
-        let mut insts = HashSet::new();
-        for i in 0..d.insts.len() {
-            if *d.insts.alive.get(i) && Some(*d.insts.parent.get(i)) == d.top {
-                insts.insert(&**d.names.get(d.insts.name.get(i).raw()));
-            }
+        if inst.rel_path.is_empty() {
+            Found::No(Class::NoNet)
+        } else {
+            self.pin(inst, local)
         }
-        Lookup {
-            by_name,
-            by_bit,
-            ports,
-            insts,
-        }
+    }
+
+    /// The results of the entries of one task.
+    fn task(&self, insts: &[Inst<'_>], t: &Task) -> Vec<Out> {
+        let inst = &insts[t.inst];
+        let nn = inst.tree.nets.len();
+        (t.start..t.end)
+            .map(|i| {
+                let plain = |class| Out {
+                    class,
+                    net: NONE,
+                    m: None,
+                    flags: 0,
+                };
+                if !inst.under {
+                    return plain(Class::Outside);
+                }
+                let (kind, local, act, toggles) = if i < nn {
+                    let n = &inst.tree.nets[i];
+                    (EntryKind::Net, &*n.name, n.activity, 0)
+                } else {
+                    let p = &inst.tree.ports[i - nn];
+                    let t = u8::from(!p.cond.is_empty()) | (u8::from(!p.paths.is_empty()) << 1);
+                    (EntryKind::Port, &*p.name, p.activity, t)
+                };
+                match self.find(kind, inst, local) {
+                    Found::No(class) => plain(class),
+                    Found::Net(net, rule) => match measure(&act, self.duration, self.dur_ns) {
+                        Ok(m) => Out {
+                            class: rule,
+                            net,
+                            m: Some(m),
+                            flags: u8::from(act.tb().is_some())
+                                | (u8::from(act.ik().is_some()) << 1)
+                                | (toggles << 2),
+                        },
+                        Err(why) => Out {
+                            class: why,
+                            net,
+                            m: None,
+                            flags: 0,
+                        },
+                    },
+                }
+            })
+            .collect()
     }
 }
 
-const NONE: u32 = u32::MAX;
+/// The name of entry `seq` of the file as the file spells it.
+fn file_name(insts: &[Inst<'_>], seq: usize, divider: char) -> String {
+    let k = insts.partition_point(|i| i.seq0 <= seq).saturating_sub(1);
+    let i = &insts[k];
+    let at = seq - i.seq0;
+    let nn = i.tree.nets.len();
+    let local = if at < nn {
+        &*i.tree.nets[at].name
+    } else {
+        &*i.tree.ports[at - nn].name
+    };
+    format!("{}{divider}{local}", i.scope)
+}
 
-/// Matches the entries of `saif` under `scope` to the nets of the top module of `d`.
+/// Matches the entries of `saif` under `scope` to the nets of the design `d`.
 ///
 /// `file` is the name of the file, kept in the annotation. `want_list` asks for the lines of
 /// every entry and net in [`Matched::list`].
 ///
 /// # Errors
 /// `PWR0047` for a file that is not a backward file, `PWR0046` for a header without a positive
-/// `DURATION`, `PWR0048` when no entry is under the scope.
+/// `DURATION`, `PWR0048` when no entry is under the scope, `PWR0058` for a design with a module
+/// of two instances.
 #[allow(
     clippy::too_many_lines,
-    reason = "the walk, the classification, the owners and the names, in the order they happen"
+    reason = "the tables, the tasks, the owners, the folds and the names, in the order they happen"
 )]
 pub fn annotate(
     saif: &Saif,
@@ -853,12 +1404,13 @@ pub fn annotate(
     }
     let duration = match saif.header.duration {
         Some(v) if v.is_finite() && v > 0.0 => v,
-        _ => {
+        other => {
             return Err(Diagnostic::new(
                 SAIF_NO_DURATION,
                 format!(
-                    "{file} has no positive DURATION in its header, so no toggle count can \
-                     become a density"
+                    "{file} has a DURATION of {}, which is not above 0, so no toggle count can \
+                     become a density",
+                    other.map_or_else(|| "none".to_owned(), |v| v.to_string())
                 ),
             ));
         }
@@ -873,72 +1425,16 @@ pub fn annotate(
         names::segments(scope, divider).count()
     };
 
-    // The walk: the entries under the scope become records, the others are counted.
-    let mut classes: Vec<Fold> = vec![Fold::default(); Class::ALL.len()];
-    let mut recs: Vec<Rec> = Vec::new();
-    let mut seq = 0_u32;
-    let mut entries = 0_u64;
-    let mut tops: Vec<String> = Vec::new();
-    let mut local = String::new();
-    saif.walk_entries(|e: &Entry<'_>| {
-        let at = seq;
-        seq = seq.saturating_add(1);
-        entries += 1;
-        local.clear();
-        names::push_normalised(&mut local, e.local, divider);
-        let inst_norm = e
-            .normalised
-            .len()
-            .checked_sub(local.len() + 1)
-            .map_or("", |n| &e.normalised[..n]);
-        let under = scope_norm.is_empty()
-            || inst_norm == scope_norm
-            || (inst_norm.starts_with(scope_norm.as_str())
-                && inst_norm.as_bytes().get(scope_norm.len()) == Some(&b'/'));
-        if !under {
-            classes[Class::Outside as usize].add(Some(at), String::new());
-            if tops.len() < FIRST && !tops.iter().any(|t| t == inst_norm) {
-                tops.push(inst_norm.to_owned());
+    // The instances of the file: one serial walk, one step per instance.
+    let insts = instances(saif, divider, &scope_norm, scope_segments);
+    let entries: usize = insts.iter().map(Inst::len).sum();
+    if !insts.iter().any(|i| i.under && i.len() > 0) {
+        let mut tops: Vec<&str> = Vec::new();
+        for i in insts.iter().filter(|i| i.len() > 0) {
+            if tops.len() < FIRST && !tops.contains(&i.scope.as_str()) {
+                tops.push(&i.scope);
             }
-            return;
         }
-        let rel_inst = if scope_norm.is_empty() {
-            inst_norm
-        } else {
-            inst_norm.get(scope_norm.len() + 1..).unwrap_or("")
-        };
-        let mut rel = String::with_capacity(rel_inst.len() + local.len() + 1);
-        rel.push_str(rel_inst);
-        if !rel_inst.is_empty() {
-            rel.push('/');
-        }
-        rel.push_str(&local);
-        let escape = e.local.contains('\\')
-            || names::segments(e.scope, divider)
-                .skip(scope_segments)
-                .any(|s| s.contains('\\'));
-        let toggles = match e.kind {
-            EntryKind::Port => {
-                let p = &e.instance.ports[e.index];
-                u8::from(!p.cond.is_empty()) | (u8::from(!p.paths.is_empty()) << 1)
-            }
-            EntryKind::Net => 0,
-        };
-        let act = match e.kind {
-            EntryKind::Net => e.instance.nets[e.index].activity,
-            EntryKind::Port => e.instance.ports[e.index].activity,
-        };
-        recs.push(Rec {
-            inst_len: u32::try_from(rel_inst.len()).unwrap_or(u32::MAX),
-            rel,
-            escape,
-            kind: e.kind,
-            act,
-            seq: at,
-            toggles,
-        });
-    });
-    if recs.is_empty() {
         let seen = if tops.is_empty() {
             "the file has no net or port entry".to_owned()
         } else {
@@ -953,95 +1449,212 @@ pub fn annotate(
         ));
     }
 
-    // The nets and the classification, in parallel over the entries.
-    let top = TopNets::of(d);
-    let lk = top.lookup(d);
-    let outcomes: Vec<Outcome> = sc_kernel::map_range(recs.len(), |i| {
-        recs[i].classify(&lk, divider, duration, dur_ns)
-    });
+    // The nets and the lookups over them, built in parallel.
+    let nets = DesignNets::of(d)?;
+    let (port_keys, port_net): (Vec<String>, Vec<u32>) =
+        sc_kernel::map_range(d.ports.len() as usize, |p| {
+            let p = u32::try_from(p).unwrap_or(u32::MAX);
+            let id = sc_core::id::PortId::new(p);
+            if !d.ports.is_alive(id) {
+                return None;
+            }
+            let prefix = nets.module_prefix(*d.ports.module.get(p))?;
+            let net = d.ports.net_of(id)?;
+            let i = nets.index[net.index()];
+            (i != NONE).then(|| (format!("{prefix}{}", d.port_names(p).0), i))
+        })
+        .into_iter()
+        .flatten()
+        .unzip();
+    let (inst_keys, inst_row): (Vec<String>, Vec<u32>) =
+        sc_kernel::map_range(d.insts.len() as usize, |i| {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            if !d.insts.is_alive(InstId::new(i))
+                || !matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+            {
+                return None;
+            }
+            let prefix = nets.module_prefix(*d.insts.parent.get(i))?;
+            Some((
+                format!("{prefix}{}", d.names.get(d.insts.name.get(i).raw())),
+                i,
+            ))
+        })
+        .into_iter()
+        .flatten()
+        .unzip();
+    let matcher = Matcher {
+        d,
+        nets: &nets,
+        by_name: Keys::of(&nets.names),
+        ports: Keys::of(&port_keys),
+        port_net: &port_net,
+        insts: Keys::of(&inst_keys),
+        inst_row: &inst_row,
+        divider,
+        duration,
+        dur_ns,
+    };
 
-    // The owner of each net: the first entry of the file, which is the order of `recs`.
-    let mut owner = vec![NONE; top.nets.len()];
-    let mut final_class: Vec<Class> = Vec::with_capacity(recs.len());
-    let mut flags: Vec<Fold> = vec![Fold::default(); Flag::ALL.len()];
-    let mut ig_total = 0.0;
-    let mut tg_total = 0.0;
+    // The tasks, in file order, and their results, in parallel.
+    let mut tasks: Vec<Task> = Vec::new();
+    for (k, i) in insts.iter().enumerate() {
+        let mut start = 0;
+        while start < i.len() {
+            let end = (start + CHUNK).min(i.len());
+            tasks.push(Task {
+                inst: k,
+                start,
+                end,
+            });
+            start = end;
+        }
+    }
+    let mut outs: Vec<Out> = Vec::with_capacity(entries);
+    for chunk in sc_kernel::map_range(tasks.len(), |t| matcher.task(&insts, &tasks[t])) {
+        outs.extend(chunk);
+    }
+
+    // The owner of each net: the first usable entry of the walk; the folds of the counts.
+    let n_nets = nets.len();
+    let mut owner_row = vec![NONE; n_nets];
+    let mut touched = vec![false; n_nets];
     let mut rows: Vec<(u32, Measured)> = Vec::new();
-    for (i, (r, o)) in recs.iter().zip(&outcomes).enumerate() {
-        let i = u32::try_from(i).unwrap_or(u32::MAX);
-        let (class, detail) = match o {
-            Outcome::NoNet => (Class::NoNet, String::new()),
-            Outcome::CellInternal => (Class::CellInternal, String::new()),
-            Outcome::Net(n, rule, m) => {
-                let name = format!(" (net `{}`)", top.names[*n as usize]);
-                if owner[*n as usize] == NONE {
-                    owner[*n as usize] = i;
-                    match m {
-                        Ok(m) => {
-                            rows.push((*n, *m));
-                            (*rule, format!(" as `{}`", top.names[*n as usize]))
-                        }
-                        Err(why) => (*why, name),
-                    }
+    let mut classes: Vec<Fold> = vec![Fold::default(); Class::ALL.len()];
+    let mut flags: Vec<Fold> = vec![Fold::default(); Flag::ALL.len()];
+    let (mut ig_total, mut tg_total, mut txz_total) = (0.0, 0.0, 0.0);
+    for (seq, o) in outs.iter_mut().enumerate() {
+        let mut detail = String::new();
+        if o.net != NONE {
+            let n = o.net as usize;
+            touched[n] = true;
+            if let Some(m) = o.m {
+                if owner_row[n] == NONE {
+                    owner_row[n] = u32::try_from(rows.len()).unwrap_or(NONE);
+                    rows.push((o.net, m));
                 } else {
-                    (Class::Duplicate, name)
+                    let w = rows[owner_row[n] as usize].1;
+                    let same = w.density.to_bits() == m.density.to_bits()
+                        && w.prob.to_bits() == m.prob.to_bits();
+                    o.class = if same {
+                        Class::DuplicateSame
+                    } else {
+                        Class::DuplicateDiff
+                    };
+                    if !same && classes[o.class as usize].wants() {
+                        detail = format!(
+                            " (net `{}`, density {} against {})",
+                            nets.names[n], m.density, w.density
+                        );
+                    }
                 }
             }
-        };
-        classes[class as usize].add(Some(r.seq), detail);
-        final_class.push(class);
-        if class.is_matched() {
-            if let Outcome::Net(_, _, Ok(m)) = o {
-                if m.txz > 0.0 {
-                    flags[Flag::UnknownTime as usize].add(Some(r.seq), String::new());
-                }
-                ig_total += m.ig;
-                tg_total += m.tg;
+        }
+        let f = &mut classes[o.class as usize];
+        if f.wants() {
+            if detail.is_empty() && o.net != NONE {
+                detail = if o.class.is_matched() {
+                    format!(" as `{}`", nets.names[o.net as usize])
+                } else {
+                    format!(" (net `{}`)", nets.names[o.net as usize])
+                };
             }
-            let more = [
-                (r.act.tb().is_some(), Flag::Tb),
-                (r.act.ik().is_some(), Flag::Ik),
-                (r.toggles & 1 != 0, Flag::StateToggles),
-                (r.toggles & 2 != 0, Flag::PathToggles),
+            f.add(Some(seq), detail);
+        } else {
+            f.count += 1;
+        }
+        if let (true, Some(m)) = (o.class.is_matched(), o.m) {
+            ig_total += m.ig;
+            tg_total += m.tg;
+            txz_total += duration_ns(m.txz, unit_fs);
+            let on = [
+                (m.txz > 0.0, Flag::UnknownTime),
+                (o.flags & 1 != 0, Flag::Tb),
+                (o.flags & 2 != 0, Flag::Ik),
+                (o.flags & 4 != 0, Flag::StateToggles),
+                (o.flags & 8 != 0, Flag::PathToggles),
             ];
-            for (on, f) in more {
-                if on {
-                    flags[f as usize].add(Some(r.seq), String::new());
+            for (is, flag) in on {
+                if is {
+                    let f = &mut flags[flag as usize];
+                    if f.wants() {
+                        f.add(Some(seq), String::new());
+                    } else {
+                        f.count += 1;
+                    }
                 }
             }
         }
     }
     // The rows in design order of the nets.
-    rows.sort_by_key(|(n, _)| *n);
-    let annotated: Vec<bool> = {
-        let mut a = vec![false; top.nets.len()];
-        for (n, _) in &rows {
-            a[*n as usize] = true;
-        }
-        a
+    sc_kernel::sort_by_key(&mut rows, |(n, _)| *n);
+    let mut ann_row = vec![NONE; n_nets];
+    for (k, (n, _)) in rows.iter().enumerate() {
+        ann_row[*n as usize] = u32::try_from(k).unwrap_or(NONE);
+    }
+
+    // The nets joined across module boundaries to an annotated net.
+    let hierarchical = nets.prefix.iter().flatten().count() > 1;
+    let joined_flat: Vec<u32> = if hierarchical {
+        let mut classes = sc_db::hier::join_nets(d, &nets.prefix);
+        nets.nets.iter().map(|n| classes.find(n.raw())).collect()
+    } else {
+        Vec::new()
     };
-    let mut no_entry = Fold::default();
-    let mut unusable = 0_u64;
-    for (n, name) in top.names.iter().enumerate() {
-        if owner[n] == NONE {
-            no_entry.add(None, name.clone());
-        } else if !annotated[n] {
-            unusable += 1;
+    let mut flat_annotated = vec![
+        false;
+        if hierarchical {
+            d.nets.len() as usize
+        } else {
+            0
+        }
+    ];
+    if hierarchical {
+        for (n, _) in &rows {
+            flat_annotated[joined_flat[*n as usize] as usize] = true;
         }
     }
-    let row_list: Vec<Row> = rows
-        .iter()
-        .map(|(n, m)| Row {
-            net: top.names[*n as usize].clone(),
-            density: m.density,
-            prob: m.prob,
-            ig: m.ig,
-            tg: m.tg,
-            txz: m.txz,
-        })
-        .collect();
+    let tag: Vec<NetClassKind> = sc_kernel::map_range(n_nets, |n| {
+        if nets.shared[n] {
+            NetClassKind::SharedName
+        } else if ann_row[n] != NONE {
+            NetClassKind::Annotated
+        } else if hierarchical && flat_annotated[joined_flat[n] as usize] {
+            NetClassKind::Joined
+        } else if touched[n] {
+            NetClassKind::Unusable
+        } else {
+            NetClassKind::NoEntry
+        }
+    });
+    let (mut joined, mut unusable, mut no_entry, mut shared_name) = (
+        Fold::default(),
+        Fold::default(),
+        Fold::default(),
+        Fold::default(),
+    );
+    for (n, t) in tag.iter().enumerate() {
+        let f = match t {
+            NetClassKind::Annotated => continue,
+            NetClassKind::Joined => &mut joined,
+            NetClassKind::Unusable => &mut unusable,
+            NetClassKind::NoEntry => &mut no_entry,
+            NetClassKind::SharedName => &mut shared_name,
+        };
+        if f.wants() {
+            f.add(None, nets.names[n].clone());
+        } else {
+            f.count += 1;
+        }
+    }
+    let covered = |n: u32| {
+        matches!(
+            tag[n as usize],
+            NetClassKind::Annotated | NetClassKind::Joined
+        )
+    };
 
-    // The pins on the nets of the top module and on the annotated ones, in parallel by chunk.
+    // The pins on the nets of the design and on the covered ones, in parallel by chunk.
     let n_pins = d.pins.len() as usize;
     let chunk = sc_kernel::GRAIN;
     let counted = sc_kernel::map_range(n_pins.div_ceil(chunk), |c| {
@@ -1054,9 +1667,10 @@ pub fn annotate(
             let Some(net) = *d.pins.net.get(p) else {
                 continue;
             };
-            if let Ok(k) = top.nets.binary_search(&net) {
+            let k = nets.index[net.index()];
+            if k != NONE {
                 all += 1;
-                on += u64::from(annotated[k]);
+                on += u64::from(covered(k));
             }
         }
         (all, on)
@@ -1065,126 +1679,165 @@ pub fn annotate(
         .into_iter()
         .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
 
-    // The names of the entries, read again: the first of each class (and all, for the list).
-    let mut need: Vec<u32> = classes
-        .iter()
-        .chain(&flags)
-        .flat_map(|f| f.seq.iter().flatten().copied())
-        .collect();
-    need.sort_unstable();
-    need.dedup();
-    let mut file_names: HashMap<u32, String> = HashMap::new();
-    let mut list: Vec<String> = Vec::new();
-    if want_list {
-        // The class and net of every entry by position: under the scope from the records, the
-        // others are outside it.
-        // `entries` counts the entries the reader parsed, so it fits memory and `usize`.
-        let len = usize::try_from(entries).unwrap_or(0);
-        let mut by_seq: Vec<(Class, u32)> = vec![(Class::Outside, NONE); len];
-        for ((r, c), o) in recs.iter().zip(&final_class).zip(&outcomes) {
-            let net = if let Outcome::Net(n, ..) = o {
-                *n
-            } else {
-                NONE
-            };
-            by_seq[r.seq as usize] = (*c, net);
-        }
-        let mut at = 0_u32;
-        saif.walk_entries(|e| {
-            let (c, n) = by_seq[at as usize];
-            let net = top.names.get(n as usize).map_or("", String::as_str);
-            list.push(format!("entry\t{}\t{}\t{net}", e.file_name, c.name()));
-            at += 1;
-        });
-    }
-    if !need.is_empty() {
-        let mut at = 0_u32;
-        saif.walk_entries(|e| {
-            if need.binary_search(&at).is_ok() {
-                file_names.insert(at, e.file_name.to_owned());
-            }
-            at += 1;
-        });
-    }
-    let resolve = |f: &mut Fold| {
+    // The names of the entries: the first of each class, built from the tree of the file.
+    for f in classes.iter_mut().chain(flags.iter_mut()) {
         f.first = f
             .seq
             .iter()
             .zip(&f.detail)
-            .map(|(s, detail)| match s {
-                Some(s) => format!("{}{detail}", file_names.get(s).map_or("?", String::as_str)),
-                None => detail.clone(),
+            .map(|(s, detail)| {
+                format!(
+                    "{}{detail}",
+                    s.map_or_else(String::new, |s| file_name(&insts, s, divider))
+                )
             })
             .collect();
-    };
-    for f in classes.iter_mut().chain(flags.iter_mut()) {
-        resolve(f);
     }
-    resolve(&mut no_entry);
+    for f in [&mut joined, &mut unusable, &mut no_entry, &mut shared_name] {
+        f.first.clone_from(&f.detail);
+    }
+
+    // The list of every entry and net, in parallel by task and by chunk of nets.
+    let mut list: Vec<String> = Vec::new();
     if want_list {
-        let mut next = rows.iter().peekable();
-        for (n, name) in top.names.iter().enumerate() {
-            let n = u32::try_from(n).unwrap_or(u32::MAX);
-            let line = if let Some((_, m)) = next.next_if(|(k, _)| *k == n) {
-                format!(
-                    "net\t{name}\tannotated\t{}\t{}\t{}\t{}",
-                    m.density, m.prob, m.ig, m.tg
-                )
-            } else if owner[n as usize] == NONE {
-                format!("net\t{name}\tno_entry")
-            } else {
-                format!("net\t{name}\tunusable")
-            };
-            list.push(line);
-        }
+        let lines = sc_kernel::map_range(tasks.len(), |t| {
+            let t = &tasks[t];
+            let i = &insts[t.inst];
+            (t.start..t.end)
+                .map(|at| {
+                    let seq = i.seq0 + at;
+                    let o = &outs[seq];
+                    let net = if o.net == NONE {
+                        ""
+                    } else {
+                        nets.names[o.net as usize].as_str()
+                    };
+                    format!(
+                        "entry\t{}\t{}\t{net}",
+                        file_name(&insts, seq, divider),
+                        o.class.name()
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        list.extend(lines.into_iter().flatten());
+        let net_lines = sc_kernel::map_range(n_nets.div_ceil(chunk), |c| {
+            (c * chunk..((c + 1) * chunk).min(n_nets))
+                .map(|n| {
+                    let name = &nets.names[n];
+                    match tag[n] {
+                        NetClassKind::Annotated => {
+                            let m = &rows[ann_row[n] as usize].1;
+                            format!(
+                                "net\t{name}\tannotated\t{}\t{}\t{}\t{}\t{}",
+                                m.density,
+                                m.prob,
+                                m.ig,
+                                m.tg,
+                                duration_ns(m.txz, unit_fs)
+                            )
+                        }
+                        NetClassKind::Joined => format!("net\t{name}\tjoined"),
+                        NetClassKind::Unusable => format!("net\t{name}\tunusable"),
+                        NetClassKind::NoEntry => format!("net\t{name}\tno_entry"),
+                        NetClassKind::SharedName => format!("net\t{name}\tshared_name"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        list.extend(net_lines.into_iter().flatten());
     }
+
+    let row_list: Vec<Row> = sc_kernel::map_range(rows.len(), |k| {
+        let (n, m) = &rows[k];
+        Row {
+            net: nets.names[*n as usize].clone(),
+            density: m.density,
+            prob: m.prob,
+            ig: m.ig,
+            tg: m.tg,
+            txz: m.txz,
+        }
+    });
     let annotation = SaifAnnotation::new(
-        file,
-        scope,
-        saif.header.design.as_deref().unwrap_or(""),
-        duration,
-        unit_fs,
+        &AnnotationSource {
+            file,
+            scope,
+            design: saif.header.design.as_deref().unwrap_or(""),
+            fingerprint: &fingerprint(d, &nets),
+            duration,
+            unit_fs,
+            design_nets: n_nets as u64,
+        },
         &row_list,
     );
-    let n_annotated = row_list.len() as u64;
+    let report = Report {
+        entries: entries as u64,
+        classes,
+        flags,
+        nets: n_nets as u64,
+        annotated: row_list.len() as u64,
+        joined,
+        unusable,
+        no_entry,
+        shared_name,
+        pins,
+        annotated_pins,
+        ig_total,
+        tg_total,
+        txz_total_ns: txz_total,
+        duration_ns: dur_ns,
+    };
+    debug_assert!(report.adds_up(), "the counts of the SAIF match add up");
     Ok(Matched {
         annotation,
-        report: Report {
-            entries,
-            classes,
-            flags,
-            nets: top.nets.len() as u64,
-            annotated: n_annotated,
-            unusable,
-            no_entry,
-            pins,
-            annotated_pins,
-            ig_total,
-            tg_total,
-            duration_ns: dur_ns,
-        },
+        report,
         list,
     })
 }
 
-/// The refusal of a run whose annotated share of nets is below `min`.
+/// The refusal of a read that gives activity to no net or whose annotated share of the nets is
+/// below `min`, and the warning for a low share when there is no minimum.
 ///
 /// # Errors
-/// `PWR0045` when the share is below `min`.
-pub fn check_share(report: &Report, min: f64) -> Result<(), Diagnostic> {
-    if report.net_share() < min {
+/// `PWR0056` when no net is annotated, `PWR0045` when the share is below `min`.
+pub fn check_share(
+    report: &Report,
+    file: &str,
+    scope: &str,
+    min: Option<f64>,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    if report.annotated == 0 {
+        let under = report.entries - report.class(Class::Outside).count;
         return Err(Diagnostic::new(
-            SAIF_SHARE_LOW,
+            SAIF_NONE_ANNOTATED,
             format!(
-                "{} of {} nets ({:.1} percent) are annotated, below the minimum of {:.1} percent",
-                report.annotated,
-                report.nets,
-                100.0 * report.net_share(),
-                100.0 * min
+                "no entry of {file} gives activity to a net of the design at the scope \
+                 `{scope}`; the {under} entries under the scope by class: {}",
+                report.summary()
             ),
         ));
     }
-    Ok(())
+    let text = format!(
+        "{} of {} nets ({:.1} percent) are annotated",
+        report.covered(),
+        report.nets,
+        100.0 * report.net_share()
+    );
+    match min {
+        Some(min) if report.net_share() < min => Err(Diagnostic::new(
+            SAIF_SHARE_LOW,
+            format!("{text}, below the minimum of {:.1} percent", 100.0 * min),
+        )),
+        None if report.net_share() < 0.5 => Ok(Some(Diagnostic::new(
+            SAIF_LOW_SHARE,
+            format!(
+                "{text}, and no `min_annotated_share` was given; the other nets take \
+                 propagation from them"
+            ),
+        ))),
+        _ => Ok(None),
+    }
 }
 
 /// The note for rows of the annotation that no net of the design has.
@@ -1202,6 +1855,27 @@ pub fn stale_note(applied: &Applied) -> Option<Diagnostic> {
     })
 }
 
+/// The warning for a netlist that is not the one of the read.
+#[must_use]
+pub fn changed_note(applied: &Applied, ann: &SaifAnnotation) -> Option<Diagnostic> {
+    applied.changed.as_ref().map(|c| {
+        Diagnostic::new(
+            SAIF_CHANGED,
+            format!(
+                "the netlist changed since io.read_saif read {} at the scope `{}`: it had {} \
+                 nets and has {}, and {} names of the annotation are not nets any more; the \
+                 annotation names nets, so it may give activity to a net that is driven \
+                 differently now, and nets made since take propagation. Read the file again",
+                ann.file(),
+                ann.scope(),
+                c.nets_then,
+                c.nets_now,
+                applied.stale.count
+            ),
+        )
+    })
+}
+
 impl Report {
     /// The notes and warnings of the match, one for each class that has entries, in the order of
     /// the codes.
@@ -1212,33 +1886,33 @@ impl Report {
     )]
     pub fn notes(&self) -> Vec<Diagnostic> {
         use crate::codes::{
-            SAIF_ALL_UNKNOWN, SAIF_BAD_VALUE, SAIF_CELL_INTERNAL, SAIF_DUPLICATE, SAIF_DURATION,
-            SAIF_GLITCHES, SAIF_MATCHED, SAIF_NET_NOT_IN_FILE, SAIF_NO_NET, SAIF_NO_TC,
-            SAIF_OUTSIDE, SAIF_TC_NO_TIMES, SAIF_UNKNOWN_TIME, SAIF_UNUSED,
+            SAIF_ALL_UNKNOWN, SAIF_BAD_VALUE, SAIF_CELL_INTERNAL, SAIF_DUPLICATE,
+            SAIF_DUPLICATE_SAME, SAIF_DURATION, SAIF_GLITCHES, SAIF_INPUT_PIN, SAIF_JOINED,
+            SAIF_MATCHED, SAIF_NET_NOT_IN_FILE, SAIF_NO_NET, SAIF_NO_TC, SAIF_OUTSIDE,
+            SAIF_PIN_NO_NET, SAIF_SHARED_NAME, SAIF_TC_NO_TIMES, SAIF_UNKNOWN_TIME, SAIF_UNUSED,
         };
         let mut out = Vec::new();
-        let rules: Vec<String> = [
+        let matched_classes = [
             Class::Name,
             Class::Divider,
+            Class::Flat,
             Class::Escape,
             Class::BusBit,
             Class::Port,
-        ]
-        .iter()
-        .filter(|c| self.class(**c).count > 0)
-        .map(|c| {
-            format!(
-                "{} {}",
-                c.name().trim_start_matches("matched:"),
-                self.class(*c).shown()
-            )
-        })
-        .collect();
-        let matched: u64 = Class::ALL
+            Class::DriverPin,
+        ];
+        let rules: Vec<String> = matched_classes
             .iter()
-            .filter(|c| c.is_matched())
-            .map(|c| self.class(*c).count)
-            .sum();
+            .filter(|c| self.class(**c).count > 0)
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c.name().trim_start_matches("matched:"),
+                    self.class(*c).shown()
+                )
+            })
+            .collect();
+        let matched: u64 = matched_classes.iter().map(|c| self.class(*c).count).sum();
         if !rules.is_empty() {
             out.push(Diagnostic::new(
                 SAIF_MATCHED,
@@ -1275,12 +1949,27 @@ impl Report {
         line(
             SAIF_CELL_INTERNAL,
             Class::CellInternal,
-            "are cell internals or instance pins and are left out",
+            "are names inside a cell of the netlist that are no pin of it and are left out",
+        );
+        line(
+            SAIF_INPUT_PIN,
+            Class::InputPin,
+            "name an input pin of a cell of the netlist and are left out",
+        );
+        line(
+            SAIF_PIN_NO_NET,
+            Class::PinNoNet,
+            "name an output pin of a cell of the netlist that drives no net and are left out",
         );
         line(
             SAIF_DUPLICATE,
-            Class::Duplicate,
-            "reach a net that an earlier entry owns (the first entry of the file wins) and are left out",
+            Class::DuplicateDiff,
+            "reach a net that an earlier usable entry owns (the first usable entry of the walk wins) with other values and are left out",
+        );
+        line(
+            SAIF_DUPLICATE_SAME,
+            Class::DuplicateSame,
+            "reach a net that an earlier usable entry owns with the same values and are left out",
         );
         line(
             SAIF_TC_NO_TIMES,
@@ -1303,26 +1992,43 @@ impl Report {
             Class::BadValue,
             "have a negative or not finite value and are not used",
         );
-        if self.no_entry.count > 0 {
-            out.push(Diagnostic::new(
-                SAIF_NET_NOT_IN_FILE,
-                format!(
-                    "{} of {} nets have no entry in the file and take propagation from the \
-                     annotated nets; the first: {}",
-                    self.no_entry.count,
-                    self.nets,
-                    self.no_entry.first.join(", ")
-                ),
-            ));
-        }
+        let nets = |code, f: &Fold, what: &str| {
+            (f.count > 0).then(|| {
+                Diagnostic::new(
+                    code,
+                    format!(
+                        "{} of {} nets {what}; the first: {}",
+                        f.count,
+                        self.nets,
+                        f.first.join(", ")
+                    ),
+                )
+            })
+        };
+        out.extend(nets(
+            SAIF_NET_NOT_IN_FILE,
+            &self.no_entry,
+            "have no entry in the file and take propagation from the annotated nets",
+        ));
+        out.extend(nets(
+            SAIF_SHARED_NAME,
+            &self.shared_name,
+            "have the name of an earlier net, so no entry can be given to them",
+        ));
+        out.extend(nets(
+            SAIF_JOINED,
+            &self.joined,
+            "have no entry of their own and take the activity of the annotated net a module boundary joins them to",
+        ));
         let unknown = self.flag(Flag::UnknownTime);
         if unknown.count > 0 {
             out.push(Diagnostic::new(
                 SAIF_UNKNOWN_TIME,
                 format!(
-                    "{} used entries have time at X or Z, which the probability leaves out; \
-                     the first: {}",
+                    "{} used entries have time at X or Z, which the probability leaves out \
+                     ({:.6} ns in all); the first: {}",
                     unknown.count,
+                    self.txz_total_ns,
                     unknown.first.join(", ")
                 ),
             ));
@@ -1438,12 +2144,38 @@ mod tests {
             tg: 2.0,
             txz: 3.0,
         }];
-        let a = SaifAnnotation::new("f.saif", "tb/top", "top", 10.0, 1_000_000, &rows);
+        let a = SaifAnnotation::new(
+            &AnnotationSource {
+                file: "f.saif",
+                scope: "tb/top",
+                design: "top",
+                fingerprint: "ab12",
+                duration: 10.0,
+                unit_fs: 1_000_000,
+                design_nets: 7,
+            },
+            &rows,
+        );
         assert_eq!(
-            (a.file(), a.scope(), a.design()),
-            ("f.saif", "tb/top", "top")
+            (a.file(), a.scope(), a.design(), a.fingerprint()),
+            ("f.saif", "tb/top", "top", "ab12")
         );
         assert_eq!(a.duration_ns(), 10.0);
+        assert_eq!(a.design_nets(), 7);
         assert_eq!(a.row(0), rows[0]);
+    }
+
+    #[test]
+    fn sorted_keys_give_the_first_of_a_run_and_flag_the_repeats() {
+        let names = ["b", "a", "b", "c", "a", "b"].map(String::from);
+        let k = Keys::of(&names);
+        assert_eq!(k.get("a"), Some(1));
+        assert_eq!(k.get("b"), Some(0));
+        assert_eq!(k.get("c"), Some(3));
+        assert_eq!(k.get("d"), None);
+        assert_eq!(
+            k.repeats(names.len()),
+            [false, false, true, false, true, true]
+        );
     }
 }

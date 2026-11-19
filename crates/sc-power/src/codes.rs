@@ -112,6 +112,28 @@ pub const SAIF_IN_USE: Code = Code::note("PWR0050");
 pub const SAIF_LIST_OUT: Code = Code::error("PWR0051");
 /// Minimum annotated share not valid.
 pub const SAIF_BAD_SHARE: Code = Code::error("PWR0052");
+/// SAIF entries that repeat the values of the entry that owns a net.
+pub const SAIF_DUPLICATE_SAME: Code = Code::note("PWR0053");
+/// SAIF entries that name an input pin of a cell of the netlist.
+pub const SAIF_INPUT_PIN: Code = Code::note("PWR0054");
+/// SAIF entries that name an output pin of a cell that drives no net.
+pub const SAIF_PIN_NO_NET: Code = Code::note("PWR0055");
+/// A SAIF file that gives activity to no net.
+pub const SAIF_NONE_ANNOTATED: Code = Code::error("PWR0056");
+/// A SAIF file that annotates less than half of the nets, with no minimum asked for.
+pub const SAIF_LOW_SHARE: Code = Code::warning("PWR0057");
+/// A module of the design is reached twice, so its nets have no one name.
+pub const SAIF_SHARED_MODULE: Code = Code::error("PWR0058");
+/// Nets of the design that share one name.
+pub const SAIF_SHARED_NAME: Code = Code::note("PWR0059");
+/// Nets with no entry that a module boundary joins to an annotated net.
+pub const SAIF_JOINED: Code = Code::note("PWR0060");
+/// The netlist changed since `io.read_saif`.
+pub const SAIF_CHANGED: Code = Code::warning("PWR0061");
+/// The density of an annotated clock net differs from the clock of the constraints.
+pub const SAIF_CLOCK_MISMATCH: Code = Code::warning("PWR0062");
+/// Two annotated nets of one flat net have different values.
+pub const SAIF_ALIAS_CONFLICT: Code = Code::warning("PWR0063");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -207,8 +229,8 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The run takes one density and one probability for every net, with no \
                       propagation through the cells: a uniform activity. Nets of the clock \
                       network keep the activity of the fastest clock that reaches them, a \
-                      net that is a constant stays one, and a net with a user value keeps \
-                      it. The message gives the density, the probability and the number of \
+                      net that is a constant stays one, a net with a user value keeps it, \
+                      and a net whose activity a SAIF file gave keeps it. The message gives the density, the probability and the number of \
                       nets whose source is the uniform activity. Severity: note.",
     },
     CodeInfo {
@@ -374,7 +396,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_MATCHED,
         summary: "Entries of a SAIF file matched to nets",
-        explanation: "`io.read_saif` matched entries of the SAIF file to nets of the netlist, each by the first rule that found its net: `name` (the name as the netlist writes it), `divider` (the same name with the divider of the file replaced), `escape` (the name once its escapes are removed), `bus_bit` (`base[index]` as bit `index` of the bus `base`) or `port` (a `PORT` entry of the scope instance, to the net of the port of that name). The message gives the number of entries of each rule and the first names with the net each gave activity to. Entries that are matched but not used have their own codes (`PWR0036` to `PWR0041`). Severity: note.",
+        explanation: "`io.read_saif` matched entries of the SAIF file to nets of the netlist, each by the first rule that found its net, tried in this order: `name` (the name as the netlist writes it), `divider` (the same name with the divider of the file replaced), `flat` (an entry of an instance whose name the netlist keeps as one name with a `/`), `escape` (the name once its escapes are removed), `bus_bit` (`base[index]` as bit `index` of the bus `base`), `port` (a `PORT` entry of the scope instance or of a module instance below it, to the net of the port of that name) or `driver_pin` (an entry that names an output pin of a cell of the netlist, to the net the pin drives). The label of an entry that two rules would match is the first rule in that order that its spelling needs. The message gives the number of entries of each rule and the first names with the net each gave activity to. Entries that are matched but not used have their own codes (`PWR0036` to `PWR0041`, `PWR0053`). Severity: note.",
     },
     CodeInfo {
         code: SAIF_OUTSIDE,
@@ -389,17 +411,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_CELL_INTERNAL,
         summary: "SAIF entries that are cell internals or instance pins",
-        explanation: "Entries of the SAIF file are `PORT` entries of an instance below the scope (the pins of a cell or a block), or nets of an instance that is an instance of the netlist (the inside of a cell). The netlist has no net of this kind; the net a pin sits on has its own entry. The message gives the number of entries and the first names. Severity: note.",
+        explanation: "Entries of the SAIF file are in an instance that is a library cell of the netlist, and their name is no pin of that cell: the inside of the cell. The netlist has no net of this kind. Entries for the pins of a cell have their own codes (`PWR0031` for an output pin, `PWR0054` for an input pin, `PWR0055` for an output pin with no net). The message gives the number of entries and the first names. Severity: note.",
     },
     CodeInfo {
         code: SAIF_NET_NOT_IN_FILE,
         summary: "Nets without a SAIF entry",
-        explanation: "Nets of the top module have no entry in the SAIF file under the scope, so they take their activity from the propagation, seeded with the annotated nets, and their source is `propagated` (or `default` for an input port or `clock` for a clock net). The message gives the number of nets and the first names. Severity: note.",
+        explanation: "Nets of the design have no entry in the SAIF file under the scope, so they take their activity from the propagation, seeded with the annotated nets, and their source is `propagated` (or `default` for an input port or `clock` for a clock net). The message gives the number of nets and the first names. Severity: note.",
     },
     CodeInfo {
         code: SAIF_DUPLICATE,
         summary: "SAIF entries for a net that another entry owns",
-        explanation: "More than one entry of the SAIF file reaches the same net (by name, by another rule, or as a port and a net). The first entry in the file owns the net, even when its values are not used; the later entries are left out. The message gives the number of entries and the first names with the net. Severity: warning.",
+        explanation: "More than one usable entry of the SAIF file reaches the same net (by name, by another rule, or as a port and a net) and they give different values. The first usable entry in the order of the walk owns the net (the nets of an instance, then its ports, then the instances below it); the later entries are left out. An entry that is not usable never owns a net. The message gives the number of entries and the first names with the net and the two densities. Duplicates with the same values are `PWR0053`. Severity: warning.",
     },
     CodeInfo {
         code: SAIF_TC_NO_TIMES,
@@ -424,7 +446,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_BAD_VALUE,
         summary: "SAIF entries with a negative or not finite value",
-        explanation: "An entry of the SAIF file has a time or count that is negative or not finite. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
+        explanation: "An entry of the SAIF file has a time or count that is negative or not finite. The reader refuses such a value in a file (`SAF0107`), so this arises only from a model built in code and not from a file. The entry is not used and its net takes propagation. The message gives the number of entries and the first names. Severity: warning.",
     },
     CodeInfo {
         code: SAIF_UNKNOWN_TIME,
@@ -444,12 +466,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_SHARE_LOW,
         summary: "Annotated share of nets below the minimum",
-        explanation: "The share of the nets of the top module that the SAIF file annotates is below `min_annotated_share` of `io.read_saif`, so the step fails and stores nothing. The message gives the counts. Check the scope and the names, or lower the minimum. Severity: error.",
+        explanation: "The share of the nets of the design (every net of every module below the top, with its hierarchical name) that the SAIF file annotates is below `min_annotated_share` of `io.read_saif`, so the step fails and stores nothing. A net that a module boundary joins to an annotated net counts as annotated. The message gives the counts. Check the scope and the names, or lower the minimum. Severity: error.",
     },
     CodeInfo {
         code: SAIF_NO_DURATION,
         summary: "SAIF file without a usable duration",
-        explanation: "The header of the SAIF file has no `DURATION`, or it is not above 0, so no toggle count can become a density. Nothing is stored. Severity: error.",
+        explanation: "The `DURATION` of the header of the SAIF file is 0 or not finite, so no toggle count can become a density. A header with no `DURATION` is refused by the reader (`SAF0105`). Nothing is stored. Severity: error.",
     },
     CodeInfo {
         code: SAIF_NOT_BACKWARD,
@@ -464,7 +486,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_STALE,
         summary: "SAIF annotation names nets the design does not have",
-        explanation: "The annotation stored by `io.read_saif` names nets by their names. The netlist changed since the read and some of the names are not nets of the top module any more, so those entries give nothing. The message gives the number of names and the first. Read the SAIF file again. Severity: warning.",
+        explanation: "The annotation stored by `io.read_saif` names nets by their names. The netlist changed since the read and some of the names are not nets of the design any more, so those entries give nothing. The message gives the number of names and the first. The change itself is `PWR0061`. Read the SAIF file again. Severity: warning.",
     },
     CodeInfo {
         code: SAIF_IN_USE,
@@ -480,6 +502,61 @@ pub const CODES: &[CodeInfo] = &[
         code: SAIF_BAD_SHARE,
         summary: "Minimum annotated share not valid",
         explanation: "`min_annotated_share` of `io.read_saif` is not a number from 0 to 1. The message gives the value. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_DUPLICATE_SAME,
+        summary: "SAIF entries that repeat the values of the owner of a net",
+        explanation: "More than one usable entry of the SAIF file reaches the same net and they give the same density and probability, as a writer does that lists a port as a net and as a port. The first usable entry owns the net; the later entries are left out and change nothing. Different values are `PWR0036`. The message gives the number of entries and the first names with the net. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_INPUT_PIN,
+        summary: "SAIF entries for an input pin of a cell",
+        explanation: "Entries of the SAIF file name an input pin of a library cell of the netlist, as a file does that gives the activity on the pins of every cell. They are left out: the net of an input pin is the net its driver drives, and the entry of the driver pin (or of the net) gives its activity. The message gives the number of entries and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_PIN_NO_NET,
+        summary: "SAIF entries for an output pin that drives no net",
+        explanation: "Entries of the SAIF file name an output pin of a library cell of the netlist that is connected to no net, so the activity has no net to go to. They are left out. The message gives the number of entries and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_NONE_ANNOTATED,
+        summary: "SAIF file that gives activity to no net",
+        explanation: "No entry of the SAIF file under the scope gives usable activity to a net of the netlist, so the step fails and stores nothing. The message gives the entries under the scope by class, with the first names of each. A wrong scope or names the rules do not match are the usual causes. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_LOW_SHARE,
+        summary: "SAIF file that annotates less than half of the nets",
+        explanation: "Less than half of the nets of the design are annotated by the SAIF file (a net that a module boundary joins to an annotated net counts as annotated) and `min_annotated_share` was not given, so the step succeeds and the report says so. The rest takes propagation. Give `min_annotated_share` to make a low share an error. The message gives the counts. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_SHARED_MODULE,
+        summary: "A module of the design is reached more than once",
+        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the SAIF file cannot be matched to them. Run `design.uniquify` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: SAIF_SHARED_NAME,
+        summary: "Nets of the design that share a name",
+        explanation: "Two or more nets of the design have the same hierarchical name (an escaped scalar `x[1]` and the bit 1 of the bus `x`, or a net of a module and a net with the same flat name). A SAIF file names them alike, so only the first net in design order can take an entry; the others are not matched. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_JOINED,
+        summary: "Nets with no entry joined to an annotated net",
+        explanation: "Nets of the design have no entry of their own in the SAIF file, but a module boundary joins them to a net that is annotated (a pin of a module instance and the port of its module are one net). They take the activity of that net. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SAIF_CHANGED,
+        summary: "The netlist changed since the SAIF file was read",
+        explanation: "The fingerprint of the netlist (the names of the nets and the connection of every pin) that `io.read_saif` stored differs from the one of the netlist now, so the annotation, which names nets, may give activity to a net that is driven differently, and nets created since have no entry. The message gives the number of nets then and now and the number of names that are no nets any more (`PWR0049`). Read the SAIF file again. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_CLOCK_MISMATCH,
+        summary: "Annotated clock net with a density other than its clock",
+        explanation: "A net that is the source of a clock of the constraints is annotated by a SAIF file, and its density differs from `2 / period` of that clock by more than 10 percent. The annotated value is used, as for every net, but the simulation then ran at another clock than the constraints, and the nets with no entry, the input defaults and the slews use the constraints. The message gives the clock, the measured and the constraint density and their ratio. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_ALIAS_CONFLICT,
+        summary: "Annotated nets of one flat net with different values",
+        explanation: "Two annotated nets that a module boundary or an assignment joins into one flat net have different densities or probabilities. The one with the higher net ID is used. The message gives the number of flat nets and the first names. Severity: warning.",
     },
 ];
 
@@ -499,9 +576,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0052 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 51);
-        for n in (1..=52).filter(|&n| n != 20) {
+        // PWR0001 to PWR0063 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 62);
+        for n in (1..=63).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"
