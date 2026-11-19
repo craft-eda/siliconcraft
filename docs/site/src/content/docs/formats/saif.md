@@ -50,6 +50,15 @@ All values are IEEE double-precision numbers (I.2.4) and are not negative. A tim
 
 Glitches are counted by edges, not by pulses (note of I.3.5.3). The toggle rate of an entry is `TC` over `DURATION`, and the share of time at 1 is `T1` over `DURATION`, both in time-scale units. A count above 2^53 is rounded to the nearest double.
 
+## Conditional forms
+
+The state and path forms of a port say which part of the activity belongs to which state of the cell, so a power annotation reads them as follows.
+
+- `COND` items are priority-encoded. An item applies to the states where its condition holds and no earlier condition holds, and `COND_DEFAULT` applies to the states where no condition holds (I.3.6, I.3.7, I.3.9). The model keeps the items in file order, which is the order of priority.
+- `RISE` and `FALL` split the toggle count of an item: `RISE` counts the 0 to 1 transitions and `FALL` the 1 to 0 transitions (I.3.7).
+- The state of a transition is the cell state immediately before it. For a transition of an output pin it is the state immediately before the input transition that causes it, not the state before the output transition (I.3.7).
+- `IOPATH` gives the toggles caused by the listed input pins, and `IOPATH_DEFAULT` those caused by the cell inputs that no `IOPATH` of the construct lists (I.3.8). A state- and path-dependent port puts such a path construct in each `COND` item and is priority-encoded like the state-dependent form (I.3.9).
+
 ## Reading of the annex
 
 The annex uses four terms without a rule. The reader reads each as follows.
@@ -66,7 +75,7 @@ The reader accepts these forms that the grammar does not have, each with one cou
 | Form | Note |
 |---|---|
 | header items in another order than Syntaxes 2, 24 and 40 | `SAF0126` |
-| `NET`, `PORT` or `LEAKAGE` after a nested instance (Syntax 22 puts them before) | `SAF0127` |
+| `NET`, `PORT` or `LEAKAGE` after a nested instance (Syntax 22 puts them before), and `PORT` or `NET` after a nested RTL declaration (Syntax 50) | `SAF0127` |
 | a `VIRTUAL_INSTANCE` with no `PORT` or more than one (Syntax 22 has one) | `SAF0128` |
 | a `NET`, `PORT` or `LEAKAGE` with no entry (Syntaxes 19, 20, 21), or a module `PORT` with no name (Syntax 37) | `SAF0129` |
 | the port list `(PORT (A ...) (B ...))` of the example of I.4.8 (Syntax 37 is `(PORT A ...)`) | `SAF0130` |
@@ -115,7 +124,7 @@ A bus bit is a trailing `[number]` of the last segment. It is written plain (`d[
 - A name that occurs more than once in the nets of one instance, or in its ports, is kept and reported once, with the count and the first names (`SAF0118`). Two spellings are one name when their escapes removed are equal: `a\[3\]` and `a[3]`.
 - Instances nest to at most 256 levels, and the parentheses and `!` of a conditional expression to 128 (`SAF0115`). The length of an operator chain is not limited.
 - A file with more than 100 errors stops after the hundredth (`SAF0116`). The reader never panics on file content, and no number in the file sizes a buffer.
-- The result is the same on every run. The model holds the entries and nothing else; the memory is the text, which the caller holds, plus the model. A net is a record of 96 bytes and a port one of 144 bytes, each with its name, and an operand of a condition is 32 bytes with its name. The measured cost is on the [SAIF reader](/design/formats-and-io/saif/) page.
+- The result is the same on every run. The model holds the entries and nothing else; the memory is the text, which the caller holds, plus the model. A net is a record of 96 bytes and a port one of 144 bytes, each with its name, and an operand of a condition is 32 bytes with its name. The lists of an instance, of an RTL declaration and of a library are shrunk to their length at the end of their construct, so the model holds no spare capacity there. The measured cost is on the [SAIF reader](/design/formats-and-io/saif/) page.
 
 ## Coverage
 
