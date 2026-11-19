@@ -317,6 +317,12 @@ fn rounds_rebuild_nothing() {
 /// `g0 = nand2_1(a, b)` drives `n` inverters `s<k>` (not gates: they are the sinks of the
 /// region) that drive the outputs `y<k>`, with the output delay `delay`.
 fn fanout_ctx(n: usize, nand: &str, period: f64) -> Ctx {
+    fanout_named(n, nand, period, "s")
+}
+
+/// As [`fanout_ctx`] with the sink inverters named `<sink>0`, `<sink>1` and so on: a name of
+/// the form `g<k>` makes them gates of the regions.
+fn fanout_named(n: usize, nand: &str, period: f64, sink: &str) -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, None);
     let libs = sky130();
@@ -346,7 +352,12 @@ fn fanout_ctx(n: usize, nand: &str, period: f64) -> Ctx {
     put(&mut t, "g0", nand, &[("A", a), ("B", b), ("Y", m)]);
     for k in 0..n {
         let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
-        put(&mut t, &format!("s{k}"), "inv_4", &[("A", m), ("Y", y)]);
+        put(
+            &mut t,
+            &format!("{sink}{k}"),
+            "inv_4",
+            &[("A", m), ("Y", y)],
+        );
     }
     let sdc = format!(
         "set_units -time ps -capacitance fF\ncreate_clock -name v -period {period}\nset_input_delay 0 -clock v [get_ports {{a b}}]\nset_output_delay 0 -clock v [get_ports y*]\nset_load 1 [get_ports y*]\n"
@@ -901,4 +912,24 @@ fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
         "one half adder is back, the other stays split: {out}"
     );
     assert!(num(&area["area_delta_um2"]) < 0.0, "{out}");
+}
+
+#[test]
+fn a_region_with_two_nets_of_one_function_is_remapped_not_left() {
+    // Two inverters on the net `m` drive `y0` and `y1`: one function on two nets, as a cover
+    // leaves duplicate logic. The region is read and remapped, and no region is reported as
+    // unreadable (`SYN0430`).
+    let slack = m1_wns(&fanout_named(2, "nand2_1", 1000.0, "g1"));
+    let tight = 1000.0 - slack - 5.0;
+    let mut c = fanout_named(2, "nand2_1", tight, "g1");
+    assert!(m1_wns(&c) < 0.0);
+    let out = remap(&mut c);
+    let seen = codes(&mut c);
+    assert!(!seen.iter().any(|x| x == "SYN0430"), "{seen:?}");
+    // The region of the gate and both inverters is covered and spliced (whether the round
+    // gains is not the point), instead of the rounds ending with `OPT0085`.
+    assert!(!seen.iter().any(|x| x == "OPT0085"), "{seen:?}");
+    let first = &out["rounds"][0];
+    assert_eq!(first["regions"], 1, "{out}");
+    assert_eq!(first["replaced"], 3, "{out}");
 }

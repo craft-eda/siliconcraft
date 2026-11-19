@@ -153,7 +153,7 @@ pub const SYN0418: Code = Code::note("SYN0418");
 pub const SYN0428: Code = Code::error("SYN0428");
 /// A region and its remap compute different functions on a random pattern.
 pub const SYN0429: Code = Code::error("SYN0429");
-/// A region that cannot be read as separate nets, and is left as it is.
+/// A region with a gate of constant function, which is left as it is.
 pub const SYN0430: Code = Code::warning("SYN0430");
 /// A region whose cover drives an output with a buffer, and no usable buffer exists.
 pub const SYN0431: Code = Code::warning("SYN0431");
@@ -781,8 +781,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0430,
-        summary: "a region that cannot be read as separate nets is left as it is",
-        explanation: "A scoped map reads each gate of a region from its Liberty function. Two nets of the region would carry the same literal, or the function of a gate is a constant or the value of a leaf net, so a net would have no logic of its own to replace. The region is not remapped and its gates stay. The message names the net and the instance. Severity: warning.",
+        summary: "a region with a gate of constant function is left as it is",
+        explanation: "A scoped map reads each gate of a region from its Liberty function. The function of a gate is a constant, so its net would have no logic of its own to replace. Nets that compute the same function are no case of this code: each keeps its own node. The region is not remapped and its gates stay. The message names the net and the instance. Severity: warning.",
     },
     CodeInfo {
         code: SYN0419,

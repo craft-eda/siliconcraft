@@ -646,7 +646,7 @@ struct Want<'a> {
 /// # Errors
 /// `SYN0428` for an instance in `gates` that is not a gate of `module`; `SYN0515` for an input
 /// pin of a gate that is not connected; `SYN0517` for a loop among the gates; `SYN0521` for a
-/// pin a master lacks; `SYN0430` (a warning) for a region whose nets cannot be told apart.
+/// pin a master lacks; `SYN0430` (a warning) for a gate whose function is a constant.
 pub fn import_region(
     d: &Design,
     view: &NetView,
@@ -844,7 +844,7 @@ fn import_inner(
     }
     let mut root_rows: Vec<(Lit, InstId, NetId)> = Vec::new();
     for (&n, &(gi, _)) in &driven {
-        let l = lit[&n];
+        let mut l = lit[&n];
         let unread = |why: &str| {
             Diagnostic::new(
                 SYN0430,
@@ -859,10 +859,13 @@ fn import_inner(
             if !after {
                 return Err(unread("is a constant"));
             }
-        } else if nets_rows.insert(l.raw(), NetId::new(n)).is_some() && !after {
-            return Err(unread(
-                "carries a literal that another net of the region carries",
-            ));
+        } else if nets_rows.contains_key(&l.raw()) && !after {
+            // The same function as a leaf or another root: the net gets a node of its own, so
+            // the nets stay apart as the netlist has them (readers inside still read `l`).
+            l = ir.and(bm, l, l, d.insts.dp_region_of(gs[gi].0))?;
+            nets_rows.insert(l.raw(), NetId::new(n));
+        } else {
+            nets_rows.insert(l.raw(), NetId::new(n));
         }
         root_rows.push((l, gs[gi].0, NetId::new(n)));
     }

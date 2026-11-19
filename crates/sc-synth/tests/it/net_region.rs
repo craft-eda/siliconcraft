@@ -1206,3 +1206,72 @@ fn a_splice_without_a_usable_buffer_refuses_a_cover_that_needs_one_and_changes_n
     assert_eq!(snap.design.insts.len(), before);
     assert!(snap.design.nets.is_alive(z));
 }
+
+// ---- B5: two nets of one region that compute the same function ---------------------------------
+
+/// `one_and` (`y = a & b`) with two inverters on `y` (nets `z1` and `z2`: one literal, two
+/// nets), both read by a cell that the RTL instantiates, outside the region. Returns the region
+/// gates and the nets `z1` and `z2`.
+fn duplicated() -> (Db, Vec<InstId>, NetId, NetId) {
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let d = &snap.design;
+    let gates = region_gates(d, m, &none()).unwrap();
+    let and = gates[0].inst;
+    let y = net_by_name(d, "y");
+    let mut t = db.begin();
+    let mut region = vec![and];
+    let mut zs = Vec::new();
+    for (k, name) in ["z1", "z2"].into_iter().enumerate() {
+        let z = t.add_net(name, m).unwrap();
+        let g = t
+            .add_inst(
+                &format!("g{}", 700 + k),
+                m,
+                MasterRef::LibCell(cell("inv_1")),
+            )
+            .unwrap();
+        for (pin, n) in [("A", y), ("Y", z)] {
+            let p = t.add_pin(g, pin).unwrap();
+            t.connect(p, Some(n)).unwrap();
+        }
+        region.push(g);
+        zs.push(z);
+    }
+    let w = t.add_net("w", m).unwrap();
+    let keep = t
+        .add_inst("u_keep", m, MasterRef::LibCell(cell("and2_1")))
+        .unwrap();
+    for (pin, n) in [("A", zs[0]), ("B", zs[1]), ("X", w)] {
+        let p = t.add_pin(keep, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("duplicated");
+    (db, region, zs[0], zs[1])
+}
+
+#[test]
+fn two_nets_with_one_function_are_read_apart_and_both_stay_driven() {
+    let (mut db, gates, z1, z2) = duplicated();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), top(d), &gates)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    assert!(r.output_nets.contains(&z1) && r.output_nets.contains(&z2));
+    assert_eq!(r.region.gates.len(), 3);
+    let (created, after) = remap(&mut db, &r, true);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    let d = &snap.design;
+    for n in [z1, z2] {
+        assert!(d.nets.is_alive(n));
+        assert!(
+            created
+                .iter()
+                .any(|&i| pin_net(d, i, "X").or(pin_net(d, i, "Y")) == Some(n)),
+            "net {} has no driver",
+            net_name(d, n)
+        );
+    }
+}
