@@ -71,12 +71,14 @@
 //! depends on the costs only). Serial: the combination (a few additions per task) and the copy
 //! of the lists of instances into the one list of the report (32 bytes per instance: a memory
 //! copy, as large as the output itself and small beside the evaluation of the instances, which
-//! it follows); the voltage check is parallel.
+//! it follows); the voltage check is parallel. The slews of the design-rule check are made in
+//! parallel by level (`Timer::untimed_slews_ready`, which states its serial parts) and only the pins
+//! no launch reaches cost evaluations.
 //!
 //! Memory: for the run, the pin table (12 bytes per cell pin of the design, as a CSR by
 //! instance), the late slews of the design-rule check (16 bytes per vertex of the timer), the
 //! slews of the clock network (24 bytes per pin of it) and the list of instances and their costs
-//! (8 bytes per instance). Temporary: the pairs of instance and pin while the table is built
+//! (8 bytes per instance), the library cell of each instance (4 bytes). Temporary: the pairs of instance and pin while the table is built
 //! (16 bytes per cell pin, dropped before the tasks run). Per library cell one record (its rows
 //! at most 4096 entries per condition set). The result per instance (an `(InstId, InstPower)`,
 //! 32 bytes) is held in its task until the combination, and per task a few vectors of at most
@@ -1165,13 +1167,16 @@ pub fn analyse(
     drop(cell_vertices);
     let pins = sc_kernel::csr_from_pairs(design.insts.name.len() as usize, &pairs)?;
     drop(pairs);
-    let cell_of = |inst: u32| -> usize {
-        let v = pins.row(inst as usize)[0].1;
-        timer
-            .vertex_info(VertexId(v))
-            .cell
-            .map_or(0, LibCellId::index)
-    };
+    // The library cell of each instance with pins (a lookup of the timer once per instance).
+    let cell_ids: Vec<u32> = sc_kernel::map_range(design.insts.name.len() as usize, |i| {
+        pins.row(i).first().map_or(NONE, |p| {
+            id(timer
+                .vertex_info(VertexId(p.1))
+                .cell
+                .map_or(0, LibCellId::index))
+        })
+    });
+    let cell_of = |inst: u32| -> usize { cell_ids[inst as usize] as usize };
     // Instances of cells without Liberty (fill and tap cells) have no power data: they are
     // counted in one note and left out of the groups and of the voltage check.
     let n_all = design.insts.name.len() as usize;
