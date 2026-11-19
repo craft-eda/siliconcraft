@@ -21,6 +21,14 @@
 //! move gains from the step between the two regimes and a path through the net never speeds up
 //! as its load grows. The price is a pessimistic slew for a large tree. An arc without a fit
 //! reads its tables, as in estimate mode, and a fixed-delay library gives its delay.
+//!
+//! A flop arc (clock edge, clear, preset) has the clock pin as its gain unit, which says
+//! nothing about its drive, so it has no tree of its own: it reads its own tables, as correlate
+//! mode does, and where a tree is faster (the load is above `h` times the input capacitance of
+//! the largest buffer of the family of the reference buffer, `GainModel::root_cap_ff`) it takes
+//! the tree: the table at that load of the root and the stages after it. The regime is chosen
+//! by the delay alone; in the tree regime the slew is the largest of the stage slew, the slew
+//! of the root and the table slew at the crossover load (`flop_arc`).
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
@@ -55,6 +63,10 @@ pub struct GainModel {
     pub buffer: String,
     /// One stage of the reference buffer by output edge (`Rf` index).
     pub stage: [BufferStage; 2],
+    /// The input capacitance of the largest cell of the sizing family of the reference buffer
+    /// in fF: the root of the tree of a flop output, which has no sizing family on its clock
+    /// pin. 0 when the library has none.
+    pub root_cap_ff: f64,
 }
 
 impl GainModel {
@@ -166,10 +178,17 @@ pub fn gain_model(libs: &LibSet, packed: &PackedLib, target: f64, buffer: LibCel
             }
         }
     }
+    let root_cap_ff = packed
+        .arcs_of(buffer)
+        .iter()
+        .filter(|a| a.kind == ArcKind::Combinational)
+        .map(|a| a.family_cap_ff.max(a.from_cap_ff))
+        .fold(0.0, f64::max);
     GainModel {
         target,
         buffer: libs.master(buffer).name.clone(),
         stage,
+        root_cap_ff,
     }
 }
 
@@ -204,7 +223,17 @@ impl Gain {
         } else {
             0.0
         };
-        if let Some(g) = tree {
+        let flop = matches!(
+            a.kind,
+            ArcKind::RisingEdge | ArcKind::FallingEdge | ArcKind::Clear | ArcKind::Preset
+        );
+        if let Some(g) = tree
+            && flop
+            && let Some(r) = flop_arc(lib, a, in_slew, load_ff, out, g)
+        {
+            return Some(r);
+        }
+        if let Some(g) = tree.filter(|_| !flop) {
             // A net is a tree only when sizing cannot reach the target gain: the load is above
             // the target times the gain unit of the largest cell of the family of the driver.
             let h_tree = if a.family_cap_ff > 0.0 {
@@ -264,6 +293,59 @@ impl Gain {
     }
 }
 
+/// A flop arc in gain mode: its table, the one of correlate mode, as the fit would extrapolate
+/// its plane past the sampled gains and the clock pin is no unit of gain. A load above the root
+/// of a tree (the largest buffer of the reference family at the target gain) may be buffered,
+/// which costs the table at the load of the root and the stages after it. The regime is chosen
+/// by the delay alone: the flop takes the faster of the table and the tree, so it is never
+/// slower than its table and a net of many sinks is a tree. In the tree regime the slew is the
+/// largest of the stage slew, the slew of the root and the table slew at the crossover load,
+/// the load at which the table has the delay of the tree (found by bisection on the table,
+/// whose delay does not fall with the load), so the slew belongs to the delay and is not mixed
+/// from the other regime. `None` for an arc without its tables.
+#[allow(clippy::many_single_char_names, reason = "the names of the bisection")]
+fn flop_arc(
+    lib: &PackedLib,
+    a: &ArcRec,
+    in_slew: f64,
+    load_ff: f64,
+    out: Rf,
+    g: &GainModel,
+) -> Option<ArcOut> {
+    let direct = table_arc(lib, a, in_slew, load_ff, out)?;
+    let n = if g.root_cap_ff > 0.0 {
+        g.buffer_stages(load_ff / g.root_cap_ff)
+    } else {
+        0
+    };
+    let mut r = direct;
+    if n > 0
+        && let Some(root) = table_arc(lib, a, in_slew, g.target * g.root_cap_ff, out)
+    {
+        let stage = g.stage[out.idx()];
+        let tree = root.delay + f64::from(n) * stage.delay_ps;
+        if tree < direct.delay {
+            // The crossover: the load in `[0, load_ff]` at which the table delay is `tree`.
+            let (mut lo, mut hi) = (0.0, load_ff);
+            for _ in 0..48 {
+                let mid = f64::midpoint(lo, hi);
+                match table_arc(lib, a, in_slew, mid, out) {
+                    Some(t) if t.delay < tree => lo = mid,
+                    _ => hi = mid,
+                }
+            }
+            let at = table_arc(lib, a, in_slew, hi, out)?;
+            r = ArcOut {
+                delay: tree,
+                slew: stage.slew_ps.max(root.slew).max(at.slew),
+                clamped: false,
+                gain_clamped: false,
+            };
+        }
+    }
+    Some(super::finish(r))
+}
+
 impl DelayCalc for Gain {
     fn arc(
         &self,
@@ -302,9 +384,9 @@ impl DelayCalc for Gain {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use sc_db::library::{FnVar, Function, MasterPin, PinDirection, Sense};
+    use sc_db::library::{FnVar, Function, MasterPin, PinDirection, Sense, TableVar};
 
-    use super::super::testlib::{a_y, arc, constant, fit, fitted, master, nldm, one, pin};
+    use super::super::testlib::{a_y, arc, constant, fit, fitted, master, nldm, one, pin, table};
     use super::super::{DelayMode, calc};
     use super::*;
 
@@ -338,6 +420,7 @@ mod tests {
             target,
             buffer: "BUF".to_owned(),
             stage: [stage; 2],
+            root_cap_ff: 8.0,
         }
     }
 
@@ -484,6 +567,77 @@ mod tests {
         }
     }
 
+    /// A flop arc (clock edge) has the clock pin as its gain unit, so the tree regime of the
+    /// combinational arcs would give it a constant delay above a few fF. It reads its table and
+    /// rises with the load; where a tree is faster (the load is above 4 * 8 = 32 fF here: the
+    /// largest buffer of the reference family at the target gain) it takes the table at 32 fF
+    /// plus the stages of the tree.
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "the names of the hand cases")]
+    fn a_flop_arc_reads_its_table_up_to_the_root_of_the_tree() {
+        // `d = 10 + 2*C` and slew `5 + C/2` for every input slew.
+        let tab = |a: f64, b: f64| {
+            table(
+                TableVar::InputSlewPs,
+                &[20.0, 500.0],
+                TableVar::LoadFf,
+                &[0.0, 100.0],
+                &[a, a + 100.0 * b, a, a + 100.0 * b],
+            )
+        };
+        let m = master(
+            "FF",
+            a_y(2.0),
+            vec![arc(
+                Sense::Positive,
+                None,
+                nldm(tab(10.0, 2.0), tab(5.0, 0.5)),
+                Some(fitted(fit(10.0, 3.0, 0.2, 0.5, 4.25), 7.0, 2.0)),
+            )],
+        );
+        let set = one(vec![m]);
+        let (mut p, _) = PackedLib::build(&set).unwrap();
+        let mut a = p.arcs_of(set.cell("FF").unwrap())[0].clone();
+        a.kind = ArcKind::RisingEdge;
+        a.family_cap_ff = 8.0;
+        p.gain = Some(model(4.0));
+        let g = calc(DelayMode::Gain);
+        let mut last = 0.0;
+        for load in [5.0, 10.0, 20.0, 32.0] {
+            let r = g.arc(&p, &a, 100.0, load, Rf::Rise).unwrap();
+            assert!(near(r.delay, 10.0 + 2.0 * load), "load {load}: {r:?}");
+            assert!(near(r.slew, 5.0 + 0.5 * load), "load {load}: {r:?}");
+            assert!(r.delay > last);
+            last = r.delay;
+        }
+        // Just above 32 fF the table (74.2 ps) is faster than a stage after the root (104 ps):
+        // the table regime, with the slew of the table (21.05 ps), not mixed with the tree's.
+        let r = g.arc(&p, &a, 100.0, 32.1, Rf::Rise).unwrap();
+        assert!(near(r.delay, 74.2) && near(r.slew, 21.05), "{r:?}");
+        // 100 fF over the 8 fF root is gain 12.5: 4^2 >= 12.5, one stage after the root buffer
+        // at its 32 fF (74 + 30 = 104 ps), against 210 ps of the table; 200 fF is gain 25 and
+        // two stages (134 ps), against 410 ps. The slew is the largest of the stage (9 ps), the
+        // root (21 ps) and the table at the crossover load, where the table has the delay of the
+        // tree: `10 + 2 L = 104` at 47 fF (28.5 ps) and `= 134` at 62 fF (36 ps).
+        for (load, d, sl) in [(100.0, 104.0, 28.5), (200.0, 134.0, 36.0)] {
+            let r = g.arc(&p, &a, 100.0, load, Rf::Rise).unwrap();
+            assert!(near(r.delay, d), "load {load}: {r:?}");
+            assert!((r.slew - sl).abs() < 1e-9, "load {load}: {r:?}");
+            assert!(r.delay > last);
+            last = r.delay;
+        }
+        // A sweep of the load: the delay and the slew never fall.
+        let (mut d_last, mut s_last) = (0.0, 0.0);
+        for k in 0..800 {
+            let r = g.arc(&p, &a, 100.0, f64::from(k) * 0.5, Rf::Rise).unwrap();
+            assert!(
+                r.delay >= d_last && r.slew >= s_last - 1e-9,
+                "load {k}: {r:?}"
+            );
+            (d_last, s_last) = (r.delay, r.slew);
+        }
+    }
+
     fn with_fn(mut p: MasterPin, input: u16) -> MasterPin {
         p.function = Some(Function::TruthTable {
             vars: vec![FnVar::Pin(input)],
@@ -588,5 +742,8 @@ mod tests {
         }
         // The own unit of the smaller cell is unchanged.
         assert!(near(p.arcs_of(x1)[0].from_cap_ff, 1.0));
+        // The root of a tree of a flop output is the unit of the largest buffer of the family.
+        let g = gain_model(&set, &p, 4.0, x1);
+        assert!(near(g.root_cap_ff, 4.0), "{}", g.root_cap_ff);
     }
 }

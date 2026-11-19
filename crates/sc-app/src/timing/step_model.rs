@@ -6,8 +6,9 @@
 //! timer (the fitted delay of each arc at its actual gain, unclamped; a net whose load is above
 //! `timing.gain_target` times the input capacitance of the largest cell of its driver's sizing
 //! family is an ideal tree of the smallest buffer, [Sutherland, Sproull and Harris 1999], and
-//! any other net is timed unbuffered at its real gain), no wire, no buffered-net model. A region cover prices an arc with
-//! [`CellLine`] at `timing.gain_target`, with the fanout term.
+//! any other net is timed unbuffered at its real gain; a flop output reads its table, or a
+//! tree where that is faster), no wire, no buffered-net model. A region cover prices an arc
+//! with [`CellLine`] at `timing.gain_target`, with the fanout term.
 //!
 //! The model fixes `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc` and
 //! `timing.wire`; a step that is given one of them says so with `APP1439` and times with the
@@ -24,11 +25,12 @@ use crate::codes::STEP_MODEL_FIXES;
 /// The timing model of a flow step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepModel {
-    /// Step 2: gain mode (fitted line at the actual gain, unclamped; a net above
+    /// Step 2: gain mode (fitted plane at the actual gain, unclamped; a net above
     /// `timing.gain_target` times the input capacitance of the largest cell of its driver's
     /// sizing family is an ideal tree of the smallest buffer, any other net is timed
-    /// unbuffered at its real gain), no wire, no buffered-net model; region covers price arcs with
-    /// [`CellLine`] at `timing.gain_target` with the fanout term.
+    /// unbuffered at its real gain; a flop output reads its table, or a tree where that is
+    /// faster), no wire, no buffered-net model; region covers price arcs with [`CellLine`] at
+    /// `timing.gain_target` with the fanout term.
     M1,
 }
 

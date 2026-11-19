@@ -196,7 +196,7 @@ fn stage_estimates_keep_their_bits() {
         ),
         (
             "gain",
-            "65a5b28d4ff0235376bf2387b12c2b8f99650f0599783258b016f7375b48acb0",
+            "858cc12ea82754ea6a648932929a9373f8abe076fdb1cab0c87a69bbb091b8b8",
         ),
     ];
     let mut got = Vec::new();
