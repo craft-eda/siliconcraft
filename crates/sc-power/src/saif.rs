@@ -15,6 +15,9 @@
 //! to. A design in which one module has two instances has no such name and is refused
 //! (`PWR0058`).
 //!
+//! A supply net (a supply pin of a library cell on it and no signal pin, `supply_nets`) with no
+//! usable entry of its own is a class of its own and is left out of the share (`PWR0064`).
+//!
 //! The key of an entry is its path below the scope in the normalised form of `sc_saif::names`
 //! with the escapes removed (`a\/b` and `a/b` are both `a/b`, `a\\b` is `a\b`), so the key is
 //! the text of the design name whatever way the file spelled it.
@@ -33,7 +36,8 @@
 //! 4. `driver_pin`: an entry (`NET` or `PORT`) in an instance that is a library cell of the
 //!    netlist names an output pin of the cell; the net the pin drives. An input pin is the class
 //!    `input_pin`, an output pin with no net `pin_no_net`, any other name in the cell
-//!    `cell_internal`.
+//!    `cell_internal`; so is every entry in an instance below a cell instance, at any depth
+//!    (the simulation model of a cell holds sub-instances such as `u1/base`).
 //!
 //! The first usable entry of the walk (the nets of an instance, then its ports, then the
 //! instances below it) owns a net; a later usable entry is a duplicate, with the same values
@@ -53,13 +57,34 @@
 //! The tree of the file is cut into tasks of at most `CHUNK` entries of one instance, in file
 //! order, and the tasks run in parallel; a task keeps no strings, only the class, the net and
 //! the values of each of its entries. The lookups over the nets are sorted tables built with the
-//! stable parallel sort and searched by binary search. The serial parts are the walk over the
-//! instances of the file (one step per instance, with its path), the pass that gives each net
-//! to its first usable entry (integers in file order: the order is the rule), the folds of the
-//! counts, and the union-find of the module boundaries (hierarchical designs only); each is a
-//! pass of integers over the entries or nets, small beside the classification. The pin counts
-//! and the optional list run in parallel by chunk. Memory: one record of 64 bytes for each
-//! entry of the file, and a few words for each net of the design.
+//! stable parallel sort and searched by binary search. The pin counts, the supply nets, the
+//! fingerprint and the optional list run in parallel by chunk.
+//!
+//! The serial parts, with what was measured (the tests `measure_saif_*` and `measure_hier_*` of
+//! `tests/it/measure.rs`, at 8 threads on a loaded host, so the order of magnitude):
+//!
+//! - The walk over the instances of the file: one step per instance, with strings for its scope,
+//!   its normalised path and its decoded path. It grows with the instances of the file. For
+//!   202000 instances (400000 entries) it takes 66 to 87 ms of 0.46 to 0.49 s, 14 to 18 percent
+//!   of the match, and it is the largest serial step of the match; it is 0 for a file of one
+//!   instance. It stays serial for now: the seeds of the entries are a prefix sum over the
+//!   instances, and the paths could be built per subtree.
+//! - The pass that gives each net to its first usable entry: integers in file order, because the
+//!   order is the rule. 28 to 41 ms for 750001 entries, with the folds of the counts.
+//! - The union-find of the module boundaries (`sc_db::hier::join_nets`), for a hierarchical
+//!   design only. It runs over the pins of module instances, not over every pin: 8 to 12 ms for
+//!   2000 module instances in a design of 204001 nets, and one `find` for each net costs less
+//!   than 1 ms.
+//! - [`SaifAnnotation::apply`], run by `power.report`: the copy of the row names, 4 to 7 ms; the
+//!   flags of the rows that a net took, 1 ms; the bulk build of the map from the sorted pairs,
+//!   14 to 16 ms; the list of the names that no net has, below 1 ms; and the loop that
+//!   collects the nets in [`DesignNets::of`], 9 to 25 ms. About 30 to 50 ms of 0.21 to 0.23 s
+//!   for 750001 nets; the sorted tables, the lookups, the activities and the fingerprint are
+//!   parallel.
+//! - The reader is one ordered stream (`sc-saif`).
+//!
+//! Memory: one record of 64 bytes for each entry of the file, and a few words for each net of
+//! the design.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -323,20 +348,27 @@ impl SaifAnnotation {
                 keys.get(&nets.names[k])
             }
         });
+        // The rows that a net took, flagged (integers, one write each: the rows of two nets
+        // differ), and the activities built in parallel from the hits, in net order, which
+        // is the order of the map: one bulk build of the map from the sorted pairs.
         let mut found = vec![false; names.len()];
-        let mut out = BTreeMap::new();
-        for (k, h) in hit.into_iter().enumerate() {
-            let Some(row) = h else { continue };
-            found[row as usize] = true;
-            out.insert(
+        for row in hit.iter().flatten() {
+            found[*row as usize] = true;
+        }
+        let hits = sc_kernel::compact(hit.len(), |k| hit[k].is_some());
+        let pairs: Vec<(NetId, Activity)> = sc_kernel::map_range(hits.len(), |i| {
+            let k = hits[i] as usize;
+            let row = hit[k].unwrap_or(0);
+            (
                 nets.nets[k],
                 Activity {
                     density: f64::from_bits(*self.density.get(row)),
                     prob: f64::from_bits(*self.prob.get(row)),
                     source: ActivitySource::Annotated,
                 },
-            );
-        }
+            )
+        });
+        let out: BTreeMap<NetId, Activity> = pairs.into_iter().collect();
         let mut stale = Fold::default();
         for (i, f) in found.iter().enumerate() {
             if !f {
@@ -611,9 +643,101 @@ impl<'a> Keys<'a> {
     }
 }
 
-/// A fingerprint of the netlist: the hierarchical names of the nets and, for every pin of every
-/// instance, its instance, its name and the net it is on. It is the same at any thread count
-/// (the chunks are fixed) and the same after a checkpoint, as it reads names only.
+/// The supply nets of the design: a live net with a connected supply pin of a library cell and
+/// no connected signal pin of a library cell. These are the nets `VDD` and `VSS` that a flow
+/// adds, which are in no netlist file. The flag is true for a net with a power pin (a net that
+/// has both kinds counts as a power net). Sorted by net.
+///
+/// Work: two parallel passes over the pin rows. The first collects the connected supply pins,
+/// the second checks the signal pins on those nets only, so the lists are as long as the number
+/// of connected supply pins and no larger than that.
+#[must_use]
+pub(crate) fn supply_nets(d: &Design) -> Vec<(NetId, bool)> {
+    let Some(libs) = d.libs.as_deref() else {
+        return Vec::new();
+    };
+    // `Some(true)` for a power pin, `Some(false)` for a ground pin, `None` for any other pin of
+    // a library cell; `None` too for a pin of a module.
+    let supply_of = |p: u32| -> Option<Option<bool>> {
+        let inst = *d.pins.inst.get(p);
+        let MasterRef::LibCell(lc) = *d.insts.master.get(inst.raw()) else {
+            return None;
+        };
+        let name = &**d.names.get(d.pins.port.get(p).raw());
+        let kind = libs
+            .master(lc)
+            .pins
+            .iter()
+            .find(|mp| mp.name == name)
+            .and_then(|mp| match mp.use_ {
+                sc_db::library::PinUse::Power => Some(true),
+                sc_db::library::PinUse::Ground => Some(false),
+                _ => None,
+            });
+        Some(kind)
+    };
+    let np = d.pins.len() as usize;
+    let chunk = sc_kernel::GRAIN;
+    let blocks = np.div_ceil(chunk);
+    let live = |p: u32| -> Option<NetId> {
+        if *d.pins.alive.get(p) && d.insts.is_alive(*d.pins.inst.get(p)) {
+            *d.pins.net.get(p)
+        } else {
+            None
+        }
+    };
+    let found: Vec<Vec<(u32, bool)>> = sc_kernel::map_range(blocks, |c| {
+        let mut v = Vec::new();
+        for p in c * chunk..((c + 1) * chunk).min(np) {
+            let p = u32::try_from(p).unwrap_or(u32::MAX);
+            if let Some(net) = live(p)
+                && let Some(Some(power)) = supply_of(p)
+            {
+                v.push((net.raw(), power));
+            }
+        }
+        v
+    });
+    let mut cand: Vec<(u32, bool)> = found.into_iter().flatten().collect();
+    if cand.is_empty() {
+        return Vec::new();
+    }
+    cand.sort_unstable();
+    cand.dedup_by(|b, a| {
+        // `a` is the earlier entry: a net with a power pin keeps `true`.
+        a.0 == b.0 && {
+            a.1 |= b.1;
+            true
+        }
+    });
+    let signal: Vec<Vec<u32>> = sc_kernel::map_range(blocks, |c| {
+        let mut v = Vec::new();
+        for p in c * chunk..((c + 1) * chunk).min(np) {
+            let p = u32::try_from(p).unwrap_or(u32::MAX);
+            if let Some(net) = live(p)
+                && cand.binary_search_by_key(&net.raw(), |e| e.0).is_ok()
+                && supply_of(p) == Some(None)
+            {
+                v.push(net.raw());
+            }
+        }
+        v
+    });
+    let mut signal: Vec<u32> = signal.into_iter().flatten().collect();
+    signal.sort_unstable();
+    cand.into_iter()
+        .filter(|(n, _)| signal.binary_search(n).is_err())
+        .filter(|(n, _)| *d.nets.alive.get(*n))
+        .map(|(n, power)| (NetId::new(n), power))
+        .collect()
+}
+
+/// A fingerprint of the netlist: the hierarchical names of the nets and, for every live pin of
+/// every live instance, its instance, the master of the instance (the name of the library cell
+/// or of the module, so a swap of the master changes it, a resize too, as the power depends on
+/// it), its name, its bit and the net it is on. It is the same at any thread count and the
+/// same after a checkpoint or a compaction: it reads names only, and the chunks are cut over
+/// the live pins in row order, not over the rows.
 #[must_use]
 pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
     let chunk = sc_kernel::GRAIN;
@@ -626,20 +750,37 @@ pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
         }
         *h.finalize().as_bytes()
     });
-    let np = d.pins.len() as usize;
-    let b = sc_kernel::map_range(np.div_ceil(chunk), |c| {
+    let live = sc_kernel::compact(d.pins.len() as usize, |p| {
+        let p = u32::try_from(p).unwrap_or(u32::MAX);
+        let inst = *d.pins.inst.get(p);
+        *d.pins.alive.get(p)
+            && d.insts.is_alive(inst)
+            && nets
+                .module_prefix(*d.insts.parent.get(inst.raw()))
+                .is_some()
+    });
+    let b = sc_kernel::map_range(live.len().div_ceil(chunk), |c| {
         let mut h = blake3::Hasher::new();
-        for p in c * chunk..((c + 1) * chunk).min(np) {
-            let p = u32::try_from(p).unwrap_or(u32::MAX);
+        for &p in &live[c * chunk..((c + 1) * chunk).min(live.len())] {
             let inst = *d.pins.inst.get(p);
-            if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) {
-                continue;
-            }
-            let Some(prefix) = nets.module_prefix(*d.insts.parent.get(inst.raw())) else {
-                continue;
-            };
+            let prefix = nets
+                .module_prefix(*d.insts.parent.get(inst.raw()))
+                .unwrap_or("");
             h.update(prefix.as_bytes());
             h.update(d.names.get(d.insts.name.get(inst.raw()).raw()).as_bytes());
+            h.update(&[0]);
+            match *d.insts.master.get(inst.raw()) {
+                MasterRef::LibCell(lc) => {
+                    h.update(b"c");
+                    if let Some(libs) = d.libs.as_deref() {
+                        h.update(libs.master(lc).name.as_bytes());
+                    }
+                }
+                MasterRef::Module(m) => {
+                    h.update(b"m");
+                    h.update(d.names.get(d.modules.name.get(m.raw()).raw()).as_bytes());
+                }
+            }
             h.update(&[0]);
             h.update(d.names.get(d.pins.port.get(p).raw()).as_bytes());
             h.update(&[0]);
@@ -657,6 +798,7 @@ pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
     });
     let mut h = blake3::Hasher::new();
     h.update(&(nn as u64).to_le_bytes());
+    h.update(&(live.len() as u64).to_le_bytes());
     for x in a.iter().chain(&b) {
         h.update(x);
     }
@@ -877,6 +1019,8 @@ pub enum NetClassKind {
     NoEntry,
     /// Its name is the name of an earlier net: no entry can be given to it.
     SharedName,
+    /// A supply net: a supply pin of a cell is on it and no signal pin is. It has no activity.
+    Supply,
 }
 
 /// What [`annotate`] found.
@@ -898,6 +1042,8 @@ pub struct Report {
     pub no_entry: Fold,
     /// The nets that share a name with an earlier net.
     pub shared_name: Fold,
+    /// The supply nets: they need no entry and are not in the share.
+    pub supply: Fold,
     /// The instance pins on the nets of the design.
     pub pins: u64,
     /// The instance pins on annotated or joined nets.
@@ -932,10 +1078,10 @@ impl Report {
     }
 
     /// The share of the nets that are annotated or joined to an annotated net, 1 for a design
-    /// without nets.
+    /// without nets. The supply nets are not counted: no entry can name them.
     #[must_use]
     pub fn net_share(&self) -> f64 {
-        share(self.covered(), self.nets)
+        share(self.covered(), self.nets - self.supply.count)
     }
 
     /// The share of the instance pins that sit on annotated nets, 1 without pins.
@@ -954,6 +1100,7 @@ impl Report {
                 + self.unusable.count
                 + self.no_entry.count
                 + self.shared_name.count
+                + self.supply.count
                 == self.nets
     }
 
@@ -1241,21 +1388,36 @@ impl Matcher<'_> {
         }
     }
 
-    /// A name in a library cell of the netlist: an output pin gives its net.
+    /// Whether an instance above `rel_path` (the path below the scope) is a library cell of the
+    /// netlist: the entries of an instance below a cell are inside the cell, whatever the depth.
+    fn below_cell(&self, rel_path: &str) -> bool {
+        rel_path
+            .match_indices('/')
+            .any(|(at, _)| self.insts.get(&rel_path[..at]).is_some())
+    }
+
+    /// A name in or below a library cell of the netlist: an output pin of the cell gives its
+    /// net; any other name inside the cell is a cell internal.
     fn pin(&self, inst: &Inst<'_>, local: &str) -> Found {
         let Some(row) = self
             .insts
             .get(&inst.rel_path)
             .map(|k| self.inst_row[k as usize])
         else {
-            return Found::No(Class::NoNet);
+            return Found::No(if self.below_cell(&inst.rel_path) {
+                Class::CellInternal
+            } else {
+                Class::NoNet
+            });
         };
         let ld = names::decode(&names::normalised(local, self.divider));
         let MasterRef::LibCell(lc) = *self.d.insts.master.get(row) else {
             return Found::No(Class::NoNet);
         };
+        // A library cell instance has a library, so this is not reached; a design with no
+        // library has no cell instance in `insts`.
         let Some(libs) = self.d.libs.as_deref() else {
-            return Found::No(Class::CellInternal);
+            return Found::No(Class::NoNet);
         };
         let Some(mp) = libs.master(lc).pins.iter().find(|p| p.name == ld) else {
             return Found::No(Class::CellInternal);
@@ -1614,6 +1776,15 @@ pub fn annotate(
             flat_annotated[joined_flat[*n as usize] as usize] = true;
         }
     }
+    let is_supply: Vec<bool> = {
+        let mut v = vec![false; n_nets];
+        for (net, _) in supply_nets(d) {
+            if let Some(&k) = nets.index.get(net.index()).filter(|&&k| k != NONE) {
+                v[k as usize] = true;
+            }
+        }
+        v
+    };
     let tag: Vec<NetClassKind> = sc_kernel::map_range(n_nets, |n| {
         if nets.shared[n] {
             NetClassKind::SharedName
@@ -1621,13 +1792,16 @@ pub fn annotate(
             NetClassKind::Annotated
         } else if hierarchical && flat_annotated[joined_flat[n] as usize] {
             NetClassKind::Joined
+        } else if is_supply[n] {
+            NetClassKind::Supply
         } else if touched[n] {
             NetClassKind::Unusable
         } else {
             NetClassKind::NoEntry
         }
     });
-    let (mut joined, mut unusable, mut no_entry, mut shared_name) = (
+    let (mut joined, mut unusable, mut no_entry, mut shared_name, mut supply) = (
+        Fold::default(),
         Fold::default(),
         Fold::default(),
         Fold::default(),
@@ -1640,6 +1814,7 @@ pub fn annotate(
             NetClassKind::Unusable => &mut unusable,
             NetClassKind::NoEntry => &mut no_entry,
             NetClassKind::SharedName => &mut shared_name,
+            NetClassKind::Supply => &mut supply,
         };
         if f.wants() {
             f.add(None, nets.names[n].clone());
@@ -1668,7 +1843,7 @@ pub fn annotate(
                 continue;
             };
             let k = nets.index[net.index()];
-            if k != NONE {
+            if k != NONE && !is_supply[k as usize] {
                 all += 1;
                 on += u64::from(covered(k));
             }
@@ -1693,7 +1868,13 @@ pub fn annotate(
             })
             .collect();
     }
-    for f in [&mut joined, &mut unusable, &mut no_entry, &mut shared_name] {
+    for f in [
+        &mut joined,
+        &mut unusable,
+        &mut no_entry,
+        &mut shared_name,
+        &mut supply,
+    ] {
         f.first.clone_from(&f.detail);
     }
 
@@ -1741,6 +1922,7 @@ pub fn annotate(
                         NetClassKind::Unusable => format!("net\t{name}\tunusable"),
                         NetClassKind::NoEntry => format!("net\t{name}\tno_entry"),
                         NetClassKind::SharedName => format!("net\t{name}\tshared_name"),
+                        NetClassKind::Supply => format!("net\t{name}\tsupply"),
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1781,6 +1963,7 @@ pub fn annotate(
         unusable,
         no_entry,
         shared_name,
+        supply,
         pins,
         annotated_pins,
         ig_total,
@@ -1821,7 +2004,7 @@ pub fn check_share(
     let text = format!(
         "{} of {} nets ({:.1} percent) are annotated",
         report.covered(),
-        report.nets,
+        report.nets - report.supply.count,
         100.0 * report.net_share()
     );
     match min {
@@ -1889,7 +2072,8 @@ impl Report {
             SAIF_ALL_UNKNOWN, SAIF_BAD_VALUE, SAIF_CELL_INTERNAL, SAIF_DUPLICATE,
             SAIF_DUPLICATE_SAME, SAIF_DURATION, SAIF_GLITCHES, SAIF_INPUT_PIN, SAIF_JOINED,
             SAIF_MATCHED, SAIF_NET_NOT_IN_FILE, SAIF_NO_NET, SAIF_NO_TC, SAIF_OUTSIDE,
-            SAIF_PIN_NO_NET, SAIF_SHARED_NAME, SAIF_TC_NO_TIMES, SAIF_UNKNOWN_TIME, SAIF_UNUSED,
+            SAIF_PIN_NO_NET, SAIF_SHARED_NAME, SAIF_SUPPLY, SAIF_TC_NO_TIMES, SAIF_UNKNOWN_TIME,
+            SAIF_UNUSED,
         };
         let mut out = Vec::new();
         let matched_classes = [
@@ -1949,7 +2133,7 @@ impl Report {
         line(
             SAIF_CELL_INTERNAL,
             Class::CellInternal,
-            "are names inside a cell of the netlist that are no pin of it and are left out",
+            "are inside a cell of the netlist, at any depth, give no net and are left out",
         );
         line(
             SAIF_INPUT_PIN,
@@ -2018,7 +2202,12 @@ impl Report {
         out.extend(nets(
             SAIF_JOINED,
             &self.joined,
-            "have no entry of their own and take the activity of the annotated net a module boundary joins them to",
+            "have no usable entry of their own and take the activity of the annotated net a module boundary joins them to",
+        ));
+        out.extend(nets(
+            SAIF_SUPPLY,
+            &self.supply,
+            "are supply nets (a supply pin of a cell, no signal pin): they need no entry and are left out of the share",
         ));
         let unknown = self.flag(Flag::UnknownTime);
         if unknown.count > 0 {

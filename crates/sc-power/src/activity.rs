@@ -44,6 +44,10 @@
 //!   enable counts, so a test enable that takes the input default (0.5) keeps the gated clock
 //!   running at least half the time: a note counts the gates.
 //! - A net with a **user** activity has it, and its inputs are not followed.
+//! - A **supply net** (a supply pin of a library cell on it and no signal pin, such as the `VDD`
+//!   and `VSS` a flow adds) is a constant: density 0, probability 1 for a power pin and 0 for a
+//!   ground pin, source `constant`, one note (`PWR0065`). It has no driver and no signal output
+//!   pin, so it carries no switching power. A user or SAIF value on it wins.
 //! - A **uniform activity** ([`propagate_uniform`]) gives every net one density and one probability
 //!   and propagates nothing, as `set_power_activity -global` of the reference tool does. Like
 //!   that tool, it keeps the nets of the clock network at the activity of the fastest clock that
@@ -439,7 +443,8 @@ fn propagate_inner(
     // User values and annotated values: the annotated ones first, so that a user value wins on a
     // net that both reach, also through two design nets of one flat net.
     let mut fixed: BTreeMap<u32, Activity> = BTreeMap::new();
-    let mut conflicts: (u64, Vec<String>) = (0, Vec::new());
+    // The flat nets that annotated nets of different values reach, each once.
+    let mut conflicts: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for annotated_pass in [true, false] {
         for (&net, a) in user {
             if (a.source == ActivitySource::Annotated) != annotated_pass {
@@ -468,10 +473,7 @@ fn propagate_inner(
                 && (prev.density.to_bits() != a.density.to_bits()
                     || prev.prob.to_bits() != a.prob.to_bits())
             {
-                conflicts.0 += 1;
-                if conflicts.1.len() < 5 {
-                    conflicts.1.push(timer.net_name(f));
-                }
+                conflicts.insert(f);
             }
             fixed.insert(
                 f,
@@ -488,14 +490,53 @@ fn propagate_inner(
             );
         }
     }
-    if conflicts.0 > 0 {
+    if !conflicts.is_empty() {
         diags.push(Diagnostic::new(
             crate::codes::SAIF_ALIAS_CONFLICT,
             format!(
                 "{} flat nets are joined from annotated nets of different values; the one with \
                  the higher net ID is used; the first: {}",
-                conflicts.0,
-                conflicts.1.join(", ")
+                conflicts.len(),
+                conflicts
+                    .iter()
+                    .take(5)
+                    .map(|&f| timer.net_name(f))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+
+    // The supply nets (a supply pin of a cell on them, no signal pin): constants, with no
+    // switching. A value of the user or of a SAIF file on one wins. By flat net, sorted.
+    let supply: Vec<(u32, bool)> = {
+        let mut v: Vec<(u32, bool)> = crate::saif::supply_nets(design)
+            .into_iter()
+            .filter_map(|(n, power)| timer.graph_net(n).map(|f| (f, power)))
+            .filter(|(f, _)| !fixed.contains_key(f))
+            .collect();
+        v.sort_unstable();
+        v.dedup_by(|b, a| {
+            a.0 == b.0 && {
+                a.1 |= b.1;
+                true
+            }
+        });
+        v
+    };
+    if !supply.is_empty() {
+        diags.push(Diagnostic::new(
+            crate::codes::SUPPLY_CONSTANT,
+            format!(
+                "{} supply nets (a supply pin of a cell, no signal pin) are constants with \
+                 density 0 and no switching power; the first: {}",
+                supply.len(),
+                supply
+                    .iter()
+                    .take(5)
+                    .map(|&(f, _)| timer.net_name(f))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         ));
     }
@@ -710,6 +751,15 @@ fn propagate_inner(
             c.act = Activity {
                 density: 0.0,
                 prob: if graph.nets.val[n] { 1.0 } else { 0.0 },
+                source: ActivitySource::Constant,
+            };
+            return c;
+        }
+        if let Ok(k) = supply.binary_search_by_key(&id(n), |e| e.0) {
+            c.kind = Kind::Fixed;
+            c.act = Activity {
+                density: 0.0,
+                prob: if supply[k].1 { 1.0 } else { 0.0 },
                 source: ActivitySource::Constant,
             };
             return c;

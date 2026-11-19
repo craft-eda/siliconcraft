@@ -7,6 +7,9 @@
     clippy::disallowed_methods,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    clippy::ignored_unit_patterns,
+    clippy::format_push_string,
     reason = "a measurement: wall-clock time is its result, and nothing reads it back"
 )]
 
@@ -503,4 +506,155 @@ fn measure_saif_wide_1_thread() {
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_saif_wide_8_threads() {
     measure_saif(8, true);
+}
+
+/// A hierarchical netlist: `m` modules that are each instantiated once under the top, in a
+/// chain; each holds `w` inverters in a chain and has the ports `i` and `o`. Every module has
+/// one instance, so the read is not refused (`PWR0058`).
+fn hier_netlist(m: usize, w: usize) -> String {
+    use std::fmt::Write as _;
+    let mut v = String::new();
+    for k in 0..m {
+        writeln!(v, "module b{k} (input i, output o);").unwrap();
+        for j in 0..w.saturating_sub(1) {
+            writeln!(v, "wire t{j};").unwrap();
+        }
+        for j in 0..w {
+            let a = if j == 0 {
+                "i".to_owned()
+            } else {
+                format!("t{}", j - 1)
+            };
+            let y = if j + 1 == w {
+                "o".to_owned()
+            } else {
+                format!("t{j}")
+            };
+            writeln!(v, "sky130_fd_sc_hd__inv_1 g{j} (.A({a}), .Y({y}));").unwrap();
+        }
+        v.push_str("endmodule\n");
+    }
+    v.push_str("module top (input a, output y);\n");
+    for k in 1..m {
+        writeln!(v, "wire s{k};").unwrap();
+    }
+    for k in 0..m {
+        let i = if k == 0 {
+            "a".to_owned()
+        } else {
+            format!("s{k}")
+        };
+        let o = if k + 1 == m {
+            "y".to_owned()
+        } else {
+            format!("s{}", k + 1)
+        };
+        writeln!(v, "b{k} x{k} (.i({i}), .o({o}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The serial module-boundary join (`sc_db::hier::join_nets`, one `find` for each net of the
+/// design) of a hierarchical design, and the whole match of a one-entry file on it:
+/// `SC_POWER_HIER` modules (2000 by default) of `SC_POWER_HIER_WIDTH` inverters (100). It prints
+/// each step, three rounds. Run alone: `cargo nextest run -p sc-power --run-ignored only
+/// --no-capture measure_hier`.
+fn measure_hier(threads: usize) {
+    let var = |k: &str, d: usize| {
+        std::env::var(k)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(d)
+    };
+    let (m, w) = (var("SC_POWER_HIER", 2000), var("SC_POWER_HIER_WIDTH", 100));
+    let v = hier_netlist(m, w);
+    let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "hier.v").unwrap();
+    let mut db = sc_db::Db::new();
+    let mut t = db.begin();
+    t.set_libs(common::sky130().clone()).unwrap();
+    sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
+    let _ = t.commit("hier");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    println!(
+        "hier threads {threads}: {m} modules of {w} inverters: {} nets, {} instances, {} pins",
+        d.nets.len(),
+        d.insts.len(),
+        d.pins.len()
+    );
+    let text = "(SAIFILE\n(SAIFVERSION \"2.0\")\n(DIRECTION \"backward\")\n(DESIGN \"top\")\n\
+                (DIVIDER /)\n(TIMESCALE 1 ns)\n(DURATION 1000)\n(INSTANCE top (NET (a (T0 500) \
+                (T1 500) (TC 10))))\n)\n";
+    let (saif, _) = sc_saif::read(text.as_bytes(), "one.saif").unwrap();
+    for round in 0..3 {
+        let load0 = load();
+        let (out, _) = run_at(threads, || {
+            let t0 = std::time::Instant::now();
+            let prefix = sc_db::hier::module_prefixes(d).unwrap();
+            let t_prefix = t0.elapsed().as_secs_f64();
+            let t1 = std::time::Instant::now();
+            let mut classes = sc_db::hier::join_nets(d, &prefix);
+            let t_join = t1.elapsed().as_secs_f64();
+            let t2 = std::time::Instant::now();
+            let mut roots = 0_u64;
+            for k in 0..d.nets.len() {
+                roots += u64::from(classes.find(k) == k);
+            }
+            let t_find = t2.elapsed().as_secs_f64();
+            let t3 = std::time::Instant::now();
+            let r = sc_power::saif::annotate(&saif, "top", "one.saif", d, false).unwrap();
+            let t_all = t3.elapsed().as_secs_f64();
+            ((t_prefix, t_join, t_find, t_all, roots, r.report.nets), ())
+        })
+        .unwrap();
+        // A file with one instance for each cell, as a simulation with the models of the cells
+        // writes it: the walk over the instances of the file is as long as the design.
+        if round == 0 {
+            let mut c = String::from(
+                "(SAIFILE\n(SAIFVERSION \"2.0\")\n(DIRECTION \"backward\")\n(DESIGN \"top\")\n\
+                 (DIVIDER /)\n(TIMESCALE 1 ns)\n(DURATION 1000)\n(INSTANCE top\n",
+            );
+            for k in 0..m {
+                c.push_str(&format!("(INSTANCE x{k}\n"));
+                for j in 0..w {
+                    c.push_str(&format!(
+                        "(INSTANCE g{j} (NET (A (T0 500) (T1 500) (TC 1)) (Y (T0 500) (T1 500) (TC 2))))\n"
+                    ));
+                }
+                c.push_str(")\n");
+            }
+            c.push_str(")\n)\n");
+            let (cs, _) = sc_saif::read(c.as_bytes(), "cells.saif").unwrap();
+            for r in 0..3 {
+                let (res, _) = run_at(threads, || {
+                    let t = std::time::Instant::now();
+                    let m = sc_power::saif::annotate(&cs, "top", "cells.saif", d, false).unwrap();
+                    ((t.elapsed().as_secs_f64(), m.report.entries), ())
+                })
+                .unwrap();
+                println!(
+                    "hier threads {threads} cells file round {r}: {} entries, annotate {:.3} s",
+                    res.1, res.0
+                );
+            }
+        }
+        println!(
+            "hier threads {threads} round {round}: prefixes {:.3} s, join_nets {:.3} s, one find per \
+             net {:.3} s ({} flat nets of {}), whole annotate {:.3} s, load before {load0}",
+            out.0, out.1, out.2, out.4, out.5, out.3
+        );
+    }
+}
+
+#[test]
+#[ignore = "measurement: a generated hierarchical design, SC_POWER_HIER modules"]
+fn measure_hier_1_thread() {
+    measure_hier(1);
+}
+
+#[test]
+#[ignore = "measurement: a generated hierarchical design, SC_POWER_HIER modules"]
+fn measure_hier_8_threads() {
+    measure_hier(8);
 }

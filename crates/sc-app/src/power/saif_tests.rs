@@ -202,7 +202,12 @@ fn every_entry_and_every_net_ends_in_one_class() {
     );
     assert!(by("PWR0032").starts_with("2 entries are not under the scope"));
     assert!(by("PWR0033").starts_with("1 entries have no net"));
-    assert!(by("PWR0034").starts_with("1 entries are names inside a cell"));
+    assert!(
+        by("PWR0034")
+            .starts_with("1 entries are inside a cell of the netlist, at any depth, give no net"),
+        "{}",
+        by("PWR0034")
+    );
     assert!(by("PWR0054").starts_with("1 entries name an input pin"));
     assert!(by("PWR0035").starts_with("1 of 13 nets have no entry"));
     assert!(by("PWR0036").starts_with("2 entries reach a net"));
@@ -683,7 +688,7 @@ fn the_nets_of_a_submodule_are_nets_of_the_design_and_the_share_counts_them() {
     assert!(
         note(&mut ctx, "PWR0060")
             .unwrap()
-            .starts_with("2 of 8 nets have no entry of their own")
+            .starts_with("2 of 8 nets have no usable entry of their own")
     );
     // The gate sees all 8 nets: 87.5 percent fails a minimum of 90.
     let e = read_saif(
@@ -742,7 +747,8 @@ fn entries_of_a_submodule_match_by_their_hierarchical_names_and_ports() {
     ));
     let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
     // `ub/m` is a net of the module `ub`, and the PORT entry of `ub` is the net of its port
-    // `o` (the same as `n2`, with the same value: a duplicate that changes nothing).
+    // `o`: the entry owns that net (class `port`) and `n2`, which a module boundary joins to it,
+    // is annotated by its own entry.
     // The class keeps five names; `ub/m` is the sixth.
     assert_eq!(count(&out["matched"]["name"]), 6);
     assert_eq!(
@@ -803,6 +809,32 @@ fn two_annotated_nets_of_one_flat_net_with_different_values_are_a_warning() {
         "{m}"
     );
     assert!(m.ends_with("the first: ub/i"), "{m}");
+    // The net with the higher ID gives the value: `n1` of the top is made after `ub/i` of the
+    // module below it (children first), so the flat net has the 0.1 of `n1`.
+    assert!(higher_id(&ctx, "n1", "ub/i"), "n1 has the higher net ID");
+    let nets = dir.path().join("nets.tsv");
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    let t = std::fs::read_to_string(nets).unwrap();
+    assert!(t.lines().any(|l| l == "n1\t0.1\t0.5\tannotated"), "{t}");
+}
+
+/// Whether the net `a` has a higher net ID than `b` (names as `power.report` writes them, `b`
+/// possibly in a module: `ub/i`).
+fn higher_id(ctx: &Ctx, a: &str, b: &str) -> bool {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let nets = sc_power::saif::DesignNets::of(d).unwrap();
+    let id = |name: &str| {
+        let k = nets.names.iter().position(|n| n == name).unwrap();
+        nets.nets[k].raw()
+    };
+    id(a) > id(b)
 }
 
 #[test]
@@ -1301,4 +1333,414 @@ endmodule
     );
     let m = match_of(&ctx, dir.path(), &text, "top");
     assert!(m.report.adds_up());
+}
+
+#[test]
+fn entries_below_a_cell_are_cell_internals_at_any_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
+    // The simulation model of a library cell is a wrapper (`u1`) that holds an instance `base`
+    // with the primitives and the wires of the cell, and more instances below.
+    let text = file(&format!(
+        "(NET {} {} {} {} {} {})
+ (INSTANCE u1
+  (NET {})
+  (INSTANCE base
+   (NET {} {} {})
+   (INSTANCE not0 (NET {}))))",
+        e("n1", 100),
+        e("n2", 50),
+        e("a", 60),
+        e("q", 40),
+        e("clk", 2000),
+        e("ghost", 5),
+        e("zz", 1),
+        e("A", 1),
+        e("Y", 2),
+        e("not0_out_Y", 3),
+        e("w", 4),
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    // `zz` is no pin of `u1`; the four entries below it are inside the cell, `A` and `Y` too,
+    // though they have the names of its pins.
+    assert_eq!(count(&out["cell_internal"]), 5);
+    assert_eq!(
+        names(&out["cell_internal"]),
+        [
+            "top/u1/zz",
+            "top/u1/base/A",
+            "top/u1/base/Y",
+            "top/u1/base/not0_out_Y",
+            "top/u1/base/not0/w"
+        ]
+    );
+    // The one entry that is no net and no cell internal is `ghost`.
+    assert_eq!(names(&out["no_net"]), ["top/ghost"]);
+    assert_eq!(count(&out["input_pin"]) + count(&out["pin_no_net"]), 0);
+    assert_eq!(out["entries"], 11);
+    let m = match_of(&ctx, dir.path(), &text, "top");
+    assert!(m.report.adds_up());
+    let (diags, _) = events(&mut ctx);
+    let by = |c: &str| {
+        diags
+            .iter()
+            .find(|d| d.code().as_str() == c)
+            .unwrap_or_else(|| panic!("no {c}"))
+            .message
+            .clone()
+    };
+    assert_eq!(
+        by("PWR0034"),
+        "5 entries are inside a cell of the netlist, at any depth, give no net and are left out; \
+         the first: top/u1/zz, top/u1/base/A, top/u1/base/Y, top/u1/base/not0_out_Y, \
+         top/u1/base/not0/w"
+    );
+    assert_eq!(
+        by("PWR0033"),
+        "1 entries have no net of the netlist and are left out; the first: top/ghost"
+    );
+}
+
+/// A netlist where an `assign` joins a net to a port.
+const ASSIGN: &str = "module top (clk, a, q);
+  input clk;
+  input a;
+  output q;
+  wire n1, n2, r;
+  sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__inv_1 u2 (.A(n1), .Y(n2));
+  sky130_fd_sc_hd__dfxtp_1 uf (.CLK(clk), .D(n1), .Q(r));
+  assign q = n2;
+endmodule
+";
+
+#[test]
+fn a_name_that_an_assign_dropped_is_a_counted_entry_with_no_net() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), ASSIGN, SIMPLE_SDC);
+    // The netlist reader keeps one name for the net that `assign q = n2` joins: the port `q`.
+    // A simulator writes both names.
+    let text = file(&format!(
+        "(NET {} {} {} {} {})",
+        e("q", 40),
+        e("n2", 40),
+        e("n1", 100),
+        e("a", 60),
+        e("clk", 2000)
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    assert_eq!(names(&out["matched"]["name"]).len(), 4);
+    assert_eq!(count(&out["no_net"]), 1);
+    assert_eq!(names(&out["no_net"]), ["top/n2"]);
+    // The net is annotated through `q`; `n2` is no net of the design.
+    assert_eq!(out["nets"]["total"], 5);
+    let (diags, _) = events(&mut ctx);
+    let w = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PWR0033")
+        .unwrap();
+    assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+    assert!(w.message.ends_with("the first: top/n2"), "{}", w.message);
+}
+
+/// A flat netlist with a supply net `VDD` and a ground net `VSS` that only supply pins are on.
+const SUPPLY: &str = "module top (clk, a, q);
+  input clk;
+  input a;
+  output q;
+  wire n1, VDD, VSS;
+  sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n1), .VPWR(VDD), .VGND(VSS));
+  sky130_fd_sc_hd__dfxtp_1 uf (.CLK(clk), .D(n1), .Q(q), .VPWR(VDD), .VGND(VSS));
+endmodule
+";
+
+/// The netlist of `SUPPLY` with no supply connection.
+const SUPPLY_OFF: &str = "module top (clk, a, q);
+  input clk;
+  input a;
+  output q;
+  wire n1;
+  sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__dfxtp_1 uf (.CLK(clk), .D(n1), .Q(q));
+endmodule
+";
+
+#[test]
+fn supply_nets_are_constants_with_no_switching_and_a_class_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start_with(dir.path(), SUPPLY, SIMPLE_SDC);
+    let nets = dir.path().join("nets.tsv");
+    let pw = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    let t = std::fs::read_to_string(&nets).unwrap();
+    assert!(t.lines().any(|l| l == "VDD\t0\t1\tconstant"), "{t}");
+    assert!(t.lines().any(|l| l == "VSS\t0\t0\tconstant"), "{t}");
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("n1\t") && l.ends_with("\tpropagated")),
+        "{t}"
+    );
+    let (d, _) = events(&mut ctx);
+    let get = |c: &str| {
+        d.iter()
+            .find(|d| d.code().as_str() == c)
+            .map(|d| d.message.clone())
+    };
+    assert_eq!(
+        get("PWR0065").unwrap(),
+        "2 supply nets (a supply pin of a cell, no signal pin) are constants with density 0 \
+         and no switching power; the first: VDD, VSS"
+    );
+    // They are not nets that took the default activity.
+    assert!(
+        get("PWR0001").is_none_or(|m| !m.contains("VDD")),
+        "{:?}",
+        get("PWR0001")
+    );
+    let constant = pw["activity_share"]["constant"].as_f64().unwrap();
+    assert!((constant - 2.0 / 6.0).abs() < 1e-12, "{constant}");
+    // The same netlist with no supply connection has the same power.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (reg2, mut ctx2) = start_with(dir2.path(), SUPPLY_OFF, SIMPLE_SDC);
+    let pw2 = run(&reg2, "power.report", &mut ctx2, json!({})).unwrap();
+    assert_eq!(pw["scenarios"], pw2["scenarios"]);
+    assert!(
+        pw["scenarios"][0]["total"]["switching_nw"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+    // The match: they need no entry and are not in the share.
+    let text = file(&format!(
+        "(NET {} {} {} {})",
+        e("n1", 100),
+        e("a", 60),
+        e("q", 40),
+        e("clk", 2000)
+    ));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    assert_eq!(out["nets"]["total"], 6);
+    assert_eq!(out["nets"]["annotated"], 4);
+    assert_eq!(count(&out["nets"]["supply"]), 2);
+    assert_eq!(names(&out["nets"]["supply"]), ["VDD", "VSS"]);
+    assert_eq!(count(&out["nets"]["no_entry"]), 0);
+    assert_eq!(out["annotated_net_share"], 1.0);
+    assert_eq!(out["annotated_pin_share"], 1.0);
+    let m = note(&mut ctx, "PWR0064").unwrap();
+    assert!(m.starts_with("2 of 6 nets are supply nets"), "{m}");
+    assert!(m.ends_with("the first: VDD, VSS"), "{m}");
+    let mm = match_of(&ctx, dir.path(), &text, "top");
+    assert!(mm.report.adds_up());
+    // A measured value on a supply net wins: the net is annotated, not a supply net.
+    let text = file(&format!("(NET {} {})", e("n1", 100), e("VDD", 7)));
+    let out = read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    assert_eq!(names(&out["nets"]["supply"]), ["VSS"]);
+    assert_eq!(out["nets"]["annotated"], 2);
+}
+
+/// The pin `port` of the instance `inst`.
+fn pin_of(d: &sc_db::Design, inst: &str, port: &str) -> sc_core::id::PinId {
+    let p = (0..d.pins.len())
+        .find(|&p| {
+            d.insts.is_alive(*d.pins.inst.get(p))
+                && **d
+                    .names
+                    .get(d.insts.name.get(d.pins.inst.get(p).raw()).raw())
+                    == *inst
+                && **d.names.get(d.pins.port.get(p).raw()) == *port
+        })
+        .unwrap();
+    sc_core::id::PinId::new(p)
+}
+
+fn net_of(d: &sc_db::Design, name: &str) -> sc_core::id::NetId {
+    let i = (0..d.nets.len())
+        .find(|&i| sc_power::saif::net_name(d, i).as_deref() == Some(name))
+        .unwrap();
+    sc_core::id::NetId::new(i)
+}
+
+fn fingerprint_of(d: &sc_db::Design) -> String {
+    sc_power::saif::fingerprint(d, &sc_power::saif::DesignNets::of(d).unwrap())
+}
+
+#[test]
+fn the_fingerprint_does_not_depend_on_threads_and_survives_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "full.saif", &full_saif());
+    // Read at 1 thread, report at 8: the netlist is the one of the read.
+    sc_kernel::run_at(1, || {
+        run(
+            &reg,
+            "io.read_saif",
+            &mut ctx,
+            json!({"path": file, "scope": "tb/top"}),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    let pw = sc_kernel::run_at(8, || run(&reg, "power.report", &mut ctx, json!({})))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pw["saif"]["netlist_changed"], false);
+    let d = ctx.db.snapshot().design;
+    let one = sc_kernel::run_at(1, || fingerprint_of(&d)).unwrap();
+    let eight = sc_kernel::run_at(8, || fingerprint_of(&d)).unwrap();
+    assert_eq!(one, eight);
+    assert_eq!(one.len(), 32);
+    // After a checkpoint: the loaded design has the stored fingerprint, and the annotation
+    // applied to it says the netlist did not change.
+    let cp = dir.path().join("fp.sccp");
+    sc_db::checkpoint::write(
+        &ctx.db,
+        sc_db::checkpoint::CheckpointHash::root(b"t"),
+        "test",
+        sc_api::fact::FactSet::new(),
+        &cp,
+    )
+    .unwrap();
+    let (db, _) =
+        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+    let loaded = db.snapshot().design;
+    assert_eq!(fingerprint_of(&loaded), one);
+    let ann = loaded
+        .ext::<sc_power::SaifAnnotation>(&sc_power::SAIF)
+        .unwrap();
+    assert_eq!(ann.fingerprint(), one);
+    let nets = sc_power::saif::DesignNets::of(&loaded).unwrap();
+    assert!(ann.apply(&loaded, &nets).changed.is_none());
+}
+
+#[test]
+fn a_moved_pin_and_a_swapped_master_change_the_fingerprint_with_every_count_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "full.saif", &full_saif());
+    run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": file, "scope": "tb/top"}),
+    )
+    .unwrap();
+    let before = fingerprint_of(&ctx.db.snapshot().design);
+    // The input of `ux0` moves from `n3` to `n2`: the same nets, the same pins, the same names.
+    let snap = ctx.db.snapshot();
+    let pin = pin_of(&snap.design, "ux0", "A");
+    let n2 = net_of(&snap.design, "n2");
+    let (nets_then, pins_then) = (snap.design.nets.len(), snap.design.pins.len());
+    drop(snap);
+    let mut t = ctx.db.begin();
+    t.connect(pin, Some(n2)).unwrap();
+    let _ = t.commit("move");
+    let snap = ctx.db.snapshot();
+    assert_eq!(
+        (snap.design.nets.len(), snap.design.pins.len()),
+        (nets_then, pins_then)
+    );
+    let moved = fingerprint_of(&snap.design);
+    assert_ne!(moved, before);
+    drop(snap);
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["saif"]["netlist_changed"], true);
+    assert_eq!(pw["saif"]["stale"], 0);
+    let m = note(&mut ctx, "PWR0061").unwrap();
+    assert!(
+        m.contains(
+            "it had 13 nets and has 13, and 0 names of the annotation are not nets any more"
+        ),
+        "{m}"
+    );
+    // Move it back: the fingerprint is the one of the read again.
+    let n3 = net_of(&ctx.db.snapshot().design, "n3");
+    let mut t = ctx.db.begin();
+    t.connect(pin, Some(n3)).unwrap();
+    let _ = t.commit("back");
+    assert_eq!(fingerprint_of(&ctx.db.snapshot().design), before);
+    // A swap of the master of `u3` (`inv_1` to `inv_2`, the same pins and nets) changes it.
+    let snap = ctx.db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    let inv2 = (0..libs.cell_count())
+        .map(sc_core::id::LibCellId::new)
+        .find(|&c| libs.master(c).name == "sky130_fd_sc_hd__inv_2")
+        .unwrap();
+    let u3 = (0..snap.design.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| {
+            **snap
+                .design
+                .names
+                .get(snap.design.insts.name.get(i.raw()).raw())
+                == *"u3"
+        })
+        .unwrap();
+    drop(snap);
+    let mut t = ctx.db.begin();
+    t.set_master(u3, sc_db::MasterRef::LibCell(inv2)).unwrap();
+    let _ = t.commit("swap");
+    assert_ne!(fingerprint_of(&ctx.db.snapshot().design), before);
+    let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(pw["saif"]["netlist_changed"], true);
+}
+
+#[test]
+fn three_annotated_nets_of_one_flat_net_are_counted_once_and_the_higher_id_gives_the_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let nest = "module inner (i);
+  input i;
+  wire w;
+  sky130_fd_sc_hd__inv_1 g (.A(i), .Y(w));
+endmodule
+module mid (i);
+  input i;
+  inner ui (.i(i));
+endmodule
+module top (clk, a, q);
+  input clk;
+  input a;
+  output q;
+  wire n1;
+  sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n1));
+  mid um (.i(n1));
+  sky130_fd_sc_hd__dfxtp_1 uf (.CLK(clk), .D(n1), .Q(q));
+endmodule
+";
+    let (reg, mut ctx) = start_with(dir.path(), nest, SIMPLE_SDC);
+    // `n1`, `um/i` and `um/ui/i` are one flat net; the values go 0.1, 0.5, 0.1 in the order of
+    // the net IDs (the deepest module first): two pairs differ, the flat net is one.
+    let text = file(&format!(
+        "(NET {} {} {} {})
+ (INSTANCE um (NET {}) (INSTANCE ui (NET {})))",
+        e("n1", 100),
+        e("a", 60),
+        e("q", 40),
+        e("clk", 2000),
+        e("i", 500),
+        e("i", 100),
+    ));
+    read_saif(&reg, &mut ctx, dir.path(), &text, "top", &json!({})).unwrap();
+    assert!(higher_id(&ctx, "um/i", "um/ui/i"));
+    assert!(higher_id(&ctx, "n1", "um/i"));
+    let nets = dir.path().join("nets.tsv");
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    let m = note(&mut ctx, "PWR0063").unwrap();
+    assert!(
+        m.starts_with("1 flat nets are joined from annotated nets of different values"),
+        "{m}"
+    );
+    // The flat net takes the value of `n1`, the highest ID: 0.1, not the 0.5 in the middle.
+    let t = std::fs::read_to_string(nets).unwrap();
+    assert!(t.lines().any(|l| l == "n1\t0.1\t0.5\tannotated"), "{t}");
 }

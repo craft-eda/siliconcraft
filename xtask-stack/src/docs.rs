@@ -1795,6 +1795,7 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),
+            ("saif", "The activity of the nets read by"),
             (
                 "seq_relations",
                 "The relations that the register correspondence applied",
@@ -1811,7 +1812,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 15);
+        assert_eq!(page.matches("### Extension `").count(), 16);
     }
 
     #[test]

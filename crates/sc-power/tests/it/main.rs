@@ -4,3 +4,4 @@ mod activity;
 mod common;
 mod measure;
 mod power;
+mod saif;

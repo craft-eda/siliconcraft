@@ -73,7 +73,7 @@ pub const SAIF_MATCHED: Code = Code::note("PWR0031");
 pub const SAIF_OUTSIDE: Code = Code::note("PWR0032");
 /// SAIF entries with no net in the netlist.
 pub const SAIF_NO_NET: Code = Code::warning("PWR0033");
-/// SAIF entries that are cell internals or instance pins.
+/// SAIF entries inside a library cell of the netlist that give no net.
 pub const SAIF_CELL_INTERNAL: Code = Code::note("PWR0034");
 /// Nets without a SAIF entry.
 pub const SAIF_NET_NOT_IN_FILE: Code = Code::note("PWR0035");
@@ -134,6 +134,10 @@ pub const SAIF_CHANGED: Code = Code::warning("PWR0061");
 pub const SAIF_CLOCK_MISMATCH: Code = Code::warning("PWR0062");
 /// Two annotated nets of one flat net have different values.
 pub const SAIF_ALIAS_CONFLICT: Code = Code::warning("PWR0063");
+/// Supply nets in the match of a SAIF file.
+pub const SAIF_SUPPLY: Code = Code::note("PWR0064");
+/// Supply nets in the activity of `power.report`.
+pub const SUPPLY_CONSTANT: Code = Code::note("PWR0065");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -396,7 +400,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_MATCHED,
         summary: "Entries of a SAIF file matched to nets",
-        explanation: "`io.read_saif` matched entries of the SAIF file to nets of the netlist, each by the first rule that found its net, tried in this order: `name` (the name as the netlist writes it), `divider` (the same name with the divider of the file replaced), `flat` (an entry of an instance whose name the netlist keeps as one name with a `/`), `escape` (the name once its escapes are removed), `bus_bit` (`base[index]` as bit `index` of the bus `base`), `port` (a `PORT` entry of the scope instance or of a module instance below it, to the net of the port of that name) or `driver_pin` (an entry that names an output pin of a cell of the netlist, to the net the pin drives). The label of an entry that two rules would match is the first rule in that order that its spelling needs. The message gives the number of entries of each rule and the first names with the net each gave activity to. Entries that are matched but not used have their own codes (`PWR0036` to `PWR0041`, `PWR0053`). Severity: note.",
+        explanation: "`io.read_saif` matched entries of the SAIF file to nets of the netlist, each by the first rule that found its net, tried in this order: the name of a `NET` entry, `bus_bit` (`base[index]` as bit `index` of the bus `base`), `port` (a `PORT` entry of the scope instance or of a module instance below it, to the net of the port of that name) and `driver_pin` (an entry that names an output pin of a cell of the netlist, to the net the pin drives). A `NET` entry that matched by its name has the label `escape` when the file wrote a backslash, else `divider` when the file separates names with another divider than `/`, else `flat` when the entry is in an instance and the netlist keeps the name as one name with a `/`, else `name`. The message gives the number of entries of each label and the first names with the net each gave activity to. Entries that are matched but not used have their own codes (`PWR0036` to `PWR0041`, `PWR0053`). Severity: note.",
     },
     CodeInfo {
         code: SAIF_OUTSIDE,
@@ -406,12 +410,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_NO_NET,
         summary: "SAIF entries with no net in the netlist",
-        explanation: "Entries of the SAIF file are under the scope but no net of the top module has their name by any rule, and they are not cell internals (`PWR0034`). The activity of these entries is not used. The message gives the number of entries and the first names. Check the scope and the names of the netlist. Severity: warning.",
+        explanation: "Entries of the SAIF file are under the scope, but no net of the design has their name by any rule and they are not inside a library cell of the netlist (`PWR0034`). The activity of these entries is not used. A name that the netlist reader dropped is such an entry: when an `assign` joins two nets, the reader keeps one name (`VLG0113`) and the other name is no net of the design, though a simulator writes both. The message gives the number of entries and the first names. A long list usually means a wrong scope. Severity: warning.",
     },
     CodeInfo {
         code: SAIF_CELL_INTERNAL,
-        summary: "SAIF entries that are cell internals or instance pins",
-        explanation: "Entries of the SAIF file are in an instance that is a library cell of the netlist, and their name is no pin of that cell: the inside of the cell. The netlist has no net of this kind. Entries for the pins of a cell have their own codes (`PWR0031` for an output pin, `PWR0054` for an input pin, `PWR0055` for an output pin with no net). The message gives the number of entries and the first names. Severity: note.",
+        summary: "SAIF entries inside a library cell",
+        explanation: "Entries of the SAIF file are inside an instance that is a library cell of the netlist, and they are no pin of it that gives a net: the name is no pin of the cell, or it is an internal pin, or the entry is in an instance of the simulation model of the cell, at any depth below the cell instance (`u1/base/Y`). The netlist has no net of this kind. Entries for the pins of a cell have their own codes (`PWR0031` for an output pin, `PWR0054` for an input pin, `PWR0055` for an output pin with no net). The message gives the number of entries and the first names. Severity: note.",
     },
     CodeInfo {
         code: SAIF_NET_NOT_IN_FILE,
@@ -541,12 +545,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_JOINED,
         summary: "Nets with no entry joined to an annotated net",
-        explanation: "Nets of the design have no entry of their own in the SAIF file, but a module boundary joins them to a net that is annotated (a pin of a module instance and the port of its module are one net). They take the activity of that net. The message gives the number of nets and the first names. Severity: note.",
+        explanation: "Nets of the design have no usable entry of their own in the SAIF file, but a module boundary joins them to a net that is annotated (a pin of a module instance and the port of its module are one net). They take the activity of that net. The message gives the number of nets and the first names. Severity: note.",
     },
     CodeInfo {
         code: SAIF_CHANGED,
         summary: "The netlist changed since the SAIF file was read",
-        explanation: "The fingerprint of the netlist (the names of the nets and the connection of every pin) that `io.read_saif` stored differs from the one of the netlist now, so the annotation, which names nets, may give activity to a net that is driven differently, and nets created since have no entry. The message gives the number of nets then and now and the number of names that are no nets any more (`PWR0049`). Read the SAIF file again. Severity: warning.",
+        explanation: "The fingerprint of the netlist (the names of the nets, and for every pin its instance, the master of the instance, its name and its net) that `io.read_saif` stored differs from the one of the netlist now, so the annotation, which names nets, may give activity to a net that is driven differently, and nets created since have no entry. The message gives the number of nets then and now and the number of names that are no nets any more (`PWR0049`). Read the SAIF file again. Severity: warning.",
     },
     CodeInfo {
         code: SAIF_CLOCK_MISMATCH,
@@ -556,7 +560,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_ALIAS_CONFLICT,
         summary: "Annotated nets of one flat net with different values",
-        explanation: "Two annotated nets that a module boundary or an assignment joins into one flat net have different densities or probabilities. The one with the higher net ID is used. The message gives the number of flat nets and the first names. Severity: warning.",
+        explanation: "Two annotated nets that a module boundary joins into one flat net have different densities or probabilities. The one with the higher net ID is used. The message gives the number of flat nets, each counted once however many nets it joins, and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: SAIF_SUPPLY,
+        summary: "Supply nets in the SAIF match",
+        explanation: "Nets of the design are supply nets: a library cell has a supply pin on them and no signal pin of a library cell is on them (the nets `VDD` and `VSS` that a flow adds). A supply net carries no activity and no switching power, so it needs no entry: it is left out of the share of annotated nets and of the pins counted for it. A usable entry that names it still annotates it, and then it is no supply net of this class. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SUPPLY_CONSTANT,
+        summary: "Supply nets in the activity",
+        explanation: "Nets of the design are supply nets: a library cell has a supply pin on them and no signal pin of a library cell is on them. `power.report` gives them density 0 and the probability 1 for a power pin (0 for a ground pin), with the source `constant`, so they do not count as nets that took the default input activity and they carry no switching power. A value of `activity` or of a SAIF file on such a net wins. The message gives the number of nets and the first names. Severity: note.",
     },
 ];
 
@@ -576,9 +590,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0063 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 62);
-        for n in (1..=63).filter(|&n| n != 20) {
+        // PWR0001 to PWR0065 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 64);
+        for n in (1..=65).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"
