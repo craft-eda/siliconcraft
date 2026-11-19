@@ -119,6 +119,12 @@ The walk covers the entries of a backward file only. The names of an RTL forward
 
 A bus bit is a trailing `[number]` of the last segment. It is written plain (`d[3]`) or with escaped brackets (`d\[3\]`), and `BusBit::escaped` says which. Both forms have the same normalised name, `d[3]`, so a caller can state which rule matched. A name such as `d[x]`, `d[3]x` or `d\[3]` has no bus bit.
 
+## A file of Verilator
+
+Verilator 5.052 writes a backward file with `--trace-saif`. Its header has `SAIFVERSION "2.0"`, `DIRECTION "backward"`, `PROGRAM_NAME "Verilator"`, `DIVIDER /` and `TIMESCALE` as one word (`1ps`), and no `DESIGN`, `DATE`, `VENDOR` or `PROGRAM_VERSION`: the reader accepts it with two notes (`SAF0122`, `SAF0119`). `DURATION` follows the header. The first instance is `TOP`, with the signals of the top module of the model, and the instances nest as in the design. Each instance has one `NET` construct with one entry per bit, `(T0 n) (T1 n) (TZ 0) (TX 0) (TB 0) (TC n)`, and no `PORT` or `IG`. A bus bit is written `name\[i\]`. A name with a `/` in it (a flat netlist) is written without an escape, so it reads as a path of several segments, and its normalised name is the same text.
+
+The writer sees only the state it is given: a signal that is 1 when the file opens counts one transition (its value before the first state is 0), and the time between two states counts for the value of the first. `T0` is `DURATION` minus `T1`. The instance of a cell holds its pins and the internal nets of its model, so a file of a flat netlist has far more entries than nets.
+
 ## Limits
 
 - A name that occurs more than once in the nets of one instance, or in its ports, is kept and reported once, with the count and the first names (`SAF0118`). Two spellings are one name when their escapes removed are equal: `a\[3\]` and `a[3]`.
