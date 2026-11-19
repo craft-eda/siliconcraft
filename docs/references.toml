@@ -2855,7 +2855,7 @@ note = "Switching rates of flip-flop outputs in sequential circuits under random
 
 [monteiro-devadas-sequential]
 uncited = true
-authors = ["José C. Monteiro", "Srinivas Devadas", "Bill Lin"]
+authors = ["José Monteiro", "Srinivas Devadas", "Bill Lin"]
 title = "A Methodology for Efficient Estimation of Switching Activity in Sequential Logic Circuits"
 venue = "31st ACM/IEEE Design Automation Conference"
 pages = "12-17"
@@ -2866,10 +2866,11 @@ note = "The state probabilities of a sequential circuit as the solution of P = F
 [tsui-pedram-despain-fsm]
 uncited = true
 authors = ["Chi-Ying Tsui", "Massoud Pedram", "Alvin M. Despain"]
-title = "Exact and approximate methods for calculating signal and transition probabilities in FSMs"
+title = "Exact and Approximate Methods for Calculating Signal and Transition Probabilities in FSMs"
 venue = "31st ACM/IEEE Design Automation Conference"
 pages = "18-23"
 year = 1994
+doi = "10.1145/196244.196255"
 note = "The state probabilities of a finite state machine, by Picard-Peano iteration of P = F(P) and by unrolling the next-state logic."
 
 [najm-goel-hajj-sequential]
@@ -2881,6 +2882,17 @@ pages = "635-640"
 year = 1995
 doi = "10.1145/217474.217602"
 note = "Summary of the state probability system P = F(P) and its solutions in the two 1994 papers, and the density of a signal per cycle as P(x(k) differs from x(k-1))."
+
+[mann-mean-value]
+uncited = true
+authors = ["W. Robert Mann"]
+title = "Mean value methods in iteration"
+venue = "Proceedings of the American Mathematical Society"
+volume = "4(3)"
+pages = "506-510"
+year = 1953
+doi = "10.1090/S0002-9939-1953-0054846-3"
+note = "Iteration with the mean of the old value and the value of the map, which has the same fixed points as the map."
 
 [opensta-commands]
 uncited = true
