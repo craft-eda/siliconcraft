@@ -43,6 +43,11 @@ pub(crate) trait RegionRewrite: Sync {
     ) -> (Vec<Vec<InstId>>, Vec<Diagnostic>);
     /// The levels of fan-in gates the regions grow by.
     fn halo(&self) -> u32;
+    /// Whether gates that read the same two nets belong to one region (a cover with groups
+    /// puts a cell with two outputs back only when both roots are in the region).
+    fn siblings(&self) -> bool {
+        false
+    }
     /// The cover of one region.
     ///
     /// # Errors
@@ -178,12 +183,16 @@ impl RegionRewrite for CriticalRemap<'_> {
     }
 }
 
-/// The area recovery: the gates the selector leaves out (the ones in `only` when given), never
-/// a cell with two outputs, halo 0, no groups, no sizing.
+/// The area recovery: the gates the selector leaves out (the ones in `only` when given), halo
+/// 0, no sizing. With `two_outputs` the cells with two outputs are seeds too and `run.groups`
+/// lets the cover put them back; the two roots of such a cell are two rows of one instance,
+/// so they are seeded together and a region holds both or neither (the splice deletes the cell
+/// once). Without it a cell with two outputs is never taken.
 pub(crate) struct AreaRemap<'a> {
     pub run: RegionRun<'a>,
     pub select: Selector,
     pub only: Option<&'a BTreeSet<InstId>>,
+    pub two_outputs: bool,
 }
 
 impl RegionRewrite for AreaRemap<'_> {
@@ -204,7 +213,7 @@ impl RegionRewrite for AreaRemap<'_> {
                     .enumerate()
                     .filter(|(k, x)| {
                         !picked[at + k]
-                            && !two_outputs(d, x.inst)
+                            && (self.two_outputs || !two_outputs(d, x.inst))
                             && self.only.is_none_or(|o| o.contains(&x.inst))
                     })
                     .map(|(_, x)| x.inst)
@@ -217,6 +226,10 @@ impl RegionRewrite for AreaRemap<'_> {
 
     fn halo(&self) -> u32 {
         0
+    }
+
+    fn siblings(&self) -> bool {
+        self.two_outputs
     }
 
     fn rewrite(

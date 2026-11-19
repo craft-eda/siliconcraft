@@ -1479,7 +1479,7 @@ fn the_critical_remap_keeps_a_half_adder_when_the_split_is_not_faster() {
 
 /// `c = a & b`, `s = a ^ b` (a half adder) and `y` the AND of `c` with four more inputs.
 #[allow(clippy::many_single_char_names, reason = "test; short names")]
-fn split_design() -> BitIr {
+pub(crate) fn split_design() -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = ir.add_input(m, "a", 0).unwrap();

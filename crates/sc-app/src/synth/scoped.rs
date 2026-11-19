@@ -17,8 +17,8 @@ use sc_db::Snapshot;
 use sc_kernel::Env;
 use sc_synth::codes::{SYN0418, SYN0507};
 use sc_synth::net_region::{
-    GateInst, NetRegion, NetView, check_region, cover_is_current, design_gates, gate_inst, grow,
-    import_after, import_region, split_by_cost,
+    GateInst, NetRegion, NetView, check_region, cover_is_current, design_gates, gate_inst,
+    grow_with, import_after, import_region, split_by_cost,
 };
 use sc_synth::timing::{BufferedWire, WireModel, wire_model};
 use sc_synth::{
@@ -657,7 +657,7 @@ pub(crate) fn rewrite_round(
     let grow_phase = env.live.phase("grow");
     let mut regions: Vec<(ModuleId, Vec<InstId>)> = Vec::new();
     for ((m, gates), seeds) in st.gates.iter().zip(&seeds) {
-        for r in grow(design, gates, seeds, rw.halo()) {
+        for r in grow_with(design, gates, seeds, rw.halo(), rw.siblings()) {
             for part in split_by_cost(design, gates, &r, region_cost) {
                 regions.push((*m, part));
             }
@@ -858,6 +858,7 @@ pub(crate) fn plan(
         run,
         select,
         only: None,
+        two_outputs: false,
     };
     let rw: &dyn RegionRewrite = if crit { &critical } else { &area };
     rewrite_round(

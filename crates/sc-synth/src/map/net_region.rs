@@ -281,6 +281,22 @@ fn input_nets(d: &Design, libs: &LibSet, i: InstId) -> Vec<NetId> {
 /// of drivers) and in the pins of the gates reached.
 #[must_use]
 pub fn grow(d: &Design, gates: &[GateInst], seeds: &[InstId], halo: u32) -> Vec<Vec<InstId>> {
+    grow_with(d, gates, seeds, halo, false)
+}
+
+/// [`grow`], and with `siblings` also joining two gates of a region that read the same two
+/// nets: the two roots of a cell with two outputs (a half or full adder) split into single
+/// output cells read their leaves in common but are no gate to gate pair, so without this a
+/// cover could never put the cell back (it needs both roots in one region). The cost is the
+/// pairs of input nets of the gates of the region, a constant per gate.
+#[must_use]
+pub fn grow_with(
+    d: &Design,
+    gates: &[GateInst],
+    seeds: &[InstId],
+    halo: u32,
+    siblings: bool,
+) -> Vec<Vec<InstId>> {
     let Some(libs) = d.libs.as_deref() else {
         return Vec::new();
     };
@@ -315,6 +331,7 @@ pub fn grow(d: &Design, gates: &[GateInst], seeds: &[InstId], halo: u32) -> Vec<
         gates,
         &driver,
         &inside.into_iter().collect::<Vec<_>>(),
+        siblings,
     )
 }
 
@@ -334,10 +351,30 @@ fn components(
     gates: &[GateInst],
     driver: &BTreeMap<u32, usize>,
     members: &[usize],
+    siblings: bool,
 ) -> Vec<Vec<InstId>> {
     let pos: BTreeMap<usize, usize> = members.iter().enumerate().map(|(p, &k)| (k, p)).collect();
     let mut parent: Vec<usize> = (0..members.len()).collect();
+    // The first member that reads a pair of nets, for `siblings`.
+    let mut pair_of: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     for (p, &k) in members.iter().enumerate() {
+        if siblings {
+            let mut ins: Vec<u32> = input_nets(d, libs, gates[k].inst)
+                .iter()
+                .map(|n| n.raw())
+                .collect();
+            ins.sort_unstable();
+            ins.dedup();
+            for (i, &x) in ins.iter().enumerate() {
+                for &y in &ins[i + 1..] {
+                    let q = *pair_of.entry((x, y)).or_insert(p);
+                    let (a, b) = (find(&mut parent, p), find(&mut parent, q));
+                    if a != b {
+                        parent[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
         for n in input_nets(d, libs, gates[k].inst) {
             if let Some(q) = driver.get(&n.raw()).and_then(|j| pos.get(j)) {
                 let (a, b) = (find(&mut parent, p), find(&mut parent, *q));
