@@ -178,6 +178,7 @@
           SC_SKY130_SPICE = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-spice;
           SC_NGSPICE = pkgs.ngspice;
           SC_IVERILOG = pkgs.iverilog;
+          SC_VERILATOR = pkgs.verilator;
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
