@@ -18,7 +18,7 @@
 #              started on a quiet host.
 # stage_timing the setup and hold slack of the stage, shown at the top of its page.
 # An array of objects is flattened when each element has a string in `name`, `rule`, `layer`,
-# `clock` or `step`: the element is keyed by it (`droute.rules.*.count`).
+# `clock`, `step`, `scenario` or `group`: the element is keyed by it (`droute.rules.*.count`).
 # ignore       a leaf that is not a metric (coordinates, per-cell histograms): only `key`.
 
 [[metric]]
@@ -11472,6 +11472,98 @@ stage = "placement"
 label = "front: clock buffers its log reports"
 unit = ""
 digits = 0
+better = "none"
+
+[[metric]]
+key = "power.scenarios"
+ignore = true
+
+[[metric]]
+key = "power.scenarios.*.groups"
+ignore = true
+
+[[metric]]
+key = "power.scenarios.*.instances"
+ignore = true
+
+[[metric]]
+key = "power.scenarios.*.groups.*.leakage_nw"
+stage = "routing"
+label = "power: leakage power of a group, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.groups.*.internal_nw"
+stage = "routing"
+label = "power: internal power of a group, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.groups.*.switching_nw"
+stage = "routing"
+label = "power: switching power of a group, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.groups.*.total_nw"
+stage = "routing"
+label = "power: total power of a group, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.total.leakage_nw"
+stage = "routing"
+label = "power: leakage power of the design, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.total.internal_nw"
+stage = "routing"
+label = "power: internal power of the design, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.total.switching_nw"
+stage = "routing"
+label = "power: switching power of the design, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.scenarios.*.total.total_nw"
+stage = "routing"
+label = "power: total power of the design, routing stage, vectorless activity from the input defaults"
+unit = "nW"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "power.activity_share.*"
+stage = "routing"
+label = "power: share of nets by the source of their activity, routing stage, vectorless activity from the input defaults"
+unit = ""
+digits = 3
 better = "none"
 
 [[metric]]

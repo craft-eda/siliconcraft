@@ -243,13 +243,14 @@ const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 13] = [
+const TIMED_STEPS: [&str; 14] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
     "timing_hold",
     "io_latency",
     "timing_route",
+    "power",
     "repair",
     "repair_legal",
     "repair_last",
@@ -353,6 +354,13 @@ const ROUTE_STEPS: [(&str, &str); 6] = [
     ("antenna", "route.antenna_check"),
     ("timing_route", "timing.report"),
 ];
+
+/// The power step, the last step of a routed flow (a kit with routing data), after the timing
+/// report of the routed design: `power.report` with the default activity, the vectorless
+/// estimate from the input defaults. It takes the step knobs of `timing_route` (wire model and
+/// propagated clocks), so it sees the wires and clocks of that report. It comes last so that a
+/// failing power step loses neither the DEF, the timing report, the fillers nor the stream.
+const POWER_STEP: (&str, &str) = ("power", "power.report");
 
 /// The macro halo steps, after the legalisation, for a variant with memory macros:
 /// `floorplan.macro_halos` fixes the placed macros and blocks the halo of the kit around each,
@@ -507,6 +515,7 @@ fn place_steps(
         v.extend(after);
         v.push(FILL_STEPS[1]);
         v.push(GDS_STEP);
+        v.push(POWER_STEP);
     } else {
         v.extend(FILL_STEPS);
     }
@@ -530,7 +539,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         _ => {}
     }
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
-    if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 {
+    if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 || step == POWER_STEP.0 {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
         || named(&SYNTH_STEPS)
@@ -1805,7 +1814,7 @@ fn back_steps_with(
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 // With a clock tree only: without one the clocks are ideal.
-                "timing_route" if cts.is_some() => {
+                "timing_route" | "power" if cts.is_some() => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 p if LAST_REPAIRS.contains(&p) => format!(
@@ -3450,7 +3459,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 7);
+        assert_eq!(with.len(), steps(true, false).len() + 8);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -4590,6 +4599,7 @@ mod tests {
                 "timing_route",
                 "fill_check",
                 "gds",
+                "power",
             ]
         );
         // Without routing data the filler steps follow the final steps.
@@ -4623,7 +4633,9 @@ mod tests {
         assert_eq!(at("timing_route"), at("antenna") + 1);
         // The stream is written last, from the filled and routed design.
         assert_eq!(at("gds"), at("fill_check") + 1);
-        assert_eq!(at("gds"), with.len() - 1);
+        // The power report comes last, so a failing report loses nothing.
+        assert_eq!(at("power"), at("gds") + 1);
+        assert_eq!(at("power"), with.len() - 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));
         let by = |p: &str| {
@@ -4661,6 +4673,69 @@ mod tests {
             !["groute", "guides", "droute", "routed_def", "antenna"]
                 .contains(&s["path"].as_str().unwrap())
         }));
+    }
+
+    #[test]
+    fn the_power_step_follows_the_timing_report_with_its_wires_and_clocks() {
+        let with = steps(true, true);
+        let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
+        assert!(at("power") > at("timing_route"));
+        assert!(at("power") > at("routed_def"));
+        // No routing data, no power step: the stage of the report is the routing stage.
+        assert!(!steps(true, false).contains(&"power"));
+        assert_eq!(stage_of("power"), Some("routing"));
+        assert!(TIMED_STEPS.contains(&"power"));
+        let fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let knobs =
+            "knobs = { \"timing.wire\" = \"steiner\", \"timing.delay_calc\" = \"correlate\" }\n";
+        let cts = cts_data();
+        let g = grid();
+        for (with_cts, clocks) in [(Some(&cts), Some("propagated")), (None, None)] {
+            let text = back_steps_timed(
+                Path::new("/x/s.sdc"),
+                &fp,
+                &tap(),
+                with_cts,
+                Some(&g),
+                knobs,
+                &[],
+            )
+            .unwrap();
+            let t: toml::Value = toml::from_str(&text).unwrap();
+            let steps = t["step"].as_array().unwrap();
+            let by = |p: &str| {
+                steps
+                    .iter()
+                    .find(|s| s["path"].as_str() == Some(p))
+                    .unwrap_or_else(|| panic!("{text}"))
+            };
+            let (route, power) = (by("timing_route"), by("power"));
+            assert_eq!(power["command"].as_str(), Some("power.report"));
+            // The default activity: no parameter chooses another.
+            assert!(
+                power
+                    .get("params")
+                    .is_none_or(|p| p.as_table().is_none_or(toml::Table::is_empty)),
+                "{power}"
+            );
+            // The wires and clocks of the timing report of the stage.
+            assert_eq!(power["knobs"], route["knobs"]);
+            assert_eq!(
+                power["knobs"]
+                    .get("timing.clocks")
+                    .and_then(toml::Value::as_str),
+                clocks
+            );
+        }
     }
 
     #[test]

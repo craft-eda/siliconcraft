@@ -42,7 +42,9 @@ pub(crate) const REGISTRY_FILE: &str = "bench/metrics.toml";
 const STAGES: [&str; 4] = ["synth", "placement", "cts", "routing"];
 
 /// The fields that name an element of an array of objects, the first present wins.
-const KEY_FIELDS: [&str; 5] = ["name", "rule", "layer", "clock", "step"];
+const KEY_FIELDS: [&str; 7] = [
+    "name", "rule", "layer", "clock", "step", "scenario", "group",
+];
 
 /// The measures of the cost of a step.
 const COST_MEASURES: [&str; 6] = [
@@ -718,6 +720,43 @@ host_bound = true
             e.to_string(),
             "the output leaf droute.colours of step droute has no entry in bench/metrics.toml"
         );
+    }
+
+    #[test]
+    fn the_power_report_is_keyed_by_scenario_and_group_and_says_how_it_is_estimated() {
+        let reg = Registry::load(&crate::workspace_root()).unwrap();
+        let group = |g: &str, v: f64| {
+            json!({"group": g, "leakage_nw": v, "internal_nw": v + 1.0,
+                "switching_nw": v + 2.0, "total_nw": v + 3.0})
+        };
+        let out = outs(json!({"power": {
+            "activity_share": {"default": 0.5, "clock": 0.1, "propagated": 0.4, "user": 0.0,
+                "uniform": 0.0, "constant": 0.0},
+            "scenarios": [{"scenario": "typ",
+                "groups": [group("clock network", 1.0), group("I/O", 2.0)],
+                "total": {"leakage_nw": 3.0, "internal_nw": 4.0, "switching_nw": 5.0,
+                    "total_nw": 6.0},
+                "instances": []}]
+        }}));
+        let flat = reg.flatten(&out, &[], 1).unwrap();
+        let get = |k: &str| *flat.get(k).unwrap_or_else(|| panic!("{k} not in {flat:?}"));
+        assert!((get("power.scenarios.typ.groups.I/O.internal_nw") - 3.0).abs() < 1e-12);
+        assert!((get("power.scenarios.typ.total.total_nw") - 6.0).abs() < 1e-12);
+        assert!((get("power.activity_share.default") - 0.5).abs() < 1e-12);
+        let Some(Registered::Metric(m)) =
+            reg.lookup("power.scenarios.typ.groups.registers.switching_nw")
+        else {
+            panic!("not a metric");
+        };
+        assert_eq!(m.better, Better::Lower);
+        assert_eq!(m.change, Some(Limit::Pct(5.0)));
+        assert_eq!(m.unit, "nW");
+        assert!(m.label.contains("vectorless"), "{}", m.label);
+        let Some(Registered::Metric(s)) = reg.lookup("power.activity_share.clock") else {
+            panic!("not a metric");
+        };
+        assert_eq!(s.better, Better::None);
+        assert!(s.label.contains("vectorless"), "{}", s.label);
     }
 
     #[test]
