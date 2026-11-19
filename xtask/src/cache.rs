@@ -42,9 +42,10 @@ const BENCH_PACKAGES: [(&str, &str); 6] = [
 /// The packages that only `nix develop .#ref` needs: the external timing references
 /// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal), the sign-off
 /// checker rIC3 with the PDK clock gate model it is checked against, and the RTL of the pinned
-/// gate-level designs (Ibex and `common_cells`), and the PULP and rtl-bench suites, whose
-/// elaboration flow Yosys runs.
-const REF_PACKAGES: [(&str, &str); 11] = [
+/// gate-level designs (Ibex and `common_cells`), the PULP and rtl-bench suites, whose
+/// elaboration flow Yosys runs, and the driver of mockturtle and the EPFL suite that
+/// `cargo xtask oracle logic` uses.
+const REF_PACKAGES: [(&str, &str); 13] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
@@ -56,6 +57,8 @@ const REF_PACKAGES: [(&str, &str); 11] = [
     (".#pulp-bench", "pulp-bench"),
     (".#rtl-bench", "rtl-bench"),
     (".#equiv-tools", "equiv-tools"),
+    (".#mockturtle-driver", "mockturtle-driver"),
+    (".#epfl", "epfl"),
 ];
 
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang), the
@@ -197,7 +200,9 @@ mod tests {
                 "common-cells-src",
                 "pulp-bench",
                 "rtl-bench",
-                "equiv-tools"
+                "equiv-tools",
+                "mockturtle-driver",
+                "epfl"
             ]
         );
     }

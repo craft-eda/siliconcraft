@@ -29,6 +29,11 @@
         limbo-bookshelf-dump = pkgs.callPackage ./nix/limbo-bookshelf-dump {
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
         };
+        # mockturtle and the driver `cargo xtask oracle logic` runs as a process (never linked).
+        mockturtle-src = pkgs.callPackage ./nix/mockturtle-src.nix { };
+        mockturtle-driver = pkgs.callPackage ./nix/mockturtle-driver {
+          mockturtle-src = self.packages.${pkgs.stdenv.hostPlatform.system}.mockturtle-src;
+        };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
         # The headless Tracy 0.14.1 tools (`tracy-capture`, `tracy-csvexport`) that
         # `cargo xtask bench corpus profile` runs; the version of the Tracy client of `sc`.
@@ -166,6 +171,9 @@
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
+          SC_MOCKTURTLE = self.packages.${pkgs.stdenv.hostPlatform.system}.mockturtle-driver;
+          # The EPFL suite: the AIGER files of the inputs of `cargo xtask oracle logic`.
+          SC_EPFL = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl;
           SC_SKY130_MODELS = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-models;
           SC_SKY130_SPICE = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-spice;
           SC_NGSPICE = pkgs.ngspice;
