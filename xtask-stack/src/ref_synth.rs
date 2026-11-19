@@ -743,7 +743,9 @@ pub(crate) fn abc_speed_script(orfs_text: &str, period_ps: u64) -> Result<String
                     bail!("{ORFS_ABC_SCRIPT}: `{line}` has a -D already");
                 }
                 seen[i] += 1;
-                out.push_str(&format!("{} -D {period_ps}", SPEED_D[i]));
+                out.push_str(SPEED_D[i]);
+                out.push_str(" -D ");
+                out.push_str(&period_ps.to_string());
                 for w in words {
                     out.push(' ');
                     out.push_str(w);
@@ -775,7 +777,8 @@ pub(crate) fn with_abc_script_file(script: &str, file: &Path) -> Result<String> 
                 bail!("the abc call has -script already: `{line}`");
             }
             text.push_str(line.trim_end());
-            text.push_str(&format!(" -script {}", file.display()));
+            text.push_str(" -script ");
+            text.push_str(&file.display().to_string());
         } else {
             text.push_str(line);
         }
