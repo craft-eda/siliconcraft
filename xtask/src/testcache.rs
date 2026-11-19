@@ -263,6 +263,8 @@ impl<'a> Fixtures<'a> {
     pub fn digest(&mut self, pkg: &str, bin_dir: &Path) -> String {
         // The dependency closure: the code of a dependency is in the binary, and so is the
         // path it reads at run time.
+        // Cargo never builds the dev-dependencies of a dependency: only the package's own
+        // count, past it the normal and build edges.
         let mut seen = BTreeSet::new();
         let mut todo = vec![pkg.to_owned()];
         while let Some(p) = todo.pop() {
@@ -271,6 +273,9 @@ impl<'a> Fixtures<'a> {
             }
             if let Some(pk) = self.ws.packages.iter().find(|x| x.name == p) {
                 todo.extend(pk.deps.iter().cloned());
+                if p == pkg {
+                    todo.extend(pk.dev_deps.iter().cloned());
+                }
             }
         }
         let mut h = Sha256::new();
@@ -570,6 +575,7 @@ mod tests {
             name: name.into(),
             dir: format!("crates/{name}"),
             deps: deps.iter().map(|s| (*s).to_owned()).collect(),
+            dev_deps: Vec::new(),
         }
     }
 
@@ -647,6 +653,37 @@ mod tests {
         let c = digest(d.path(), &ws, "c");
         fs::write(d.path().join("crates/cc/data/z.v"), "2").unwrap();
         assert_eq!(c, digest(d.path(), &ws, "c"));
+    }
+
+    #[test]
+    fn dev_dependencies_count_for_the_root_package_only() {
+        // p -> q (normal); q -dev-> r; r names `../s`.
+        let d = tempfile::tempdir().unwrap();
+        for (n, f, t) in [
+            ("p", "src/lib.rs", ""),
+            ("q", "src/lib.rs", ""),
+            ("r", "src/lib.rs", "// ../s/data"),
+            ("s", "data/z.v", "1"),
+            ("s", "tests/it/m.rs", "// one"),
+        ] {
+            let path = d.path().join("crates").join(n).join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, t).unwrap();
+        }
+        let mut q = pkg("q", &[]);
+        q.dev_deps = vec!["r".to_owned()];
+        let ws = Workspace {
+            packages: vec![pkg("p", &["q"]), q, pkg("r", &[]), pkg("s", &[])],
+            ..Workspace::default()
+        };
+        let (p, q) = (digest(d.path(), &ws, "p"), digest(d.path(), &ws, "q"));
+        for file in ["data/z.v", "tests/it/m.rs"] {
+            fs::write(d.path().join("crates/s").join(file), "2").unwrap();
+        }
+        // q's own dev-dependency r is followed, so q sees s; p, which builds q without its
+        // dev-dependencies, does not.
+        assert_ne!(q, digest(d.path(), &ws, "q"));
+        assert_eq!(p, digest(d.path(), &ws, "p"));
     }
 
     #[test]

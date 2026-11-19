@@ -71,8 +71,11 @@ pub struct Package {
     pub name: String,
     /// The folder of the package, relative to the repository root, with `/`.
     pub dir: String,
-    /// The workspace packages it depends on (normal, build and dev edges).
+    /// The workspace packages it depends on (normal and build edges).
     pub deps: Vec<String>,
+    /// The workspace packages that only its own tests depend on (dev edges that no normal or
+    /// build edge repeats). Cargo never builds the dev-dependencies of a dependency.
+    pub dev_deps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -105,11 +108,19 @@ impl Selection {
 }
 
 /// The crates that depend on `seeds`, directly or not, and the seeds themselves.
+///
+/// Cargo never builds the dev-dependencies of a dependency, so a dev edge selects the package
+/// that owns it (its tests run) and goes no further: the dependents of that package see
+/// unchanged code.
 pub fn closure(ws: &Workspace, seeds: &BTreeSet<String>) -> BTreeSet<String> {
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut dev_dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for p in &ws.packages {
         for d in &p.deps {
             dependents.entry(d.as_str()).or_default().push(&p.name);
+        }
+        for d in &p.dev_deps {
+            dev_dependents.entry(d.as_str()).or_default().push(&p.name);
         }
     }
     let mut out = seeds.clone();
@@ -119,6 +130,9 @@ pub fn closure(ws: &Workspace, seeds: &BTreeSet<String>) -> BTreeSet<String> {
             if out.insert(d.to_owned()) {
                 todo.push(d);
             }
+        }
+        for &d in dev_dependents.get(c).map_or(&[][..], Vec::as_slice) {
+            out.insert(d.to_owned());
         }
     }
     out
@@ -233,6 +247,8 @@ struct MetaPackage {
 #[derive(Deserialize)]
 struct MetaDependency {
     name: String,
+    /// `null` for a normal edge, `"dev"` or `"build"`.
+    kind: Option<String>,
 }
 
 /// Reads the workspace: packages, edges and the files the packages include from outside their
@@ -290,19 +306,23 @@ fn from_metadata(root: &Path, meta: &Metadata) -> Workspace {
                 .and_then(|d| d.strip_prefix(root).ok())
                 .map(|d| d.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            let deps = p
-                .dependencies
-                .iter()
-                .map(|d| d.name.as_str())
-                .filter(|d| names.contains(d) && *d != p.name)
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            let edges = |dev: bool| -> BTreeSet<String> {
+                p.dependencies
+                    .iter()
+                    .filter(|d| (d.kind.as_deref() == Some("dev")) == dev)
+                    .map(|d| d.name.as_str())
+                    .filter(|d| names.contains(d) && *d != p.name)
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let deps = edges(false);
+            let dev_deps = edges(true).difference(&deps).cloned().collect();
+            let deps = deps.into_iter().collect();
             Package {
                 name: p.name.clone(),
                 dir,
                 deps,
+                dev_deps,
             }
         })
         .collect();
@@ -402,6 +422,14 @@ mod tests {
             name: name.to_owned(),
             dir: dir.to_owned(),
             deps: deps.iter().map(|d| (*d).to_owned()).collect(),
+            dev_deps: Vec::new(),
+        }
+    }
+
+    fn pkg_dev(name: &str, dir: &str, deps: &[&str], dev: &[&str]) -> Package {
+        Package {
+            dev_deps: dev.iter().map(|d| (*d).to_owned()).collect(),
+            ..pkg(name, dir, deps)
         }
     }
 
@@ -449,6 +477,33 @@ mod tests {
         assert_eq!(
             names(&sel(&ws, &["crates/sc-app/Cargo.toml"])),
             ["sc-app", "sc-cli", "xtask-stack"]
+        );
+    }
+
+    #[test]
+    fn a_dev_dependency_selects_its_package_and_nothing_above_it() {
+        // lib has data as a dev-dependency; equiv uses lib normally.
+        let ws = Workspace {
+            packages: vec![
+                pkg("data", "crates/data", &[]),
+                pkg_dev("lib", "crates/lib", &[], &["data"]),
+                pkg("equiv", "crates/equiv", &["lib"]),
+                pkg_dev("io", "crates/io", &[], &["data"]),
+                pkg("app", "crates/app", &["io"]),
+            ],
+            external_inputs: Vec::new(),
+        };
+        // The tests of lib and io run, but their code is unchanged, so equiv and app are not
+        // selected.
+        assert_eq!(
+            names(&sel(&ws, &["crates/data/src/lib.rs"])),
+            ["data", "io", "lib"]
+        );
+        // A normal edge still goes all the way up.
+        assert_eq!(names(&sel(&ws, &["crates/io/src/lib.rs"])), ["app", "io"]);
+        assert_eq!(
+            names(&sel(&ws, &["crates/lib/tests/it/a.rs"])),
+            ["equiv", "lib"]
         );
     }
 
@@ -613,6 +668,17 @@ mod tests {
         assert!(!format.is_full(), "a change in sc-format is not a full run");
         for c in ["sc-format", "sc-io", "sc-libbuild", "sc-equiv-model"] {
             assert!(format.crates.contains(c), "{c} follows sc-format");
+        }
+        // Nobody builds the dev-dependencies of a dependency: a test or fixture of sc-io does
+        // not reach the checker through the dev edge of sc-liberty to sc-testdata.
+        for file in [
+            "crates/sc-io/tests/it/keywords.rs",
+            "crates/sc-io/testdata/def/sky130_flat.def",
+        ] {
+            let s = sel(&ws, &[file]);
+            for c in ["sc-equiv-net", "sc-equiv-model", "sc-equiv"] {
+                assert!(!s.crates.contains(c), "{c} does not follow {file}");
+            }
         }
         let fixture = sel(&ws, &["crates/sc-io/testdata/def/sky130_flat.def"]);
         assert!(!fixture.is_full(), "a fixture is not a full run");

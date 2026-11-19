@@ -436,6 +436,7 @@ mod tests {
                     name: name.into(),
                     dir: format!("crates/{name}"),
                     deps: vec![],
+                    dev_deps: vec![],
                 })
                 .collect(),
             external_inputs: vec![],
