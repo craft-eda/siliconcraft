@@ -13,7 +13,7 @@ use sc_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
 use sc_opt::codes::{SKIP_BUFFER_AREA, SKIP_BUFFER_TIMING};
 use sc_opt::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
 use sc_timing::codes::PIN_UNPLACED;
-use sc_timing::drc::{NetKind, NetLimits};
+use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
 use sc_timing::stage::BufferTiming;
 
 use super::drc_view::Ready;
@@ -124,6 +124,9 @@ pub(super) struct Source<'a> {
     pub logical: bool,
     /// The slack in ps of every vertex of the timer (mode `full`), else empty.
     pub slacks: &'a [f64],
+    /// `select = stage`: the root stage of a tree is one stage of the largest buffer, whatever
+    /// the driver is (the driver is left out of the input of the builder).
+    pub root_stage: bool,
 }
 
 fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
@@ -183,6 +186,114 @@ impl Source<'_> {
             segs,
             limits,
         })
+    }
+
+    /// The buffer list as the builder reads it for a net with the generic limits `g`.
+    fn buffer_cells(&self, g: &GenericLimits, bufs: &[Buf], logical: bool) -> Vec<BufferCell> {
+        let t = self.timer;
+        bufs.iter()
+            .map(|b| {
+                let i = t.pin_limits(g, b.cell, b.timing.in_pin);
+                let o = t.pin_limits(g, b.cell, b.timing.out_pin);
+                let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
+                BufferCell {
+                    cell: b.cell,
+                    name: b.name.clone(),
+                    area_um2: b.area,
+                    in_cap_ff: b.timing.in_cap_ff,
+                    in_fanout: b.timing.in_fanout_load.unwrap_or(1.0),
+                    in_max_trans: inf(i.max_transition),
+                    out_max_cap: inf(o.max_cap),
+                    out_max_fanout: inf(o.max_fanout),
+                    out_max_trans: inf(o.max_transition),
+                    // The logical topology puts every pin at the driver.
+                    in_off: if logical { Point::default() } else { b.in_off },
+                    out_off: if logical { Point::default() } else { b.out_off },
+                }
+            })
+            .collect()
+    }
+
+    /// Whether one stage of the largest allowed buffer cannot carry the load terminals of flat
+    /// net `flat` (`select = stage`): the net, its sinks, the limit it breaks and the buffer.
+    /// `None` for a net the timer has no limits for or that one stage carries. The terminals are
+    /// the leaf sinks of the timer view (place, pin capacitance, fanout load, transition limit);
+    /// a load that is no leaf pin (an output port) counts its fanout and no capacitance, at the
+    /// centroid of the others. No slack is read.
+    pub(super) fn stage_check(
+        &self,
+        ix: &sc_timing::drc::DrcIndex<'_>,
+        flat: u32,
+        bufs: &[Buf],
+        model: &dyn StageModel,
+        knobs: &BuildKnobs,
+    ) -> Result<Option<super::buffer::StageHit>, Diagnostic> {
+        let t = self.timer;
+        let Some(limits) = t.net_limits(ix, flat) else {
+            return Ok(None);
+        };
+        let origin = Point { x: 0, y: 0 };
+        let mut terms: Vec<Term> = Vec::with_capacity(limits.sinks.len());
+        let mut ports = 0_usize;
+        for s in &limits.sinks {
+            let Some(pin) = t.leaf_pin(
+                sc_timing::Scenario(0),
+                sc_core::id::PinId::new(s.src_pin),
+                self.at,
+            ) else {
+                ports += 1;
+                continue;
+            };
+            let at = if self.logical {
+                origin
+            } else {
+                pin.at.ok_or_else(|| {
+                    Diagnostic::new(
+                        PIN_UNPLACED,
+                        format!(
+                            "sink pin {} of net {} has no place",
+                            s.src_pin,
+                            t.net_name(flat)
+                        ),
+                    )
+                })?
+            };
+            terms.push(Term {
+                src: Src::Pin(sc_core::id::PinId::new(s.src_pin)),
+                at,
+                cap_ff: pin.cap_ff,
+                fanout: pin.fanout_load.unwrap_or(1.0),
+                max_trans: s.min_transition().unwrap_or(f64::INFINITY),
+                q_ps: sc_buffer::Q_FREE,
+                pts: None,
+            });
+        }
+        let at = sc_buffer::cluster::centroid(terms.iter().map(|x| x.at));
+        for _ in 0..ports {
+            terms.push(Term {
+                src: Src::Outer,
+                at,
+                cap_ff: 0.0,
+                fanout: 1.0,
+                max_trans: f64::INFINITY,
+                q_ps: sc_buffer::Q_FREE,
+                pts: None,
+            });
+        }
+        if terms.len() < 2 {
+            return Ok(None);
+        }
+        let cells = self.buffer_cells(&limits.generic, bufs, knobs.logical);
+        Ok(
+            sc_opt::stage_over(&cells, model, knobs, &terms)?.map(|(over, buffer)| {
+                super::buffer::StageHit {
+                    net: flat,
+                    sinks: terms.len(),
+                    over,
+                    buffer,
+                }
+            }),
+        )
     }
 
     /// The input of the builder for `job`.
@@ -318,37 +429,8 @@ impl Source<'_> {
             }
             _ => None,
         };
-        let g = &job.limits.generic;
-        let buffers = bufs
-            .iter()
-            .map(|b| {
-                let i = t.pin_limits(g, b.cell, b.timing.in_pin);
-                let o = t.pin_limits(g, b.cell, b.timing.out_pin);
-                let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
-                BufferCell {
-                    cell: b.cell,
-                    name: b.name.clone(),
-                    area_um2: b.area,
-                    in_cap_ff: b.timing.in_cap_ff,
-                    in_fanout: b.timing.in_fanout_load.unwrap_or(1.0),
-                    in_max_trans: inf(i.max_transition),
-                    out_max_cap: inf(o.max_cap),
-                    out_max_fanout: inf(o.max_fanout),
-                    out_max_trans: inf(o.max_transition),
-                    // The logical topology puts every pin at the driver.
-                    in_off: if knobs.logical {
-                        Point::default()
-                    } else {
-                        b.in_off
-                    },
-                    out_off: if knobs.logical {
-                        Point::default()
-                    } else {
-                        b.out_off
-                    },
-                }
-            })
-            .collect();
+        let driver = if self.root_stage { None } else { driver };
+        let buffers = self.buffer_cells(&job.limits.generic, bufs, knobs.logical);
         Ok(NetInput {
             net_name: t.net_name(job.flat),
             segs: &job.segs,

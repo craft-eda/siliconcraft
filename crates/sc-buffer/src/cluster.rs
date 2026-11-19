@@ -93,6 +93,35 @@ pub fn curve_order(terms: &[Term]) -> Vec<usize> {
     o.into_iter().map(|(_, i)| i).collect()
 }
 
+/// The first limit that a stage breaks, as `(value, limit)`.
+#[derive(Clone, Copy, Debug)]
+pub enum Over {
+    /// The pin capacitance alone, in fF.
+    PinCap(f64, f64),
+    /// The fanout load.
+    Fanout(f64, f64),
+    /// The load with the wire, in fF.
+    Load(f64, f64),
+    /// The worst slew at the output and the sinks, in ps.
+    Slew(f64, f64),
+}
+
+impl std::fmt::Display for Over {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Over::PinCap(v, l) => write!(f, "the pin load {v} fF is above the limit {l} fF"),
+            Over::Fanout(v, l) => write!(f, "the fanout load {v} is above the limit {l}"),
+            Over::Load(v, l) => {
+                write!(
+                    f,
+                    "the load with the wire, {v} fF, is above the limit {l} fF"
+                )
+            }
+            Over::Slew(v, l) => write!(f, "the worst slew {v} ps is above the limit {l} ps"),
+        }
+    }
+}
+
 /// What a level reads.
 pub struct Cx<'a> {
     /// The stage model.
@@ -137,6 +166,68 @@ impl Cx<'_> {
         } else {
             0.0
         }
+    }
+
+    /// The first limit that one stage of the largest buffer breaks for `terms` at their
+    /// centroid, `None` when the stage carries them. The tests run in the order pin load,
+    /// fanout, load with the wire (which holds the effort bound, [`Cx::cap_limit`]), slew
+    /// \[@sutherland99, @alpert02\]. The one rule of the selection of the nets that need a tree
+    /// and of the builder (`Builder::check` with one stage on its input side).
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn one_stage(&self, terms: &[Term]) -> Result<Option<Over>, Diagnostic> {
+        let at = centroid(terms.iter().map(|t| t.at));
+        let mut sinks: Vec<StageSink> = Vec::with_capacity(terms.len());
+        for t in terms {
+            t.sinks_into(&mut sinks);
+        }
+        self.stage_over(
+            terms.iter().map(|t| t.cap_ff).sum(),
+            terms.iter().map(|t| t.fanout).sum(),
+            &sinks,
+            terms
+                .iter()
+                .map(|t| t.max_trans)
+                .fold(f64::INFINITY, f64::min),
+            at,
+        )
+    }
+
+    /// [`Cx::one_stage`] for the pin load `cap`, the fanout load `fanout` and the `sinks` with
+    /// the smallest sink transition limit `min_trans`, the stage placed at `entry`.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn stage_over(
+        &self,
+        cap: f64,
+        fanout: f64,
+        sinks: &[StageSink],
+        min_trans: f64,
+        entry: Point,
+    ) -> Result<Option<Over>, Diagnostic> {
+        let (cap_lim, fo_lim) = (self.cap_limit(), self.fanout_limit());
+        if cap > cap_lim {
+            return Ok(Some(Over::PinCap(cap, cap_lim)));
+        }
+        if fanout > fo_lim {
+            return Ok(Some(Over::Fanout(fanout, fo_lim)));
+        }
+        let est = self.model.estimate(
+            self.bmax.cell,
+            self.bmax.out_at(entry),
+            sinks,
+            self.in_slew(self.bmax),
+        )?;
+        if est.load_ff > cap_lim {
+            return Ok(Some(Over::Load(est.load_ff, cap_lim)));
+        }
+        let tr_lim = self.trans_limit(min_trans);
+        if est.worst_slew_ps > tr_lim {
+            return Ok(Some(Over::Slew(est.worst_slew_ps, tr_lim)));
+        }
+        Ok(None)
     }
 
     /// The indices of `terms` in the order of the cut: depth first along the Steiner tree from

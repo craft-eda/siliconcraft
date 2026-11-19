@@ -1093,6 +1093,7 @@ pub(super) fn repair(
             libs,
             logical: inp.logical,
             slacks: &[],
+            root_stage: false,
         };
         let ix = tm.drc_index();
         let work: Vec<(NetViol, NetJob)> = viols

@@ -166,6 +166,8 @@ pub const REMAP_NO_GATE: Code = Code::note("OPT0085");
 pub const REMAP_NO_SLACK: Code = Code::note("OPT0086");
 /// A pass of the area recovery could not be taken back.
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
+/// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
+pub const STAGE_NETS: Code = Code::note("OPT0088");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -385,7 +387,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TREES_MODE_DRC,
         summary: "buffer trees only, with the repair mode",
-        explanation: "`opt.buffer_trees` was run with `opt.buffer.mode = drc`, which builds no tree for the nets at the threshold. The command builds trees only, so there is nothing for it to do. It changes nothing. Severity: error.",
+        explanation: "`opt.buffer_trees` or `opt.logical_trees` was run with `opt.buffer.mode = drc`, which builds no tree for the chosen nets. The command builds trees only, so there is nothing for it to do. It changes nothing. Severity: error.",
     },
     CodeInfo {
         code: NO_IO_PLACE,
@@ -538,6 +540,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A pass of the area recovery of `opt.remap_timing` made the worst slack, the total negative slack or the number of violating endpoints worse, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
+        code: STAGE_NETS,
+        summary: "nets that need more than one stage of the largest buffer",
+        explanation: "The tree commands with `select = stage` choose the nets with at least two load terminals that one stage of the largest allowed buffer cannot carry: the load is above the stage-effort bound (`map.gain` or `opt.fanout_gain` times the input capacitance of that buffer), or the load, the worst slew or the fanout breaks a limit of that buffer at `opt.buffer.limit_share`. The note gives the count, the buffer and the ten nets with the largest load: net, sinks, the limit broken, its value and the limit. The rule reads no slack. Severity: note.",
+    },
+    CodeInfo {
         code: MAX_ROUNDS_MODE,
         summary: "max_rounds is for the hold mode",
         explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which reads `opt.repair_timing.rounds` only. Leave it out, or set `mode = \"hold\"`. Severity: error.",
@@ -619,6 +626,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 79);
+        assert_eq!(CODES.len(), 80);
     }
 }

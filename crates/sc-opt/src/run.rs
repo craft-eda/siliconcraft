@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::choose::{Stage, by_area, largest, pick};
-use sc_buffer::cluster::{Cx, centroid};
+use sc_buffer::cluster::{Cx, Over, centroid};
 use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg, critical_len};
 use sc_buffer::{BuildKnobs, DriverIn, Q_FREE, Src, StageSink, Term};
 use sc_core::geom::Point;
@@ -119,35 +119,6 @@ struct Expo {
     fanout: f64,
     max_trans: f64,
     pts: Arc<[StageSink]>,
-}
-
-/// The first limit that a stage breaks, as `(value, limit)`.
-#[derive(Clone, Copy, Debug)]
-enum Over {
-    /// The pin capacitance alone, in fF.
-    PinCap(f64, f64),
-    /// The fanout load.
-    Fanout(f64, f64),
-    /// The load with the wire, in fF.
-    Load(f64, f64),
-    /// The worst slew at the output and the sinks, in ps.
-    Slew(f64, f64),
-}
-
-impl std::fmt::Display for Over {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {
-            Over::PinCap(v, l) => write!(f, "the pin load {v} fF is above the limit {l} fF"),
-            Over::Fanout(v, l) => write!(f, "the fanout load {v} is above the limit {l}"),
-            Over::Load(v, l) => {
-                write!(
-                    f,
-                    "the load with the wire, {v} fF, is above the limit {l} fF"
-                )
-            }
-            Over::Slew(v, l) => write!(f, "the worst slew {v} ps is above the limit {l} ps"),
-        }
-    }
 }
 
 /// The terminals a solution leaves on its input net: unbuffered terminals and top buffers.
@@ -252,6 +223,33 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
     })
 }
 
+/// The first limit that one stage of the largest of `buffers` breaks for `terms` at their
+/// centroid, with the name of that buffer; `None` when the stage carries them. This is
+/// `Cx::one_stage`, the test of the builder, for the selection of the nets that need a tree
+/// (`select = stage`). The arrays are the sinks of one net, so per thread the memory is that
+/// of the largest net.
+///
+/// # Errors
+/// What the stage model reports; `STN0001` for the FLUTE tables.
+pub fn stage_over(
+    buffers: &[sc_buffer::BufferCell],
+    model: &dyn sc_buffer::StageModel,
+    knobs: &BuildKnobs,
+    terms: &[Term],
+) -> Result<Option<(Over, String)>, Diagnostic> {
+    if buffers.is_empty() {
+        return Ok(None);
+    }
+    let big = largest(buffers);
+    let cx = Cx {
+        model,
+        bmax: &buffers[big],
+        knobs,
+        lut: Lut::load()?,
+    };
+    Ok(cx.one_stage(terms)?.map(|o| (o, buffers[big].name.clone())))
+}
+
 fn manhattan(a: Point, b: Point) -> i64 {
     (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
 }
@@ -301,10 +299,34 @@ impl Builder<'_> {
             terms.iter().map(|t| t.cap_ff).sum::<f64>() + fixed.iter().map(|f| f.cap).sum::<f64>();
         let fo: f64 = terms.iter().map(|t| t.fanout).sum::<f64>()
             + fixed.iter().map(|f| f.fanout).sum::<f64>();
-        let (cap_lim, fo_lim) = match top {
-            Top::Driver { cap, fanout, .. } => (k.share * cap, k.share * fanout.min(k.max_fanout)),
-            Top::Stage => (self.cx.cap_limit(), self.cx.fanout_limit()),
+        let mt = min_trans(
+            terms
+                .iter()
+                .map(|t| &t.max_trans)
+                .chain(fixed.iter().map(|f| &f.max_trans)),
+        );
+        let Top::Driver {
+            cap: d_cap,
+            fanout: d_fanout,
+            trans,
+            cell,
+            out_pin,
+            pin,
+        } = top
+        else {
+            // One stage of the largest buffer: the rule of `Cx::one_stage`, shared with the
+            // selection of the nets that need a tree.
+            if terms.is_empty() && fixed.is_empty() {
+                let (cap_lim, fo_lim) = (self.cx.cap_limit(), self.cx.fanout_limit());
+                if cap > cap_lim {
+                    return Ok(Some(Over::PinCap(cap, cap_lim)));
+                }
+                return Ok((fo > fo_lim).then_some(Over::Fanout(fo, fo_lim)));
+            }
+            let sinks = stage_sinks(terms, fixed);
+            return self.cx.stage_over(cap, fo, &sinks, mt, entry);
         };
+        let (cap_lim, fo_lim) = (k.share * d_cap, k.share * d_fanout.min(k.max_fanout));
         if cap > cap_lim {
             return Ok(Some(Over::PinCap(cap, cap_lim)));
         }
@@ -315,37 +337,12 @@ impl Builder<'_> {
             return Ok(None);
         }
         let sinks = stage_sinks(terms, fixed);
-        let mt = min_trans(
-            terms
-                .iter()
-                .map(|t| &t.max_trans)
-                .chain(fixed.iter().map(|f| &f.max_trans)),
-        );
-        let (est, tr_lim) = match top {
-            Top::Driver {
-                trans,
-                cell,
-                out_pin,
-                pin,
-                ..
-            } => {
-                // The driver's own stage: load, and the worst slew at its pin and its sinks.
-                let est = self
-                    .input
-                    .model
-                    .estimate_driver(cell, out_pin, pin, entry, &sinks)?;
-                (est, k.share * trans.min(mt))
-            }
-            Top::Stage => {
-                let est = self.input.model.estimate(
-                    self.cx.bmax.cell,
-                    self.cx.bmax.out_at(entry),
-                    &sinks,
-                    self.cx.in_slew(self.cx.bmax),
-                )?;
-                (est, self.cx.trans_limit(mt))
-            }
-        };
+        // The driver's own stage: load, and the worst slew at its pin and its sinks.
+        let est = self
+            .input
+            .model
+            .estimate_driver(cell, out_pin, pin, entry, &sinks)?;
+        let tr_lim = k.share * trans.min(mt);
         if est.load_ff > cap_lim {
             return Ok(Some(Over::Load(est.load_ff, cap_lim)));
         }
@@ -679,18 +676,18 @@ impl Builder<'_> {
         d >= 2 && before > d && after < before
     }
 
-    /// Whether `members` at `at` are one stage of the largest buffer by the gain and the limits.
+    /// Whether `members` at `at` are one stage of the largest buffer by the gain and the limits
+    /// (`Cx::stage_over`, the rule of the selection of the nets).
     fn one_stage(&self, at: Point, members: &[&Term]) -> Result<bool, Diagnostic> {
-        let b = &self.input.buffers[self.big];
         let sinks = stage_sinks(members.iter().copied(), &[]);
-        let est = self
-            .cx
-            .model
-            .estimate(b.cell, b.out_at(at), &sinks, self.cx.in_slew(b))?;
-        let mt = min_trans(members.iter().map(|t| &t.max_trans));
-        Ok(est.load_ff <= self.cx.cap_limit()
-            && est.worst_slew_ps <= self.cx.trans_limit(mt)
-            && members.iter().map(|t| t.fanout).sum::<f64>() <= self.cx.fanout_limit())
+        let over = self.cx.stage_over(
+            members.iter().map(|t| t.cap_ff).sum(),
+            members.iter().map(|t| t.fanout).sum(),
+            &sinks,
+            min_trans(members.iter().map(|t| &t.max_trans)),
+            at,
+        )?;
+        Ok(over.is_none())
     }
 
     /// A buffer that drives the fixed loads of a segment from their centroid, for loads within

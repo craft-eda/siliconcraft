@@ -458,6 +458,8 @@ fn real_side(
             overlay_in: overlay,
             legalize_changed: false,
             trees_only: false,
+            select: super::buffer::Select::Threshold,
+            logical: false,
         },
     )?;
     let secs = now() - started;

@@ -36,7 +36,8 @@ pub use knobs::{OptBufferKnobs, OptKnobs, OptRemapTimingKnobs, OptRepairTimingKn
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
 pub use port::port_buffer;
-pub use run::build_net;
+pub use run::{build_net, stage_over};
+pub use sc_buffer::cluster::Over;
 pub use segment::{
     Entry, Hier, HierDelta, HierIndex, HierWork, Link, PinEdge, PortEdge, SegError, Segment,
     Segments,

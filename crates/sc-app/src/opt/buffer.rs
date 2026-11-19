@@ -41,7 +41,7 @@ use super::repair::{
     Drv, HierState, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why,
     repair,
 };
-use super::source::{NetJob, Skip, Source};
+use super::source::{self, NetJob, Skip, Source};
 use super::trial_def;
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
@@ -53,6 +53,7 @@ pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(BufferCmd));
     reg.add(Box::new(RepairDesignCmd));
     reg.add(Box::new(BufferTreesCmd));
+    reg.add(Box::new(LogicalTreesCmd));
 }
 
 /// The parameters of `opt.buffer`. The knobs `opt`, `opt.buffer`, `synth.wire` and
@@ -355,6 +356,8 @@ params = {}
                 overlay_in: None,
                 legalize_changed: p.legalize_changed,
                 trees_only: false,
+                select: Select::Threshold,
+                logical: false,
             },
         )
     }
@@ -364,7 +367,39 @@ params = {}
 /// `timing.hfn` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct BufferTreesParams {}
+pub struct BufferTreesParams {
+    /// Which nets get a tree. `threshold` takes the nets with at least `timing.hfn.threshold`
+    /// load terminals. `stage` takes the nets with at least two load terminals that one stage of
+    /// the largest allowed buffer cannot carry (see the description). Not given: `threshold`.
+    #[serde(default)]
+    pub select: Select,
+}
+
+/// The rule that chooses the nets that get a tree.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Select {
+    /// Nets with at least `timing.hfn.threshold` load terminals.
+    #[default]
+    Threshold,
+    /// Nets with at least two load terminals that one stage of the largest allowed buffer
+    /// cannot carry.
+    Stage,
+}
+
+/// The parameters of `opt.logical_trees`. The knobs `opt`, `opt.buffer`, `timing`,
+/// `timing.hfn`, `map` and `synth` steer it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogicalTreesParams {
+    /// Which nets get a tree: `stage` (the default) or `threshold`, see `opt.buffer_trees`.
+    #[serde(default = "stage_default")]
+    pub select: Select,
+}
+
+fn stage_default() -> Select {
+    Select::Stage
+}
 
 struct BufferTreesCmd;
 
@@ -391,7 +426,8 @@ impl Command<Ctx> for BufferTreesCmd {
         )
         .with_description(
             "The tree step of `opt.buffer` on the committed placement. It needs a placed, uniquified design and constraints: a cell with no place is `OPT0071`, a connected port of the top module with no placed I/O pin `OPT0073`. It runs no trial placement, no repair round, no recovery and resizes no cell: it builds a tree for each net at `timing.hfn.threshold` terminals, as `opt.buffer` does, from the positions of the committed placement, commits all trees in one transaction in net ID order after the independent check of the edit (`OPT0004`), and places the middle of each new buffer at the place its tree gave it, inside the box of the pins of its net. The new cells are not on sites; a later `place.legalize` makes them legal. The timer uses the Steiner wire model of `timing.wire = steiner` with the wire RC of the knobs, and reads the delays and slews from the Liberty tables, as `opt.buffer` does.\n\n\
-            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule and the net they restore, all their loads joined again, is at `timing.hfn.threshold` terminals (`OPT0039`, `OPT0040`): the net then gets a new tree. A tree on a net below the threshold stays, since no repair round follows to put it back. The output lists the nets selected, the nets that got a tree, the buffers by cell and their area, and the design-rule counts before the trees (`drc_before`); `repair`, `recovery`, `drc_trees` and `drc_after` are empty. `opt.buffer.topology` is not read (`OPT0042` when it is set). `opt.buffer.mode = drc` builds no tree, so the command refuses it (`OPT0072`). The result is the same at any thread count. A failed run leaves the design as it was.",
+            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule and the net they restore, all their loads joined again, is at `timing.hfn.threshold` terminals (`OPT0039`, `OPT0040`): the net then gets a new tree. A tree on a net below the threshold stays, since no repair round follows to put it back. The output lists the nets selected, the nets that got a tree, the buffers by cell and their area, and the design-rule counts before the trees (`drc_before`); `repair`, `recovery`, `drc_trees` and `drc_after` are empty. `opt.buffer.topology` is not read (`OPT0042` when it is set). `opt.buffer.mode = drc` builds no tree, so the command refuses it (`OPT0072`).\n\n\
+            The parameter `select` chooses the nets. `threshold` (the default) takes the nets at `timing.hfn.threshold` terminals. `stage` takes the nets with at least two load terminals that one stage of the largest allowed buffer cannot carry (`OPT0088`): the load is above `map.gain` (or `opt.fanout_gain` when set) times the input capacitance of that buffer, or the load, the worst slew or the fanout breaks its capacitance, transition or fanout limit at `opt.buffer.limit_share`. The test is the one that cuts the clusters of a tree; the root stage of a tree under `stage` is one stage of that buffer, so a selected net gets at least two buffers at the leaf level. The largest allowed buffer follows `opt.buffers`, `synth.dont_use` and the Liberty `dont_use` flag. The rule and its trees read no slack. Trees marked as inserted are taken out where they violate a rule and their net joined again has at least two load terminals. The result is the same at any thread count. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Build the buffer trees of a small placed design",
@@ -435,7 +471,7 @@ params = {}
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
             "OPT0013", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022", "OPT0023",
             "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040", "OPT0042", "OPT0071",
-            "OPT0072", "OPT0073",
+            "OPT0072", "OPT0073", "OPT0088",
             "TIM0419", "KRN0002", "KRN0003",
         ])
         .with_phases(&["build", "verify", "commit"])
@@ -450,7 +486,7 @@ params = {}
         )
     }
 
-    fn run(&self, ctx: &mut Ctx, _p: BufferTreesParams) -> Result<BufferOut, Diagnostic> {
+    fn run(&self, ctx: &mut Ctx, p: BufferTreesParams) -> Result<BufferOut, Diagnostic> {
         crate::timing::note_first_scenario(ctx, "opt.buffer_trees");
         require_committed(&ctx.db.snapshot(), ctx.db.id())?;
         run_inner(
@@ -464,6 +500,114 @@ params = {}
                 overlay_in: None,
                 legalize_changed: false,
                 trees_only: true,
+                select: p.select,
+                logical: false,
+            },
+        )
+    }
+}
+
+impl Default for LogicalTreesParams {
+    fn default() -> Self {
+        LogicalTreesParams {
+            select: Select::Stage,
+        }
+    }
+}
+
+struct LogicalTreesCmd;
+
+impl Command<Ctx> for LogicalTreesCmd {
+    type Params = LogicalTreesParams;
+    type Output = BufferOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "opt.logical_trees",
+            "Buffer trees for the nets one stage of the largest buffer cannot carry, before placement",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[
+                "opt",
+                "opt.buffer",
+                "synth",
+                "map",
+                "timing",
+                "wire",
+                "kernel.backend.sta",
+            ],
+            &[],
+        )
+        .with_description(
+            "The tree step of `opt.buffer` before any placement, and nothing else. Every sink is taken at its driver and loads are the sum of the pin capacitances (`OPT0015`), whatever `opt.buffer.topology` says; the timer uses no wire model. It needs a uniquified design (`OPT0003`) and constraints, and no placement. The nets that get a tree come from `select`: `stage` (the default) takes the nets with at least two load terminals that one stage of the largest allowed buffer cannot carry (`OPT0088`), `threshold` the nets at `timing.hfn.threshold` terminals. The rule reads no slack and no required time. A tree of that rule has its root stage checked as one stage of the largest buffer, not as the stage of the driver, so a net that one stage cannot carry gets at least two buffers at the leaf level. The largest allowed buffer follows `opt.buffers`, `synth.dont_use` and the Liberty `dont_use` flag.\n\n\
+            The trees are committed in one transaction in net ID order after the independent check of the edit (`OPT0004`). The new buffers are unplaced, named `g<k>` on nets `sc_hfn<k>`, and marked as inserted by a design-rule step, so `opt.remove_buffers` takes them out again; the command invalidates the placement facts, so no placed step runs on them before a placement. The result is the same at any thread count. A failed run leaves the design as it was.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Build the logical buffer trees of a small netlist",
+            r#"[knobs]
+"timing.hfn.threshold" = 2
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "uniquify"
+command = "design.uniquify"
+
+[[step]]
+path = "trees"
+command = "opt.logical_trees"
+params = {}
+"#,
+        )] })
+        .with_see_also(&["opt.buffer_trees", "opt.buffer", "opt.remove_buffers", "design.uniquify"])
+        .with_diagnostics(&[
+            "APP1426",
+            "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
+            "OPT0013", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022",
+            "OPT0023", "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040",
+            "OPT0072", "OPT0088",
+            "KRN0002", "KRN0003",
+        ])
+        .with_phases(&["build", "verify", "commit"])
+        .with_optional_phases(&["timing", "classify", "trees"])
+        .with_progress(&[("trees", "nets")])
+        .with_cancellable(true)
+        .with_undoable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints],
+            &[],
+            &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: LogicalTreesParams) -> Result<BufferOut, Diagnostic> {
+        crate::timing::note_first_scenario(ctx, "opt.logical_trees");
+        run_inner(
+            ctx,
+            false,
+            false,
+            None,
+            &mut Extra {
+                repair: false,
+                overlay_out: None,
+                overlay_in: None,
+                legalize_changed: false,
+                trees_only: true,
+                select: p.select,
+                logical: true,
             },
         )
     }
@@ -563,6 +707,10 @@ pub fn run_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
 }
 
 /// What the reference entry point (`reference.rs`) asks of the command besides its result.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each entry point that shares the command body"
+)]
 pub(super) struct Extra<'a> {
     /// Whether the repair rounds (and, on the committed placement, the recovery) run. Without
     /// them only the trees are built and committed.
@@ -577,6 +725,11 @@ pub(super) struct Extra<'a> {
     pub legalize_changed: bool,
     /// The entry is `opt.buffer_trees`: only the name in the notes of the command changes.
     pub trees_only: bool,
+    /// How the nets that get a tree are chosen (`opt.buffer_trees`, `opt.logical_trees`).
+    pub select: Select,
+    /// The entry is `opt.logical_trees`: every sink at its driver, no placement, whatever
+    /// `opt.buffer.topology` says. Only with `trees_only` and not `committed`.
+    pub logical: bool,
 }
 
 /// The command with the options of [`Extra`].
@@ -634,6 +787,8 @@ fn run(
             overlay_in: None,
             legalize_changed: false,
             trees_only: false,
+            select: Select::Threshold,
+            logical: false,
         },
     )
 }
@@ -702,7 +857,7 @@ fn run_inner(
             ),
         ));
     }
-    let logical = !committed && bk.topology == "logical";
+    let logical = !committed && (ex.logical || bk.topology == "logical");
     if logical {
         ctx.env.emit(Diagnostic::new(
             LOGICAL,
@@ -787,7 +942,10 @@ fn run_inner(
             &hier0,
             &marked,
             &cfg,
-            ex.trees_only.then_some(hk.threshold),
+            ex.trees_only.then_some(match ex.select {
+                Select::Threshold => hk.threshold,
+                Select::Stage => 2,
+            }),
             &mut st,
         )?;
         commits += u32::from(did.is_some());
@@ -836,6 +994,12 @@ fn run_inner(
         libs,
         ids: &ids,
         trees_only: ex.trees_only,
+        select: ex.select,
+        label: match (ex.trees_only, ex.logical) {
+            (true, true) => "opt.logical_trees",
+            (true, false) => "opt.buffer_trees",
+            _ => "opt.buffer",
+        },
     };
     if !drc_mode {
         match trees(ctx, &snap1, &hier, &tin, &mut st, &mut out) {
@@ -1079,8 +1243,12 @@ struct TreeIn<'a> {
     logical: bool,
     libs: &'a LibSet,
     ids: &'a [LibCellId],
-    /// The entry is `opt.buffer_trees`.
+    /// The entry is `opt.buffer_trees` or `opt.logical_trees`.
     trees_only: bool,
+    /// Which nets get a tree.
+    select: Select,
+    /// The label of the commit.
+    label: &'static str,
 }
 
 impl TreeIn<'_> {
@@ -1126,7 +1294,73 @@ fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
         .collect()
 }
 
-/// The trees of the nets at the threshold, committed in one transaction. Returns whether
+/// A net that one stage of the largest allowed buffer cannot carry.
+pub(super) struct StageHit {
+    pub(super) net: u32,
+    pub(super) sinks: usize,
+    pub(super) over: sc_opt::Over,
+    /// The largest allowed buffer under the limits of the net.
+    pub(super) buffer: String,
+}
+
+/// The nets of `select = stage`, in net order: the nets with at least two load terminals that
+/// one stage of the largest allowed buffer cannot carry (`sc_opt::stage_over`, the test of the
+/// builder). Reads limits, pin places and capacitances, never a slack. One unit per candidate
+/// net, costed by its load terminals (`try_map_costed`), so the many small nets fill the
+/// threads behind the large ones; the results come back in net order, so the output is the same
+/// at any thread count. Per thread the memory is the terminals of the largest net.
+fn stage_nets(
+    source: &Source<'_>,
+    ix: &sc_timing::drc::DrcIndex<'_>,
+    bufs: &[source::Buf],
+    model: &dyn sc_buffer::StageModel,
+    knobs: &BuildKnobs,
+) -> Result<Vec<StageHit>, Diagnostic> {
+    let tm = source.timer;
+    let cands: Vec<u32> = (0..tm.net_count())
+        .filter(|&n| tm.net_sinks(n) >= 2)
+        .collect();
+    let hits = try_map_costed(
+        &cands,
+        |&n| tm.net_sinks(n) as u64,
+        |_, &n| source.stage_check(ix, n, bufs, model, knobs),
+    )?;
+    Ok(hits.into_iter().flatten().collect())
+}
+
+/// The note of `select = stage`: the count and the ten nets of the largest value.
+fn stage_note(ctx: &mut Ctx, hits: &[StageHit], tm: Ready<'_>) {
+    let Some(first) = hits.first() else { return };
+    let value = |h: &StageHit| match h.over {
+        sc_opt::Over::PinCap(v, _)
+        | sc_opt::Over::Load(v, _)
+        | sc_opt::Over::Fanout(v, _)
+        | sc_opt::Over::Slew(v, _) => v,
+    };
+    // Largest first, ties in net order.
+    let mut order: Vec<usize> = (0..hits.len()).collect();
+    order.sort_by(|&a, &b| value(&hits[b]).total_cmp(&value(&hits[a])).then(a.cmp(&b)));
+    let top: Vec<String> = order
+        .iter()
+        .take(10)
+        .map(|&i| {
+            let h = &hits[i];
+            format!("`{}`: {} sinks, {}", tm.net_name(h.net), h.sinks, h.over)
+        })
+        .collect();
+    ctx.env.emit(Diagnostic::new(
+        sc_opt::codes::STAGE_NETS,
+        format!(
+            "{} nets need more than one stage of `{}`; the {} of the largest value: {}",
+            hits.len(),
+            first.buffer,
+            top.len(),
+            top.join("; ")
+        ),
+    ));
+}
+
+/// The trees of the nets chosen by `select`, committed in one transaction. Returns whether
 /// anything was committed.
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
 fn trees(
@@ -1171,7 +1405,9 @@ fn trees(
         first.transition + first.capacitance + first.fanout,
     );
     // The required times of the sinks, in mode `full`.
-    let slacks = if t.bk.mode == "full" && !logical {
+    // `select = stage` reads no slack and no required time: the trees are built for the limits.
+    let by_slack = t.select == Select::Threshold;
+    let slacks = if t.bk.mode == "full" && !logical && by_slack {
         tm.pin_slack_all(sc_timing::Scenario::WORST, sc_timing::El::Late)?
     } else {
         Vec::new()
@@ -1197,11 +1433,30 @@ fn trees(
         libs,
         logical,
         slacks: &slacks,
+        root_stage: t.select == Select::Stage,
     };
     let ix = tm.drc_index();
+    let inputs = tm.driver_inputs();
+    let model = tm
+        .timer()
+        .stage_calc(
+            sc_timing::Scenario(0),
+            StageWire::of(logical || !tm.has_wire_model()),
+        )?
+        .with_inputs(&inputs);
+    let bknobs = t.knobs(tm.dbu_per_um(), by_slack);
     let classify = ctx.env.live.phase("classify");
+    // The nets that get a tree, in net order.
+    let chosen: Vec<u32> = match t.select {
+        Select::Threshold => select_nets(tm, hk),
+        Select::Stage => {
+            let hits = stage_nets(&source, &ix, &bufs, &model, &bknobs)?;
+            stage_note(ctx, &hits, tm);
+            hits.into_iter().map(|h| h.net).collect()
+        }
+    };
     let mut jobs: Vec<NetJob> = Vec::new();
-    for n in select_nets(tm, hk) {
+    for n in chosen {
         out.nets_selected += 1;
         match source.classify(&ix, n) {
             Ok(j) => jobs.push(j),
@@ -1223,15 +1478,6 @@ fn trees(
     drop(ix);
     jobs.sort_by_key(|j| j.root);
     drop(classify);
-    let inputs = tm.driver_inputs();
-    let model = tm
-        .timer()
-        .stage_calc(
-            sc_timing::Scenario(0),
-            StageWire::of(logical || !tm.has_wire_model()),
-        )?
-        .with_inputs(&inputs);
-    let bknobs = t.knobs(tm.dbu_per_um(), true);
     let trees_phase = ctx.env.live.phase("trees");
     let ticks = Ticks::new(&ctx.env.live, jobs.len());
     // The cost of a net is its terminals, so the largest nets start first and the many small
@@ -1328,11 +1574,7 @@ fn trees(
     let commit_phase = ctx.env.live.phase("commit");
     if !plans.is_empty() {
         let delta = HierDelta::of(design, txn.design(), txn.ops());
-        let change = txn.commit(if t.trees_only {
-            "opt.buffer_trees"
-        } else {
-            "opt.buffer"
-        });
+        let change = txn.commit(t.label);
         st.hier.commit = Some((snap.epoch, change.epoch, delta));
     }
     drop(commit_phase);

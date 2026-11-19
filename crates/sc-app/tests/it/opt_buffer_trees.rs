@@ -500,3 +500,394 @@ fn the_new_buffers_are_off_sites_until_the_legaliser_places_them() {
     call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
     call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
 }
+
+// `select = stage`: the nets that one stage of the largest allowed buffer cannot carry.
+
+/// The most sinks of the fan-out nets of `fan_design`, from 2.
+const FAN_MAX: usize = 30;
+const B1: &str = "sky130_fd_sc_hd__buf_1";
+const B16: &str = "sky130_fd_sc_hd__buf_16";
+
+/// The nets `w<k>` for `k` in `2..=FAN_MAX`: `k` inverters behind their own `buf_2`.
+fn fan_design(extra_clock: bool) -> String {
+    fan_design_with(extra_clock, false)
+}
+
+/// `capture`: each inverter drives a flop, so the sinks have a required time.
+fn fan_design_with(extra_clock: bool, capture: bool) -> String {
+    let mut v = String::from("module top (input clk, input clk2, input a);\n");
+    for k in 2..=FAN_MAX {
+        writeln!(
+            v,
+            "  wire w{k};\n  sky130_fd_sc_hd__buf_2 d{k} (.A(a), .X(w{k}));"
+        )
+        .unwrap();
+        for i in 0..k {
+            writeln!(
+                v,
+                "  wire y{k}_{i};\n  {INV} s{k}_{i} (.A(w{k}), .Y(y{k}_{i}));"
+            )
+            .unwrap();
+            if capture {
+                writeln!(
+                    v,
+                    "  wire r{k}_{i};\n  {DFF} q{k}_{i} (.CLK(clk), .D(y{k}_{i}), .Q(r{k}_{i}));"
+                )
+                .unwrap();
+            }
+        }
+    }
+    if extra_clock {
+        // `clk` carries many flops, `clk2` two.
+        for i in 0..30 {
+            writeln!(
+                v,
+                "  wire c{i};\n  {DFF} fa{i} (.CLK(clk), .D(a), .Q(c{i}));"
+            )
+            .unwrap();
+        }
+        for i in 0..2 {
+            writeln!(
+                v,
+                "  wire e{i};\n  {DFF} fb{i} (.CLK(clk2), .D(a), .Q(e{i}));"
+            )
+            .unwrap();
+        }
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+const FAN_SDC: &str = "create_clock -name clk2 -period 10 [get_ports clk2]\n";
+
+fn set_knob(c: &mut Ctx, k: &str, v: KnobValue) {
+    c.env.knobs.insert(k.to_owned(), v);
+}
+
+fn names(l: &[&str]) -> KnobValue {
+    KnobValue::List(l.iter().map(|s| (*s).to_owned()).collect())
+}
+
+/// A placed fan-out design with the allowed buffers `bufs` and the extra knobs.
+fn fan(
+    dir: &Path,
+    threads: i64,
+    extra_clock: bool,
+    bufs: &[&str],
+    knobs: &[(&str, KnobValue)],
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let (reg, mut c) = setup_with(dir, &fan_design(extra_clock), THRESHOLD, FAN_SDC);
+    c.env
+        .knobs
+        .insert("run.threads".to_owned(), KnobValue::Int(threads));
+    set_knob(&mut c, "opt.buffers", names(bufs));
+    for (k, v) in knobs {
+        set_knob(&mut c, k, v.clone());
+    }
+    place(&reg, &mut c);
+    (reg, c)
+}
+
+fn stage(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
+    sc_kernel::run_at(threads, || {
+        call(reg, c, "opt.buffer_trees", json!({"select": "stage"}))
+    })
+    .unwrap()
+    .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
+}
+
+/// The fan-out nets (`w<k>`) that have a buffer behind them: a sink of the net hangs on a
+/// buffer of the tree.
+fn treed(d: &Design) -> BTreeSet<usize> {
+    (2..=FAN_MAX)
+        .filter(|&k| {
+            (0..k).any(|i| {
+                let s = inst(d, &format!("s{k}_{i}"));
+                pin_net(d, s, "A")
+                    .and_then(|n| driver_of(d, n))
+                    .is_some_and(|b| d.name(*d.insts.name.get(b.raw())).starts_with('g'))
+            })
+        })
+        .collect()
+}
+
+/// The smallest `k` with a tree: the nets from there on have one, the ones below have none.
+fn first_tree(d: &Design) -> usize {
+    let t = treed(d);
+    let lo = *t.iter().next().unwrap();
+    assert_eq!(t, (lo..=FAN_MAX).collect(), "the nets with a tree");
+    lo
+}
+
+fn stage_note(c: &mut Ctx) -> Option<String> {
+    emitted(c)
+        .into_iter()
+        .find(|d| d.code().as_str() == "OPT0088")
+        .map(|d| d.message)
+}
+
+#[test]
+fn stage_selects_a_net_just_over_one_stage_and_not_one_just_under() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = fan(dir.path(), 1, false, &[B1], &[]);
+    let out = stage(&reg, &mut c, 1);
+    let first = first_tree(&c.db.snapshot().design);
+    assert!((3..FAN_MAX).contains(&first), "{first}");
+    // The fan-out nets from `first` on, and the input net `a` with its 29 drivers.
+    assert_eq!(out["nets_selected"], (FAN_MAX - first + 2), "{out}");
+    assert_eq!(out["nets_buffered"], out["nets_selected"], "{out}");
+    // The note names the buffer, the biggest net, its sinks, and the limit with its value.
+    let note = stage_note(&mut c).expect("OPT0088");
+    assert!(
+        note.starts_with(&format!("{} nets", FAN_MAX - first + 2)),
+        "{note}"
+    );
+    assert!(note.contains(B1), "{note}");
+    let at = format!("`w{FAN_MAX}`: {FAN_MAX} sinks, the pin load ");
+    assert!(note.contains(&at), "{note}");
+    let note = note.split(&at).nth(1).unwrap().to_owned();
+    // One sink's load from the biggest net: the net below the first one fits the limit the
+    // note names.
+    let num = |t: &str| -> f64 { t.split(' ').next().unwrap().parse().unwrap() };
+    let one = num(&note) / f64::from(u32::try_from(FAN_MAX).unwrap());
+    let limit = num(note.split("above the limit ").nth(1).unwrap());
+    assert!(
+        f64::from(u32::try_from(first - 1).unwrap()) * one <= limit * 1.000_001,
+        "{note}"
+    );
+}
+
+#[test]
+fn a_dont_use_on_the_largest_buffer_selects_the_smaller_net_too() {
+    let big = {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = fan(dir.path(), 1, false, &[B1, B16], &[]);
+        let _ = stage(&reg, &mut c, 1);
+        first_tree(&c.db.snapshot().design)
+    };
+    let small = {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = fan(
+            dir.path(),
+            1,
+            false,
+            &[B1, B16],
+            &[("synth.dont_use", names(&[B16]))],
+        );
+        let out = stage(&reg, &mut c, 1);
+        let note = stage_note(&mut c).unwrap();
+        assert!(note.contains(B1) && !note.contains(B16), "{note}");
+        assert!(out["nets_selected"].as_u64().unwrap() > 0, "{out}");
+        first_tree(&c.db.snapshot().design)
+    };
+    assert!(small < big, "{small} {big}");
+}
+
+#[test]
+fn the_effort_bound_selects_a_net_within_the_capacitance_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = fan(dir.path(), 1, false, &[B16], &[]);
+    let out = stage(&reg, &mut c, 1);
+    let first = first_tree(&c.db.snapshot().design);
+    assert!(out["nets_selected"].as_u64().unwrap() > 0, "{out}");
+    // The nets that are selected are far below the capacitance limit of a `buf_16`: raising the
+    // gain of the effort bound takes the selection away.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (reg2, mut c2) = fan(
+        dir2.path(),
+        1,
+        false,
+        &[B16],
+        &[("opt.fanout_gain", KnobValue::Float(100.0))],
+    );
+    let out2 = stage(&reg2, &mut c2, 1);
+    assert_eq!(out2["nets_selected"], 0, "{out2} (first tree at {first})");
+    assert!(stage_note(&mut c2).is_none());
+}
+
+/// The selection and the trees with the input delay `delay` ns on `a` (clock period 10 ns).
+fn at_delay(delay: f64) -> (Value, Vec<Row>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &fan_design_with(true, true),
+        THRESHOLD,
+        &format!(
+            "create_clock -name clk2 -period 10 [get_ports clk2]\n\
+             set_input_delay {delay} -clock clk [get_ports a]\n"
+        ),
+    );
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    // The mode that keeps the critical sinks near the root, for the threshold rule.
+    set_knob(&mut c, "opt.buffer.mode", KnobValue::Str("full".into()));
+    place(&reg, &mut c);
+    let out = stage(&reg, &mut c, 1);
+    let d = c.db.snapshot().design;
+    let n = d.insts.len();
+    (out, rows(&d, n))
+}
+
+#[test]
+fn stage_reads_no_timing() {
+    // With an input delay beyond the period the paths of the sinks have a negative slack, with none they have a positive one.
+    let (a, ra) = at_delay(20.0);
+    let (b, rb) = at_delay(0.0);
+    assert!(a["nets_selected"].as_u64().unwrap() > 1, "{a}");
+    assert_eq!(a, b);
+    assert_eq!(ra, rb);
+}
+
+#[test]
+fn a_selected_net_has_at_least_two_buffers_at_the_leaf_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = fan(dir.path(), 1, false, &[B1], &[]);
+    let _ = stage(&reg, &mut c, 1);
+    let d = c.db.snapshot().design;
+    let first = first_tree(&d);
+    for k in first..=FAN_MAX {
+        let leaf: BTreeSet<_> = (0..k)
+            .filter_map(|i| {
+                let n = pin_net(&d, inst(&d, &format!("s{k}_{i}")), "A")?;
+                driver_of(&d, n)
+            })
+            .collect();
+        assert!(leaf.len() >= 2, "net w{k}: {} leaf buffers", leaf.len());
+    }
+    // A net below the first one is as it was: its sinks hang on the driver.
+    let below = inst(&d, &format!("s{}_0", first - 1));
+    let n = pin_net(&d, below, "A").unwrap();
+    assert_eq!(
+        d.name(*d.insts.name.get(driver_of(&d, n).unwrap().raw())),
+        format!("d{}", first - 1)
+    );
+}
+
+#[test]
+fn skips_count_only_selected_nets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = fan(dir.path(), 1, true, &[B1], &[]);
+    let out = stage(&reg, &mut c, 1);
+    // `clk` with 30 flops is over one stage and a clock net; `clk2` with two is neither selected
+    // nor skipped.
+    assert_eq!(out["skipped"]["clock"], 1, "{out}");
+    // The selected nets are the trees and the skipped clock net, and nothing else.
+    assert_eq!(
+        out["nets_selected"].as_u64().unwrap(),
+        out["nets_buffered"].as_u64().unwrap() + 1,
+        "{out}"
+    );
+}
+
+#[test]
+fn stage_is_the_same_at_1_and_8_threads() {
+    let run_at = |threads: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = fan(
+            dir.path(),
+            i64::try_from(threads).unwrap(),
+            true,
+            &[B1],
+            &[],
+        );
+        let out = stage(&reg, &mut c, threads);
+        let note = stage_note(&mut c);
+        let d = c.db.snapshot().design;
+        let n = d.insts.len();
+        (out, note, rows(&d, n))
+    };
+    let a = run_at(1);
+    let b = run_at(8);
+    assert!(a.0["nets_buffered"].as_u64().unwrap() > 1, "{}", a.0);
+    assert_eq!(a, b);
+}
+
+// `opt.logical_trees`: the trees before any placement.
+
+fn logical(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
+    run(reg, c, "opt.logical_trees", threads)
+}
+
+#[test]
+fn logical_trees_need_no_placement_and_place_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    let before = c.db.snapshot().design;
+    let depth = c.db.history().len();
+    let out = logical(&reg, &mut c, 1);
+    let after = c.db.snapshot().design;
+    assert!(out["nets_buffered"].as_u64().unwrap() >= 4, "{out}");
+    assert_eq!(c.db.history().len(), depth + 1, "{out}");
+    // Old cells are as they were, the new ones are marked and have no place.
+    let old = before.insts.len();
+    assert_eq!(rows(&before, old), rows(&after, old));
+    let new: Vec<InstId> = (old..after.insts.len())
+        .map(InstId::new)
+        .filter(|&i| after.insts.is_alive(i))
+        .collect();
+    assert_eq!(new.len() as u64, out["buffers"].as_u64().unwrap());
+    for &b in &new {
+        assert_eq!(*after.insts.status.get(b.raw()), PlaceStatus::Unplaced);
+        assert_eq!(after.insts.origin_of(b), InstOrigin::Repair);
+    }
+    // The placement facts are gone: a placed step refuses the design.
+    assert!(call(&reg, &mut c, "opt.buffer_trees", json!({})).is_err());
+}
+
+#[test]
+fn logical_trees_put_every_sink_at_the_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    let _ = emitted(&mut c);
+    let out = logical(&reg, &mut c, 1);
+    let codes: Vec<String> = emitted(&mut c)
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect();
+    // The note of the logical topology and the note of the stage rule.
+    assert!(codes.contains(&"OPT0015".to_owned()), "{codes:?}");
+    assert!(codes.contains(&"OPT0088".to_owned()), "{codes:?}");
+    // The loads are pin capacitances: what is left on a root is within one stage of the buffer.
+    let root = out["max_root_load_ff"].as_f64().unwrap();
+    assert!(root > 0.0 && root < 30.0, "{out}");
+}
+
+#[test]
+fn logical_trees_are_taken_out_by_remove_buffers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    set_knob(&mut c, "opt.buffers", names(&[B1]));
+    let before = c.db.snapshot().design;
+    let out = logical(&reg, &mut c, 1);
+    assert!(out["buffers"].as_u64().unwrap() > 0, "{out}");
+    let _ = call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    let after = c.db.snapshot().design;
+    let old = before.insts.len();
+    assert_eq!(rows(&before, old), rows(&after, old));
+    // Every sink is on the net of its driver again.
+    for k in 0..SINKS.len() {
+        let s = inst(&after, &format!("f{k}_0"));
+        let d = driver_of(&after, pin_net(&after, s, "D").unwrap()).unwrap();
+        assert_eq!(after.name(*after.insts.name.get(d.raw())), format!("d{k}"));
+    }
+    assert!(marked(&after).is_empty());
+}
+
+#[test]
+fn logical_trees_are_the_same_at_1_and_8_threads() {
+    let at = |threads: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start(dir.path(), i64::try_from(threads).unwrap());
+        set_knob(&mut c, "opt.buffers", names(&[B1]));
+        let out = logical(&reg, &mut c, threads);
+        let note = stage_note(&mut c);
+        let d = c.db.snapshot().design;
+        let n = d.insts.len();
+        (out, note, rows(&d, n))
+    };
+    let a = at(1);
+    let b = at(8);
+    assert!(a.0["nets_buffered"].as_u64().unwrap() >= 4, "{}", a.0);
+    assert_eq!(a, b);
+}
