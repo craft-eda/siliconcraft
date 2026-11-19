@@ -1245,6 +1245,52 @@ fn untimed_slews_ready_fills_the_pins_the_timer_has_no_slew_at() {
     }
 }
 
+/// A pin that no source and no enabled fan-in arc feeds (the input of a cell on a net with no
+/// driver) is no start of the sweeps and stays NaN. With no sweep allowed, `unsettled` counts
+/// the start pins, so a floating inverter adds its output pin (an enabled arc ends there) and
+/// not its input. Mutation: let `fed` say yes for every pin, and the input is counted too.
+#[test]
+fn a_pin_with_no_source_and_no_arc_is_not_a_start_and_stays_nan() {
+    let build = |floating: bool| {
+        type CellDef<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+        let mut cells: Vec<CellDef> = vec![
+            ("u_b", "INV", &[("A", "nt"), ("Y", "nt2")]),
+            ("u_ff", "DFF", &[("D", "n0"), ("CK", "nt2"), ("Q", "nq")]),
+        ];
+        if floating {
+            cells.push(("u_fl", "INV", &[("A", "nfl"), ("Y", "nfl2")]));
+        }
+        design_db_in(
+            libs_edit(|_| {}),
+            &cells,
+            &[
+                ("clk", PortDir::Input, "n_clk"),
+                ("din", PortDir::Input, "n0"),
+                ("tck", PortDir::Input, "nt"),
+            ],
+        )
+        .snapshot()
+    };
+    let starts = |snap: &Snapshot| {
+        let mut t = timer_raw(snap, "set_input_transition 20 [get_ports tck]\n");
+        t.forward_ready(&Job::new(None)).unwrap();
+        crate::prop::untimed::untimed_slews_within(&t.env(), &t.sv[0].vals, 1, 0).unsettled
+    };
+    let (without, with) = (starts(&build(false)), starts(&build(true)));
+    assert_eq!(with - without, 1, "{without} {with}");
+    // After the sweeps the floating inverter has no slew at either pin: nothing feeds it.
+    let snap = build(true);
+    let mut t = timer_raw(&snap, "set_input_transition 20 [get_ports tck]\n");
+    t.forward_ready(&Job::new(None)).unwrap();
+    let u = t.untimed_slews_ready(SC).unwrap();
+    for pin in ["u_fl/A", "u_fl/Y"] {
+        let v = t.vertex(pin).unwrap();
+        assert!(u.slew[v.0 as usize].iter().all(|x| x.is_nan()), "{pin}");
+    }
+    let b = t.vertex("u_b/A").unwrap();
+    assert!(u.slew[b.0 as usize].iter().all(|x| x.is_finite()));
+}
+
 /// The sweeps over cut arcs (a ripple chain of registers and a ring of latches without a clock)
 /// give the same report at 1, 8 and 16 threads and two grains.
 #[test]
