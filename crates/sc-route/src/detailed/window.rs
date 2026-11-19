@@ -1653,6 +1653,55 @@ pub(super) fn force_pin_point(
     uses[l].coords.push(b);
 }
 
+/// A wire of a route adds its own line and, at both ends, the line of the layer above (the layer
+/// below at the top): `initTrackCoords_route`. The part of the wire inside `rect` counts, so a
+/// wire that crosses the window adds its line at the window edges.
+pub(super) fn force_route_wire(
+    kit: &Kit<'_>,
+    uses: &mut [LayerUse],
+    layer: usize,
+    a: Point,
+    b: Point,
+    rect: Rect,
+) {
+    let (lo, hi) = (
+        Point {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+        },
+        Point {
+            x: a.x.max(b.x),
+            y: a.y.max(b.y),
+        },
+    );
+    if hi.x < rect.lo.x || lo.x > rect.hi.x || hi.y < rect.lo.y || lo.y > rect.hi.y {
+        return;
+    }
+    let clip = |p: Point| Point {
+        x: p.x.clamp(rect.lo.x, rect.hi.x),
+        y: p.y.clamp(rect.lo.y, rect.hi.y),
+    };
+    force_point(kit, uses, layer, clip(a));
+    force_point(kit, uses, layer, clip(b));
+}
+
+/// A via of a route adds the line of the preferred direction on both of its layers at its origin
+/// (`initTrackCoords_route`). `bottom` and `top` are its layers in the range: a via that starts
+/// below the range has no `bottom`.
+pub(super) fn force_route_via(
+    kit: &Kit<'_>,
+    uses: &mut [LayerUse],
+    bottom: Option<usize>,
+    top: Option<usize>,
+    at: Point,
+) {
+    if let Some(l) = bottom {
+        force_point(kit, uses, l, at);
+    } else if let Some(l) = top {
+        force_pin_point(kit, uses, l, at, true);
+    }
+}
+
 /// The route of one piece in this window.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PieceRoute {
@@ -3893,6 +3942,57 @@ mod tests {
         let u = uses(&kit);
         assert_eq!(u[1].forced, [350]);
         assert_eq!(u[0].coords, Vec::<i32>::new());
+    }
+
+    #[test]
+    fn a_wire_of_a_route_adds_its_line_and_the_line_of_the_layer_above_at_both_ends() {
+        let fix = wrong_way_fix();
+        let mut kit = fix.kit();
+        kit.layers[1].wrong_way = true;
+        let rect = Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 2000, y: 2000 },
+        };
+        let uses = |l: usize, a: Point, b: Point| {
+            let mut u: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+            super::force_route_wire(&kit, &mut u, l, a, b, rect);
+            u
+        };
+        // A wire of the preferred direction: its line, and the lines of its two ends above.
+        let u = uses(0, Point { x: 350, y: 550 }, Point { x: 950, y: 550 });
+        assert_eq!(u[0].forced, [550, 550]);
+        assert_eq!(u[1].forced, [350, 950]);
+        // A wire across the preferred direction: one line above, the two ends on its layer.
+        let u = uses(0, Point { x: 350, y: 550 }, Point { x: 350, y: 1150 });
+        assert_eq!(u[0].forced, [550, 1150]);
+        assert_eq!(u[1].forced, [350, 350]);
+        // A wire that crosses the window adds its line at the edges of the window.
+        let u = uses(0, Point { x: -500, y: 550 }, Point { x: 3000, y: 550 });
+        assert_eq!(u[1].forced, [0, 2000]);
+        // A wire off the window adds nothing.
+        let u = uses(0, Point { x: 350, y: 2550 }, Point { x: 950, y: 2550 });
+        assert!(u.iter().all(|l| l.forced.is_empty() && l.coords.is_empty()));
+    }
+
+    #[test]
+    fn a_via_of_a_route_adds_the_lines_of_both_its_layers() {
+        let fix = wrong_way_fix();
+        let mut kit = fix.kit();
+        kit.layers[1].wrong_way = true;
+        let at = Point { x: 350, y: 550 };
+        let uses = |bottom, top| {
+            let mut u: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+            super::force_route_via(&kit, &mut u, bottom, top, at);
+            u
+        };
+        let u = uses(Some(0), Some(1));
+        assert_eq!(u[0].forced, [550]);
+        assert_eq!(u[1].forced, [350]);
+        // A via that starts below the range: the line of the layer it lands on and its coordinate.
+        let u = uses(None, Some(0));
+        assert_eq!(u[0].forced, [550]);
+        assert_eq!(u[0].coords, [350]);
+        assert!(u[1].forced.is_empty());
     }
 
     #[test]

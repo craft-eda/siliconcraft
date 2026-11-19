@@ -109,7 +109,8 @@ use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
 use super::window::{
     Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_min_area, forbid_planar,
-    force_pin_point, grow_tree, grown, mark_engine, mark_route, moved, touches, via_pad,
+    force_pin_point, force_route_via, force_route_wire, grow_tree, grown, mark_engine, mark_route,
+    moved, touches, via_pad,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -2091,6 +2092,26 @@ fn route_plans_in(
             }
         }
     }
+    // The lines of the route objects of the nets (`initTrackCoords_route`): the wires and vias the
+    // plans lose, and in row 0 the wires of track assignment, which are the routes there.
+    let ta: Vec<(u32, RoutedWire)> = row0
+        .map(|r| r.metal.pieces(kit, r.map, r.me, grown(w.rect, reach)))
+        .unwrap_or_default();
+    for p in plans {
+        for x in &p.inside {
+            force_route_wire(kit, &mut uses, usize::from(x.layer), x.a, x.b, w.rect);
+        }
+        for v in &p.inside_vias {
+            let Some(d) = input.vias.get(v.via as usize) else {
+                continue;
+            };
+            let on = |lib| kit.layers.iter().position(|x| x.lib == lib);
+            force_route_via(kit, &mut uses, on(d.bottom), on(d.top), v.at);
+        }
+    }
+    for (_, x) in &ta {
+        force_route_wire(kit, &mut uses, usize::from(x.layer), x.a, x.b, w.rect);
+    }
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
         // The old metal stays and every plan counts as failed in the iteration; the pass says
@@ -2229,12 +2250,9 @@ fn route_plans_in(
         }
     }
     // Row 0: the wires of track assignment that no clip has replaced yet are metal of their nets.
-    let mut starting = false;
-    if let Some(r) = row0 {
-        for (net, w) in r.metal.pieces(kit, r.map, r.me, q) {
-            context.push(wire_shape(kit, &w, input.nets[net as usize].id));
-            starting = true;
-        }
+    let starting = !ta.is_empty();
+    for (net, w) in &ta {
+        context.push(wire_shape(kit, w, input.nets[*net as usize].id));
     }
     for p in plans.iter().filter(|p| p.defer) {
         let id = input.nets[p.net as usize].id;
