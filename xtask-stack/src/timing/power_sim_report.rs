@@ -706,132 +706,348 @@ pub fn evaluate_class(
         .enumerate()
         .map(|(i, n)| (n.name.as_str(), i))
         .collect();
-    println!(
-        "  register rule of sc on the simulated leaves (mean per flop; density per cycle, \
-         probability; flops; simulated output, rule on simulated leaves, propagated by sc):"
-    );
-    for class in [Class::RegisterFile, Class::Enable, Class::Plain] {
-        let (mut n, mut acc) = (0_u32, [0.0_f64; 6]);
-        let (mut err_r, mut err_o) = (0.0, 0.0);
-        for f in flops.iter().filter(|f| f.class == class) {
-            let (Some(cone), Some(q)) = (&f.cone, f.q.as_deref()) else {
-                continue;
-            };
-            let Some(&qi) = index.get(q) else { continue };
-            let leaves: Option<Vec<usize>> = cone
-                .leaves
-                .iter()
-                .map(|l| index.get(l.as_str()).copied())
-                .collect();
-            let (Some(leaves), Some(od), Some(op)) = (leaves, ours_d[qi], ours_p[qi]) else {
-                continue;
-            };
-            // The clock of the flop as simulated: a gated clock pulses only in some cycles.
-            let Some(&ci) = f.clock.as_deref().and_then(|c| index.get(c)) else {
-                continue;
-            };
-            let p: Vec<f64> = leaves.iter().map(|&i| sim.nets[i].p).collect();
-            let d: Vec<f64> = leaves.iter().map(|&i| sim.nets[i].d / sim.period).collect();
-            let Some(r) = ours_rule(cone, &p, &d, sim.nets[ci].d / sim.period) else {
-                continue;
-            };
-            let s = &sim.nets[qi];
-            let rd = r.density * sim.period;
-            acc[0] += s.d;
-            acc[1] += s.p;
-            acc[2] += rd;
-            acc[3] += r.prob;
-            acc[4] += od;
-            acc[5] += op;
-            err_r += (r.prob - s.p).abs();
-            err_o += (op - s.p).abs();
-            n += 1;
+    let (mut ev, mut skips) = (Vec::new(), Skips::default());
+    for f in flops.iter().filter(|f| f.class == class) {
+        let Some(cone) = &f.cone else {
+            skips.no_cone.push(f.name.clone());
+            continue;
+        };
+        let Some(q) = f.q.as_deref() else {
+            skips.no_output.push(f.name.clone());
+            continue;
+        };
+        let leaves: Option<Vec<usize>> = cone
+            .leaves
+            .iter()
+            .map(|l| index.get(l.as_str()).copied())
+            .collect();
+        let qi = index.get(q).copied();
+        let ci = f.clock.as_deref().and_then(|c| index.get(c)).copied();
+        let (Some(qi), Some(ci), Some(leaves)) = (qi, ci, leaves) else {
+            skips.net_missing.push(f.name.clone());
+            continue;
+        };
+        if ours_d[qi].is_none()
+            || ours_p[qi].is_none()
+            || leaves.iter().any(|&l| ours_p[l].is_none())
+        {
+            skips.net_missing.push(f.name.clone());
+            continue;
         }
-        if n > 0 {
-            let k = f64::from(n);
-            println!(
-                "    {:<24} {n:>5} flops  density {:8.5} {:8.5} {:8.5}   probability {:7.4} \
-                 {:7.4} {:7.4}   mean |p - simulated|: rule {:6.4}, propagated {:6.4}",
-                class.name(),
-                acc[0] / k,
-                acc[2] / k,
-                acc[4] / k,
-                acc[1] / k,
-                acc[3] / k,
-                acc[5] / k,
-                err_r / k,
-                err_o / k
-            );
-        }
+        let p: Vec<f64> = leaves.iter().map(|&i| sim.nets[i].p).collect();
+        let d: Vec<f64> = leaves.iter().map(|&i| sim.nets[i].d / sim.period).collect();
+        let Some(rule) = ours_rule(cone, &p, &d, sim.nets[ci].d / sim.period) else {
+            skips.undefined.push(f.name.clone());
+            continue;
+        };
+        ev.push(Evaluated {
+            name: f.name.clone(),
+            q: qi,
+            leaves,
+            rule,
+        });
     }
+    (ev, skips)
 }
 
-/// For each class of flops: how fast the leaves of the next-state function change in the
-/// simulation (the mean over leaves of the density) against the rate at which independent
-/// draws of the same leaves would change, `2 p (1 - p)`. The register rule draws the leaves
-/// afresh at each capture, so a ratio far below 1 is a leaf that keeps its value from capture
-/// to capture.
-pub fn leaf_rates(
+/// Whether a cell has a reset or set input: the flops of the library without one are the
+/// `dfx` family (`dfxtp`, `dfxbp`, the enable and scan forms of them).
+#[must_use]
+pub fn has_reset(cell: &str) -> bool {
+    !cell
+        .strip_prefix("sky130_fd_sc_hd__")
+        .unwrap_or(cell)
+        .contains("dfx")
+}
+
+/// The first few names of a list, for a message.
+fn first_names(v: &[String]) -> String {
+    if v.is_empty() {
+        return "-".to_owned();
+    }
+    v.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+}
+
+/// For each class of flops, the register rule of `sc` evaluated on the **simulated**
+/// probabilities and densities of the leaves of the next-state function, against the simulated
+/// register output and the propagated value of `sc` (mean per flop, in toggles per cycle and
+/// probability).
+///
+/// The rule of `sc` is the smaller of two terms, the closed form for leaves drawn afresh at each
+/// capture and the bound by the density of the leaves ([`OursRule`]). The table says, per class,
+/// in how many flops each term is the smaller one (the one that is reported), and the mean of
+/// both terms, so that what is left between the rule and the simulation is attributed to the
+/// term that is active. It also says why each flop that is not evaluated is left out. What is
+/// left between the propagated value and the rule is the error of the leaves that `sc`
+/// propagated. The per-flop values are written to `tsv` when it is given.
+///
+/// The leaf rates of the same flops follow: how fast their leaves change in the simulation
+/// against the rate of independent draws with the same probability, `2 p (1 - p)`.
+///
+/// # Errors
+/// The per-flop file cannot be written.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "p, d, r and s are the probability, density, rule and simulation of one flop; two tables of one set of flops"
+)]
+pub fn register_rule(
     sim: &Sim,
     nets: &[NetInfo],
-    flops: &[super::power_regs::Flop],
+    flops: &[Flop],
+    ours_d: &[Option<f64>],
     ours_p: &[Option<f64>],
-) {
+    tsv: Option<&Path>,
+) -> Result<()> {
+    println!(
+        "  register rule of sc on the simulated leaves, by class. The rule is the smaller of the \
+         closed form (leaves drawn afresh at each capture) and the bound (sum of the simulated \
+         leaf densities over the cone); mean per evaluated flop, density per cycle, probability:"
+    );
+    let mut file = String::from(
+        "flop\tclass\tbranch\tclosed_per_cycle\tbound_per_cycle\tsimulated_per_cycle\t\
+         propagated_per_cycle\n",
+    );
+    let mut leaf_lines = Vec::new();
+    for class in REGISTER_CLASSES {
+        let (ev, skips) = evaluate_class(sim, nets, flops, class, ours_d, ours_p);
+        let total = flops.iter().filter(|f| f.class == class).count();
+        if total == 0 {
+            continue;
+        }
+        println!(
+            "    {}: {} of {total} flops evaluated; left out: no cone {} ({}), no output net {} \
+             ({}), a net without a value {} ({}), rule undefined (no leaf value changes the \
+             state) {} ({})",
+            class.name(),
+            ev.len(),
+            skips.no_cone.len(),
+            first_names(&skips.no_cone),
+            skips.no_output.len(),
+            first_names(&skips.no_output),
+            skips.net_missing.len(),
+            first_names(&skips.net_missing),
+            skips.undefined.len(),
+            first_names(&skips.undefined),
+        );
+        if ev.is_empty() {
+            continue;
+        }
+        let per = |x: f64| x * sim.period;
+        let k = |v: usize| {
+            #[allow(clippy::cast_precision_loss, reason = "a count of flops")]
+            let f = v.max(1) as f64;
+            f
+        };
+        let mean_of = |sel: &dyn Fn(&Evaluated) -> f64, set: &[&Evaluated]| {
+            set.iter().map(|e| sel(e)).sum::<f64>() / k(set.len())
+        };
+        let all: Vec<&Evaluated> = ev.iter().collect();
+        let bound: Vec<&Evaluated> = ev.iter().filter(|e| e.bound_active()).collect();
+        let closed: Vec<&Evaluated> = ev.iter().filter(|e| !e.bound_active()).collect();
+        let sim_d = |e: &Evaluated| sim.nets[e.q].d;
+        let sim_p = |e: &Evaluated| sim.nets[e.q].p;
+        let ours_dens = |e: &Evaluated| ours_d[e.q].unwrap_or(f64::NAN);
+        let ours_prob = |e: &Evaluated| ours_p[e.q].unwrap_or(f64::NAN);
+        println!(
+            "      active term: the bound in {} flops, the closed form in {} flops",
+            bound.len(),
+            closed.len()
+        );
+        println!(
+            "      density: simulated {:8.5}, closed form {:8.5}, bound {:8.5}, rule (smaller) \
+             {:8.5}, propagated by sc {:8.5}",
+            mean_of(&sim_d, &all),
+            mean_of(&|e| per(e.rule.closed), &all),
+            mean_of(&|e| per(e.rule.bound), &all),
+            mean_of(&|e| per(e.rule.density), &all),
+            mean_of(&ours_dens, &all)
+        );
+        for (what, set) in [
+            ("flops where the bound is the smaller term", &bound),
+            ("flops where the closed form is the smaller term", &closed),
+        ] {
+            if set.is_empty() {
+                continue;
+            }
+            println!(
+                "        {what} ({}): simulated {:8.5}, closed form {:8.5}, bound {:8.5}, \
+                 propagated by sc {:8.5}",
+                set.len(),
+                mean_of(&sim_d, set),
+                mean_of(&|e| per(e.rule.closed), set),
+                mean_of(&|e| per(e.rule.bound), set),
+                mean_of(&ours_dens, set)
+            );
+        }
+        let err_r: f64 = ev.iter().map(|e| (e.rule.prob - sim_p(e)).abs()).sum();
+        let err_o: f64 = ev.iter().map(|e| (ours_prob(e) - sim_p(e)).abs()).sum();
+        println!(
+            "      probability: simulated {:7.4}, rule {:7.4}, propagated by sc {:7.4}; mean \
+             |p - simulated|: rule {:6.4}, propagated {:6.4}",
+            mean_of(&sim_p, &all),
+            mean_of(&|e| e.rule.prob, &all),
+            mean_of(&ours_prob, &all),
+            err_r / k(ev.len()),
+            err_o / k(ev.len())
+        );
+        for e in &ev {
+            let _ = writeln!(
+                file,
+                "{}\t{}\t{}\t{:.8}\t{:.8}\t{:.8}\t{:.8}",
+                e.name,
+                class.name(),
+                if e.bound_active() { "bound" } else { "closed" },
+                per(e.rule.closed),
+                per(e.rule.bound),
+                sim.nets[e.q].d,
+                ours_d[e.q].map_or(f64::NAN, |v| v * sim.period)
+            );
+        }
+        // The leaves of the same flops.
+        let (mut d, mut r, mut r_sc, mut p_sim, mut p_sc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for e in &ev {
+            #[allow(clippy::cast_precision_loss, reason = "a count of leaves")]
+            let n = e.leaves.len().max(1) as f64;
+            d += e.leaves.iter().map(|&i| sim.nets[i].d).sum::<f64>() / n;
+            r += e
+                .leaves
+                .iter()
+                .map(|&i| 2.0 * sim.nets[i].p * (1.0 - sim.nets[i].p))
+                .sum::<f64>()
+                / n;
+            let sc: Vec<f64> = e.leaves.iter().filter_map(|&i| ours_p[i]).collect();
+            r_sc += sc.iter().map(|p| 2.0 * p * (1.0 - p)).sum::<f64>() / n;
+            p_sc += sc.iter().sum::<f64>() / n;
+            p_sim += e.leaves.iter().map(|&i| sim.nets[i].p).sum::<f64>() / n;
+        }
+        let n = k(ev.len());
+        leaf_lines.push(format!(
+            "    {:<24} {:>5} flops, {:8.5}, {:8.5}, {:8.5}; {:7.4}, {:7.4}",
+            class.name(),
+            ev.len(),
+            d / n,
+            r / n,
+            r_sc / n,
+            p_sim / n,
+            p_sc / n
+        ));
+    }
+    println!(
+        "  leaves of the next-state function of the same flops, by class (per cycle; flops, mean \
+         simulated leaf density, mean 2 p (1 - p) of the leaf with the simulated p and with \
+         that of sc; mean leaf probability simulated and of sc):"
+    );
+    for l in leaf_lines {
+        println!("{l}");
+    }
+    if let Some(path) = tsv {
+        std::fs::write(path, file).with_context(|| format!("cannot write {}", path.display()))?;
+        println!("  the rule flop by flop: {}", path.display());
+    }
+    Ok(())
+}
+
+/// For each class of flops, the outputs that do not change in the counted cycles, split by
+/// whether the flop has a reset. A flop without a reset that is never written keeps the state
+/// that the models give it at time 0, so its probability is that value and not a measurement.
+pub fn never_changing(sim: &Sim, nets: &[NetInfo], flops: &[Flop]) {
     let index: HashMap<&str, usize> = nets
         .iter()
         .enumerate()
         .map(|(i, n)| (n.name.as_str(), i))
         .collect();
     println!(
-        "  leaves of the next-state function of the flops, by class (per cycle; flops, mean \
-         simulated leaf density, mean 2 p (1 - p) of the leaf with the simulated p and with \
-         that of sc; mean leaf probability simulated and of sc):"
+        "  register outputs that do not change in the counted cycles, by class (flops with an \
+         output net; without a change: with a reset, without a reset (their probability is the \
+         state of time 0)):"
     );
-    for class in [Class::RegisterFile, Class::Enable, Class::Plain] {
-        let (mut n, mut d, mut r, mut r_sc, mut p_sim, mut p_sc) = (0_u32, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for class in REGISTER_CLASSES {
+        let (mut n, mut with, mut without) = (0_u32, 0_u32, 0_u32);
         for f in flops.iter().filter(|f| f.class == class) {
-            let Some(cone) = &f.cone else { continue };
-            let leaves: Vec<usize> = cone
-                .leaves
-                .iter()
-                .filter_map(|l| index.get(l.as_str()).copied())
-                .collect();
-            if leaves.is_empty() {
+            let Some(&qi) = f.q.as_deref().and_then(|q| index.get(q)) else {
                 continue;
-            }
-            #[allow(clippy::cast_precision_loss, reason = "a count of leaves")]
-            let k = leaves.len() as f64;
-            d += leaves.iter().map(|&i| sim.nets[i].d).sum::<f64>() / k;
-            r += leaves
-                .iter()
-                .map(|&i| 2.0 * sim.nets[i].p * (1.0 - sim.nets[i].p))
-                .sum::<f64>()
-                / k;
-            let sc: Vec<f64> = leaves.iter().filter_map(|&i| ours_p[i]).collect();
-            if sc.len() == leaves.len() {
-                r_sc += sc.iter().map(|p| 2.0 * p * (1.0 - p)).sum::<f64>() / k;
-                p_sc += sc.iter().sum::<f64>() / k;
-            }
-            p_sim += leaves.iter().map(|&i| sim.nets[i].p).sum::<f64>() / k;
+            };
             n += 1;
+            if sim.nets[qi].d_batch.iter().all(|&d| d == 0.0) {
+                if has_reset(&f.cell) {
+                    with += 1;
+                } else {
+                    without += 1;
+                }
+            }
         }
         if n > 0 {
-            let n = f64::from(n);
             println!(
-                "    {:<24} {n:>5.0} flops, {:8.5}, {:8.5}, {:8.5}; {:7.4}, {:7.4}",
-                class.name(),
-                d / n,
-                r / n,
-                r_sc / n,
-                p_sim / n,
-                p_sc / n
+                "    {:<24} {n:>5} flops, no change: {with} with a reset, {without} without",
+                class.name()
             );
         }
     }
 }
 
+/// The lag-1 correlation of the batch means of each register class, and the half width of the
+/// interval with the batches taken two by two (half as many, twice as long), next to the one
+/// with all batches: the interval of Student's `t` holds when a batch is long against the
+/// correlation time, which a lag-1 correlation near 0 and a half width that does not grow show.
+pub fn batch_independence(sim: &Sim, class: &[usize]) {
+    let names = class_names();
+    println!(
+        "  independence of the batch means, register classes (lag-1 correlation of the batch \
+         means; half width of the interval with all batches and with batches taken two by two, \
+         relative to the mean):"
+    );
+    for (c, name) in names.iter().enumerate().take(4).skip(1) {
+        let idx: Vec<usize> = (0..class.len()).filter(|&i| class[i] == c).collect();
+        if idx.is_empty() {
+            continue;
+        }
+        let line = |density: bool| -> String {
+            let means: Vec<f64> = (0..sim.plan.batches as usize)
+                .map(|b| {
+                    mean(
+                        &idx.iter()
+                            .map(|&i| {
+                                let s = &sim.nets[i];
+                                if density { s.d_batch[b] } else { s.p_batch[b] }
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect();
+            let pairs: Vec<f64> = means.as_chunks::<2>().0.iter().map(|c| mean(c)).collect();
+            let m = mean(&means);
+            let rel = |v: &[f64]| half_width(v).map_or(f64::NAN, |h| h / m);
+            format!(
+                "lag-1 {:+.2}, half width {:.4} and {:.4}",
+                lag1(&means),
+                rel(&means),
+                rel(&pairs)
+            )
+        };
+        println!(
+            "    {name:<24} density: {}; probability: {}",
+            line(true),
+            line(false)
+        );
+    }
+}
+
+/// The lag-1 autocorrelation of a series (0 when it is constant).
+#[must_use]
+pub fn lag1(v: &[f64]) -> f64 {
+    let m = mean(v);
+    let den: f64 = v.iter().map(|x| (x - m) * (x - m)).sum();
+    if den == 0.0 {
+        return 0.0;
+    }
+    let num: f64 = v.windows(2).map(|w| (w[0] - m) * (w[1] - m)).sum();
+    num / den
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::power_regs::Cone;
     use super::super::power_sim::Batch;
     use super::*;
 
