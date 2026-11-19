@@ -5394,6 +5394,7 @@ dependencies = [
  "libm",
  "postcard",
  "rstar",
+ "rustc-hash 2.1.3",
  "sc-api",
  "sc-core",
  "sc-db",

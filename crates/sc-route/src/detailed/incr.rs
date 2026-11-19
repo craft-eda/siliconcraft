@@ -22,39 +22,14 @@
 //! Memory: the slots of the members of one clip, 8 bytes per slot and member in the lists and
 //! about 56 bytes per slot in the index, with the members' metal as the bound and never the size
 //! of the window; the slots to recompute are held until the next step, and the buffers of a step
-//! are kept for the next. The index is a hash map with a fixed multiplicative hash (the keys are
+//! are kept for the next. The index is a hash map with the fixed hash of `rustc-hash` (the keys are
 //! dense integers, no hash flooding is possible) and is only looked up, never walked, so no order
 //! of it reaches a result. One clip is one serial queue.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use rustc_hash::FxHashMap;
 
 use super::graph::{Marks, Sink, add};
 use super::window::Router;
-
-/// A multiplicative hash of one `u64` key.
-#[derive(Default)]
-struct SlotHasher(u64);
-
-impl Hasher for SlotHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-
-    #[inline]
-    fn write_u64(&mut self, v: u64) {
-        let h = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
-        self.0 = h ^ (h >> 29);
-    }
-}
 
 /// The members that mark one slot, in index order, and the step that last queued the slot.
 #[derive(Debug, Default)]
@@ -69,7 +44,7 @@ pub(super) struct ClipMarks {
     /// Per member the slots its metal marks, sorted.
     slots: Vec<Vec<u64>>,
     /// Per slot the members that mark it.
-    index: HashMap<u64, Members, BuildHasherDefault<SlotHasher>>,
+    index: FxHashMap<u64, Members>,
     /// Per member: its metal changed since its slots were taken.
     stale: Vec<bool>,
     /// The slots whose value is no longer the fold of `base` and the members.
@@ -89,7 +64,7 @@ impl ClipMarks {
     pub fn new(members: usize) -> Self {
         Self {
             slots: vec![Vec::new(); members],
-            index: HashMap::default(),
+            index: FxHashMap::default(),
             stale: vec![true; members],
             dirty: Vec::new(),
             now: Vec::new(),

@@ -14,6 +14,8 @@ libm.workspace = true
 # postcard is the file form of the access data of `route.pin_access`.
 postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
 rstar = "=0.13.0"
+# rustc-hash: the fixed hash of the slot index of the clip marks (`detailed/incr.rs`).
+rustc-hash = "2.1.3"
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core", features = ["serde"] }
 sc-db = { path = "../sc-db" }
