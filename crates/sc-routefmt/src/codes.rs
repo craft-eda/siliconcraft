@@ -97,3 +97,22 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A net of an ISPD 2008 route file announces a number of segments that differs from the segment lines before its `!`. The count is optional in the format and the evaluation script ignores it unless verbose; the reader takes the segments that are there. The location is the net line. Severity: note.",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::CODES;
+
+    #[test]
+    fn route_format_codes_are_valid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            assert!(c.code.is_valid(), "{}", c.code.as_str());
+            let s = c.code.as_str();
+            assert!(s.starts_with("GDE") || s.starts_with("IGR"), "{s}");
+            assert!(seen.insert(s.to_owned()), "duplicate {s}");
+            assert!(!c.summary.is_empty() && !c.explanation.is_empty());
+            assert!(c.explanation.contains("Severity: "), "{s}");
+        }
+        assert_eq!(CODES.len(), 13);
+    }
+}

@@ -15,6 +15,7 @@ testing = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
 sc-format = { path = "../sc-format" }
 sc-text = { path = "../sc-text" }
 

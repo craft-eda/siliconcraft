@@ -109,7 +109,7 @@ fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
     match dbu.to_dbu(v) {
         Ok(d) => d,
         Err(e) => {
-            let hint = sc_io::bookshelf::scale_advice(dbu, v, &e);
+            let hint = sc_bookshelf::scale_advice(dbu, v, &e);
             ctx.emit(LB0002, format!("{what}: {e}{hint}"), None);
             0
         }

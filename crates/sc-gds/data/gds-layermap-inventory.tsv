@@ -1,6 +1,6 @@
 # Layer map inventory: the elements of a KLayout technology file that the layer map reader of io.write_gds classifies, one per line, tab separated.
 # name: the element name.
-# context: the enclosing element, `technology`, `reader-options` or `lefdef` (sc_io::gds::CONSTRUCTS). Elements inside the other children are not read.
+# context: the enclosing element, `technology`, `reader-options` or `lefdef` (sc_gds::CONSTRUCTS). Elements inside the other children are not read.
 # version: `ORFS`, the technology files of the OpenROAD-flow-scripts platforms (nix/orfs.nix).
 # reference: the files that carry the element.
 # note: a remark about the entry.

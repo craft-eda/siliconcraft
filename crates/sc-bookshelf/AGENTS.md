@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. The Bookshelf reader: a line scanner (`scan.rs`), the parse model (`model.rs`), typed readers per file kind (`read.rs`), the masters of a design (`masters.rs`: nodes grouped by size and pin offsets), the construct table (`constructs.rs`), the inventory of the Limbo grammar and the DAC 2012 route fields (`data/bookshelf-inventory.tsv`) and the reader codes `BKS0001` to `BKS0007`, `BKS0110` to `BKS0112` and `BKS0118` (`codes.rs`). It has no database: the loader that stores a design (`bookshelf/load.rs`) and the writer (`bookshelf/write.rs`) are in `sc-io`, which maps this parse model.
+Layer 1, see `xtask/layers.toml`. The Bookshelf reader: a line scanner (`scan.rs`), the parse model (`model.rs`), typed readers per file kind (`read.rs`), the masters of a design (`masters.rs`: nodes grouped by size and pin offsets), `scale_advice` (`advice.rs`: the hint for a length that is not whole DBU), the construct table (`constructs.rs`), the inventory of the Limbo grammar and the DAC 2012 route fields (`data/bookshelf-inventory.tsv`) and the reader codes `BKS0001` to `BKS0007`, `BKS0110` to `BKS0112` and `BKS0118` (`codes.rs`). It has no database: the loader that stores a design (`bookshelf/load.rs`) and the writer (`bookshelf/write.rs`) are in `sc-io`, which maps this parse model.
 
-- Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, the construct table helpers) and `sc-text` (`Num`). No other workspace crate, and no external crate.
+- Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, the construct table helpers), `sc-core` (the unit types for `scale_advice`) and `sc-text` (`Num`). No other workspace crate, and no external crate.
 - Codes use the prefix `BKS`, in `CODES`; the numbers above are here and the others are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it).
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
-- Algorithm crates use this crate in tests only (`sc-place`, `sc-steiner`); `sc-libbuild` and `sc-app` use it as readers. Design page: `design/platform/crate-layering.md`.
+- Algorithm crates use this crate in tests only (`sc-place`, `sc-steiner`); `sc-libbuild`, `sc-app` and `xtask-stack` use it as readers, and the `fuzz/` crate runs its entry point. Design page: `design/platform/crate-layering.md`.
 
 ## Invariants
 

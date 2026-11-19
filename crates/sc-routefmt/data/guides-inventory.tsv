@@ -1,6 +1,6 @@
 # Route guide inventory: the constructs of the guide file of the ISPD 2018 detailed routing contest, one per line, tab separated.
 # name: the name of a line form; the format has no keywords.
-# context: `file`, the only context (sc_io::guides::CONSTRUCTS).
+# context: `file`, the only context (sc_routefmt::guides::CONSTRUCTS).
 # version: `ISPD2018`, or `extra` for a row the table keeps on purpose.
 # reference: S. Mantik, G. Posser, W.-K. Chow, Y. Ding, W.-H. Liu, "ISPD 2018 Initial Detailed Routing Contest and Benchmarks", ISPD 2018, doi 10.1145/3177540.3177562, section 2.3.1 (a guide file in which every net has a list of rectangles).
 # note: a remark about the entry.

@@ -2,6 +2,7 @@
 //! design and a construct table. The loader and the writer, which use the database, are in
 //! `sc-io`.
 
+pub mod advice;
 pub mod codes;
 pub mod constructs;
 #[cfg(any(test, feature = "testing"))]
@@ -12,6 +13,7 @@ pub mod model;
 pub mod read;
 pub mod scan;
 
+pub use advice::scale_advice;
 pub use codes::{
     BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0110, BKS0111, BKS0112,
     BKS0118, CODES,

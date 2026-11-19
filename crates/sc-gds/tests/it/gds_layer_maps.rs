@@ -1,6 +1,6 @@
 //! The layer map reader on the technology files of the two platforms, as they are (the files
-//! of the OpenROAD-flow-scripts platforms sky130hd and asap7, `crates/sc-io/testdata/gds/`): every element is
-//! classified, and the layers of the design resolve to the published numbers.
+//! of the OpenROAD-flow-scripts platforms sky130hd and asap7, `crates/sc-io/testdata/gds/`):
+//! every element is classified, and the layers of the design resolve to the published numbers.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 

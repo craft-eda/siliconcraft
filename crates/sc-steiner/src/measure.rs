@@ -67,7 +67,7 @@ struct Cells {
 /// A pin of a net: cell, offset from the cell centre, and whether it is the driver.
 type NetPins = Vec<(usize, f64, f64, bool)>;
 
-/// Reads a benchmark with the Bookshelf reader of `sc-io`: the cells, the nets and the core
+/// Reads a benchmark with the Bookshelf reader of `sc-bookshelf`: the cells, the nets and the core
 /// (the bounding box of the rows).
 fn read_design(dir: &Path, name: &str) -> (Cells, Vec<NetPins>, (f64, f64, f64, f64)) {
     let file = |ext: &str| {

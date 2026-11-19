@@ -1,4 +1,4 @@
-//! Fuzz entry points and seed snippets for the LEF, SDC, Bookshelf and DEF readers.
+//! Fuzz entry points and seed snippets for the LEF, SDC and DEF readers.
 //!
 //! Each entry point runs a reader and asserts that every diagnostic span is in bounds. The
 //! readers never panic otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest

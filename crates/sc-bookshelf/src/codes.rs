@@ -104,3 +104,22 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::CODES;
+
+    #[test]
+    fn bookshelf_reader_codes_are_valid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            assert!(c.code.is_valid(), "{}", c.code.as_str());
+            let s = c.code.as_str();
+            assert!(s.starts_with("BKS"), "{s}");
+            assert!(seen.insert(s.to_owned()), "duplicate {s}");
+            assert!(!c.summary.is_empty() && !c.explanation.is_empty());
+            assert!(c.explanation.contains("Severity: "), "{s}");
+        }
+        assert_eq!(CODES.len(), 11);
+    }
+}

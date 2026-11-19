@@ -1,6 +1,6 @@
 # ISPD 2008 global routing inventory: the line forms of the contest input and output files, one per line, tab separated.
 # name: the name of a line form; the format has no keywords.
-# context: `problem` (the input file) or `route` (the output file) (sc_io::ispd08::CONSTRUCTS).
+# context: `problem` (the input file) or `route` (the output file) (sc_routefmt::ispd08::CONSTRUCTS).
 # version: `ISPD2008`, or `extra` for a row the table keeps on purpose.
 # reference: ISPD 2008 Global Routing Contest page, section "Input/Output Format" (https://www.ispd.cc/contests/08/ispd08rc.html), and the evaluation script eval2008.pl of the same page (the line forms it accepts).
 # note: a remark about the entry.
