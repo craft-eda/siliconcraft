@@ -938,7 +938,7 @@ name = "ISPD 2008 global routing gate (overflow and wirelength)"
 need = "Independent verdict on global routing"
 reference = "eval2008.pl, NTHU-Route 2.0"
 status = "in-progress"
-issues = [719, 722]
+issues = [1196, 722]
 note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts capacity and demand per edge between two GCells, as the contest does; the gate is met on some of the designs run and missed on the others"
 
 [[capability]]
@@ -1386,7 +1386,7 @@ name = "Global routing (negotiated congestion, layer assignment)"
 need = "Guides within capacity"
 reference = "grt (FastRoute family)"
 status = "in-progress"
-issues = [83, 440, 441, 451, 718]
+issues = [83, 1199]
 note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the history-based cost of NTHU-Route 2.0 (a base cost that falls with the iteration, a history that grows by one per iteration that ended overflowed, a penalty on the fifth power of demand over capacity), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; the main stage ends at an overflow threshold or an iteration bound, then a refinement stage reroutes every net on an overflowed edge, the most overflowed edges first, at a cost of 1 per overflowed edge and 0 otherwise (with a length tie-break), in regions only, for a few iterations; the run keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. `io.read_guides` stores the guides of another tool as the global route. Wire costs more with the resistance of its layer, so long nets go up. No guide patching, no via demand and no timing-driven cost. The resource is the edge between two neighbouring GCells (capacity the smaller of the two GCells' free tracks, demand one GCell length per crossed edge, nets inside one GCell put none). The capacity the router uses is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
 
 [[capability]]
@@ -1404,7 +1404,7 @@ name = "Detailed routing with rip-up and reroute"
 need = "DRC-clean routed shapes"
 reference = "drt"
 status = "in-progress"
-issues = [84, 1150, 1151, 1153]
+issues = [84, 1252]
 note = "`route.detailed` (sc-route): row 0 of the table of the reference router makes the first routes, run by the repair from nothing in clips of 7 GCells in four colours, every net with a guide cell or a pin in a clip routed in it as one sub-net per part of its guide (the points of the clip edge are where the wires of track assignment cross it), the first iteration written back whatever it ends with. A clip routes on one graph of its tracks with a line through every access point (on or off the tracks), so a wire runs on the point's own row (a via at a planar point off the tracks costs a short; on a layer with `LEF58_RIGHTWAYONGRIDONLY` that row carries a via and no wire), a net with one pin in all, a cell pin, is not routed and gets no access via; a search with several unfinished terminals bounds its cost by the least over the terminals of the bound of each (the nearest eight their own, the rest together); prices for shorts, spacing, the line-end and corner regions of other owners (the end-to-end spacing, and the end of a via pad on the side the path leaves open), wire outside the guide and minimum area in the search, and notches of a net's own metal under the spacing (the pads of its vias, its jogs and its access vias facing each other) against its earlier shapes and, with `route.detailed.gap_hops` (on by default), inside a path; wrong-way wiring on one-direction layers (steps against the direction between neighbouring tracks, on the tracks of the layer above and, for the net that has a point there only, at the coordinate of an access point that is no track; off on a layer with `LEF58_RECTONLY` or line-end rules); a pin is a set of its stored access points, each a node of its own below the grid node its via lands on, and the route chooses the point and with it the via, which is the edge between the two priced as any via (the marks of its pads from the metal of other nets, the grid multiple off the tracks, the markers); with `route.detailed.repair_access` each net a clip rips is offered the set again for its pins inside the clip, and the access via of the point is metal of the net, ripped and added with it, its pads marked for the nets searched after it. Then a repair driven by the violations of `sc-drc`, one iteration per row of the table of the reference router (65 rows: the size and offset of a grid of clips, the nets that start the queue (the owners of the violations, the nets near a violation, or every net), the reroutes allowed per net, the costs of a conflict, a marker and a shape that is no net, the decay of the marker costs; a step costs its length times one plus the costs of the flags it meets, markers sit on the route objects under them and decay to zero in ten reroutes): a clip runs when a violation lies near it, works through a queue of its nets one at a time, as in TritonRoute-WXL (entries that carry the reroute count of their net and are skipped when stale, the owners by net, the nets that start empty by markers, pins and the area of their pins), keeps every reroute and its final state, written back when it holds no more violations than at its start (at most five times as many in a row that rips every net), else its old metal; in the rows that do not rip every net the clips grow with the congestion of the clips before, and with few violations left the iterations run the guide tiles and then the stubborn tiles flows of the reference (clips along the guides of the owners, clusters of violations each tried with nine pairs of costs, the best result of a worker kept); a sub-net per component of the metal of a net in a clip, cut wires at the clips of a colour; a region check around the old and new metal, by a clip-local checker that is edited in place; the state with the fewest violations is kept; it stops on a clean state or after the last row (the flow knob `run.effort` low ends at row 16, normal and high run all rows; `route.detailed.iterations`, when given, wins), and a note and the output name the rule that stopped the repair; the repair can save its state after each row and go on at a later row with the routes and counts of the run that saved it (`route.detailed.save_rows`, `route.detailed.start_row`). The cut spacing rules of the two cuts of one short run (the classic rules and the `LEF58_SPACINGTABLE` tables of the checker) are priced as a notch inside a path, and the tables also between a via site and a cut of the same net that no run joins (a via site mark of the net's own cuts); a corner spacing violation of a net's own new metal in the repair gets a patch wire of the net one grid past the other shape, kept when the local check is no worse. Stored as regular wiring with its GCELLGRID, the same at any thread count, read by the OpenROAD checker and `route.check`"
 
 [[capability]]
@@ -1440,7 +1440,7 @@ name = "Antenna repair (diodes, jumpers)"
 need = "Fix antenna violations"
 reference = "ant, grt repair_antennas"
 status = "planned"
-issues = [225]
+issues = [1270]
 
 [[capability]]
 guide = "routing/clock-and-critical-nets#timing-driven-routing"
@@ -1448,7 +1448,7 @@ name = "Timing-driven and crosstalk-aware routing"
 need = "Slack-aware layer promotion"
 reference = "grt (limited)"
 status = "planned"
-issues = [225]
+issues = [444]
 
 [[capability]]
 guide = "finishing/taps-end-caps-and-fillers#fillers-and-decaps"
@@ -1456,7 +1456,7 @@ name = "Filler and decap insertion"
 need = "Fill rows"
 reference = "dpl filler_placement, psm"
 status = "done"
-issues = [225]
+issues = [1271]
 note = "`finish.fillers`: every free row site gets filler cells and, when the caller names them, decap cells, widest first, fixed and with no nets; `place.check` with `require_filled` reports row sites covered not exactly once and checks every standard cell against the tap distance that `floorplan.tapcells` recorded; the corpus flow runs both after the last repair"
 
 [[capability]]
@@ -1465,7 +1465,7 @@ name = "Metal density fill"
 need = "Density fill for manufacturing"
 reference = "fin density fill"
 status = "planned"
-issues = [225]
+issues = [1272]
 
 [[capability]]
 guide = "eco/eco-changes#eco-routing"
@@ -1473,7 +1473,7 @@ name = "ECO routing"
 need = "Reroute only changed nets; reroute only changed nets while preserving the rest, with saves after each stage"
 reference = "drt, grt incremental"
 status = "planned"
-issues = [225]
+issues = [84]
 note = "Expected impact: high. Own design."
 
 [[capability]]
@@ -3813,7 +3813,7 @@ name = "Criticality-selected routing-tree topology and pattern/maze mix"
 need = "Give critical nets a delay-oriented tree and mix pattern and maze routing."
 reference = "grt (simpler: Steiner trees, critical-net priority)"
 status = "planned"
-issues = [439]
+issues = [444]
 note = "Expected impact: medium. Published source: FastRoute/NTHU-Route (variant of); A-tree none found."
 
 [[capability]]
@@ -3832,7 +3832,7 @@ name = "Negotiated congestion cost schedule with history and per-layer shaping"
 need = "Schedule congestion cost per iteration with history, underflow penalty and low-layer weighting."
 reference = "grt (iterations up to 50; no schedule documented)"
 status = "planned"
-issues = [441]
+issues = [1199]
 note = "Expected impact: high. Published source: PathFinder FPGA 1995 (matches); NTHU-Route 2.0 (variant of)."
 
 [[capability]]
@@ -3841,7 +3841,7 @@ name = "Phased rip-up granularity with partition-parallel global routing"
 need = "Switch from net-based to edge-based rip-up and route partitions in parallel."
 reference = "grt (batched routing off by default)"
 status = "planned"
-issues = [442]
+issues = [1199]
 note = "Expected impact: medium. Published source: NCTU-GR (variant of)."
 
 [[capability]]
@@ -3850,7 +3850,7 @@ name = "Timing-guarded rerouting"
 need = "Reject reroutes that worsen the delay of critical nets."
 reference = "grt (simpler: critical net priority)"
 status = "planned"
-issues = [443]
+issues = [444]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3869,75 +3869,9 @@ name = "Crosstalk-aware global routing"
 need = "Separate nets that are critical for crosstalk during global routing."
 reference = "none"
 status = "planned"
-issues = [445]
+issues = [128]
 own = true
 note = "Expected impact: medium. Own design."
-
-[[capability]]
-guide = "routing/detailed-routing#search"
-name = "Dynamic-track maze search with off-track access"
-need = "Add tracks on demand where the track grid has none and allow off-track access."
-reference = "drt (no dynamic tracks documented)"
-status = "planned"
-issues = [447]
-note = "Expected impact: medium. Published source: Dr. CU sparse grid (variant of)."
-
-[[capability]]
-guide = "routing/detailed-routing#negotiation"
-name = "Violation-type-weighted negotiation cost with decaying history"
-need = "Ramp the cost of each violation type over iterations with decaying history."
-reference = "drt (simpler: net-order randomisation, wrong-way cost)"
-status = "planned"
-issues = [448]
-note = "Expected impact: high. Published source: TritonRoute, Dr. CU (variant of); PathFinder."
-
-[[capability]]
-guide = "routing/detailed-routing#negotiation"
-name = "Stuck-violation escalation and cheapest-change rip-up"
-need = "Detect stuck violations and escalate with blockages, patches or neighbour reroutes."
-reference = "none"
-status = "planned"
-issues = [449]
-own = true
-note = "Expected impact: high. Own design."
-
-[[capability]]
-guide = "routing/detailed-routing#parallel-runs-and-hot-spots"
-name = "Partition-alternating parallel and distributed detailed routing"
-need = "Alternate uniform and shifted partitions across iterations and distribute them."
-reference = "drt (simpler: multithreaded, distributed workers, no alternating cuts)"
-status = "planned"
-issues = [450]
-note = "Expected impact: medium. Published source: TritonRoute (variant of)."
-
-[[capability]]
-guide = "routing/detailed-routing#negotiation"
-name = "Divergence-aware termination with best-state restore"
-need = "Detect non-convergence and restore the best routing state seen."
-reference = "drt (simpler: fixed end iteration)"
-status = "planned"
-issues = [451]
-own = true
-note = "Expected impact: high. Own design."
-
-[[capability]]
-guide = "routing/detailed-routing#stopping-early"
-name = "Learned early stop of detailed routing"
-need = "Predict the final violation count and stop detailed routing early."
-reference = "none"
-status = "planned"
-issues = [452]
-note = "Expected impact: medium. Published source: RouteNet (variant, other target)."
-
-[[capability]]
-guide = "routing/detailed-routing#parallel-runs-and-hot-spots"
-name = "Cluster-driven localised re-route of violation hotspots"
-need = "Cluster violations and reroute the nets of each cluster with guides."
-reference = "none"
-status = "planned"
-issues = [453]
-own = true
-note = "Expected impact: high for congested designs. Own design."
 
 [[capability]]
 guide = "routing/post-route-optimisation#phased-cycles"
@@ -3945,7 +3879,7 @@ name = "Phased post-route closure with route-aware ECO cycles"
 need = "Close timing after routing in phases with ECO routing between them and footprint-preserving sizing at the end."
 reference = "rsz in ORFS (no phased schedule)"
 status = "planned"
-issues = [454]
+issues = [227]
 own = true
 note = "Expected impact: high. Own design."
 
@@ -3955,7 +3889,7 @@ name = "Post-route spacing-based crosstalk repair"
 need = "Spread wires after routing to reduce crosstalk."
 reference = "none"
 status = "planned"
-issues = [455]
+issues = [128]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3965,7 +3899,7 @@ name = "Global router in the optimisation loop"
 need = "Run the global router inside the optimisation loop for layers and RC."
 reference = "grt (subset and incremental routing; no router-in-loop mode)"
 status = "planned"
-issues = [456]
+issues = [721]
 own = true
 note = "Expected impact: high. Own design."
 
@@ -4199,7 +4133,7 @@ name = "Multi-die routing and delay fixing"
 need = "Route between dies and fix die-to-die delay."
 reference = "none"
 status = "planned"
-issues = [480]
+issues = [1032]
 own = true
 note = "Expected impact: low to medium. Own design."
 
