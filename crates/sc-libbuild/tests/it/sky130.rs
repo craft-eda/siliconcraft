@@ -127,7 +127,10 @@ fn compiled_inv_power_equals_liberty() {
     let ([arc], [src_arc]) = (&y.internal[..], &src_y.internal_power[..]) else {
         panic!("one internal_power group of Y");
     };
-    assert_eq!((arc.related, arc.when.as_ref()), (Some(a), None));
+    assert_eq!(
+        (arc.related.as_slice(), arc.when.as_ref()),
+        (&[a][..], None)
+    );
     for (t, src_t) in [
         (arc.rise.as_ref().unwrap(), src_arc.rise.as_ref().unwrap()),
         (arc.fall.as_ref().unwrap(), src_arc.fall.as_ref().unwrap()),

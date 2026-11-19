@@ -532,23 +532,23 @@ pub struct MasterPin {
     pub pad: Option<super::io::PinPad>,
     /// The antenna data of the LEF pin (areas in square microns, layers by ID).
     pub antenna: super::rules::PinAntenna,
-    /// The internal power groups of the pin (`internal_power`), in file order; one per related
-    /// pin of a group. Empty when the pin has none.
+    /// The internal power groups of the pin (`internal_power`), one entry per group, in file
+    /// order. Empty when the pin has none.
     pub internal: Vec<InternalPowerArc>,
 }
 
-/// One `internal_power` group of a pin for one related pin: the energy per transition of the
-/// pin, as tables over the input slew and the output load.
+/// One `internal_power` group of a pin: the energy per transition of the pin, as tables over
+/// the input slew and the output load.
 ///
-/// The energy is in fJ, converted from the library units (voltage unit squared times the
-/// capacitance unit). A `power` table (one table for both edges) is stored as the same table
-/// in `rise` and in `fall`. Tables have one or two axes; a table with three axes is not
-/// compiled.
+/// The energy is in fJ, converted from the library units (capacitance unit, with its
+/// multiplier, times the voltage unit squared). A `power` table (one table for both edges) is
+/// stored as the same table in `rise` and in `fall`. Tables have one or two axes; a table with
+/// three axes is not compiled. A group with several related pins is one entry with one table.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct InternalPowerArc {
-    /// The related pin (`related_pin`). `None` when the group has none: the power of a pin
-    /// that is not tied to one input, or of an input pin.
-    pub related: Option<u16>,
+    /// The related pins (`related_pin`), in file order, as pin indices of the master. Empty when
+    /// the group has none: the power of a pin that is not tied to one input, or of an input pin.
+    pub related: Vec<u16>,
     /// The state condition (`when`) as a function of the pins of the cell, if given.
     pub when: Option<Function>,
     /// The energy of a rising transition of the pin in fJ (`rise_power`, or `power`).

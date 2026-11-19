@@ -145,24 +145,39 @@ as a `Function` over the pins of the cell (inputs and outputs) and the value in 
 `when` is the constant true function. The entries may overlap and need not cover every state; the
 reader of the library decides what the uncovered states take. `related_pg_pin` is not stored.
 
-`MasterPin.internal` has one `InternalPowerArc` per `internal_power` group and related pin, in file
-order: `related` (`None` when the group has no `related_pin`, as for an input pin or an output whose
-power is not tied to one input), `when` as a `Function`, and the energy per transition in fJ for a
-rising (`rise`) and a falling (`fall`) transition of the pin. A `power` table, which holds for both
-edges, is stored as the same table in both. A group with no table is not stored.
+`MasterPin.internal` has one `InternalPowerArc` per `internal_power` group, in file order: `related`
+(the related pins of the group as a list of pin indices, in file order and without repeats; empty when
+the group has no `related_pin`, as for an input pin or an output whose power is not tied to one
+input), `when` as a `Function`, and the energy per transition in fJ for a rising (`rise`) and a falling
+(`fall`) transition of the pin. A group with several related pins is one entry with one table, never
+one copy per pin. A `power` table, which holds for both edges, is stored as the same table in both. A
+group with no table is not stored; a group whose related pins are all unknown is not stored either
+(`LB0115`).
+
+The rule for combining the entries of a pin: a group counts once per transition of the pin, whatever
+the number of its related pins. The energy of a transition is the table of the group (read at the input
+slew and the output load) and the transitions of the pin are counted once for all the groups that
+hold: the group is weighted by the share of the output transitions it causes, not once for each
+related pin. The reader of the library decides how the shares and the `when` conditions are
+resolved; the library only keeps the group.
 
 Units are converted on read. The leakage unit is `leakage_power_unit`, a power of ten times pW, nW,
 uW, mW or W; a file with leakage and no unit has none stored (`LB0108`, `LB0109`). The energy unit
-of the internal power tables is the unit of switching energy, the capacitance unit times the square
-of `voltage_unit` (Liberty User Guide Volume 1, R-2020.09, p331 to p332), so 1 pF at `1V` is
-1000 fJ. The guide derives it from the capacitance unit with the multiplier discarded, which the
-library follows (`LB0111`). A file without `voltage_unit` takes 1V, the published default
-(`LB0110`).
+of the internal power tables is the unit of switching energy, `C V^2`: the `capacitive_load_unit`
+with its multiplier times the square of `voltage_unit`. The Liberty User Guide Volume 1, R-2020.09
+(p331 to p332) requires the units of internal power to be the derived units of switching power
+from the capacitance unit and the voltage unit; the multiplier is part of the capacitance unit, as
+it is for the capacitance axes and pin capacitances of the same file. So 1 pF at `1V` is 1000 fJ and
+`capacitive_load_unit (10, ff)` at `1V` is 10 fJ. A file without `voltage_unit` takes 1V, the
+published default (`LB0110`); an unsupported `voltage_unit` is `LB0094` and the file keeps its
+leakage but no internal power and no voltage.
 
 A power table has one or two axes, `TableVar::InputSlewPs` (`input_transition_time`) and
 `TableVar::LoadFf` (`total_output_net_capacitance`), in the order of the template. A table with
 three axes (a `power_lut_template` of three variables) is not compiled yet: the whole group is not
-stored and the build reports `LB0112`; no axis is ever dropped from a table. A template variable
+stored and the build reports `LB0112`; no axis is ever dropped from a table. Tables that name no usable
+power template are `LB0118`, indexes that do not fit the template `LB0119` and a wrong number of values
+`LB0120`; a `power` table together with `rise_power` or `fall_power` is `LB0114`. A template variable
 that is neither axis, such as `equal_or_opposite_output_net_capacitance`, is `LB0113` and the group
 is not stored either. A power template and a timing template of one name are different templates.
 `validate` checks that every number is finite, the pin indices are in range, the functions are

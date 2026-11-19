@@ -1,21 +1,22 @@
 //! Power import: leakage and internal power from Liberty, in nW and fJ.
 //!
 //! The units are converted on read. Leakage takes the `leakage_power_unit`; the energy of an
-//! internal power table is the unit of switching energy, the capacitance unit times the square of
-//! the voltage unit (Liberty User Guide Volume 1, R-2020.09, pp331-332: the internal power units
-//! must match the derived units of switching power, `C V^2`, from the capacitance unit and the
-//! voltage unit). A missing value is `None`, never zero.
+//! internal power table is the unit of switching energy, the capacitive load unit (with its
+//! multiplier) times the square of the voltage unit (Liberty User Guide Volume 1, R-2020.09,
+//! pp331-332: the internal power units must match the derived units of switching power, `C V^2`,
+//! from the capacitance unit and the voltage unit). A missing value is `None`, never zero.
 
 use std::collections::{HashMap, HashSet};
 
+use sc_api::diag::Code;
 use sc_db::library::{FnVar, Function, InternalPowerArc, Master, Table, TableVar};
 use sc_io::Span;
 use sc_io::liberty::{Cell, Library, Pin, Table as LibTable, Template, expr};
 use sc_text::num::Num;
 
 use crate::codes::{
-    LB0007, LB0030, LB0094, LB0108, LB0109, LB0110, LB0111, LB0112, LB0113, LB0114, LB0115, LB0116,
-    LB0117,
+    LB0007, LB0030, LB0094, LB0108, LB0109, LB0110, LB0112, LB0113, LB0114, LB0115, LB0116, LB0117,
+    LB0118, LB0119, LB0120, LB0121,
 };
 use crate::ctx::Ctx;
 use crate::function;
@@ -27,8 +28,10 @@ pub(crate) struct PowerUnits {
     /// nW = Liberty leakage * 10^`leakage_exp10`. `None` when the file gives no usable
     /// `leakage_power_unit`; leakage values are then not stored.
     leakage_exp10: Option<i32>,
-    /// fJ = Liberty internal energy * 10^`energy_exp10`.
-    energy_exp10: i32,
+    /// fJ = Liberty internal energy * 10^`energy_exp10`. `None` when the file gives internal
+    /// power and a `voltage_unit` that is not supported (`LB0094`); internal power is then not
+    /// stored.
+    energy_exp10: Option<i32>,
     /// The supply voltage of the file in volts, if it gives `nom_voltage`.
     pub(crate) nom_voltage_v: Option<f64>,
 }
@@ -106,8 +109,10 @@ fn leakage_exp10(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<i32> {
     Some(m + unit)
 }
 
-/// The power units of a file. Notes and warnings only come for data the file has.
-pub(crate) fn units(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<PowerUnits> {
+/// The power units of a file. Notes and warnings only come for data the file has. A unit that
+/// is not usable is reported and leaves its own data out: leakage does not depend on the voltage
+/// unit, and the voltage unit does not depend on the leakage unit.
+pub(crate) fn units(lib: &Library, file: &str, lu: LibertyUnits, ctx: &mut Ctx) -> PowerUnits {
     let has_leakage = lib
         .cells
         .iter()
@@ -122,9 +127,13 @@ pub(crate) fn units(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<PowerUni
         None
     };
     let mut nom_voltage_v = None;
-    let mut energy_exp10 = 0;
-    if has_internal || lib.nom_voltage.is_some() {
-        let v = voltage_exp10(lib, file, ctx)?;
+    let mut energy_exp10 = None;
+    let voltage = if has_internal || lib.nom_voltage.is_some() {
+        voltage_exp10(lib, file, ctx)
+    } else {
+        None
+    };
+    if let Some(v) = voltage {
         if let Some(n) = &lib.nom_voltage {
             let x = n.value.scaled(v);
             if x.is_finite() {
@@ -137,35 +146,14 @@ pub(crate) fn units(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<PowerUni
                 );
             }
         }
-        if has_internal {
-            // The capacitance unit of the energy is its name only: the multiplier is discarded
-            // (User Guide Volume 1 p332).
-            let (mult, name) = lib.capacitive_load_unit.as_ref().map(|u| &u.value)?;
-            let name_exp = if name.eq_ignore_ascii_case("pf") {
-                3
-            } else {
-                0
-            };
-            if power_of_ten(mult) != Some(0) {
-                ctx.emit(
-                    LB0111,
-                    format!(
-                        "{file}: capacitive_load_unit multiplier {} is ignored for the unit of internal power (Liberty UG1 R-2020.09, p332)",
-                        mult.text
-                    ),
-                    lib.capacitive_load_unit
-                        .as_ref()
-                        .map(|u| u.span.loc(file)),
-                );
-            }
-            energy_exp10 = name_exp + 2 * v;
-        }
+        // The capacitance unit with its multiplier (`lu.cap_exp10`, in fF) times V^2.
+        energy_exp10 = Some(lu.cap_exp10 + 2 * v);
     }
-    Some(PowerUnits {
+    PowerUnits {
         leakage_exp10,
         energy_exp10,
         nom_voltage_v,
-    })
+    }
 }
 
 /// A library voltage that two files give differently is `LB0117`; the first one stays.
@@ -207,10 +195,9 @@ pub(crate) fn file(
     masters: &mut [Master],
     ctx: &mut Ctx,
 ) {
-    if let Some(pu) = units(lib, path, ctx) {
-        merge_voltage(volts, path, first, pu.nom_voltage_v, lib.span, ctx);
-        apply(lib, path, lu, pu, masters, ctx);
-    }
+    let pu = units(lib, path, lu, ctx);
+    merge_voltage(volts, path, first, pu.nom_voltage_v, lib.span, ctx);
+    apply(lib, path, lu, pu, masters, ctx);
 }
 
 /// Leakage and internal power of every cell of `lib` into `masters`.
@@ -249,7 +236,8 @@ fn finite(n: &Num, exp: i32, what: &str, env: &Env<'_>, span: Span, ctx: &mut Ct
 }
 
 /// Lowers a `when` condition over the pins of the master. An error is reported and gives
-/// `None`: `LB0116` for a name that is not a pin, the reader's code for a bad expression.
+/// `None`: `LB0116` for a name that is not a pin, `LB0121` for another reason the condition does
+/// not lower, the reader's code for a bad expression.
 fn when(
     env: &Env<'_>,
     text: &str,
@@ -265,17 +253,34 @@ fn when(
             return None;
         }
     };
-    let resolve = |n: &str| index.get(n).map(|&i| FnVar::Pin(i));
+    let unknown: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let resolve = |n: &str| {
+        let v = index.get(n).map(|&i| FnVar::Pin(i));
+        if v.is_none() {
+            unknown.borrow_mut().get_or_insert_with(|| n.to_owned());
+        }
+        v
+    };
     match function::lower(&e, &resolve) {
         Ok(f) => Some(f),
         Err(msg) => {
+            let (code, why) = when_failure(unknown.take(), msg);
             ctx.emit(
-                LB0116,
-                format!("{what}: `when : \"{text}\"`: {msg}"),
+                code,
+                format!("{what}: `when : \"{text}\"`: {why}"),
                 Some(span.loc(env.file)),
             );
             None
         }
+    }
+}
+
+/// The code and the reason of a `when` condition that does not lower: `unknown` is the first
+/// name that is not a pin, if any, and `msg` the message of the lowering otherwise.
+fn when_failure(unknown: Option<String>, msg: String) -> (Code, String) {
+    match unknown {
+        Some(name) => (LB0116, format!("`{name}` is not a pin of the cell")),
+        None => (LB0121, msg),
     }
 }
 
@@ -323,7 +328,8 @@ fn cell_power(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
     m.leakage_states = states;
     let mut internal: Vec<(usize, Vec<InternalPowerArc>)> = Vec::new();
     for p in &cell.pins {
-        if p.internal_power.is_empty() {
+        // No energy unit: the voltage unit was reported (`LB0094`) and no table can convert.
+        if p.internal_power.is_empty() || env.pu.energy_exp10.is_none() {
             continue;
         }
         let Some(&i) = index.get(p.name.as_str()) else {
@@ -345,6 +351,19 @@ fn cell_power(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
     }
     for (i, arcs) in internal {
         m.pins[i].internal = arcs;
+    }
+}
+
+/// A table that may be absent: `Ok(None)` when it is, `Err` after a reported failure.
+fn optional_table(
+    env: &Env<'_>,
+    what: &str,
+    t: Option<&LibTable>,
+    ctx: &mut Ctx,
+) -> Result<Option<Table>, ()> {
+    match t {
+        Some(t) => power_table(env, what, t, ctx).map(Some).ok_or(()),
+        None => Ok(None),
     }
 }
 
@@ -377,28 +396,26 @@ fn pin_internal(
             },
             None => None,
         };
-        let mut convert = |t: &Option<LibTable>| -> Result<Option<Table>, ()> {
-            match t {
-                Some(t) => power_table(env, &what, t, ctx).map(Some).ok_or(()),
-                None => Ok(None),
-            }
+        // The first table that fails is reported and drops the group: one diagnostic per group.
+        let Ok(rise) = optional_table(env, &what, ip.rise.as_ref(), ctx) else {
+            continue;
         };
-        let (Ok(rise), Ok(fall), Ok(both)) =
-            (convert(&ip.rise), convert(&ip.fall), convert(&ip.power))
-        else {
+        let Ok(fall) = optional_table(env, &what, ip.fall.as_ref(), ctx) else {
+            continue;
+        };
+        let Ok(both) = optional_table(env, &what, ip.power.as_ref(), ctx) else {
             continue;
         };
         let (rise, fall) = match both {
             Some(t) => (Some(t.clone()), Some(t)),
             None => (rise, fall),
         };
-        let mut relateds: Vec<Option<u16>> = Vec::new();
-        if ip.related_pin.is_empty() {
-            relateds.push(None);
-        }
+        // A group counts once per output transition, whatever number of related pins it has.
+        let mut related: Vec<u16> = Vec::new();
         for r in &ip.related_pin {
             match index.get(r.as_str()) {
-                Some(&i) => relateds.push(Some(i)),
+                Some(&i) if !related.contains(&i) => related.push(i),
+                Some(_) => {}
                 None => ctx.emit(
                     LB0115,
                     format!("{what}: related_pin `{r}` is not a pin of the macro"),
@@ -406,14 +423,17 @@ fn pin_internal(
                 ),
             }
         }
-        for related in relateds {
-            out.push(InternalPowerArc {
-                related,
-                when: cond.clone(),
-                rise: rise.clone(),
-                fall: fall.clone(),
-            });
+        if related.is_empty() && !ip.related_pin.is_empty() {
+            // Every related pin is unknown: the group is not tied to an input any more, so it
+            // is not stored rather than stored as one that never was.
+            continue;
         }
+        out.push(InternalPowerArc {
+            related,
+            when: cond,
+            rise,
+            fall,
+        });
     }
     out
 }
@@ -476,7 +496,7 @@ fn axes(
             .or_else(|| tpl.index.get(i).filter(|v| !v.is_empty()));
         let Some(nums) = nums else {
             ctx.emit(
-                LB0114,
+                LB0119,
                 format!(
                     "{what}: table has no index_{} and its template has none",
                     i + 1
@@ -491,7 +511,7 @@ fn axes(
         }
         if pts.windows(2).any(|w| w[0] >= w[1]) {
             ctx.emit(
-                LB0114,
+                LB0119,
                 format!("{what}: table index_{} is not strictly increasing", i + 1),
                 at(),
             );
@@ -506,20 +526,27 @@ fn axes(
 /// Converts one power table to fJ over ps and fF. The rule for the axes: a template of one or two
 /// variables, each the input transition or the total output capacitance, is compiled. A template
 /// of three variables is not compiled yet (`LB0112`, the arc is dropped; a dimension is never
-/// dropped from a table), and so is a variable that is neither (`LB0113`). Anything else that is
-/// wrong with the table is `LB0114`. A failure is reported and gives `None`.
+/// dropped from a table), and so is a variable that is neither (`LB0113`). A table that names no
+/// usable template is `LB0118`, indexes that do not fit it `LB0119`, a wrong number of values
+/// `LB0120`. A failure is reported and gives `None`.
 fn power_table(env: &Env<'_>, what: &str, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
     let at = || Some(t.span.loc(env.file));
-    let bad = |ctx: &mut Ctx, why: String| {
-        ctx.emit(LB0114, format!("{what}: {why}"), at());
+    let bad = |ctx: &mut Ctx, code: Code, why: String| {
+        ctx.emit(code, format!("{what}: {why}"), at());
         None::<Table>
     };
-    let exp = env.pu.energy_exp10;
+    // `cell_power` stores no internal power without an energy unit, so this is always set.
+    let exp = env.pu.energy_exp10?;
     if t.template == "scalar" && power_template(env, "scalar").is_none() {
         if !t.index.is_empty() || t.values.len() != 1 {
             return bad(
                 ctx,
-                "a scalar table needs exactly one value and no index".into(),
+                LB0120,
+                format!(
+                    "a scalar table needs exactly one value and no index, it has {} values and {} indexes",
+                    t.values.len(),
+                    t.index.len()
+                ),
             );
         }
         let v = number(&t.values[0], exp, "power table value", env, t.span, ctx)?;
@@ -532,10 +559,32 @@ fn power_table(env: &Env<'_>, what: &str, t: &LibTable, ctx: &mut Ctx) -> Option
         });
     }
     let Some(tpl) = power_template(env, &t.template) else {
-        return bad(ctx, format!("unknown power_lut_template `{}`", t.template));
+        return bad(
+            ctx,
+            LB0118,
+            format!("unknown power_lut_template `{}`", t.template),
+        );
     };
     let n_axes = tpl.variables.len();
-    if n_axes > 2 || t.index.len() > 2 {
+    if n_axes == 0 {
+        return bad(
+            ctx,
+            LB0118,
+            format!("power_lut_template `{}` has no variable", tpl.name),
+        );
+    }
+    if t.index.len() > n_axes {
+        return bad(
+            ctx,
+            LB0119,
+            format!(
+                "table has {} indexes but power_lut_template `{}` has {n_axes} variables",
+                t.index.len(),
+                tpl.name
+            ),
+        );
+    }
+    if n_axes > 2 {
         ctx.emit(
             LB0112,
             format!(
@@ -546,26 +595,12 @@ fn power_table(env: &Env<'_>, what: &str, t: &LibTable, ctx: &mut Ctx) -> Option
         );
         return None;
     }
-    if n_axes == 0 {
-        return bad(
-            ctx,
-            format!("power_lut_template `{}` has no variable", tpl.name),
-        );
-    }
-    if t.index.len() > n_axes {
-        return bad(
-            ctx,
-            format!(
-                "table has {} indexes but its template has {n_axes} variables",
-                t.index.len()
-            ),
-        );
-    }
     let (vars, axes) = axes(env, what, t, tpl, ctx)?;
     let want = axes.iter().map(Vec::len).product::<usize>();
     if t.values.len() != want {
         return bad(
             ctx,
+            LB0120,
             format!(
                 "table has {} values but its indexes need {want}",
                 t.values.len()
@@ -610,26 +645,39 @@ mod tests {
     /// The master `inv` after units, electrical and power import, with the voltage the build
     /// would take, and all diagnostics.
     fn run(header: &str, body: &str) -> (Master, Option<f64>, Vec<Diagnostic>) {
+        run_lef(LEF, header, body)
+    }
+
+    fn run_lef(lef_text: &str, header: &str, body: &str) -> (Master, Option<f64>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{body}\n}}\n");
         let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let tech = lef(TECH);
-        let cells = lef(LEF);
+        let cells = lef(lef_text);
         let mut ctx = Ctx::new();
         let (dbu, _, layers, sites) = physical::tech(&tech, "t.tlef", &mut ctx).unwrap();
         let mut masters = physical::masters(&[("c.lef", &cells)], dbu, &layers, &sites, &mut ctx);
         let lu = units::from_liberty(&lib, "t.lib", &mut ctx).unwrap();
         let t = units::thresholds(&lib, "t.lib", &mut Ctx::new()).unwrap_or_default();
         electrical::apply(&lib, "t.lib", lu, &t, &mut masters, &mut ctx);
-        let mut volts = None;
-        if let Some(pu) = units(&lib, "t.lib", &mut ctx) {
-            volts = pu.nom_voltage_v;
-            apply(&lib, "t.lib", lu, pu, &mut masters, &mut ctx);
-        }
-        let diags = ctx
+        let pu = units(&lib, "t.lib", lu, &mut ctx);
+        let volts = pu.nom_voltage_v;
+        apply(&lib, "t.lib", lu, pu, &mut masters, &mut ctx);
+        // The fixture cells have no area and no thresholds: those notes are of the fixture. They
+        // are told apart by code and checked not to be about power, so that no power diagnostic
+        // hides among them.
+        let (noise, diags): (Vec<_>, Vec<_>) = ctx
             .finish()
             .into_iter()
-            .filter(|d| !matches!(d.code().as_str(), "LB0020" | "LB0010" | "LB0019"))
-            .collect();
+            .partition(|d| matches!(d.code().as_str(), "LB0010" | "LB0019" | "LB0020"));
+        for d in &noise {
+            let m = d.message.to_ascii_lowercase();
+            assert!(
+                !["power", "leakage", "voltage", "energy"]
+                    .iter()
+                    .any(|w| m.contains(w)),
+                "{d:?}"
+            );
+        }
         (masters.remove(0), volts, diags)
     }
 
@@ -670,7 +718,7 @@ mod tests {
         let [arc] = &m.pins[1].internal[..] else {
             panic!("{:?}", m.pins[1].internal);
         };
-        assert_eq!(arc.related, Some(0));
+        assert_eq!(arc.related, [0]);
         assert_eq!(arc.when, None);
         let (rise, fall) = (arc.rise.as_ref().unwrap(), arc.fall.as_ref().unwrap());
         assert_eq!(rise.var_1, Some(TableVar::InputSlewPs));
@@ -728,7 +776,7 @@ mod tests {
         let [input_arc] = &m.pins[0].internal[..] else {
             panic!("{:?}", m.pins[0].internal);
         };
-        assert_eq!(input_arc.related, None);
+        assert_eq!(input_arc.related, Vec::<u16>::new());
         let (rise, fall) = (
             input_arc.rise.as_ref().unwrap(),
             input_arc.fall.as_ref().unwrap(),
@@ -743,7 +791,7 @@ mod tests {
         let [out_arc] = &m.pins[1].internal[..] else {
             panic!("{:?}", m.pins[1].internal);
         };
-        assert_eq!(out_arc.related, None);
+        assert_eq!(out_arc.related, Vec::<u16>::new());
         assert!(out_arc.when.is_some());
     }
 
@@ -768,7 +816,8 @@ mod tests {
             "{TPL}\n{tpl3}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; internal_power () {{ related_pin : \"A\"; rise_power (pw3) {{ values ({vals}); }} fall_power (pw3) {{ values ({vals}); }} }} {Y_POWER} }} }}"
         );
         let (m, _, d) = run(HEAD, &body);
-        assert_eq!(codes(&d), ["LB0112", "LB0112"]);
+        // One diagnostic for the group, not one for each of its two tables.
+        assert_eq!(codes(&d), ["LB0112"]);
         assert!(
             d.iter().all(|d| d.severity() == Severity::Warning
                 && d.message.contains("cell inv, pin Y")
@@ -833,36 +882,195 @@ mod tests {
     }
 
     #[test]
-    fn the_capacitance_multiplier_is_ignored_in_the_energy_unit_with_a_note() {
+    fn the_capacitance_multiplier_is_part_of_the_energy_unit() {
+        // 10 fF at 1 V squared is 10 fJ: the table value 1 is 10 fJ, not 1 fJ.
         let head = "time_unit : \"1ns\"; capacitive_load_unit (10, ff); voltage_unit : \"1V\";";
         let body = format!(
             "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {Y_POWER} }} }}"
         );
         let (m, _, d) = run(head, &body);
-        assert_eq!(codes(&d), ["LB0111"]);
-        assert_eq!(d[0].severity(), Severity::Note);
-        // The unit is 1 fF times V^2, not 10 fF.
-        assert_eq!(m.pins[1].internal[0].rise.as_ref().unwrap().values[0], 1.0);
+        assert!(d.is_empty(), "{d:?}");
+        let t = m.pins[1].internal[0].rise.as_ref().unwrap();
+        assert_eq!(t.values, [10.0, 20.0, 30.0, 40.0]);
+        // The capacitance axis of the same file uses the multiplier too: 0.001 is 0.01 fF.
+        assert_eq!(t.index_2, [0.01, 0.02]);
     }
 
     #[test]
-    fn a_malformed_power_group_is_lb0114() {
+    fn a_group_with_two_related_pins_is_one_arc_with_one_table() {
+        let group = "internal_power () { related_pin : \"A B\"; power (pw) { values (\"1, 2\", \"3, 4\"); } }";
+        let body = format!(
+            "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (B) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!(A & B)\"; {group} }} }}"
+        );
+        let lef = LEF.replace(
+            "END inv",
+            " PIN B\n DIRECTION INPUT ;\n USE SIGNAL ;\n END B\nEND inv",
+        );
+        let (m, _, d) = run_lef(&lef, HEAD, &body);
+        assert!(d.is_empty(), "{d:?}");
+        let y = m.pins.iter().find(|p| p.name == "Y").unwrap();
+        let [arc] = &y.internal[..] else {
+            panic!("{:?}", y.internal);
+        };
+        let pos =
+            |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        assert_eq!(arc.related, [pos("A"), pos("B")]);
+        assert_eq!(arc.rise, arc.fall);
+        assert_eq!(
+            arc.rise.as_ref().unwrap().values,
+            [1000.0, 2000.0, 3000.0, 4000.0]
+        );
+    }
+
+    #[test]
+    fn a_group_whose_related_pins_are_all_unknown_is_not_stored() {
+        let group = "internal_power () { related_pin : \"Z W\"; power (pw) { values (\"1, 2\", \"3, 4\"); } }";
+        let body = format!(
+            "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {group} }} }}"
+        );
+        let (m, _, d) = run(HEAD, &body);
+        assert_eq!(codes(&d), ["LB0115", "LB0115"]);
+        assert!(d[0].message.contains("related_pin `Z`"));
+        assert!(d[1].message.contains("related_pin `W`"));
+        assert_eq!(m.pins[1].internal, []);
+    }
+
+    #[test]
+    fn a_pin_with_a_group_that_is_not_a_macro_pin_is_lb0115() {
+        let body = format!(
+            "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; }} pin (Q) {{ direction : output; internal_power () {{ related_pin : \"A\"; power (pw) {{ values (\"1, 2\", \"3, 4\"); }} }} }} }}"
+        );
+        let (m, _, d) = run(HEAD, &body);
+        assert_eq!(codes(&d), ["LB0115"]);
+        assert_eq!(d[0].severity(), Severity::Warning);
+        assert!(d[0].message.contains("pin `Q`") && d[0].message.contains("cell inv"));
+        assert!(m.pins.iter().all(|p| p.internal.is_empty()));
+    }
+
+    #[test]
+    fn a_bad_voltage_unit_keeps_the_leakage_and_drops_the_internal_power() {
+        let head = "time_unit : \"1ns\"; capacitive_load_unit (1, pf); voltage_unit : \"2V\"; leakage_power_unit : \"1nW\"; nom_voltage : 1.2;";
+        let body = format!(
+            "{TPL}\ncell (inv) {{ cell_leakage_power : 0.5; pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {Y_POWER} }} }}"
+        );
+        let (m, volts, d) = run(head, &body);
+        assert_eq!(codes(&d), ["LB0094"]);
+        assert!(d[0].message.contains("2V"));
+        assert_eq!(m.leakage_nw, Some(0.5));
+        assert_eq!(volts, None);
+        assert_eq!(m.pins[1].internal, []);
+    }
+
+    /// One power group of pin Y, with the extra templates, and the diagnostics of the build.
+    fn bad_group(templates: &str, group: &str) -> (Master, Vec<Diagnostic>) {
+        let body = format!(
+            "{TPL}\n{templates}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {group} }} }}"
+        );
+        let (m, _, d) = run(HEAD, &body);
+        (m, d)
+    }
+
+    #[test]
+    fn power_with_rise_power_is_lb0114() {
         let both = "internal_power () { related_pin : \"A\"; power (pw) { values (\"1, 2\", \"3, 4\"); } rise_power (pw) { values (\"1, 2\", \"3, 4\"); } }";
+        let (m, d) = bad_group("", both);
+        assert_eq!(codes(&d), ["LB0114"]);
+        assert_eq!(d[0].severity(), Severity::Error);
+        assert!(
+            d[0].message.contains("cell inv, pin Y")
+                && d[0].message.contains("`power` together with"),
+            "{:?}",
+            d[0]
+        );
+        assert_eq!(m.pins[1].internal, []);
+    }
+
+    #[test]
+    fn a_table_without_a_usable_template_is_lb0118() {
         let unknown =
             "internal_power () { related_pin : \"A\"; power (nope) { values (\"1, 2\"); } }";
-        for (group, what) in [
-            (both, "`power` together with"),
-            (unknown, "unknown power_lut_template `nope`"),
-        ] {
-            let body = format!(
-                "{TPL}\ncell (inv) {{ pin (A) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; function : \"!A\"; {group} }} }}"
-            );
-            let (m, _, d) = run(HEAD, &body);
-            assert_eq!(codes(&d), ["LB0114"], "{what}");
-            assert_eq!(d[0].severity(), Severity::Error);
-            assert!(d[0].message.contains(what), "{:?}", d[0]);
-            assert_eq!(m.pins[1].internal, []);
-        }
+        let (m, d) = bad_group("", unknown);
+        assert_eq!(codes(&d), ["LB0118"]);
+        assert_eq!(d[0].severity(), Severity::Error);
+        assert!(
+            d[0].message.contains("unknown power_lut_template `nope`"),
+            "{:?}",
+            d[0]
+        );
+        assert_eq!(m.pins[1].internal, []);
+        // A template without a variable.
+        let empty = "power_lut_template (pw0) { index_1 (\"0.1\"); }";
+        let group = "internal_power () { related_pin : \"A\"; power (pw0) { values (\"1\"); } }";
+        let (m, d) = bad_group(empty, group);
+        assert_eq!(codes(&d), ["LB0118"]);
+        assert!(d[0].message.contains("`pw0` has no variable"), "{:?}", d[0]);
+        assert_eq!(m.pins[1].internal, []);
+    }
+
+    #[test]
+    fn indexes_that_do_not_fit_the_template_are_lb0119() {
+        // Three indexes under a template of two variables: not an LB0112 table.
+        let three = "internal_power () { related_pin : \"A\"; power (pw) { index_1 (\"0.1, 0.2\"); index_2 (\"0.001, 0.002\"); index_3 (\"1, 2\"); values (\"1, 2\", \"3, 4\", \"5, 6\", \"7, 8\"); } }";
+        let (m, d) = bad_group("", three);
+        assert_eq!(codes(&d), ["LB0119"]);
+        assert_eq!(d[0].severity(), Severity::Error);
+        assert!(
+            d[0].message
+                .contains("table has 3 indexes but power_lut_template `pw` has 2 variables"),
+            "{:?}",
+            d[0]
+        );
+        assert_eq!(m.pins[1].internal, []);
+        // Neither the table nor the template gives the index.
+        let tpl = "power_lut_template (pwn) { variable_1 : input_transition_time; }";
+        let none = "internal_power () { related_pin : \"A\"; power (pwn) { values (\"1\"); } }";
+        let (_, d) = bad_group(tpl, none);
+        assert_eq!(codes(&d), ["LB0119"]);
+        assert!(d[0].message.contains("no index_1"), "{:?}", d[0]);
+        // An index that does not increase.
+        let flat = "internal_power () { related_pin : \"A\"; power (pw) { index_1 (\"0.2, 0.1\"); index_2 (\"0.001, 0.002\"); values (\"1, 2\", \"3, 4\"); } }";
+        let (m, d) = bad_group("", flat);
+        assert_eq!(codes(&d), ["LB0119"]);
+        assert!(
+            d[0].message.contains("index_1 is not strictly increasing"),
+            "{:?}",
+            d[0]
+        );
+        assert_eq!(m.pins[1].internal, []);
+    }
+
+    #[test]
+    fn a_wrong_number_of_values_is_lb0120() {
+        let few = "internal_power () { related_pin : \"A\"; power (pw) { values (\"1, 2\"); } }";
+        let (m, d) = bad_group("", few);
+        assert_eq!(codes(&d), ["LB0120"]);
+        assert_eq!(d[0].severity(), Severity::Error);
+        assert!(
+            d[0].message
+                .contains("table has 2 values but its indexes need 4"),
+            "{:?}",
+            d[0]
+        );
+        assert_eq!(m.pins[1].internal, []);
+        let scalar =
+            "internal_power () { related_pin : \"A\"; power (scalar) { values (\"1, 2\"); } }";
+        let (_, d) = bad_group("", scalar);
+        assert_eq!(codes(&d), ["LB0120"]);
+        assert!(
+            d[0].message.contains("it has 2 values and 0 indexes"),
+            "{:?}",
+            d[0]
+        );
+    }
+
+    #[test]
+    fn a_when_that_does_not_lower_is_lb0116_for_a_name_and_lb0121_otherwise() {
+        let (code, why) = when_failure(Some("Q".into()), "unknown variable `Q`".into());
+        assert_eq!(code.as_str(), "LB0116");
+        assert_eq!(why, "`Q` is not a pin of the cell");
+        let (code, why) = when_failure(None, "function is too large".into());
+        assert_eq!(code.as_str(), "LB0121");
+        assert_eq!(why, "function is too large");
     }
 
     #[test]
@@ -873,7 +1081,9 @@ mod tests {
         let (m, _, d) = run(HEAD, &body);
         assert_eq!(codes(&d), ["LB0116", "LB0115", "LB0116"]);
         assert!(d.iter().all(|d| d.severity() == Severity::Warning));
-        assert!(d[0].message.contains("leakage_power"));
+        assert!(
+            d[0].message.contains("leakage_power") && d[0].message.contains("`Q` is not a pin")
+        );
         assert!(d[1].message.contains("related_pin `Z`"));
         assert_eq!(m.leakage_states, []);
         assert_eq!(m.pins[1].internal, []);
@@ -911,5 +1121,43 @@ mod tests {
         assert_eq!(codes(&d), ["LB0117"]);
         assert_eq!(v, Some(1.8));
         assert!(d[0].message.contains("d.lib") && d[0].message.contains("1.2"));
+    }
+
+    #[test]
+    fn build_multi_keeps_the_voltage_of_the_first_file_and_reports_the_second() {
+        use crate::{FitKnobs, LibInputs, SourceFile, build_multi};
+        let file = |path: &str, text: String| SourceFile {
+            path: path.into(),
+            bytes: text.into_bytes(),
+        };
+        let first = format!(
+            "library (a) {{\ndelay_model : table_lookup;\n{HEAD}\n{}\n}}\n",
+            cell("cell_leakage_power : 0.5;")
+        );
+        let second = "library (b) {\ndelay_model : table_lookup;\ntime_unit : \"1ns\"; capacitive_load_unit (1, pf); voltage_unit : \"1V\"; nom_voltage : 1.2;\n}\n";
+        let inputs = LibInputs {
+            liberty: file("a.lib", first),
+            tech_lef: file("t.tlef", TECH.into()),
+            cell_lefs: vec![file("c.lef", LEF.into())],
+        };
+        let more = [file("b.lib", second.into())];
+        let b = build_multi(&inputs, &more, &FitKnobs::default(), "test").unwrap();
+        assert_eq!(b.library.nom_voltage_v, Some(1.8));
+        assert_eq!(b.library.masters[0].leakage_nw, Some(0.5));
+        let d: Vec<_> = b
+            .diags
+            .iter()
+            .filter(|d| d.code().as_str() == "LB0117")
+            .collect();
+        let [d] = &d[..] else {
+            panic!("{:?}", b.diags);
+        };
+        assert!(
+            d.message.contains("b.lib")
+                && d.message.contains("1.2 V")
+                && d.message.contains("1.8 V of a.lib"),
+            "{}",
+            d.message
+        );
     }
 }

@@ -356,9 +356,8 @@ pub const LB0109: Code = Code::warning("LB0109");
 /// A Liberty file has power data and no `voltage_unit`: the published default 1V applies (note).
 pub const LB0110: Code = Code::note("LB0110");
 
-/// The multiplier of `capacitive_load_unit` is not 1 and the unit of internal power ignores it
-/// (note).
-pub const LB0111: Code = Code::note("LB0111");
+// `LB0111` (the multiplier of `capacitive_load_unit` is ignored in the unit of internal power)
+// is retired and never reused: the multiplier is part of the unit of internal energy.
 
 /// An internal power table has more than two axes and is not compiled (warning).
 pub const LB0112: Code = Code::warning("LB0112");
@@ -366,17 +365,33 @@ pub const LB0112: Code = Code::warning("LB0112");
 /// An internal power table uses a variable the compiled library has no axis for (warning).
 pub const LB0113: Code = Code::warning("LB0113");
 
-/// A malformed internal power group or table (error).
+/// An internal power group has a `power` table together with `rise_power` or `fall_power`
+/// (error).
 pub const LB0114: Code = Code::error("LB0114");
 
 /// An internal power group names a pin that is not a pin of the macro (warning).
 pub const LB0115: Code = Code::warning("LB0115");
 
-/// A `when` condition of a leakage or internal power group does not lower (warning).
+/// A `when` condition of a leakage or internal power group names something that is not a pin
+/// (warning).
 pub const LB0116: Code = Code::warning("LB0116");
 
 /// Two Liberty files give a different `nom_voltage` (warning).
 pub const LB0117: Code = Code::warning("LB0117");
+
+/// An internal power table names a power template that does not exist or has no variable
+/// (error).
+pub const LB0118: Code = Code::error("LB0118");
+
+/// An internal power table has indexes that do not fit its template (error).
+pub const LB0119: Code = Code::error("LB0119");
+
+/// An internal power table has a number of values that its indexes do not give (error).
+pub const LB0120: Code = Code::error("LB0120");
+
+/// A `when` condition of a leakage or internal power group cannot be lowered for a reason other
+/// than an unknown name (warning).
+pub const LB0121: Code = Code::warning("LB0121");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1276,21 +1291,12 @@ pub const CODES: &[CodeInfo] = &[
                       the internal energy. The message names the file. Severity: note.",
     },
     CodeInfo {
-        code: LB0111,
-        summary: "capacitive_load_unit multiplier ignored in the unit of internal power",
-        explanation: "The multiplier of `capacitive_load_unit` is not 1. The unit of internal \
-                      energy is derived from the capacitance unit with the multiplier \
-                      discarded (Liberty User Guide Volume 1 R-2020.09, p332), so the energy \
-                      of the file uses the unit name only. The message names the file. \
-                      Severity: note.",
-    },
-    CodeInfo {
         code: LB0112,
         summary: "internal power table with more than two axes not compiled",
-        explanation: "An `internal_power` group uses a `power_lut_template` with three \
-                      variables (or a table with three indexes). The compiled library stores \
-                      power tables with one or two axes and never drops an axis, so the group \
-                      is not stored. The message names the cell, the pin and the template. \
+        explanation: "An `internal_power` group uses a `power_lut_template` with more than \
+                      two variables. The compiled library stores power tables with one or two \
+                      axes and never drops an axis, so the group is not stored. The message \
+                      names the cell, the pin, the template and its number of variables. \
                       Severity: warning.",
     },
     CodeInfo {
@@ -1304,12 +1310,10 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0114,
-        summary: "malformed internal power group or table",
+        summary: "internal power group has power and rise_power or fall_power",
         explanation: "An `internal_power` group has a `power` table together with a \
-                      `rise_power` or `fall_power` table, or one of its tables names an unknown \
-                      `power_lut_template`, has more indexes than the template has variables, \
-                      has no index, has an index that is not strictly increasing, or has a \
-                      `values` count that is not the product of its index lengths. Fix the \
+                      `rise_power` or `fall_power` table. A `power` table holds for both edges, \
+                      so the group says the same thing twice. The group is not stored. Fix the \
                       group. Severity: error.",
     },
     CodeInfo {
@@ -1321,7 +1325,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0116,
-        summary: "when condition of a power group does not lower",
+        summary: "when condition of a power group names an unknown pin",
         explanation: "The `when` condition of a `leakage_power` or `internal_power` group names \
                       something that is not a pin of the cell. The group is not stored. The \
                       message names the group and the name. A condition that does not parse is \
@@ -1333,6 +1337,39 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Two Liberty files of one library give a different `nom_voltage`. The \
                       library keeps the voltage of the first file that gives one. The message \
                       names both files. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0118,
+        summary: "internal power table without a usable power template",
+        explanation: "A table of an `internal_power` group names a `power_lut_template` that \
+                      the library does not define, or one with no variable. A \
+                      `lu_table_template` never serves a power table. The group is not stored. \
+                      The message names the template. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0119,
+        summary: "internal power table indexes do not fit the template",
+        explanation: "A table of an `internal_power` group has more indexes than its template \
+                      has variables, has no index (neither the table nor the template gives \
+                      the one a variable needs), or has an index that is not strictly \
+                      increasing. The group is not stored. The message names the index. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0120,
+        summary: "internal power table has the wrong number of values",
+        explanation: "A table of an `internal_power` group has a number of `values` that is not \
+                      the product of the lengths of its indexes, or a scalar table that does \
+                      not have exactly one value. The group is not stored. The message names \
+                      both counts. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0121,
+        summary: "when condition of a power group cannot be lowered",
+        explanation: "The `when` condition of a `leakage_power` or `internal_power` group names \
+                      only pins of the cell but cannot be turned into a function, for example \
+                      because it is too large. The group is not stored. The message names the \
+                      group and the reason. An unknown name is `LB0116`. Severity: warning.",
     },
 ];
 
@@ -1349,13 +1386,14 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0117 with no gap.
-        assert_eq!(CODES.len(), 117);
-        for n in 1..=117 {
+        // LB0001 to LB0121 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 120);
+        for n in (1..=121).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"
             );
         }
+        assert!(!seen.contains("LB0111"), "LB0111 is retired");
     }
 }

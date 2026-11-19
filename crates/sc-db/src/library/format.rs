@@ -915,8 +915,13 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
         for (i, a) in p.internal.iter().enumerate() {
             let af = format_args!("{pf}.internal[{i}]");
-            if a.related.is_some_and(|r| usize::from(r) >= pins) {
-                return Err(invalid(format!("{af}.related: pin index out of range")));
+            for (k, &r) in a.related.iter().enumerate() {
+                if usize::from(r) >= pins {
+                    return Err(invalid(format!("{af}.related: pin index out of range")));
+                }
+                if a.related[..k].contains(&r) {
+                    return Err(invalid(format!("{af}.related: pin {r} is listed twice")));
+                }
             }
             check_opt_function(a.when.as_ref(), pins, has_seq, format_args!("{af}.when"))?;
             if a.rise.is_none() && a.fall.is_none() {
@@ -1426,13 +1431,13 @@ mod tests {
         let mut m = master_without_power(name);
         m.pins[1].internal = vec![
             InternalPowerArc {
-                related: Some(0),
+                related: vec![0],
                 when: None,
                 rise: Some(table()),
                 fall: Some(table()),
             },
             InternalPowerArc {
-                related: None,
+                related: Vec::new(),
                 when: Some(Function::TruthTable {
                     vars: vec![FnVar::Pin(0)],
                     bits: 0b10,
@@ -2925,8 +2930,11 @@ mod tests {
         assert_eq!(back.masters[0].leakage_nw, Some(0.25));
         assert_eq!(back.masters[0].leakage_states.len(), 2);
         assert_eq!(back.masters[0].pins[1].internal.len(), 2);
-        assert_eq!(back.masters[0].pins[1].internal[1].related, None);
-        let cases: [(Edit, &str); 7] = [
+        assert_eq!(
+            back.masters[0].pins[1].internal[1].related,
+            Vec::<u16>::new()
+        );
+        let cases: [(Edit, &str); 8] = [
             (|l| l.nom_voltage_v = Some(f64::NAN), "nom_voltage_v"),
             (
                 |l| l.masters[0].leakage_nw = Some(f64::INFINITY),
@@ -2946,8 +2954,12 @@ mod tests {
                 "leakage_states[1]",
             ),
             (
-                |l| l.masters[0].pins[1].internal[0].related = Some(7),
-                "internal[0].related",
+                |l| l.masters[0].pins[1].internal[0].related = vec![0, 7],
+                "internal[0].related: pin index out of range",
+            ),
+            (
+                |l| l.masters[0].pins[1].internal[0].related = vec![0, 0],
+                "internal[0].related: pin 0 is listed twice",
             ),
             (
                 |l| {
