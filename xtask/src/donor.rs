@@ -37,7 +37,12 @@ pub enum Action {
 pub fn run(action: &Action) -> Result<()> {
     let donor = donor()?;
     match action {
-        Action::Refresh => refresh(&donor),
+        Action::Refresh => {
+            // Before the fetch and the build, whatever their outcome. Not in `refresh`, so
+            // the tests of `refresh` never touch the real /tmp.
+            sweep_tmp();
+            refresh(&donor)
+        }
         Action::Install => install(&donor),
     }
 }
@@ -127,6 +132,199 @@ fn refresh_with_limit(donor: &Path, limit: u64) -> Result<()> {
     Ok(())
 }
 
+/// The parent of the folders that `nix develop` makes (`nix-shell.XXXXXX`).
+const TMP_ROOT: &str = "/tmp";
+const TMP_PREFIX: &str = "nix-shell.";
+/// A folder with an entry modified more recently than this many seconds is kept.
+const TMP_MIN_AGE_SECONDS: u64 = 60 * 60;
+
+/// The paths that live processes of the current user hold: TMPDIR, working directory and open
+/// files. A folder with one of them inside is in use.
+trait Processes {
+    fn held_paths(&self) -> Vec<PathBuf>;
+}
+
+/// Reads `/proc`. A process or entry that cannot be read is skipped.
+struct Proc;
+
+impl Processes for Proc {
+    fn held_paths(&self) -> Vec<PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        let Some(me) = current_uid() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let Ok(dir) = fs::read_dir("/proc") else {
+            return out;
+        };
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            if !name.as_bytes().iter().all(u8::is_ascii_digit) {
+                continue;
+            }
+            let path = entry.path();
+            if fs::metadata(&path).map(|m| m.uid()).ok() != Some(me) {
+                continue;
+            }
+            if let Ok(env) = fs::read(path.join("environ")) {
+                for var in env.split(|b| *b == 0) {
+                    if let Some(v) = var.strip_prefix(b"TMPDIR=") {
+                        out.push(PathBuf::from(std::ffi::OsStr::from_bytes(v)));
+                    }
+                }
+            }
+            if let Ok(cwd) = fs::read_link(path.join("cwd")) {
+                out.push(cwd);
+            }
+            if let Ok(fds) = fs::read_dir(path.join("fd")) {
+                out.extend(fds.flatten().filter_map(|fd| fs::read_link(fd.path()).ok()));
+            }
+        }
+        out
+    }
+}
+
+fn current_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+/// What a sweep decides with. The tests inject all of it.
+struct Sweep<'a> {
+    root: &'a Path,
+    procs: &'a dyn Processes,
+    /// Whether the folder belongs to the current user.
+    is_mine: &'a dyn Fn(&fs::Metadata) -> bool,
+    now: std::time::SystemTime,
+    min_age: std::time::Duration,
+    /// Paths that are always kept (the own TMPDIR chain).
+    own: Vec<PathBuf>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SweepReport {
+    removed: u64,
+    bytes: u64,
+    kept_in_use: u64,
+}
+
+// File ages are wall-clock by nature; the time never reaches a result.
+#[allow(clippy::disallowed_methods)]
+fn sweep_tmp() {
+    let own: Vec<PathBuf> = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    let sweep = Sweep {
+        root: Path::new(TMP_ROOT),
+        procs: &Proc,
+        is_mine: &|m| {
+            use std::os::unix::fs::MetadataExt;
+            current_uid() == Some(m.uid())
+        },
+        now: std::time::SystemTime::now(),
+        min_age: std::time::Duration::from_secs(TMP_MIN_AGE_SECONDS),
+        own,
+    };
+    let r = sweep.run();
+    eprintln!(
+        "donor: tmp sweep: removed {} folders, {} bytes freed, {} kept in use",
+        r.removed, r.bytes, r.kept_in_use
+    );
+}
+
+impl Sweep<'_> {
+    /// Removes the stale `nix-shell.*` folders of the current user below the root. An error on
+    /// one folder is reported and skipped.
+    fn run(&self) -> SweepReport {
+        let mut report = SweepReport::default();
+        let Ok(dir) = fs::read_dir(self.root) else {
+            return report;
+        };
+        let mut folders: Vec<PathBuf> = dir
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(TMP_PREFIX))
+            .map(|e| e.path())
+            .collect();
+        folders.sort();
+        let held = self.procs.held_paths();
+        for folder in folders {
+            // symlink_metadata: a link named nix-shell.* is never followed or removed.
+            let Ok(meta) = fs::symlink_metadata(&folder) else {
+                continue;
+            };
+            if !meta.is_dir() || !(self.is_mine)(&meta) {
+                continue;
+            }
+            let inside = |p: &PathBuf| p.starts_with(&folder);
+            // The own chain: the folder holds our TMPDIR, or our TMPDIR holds it.
+            if self.own.iter().any(|o| inside(o) || folder.starts_with(o)) {
+                report.kept_in_use += 1;
+                continue;
+            }
+            if held.iter().any(inside) {
+                report.kept_in_use += 1;
+                continue;
+            }
+            match self.has_recent(&folder, &meta) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("donor: tmp sweep: {}: {e}", folder.display());
+                    continue;
+                }
+            }
+            let bytes = tree_bytes(&folder);
+            match fs::remove_dir_all(&folder) {
+                Ok(()) => {
+                    report.removed += 1;
+                    report.bytes += bytes;
+                }
+                Err(e) => eprintln!("donor: tmp sweep: {}: {e}", folder.display()),
+            }
+        }
+        report
+    }
+
+    /// Whether the folder or anything in it changed within the minimum age. Symlinks are not
+    /// followed; the walk stops at the first recent entry.
+    fn has_recent(&self, path: &Path, meta: &fs::Metadata) -> std::io::Result<bool> {
+        let recent = |m: &fs::Metadata| {
+            m.modified().is_ok_and(|t| {
+                self.now
+                    .duration_since(t)
+                    .is_ok_and(|age| age < self.min_age)
+            })
+        };
+        if recent(meta) {
+            return Ok(true);
+        }
+        if !meta.is_dir() {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let m = fs::symlink_metadata(entry.path())?;
+            if self.has_recent(&entry.path(), &m)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The sum of the file sizes in a tree, without following symlinks. Unreadable parts count 0.
+fn tree_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    fs::read_dir(path).map_or(0, |d| d.flatten().map(|e| tree_bytes(&e.path())).sum())
+}
+
 fn install(donor: &Path) -> Result<()> {
     let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
     let dir = home.join(".config/systemd/user");
@@ -181,6 +379,7 @@ WantedBy=timers.target
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // file ages in the sweep tests
 mod tests {
     use super::*;
 
@@ -301,6 +500,125 @@ mod tests {
         fs::write(deps.join("old.rlib"), vec![1u8; 64 * 1024]).unwrap();
         let _ = refresh_with_limit(&donor, 10 * GIB);
         assert!(deps.join("old.rlib").exists());
+    }
+
+    struct Table(Vec<PathBuf>);
+    impl Processes for Table {
+        fn held_paths(&self) -> Vec<PathBuf> {
+            self.0.clone()
+        }
+    }
+
+    fn age(path: &Path, seconds: u64) {
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+        let f = fs::File::open(path).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    /// A folder with a file in a subfolder, all `seconds` old.
+    fn folder(root: &Path, name: &str, seconds: u64, size: usize) -> PathBuf {
+        let d = root.join(name);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        let f = d.join("sub/f");
+        fs::write(&f, vec![0u8; size]).unwrap();
+        for p in [f, d.join("sub"), d.clone()] {
+            age(&p, seconds);
+        }
+        d
+    }
+
+    fn sweep<'a>(
+        root: &'a Path,
+        procs: &'a dyn Processes,
+        mine: &'a dyn Fn(&fs::Metadata) -> bool,
+        own: Vec<PathBuf>,
+    ) -> Sweep<'a> {
+        Sweep {
+            root,
+            procs,
+            is_mine: mine,
+            now: std::time::SystemTime::now(),
+            min_age: std::time::Duration::from_secs(TMP_MIN_AGE_SECONDS),
+            own,
+        }
+    }
+
+    const DAY: u64 = 24 * 3600;
+
+    #[test]
+    fn the_sweep_removes_only_the_stale_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let recent = folder(root, "nix-shell.recent", 10, 10);
+        let used = folder(root, "nix-shell.used", DAY, 10);
+        let stale = folder(root, "nix-shell.stale", DAY, 100);
+        let other = folder(root, "other", DAY, 10);
+        // A nested TMPDIR inside the used folder.
+        let procs = Table(vec![
+            used.join("nix-shell.inner"),
+            PathBuf::from("/elsewhere"),
+        ]);
+        let r = sweep(root, &procs, &|_| true, Vec::new()).run();
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 1,
+                bytes: 100,
+                kept_in_use: 1
+            }
+        );
+        assert!(recent.exists() && used.exists() && other.exists());
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn a_recent_file_deep_in_the_tree_keeps_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = folder(tmp.path(), "nix-shell.a", DAY, 5);
+        age(&d.join("sub/f"), 30);
+        let r = sweep(tmp.path(), &Table(vec![]), &|_| true, Vec::new()).run();
+        assert_eq!(r.removed, 0);
+        assert!(d.exists());
+    }
+
+    #[test]
+    fn a_folder_of_another_user_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = folder(tmp.path(), "nix-shell.a", DAY, 5);
+        let r = sweep(tmp.path(), &Table(vec![]), &|_| false, Vec::new()).run();
+        assert_eq!(r, SweepReport::default());
+        assert!(d.exists());
+    }
+
+    #[test]
+    fn the_own_tmpdir_chain_is_kept_and_symlinks_are_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mine = folder(root, "nix-shell.mine", DAY, 5);
+        let outside = folder(root, "outside", DAY, 5);
+        std::os::unix::fs::symlink(&outside, root.join("nix-shell.link")).unwrap();
+        std::os::unix::fs::symlink(&outside, mine.join("sub/link")).unwrap();
+        // The new link changed the folder times; make them old again.
+        age(&mine.join("sub"), DAY);
+        let old = filetime::FileTime::from_system_time(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(DAY),
+        );
+        filetime::set_symlink_file_times(mine.join("sub/link"), old, old).unwrap();
+        let own = vec![mine.join("nix-shell.inner")];
+        let r = sweep(root, &Table(vec![]), &|_| true, own).run();
+        assert_eq!(r.kept_in_use, 1);
+        assert!(mine.exists() && outside.exists());
+        // Without the own chain the folder goes, the link target stays.
+        let r = sweep(root, &Table(vec![]), &|_| true, Vec::new()).run();
+        assert_eq!(r.removed, 1);
+        assert!(!mine.exists() && outside.join("sub/f").exists());
+        assert!(root.join("nix-shell.link").symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn the_real_process_table_holds_the_own_working_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        assert!(Proc.held_paths().iter().any(|p| p == &cwd));
     }
 
     #[test]
