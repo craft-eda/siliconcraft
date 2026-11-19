@@ -79,6 +79,7 @@ sc-spef = { path = "../sc-spef" }
 sc-tiles = { path = "../sc-tiles" }
 sc-synth = { path = "../sc-synth" }
 sc-text = { path = "../sc-text" }
+sc-wave = { path = "../sc-wave" }
 sc-pins = { path = "../sc-pins" }
 sc-steiner = { path = "../sc-steiner" }
 sc-timing = { path = "../sc-timing" }

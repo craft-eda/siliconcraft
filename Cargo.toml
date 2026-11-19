@@ -63,6 +63,7 @@ default-members = [
   "crates/sc-testdata",
   "crates/sc-text",
   "crates/sc-timing",
+  "crates/sc-wave",
   "crates/sc-word",
   "crates/sc-worker",
 ]

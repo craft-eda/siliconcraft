@@ -114,6 +114,7 @@ mod tests {
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-spef", vec!["SPF"]),
             ("sc-saif", vec!["SAF"]),
+            ("sc-wave", vec!["WAV"]),
             ("sc-rcx-rules", vec!["RCX"]),
             ("sc-extract", vec!["EXT"]),
             ("sc-libbuild", vec!["LB"]),

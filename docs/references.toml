@@ -97,6 +97,16 @@ venue = "IEEE Std 1801-2018"
 publisher = "IEEE"
 year = 2018
 
+[ieee1364-2005]
+title = "IEEE Standard for Verilog Hardware Description Language"
+venue = "IEEE Std 1364-2005"
+year = 2005
+
+[wellen]
+title = "wellen: Fast VCD and FST library for waveform viewers written in Rust"
+url = "https://crates.io/crates/wellen/0.25.7"
+year = 2026
+
 [ieee1364-1-2002]
 title = "IEEE Standard for Verilog Register Transfer Level Synthesis"
 venue = "IEEE Std 1364.1-2002"

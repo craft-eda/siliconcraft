@@ -1,0 +1,186 @@
+//! Generated files with an independent oracle: the counts are computed tick by tick from the
+//! list of changes the generator wrote, by code that shares nothing with the reader.
+
+use sc_wave::{ActivityOptions, BitActivity, Wave};
+
+use crate::common::Temp;
+
+/// A value of a bit: 0, 1, 2 (x) or 3 (z).
+type V = u8;
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+}
+
+/// The identifier of signal `i`: base 94 over the printable characters.
+fn id(mut i: usize) -> String {
+    let mut s = String::new();
+    loop {
+        s.push(char::from(b'!' + u8::try_from(i % 94).unwrap()));
+        i /= 94;
+        if i == 0 {
+            return s;
+        }
+    }
+}
+
+fn ch(v: V) -> char {
+    ['0', '1', 'x', 'z'][usize::from(v)]
+}
+
+/// A generated trace: the VCD text and, per bit (variable after variable, each from the least
+/// significant bit), the list of `(time, value)` changes in file order.
+struct Generated {
+    vcd: String,
+    bits: Vec<Vec<(u64, V)>>,
+    end: u64,
+}
+
+fn generate(vars: usize, steps: u64, seed: u64) -> Generated {
+    let mut rng = Lcg(seed);
+    let widths: Vec<usize> = (0..vars).map(|i| i % 3 + 1).collect();
+    let mut vcd = String::from("$timescale 1 ps $end\n$scope module g $end\n");
+    for (i, w) in widths.iter().enumerate() {
+        vcd.push_str(&format!(
+            "$var wire {w} {} s{i} [{}:0] $end\n",
+            id(i),
+            w - 1
+        ));
+    }
+    vcd.push_str("$upscope $end\n$enddefinitions $end\n");
+    let first_bit: Vec<usize> = widths
+        .iter()
+        .scan(0, |a, w| {
+            let f = *a;
+            *a += w;
+            Some(f)
+        })
+        .collect();
+    let mut bits: Vec<Vec<(u64, V)>> = vec![Vec::new(); widths.iter().sum()];
+    for t in 0..steps {
+        vcd.push_str(&format!("#{t}\n"));
+        for (i, &w) in widths.iter().enumerate() {
+            // Every signal has a value at 0; later about one in eight changes.
+            if t > 0 && rng.next() % 8 != 0 {
+                continue;
+            }
+            let mut s = String::new();
+            for p in (0..w).rev() {
+                let r = rng.next() % 16;
+                let v: V = match r {
+                    0 => 2,
+                    1 => 3,
+                    _ => u8::try_from(r & 1).unwrap(),
+                };
+                bits[first_bit[i] + p].push((t, v));
+                s.push(ch(v));
+            }
+            vcd.push_str(&format!("b{s} {}\n", id(i)));
+        }
+    }
+    let end = steps + 3;
+    vcd.push_str(&format!("#{end}\n"));
+    Generated { vcd, bits, end }
+}
+
+/// The activity of one bit by brute force over the ticks of the window.
+fn oracle(changes: &[(u64, V)], begin: u64, end: u64) -> BitActivity {
+    let mut a = BitActivity::default();
+    // The value at tick t is the last change at or before t, in file order.
+    let at = |t: u64| changes.iter().rev().find(|c| c.0 <= t).map(|c| c.1);
+    for t in begin..end {
+        match at(t) {
+            Some(0) => a.zero += 1,
+            Some(1) => a.one += 1,
+            Some(2) => a.x += 1,
+            Some(3) => a.z += 1,
+            _ => a.unset += 1,
+        }
+    }
+    // Transitions: each change in (begin, end] against the value before it in file order.
+    let mut prev: Option<V> = None;
+    for &(t, v) in changes {
+        if t > begin && t <= end {
+            if let Some(p) = prev
+                && p != v
+            {
+                if p < 2 && v < 2 {
+                    a.transitions += 1;
+                } else {
+                    a.xz_transitions += 1;
+                }
+            }
+        }
+        prev = Some(v);
+    }
+    a
+}
+
+#[test]
+fn many_chunks_and_any_thread_count_give_the_oracle() {
+    // 4500 variables of 1 to 3 bits: 9000 bits, so a pool of 8 threads makes 3 chunks.
+    let g = generate(4500, 40, 7);
+    let f = Temp::new("generated.vcd", g.vcd.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    assert_eq!(w.end_time(), Some(g.end));
+    let all: Vec<usize> = (0..w.vars().len()).collect();
+    for (begin, end) in [
+        (None, None),
+        (Some(11), Some(29)),
+        (Some(0), Some(17)),
+        (Some(33), None),
+    ] {
+        let b = begin.unwrap_or(0);
+        let e = end.unwrap_or(g.end);
+        let mut reference: Option<Vec<BitActivity>> = None;
+        for threads in [1, 2, 3, 8] {
+            let a = w
+                .activity(
+                    &all,
+                    &ActivityOptions {
+                        begin,
+                        end,
+                        threads,
+                    },
+                )
+                .unwrap();
+            assert_eq!((a.begin, a.end), (b, e));
+            assert_eq!(a.bits.len(), g.bits.len());
+            match &reference {
+                None => {
+                    for (k, bit) in a.bits.iter().enumerate() {
+                        assert_eq!(*bit, oracle(&g.bits[k], b, e), "bit {k} window {b} {e}");
+                    }
+                    reference = Some(a.bits);
+                }
+                Some(r) => assert_eq!(&a.bits, r, "threads {threads} window {b} {e}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_selection_of_variables_counts_only_those() {
+    let g = generate(60, 30, 3);
+    let f = Temp::new("selection.vcd", g.vcd.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    let sel = [41usize, 7, 7, 13];
+    let a = w.activity(&sel, &ActivityOptions::default()).unwrap();
+    assert_eq!(a.vars.len(), 4);
+    // Variable i has widths i % 3 + 1 and starts at the sum of the widths before it.
+    let first = |i: usize| (0..i).map(|j| j % 3 + 1).sum::<usize>();
+    for span in &a.vars {
+        for (p, bit) in a.of(span).iter().enumerate() {
+            let want = oracle(&g.bits[first(span.var) + p], 0, g.end);
+            assert_eq!(*bit, want, "var {} bit {p}", span.var);
+        }
+    }
+}

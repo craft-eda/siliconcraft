@@ -30,3 +30,4 @@ flowchart TD
 6. [SPEF reader and writer](/design/formats-and-io/spef/): the parasitics reader and writer.
 7. [SAIF reader](/design/formats-and-io/saif/): the switching activity reader.
 7. [GDS stream out](/design/formats-and-io/gds-stream-out/): the layout stream writer and its layer map.
+8. [Waveform reader](/design/formats-and-io/waveform-reader/): the VCD and FST reader for activity and sampling.

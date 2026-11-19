@@ -1556,6 +1556,15 @@ issues = [1434]
 note = "`sc_saif::read` reads backward, library forward and RTL forward files into a model with the instance tree, the nets and ports with their timing and toggle attributes, and the state- and path-dependent forms; every construct of the annex is classified; each entry has its name in the file form and a normalised form. `io.read_saif` matches the entries of a backward file under a scope to every net of the design by its hierarchical name (escaped names, bus bits, ports, driver pins of cells): every entry and every net is in one counted class with its first names, the density and probability of the matched nets are stored as their own activity source together with a fingerprint of the netlist, a read that annotates no net is an error, and a minimum annotated share can fail the step. `power.report` uses the stored values, propagates the rest, and warns when the netlist changed since the read or an annotated clock runs at another rate than the constraints. The benchmark netlist is simulated with random inputs, the file that a second simulator writes is read back, and the activity and power it gives are compared with the counts of the first, with every entry and net in a counted class"
 
 [[capability]]
+guide = "power/power-analysis#activity"
+name = "Waveform reader (VCD, FST)"
+need = "Measured activity of a netlist from the waveform of its simulation"
+reference = "OpenSTA read_vcd"
+status = "in-progress"
+issues = [1439]
+note = "sc-wave reads a VCD or FST file in passes over a list of signals, never all at once: for a time window the time at 0, 1, X and Z and the transitions of each bit, and the value of bits at the edges of a clock in blocks of words. Variables it cannot count, values outside 0, 1, X and Z, windows outside the file and cut files each have a diagnostic. The command that stores the activity in the design is missing"
+
+[[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
 name = "IR drop and power grid analysis"
 need = "Static IR drop"

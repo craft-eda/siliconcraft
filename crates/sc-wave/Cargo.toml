@@ -1,0 +1,15 @@
+[package]
+name = "sc-wave"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+# VCD and FST reader of the Surfer viewer (BSD-3-Clause); only its streaming interface is used.
+wellen = "0.25.7"
+rayon = "1.12.0"

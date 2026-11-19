@@ -1,0 +1,26 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::manual_is_multiple_of,
+    clippy::collapsible_if,
+    clippy::map_unwrap_or,
+    clippy::too_many_lines,
+    clippy::format_push_string,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::type_complexity,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::semicolon_if_nothing_returned,
+    clippy::assertions_on_result_states,
+    reason = "test helpers unwrap, the oracle and the generators are long, and the measure tests print floats"
+)]
+
+mod activity;
+mod common;
+mod generated;
+mod malformed;
+mod measure;
+mod names;
+mod sample;
+mod vcd_fst;

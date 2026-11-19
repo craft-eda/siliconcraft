@@ -148,6 +148,7 @@ export default defineConfig({
                 "design/formats-and-io/spef",
                 "design/formats-and-io/saif",
                 "design/formats-and-io/gds-stream-out",
+                "design/formats-and-io/waveform-reader",
               ],
             },
             {
