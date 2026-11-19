@@ -5,66 +5,79 @@
 //! - A **primary input** without a user value has the knob values `power.input_activity`
 //!   (transitions per cycle of the fastest clock, turned into a density by its period) and
 //!   `power.input_duty`.
-//! - A **clock** source toggles twice per period of its clock, with the duty of its waveform.
-//!   Buffers, inverters and gates between the source and the clock pins follow from their
-//!   functions, like any other net.
+//! - A **clock** source toggles twice per period of its clock, with the duty of its waveform
+//!   (0.5, with a note, when the waveform gives none). Buffers, inverters and gates between
+//!   the source and the clock pins follow from their functions, like any other net.
 //! - A **combinational output** has the probability and the transition density of its Liberty
 //!   function over the activities of its input nets, for independent inputs (see [`crate::prob`]).
-//! - A **register output** is not propagated through the flop as if it were combinational.
-//!   Its probability is the probability of the data input. A flop captures once per cycle, so
-//!   its output cannot toggle more often than its data input, and under temporal independence
-//!   of the data between cycles (Ghosh et al. 1992) it toggles with the probability
-//!   `2 p (1 - p)` per cycle. The density is the smaller of the data density and
-//!   `2 p (1 - p)` times the capture rate (half the toggle rate of its clock net). A latch
-//!   passes the density of its data while it is open: the data density times the probability
-//!   of its enable.
-//! - An **integrated clock gate** toggles its output with its clock while the enable is 1:
-//!   the clock density times the probability of the enable (or of the test enable). The
-//!   enable is latched while the clock is low, so a change of the enable alone adds no edge
-//!   to the output.
+//! - A **register output** is not propagated through the flop as if it were combinational. With
+//!   `a = P(next = 1 | q = 0)` and `b = P(next = 0 | q = 1)`, from its next-state function with
+//!   its own state fixed, the state is a two-state chain under independence between captures:
+//!   its probability is `p = a / (a + b)` and it changes at a capture with the probability
+//!   `2ab / (a + b)` (Ghosh et al. 1992 give the probability that the next state differs from
+//!   the present state, `P(ns xor ps)`, for state lines that are independent; the system of
+//!   state probabilities `P = F(P)` is Monteiro and Devadas 1994, and Tsui, Pedram and Despain
+//!   1994, as summarised by Najm, Goel and Hajj 1995; for one register it is solved here in
+//!   closed form). A plain D flop has `p = P(D)` and `2p(1-p)`; an enable flop `e * 2p(1-p)`
+//!   with `e` the probability of its enable. The density is the change probability times the
+//!   capture rate (half the toggle rate of its clock net). One level of a data input that reads
+//!   the register itself (a hold multiplexer, the inverter of a toggle flop) is looked through
+//!   (see `RegFn` in the rules). A register that never changes takes `power.input_duty` and
+//!   density 0 and counts as a default.
+//!   Our own bound: when no assignment of the other inputs makes the register toggle by
+//!   itself, its density is at most the density of the next-state function over its non-state
+//!   inputs, because every change of the output follows a change of an input. The default
+//!   input activity is not independent from cycle to cycle, so the closed form alone would
+//!   overestimate slow data.
+//! - A **latch** passes the density of its data while open and catches up with the data of
+//!   the closed phase at each opening: `d = min(d_D, d_D P(G) + changes * d_G / 2)` (our own
+//!   rule; no published latch rule).
+//! - An **integrated clock gate** toggles its output with its clock while the enable is 1: the
+//!   clock density times the probability of the enable or of the test enable, for a gate that
+//!   latches the enable (`latch_*`); the Boolean difference of the AND (or of the OR with the
+//!   inverted enable for falling-edge registers) for a latch-free gate (`none_*`). The test
+//!   enable counts, so a test enable that takes the input default (0.5) keeps the gated clock
+//!   running at least half the time: a note counts the gates.
 //! - A net with a **user** activity has it, and its inputs are not followed.
 //!
-//! The values of register outputs depend on their own fan-in, so the run repeats passes over
-//! the design until no probability or density changes by more than [`TOLERANCE`], at most
-//! `power.max_passes`.
+//! Order and solution: see `solve.rs`. In short, the nets are levelled by their
+//! same-cycle reads; the strongly connected components of the graph with the register reads
+//! are solved by sweeps, event-driven, and everything else is evaluated once, in order.
 //!
-//! Parallelism: the nets are levelled once (`sc_kernel::levels`) and a pass runs the levels
-//! with `sc_kernel::run_waves`, cut by the cost of the cell functions. A level reads only
-//! earlier levels and the values of the last pass, so the result does not depend on the
-//! thread count. Serial: the setup (one pass over the graph vertices and the nets that groups
-//! pins by cell, linear in the design and run once) and the append of each chunk (a copy of
-//! its values and the change check, cheaper than the evaluation of the function it follows).
+//! Parallelism: the arcs, the levels, the trimming of the graph and the notes are parallel
+//! (`sc_kernel::levels`, `cyclic_components`, `tree_reduce` in a fixed tree); the evaluation is
+//! `sc_kernel::run_waves` over the condensation. Serial parts (each stated where it is): the
+//! Tarjan search on the trimmed core, the numbering of the members of the components, the
+//! append of each chunk, and the user values and clock sources (a few entries).
 //!
-//! Memory: the model holds a few `u32` arrays by vertex and by net, the pin list of each cell
-//! and one table per distinct cell function; the activities are 24 bytes per net. A chunk holds
-//! its output until its batch is appended, so the working memory beyond that is `4 * threads`
-//! chunks of at most `TASK_COST` cost units, and the evaluation of a function uses a stack
-//! buffer of `2^6` weights (a heap buffer of at most `2^12` for a larger cell, which is rare).
+//! Memory: the model holds per net a `Class` of 48 bytes, a forward level, a component and a
+//! position (`u32` each) and the activity (24 bytes); per register its next-state table and
+//! leaves; per cell of the design the pin list; per cell of the library one table per distinct
+//! function. The arcs and the quotient graph are `u32` arrays by arc and net, dropped after the
+//! levels. A chunk holds its output until its batch is appended (`4 * threads` chunks of at
+//! most `TASK_COST` cost units, or one big component), and a component holds three arrays by
+//! its nets.
 
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{LibCellId, NetId};
-use sc_db::library::{FnVar, SeqKind};
-use sc_db::{Csr, LibSet, Snapshot};
-use sc_kernel::{Job, Waves, levels, run_waves};
+use sc_db::library::FnVar;
+use sc_db::{LibSet, Snapshot};
+use sc_kernel::{Job, Waves, cyclic_components, levels};
 use sc_timing::Timer;
 use sc_timing::source::PinKind;
 use sc_timing::types::VertexId;
 
 use crate::codes::{
-    BAD_ACTIVITY, CLOCK_PERIOD, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION, NO_LIBRARY, NOT_SETTLED,
-    TOO_MANY_VARS, UNCONNECTED, UNKNOWN_NET,
+    BAD_ACTIVITY, CLOCK_DUTY, CLOCK_PERIOD, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION,
+    NO_LIBRARY, NO_SEQ_FUNCTION, NOT_SETTLED, TEST_DEFAULT, TOO_MANY_INPUTS, TOO_MANY_VARS,
+    UNCONNECTED, UNKNOWN_NET,
 };
 use crate::knobs::PowerKnobs;
-use crate::prob::{MAX_VARS, Table};
-
-const NONE: u32 = u32::MAX;
-
-/// An index as a `u32`, `NONE` when it does not fit.
-fn id(i: usize) -> u32 {
-    u32::try_from(i).unwrap_or(NONE)
-}
+use crate::prob::MAX_VARS;
+use crate::rules::{Class, Kind, MasterRec, Model, NONE, PinFn, RegFn, SeqBad, id};
+use crate::solve::{Comps, Params, SWEEPS_GUESS, solve};
 
 /// `part` as a percentage of `total` (at least 1).
 #[allow(
@@ -75,7 +88,8 @@ fn percent(part: u64, total: usize) -> f64 {
     100.0 * part as f64 / total.max(1) as f64
 }
 
-/// The change of a probability or a density below which a pass counts as settled.
+/// The change of a probability or a relative change of a density below which the sweeps of a
+/// component stop (as an error estimate).
 pub const TOLERANCE: f64 = 1e-2;
 
 /// Where the activity of a net comes from.
@@ -115,11 +129,32 @@ pub struct Activity {
     pub source: ActivitySource,
 }
 
+/// What the solution of the activities did. The numbers do not depend on the thread count.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SolveStats {
+    /// The components of the graph of the nets that hold a cycle (register feedback).
+    pub components: u64,
+    /// The nets of the largest component.
+    pub largest: u32,
+    /// The most sweeps any component needed.
+    pub sweeps: u32,
+    /// The evaluations of nets: one per net on no cycle, and in a component one per net and
+    /// sweep, without the nets a sweep skipped.
+    pub evaluations: u64,
+    /// The components not settled within `power.max_passes` sweeps.
+    pub unsettled: u64,
+    /// The waves of the condensation.
+    pub waves: u64,
+    /// The most chunks of one wave of the condensation.
+    pub widest_wave_chunks: u64,
+}
+
 /// The activities of the nets of the flat design.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activities {
     flat: Vec<Activity>,
     net_flat: Vec<u32>,
+    solve: SolveStats,
 }
 
 impl Activities {
@@ -140,6 +175,12 @@ impl Activities {
         }
     }
 
+    /// What the solution did: the cyclic components, the sweeps and the evaluations.
+    #[must_use]
+    pub fn solve(&self) -> &SolveStats {
+        &self.solve
+    }
+
     /// The share of nets of each source: default, clock, propagated, user.
     #[must_use]
     pub fn share(&self) -> [f64; 4] {
@@ -158,292 +199,6 @@ impl Activities {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// The activity is set before the run and does not change.
-    Fixed,
-    /// A combinational output: evaluated from its function.
-    Comb,
-    /// A register or latch output.
-    Seq,
-    /// The output of an integrated clock gate.
-    Gate,
-    /// Nothing sets it: the default.
-    Default,
-}
-
-struct SeqRec {
-    latch: bool,
-    next: Table,
-    clk: Table,
-}
-
-struct GateRec {
-    out: u16,
-    clk: u16,
-    en: u16,
-    test: Option<u16>,
-}
-
-/// The function of one output pin of a library cell.
-enum PinFn {
-    /// The pin is not an output, or has no function.
-    None,
-    /// The function has more variables than the method evaluates.
-    TooMany,
-    Table(Table),
-}
-
-/// What a library cell gives the activity: the function of each pin and the sequential record.
-/// Made once per cell of the library, so the nets of the design only look it up.
-struct MasterRec {
-    name: String,
-    pins: Vec<PinFn>,
-    seq: Option<SeqRec>,
-    /// The cell is a register or latch whose next-state or clock function is missing or too large.
-    seq_bad: bool,
-    gate: Option<GateRec>,
-}
-
-impl MasterRec {
-    fn of(master: &sc_db::library::Master) -> MasterRec {
-        let pins = master
-            .pins
-            .iter()
-            .map(|p| match &p.function {
-                None => PinFn::None,
-                Some(f) => Table::of(f).map_or(PinFn::TooMany, PinFn::Table),
-            })
-            .collect();
-        let mut rec = MasterRec {
-            name: master.name.clone(),
-            pins,
-            seq: None,
-            seq_bad: false,
-            gate: None,
-        };
-        if let Some(s) = &master.seq {
-            if let Some(cg) = &s.clock_gate {
-                rec.gate = Some(GateRec {
-                    out: cg.out,
-                    clk: cg.clock,
-                    en: cg.enable,
-                    test: cg.test_pin,
-                });
-            } else if matches!(s.kind, SeqKind::Flop | SeqKind::Latch) {
-                let next = s.next_state.as_ref().and_then(|f| Table::of(f).ok());
-                let clk = s.clocked_on.as_ref().and_then(|f| Table::of(f).ok());
-                match (next, clk) {
-                    (Some(next), Some(clk)) => {
-                        rec.seq = Some(SeqRec {
-                            latch: s.kind == SeqKind::Latch,
-                            next,
-                            clk,
-                        });
-                    }
-                    _ => rec.seq_bad = true,
-                }
-            }
-        }
-        rec
-    }
-}
-
-/// What the setup finds out about one net.
-#[derive(Clone, Copy)]
-struct Class {
-    kind: Kind,
-    is_clock: bool,
-    /// Why the net takes the default: 1 no function, 2 a function that is too large.
-    why: u8,
-    /// The function inputs that are not connected.
-    unconnected: u8,
-    /// The connected inputs of a combinational output.
-    fan_in: u8,
-    inst: u32,
-    lc: u32,
-    pin: u16,
-    act: Activity,
-}
-
-struct Model {
-    class: Vec<Class>,
-    masters: Vec<MasterRec>,
-    pins: Csr<(u16, u32)>,
-}
-
-fn table_cost(t: &Table) -> u32 {
-    let v = t.vars().len();
-    (id(v) << v.min(20)) / 8
-}
-
-impl Model {
-    fn net_of(&self, inst: u32, pin: u16) -> u32 {
-        for &(p, n) in self.pins.row(inst as usize) {
-            if p == pin {
-                return n;
-            }
-        }
-        NONE
-    }
-
-    /// The function of the output of net `n`.
-    fn table(&self, c: &Class) -> &Table {
-        match &self.masters[c.lc as usize].pins[c.pin as usize] {
-            PinFn::Table(t) => t,
-            _ => unreachable!("a combinational or register output has a table"),
-        }
-    }
-
-    fn cost(&self, n: u32) -> u32 {
-        let c = &self.class[n as usize];
-        1 + match c.kind {
-            Kind::Comb => table_cost(self.table(c)),
-            Kind::Seq => {
-                let s = self.masters[c.lc as usize].seq.as_ref();
-                table_cost(self.table(c))
-                    + s.map_or(0, |s| table_cost(&s.next) + table_cost(&s.clk))
-            }
-            _ => 0,
-        }
-    }
-}
-
-/// The probability and density of the output of `table` over the nets of `inst`; `state` is the
-/// stored state of a register (`State(1)` is its complement).
-fn eval_table(
-    model: &Model,
-    acts: &[Activity],
-    inst: u32,
-    table: &Table,
-    state: Option<(f64, f64)>,
-) -> (f64, f64) {
-    let mut probs = [0.0; MAX_VARS];
-    let mut dens = [0.0; MAX_VARS];
-    for (idx, var) in table.vars().iter().enumerate() {
-        let (prob, density) = match *var {
-            FnVar::Pin(pin) => {
-                let net = model.net_of(inst, pin);
-                if net == NONE {
-                    (0.5, 0.0)
-                } else {
-                    let act = &acts[net as usize];
-                    (act.prob, act.density)
-                }
-            }
-            FnVar::State(0) => state.unwrap_or((0.5, 0.0)),
-            FnVar::State(_) => state.map_or((0.5, 0.0), |(prob, density)| (1.0 - prob, density)),
-        };
-        probs[idx] = prob;
-        dens[idx] = density;
-    }
-    let vars = table.vars().len();
-    (
-        table.prob(&probs[..vars]).clamp(0.0, 1.0),
-        table.density(&probs[..vars], &dens[..vars]),
-    )
-}
-
-/// The probability and density of the stored state of a register or latch. `prev` is its
-/// state of the last pass, which the next-state function of an enable flop reads.
-fn seq_state(
-    model: &Model,
-    acts: &[Activity],
-    inst: u32,
-    rec: &SeqRec,
-    prev: Option<(f64, f64)>,
-) -> (f64, f64) {
-    let (p_data, d_data) = eval_table(model, acts, inst, &rec.next, prev);
-    let (p_clk, d_clk) = eval_table(model, acts, inst, &rec.clk, prev);
-    if rec.latch {
-        (p_data, d_data * p_clk)
-    } else {
-        let capture = d_clk / 2.0;
-        (p_data, d_data.min(2.0 * p_data * (1.0 - p_data) * capture))
-    }
-}
-
-/// The activity of net `net` from the values of the last pass.
-fn eval(model: &Model, acts: &[Activity], net: u32) -> Activity {
-    let idx = net as usize;
-    let cls = &model.class[idx];
-    let source = if cls.is_clock {
-        ActivitySource::Clock
-    } else {
-        ActivitySource::Propagated
-    };
-    match cls.kind {
-        Kind::Fixed | Kind::Default => acts[idx],
-        Kind::Comb => {
-            let (prob, density) = eval_table(model, acts, cls.inst, model.table(cls), None);
-            Activity {
-                density,
-                prob,
-                source,
-            }
-        }
-        Kind::Seq => {
-            let table = model.table(cls);
-            let own = (acts[idx].prob, acts[idx].density);
-            let prev = match table.vars() {
-                [FnVar::State(0)] => Some(own),
-                [FnVar::State(_)] => Some((1.0 - own.0, own.1)),
-                _ => None,
-            };
-            let Some(rec) = model.masters[cls.lc as usize].seq.as_ref() else {
-                return acts[idx];
-            };
-            let state = seq_state(model, acts, cls.inst, rec, prev);
-            let (prob, density) = eval_table(model, acts, cls.inst, table, Some(state));
-            Activity {
-                density,
-                prob,
-                source,
-            }
-        }
-        Kind::Gate => {
-            let Some(gate) = model.masters[cls.lc as usize].gate.as_ref() else {
-                return acts[idx];
-            };
-            let clk = model.net_of(cls.inst, gate.clk);
-            let en = model.net_of(cls.inst, gate.en);
-            let p_en = if en == NONE {
-                0.5
-            } else {
-                acts[en as usize].prob
-            };
-            let p_test = gate
-                .test
-                .map(|pin| model.net_of(cls.inst, pin))
-                .filter(|&test| test != NONE)
-                .map_or(0.0, |test| acts[test as usize].prob);
-            let enabled = 1.0 - (1.0 - p_en) * (1.0 - p_test);
-            let (d_clk, p_clk) = if clk == NONE {
-                (0.0, 0.5)
-            } else {
-                (acts[clk as usize].density, acts[clk as usize].prob)
-            };
-            Activity {
-                density: d_clk * enabled,
-                prob: p_clk * enabled,
-                source,
-            }
-        }
-    }
-}
-
-fn change(old: &Activity, new: &Activity, dscale: f64) -> f64 {
-    let dp = (old.prob - new.prob).abs();
-    let dd = (old.density - new.density).abs() / (old.density + new.density + dscale);
-    dp.max(dd)
-}
-
-/// The state of the passes: the activities and the largest change of the pass.
-struct State {
-    acts: Vec<Activity>,
-    change: f64,
-}
-
 /// The activity of every net of the flat design of `timer`, from the clocks of its mode, the
 /// defaults of the knobs, the user values and the cell functions.
 ///
@@ -452,18 +207,35 @@ struct State {
 ///
 /// # Errors
 /// `PWR0009` for a user value that is not valid, `PWR0010` for a user net that is not in the
-/// flat design, `PWR0011` for a design without a library set, and the errors of the job
-/// (`KRN0003`, `KRN0004`).
-#[allow(
-    clippy::too_many_lines,
-    reason = "setup, the passes and the notes of one run, in the order they happen"
-)]
+/// flat design, `PWR0011` for a design without a library set, `PWR0012` for a design with
+/// more cell inputs than the offsets hold, and the errors of the job (`KRN0003`, `KRN0004`).
 pub fn propagate(
     timer: &Timer,
     snap: &Snapshot,
     knobs: &PowerKnobs,
     user: &BTreeMap<NetId, Activity>,
     job: &Job,
+) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
+    propagate_with(timer, snap, knobs, user, job, sc_kernel::TASK_COST)
+}
+
+/// [`propagate`] with the cost of a chunk of work given: a test hook that makes the waves of a
+/// small design several chunks. The result does not depend on it.
+///
+/// # Errors
+/// As [`propagate`].
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "setup, the solution and the notes of one run, in the order they happen"
+)]
+pub fn propagate_with(
+    timer: &Timer,
+    snap: &Snapshot,
+    knobs: &PowerKnobs,
+    user: &BTreeMap<NetId, Activity>,
+    job: &Job,
+    chunk_cost: u64,
 ) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
     let mut diags: Vec<Diagnostic> = Vec::new();
     let design = &snap.design;
@@ -480,17 +252,12 @@ pub fn propagate(
 
     // The defaults.
     let res = timer.resolved();
-    let mut min_period = f64::INFINITY;
-    for c in &res.clocks {
-        if c.period.is_finite() && c.period > 0.0 {
-            min_period = min_period.min(c.period);
-        } else if c.generated.is_none() {
-            diags.push(Diagnostic::new(
-                CLOCK_PERIOD,
-                format!("clock {} has the period {} ps", c.name, c.period),
-            ));
-        }
-    }
+    let min_period = min_period(
+        res.clocks
+            .iter()
+            .map(|c| (c.name.as_str(), c.period, c.generated.is_some())),
+        &mut diags,
+    );
     let in_density = if min_period.is_finite() {
         knobs.input_activity * 1000.0 / min_period
     } else {
@@ -568,7 +335,7 @@ pub fn propagate(
     }
 
     // Clock sources: the net of each source vertex.
-    let mut clock_src: BTreeMap<u32, Activity> = BTreeMap::new();
+    let mut clock_src: BTreeMap<u32, (Activity, &str)> = BTreeMap::new();
     for &(v, id) in &res.clock_sources {
         let c = &res.clocks[id.0 as usize];
         let src = graph.vertex_src[v.0 as usize].0;
@@ -584,24 +351,39 @@ pub fn propagate(
         if n == NONE || !(c.period.is_finite() && c.period > 0.0) {
             continue;
         }
-        let duty = if c.edges.len() >= 2 {
-            ((c.edges[1] - c.edges[0]) / c.period).rem_euclid(1.0)
-        } else {
-            0.5
-        };
-        clock_src.entry(n).or_insert(Activity {
-            density: 2000.0 / c.period,
-            prob: if duty == 0.0 { 0.5 } else { duty },
-            source: ActivitySource::Clock,
-        });
+        let duty = duty(&c.name, &c.edges, c.period, &mut diags);
+        if let Some((_, first)) = clock_src.get(&n) {
+            diags.push(Diagnostic::new(
+                CLOCK_SHARED,
+                format!(
+                    "clocks {first} and {} have their source on one net: the activity of {first} \
+                     is used",
+                    c.name
+                ),
+            ));
+            continue;
+        }
+        clock_src.insert(
+            n,
+            (
+                Activity {
+                    density: 2000.0 / c.period,
+                    prob: duty,
+                    source: ActivitySource::Clock,
+                },
+                c.name.as_str(),
+            ),
+        );
     }
     let members = &timer.clock_net().members;
 
     // Kind, function and inputs of every net, one net at a time in parallel.
-    let model0 = Model {
+    let mut model = Model {
         class: Vec::new(),
         masters,
         pins,
+        regs: Vec::new(),
+        default_prob: knobs.input_duty,
     };
     let classify = |n: usize| -> Class {
         let dv = graph.nets.driver[n];
@@ -610,9 +392,9 @@ pub fn propagate(
             is_clock: dv != NONE && members.contains(VertexId(dv)),
             why: 0,
             unconnected: 0,
-            fan_in: 0,
             inst: NONE,
             lc: NONE,
+            reg: NONE,
             pin: 0,
             act: default,
         };
@@ -630,7 +412,7 @@ pub fn propagate(
             };
             return c;
         }
-        if let Some(a) = clock_src.get(&id(n)) {
+        if let Some((a, _)) = clock_src.get(&id(n)) {
             c.kind = Kind::Fixed;
             c.act = *a;
             return c;
@@ -654,7 +436,7 @@ pub fn propagate(
         c.inst = design.pins.inst.get(src).raw();
         c.lc = lc.raw();
         c.pin = info.pin;
-        let master = &model0.masters[lc.raw() as usize];
+        let master = &model.masters[lc.raw() as usize];
         if master.gate.as_ref().is_some_and(|gr| gr.out == info.pin) {
             c.kind = Kind::Gate;
             return c;
@@ -670,195 +452,188 @@ pub fn propagate(
             }
             PinFn::Table(t) => t,
         };
-        if master.seq_bad {
-            c.why = 1;
-            return c;
+        match master.bad {
+            Some(SeqBad::Missing(_)) => {
+                c.why = 3;
+                return c;
+            }
+            Some(SeqBad::TooLarge(_)) => {
+                c.why = 4;
+                return c;
+            }
+            None => {}
         }
         c.kind = if master.seq.is_some() {
             Kind::Seq
         } else {
             Kind::Comb
         };
-        for v in table.vars() {
-            if let FnVar::Pin(k) = *v {
-                if model0.net_of(c.inst, k) == NONE {
+        if c.kind == Kind::Comb {
+            for v in table.vars() {
+                if let FnVar::Pin(k) = *v
+                    && model.net_of(c.inst, k) == NONE
+                {
                     c.unconnected += 1;
-                } else if c.kind == Kind::Comb {
-                    c.fan_in += 1;
                 }
             }
         }
         c
     };
-    let class: Vec<Class> = sc_kernel::map_range(n_nets, classify);
-    let mut model = model0;
-    model.class = class;
+    model.class = sc_kernel::map_range(n_nets, classify);
     job.check()?;
 
-    // The order: a combinational output waits for the nets its function reads.
-    let offsets = sc_kernel::row_offsets(n_nets, |n| u32::from(model.class[n].fan_in))
-        .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has too many cell inputs"))?;
-    let arcs: Vec<(u32, u32)> = sc_kernel::fill_rows(&offsets, (0, 0), |n, row| {
-        let c = &model.class[n];
-        if c.fan_in == 0 {
-            return;
-        }
-        let t = model.table(c);
-        let mut k = 0;
-        for v in t.vars() {
-            if let FnVar::Pin(p) = *v {
-                let inn = model.net_of(c.inst, p);
-                if inn != NONE {
-                    row[k] = (inn, id(n));
-                    k += 1;
-                }
-            }
-        }
-    });
-    let succ = sc_kernel::csr_from_pairs(n_nets, &arcs)?;
-    drop(arcs);
-    job.check()?;
-    let mut lv = levels(n_nets, &succ, || job.check())?;
-    drop(succ);
-    // The nets on or behind a loop, which the waves do not reach.
-    let loops: Vec<u32> = sc_kernel::compact(n_nets, |n| lv.level[n] == u32::MAX);
-    // A net whose activity is set before the run does not change: it is not in a wave, so a
-    // pass does not copy it.
-    let steady = |n: usize| matches!(model.class[n].kind, Kind::Fixed | Kind::Default);
-    let n_steady = sc_kernel::compact(n_nets, steady).len();
-    lv.level = sc_kernel::map_range(n_nets, |n| if steady(n) { u32::MAX } else { lv.level[n] });
-    lv.waves[0] -= u32::try_from(n_steady).unwrap_or(u32::MAX);
-    let waves = Waves::new(&lv);
-    let looped = loops.len();
-
-    // The passes.
-    let needs_passes = model
-        .class
-        .iter()
-        .any(|c| matches!(c.kind, Kind::Seq | Kind::Gate));
-    let max_passes = usize::try_from(knobs.max_passes).unwrap_or(1).max(1);
-    let dscale = in_density.max(1e-9);
-    let mut st = State {
-        acts: model.class.iter().map(|c| c.act).collect(),
-        change: 0.0,
-    };
-    let mut passes = 0;
-    let mut settled = false;
-    while passes < max_passes {
-        passes += 1;
-        st.change = 0.0;
-        run_waves(
-            &waves,
-            &mut st,
-            sc_kernel::TASK_COST,
-            |_, v| model.cost(v),
-            |s, chunk| -> Vec<Activity> {
-                chunk.iter().map(|&n| eval(&model, &s.acts, n)).collect()
-            },
-            |s, chunk, out| {
-                for (&n, a) in chunk.iter().zip(out) {
-                    let c = change(&s.acts[n as usize], &a, dscale);
-                    if c > s.change {
-                        s.change = c;
-                    }
-                    s.acts[n as usize] = a;
-                }
-            },
-        );
-        job.check()?;
-        if !needs_passes || st.change <= TOLERANCE {
-            settled = true;
-            break;
+    // The next-state function of every register output, with one level of its own loop
+    // composed in. A register whose function does not fit the tables is a net of the default.
+    let seq_nets = sc_kernel::compact(n_nets, |n| model.class[n].kind == Kind::Seq);
+    let built: Vec<Option<RegFn>> =
+        sc_kernel::map_range(seq_nets.len(), |i| model.build_reg(seq_nets[i]));
+    for (&n, r) in seq_nets.iter().zip(built) {
+        if let Some(r) = r {
+            model.class[n as usize].reg = id(model.regs.len());
+            model.regs.push(r);
+        } else {
+            let c = &mut model.class[n as usize];
+            c.kind = Kind::Default;
+            c.why = 4;
         }
     }
-    if !settled {
+    drop(seq_nets);
+    job.check()?;
+
+    // The order. The forward arcs (reads of the same cycle) give the levels, and the nets on or
+    // behind a loop of them, which have no order. Then all arcs give the components and the
+    // condensation. A net whose activity is set before the run is not part of the graph.
+    let steady = |n: u32| matches!(model.class[n as usize].kind, Kind::Fixed | Kind::Default);
+    let forward = arcs(&model, n_nets, |s, d, back| {
+        (!back && !steady(s)).then_some((s, d))
+    })?;
+    let succ = sc_kernel::csr_from_pairs(n_nets, &forward)?;
+    drop(forward);
+    job.check()?;
+    let fwd = levels(n_nets, &succ, || job.check())?;
+    drop(succ);
+    // The nets on or behind a loop, which the levels do not reach.
+    let loops: Vec<u32> = sc_kernel::compact(n_nets, |n| fwd.level[n] == u32::MAX);
+    let all = arcs(&model, n_nets, |s, d, _| {
+        (!steady(s) && fwd.level[s as usize] != u32::MAX && fwd.level[d as usize] != u32::MAX)
+            .then_some((s, d))
+    })?;
+    let succ = sc_kernel::csr_from_pairs(n_nets, &all)?;
+    job.check()?;
+    let cyc = cyclic_components(n_nets, &succ, || job.check())?;
+    drop(succ);
+    // Members in the order of their forward levels, where each sweep evaluates them.
+    let mut members: Vec<Vec<u32>> = sc_kernel::map_range(cyc.comps.len(), |c| {
+        let mut v = cyc.comps[c].clone();
+        v.sort_unstable_by_key(|&n| (fwd.level[n as usize], n));
+        v
+    });
+    let comp = cyc.comp;
+    // Serial, the size of the cyclic nets.
+    let mut pos = vec![0_u32; n_nets];
+    for m in &members {
+        for (i, &n) in m.iter().enumerate() {
+            pos[n as usize] = id(i);
+        }
+    }
+    let cost: Vec<u32> = sc_kernel::map_range(members.len(), |c| {
+        members[c]
+            .iter()
+            .fold(0_u32, |s, &n| s.saturating_add(model.cost(n)))
+            .saturating_mul(SWEEPS_GUESS)
+    });
+    let rep = |n: u32| -> u32 {
+        let c = comp[n as usize];
+        if c == NONE { n } else { members[c as usize][0] }
+    };
+    // The condensation: an arc of the graph between two items, a net on no cycle or a component
+    // represented by its first member.
+    let between = sc_kernel::compact(all.len(), |i| rep(all[i].0) != rep(all[i].1));
+    let quotient: Vec<(u32, u32)> = sc_kernel::map_range(between.len(), |i| {
+        let (s, d) = all[between[i] as usize];
+        (rep(s), rep(d))
+    });
+    drop(between);
+    drop(all);
+    let qsucc = sc_kernel::csr_from_pairs(n_nets, &quotient)?;
+    drop(quotient);
+    let mut lv = levels(n_nets, &qsucc, || job.check())?;
+    drop(qsucc);
+    // Items: the nets that are not fixed, not on or behind a loop and not the later members of
+    // a component. The others have no arc and sit in wave 0, which they leave.
+    let item = |n: usize| {
+        !steady(id(n)) && fwd.level[n] != u32::MAX && (comp[n] == NONE || rep(id(n)) == id(n))
+    };
+    let n_other = n_nets - sc_kernel::compact(n_nets, item).len();
+    lv.level = sc_kernel::map_range(n_nets, |n| if item(n) { lv.level[n] } else { u32::MAX });
+    if let Some(w0) = lv.waves.first_mut() {
+        *w0 -= u32::try_from(n_other).unwrap_or(u32::MAX);
+    }
+    let waves = Waves::new(&lv);
+    drop(lv);
+    let comps = Comps {
+        comp,
+        members: std::mem::take(&mut members),
+        pos,
+        cost,
+        fwd: fwd.level,
+    };
+
+    // The solution.
+    let params = Params {
+        max_sweeps: usize::try_from(knobs.max_passes).unwrap_or(1).max(1),
+        dscale: in_density.max(1e-9),
+        chunk_cost,
+    };
+    let acts0: Vec<Activity> = model.class.iter().map(|c| c.act).collect();
+    let solved = solve(&model, &comps, &waves, acts0, &params, job);
+    job.check()?;
+    drop(waves);
+    if let Some((residual, size, sweeps)) = solved.worst {
         diags.push(Diagnostic::new(
             NOT_SETTLED,
             format!(
-                "the activities of register outputs still changed by {:.4} after {passes} \
-                 passes (power.max_passes)",
-                st.change
+                "{} of {} components of nets with register feedback did not settle in {} sweeps \
+                 (power.max_passes); the worst has {size} nets and an estimated error of \
+                 {residual:.4} after {sweeps} sweeps",
+                solved.stats.unsettled, solved.stats.components, params.max_sweeps
             ),
         ));
     }
-    let mut acts = st.acts;
+    let acts = solved.acts;
 
-    // Nets on a loop have no value from the passes.
-    if looped > 0 {
-        for &n in &loops {
-            acts[n as usize] = default;
-        }
+    // Nets on a loop keep the default activity.
+    if !loops.is_empty() {
         diags.push(Diagnostic::new(
             LOOP,
             format!(
-                "{looped} nets are on a combinational loop or behind one and take the default \
-                 activity"
-            ),
-        ));
-    }
-    let mut no_function = Tally::default();
-    let mut too_many = Tally::default();
-    let mut unconnected = 0_u64;
-    for (a, c) in acts.iter_mut().zip(&model.class) {
-        if c.kind == Kind::Default || (c.kind == Kind::Fixed && a.source == ActivitySource::Default)
-        {
-            a.source = ActivitySource::Default;
-        }
-        unconnected += u64::from(c.unconnected);
-        let name = || model.masters[c.lc as usize].name.as_str();
-        match c.why {
-            1 => no_function.add(name()),
-            2 => too_many.add(name()),
-            _ => {}
-        }
-    }
-    if no_function.n > 0 {
-        diags.push(Diagnostic::new(
-            NO_FUNCTION,
-            format!(
-                "{} output nets of cells without a function (first: {}) take the default \
+                "{} nets are on a combinational loop or behind one and take the default \
                  activity",
-                no_function.n,
-                no_function.first.unwrap_or_default()
+                loops.len()
             ),
         ));
     }
-    if too_many.n > 0 {
-        diags.push(Diagnostic::new(
-            TOO_MANY_VARS,
-            format!(
-                "{} output nets of cells with a function of more than {MAX_VARS} variables \
-                 (first: {}) take the default activity",
-                too_many.n,
-                too_many.first.unwrap_or_default()
-            ),
-        ));
-    }
-    if unconnected > 0 {
-        diags.push(Diagnostic::new(
-            UNCONNECTED,
-            format!(
-                "{unconnected} function inputs of cells are not connected: probability 0.5, \
-                 density 0"
-            ),
-        ));
-    }
+    drop(loops);
+    let notes = tally(&model, &acts);
+    diags.extend(notes.diagnostics());
     let net_flat = sc_kernel::map_range(design.nets.len() as usize, |i| {
         timer.graph_net(NetId::new(id(i))).unwrap_or(NONE)
     });
     let out = Activities {
         flat: acts,
         net_flat,
+        solve: solved.stats,
     };
     let by = out.count();
     let total = out.flat.len().max(1);
+    let st = out.solve;
     diags.push(Diagnostic::new(
         DEFAULTED,
         format!(
             "{} of {} nets ({:.1} percent) take a default activity (power.input_activity {} per \
              cycle of the fastest clock = {:.4} toggles per ns, power.input_duty {}); by source: \
-             default {}, clock {}, propagated {}, user {}; {passes} pass(es); inputs are \
-             independent",
+             default {}, clock {}, propagated {}, user {}; {} evaluations, {} components with \
+             register feedback (largest {} nets, at most {} sweeps); inputs are independent",
             by[0],
             out.flat.len(),
             percent(by[0], total),
@@ -868,13 +643,99 @@ pub fn propagate(
             by[0],
             by[1],
             by[2],
-            by[3]
+            by[3],
+            st.evaluations,
+            st.components,
+            st.largest,
+            st.sweeps
         ),
     ));
     Ok((out, diags))
 }
 
-/// A count of nets with the name of the first cell, for one note.
+/// The duty of a clock from the first two edges of its waveform: 0.5 with `PWR0015` when there
+/// are fewer than two, or when they are a whole period apart (the constraints reader refuses
+/// both, so this is the check by itself).
+fn duty(name: &str, edges: &[f64], period: f64, diags: &mut Vec<Diagnostic>) -> f64 {
+    let [first, second, ..] = edges else {
+        diags.push(Diagnostic::new(
+            CLOCK_DUTY,
+            format!("clock {name} has fewer than two waveform edges: duty 0.5"),
+        ));
+        return 0.5;
+    };
+    let d = ((second - first) / period).rem_euclid(1.0);
+    if d == 0.0 {
+        diags.push(Diagnostic::new(
+            CLOCK_DUTY,
+            format!("clock {name} has its first two waveform edges a period apart: duty 0.5"),
+        ));
+        return 0.5;
+    }
+    d
+}
+
+/// The shortest period of the clocks `(name, period in ps, generated)`, infinite when none has
+/// one. `PWR0007` for a clock that is not generated and has no period.
+fn min_period<'a>(
+    clocks: impl Iterator<Item = (&'a str, f64, bool)>,
+    diags: &mut Vec<Diagnostic>,
+) -> f64 {
+    let mut min = f64::INFINITY;
+    for (name, period, generated) in clocks {
+        if period.is_finite() && period > 0.0 {
+            min = min.min(period);
+        } else if !generated {
+            diags.push(Diagnostic::new(
+                CLOCK_PERIOD,
+                format!("clock {name} has the period {period} ps"),
+            ));
+        }
+    }
+    min
+}
+
+/// The offsets of a table with `n` rows of `count(row)` items; `PWR0012` when the items do not
+/// fit `u32`.
+fn arc_offsets(n: usize, count: impl Fn(usize) -> u32 + Sync) -> Result<Vec<u32>, Diagnostic> {
+    sc_kernel::row_offsets(n, count).ok_or_else(|| {
+        Diagnostic::new(
+            TOO_MANY_INPUTS,
+            "the design has more cell inputs than the 32-bit offsets of the arc tables hold \
+             (4294967295)",
+        )
+    })
+}
+
+/// The arcs of the graph of the nets as `(from, to)` pairs, in the order of the net that reads:
+/// `map(from, to, back)` gives the pair, or `None` to leave the arc out.
+fn arcs(
+    model: &Model,
+    n_nets: usize,
+    map: impl Fn(u32, u32, bool) -> Option<(u32, u32)> + Sync,
+) -> Result<Vec<(u32, u32)>, Diagnostic> {
+    let offsets = arc_offsets(n_nets, |n| {
+        let mut k = 0_u32;
+        model.reads(id(n), |m, back| {
+            if map(m, id(n), back).is_some() {
+                k += 1;
+            }
+        });
+        k
+    })?;
+    Ok(sc_kernel::fill_rows(&offsets, (0, 0), |n, row| {
+        let mut k = 0;
+        model.reads(id(n), |m, back| {
+            if let Some(p) = map(m, id(n), back) {
+                row[k] = p;
+                k += 1;
+            }
+        });
+    }))
+}
+
+/// A count of nets with the name of the first cell, for one note. Combined in the order of the
+/// nets, so the first is the first of the design.
 #[derive(Default)]
 struct Tally {
     n: u64,
@@ -882,10 +743,340 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, cell: &str) {
+    fn add(&mut self, cell: impl FnOnce() -> String) {
         self.n += 1;
         if self.first.is_none() {
-            self.first = Some(cell.to_owned());
+            self.first = Some(cell());
         }
+    }
+
+    fn merge(mut self, other: Tally) -> Tally {
+        self.n += other.n;
+        if self.first.is_none() {
+            self.first = other.first;
+        }
+        self
+    }
+
+    fn first(&self) -> &str {
+        self.first.as_deref().unwrap_or_default()
+    }
+}
+
+/// What the nets say about the cells that give them an activity.
+#[derive(Default)]
+struct Notes {
+    no_function: Tally,
+    too_many: Tally,
+    seq: Tally,
+    test_default: Tally,
+    unconnected: u64,
+}
+
+impl Notes {
+    fn merge(self, o: Notes) -> Notes {
+        Notes {
+            no_function: self.no_function.merge(o.no_function),
+            too_many: self.too_many.merge(o.too_many),
+            seq: self.seq.merge(o.seq),
+            test_default: self.test_default.merge(o.test_default),
+            unconnected: self.unconnected + o.unconnected,
+        }
+    }
+
+    fn diagnostics(&self) -> Vec<Diagnostic> {
+        let mut d = Vec::new();
+        if self.no_function.n > 0 {
+            d.push(Diagnostic::new(
+                NO_FUNCTION,
+                format!(
+                    "{} output nets of cells without a function (first: {}) take the default \
+                     activity",
+                    self.no_function.n,
+                    self.no_function.first()
+                ),
+            ));
+        }
+        if self.too_many.n > 0 {
+            d.push(Diagnostic::new(
+                TOO_MANY_VARS,
+                format!(
+                    "{} output nets of cells with a function of more than {MAX_VARS} variables \
+                     (first: {}) take the default activity",
+                    self.too_many.n,
+                    self.too_many.first()
+                ),
+            ));
+        }
+        if self.seq.n > 0 {
+            d.push(Diagnostic::new(
+                NO_SEQ_FUNCTION,
+                format!(
+                    "{} output nets of registers or latches without a usable next-state or \
+                     clock function (first: {}) take the default activity",
+                    self.seq.n,
+                    self.seq.first()
+                ),
+            ));
+        }
+        if self.unconnected > 0 {
+            d.push(Diagnostic::new(
+                UNCONNECTED,
+                format!(
+                    "{} function inputs of cells are not connected: probability 0.5, density 0",
+                    self.unconnected
+                ),
+            ));
+        }
+        if self.test_default.n > 0 {
+            d.push(Diagnostic::new(
+                TEST_DEFAULT,
+                format!(
+                    "{} clock gates take the default activity on their test enable (first: {}): \
+                     the gated clock runs at least as often as that test enable is 1",
+                    self.test_default.n,
+                    self.test_default.first()
+                ),
+            ));
+        }
+        d
+    }
+}
+
+/// The notes of the design: a parallel reduction over the nets in a fixed tree, so the counts and
+/// the first cell of each note do not depend on the thread count.
+fn tally(model: &Model, acts: &[Activity]) -> Notes {
+    let ids: Vec<u32> = sc_kernel::map_range(model.class.len(), id);
+    let leaf = |chunk: &[u32]| -> Notes {
+        let mut t = Notes::default();
+        for &n in chunk {
+            let c = &model.class[n as usize];
+            t.unconnected += u64::from(c.unconnected);
+            if c.lc == NONE {
+                continue;
+            }
+            let m = &model.masters[c.lc as usize];
+            match c.why {
+                1 => t.no_function.add(|| m.name.clone()),
+                2 => t.too_many.add(|| format!("{}, output function", m.name)),
+                4 => t.too_many.add(|| {
+                    let which = match m.bad {
+                        Some(SeqBad::TooLarge(w) | SeqBad::Missing(w)) => w,
+                        None => "next_state",
+                    };
+                    format!("{}, {which}", m.name)
+                }),
+                3 => t.seq.add(|| {
+                    let which = match m.bad {
+                        Some(SeqBad::Missing(w) | SeqBad::TooLarge(w)) => w,
+                        None => "next_state",
+                    };
+                    format!("{}, no {which}", m.name)
+                }),
+                _ => {}
+            }
+            if c.kind == Kind::Gate {
+                let test = m.gate.as_ref().and_then(|g| g.test);
+                let net = test.map_or(NONE, |p| model.net_of(c.inst, p));
+                if net != NONE && acts[net as usize].source == ActivitySource::Default {
+                    t.test_default.add(|| m.name.clone());
+                }
+            }
+        }
+        t
+    };
+    sc_kernel::tree_reduce(&ids, sc_kernel::GRAIN, leaf, Notes::merge).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::*;
+    use sc_db::Csr;
+    use sc_db::library::{Aig, Function, SeqKind, Sequential};
+
+    use crate::rules::Class;
+
+    fn big() -> Function {
+        let n: u16 = 13;
+        Function::Aig(Aig {
+            vars: (0..n).map(FnVar::Pin).collect(),
+            ands: vec![[2, 4]],
+            output: 2 * (u32::from(n) + 1),
+        })
+    }
+
+    fn d() -> Function {
+        Function::TruthTable {
+            vars: vec![FnVar::Pin(0)],
+            bits: 0b10,
+        }
+    }
+
+    fn seq(next: Option<Function>, clk: Option<Function>) -> Sequential {
+        Sequential {
+            kind: SeqKind::Flop,
+            clocked_on: clk,
+            next_state: next,
+            clear: None,
+            preset: None,
+            clocked_on_also: None,
+            clock_gate: None,
+        }
+    }
+
+    /// The register that has a function missing or too large, by which one.
+    #[test]
+    fn a_register_function_that_is_missing_or_too_large_is_named() {
+        let q = Function::TruthTable {
+            vars: vec![FnVar::State(0)],
+            bits: 0b10,
+        };
+        let rec = |s: Sequential| MasterRec::build("flop", &[Some(&q)], Some(&s));
+        assert!(rec(seq(Some(d()), Some(d()))).bad.is_none());
+        assert_eq!(
+            rec(seq(None, Some(d()))).bad,
+            Some(SeqBad::Missing("next_state"))
+        );
+        assert_eq!(
+            rec(seq(Some(d()), None)).bad,
+            Some(SeqBad::Missing("clocked_on"))
+        );
+        assert_eq!(
+            rec(seq(Some(big()), Some(d()))).bad,
+            Some(SeqBad::TooLarge("next_state"))
+        );
+        assert_eq!(
+            rec(seq(Some(d()), Some(big()))).bad,
+            Some(SeqBad::TooLarge("clocked_on"))
+        );
+    }
+
+    fn model_of(rec: MasterRec, why: u8) -> Model {
+        let act = Activity {
+            density: 0.0,
+            prob: 0.5,
+            source: ActivitySource::Default,
+        };
+        Model {
+            class: vec![Class {
+                kind: Kind::Default,
+                is_clock: false,
+                why,
+                unconnected: 0,
+                inst: 0,
+                lc: 0,
+                reg: NONE,
+                pin: 0,
+                act,
+            }],
+            masters: vec![rec],
+            pins: Csr::default(),
+            regs: Vec::new(),
+            default_prob: 0.5,
+        }
+    }
+
+    /// The notes name the code, the count, the cell and the function of each cause.
+    #[test]
+    fn the_notes_of_a_register_name_the_cell_and_the_function() {
+        let q = Function::TruthTable {
+            vars: vec![FnVar::State(0)],
+            bits: 0b10,
+        };
+        let acts = vec![Activity {
+            density: 0.0,
+            prob: 0.5,
+            source: ActivitySource::Default,
+        }];
+        let rec =
+            |s: Sequential| MasterRec::build("sky130_fd_sc_hd__dfxtp_1", &[Some(&q)], Some(&s));
+        // A missing clock function: `PWR0013`.
+        let m = model_of(rec(seq(Some(d()), None)), 3);
+        let d3 = tally(&m, &acts).diagnostics();
+        assert_eq!(d3.len(), 1);
+        assert_eq!(d3[0].code(), NO_SEQ_FUNCTION);
+        assert!(
+            d3[0].message.starts_with("1 output nets")
+                && d3[0]
+                    .message
+                    .contains("(first: sky130_fd_sc_hd__dfxtp_1, no clocked_on)"),
+            "{}",
+            d3[0].message
+        );
+        // A next state of 13 variables is a function that is too large: `PWR0003`.
+        let m = model_of(rec(seq(Some(big()), Some(d()))), 4);
+        let d4 = tally(&m, &acts).diagnostics();
+        assert_eq!(d4.len(), 1);
+        assert_eq!(d4[0].code(), TOO_MANY_VARS);
+        assert!(
+            d4[0].message.contains("more than 12 variables")
+                && d4[0]
+                    .message
+                    .contains("(first: sky130_fd_sc_hd__dfxtp_1, next_state)"),
+            "{}",
+            d4[0].message
+        );
+        // `PWR0002` is for an output without a function and keeps its meaning.
+        let m = model_of(rec(seq(Some(d()), Some(d()))), 1);
+        let d1 = tally(&m, &acts).diagnostics();
+        assert_eq!(d1[0].code(), NO_FUNCTION);
+    }
+
+    /// Cell inputs that do not fit the offsets are `PWR0012`, not `PWR0011`.
+    #[test]
+    fn more_cell_inputs_than_the_offsets_hold_is_its_own_error() {
+        assert_eq!(arc_offsets(3, |_| 5).unwrap(), vec![0, 5, 10, 15]);
+        let e = arc_offsets(3, |_| u32::MAX).unwrap_err();
+        assert_eq!(e.code(), TOO_MANY_INPUTS);
+        assert!(e.message.contains("more cell inputs"), "{}", e.message);
+        assert_ne!(e.code(), NO_LIBRARY);
+    }
+
+    /// A waveform without a duty takes 0.5 and a note names the clock; a waveform with one keeps
+    /// it.
+    #[test]
+    fn a_waveform_without_a_duty_is_a_note() {
+        let mut diags = Vec::new();
+        assert!((duty("c", &[0.0, 2500.0], 10_000.0, &mut diags) - 0.25).abs() < 1e-12);
+        assert_eq!(diags.len(), 0);
+        assert!((duty("one", &[0.0], 10_000.0, &mut diags) - 0.5).abs() < 1e-12);
+        assert!((duty("span", &[0.0, 10_000.0], 10_000.0, &mut diags) - 0.5).abs() < 1e-12);
+        assert_eq!(diags.len(), 2);
+        assert!(diags.iter().all(|d| d.code() == CLOCK_DUTY));
+        assert_eq!(
+            diags[0].message,
+            "clock one has fewer than two waveform edges: duty 0.5"
+        );
+        assert_eq!(
+            diags[1].message,
+            "clock span has its first two waveform edges a period apart: duty 0.5"
+        );
+    }
+
+    /// A clock without a period is `PWR0007` with its name (the timer rejects one before, so
+    /// this is the check by itself); a generated clock has no period of its own and is skipped.
+    #[test]
+    fn a_clock_without_a_period_is_a_warning() {
+        let mut diags = Vec::new();
+        let m = min_period(
+            [
+                ("a", 10_000.0, false),
+                ("b", f64::NAN, false),
+                ("g", 0.0, true),
+                ("c", 4_000.0, false),
+                ("z", -1.0, false),
+            ]
+            .into_iter(),
+            &mut diags,
+        );
+        assert!((m - 4_000.0).abs() < 1e-9);
+        assert_eq!(diags.len(), 2);
+        assert!(diags.iter().all(|d| d.code() == CLOCK_PERIOD));
+        assert_eq!(diags[0].message, "clock b has the period NaN ps");
+        assert_eq!(diags[1].message, "clock z has the period -1 ps");
+        let mut diags = Vec::new();
+        assert!(min_period(std::iter::empty(), &mut diags).is_infinite());
+        assert_eq!(diags.len(), 0);
     }
 }

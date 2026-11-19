@@ -12,10 +12,7 @@
 //! The inputs of a net are not independent in a real design (reconvergent fan-out); the report
 //! states the assumption.
 
-use sc_api::diag::Diagnostic;
 use sc_db::library::{FnVar, Function};
-
-use crate::codes::TOO_MANY_VARS;
 
 /// The most variables of a function the method evaluates (a truth table of `2^12` bits).
 pub const MAX_VARS: usize = 12;
@@ -39,33 +36,45 @@ pub struct Table {
 }
 
 impl Table {
-    /// The truth table of `f`.
-    ///
-    /// # Errors
-    /// `PWR0003` when `f` has more than [`MAX_VARS`] variables.
-    pub fn of(f: &Function) -> Result<Table, Diagnostic> {
+    /// The truth table of `f`, `None` when `f` has more than [`MAX_VARS`] variables (the caller
+    /// raises `PWR0003`, which names the cell).
+    #[must_use]
+    pub fn of(f: &Function) -> Option<Table> {
         match f {
             Function::TruthTable { vars, bits } => {
-                check_vars(vars)?;
+                if vars.len() > MAX_VARS {
+                    return None;
+                }
                 let rows = 1_usize << vars.len();
                 let mask = if rows >= 64 {
                     u64::MAX
                 } else {
                     (1_u64 << rows) - 1
                 };
-                Ok(Table {
+                Some(Table {
                     vars: vars.clone(),
                     words: vec![bits & mask],
                 })
             }
             Function::Aig(a) => {
-                check_vars(&a.vars)?;
-                Ok(Table {
+                if a.vars.len() > MAX_VARS {
+                    return None;
+                }
+                Some(Table {
                     vars: a.vars.clone(),
                     words: aig_words(a),
                 })
             }
         }
+    }
+
+    /// A table from its variables and rows (`2^n` bits in words of 64, row `r` is bit `r % 64`
+    /// of word `r / 64`).
+    pub(crate) fn from_parts(vars: Vec<FnVar>, words: Vec<u64>) -> Table {
+        debug_assert!(
+            vars.len() <= MAX_VARS && words.len() == (1_usize << vars.len()).div_ceil(64)
+        );
+        Table { vars, words }
     }
 
     /// The variables, in the order of the probability and density slices.
@@ -74,7 +83,7 @@ impl Table {
         &self.vars
     }
 
-    fn bit(&self, r: usize) -> bool {
+    pub(crate) fn bit(&self, r: usize) -> bool {
         self.words[r / 64] >> (r % 64) & 1 == 1
     }
 
@@ -111,20 +120,28 @@ impl Table {
         }
         total
     }
-}
 
-fn check_vars(vars: &[FnVar]) -> Result<(), Diagnostic> {
-    if vars.len() > MAX_VARS {
-        return Err(Diagnostic::new(
-            TOO_MANY_VARS,
-            format!(
-                "a function of {} variables is more than the {MAX_VARS} the activity method \
-                 evaluates",
-                vars.len()
-            ),
-        ));
+    /// The probability, over the other variables, that the output is 1 with variable `state`
+    /// at 0 and 0 with it at 1: an input assignment for which a register whose stored state
+    /// is that variable toggles by itself. The probability of variable `state` is not read.
+    ///
+    /// # Panics
+    /// When `p` has fewer entries than the function has variables.
+    #[must_use]
+    pub(crate) fn flips(&self, state: usize, p: &[f64]) -> f64 {
+        let n = self.vars.len();
+        let bit = 1_usize << state;
+        with_weights(n, |w| {
+            weights(n, p, Some(state), w);
+            let mut s = 0.0;
+            for (r, &wr) in w.iter().enumerate() {
+                if r & bit == 0 && self.bit(r) && !self.bit(r | bit) {
+                    s += wr;
+                }
+            }
+            s
+        })
     }
-    Ok(())
 }
 
 /// The truth table words of an and-inverter graph of at most [`MAX_VARS`] variables.
@@ -222,25 +239,23 @@ fn sum_rows(t: &Table, w: &[f64], diff: Option<usize>) -> f64 {
 }
 
 /// The probability that the output of `f` is 1, for the input probabilities `p`, one per
-/// variable of `f` in the order of its variable list.
-///
-/// # Errors
-/// `PWR0003` for a function of more than [`MAX_VARS`] variables.
+/// variable of `f` in the order of its variable list. `None` for a function of more than
+/// [`MAX_VARS`] variables.
 ///
 /// # Panics
 /// When `p` has fewer entries than `f` has variables.
-pub fn signal_prob(f: &Function, p: &[f64]) -> Result<f64, Diagnostic> {
-    Ok(Table::of(f)?.prob(p))
+#[must_use]
+pub fn signal_prob(f: &Function, p: &[f64]) -> Option<f64> {
+    Some(Table::of(f)?.prob(p))
 }
 
 /// The transition density in toggles per time unit of `d`, of the output of `f`: the sum over
 /// the inputs of the probability of the Boolean difference times the density of the input.
-///
-/// # Errors
-/// `PWR0003` for a function of more than [`MAX_VARS`] variables.
+/// `None` for a function of more than [`MAX_VARS`] variables.
 ///
 /// # Panics
 /// When `p` or `d` has fewer entries than `f` has variables.
-pub fn transition_density(f: &Function, p: &[f64], d: &[f64]) -> Result<f64, Diagnostic> {
-    Ok(Table::of(f)?.density(p, d))
+#[must_use]
+pub fn transition_density(f: &Function, p: &[f64], d: &[f64]) -> Option<f64> {
+    Some(Table::of(f)?.density(p, d))
 }

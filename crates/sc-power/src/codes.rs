@@ -8,7 +8,7 @@ pub const DEFAULTED: Code = Code::note("PWR0001");
 pub const NO_FUNCTION: Code = Code::warning("PWR0002");
 /// A cell function has more variables than the method evaluates.
 pub const TOO_MANY_VARS: Code = Code::warning("PWR0003");
-/// The register activities did not settle.
+/// The activities of a component of nets with register feedback did not settle.
 pub const NOT_SETTLED: Code = Code::warning("PWR0004");
 /// Nets on a combinational loop.
 pub const LOOP: Code = Code::warning("PWR0005");
@@ -24,6 +24,16 @@ pub const BAD_ACTIVITY: Code = Code::error("PWR0009");
 pub const UNKNOWN_NET: Code = Code::error("PWR0010");
 /// The design has no library set.
 pub const NO_LIBRARY: Code = Code::error("PWR0011");
+/// The design has more cell inputs than the arc tables hold.
+pub const TOO_MANY_INPUTS: Code = Code::error("PWR0012");
+/// A register or latch has no next-state or clock function.
+pub const NO_SEQ_FUNCTION: Code = Code::warning("PWR0013");
+/// A clock gate takes the default activity on its test enable.
+pub const TEST_DEFAULT: Code = Code::note("PWR0014");
+/// A clock has no duty in its waveform.
+pub const CLOCK_DUTY: Code = Code::note("PWR0015");
+/// Two clocks have their source on one net.
+pub const CLOCK_SHARED: Code = Code::note("PWR0016");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -48,19 +58,24 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TOO_MANY_VARS,
         summary: "Cell function too large for the activity method",
-        explanation: "The logic function of a cell output has more variables than the method \
-                      evaluates exactly (12). The probability and the transition density need \
-                      the function as a truth table, which grows with 2 to the power of the \
+        explanation: "The logic function of a cell output, or the next-state or clock function \
+                      of a register or latch, has more variables than the method evaluates \
+                      exactly (12). The probability and the transition density need the \
+                      function as a truth table, which grows with 2 to the power of the \
                       variables. The net takes the default activity of an input port. The \
-                      message names the variables and the limit. Severity: warning.",
+                      message gives the count, the first cell and the function. \
+                      Severity: warning.",
     },
     CodeInfo {
         code: NOT_SETTLED,
         summary: "Register activities did not settle",
-        explanation: "The probabilities and densities of register outputs, which depend on \
-                      their own fan-in, still changed by more than the tolerance after \
-                      `power.max_passes` passes. The last pass is kept. The message gives the \
-                      largest change. Severity: warning.",
+        explanation: "The probabilities and densities of the nets of a component with \
+                      register feedback still changed after `power.max_passes` sweeps, and \
+                      the estimate of the distance to the fixed point (the last change times \
+                      r / (1 - r) for the ratio r of the last two changes) is above the \
+                      tolerance. The last sweep is kept. The message gives the number of \
+                      components that did not settle and, for the worst, its size in nets, its \
+                      estimated error and its sweeps. Severity: warning.",
     },
     CodeInfo {
         code: LOOP,
@@ -110,6 +125,46 @@ pub const CODES: &[CodeInfo] = &[
                       unknown and no activity can be derived. Load the libraries first. \
                       Severity: error.",
     },
+    CodeInfo {
+        code: TOO_MANY_INPUTS,
+        summary: "Too many cell inputs",
+        explanation: "The reads of all cells of the design, which give the order of the \
+                      evaluation, are more than the 32-bit offsets of the arc tables hold \
+                      (4294967295). Split the design. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SEQ_FUNCTION,
+        summary: "Register without a usable function",
+        explanation: "A register or latch cell has no `next_state` or no `clocked_on` \
+                      function, so its output cannot be derived. The output nets take the \
+                      default activity of an input port. The message gives the count, the \
+                      first cell and the missing function. A function with too many variables \
+                      is `PWR0003`. Severity: warning.",
+    },
+    CodeInfo {
+        code: TEST_DEFAULT,
+        summary: "Clock gate with a default test enable",
+        explanation: "The test enable of an integrated clock gate is an input that takes the \
+                      default activity, with the probability `power.input_duty`, and the \
+                      gated clock runs whenever the enable or the test enable is 1, so it \
+                      runs at least that often whatever the enable is. Give the test enable a \
+                      user activity or a constant. The message gives the number of gates and \
+                      the first cell. Severity: note.",
+    },
+    CodeInfo {
+        code: CLOCK_DUTY,
+        summary: "Clock waveform without a duty",
+        explanation: "The waveform of a clock has fewer than two edges, or its first two \
+                      edges are a whole period apart, so no duty can be derived from it. The \
+                      clock takes the duty 0.5. The message names the clock. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: CLOCK_SHARED,
+        summary: "Two clocks on one source net",
+        explanation: "Two clocks have their source on the same net. The net has the \
+                      activity of the first clock. The message names both. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -128,6 +183,6 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        assert_eq!(CODES.len(), 11);
+        assert_eq!(CODES.len(), 16);
     }
 }

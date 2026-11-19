@@ -5,20 +5,23 @@
 Layer 3, see `xtask/layers.toml`; same layer as `sc-timing`, whose timer it reads. Owns the power analysis: the activity of every net (`activity.rs`, `prob.rs`), and later the power of every instance. The commands (`power.*`) are in `sc-app`, which registers the codes and knobs.
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel` and `sc-timing`. Never on `sc-app`.
-- `prob.rs`: `Table`, a truth table of at most 12 variables from a `Function` (a larger one is `PWR0003`), with the signal probability and the transition density for independent inputs (Najm 1993). `signal_prob` and `transition_density` are the public forms.
+- `prob.rs`: `Table`, a truth table of at most 12 variables from a `Function` (a larger one is `None`), with the signal probability and the transition density for independent inputs (Najm 1993). `signal_prob` and `transition_density` are the public forms and return `None` for a larger function; `propagate` raises `PWR0003`.
+- `rules.rs` (the model and the rule of each kind of net), `solve.rs` (components and sweeps).
 - `activity.rs`: `propagate` gives `Activities` (by net of the timing graph, and by design net through `Activities::get`) from the clocks of the mode of the timer, the defaults of `PowerKnobs`, user values and the cell functions. The rules for inputs, clocks, registers, latches and clock gates are in its module comment and on the design page.
 - Codes use the prefix `PWR`, in `codes.rs`. Knobs `power.*` in `knobs.rs`. `sc-app` registers both.
 - Test: `nix develop -c cargo nextest run -p sc-power`. The ignored tests in `tests/it/measure.rs` measure the cost (`SC_POWER_IBEX` is the folder of the plain netlist and SDC of `bench/reference/ibex-routed`).
 
 ## Invariants
 
-- Output is identical at any thread count: levels from `sc_kernel::levels`, passes with `sc_kernel::run_waves` cut by the cost of the cell functions, a chunk reads only earlier levels and the last pass, and no hash order reaches an output.
-- Serial parts: the append of each chunk (a copy of its values and the change check) and the users' values and clock sources (a few entries). The library records are made per library cell, not per net.
-- Memory: the arrays of the model are by net, vertex and instance, the activities are 24 bytes per net, and a chunk holds its output until its batch is appended (`4 * threads` chunks of `TASK_COST` cost units at most).
-- A register output is not the combinational function of its data: probability of the data, density at most the data density and at most `2 p (1 - p)` times the capture rate. A clock gate output is the clock density times the probability of the enable. Do not replace these by the combinational rule.
-- No silent defaults: a net that takes the default input activity is counted in the `PWR0001` note, an output without a usable function is `PWR0002` or `PWR0003`, loops are `PWR0005`.
+- Output is identical at any thread count. The order is the condensation of the graph of the nets (`solve.rs`): same-cycle reads are forward arcs, register data and next-state reads (and the enable of a gate that latches it) are back arcs. A read is of a value fixed before its level, chunk, wave or sweep; a back read inside a component is of the last sweep (Jacobi) and is tested against the stamps of finished sweeps only. No hash order reaches an output.
+- Serial parts: `sc_kernel::tarjan` on the trimmed core, the numbering of the members of the components, the append of each chunk, and the users' values and clock sources. Each is small beside the evaluation; a serial part that grows with the design is a bug.
+- Memory: arrays by net (`Class` 48 bytes, forward level, component, position, activity 24 bytes), per register its composed next-state table, and per component three arrays by its nets; a chunk holds its output until its batch is appended (`4 * threads` chunks of `TASK_COST` cost units at most, or one big component).
+- A register output is not the combinational function of its data. With a = P(next = 1 | q = 0) and b = P(next = 0 | q = 1): p = a / (a + b), changes per capture 2ab / (a + b), times the capture rate (half the clock density). Our own bound applies only when the register cannot toggle by itself. A latch and a clock gate have rules of their own (module comment of `activity.rs`). Do not replace these by the combinational rule.
+- A register that reads the component through its next state steps by the mean of the old and the new value; one that reads nothing of it is exact at once.
+- No silent defaults: a net that takes the default is counted in `PWR0001`; an output without a usable function is `PWR0002`, `PWR0003` or `PWR0013`; loops are `PWR0005`; an unsettled component is `PWR0004`; silent choices are notes (`PWR0014` to `PWR0016`).
 - Never read the OpenSTA source to copy it (GPL-3.0); the differences from its rules are recorded on the design page.
 
 ## Recurring mistakes
 
-- A pass that settles slowly is not a bug: counters ripple one bit per pass. `power.max_passes` and `PWR0004` are the limit; do not raise the tolerance to hide it.
+- Slow settling is not a bug: a pipeline of registers moves information one register per sweep. `power.max_passes` and `PWR0004` are the limit; do not raise the tolerance to hide it.
+- A stamp that a sweep overwrites while other chunks still read it makes the result depend on the batch size; the ring test in `tests/it/activity.rs` fails on it.

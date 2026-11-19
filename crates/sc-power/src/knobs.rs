@@ -9,9 +9,10 @@ sc_api::knobs! {
         /// The duty of an input port that has no value of its own: the probability that it is
         /// 1. The inputs are equiprobable, the assumption of the published methods.
         input_duty: f64 = 0.5, range(0.0, 1.0), literature("OpenSTA command reference, set_power_activity: default input duty 0.5; equiprobable inputs, Najm 1993 and Ghosh et al. 1992"), experimental, semantic;
-        /// The most passes over the design to settle the activities of register outputs, which
-        /// depend on their own fan-in. A pass that changes no probability and no density by more
-        /// than the tolerance (0.01) ends the run.
+        /// The most sweeps over one component of nets with register feedback to settle its
+        /// activities. The sweeps stop when no net is left to evaluate, or when the estimated
+        /// distance to the fixed point (the last change times r / (1 - r), for the ratio r of the
+        /// last two changes) is at most the tolerance (0.01).
         max_passes: i64 = 50, range(1, 1000), proposed, experimental, semantic;
     }
 }
