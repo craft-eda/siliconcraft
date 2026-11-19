@@ -748,3 +748,116 @@ fn a_wide_target_is_in_its_lowest_track_only() {
         5.0 * fr
     );
 }
+
+/// The terms of the net `a` of a world with a wire pair of one net, with the rows of the
+/// fixture rules looked up by `row(ctx, spacing)` for a wire of 0.14 um on metal 1.
+fn same_net_rows(rules: &Rules) -> impl Fn(Context, f64) -> sc_rcx_rules::Row + '_ {
+    let far = far_um(rules);
+    move |ctx, d| {
+        let d = if d < 0.0 { far } else { d };
+        rules.lookup(1, ctx, 0.14, d).unwrap()
+    }
+}
+
+#[test]
+fn a_same_net_neighbour_over_the_substrate_gives_fringe_to_its_lower_wire_only() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // `a1` (y = 0) and `a2` (y = 0.48 um) are of one net, 0.34 um apart; `b` is 0.34 um above
+    // `a2`. A same-net wire is a neighbour that takes the position (`TTTnoInNetCC = 0`,
+    // `extCC.cpp:107`), measured with the lower wire as source. Over the substrate
+    // (`OverSubRC_dist`, `extmeasure.cpp:2382-2386`) the source gets the fringe of the row and
+    // nothing else, the target nothing. `a1`: no neighbour below (the row of no neighbour),
+    // `a2` above it (fringe). `a2`: `a1` below (nothing), `b` above (fringe and coupling).
+    let [a, _] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(bare(a, M1, pt(0, 0), pt(10_000, 0))).unwrap();
+        t.add_seg(bare(a, M1, pt(0, 480), pt(10_000, 480))).unwrap();
+        t.add_seg(bare(b, M1, pt(0, 960), pt(10_000, 960))).unwrap();
+    });
+    let rules = rules();
+    let row = same_net_rows(&rules);
+    let over = Context::Over { below: 0 };
+    let (f, n) = (row(over, -1.0), row(over, 0.34));
+    let t = terms_of(&w, &rules, a);
+    let i = Group::Over0 as usize;
+    assert!(
+        close(t.fringe[i], 10.0 * (f.fringe + 2.0 * n.fringe)),
+        "{t:?}"
+    );
+    assert!(
+        close(t.coupling[i], 10.0 * (f.coupling + n.coupling)),
+        "{t:?}"
+    );
+}
+
+#[test]
+fn a_same_net_neighbour_in_a_context_gives_half_the_fringe_to_each_wire() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // As above, with an m2 wire of another net across all three wires at x = 4 um: over its
+    // 0.339 um the wires are under metal. `addRC` gives a same-net pair half the fringe of the
+    // row to each wire and no coupling (`extRCmodel.cpp:2527-2549`, `_sameNetFlag`,
+    // `extmeasure.cpp:2532`), so the pair has one fringe in all. `a1` has the half of `a2`
+    // above, `a2` the half of `a1` below.
+    let [a, _, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
+        t.add_seg(bare(a, M1, pt(0, 0), pt(10_000, 0))).unwrap();
+        t.add_seg(bare(a, M1, pt(0, 480), pt(10_000, 480))).unwrap();
+        t.add_seg(bare(b, M1, pt(0, 960), pt(10_000, 960))).unwrap();
+        t.add_seg(wire(c, M2, pt(4_000, -2_000), pt(4_000, 2_000), 140))
+            .unwrap();
+    });
+    let rules = rules();
+    let row = same_net_rows(&rules);
+    let over = Context::Over { below: 0 };
+    let under = Context::Under { above: 2 };
+    let (f, n) = (row(over, -1.0), row(over, 0.34));
+    let (fu, nu) = (row(under, -1.0), row(under, 0.34));
+    let t = terms_of(&w, &rules, a);
+    let (io, iu) = (Group::Over0 as usize, Group::Under as usize);
+    assert!(
+        close(t.fringe[io], 9.661 * (f.fringe + 2.0 * n.fringe)),
+        "{t:?}"
+    );
+    assert!(
+        close(t.coupling[io], 9.661 * (f.coupling + n.coupling)),
+        "{t:?}"
+    );
+    assert!(
+        close(t.fringe[iu], 0.339 * (fu.fringe + 2.0 * nu.fringe)),
+        "{t:?}"
+    );
+    assert!(
+        close(t.coupling[iu], 0.339 * (fu.coupling + nu.coupling)),
+        "{t:?}"
+    );
+}
+
+#[test]
+fn a_same_net_wire_across_the_wire_is_not_a_neighbour() {
+    // A vertical stub of the net on m1 at 0.23 um above the horizontal wire and not touching it
+    // is in the other direction, so not in the tracks of the wire: it pairs with nothing. The
+    // net has the capacitance of the wire alone plus that of the stub alone.
+    let total_of = |stub: bool, long: bool| {
+        let mut w = World::new();
+        let [a] = w.route(["a"], |t, [a]| {
+            if long {
+                t.add_seg(bare(a, M1, pt(0, 0), pt(10_000, 0))).unwrap();
+            }
+            if stub {
+                t.add_seg(bare(a, M1, pt(5_000, 300), pt(5_000, 2_000)))
+                    .unwrap();
+            }
+        });
+        total(rc_of(&run(&w, &rules(), &metal_of), a))
+    };
+    let (both, wire_only, stub_only) = (
+        total_of(true, true),
+        total_of(false, true),
+        total_of(true, false),
+    );
+    assert!(wire_only > 0.0 && stub_only > 0.0);
+    assert!(
+        close(both, wire_only + stub_only),
+        "{both} {wire_only} {stub_only}"
+    );
+}

@@ -78,7 +78,7 @@ fn a_neighbour_over_part_of_the_wire_cuts_it() {
 }
 
 #[test]
-fn wires_of_the_same_net_are_not_neighbours() {
+fn a_same_net_neighbour_takes_the_position_and_gives_the_fringe_to_the_lower_wire() {
     let mut w = World::new();
     let [a] = w.route(["a"], |t, [a]| {
         t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
@@ -87,7 +87,15 @@ fn wires_of_the_same_net_are_not_neighbours() {
             .unwrap();
     });
     let out = run(&w, &rules(), &metal_of);
-    assert!(close(total(rc_of(&out, a)), 2.0 * 10.14 * 2.0 * FAR));
+    // Each wire has no neighbour on its far side (`FAR`). On the sides that face each other,
+    // the lower wire has the fringe of the row at 0.34 um (the second term of `NEAR`) and the
+    // upper wire nothing, and neither has coupling.
+    let want = 10.14 * (2.0 * FAR + 0.013_380_1);
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{} {want}",
+        total(rc_of(&out, a))
+    );
 }
 
 #[test]

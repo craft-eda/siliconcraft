@@ -1,13 +1,15 @@
 //! The capacitance of the wire pieces of a net from the pattern tables.
 //!
-//! Each wire is cut where its neighbourhood changes: where the nearest wire of another net on
-//! its layer (on either side, within ten tracks of the layer) changes, or the metal below or
-//! above it. Each cut piece is looked up as
+//! Each wire is cut where its neighbourhood changes: where the nearest wire on its layer (on
+//! either side, within ten tracks of the layer, of any net, in the same direction when it is
+//! of the same net) changes, or the metal below or above it. Each cut piece is looked up as
 //! `Rules::lookup(metal, context, width, spacing)` once per side; a side with no neighbour
-//! within the largest spacing uses that spacing, which is the row the tables give for no
+//! in the window uses the largest spacing of the tables, which is the row the tables give for no
 //! neighbour. The capacitance of a piece is its length times the fringe and coupling of both
 //! sides (coupling is folded into ground), and half of it goes to each end node of the
-//! resistor piece it lies in.
+//! resistor piece it lies in. A neighbour of the same net has no coupling: in a context its
+//! row gives half its fringe to each of the two wires, over the substrate the whole fringe to
+//! the lower wire.
 //!
 //! The neighbours come from one R-tree per metal layer over all routed segments ([`Index`]),
 //! queried per wire with the envelope of its search window, so the work of a wire is its hits.
@@ -219,7 +221,24 @@ pub(crate) fn node_caps(
                 })
                 .unwrap_or((ctx, width_um));
             let len_um = f64::from(c.t1 - c.t0) / 1000.0;
-            let (lo, hi) = (per_um(low_ctx, low_w, c.low), per_um(ctx, width_um, c.high));
+            // A neighbour of the same net: in a context (metal above or below) the row gives half
+            // its fringe to each of the two wires and no coupling (`addRC`, `extRCmodel.cpp:2527-2549`,
+            // `_sameNetFlag`, `extmeasure.cpp:2532`); over the substrate (`OverSubRC_dist`,
+            // `extmeasure.cpp:2382-2386`) only the lower wire, the source of the pair, gets the
+            // fringe of the row, and no coupling.
+            let side = |ctx: Context, w: f64, spacing: Option<i64>, same: bool, source: bool| {
+                let (fr, cc) = per_um(ctx, w, spacing);
+                match (same, Group::of(ctx) == Some(Group::Over0), source) {
+                    (false, _, _) => (fr, cc),
+                    (true, false, _) => (0.5 * fr, 0.0),
+                    (true, true, true) => (fr, 0.0),
+                    (true, true, false) => (0.0, 0.0),
+                }
+            };
+            let (lo, hi) = (
+                side(low_ctx, low_w, c.low, c.low_same, false),
+                side(ctx, width_um, c.high, c.high_same, true),
+            );
             let total = len_um * (lo.0 + lo.1 + (hi.0 + hi.1));
             if let Some(g) = Group::of(low_ctx) {
                 terms.fringe[g as usize] += len_um * lo.0;
@@ -253,6 +272,9 @@ struct Cut {
     /// units, `None` for none within the largest spacing.
     low: Option<i64>,
     high: Option<i64>,
+    /// The nearest neighbour on the low side and on the high side is of the net of the wire.
+    low_same: bool,
+    high_same: bool,
     /// The neighbourhood and width of the nearest neighbour on the low side, which is the
     /// source of the pair (supply wiring included); `None` for none.
     low_ctx: Option<LowCtx>,
@@ -269,6 +291,8 @@ struct LowCtx {
 /// A neighbour on the low side: its width and the box it was found with.
 struct LowN {
     width: Dbu,
+    /// The neighbour is of the net of the wire.
+    same: bool,
     /// Its extent across the tracks, for the metal above and below it.
     own: (i64, i64),
 }
@@ -356,14 +380,18 @@ fn cut_wire(
     // `inThreshold` in `extCC.cpp:136`).
     let far = tech.layers[wire.layer.index()].window;
 
-    // Neighbours on the same layer: other nets, wholly on one side, within the window.
+    // Neighbours on the same layer: wholly on one side, within the window. A wire of the same
+    // net is a neighbour as any other (`TTTnoInNetCC = 0`, `extCC.cpp:107`); only one that runs
+    // in the same direction is, as the grid of a layer holds the wires of one direction.
     let mut low: Vec<(Dbu, Dbu, (i64, u32))> = Vec::new();
     let mut lows: Vec<LowN> = Vec::new();
     let mut high: Vec<(Dbu, Dbu, (i64, u32))> = Vec::new();
+    let mut highs: Vec<bool> = Vec::new();
     if let Some(Some(tree)) = index.trees.get(wire.layer.index()) {
         let q = window(horiz, along, (across.0 - far, across.1 + far));
         for s in tree.locate_in_envelope_intersecting(q) {
-            if s.net == net {
+            let same = s.net == net;
+            if same && (s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y) != horiz {
                 continue;
             }
             let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
@@ -378,13 +406,16 @@ fn cut_wire(
                     low.push((a0, a1, (spacing, idx)));
                     lows.push(LowN {
                         width: Dbu::try_from(i64::from(c1) - i64::from(c0)).unwrap_or(0),
+                        same,
                         own: (i64::from(c0), i64::from(c1)),
                     });
                 }
             } else if i64::from(c0) >= across.1 {
                 let spacing = i64::from(c0) - across.1;
                 if spacing < far {
-                    high.push((a0, a1, (spacing, 0)));
+                    let idx = u32::try_from(highs.len()).unwrap_or(u32::MAX);
+                    high.push((a0, a1, (spacing, idx)));
+                    highs.push(same);
                 }
             }
         }
@@ -393,7 +424,7 @@ fn cut_wire(
     // over its winning spans: one sweep over the ends of the neighbours finds them.
     let mut lbelow: Vec<(Dbu, Dbu, u8)> = Vec::new();
     let mut labove: Vec<(Dbu, Dbu, u8)> = Vec::new();
-    for (idx, (n0, n1)) in winning_spans(&low) {
+    for (idx, (n0, n1)) in winning_spans(&low, lows.len()) {
         let n = &lows[idx as usize];
         for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m != metal) {
             let key = if m < metal { u8::MAX - m } else { m };
@@ -458,13 +489,16 @@ fn cut_wire(
                 above: la,
                 width: lows[idx as usize].width,
             });
+            let nearest_high = high.at(t);
             Cut {
                 t0: t,
                 t1: w[1],
                 below: below.at(t).map_or(0, |k| u8::MAX - k),
                 above: above.at(t),
                 low: nearest.map(|k| k.0),
-                high: high.at(t).map(|k| k.0),
+                high: nearest_high.map(|k| k.0),
+                low_same: nearest.is_some_and(|(_, idx)| lows[idx as usize].same),
+                high_same: nearest_high.is_some_and(|(_, idx)| highs[idx as usize]),
                 low_ctx,
             }
         })
@@ -473,19 +507,27 @@ fn cut_wire(
 
 /// The spans on which each neighbour of `low` is the nearest (the least key), merged where
 /// they touch, by neighbour index in order of first position. `O(h log h)`.
-fn winning_spans(low: &[(Dbu, Dbu, (i64, u32))]) -> Vec<(u32, (Dbu, Dbu))> {
+fn winning_spans(low: &[(Dbu, Dbu, (i64, u32))], neighbours: usize) -> Vec<(u32, (Dbu, Dbu))> {
     let mut at: Vec<Dbu> = low.iter().flat_map(|&(a, b, _)| [a, b]).collect();
     at.sort_unstable();
     at.dedup();
     let mut sweep = Sweep::new(low.to_vec());
     let mut out: Vec<(u32, (Dbu, Dbu))> = Vec::new();
+    // The last span of each neighbour, by neighbour index: a constant-time lookup per window.
+    let mut last: Vec<Option<usize>> = vec![None; neighbours];
     for w in at.windows(2) {
         let Some((_, idx)) = sweep.at(w[0]) else {
             continue;
         };
-        match out.iter_mut().rev().find(|(i, _)| *i == idx) {
+        let prev = last.get(idx as usize).copied().flatten();
+        match prev.and_then(|p| out.get_mut(p)) {
             Some((_, span)) if span.1 == w[0] => span.1 = w[1],
-            _ => out.push((idx, (w[0], w[1]))),
+            _ => {
+                if let Some(l) = last.get_mut(idx as usize) {
+                    *l = Some(out.len());
+                }
+                out.push((idx, (w[0], w[1])));
+            }
         }
     }
     out
