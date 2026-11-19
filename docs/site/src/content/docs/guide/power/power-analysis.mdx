@@ -204,9 +204,11 @@ The nets that the file names take their measured density and probability and sho
 Read the report of `io.read_saif` as a ledger. Every entry of the file is in one class, and every net of the design, the nets of the modules below the top included, is annotated, joined to an annotated net, without an entry or with an entry that is not used. The counts add up, each class has its first names, and `list_out` writes every entry and net to a file. In the output above:
 
 - `PWR0031` lists the 11 entries that gave activity, by the rule that found their net: 8 by name, 2 by name once the escapes of the file were removed (`d\[0\]` is the net `d[0]`), and 1 `PORT` entry, the clock.
-- `PWR0033` names `u_sim_only`: the simulation has it and the netlist does not. A long list here usually means a wrong `scope`.
+- `PWR0033` names `u_sim_only`: the simulation has it and the netlist does not. A long list here usually means a wrong `scope`. A net that an `assign` joined to another is also here: the netlist keeps one of the two names, and a simulator writes both.
 - `PWR0054` and `PWR0053` come from the instance `b0`, a cell of the netlist, which the file lists with its pins. The input pin `A` is no net. The output pin `X` drives `r0`, which has its own entry with the same values, so it adds nothing.
 - `PWR0035` counts the 15 of 26 nets that have no entry. They take propagation from the annotated nets.
+
+Entries inside a cell, at any depth, are `PWR0034`: a gate-level simulation with the models of the library lists the nets inside each cell (`u1/base/Y`), and none of them is a net of the netlist. The nets `VDD` and `VSS` that a flow adds have a supply pin and no signal pin: they are supply nets (`PWR0064`), carry no activity and are not in the share.
 
 Check three things:
 
