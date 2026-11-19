@@ -125,7 +125,12 @@ fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::
     text.push('\n');
     for (net, t) in terms {
         let name = design.names.get(design.nets.name.get(net.raw()).raw());
+        // A bus bit is its bus name and its bit, as the SPEF names it: the bits of a bus share
+        // the name, and a comparison by name would keep one of them.
         let _ = write!(text, "{name}");
+        if let Some(bit) = design.nets.bit_of(*net) {
+            let _ = write!(text, "[{bit}]");
+        }
         for (i, g) in sc_extract::Group::ALL.iter().enumerate() {
             let _ = write!(text, "\t{}", t.fringe[i]);
             if *g != sc_extract::Group::Diag {
@@ -277,6 +282,27 @@ mod tests {
             sc_rcx_rules::SectionCounts::default(),
             Vec::new(),
         )
+    }
+
+    #[test]
+    fn the_bits_of_a_bus_are_written_with_their_bit() {
+        let mut db = sc_db::Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let a = t.add_net_bit("addr", Some(3), top).unwrap();
+        let b = t.add_net_bit("addr", Some(4), top).unwrap();
+        let c = t.add_net("clk", top).unwrap();
+        let _ = t.commit("nets");
+        let snap = db.snapshot();
+        let mut one = sc_extract::Terms::default();
+        one.fringe[0] = 1.5;
+        let text = terms_text(&snap.design, &[(a, one), (b, one), (c, one)]);
+        let names: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .map(|l| l.split('\t').next().unwrap())
+            .collect();
+        assert_eq!(names, ["addr[3]", "addr[4]", "clk"], "{text}");
     }
 
     #[test]
