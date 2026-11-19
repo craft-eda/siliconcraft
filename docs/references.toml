@@ -2905,6 +2905,11 @@ title = "Icarus Verilog"
 url = "https://steveicarus.github.io/iverilog/"
 note = "The Verilog simulator that runs the testbench of the random-input simulation, with the functional models of the cells."
 
+[verilator]
+title = "Verilator"
+url = "https://www.veripool.org/verilator/"
+note = "The Verilog simulator that runs the testbench of the SAIF check and writes the SAIF file that io.read_saif reads back."
+
 [nist-t-distribution]
 authors = ["NIST/SEMATECH"]
 title = "Critical values of the Student's t distribution"

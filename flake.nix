@@ -161,7 +161,9 @@
         });
         # The default shell plus the external references OpenSTA, OpenROAD, Yosys and
         # kepler-formal (a long build), which `cargo xtask bench ref-tools` and `ref-synth` run
-        # as processes. Linux only.
+        # as processes, and the simulators of the power check, Icarus Verilog and Verilator
+        # (nixpkgs; LGPL-3.0-only or Artistic-2.0 for Verilator, run as a process, its generated
+        # C++ built and run in the work folder, never linked into our tools). Linux only.
         ref = default.overrideAttrs (old: {
           # The Python that the ORFS Makefile and its stage scripts run (`PYTHON_EXE`).
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
