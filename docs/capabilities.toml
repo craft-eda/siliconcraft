@@ -282,7 +282,7 @@ need = "Contest input and output for the global routing gate"
 reference = "eval2008.pl"
 status = "done"
 issues = [717]
-note = "`sc_io::ispd08`: the problem reader (grid, layers, capacities, adjustments, nets, pins) with the construct table, and the route output writer and reader, which round-trip. The contest script decides overflow and wirelength; no command in the registry reads it, `cargo xtask bench ispd2008` does"
+note = "`sc_routefmt::ispd08`: the problem reader (grid, layers, capacities, adjustments, nets, pins) with the construct table, and the route output writer and reader, which round-trip. The contest script decides overflow and wirelength; no command in the registry reads it, `cargo xtask bench ispd2008` does"
 
 [[capability]]
 guide = "synthesis/equivalence-checking#aiger-files"

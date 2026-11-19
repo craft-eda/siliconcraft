@@ -31,25 +31,11 @@ const FORMATS: &[Format] = &[
         versions: sc_io::def::VERSIONS,
     },
     Format {
-        name: "Route guides",
-        table: sc_io::guides::CONSTRUCTS,
-        inventory: sc_io::guides::INVENTORY,
-        min_entries: 5,
-        versions: sc_io::guides::VERSIONS,
-    },
-    Format {
         name: "Layer map (technology file)",
         table: sc_io::gds::CONSTRUCTS,
         inventory: sc_io::gds::INVENTORY,
         min_entries: 70,
         versions: sc_io::gds::VERSIONS,
-    },
-    Format {
-        name: "ISPD 2008 global routing",
-        table: sc_io::ispd08::CONSTRUCTS,
-        inventory: sc_io::ispd08::INVENTORY,
-        min_entries: 15,
-        versions: sc_io::ispd08::VERSIONS,
     },
     Format {
         name: "SDC",

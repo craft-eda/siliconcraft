@@ -108,9 +108,10 @@ mod tests {
             ("sc-liberty", vec!["LIB"]),
             ("sc-verilog", vec!["VLG"]),
             ("sc-bookshelf", vec!["BKS"]),
+            ("sc-routefmt", vec!["GDE", "IGR"]),
             (
                 "sc-io",
-                vec!["BKS", "DEF", "GDE", "GDS", "IGR", "LEF", "SDC", "VLG"],
+                vec!["BKS", "DEF", "GDS", "LEF", "SDC", "VLG"],
             ),
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-spef", vec!["SPF"]),

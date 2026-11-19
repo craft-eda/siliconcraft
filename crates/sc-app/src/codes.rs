@@ -1500,6 +1500,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_bookshelf::CODES],
         },
         CrateCodes {
+            krate: "sc-routefmt",
+            about: "The route guide (`GDE`) and ISPD 2008 global routing (`IGR`) formats.",
+            codes: &[sc_routefmt::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
             about: "The LEF (`LEF`) reader, the Verilog loader and writer (`VLG0101` and up) and the other file formats.",
             codes: &[sc_io::CODES],

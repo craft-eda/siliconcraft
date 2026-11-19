@@ -4864,6 +4864,7 @@ dependencies = [
  "sc-place",
  "sc-rcx-rules",
  "sc-route",
+ "sc-routefmt",
  "sc-sat",
  "sc-spef",
  "sc-steiner",
@@ -5390,6 +5391,14 @@ dependencies = [
  "sc-sat",
  "sc-steiner",
  "serde",
+]
+
+[[package]]
+name = "sc-routefmt"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-format",
 ]
 
 [[package]]
@@ -7880,6 +7889,7 @@ dependencies = [
  "sc-liberty",
  "sc-rcx-rules",
  "sc-route",
+ "sc-routefmt",
  "sc-sat",
  "sc-spef",
  "sc-steiner",

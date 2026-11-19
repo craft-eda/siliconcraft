@@ -20,7 +20,7 @@ pub use constructs::CONSTRUCTS;
 
 use sc_api::diag::{Code, Diagnostic};
 
-use crate::{ReadResult, Span, check_len};
+use sc_format::{ReadResult, Span, check_len};
 
 /// The inventory of the format: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/ispd08-inventory.tsv");

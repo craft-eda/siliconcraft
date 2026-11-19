@@ -1,4 +1,4 @@
-//! Readers and writers for external formats: the LEF, Verilog, SDC, Bookshelf, DEF and route guide formats.
+//! Readers, loaders and writers for external formats that map into the database: the LEF, Verilog, SDC, Bookshelf and DEF formats and the GDS stream.
 
 pub mod bookshelf;
 pub mod codes;
@@ -8,8 +8,6 @@ pub(crate) mod folds;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod gds;
-pub mod guides;
-pub mod ispd08;
 pub mod lef;
 pub mod lefdef;
 pub mod sdc;

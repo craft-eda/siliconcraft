@@ -30,7 +30,7 @@ use sc_core::geom::{Point, Rect};
 use sc_core::id::LayerId;
 use sc_grid::capacity::{CapacityMap, LayerMap, TRACK_FRAC_BITS};
 use sc_grid::tiles::TileGrid;
-use sc_io::ispd08::{Problem, RouteNet, Segment};
+use sc_routefmt::ispd08::{Problem, RouteNet, Segment};
 use sc_kernel::Job;
 use sc_route::{
     LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
@@ -504,7 +504,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         let file = bench.join(format!("{name}.gr"));
         let src = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
         let t0 = Instant::now();
-        let (problem, notes) = sc_io::ispd08::read(&src, name)
+        let (problem, notes) = sc_routefmt::ispd08::read(&src, name)
             .map_err(|e| anyhow::anyhow!("{name}: {}", e[0].message))?;
         let read = t0.elapsed().as_secs_f64();
         for n in &notes {
@@ -529,7 +529,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         {
             let f = std::fs::File::create(&out_path)?;
             let mut w = std::io::BufWriter::new(f);
-            sc_io::ispd08::write(&mut w, &routed.nets)?;
+            sc_routefmt::ispd08::write(&mut w, &routed.nets)?;
             std::io::Write::flush(&mut w)?;
         }
         eprintln!(
@@ -728,7 +728,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
     fn a_layer_width_and_spacing_that_overflow_are_refused() {
         let text = SAMPLE.replace("minimum width 1 1", "minimum width 4294967295 1");
         let text = text.replace("minimum spacing 0 0", "minimum spacing 1 0");
-        let (p, _) = sc_io::ispd08::read(&text, "p").unwrap();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "p").unwrap();
         let e = capacity(&p).err().unwrap();
         assert_eq!(
             e.to_string(),
@@ -739,8 +739,8 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
     #[test]
     fn a_net_wider_than_a_layer_is_refused() {
         let text = SAMPLE.replace("A 0 2 1", "A 0 2 3");
-        let (p, notes) = sc_io::ispd08::read(&text, "p").unwrap();
-        assert_eq!(notes[0].code(), sc_io::ispd08::IGR0006);
+        let (p, notes) = sc_routefmt::ispd08::read(&text, "p").unwrap();
+        assert_eq!(notes[0].code(), sc_routefmt::ispd08::IGR0006);
         let e = route(&p, Some(1)).err().unwrap();
         assert_eq!(
             e.to_string(),
@@ -750,7 +750,7 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
 
     #[test]
     fn adjustments_set_the_edge_capacity_and_the_further_tile_holds_it() {
-        let (p, _) = sc_io::ispd08::read(SAMPLE, "p").unwrap();
+        let (p, _) = sc_routefmt::ispd08::read(SAMPLE, "p").unwrap();
         let (cap, wrong) = capacity(&p).unwrap();
         assert_eq!(wrong, 0);
         // Layer 1 is horizontal with capacity 1 (one wire), adjusted to 0 on the edge from
@@ -773,14 +773,14 @@ File Names(In, Out)   Tot OF   Max OF   WL\n3d.txt, o.txt   0   0   12\n";
     #[test]
     fn an_adjustment_against_the_layer_direction_is_counted_and_not_used() {
         let text = SAMPLE.replace("4\n1 0 1", "5\n0 0 1 0 1 1   0\n1 0 1");
-        let (p, _) = sc_io::ispd08::read(&text, "p").unwrap();
+        let (p, _) = sc_routefmt::ispd08::read(&text, "p").unwrap();
         let (_, wrong) = capacity(&p).unwrap();
         assert_eq!(wrong, 1);
     }
 
     #[test]
     fn a_routed_net_connects_its_pins() {
-        let (p, _) = sc_io::ispd08::read(SAMPLE, "p").unwrap();
+        let (p, _) = sc_routefmt::ispd08::read(SAMPLE, "p").unwrap();
         let r = route(&p, Some(5)).unwrap();
         assert_eq!(r.nets.len(), 1);
         // Walk the segments as a graph of (x, y, layer) points and check both pins.
