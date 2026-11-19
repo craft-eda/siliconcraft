@@ -127,23 +127,27 @@ fn the_nearest_of_two_neighbours_on_one_side_sets_the_spacing() {
 }
 
 #[test]
-fn the_extension_of_a_crossing_wire_reaches_the_wire_under_it() {
+fn the_extension_of_a_crossing_wire_reaches_the_row_of_the_lower_edge_only() {
     let mut w = World::new();
-    // The wire is at y = 0, its pixel rows (m2 pixels of 0.14 um along its tracks) are -0.14 to
-    // 0.14 um. The m2 wire starts at y = 0.15 um, in the next row, and its extension of
-    // half the width (0.07 um) brings it to 0.08 um, into the row of the wire.
+    // The wire is at y = 1 um (box 0.93 to 1.07 um). The context is read on the pixel row of
+    // its lower edge only (`measureDiagFullOU` sets the across extent of the source to zero,
+    // `extmeasure.cpp:1624`): the row 0.84 to 0.98 um. The m2 wire starts at y = 1.04 um; its
+    // extension of half the width (0.07 um) brings it to 0.97 um, into that row. The same
+    // wire without the extension starts in the next row (0.98 to 1.12 um), which the wire
+    // spans too, but which is not read.
     let [a, c, _] = w.route(["a", "c", "b"], |t, [a, c, b]| {
-        t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
+        t.add_seg(wire(a, M1, pt(0, 1_000), pt(10_000, 1_000), 140))
             .unwrap();
-        t.add_seg(wire(b, M2, pt(4_000, 150), pt(4_000, 2_000), 140))
+        t.add_seg(wire(b, M2, pt(4_000, 1_040), pt(4_000, 3_000), 140))
             .unwrap();
-        // The same without the extension: no metal above.
-        t.add_seg(wire(c, M1, pt(0, 100_000), pt(10_000, 100_000), 140))
+        // The same at y = 101 um (rows of 100.8 to 100.94 and 100.94 to 101.08 um) without the
+        // extension.
+        t.add_seg(wire(c, M1, pt(0, 101_000), pt(10_000, 101_000), 140))
             .unwrap();
         t.add_seg(sc_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
-            ..wire(b, M2, pt(4_000, 100_150), pt(4_000, 102_000), 140)
+            ..wire(b, M2, pt(4_000, 101_040), pt(4_000, 103_000), 140)
         })
         .unwrap();
     });
@@ -438,6 +442,69 @@ fn the_row_of_a_pair_comes_from_the_neighbour_below_it_as_source() {
     let want =
         2.0 * (row(over, 0.34) + row(over, far)) + 0.339 * (row(under, 0.34) - row(over, 0.34));
     assert_ne!(row(under, 0.34), row(over, 0.34));
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{} {want}",
+        total(rc_of(&out, a))
+    );
+}
+
+#[test]
+fn a_neighbour_beyond_ten_tracks_is_not_the_source_of_a_pair() {
+    let mut w = World::new();
+    // `n` is 9.86 um below `a`, 29 tracks of m1 (0.34 um) and within the largest spacing of
+    // the tables, but outside the window of `cc_model` 10 tracks (`ccThreshold`,
+    // `extCC.cpp:695-696`). `OpenRCX` measures `a` as a wire with no neighbour, with its own
+    // neighbourhood, though an m2 wire ends over `n`.
+    let [a, _, _] = w.route(["a", "n", "c"], |t, [a, n, c]| {
+        t.add_seg(bare(a, M1, pt(0, 10_000), pt(10_000, 10_000)))
+            .unwrap();
+        t.add_seg(bare(n, M1, pt(0, 0), pt(10_000, 0))).unwrap();
+        t.add_seg(bare(c, M2, pt(4_000, -2_000), pt(4_000, 100)))
+            .unwrap();
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let over = side_c(&rules, 1, Context::Over { below: 0 }, 0.14);
+    let want = 10.0 * 2.0 * over;
+    assert!(
+        close(total(rc_of(&out, a)), want),
+        "{} {want}",
+        total(rc_of(&out, a))
+    );
+}
+
+#[test]
+fn a_supply_wire_below_is_the_source_of_its_pair_with_its_width_and_context() {
+    let mut w = World::new();
+    // The rail (special wiring, 0.48 um wide, no extensions) is 0.49 um below `a`. An m2 wire
+    // ends over the rail at x = 4 um (pixels 3.74 to 4.079 um) and not over `a`. `OpenRCX`
+    // measures the pair with the rail as the source (`noPowerSource` is 0, `extCC.cpp:369`;
+    // `botwire`, `extCC.cpp:178-216`), so the low side of `a` has the width of the rail and
+    // its context.
+    let [a, _, _] = w.route(["a", "g", "c"], |t, [a, g, c]| {
+        t.add_seg(bare(a, M1, pt(0, 800), pt(10_000, 800))).unwrap();
+        t.add_seg(sc_db::Seg {
+            kind: sc_db::RouteKind::Special,
+            ..wire(g, M1, pt(0, 0), pt(10_000, 0), 480)
+        })
+        .unwrap();
+        t.add_seg(bare(c, M2, pt(4_000, -2_000), pt(4_000, 200)))
+            .unwrap();
+    });
+    let rules = rules();
+    let out = run(&w, &rules, &metal_of);
+    let far = far_um(&rules);
+    let row = |ctx, w, d| {
+        let r = rules.lookup(1, ctx, w, d).unwrap();
+        r.fringe + r.coupling
+    };
+    let over = Context::Over { below: 0 };
+    let under = Context::Under { above: 2 };
+    let own = row(over, 0.14, far);
+    let want = (10.0 - 0.339) * (row(over, 0.48, 0.49) + own)
+        + 0.339 * (row(under, 0.48, 0.49) + own);
+    assert_ne!(row(under, 0.48, 0.49), row(over, 0.48, 0.49));
     assert!(
         close(total(rc_of(&out, a)), want),
         "{} {want}",

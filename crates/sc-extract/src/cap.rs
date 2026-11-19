@@ -1,8 +1,8 @@
 //! The capacitance of the wire pieces of a net from the pattern tables.
 //!
 //! Each wire is cut where its neighbourhood changes: where the nearest wire of another net on
-//! its layer (on either side, within the largest spacing of the tables) changes, or the metal
-//! below or above it. Each cut piece is looked up as
+//! its layer (on either side, within ten tracks of the layer) changes, or the metal below or
+//! above it. Each cut piece is looked up as
 //! `Rules::lookup(metal, context, width, spacing)` once per side; a side with no neighbour
 //! within the largest spacing uses that spacing, which is the row the tables give for no
 //! neighbour. The capacitance of a piece is its length times the fringe and coupling of both
@@ -253,8 +253,8 @@ struct Cut {
     /// units, `None` for none within the largest spacing.
     low: Option<i64>,
     high: Option<i64>,
-    /// The neighbourhood and width of the nearest neighbour on the low side, when it is the
-    /// source of the pair; `None` for none or for supply wiring.
+    /// The neighbourhood and width of the nearest neighbour on the low side, which is the
+    /// source of the pair (supply wiring included); `None` for none.
     low_ctx: Option<LowCtx>,
 }
 
@@ -266,12 +266,11 @@ struct LowCtx {
     width: Dbu,
 }
 
-/// A neighbour on the low side with its own neighbourhood along the wire.
+/// A neighbour on the low side: its width and the box it was found with.
 struct LowN {
     width: Dbu,
-    supply: bool,
-    below: Vec<(Dbu, Dbu, u8)>,
-    above: Vec<(Dbu, Dbu, u8)>,
+    /// Its extent across the tracks, for the metal above and below it.
+    own: (i64, i64),
 }
 
 /// A sweep along a wire over spans with a key: the smallest key among the spans that cover the
@@ -353,9 +352,11 @@ fn cut_wire(
     // The metal of a wire reaches past its centre line by its extensions (DEF semantics).
     let (reach_lo, reach_hi) = wire.reach();
     let along = (i64::from(reach_lo), i64::from(reach_hi));
-    let far = tech.far_dbu;
+    // OpenRCX pairs wires within `cc_model` tracks of the layer (`ccThreshold` in `extCC.cpp:695`,
+    // `inThreshold` in `extCC.cpp:136`).
+    let far = tech.layers[wire.layer.index()].window;
 
-    // Neighbours on the same layer: other nets, wholly on one side, within the largest spacing.
+    // Neighbours on the same layer: other nets, wholly on one side, within the window.
     let mut low: Vec<(Dbu, Dbu, (i64, u32))> = Vec::new();
     let mut lows: Vec<LowN> = Vec::new();
     let mut high: Vec<(Dbu, Dbu, (i64, u32))> = Vec::new();
@@ -373,36 +374,33 @@ fn cut_wire(
             if i64::from(c1) <= across.0 {
                 let spacing = across.0 - i64::from(c1);
                 if spacing < far {
-                    let (n0, n1) = (i64::from(a0), i64::from(a1));
-                    let mut nb = LowN {
-                        width: Dbu::try_from(i64::from(c1) - i64::from(c0)).unwrap_or(0),
-                        supply: s.supply,
-                        below: Vec::new(),
-                        above: Vec::new(),
-                    };
-                    if !s.supply {
-                        let own = (i64::from(c0), i64::from(c1));
-                        for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m != metal) {
-                            let key = if m < metal { u8::MAX - m } else { m };
-                            let list = if m < metal {
-                                &mut nb.below
-                            } else {
-                                &mut nb.above
-                            };
-                            for (r0, r1) in cover_runs(tech, index, slot, horiz, (n0, n1), own) {
-                                list.push((r0, r1, key));
-                            }
-                        }
-                    }
                     let idx = u32::try_from(lows.len()).unwrap_or(u32::MAX);
                     low.push((a0, a1, (spacing, idx)));
-                    lows.push(nb);
+                    lows.push(LowN {
+                        width: Dbu::try_from(i64::from(c1) - i64::from(c0)).unwrap_or(0),
+                        own: (i64::from(c0), i64::from(c1)),
+                    });
                 }
             } else if i64::from(c0) >= across.1 {
                 let spacing = i64::from(c0) - across.1;
                 if spacing < far {
                     high.push((a0, a1, (spacing, 0)));
                 }
+            }
+        }
+    }
+    // The neighbourhood of a neighbour is read only where it is the nearest on the low side,
+    // over its winning spans: one sweep over the ends of the neighbours finds them.
+    let mut lbelow: Vec<(Dbu, Dbu, u8)> = Vec::new();
+    let mut labove: Vec<(Dbu, Dbu, u8)> = Vec::new();
+    for (idx, (n0, n1)) in winning_spans(&low) {
+        let n = &lows[idx as usize];
+        for &(m, slot) in tech.metals.iter().filter(|(m, _)| *m != metal) {
+            let key = if m < metal { u8::MAX - m } else { m };
+            let list = if m < metal { &mut lbelow } else { &mut labove };
+            for (r0, r1) in cover_runs(tech, index, slot, horiz, (i64::from(n0), i64::from(n1)), n.own)
+            {
+                list.push((r0, r1, key));
             }
         }
     }
@@ -414,8 +412,7 @@ fn cut_wire(
     // pixel of a layer is its pitch across the tracks and its width along them, counted from
     // the die origin, and a shape paints every pixel from the one of its lower edge to the one
     // of its upper edge, both included. Only shapes across the wire are painted, and all
-    // supply shapes. A wire is looked up on the rows of pixels from the one of its lower edge
-    // to its width further (`gs::getSeq`).
+    // supply shapes. A wire is looked up on the row of pixels of its lower edge (`gs::getSeq`).
     let covers = |slot: usize, key: u8, list: &mut Vec<(Dbu, Dbu, u8)>| {
         for (a0, a1) in cover_runs(tech, index, slot, horiz, along, across) {
             list.push((a0, a1, key));
@@ -433,13 +430,8 @@ fn cut_wire(
     for &(a0, a1, _) in low.iter().chain(&high) {
         cuts_at.extend([a0, a1]);
     }
-    for &(a0, a1, _) in below.iter().chain(&above) {
+    for &(a0, a1, _) in below.iter().chain(&above).chain(&lbelow).chain(&labove) {
         cuts_at.extend([a0, a1]);
-    }
-    for n in &lows {
-        for &(a0, a1, _) in n.below.iter().chain(&n.above) {
-            cuts_at.extend([a0, a1]);
-        }
     }
     cuts_at.retain(|&c| c >= reach_lo && c <= reach_hi);
     cuts_at.sort_unstable();
@@ -447,24 +439,18 @@ fn cut_wire(
 
     let (mut low, mut high) = (Sweep::new(low), Sweep::new(high));
     let (mut below, mut above) = (Sweep::new(below), Sweep::new(above));
+    let (mut lbelow, mut labove) = (Sweep::new(lbelow), Sweep::new(labove));
     cuts_at
         .windows(2)
         .map(|w| {
             let t = w[0];
             let nearest = low.at(t);
-            let low_ctx = nearest.and_then(|(_, idx)| {
-                let n = &lows[idx as usize];
-                if n.supply {
-                    return None;
-                }
-                let at = |l: &[(Dbu, Dbu, u8)]| {
-                    l.iter().filter(|s| s.0 <= t && t < s.1).map(|s| s.2).min()
-                };
-                Some(LowCtx {
-                    below: at(&n.below).map_or(0, |k| u8::MAX - k),
-                    above: at(&n.above),
-                    width: n.width,
-                })
+            // Only the winning neighbour has spans here, so the smallest key is its own.
+            let (lb, la) = (lbelow.at(t), labove.at(t));
+            let low_ctx = nearest.map(|(_, idx)| LowCtx {
+                below: lb.map_or(0, |k| u8::MAX - k),
+                above: la,
+                width: lows[idx as usize].width,
             });
             Cut {
                 t0: t,
@@ -479,14 +465,36 @@ fn cut_wire(
         .collect()
 }
 
+/// The spans on which each neighbour of `low` is the nearest (the least key), merged where
+/// they touch, by neighbour index in order of first position. `O(h log h)`.
+fn winning_spans(low: &[(Dbu, Dbu, (i64, u32))]) -> Vec<(u32, (Dbu, Dbu))> {
+    let mut at: Vec<Dbu> = low.iter().flat_map(|&(a, b, _)| [a, b]).collect();
+    at.sort_unstable();
+    at.dedup();
+    let mut sweep = Sweep::new(low.to_vec());
+    let mut out: Vec<(u32, (Dbu, Dbu))> = Vec::new();
+    for w in at.windows(2) {
+        let Some((_, idx)) = sweep.at(w[0]) else {
+            continue;
+        };
+        match out.iter_mut().rev().find(|(i, _)| *i == idx) {
+            Some((_, span)) if span.1 == w[0] => span.1 = w[1],
+            _ => out.push((idx, (w[0], w[1]))),
+        }
+    }
+    out
+}
+
 /// The runs along a wire (`along`, with the wire `across` its tracks, `horiz` when it runs
 /// along x) that the shapes of the layer `slot` paint on the context grid of that layer, as
 /// `OpenRCX` measures metal above and below: the pixel of a layer is its pitch across the
 /// tracks and its width along them, counted from the die origin, and a shape paints every
 /// pixel from the one of its lower edge to the one of its upper edge, both included. Only
 /// signal shapes across the wire are painted, and all supply shapes. A wire is looked up on
-/// the rows of pixels from the one of its lower edge to its width further (`gs::getSeq`). The
-/// runs are in order and clipped to the wire.
+/// the one row of pixels that holds its lower edge: `measureDiagFullOU` sets the across
+/// extent of the source to zero (`ur[_dir] = ll[_dir]`, `extmeasure.cpp:1624`), and `gs::getSeq`
+/// reads one row for such a source (`gs.cpp:359-383`). The runs are in order and clipped to
+/// the wire.
 pub(crate) fn cover_runs(
     tech: &Tech,
     index: &Index,
@@ -511,9 +519,8 @@ pub(crate) fn cover_runs(
         ((tech.origin.1, ry), (tech.origin.0, rx))
     };
     let row_of = |v: i64| (v - org_across).div_euclid(res_across);
-    // The pixel rows of the wire.
+    // The pixel row of the lower edge of the wire: the only row that is read.
     let k0 = row_of(across.0);
-    let k1 = k0 + (across.1 - across.0) / res_across;
     let mut runs: Vec<(i64, i64)> = Vec::new();
     for s in tree.locate_in_envelope_intersecting(q) {
         let shape_horiz = s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y;
@@ -521,7 +528,7 @@ pub(crate) fn cover_runs(
             continue;
         }
         let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
-        if row_of(i64::from(c1)) < k0 || row_of(i64::from(c0)) > k1 {
+        if row_of(i64::from(c1)) < k0 || row_of(i64::from(c0)) > k0 {
             continue;
         }
         let lo = org_along + (i64::from(s0) - org_along).div_euclid(res_along) * res_along;

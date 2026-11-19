@@ -119,7 +119,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0115,
         summary: "layer without a pitch or a width",
-        explanation: "The metal above and below a wire is found on a grid whose cell is the pitch of the layer across the tracks and its width along them, and the library gives the layer no pitch or no width. Its metal is taken as it is, not rounded to a grid, so it counts less metal above and below than the reference extraction would. The message names the layer. Severity: warning.",
+        explanation: "The metal above and below a wire is found on a grid whose cell is the pitch of the layer across the tracks and its width along them, and the library gives the layer no pitch or no width. Its metal is taken as it is, not rounded to a grid, so it counts less metal above and below than the reference extraction would, and its neighbours are searched within the largest spacing of the tables, not within ten tracks. The message names the layer. Severity: warning.",
     },
     CodeInfo {
         code: EXT0116,

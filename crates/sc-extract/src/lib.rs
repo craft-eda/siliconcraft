@@ -63,6 +63,10 @@ pub use terms::{Group, Terms};
 /// the networks hold no coupling capacitors.
 pub const COUPLING_FOLDED: bool = true;
 
+/// The number of tracks within which wires are paired (`cc_model`, `OpenRCX.tcl:152`,
+/// `ext_options.h:51`).
+const CC_MODEL: i64 = 10;
+
 /// What the extraction needs to know of a routing layer.
 pub(crate) struct LayerTech {
     pub name: String,
@@ -80,6 +84,10 @@ pub(crate) struct LayerTech {
     /// and on y, in database units.
     pub pitch: i64,
     pub offset: (i64, i64),
+    /// How far a neighbour on this layer pairs with a wire: `cc_model` tracks of the pitch
+    /// (`ccThreshold`, `extCC.cpp:695-696`), the largest spacing of the tables for a layer
+    /// without a pitch (`EXT0115`).
+    pub window: i64,
 }
 
 /// The layers and the largest spacing of the tables.
@@ -88,7 +96,6 @@ pub(crate) struct Tech {
     /// The metals that have a layer and the position of the layer, by metal number.
     pub metals: Vec<(u8, usize)>,
     pub far_um: f64,
-    pub far_dbu: i64,
     /// The narrowest table width in um of each metal and context.
     pub narrowest: BTreeMap<(u8, Context), f64>,
     /// The lower left corner of the die, the origin of the context grids.
@@ -187,7 +194,7 @@ struct NetOut {
 fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) -> Option<Tech> {
     let libs = d.libs.as_ref()?;
     let mut notes: Vec<Diagnostic> = Vec::new();
-    let layers: Vec<LayerTech> = libs
+    let mut layers: Vec<LayerTech> = libs
         .layers()
         .iter()
         .enumerate()
@@ -225,6 +232,7 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
                     _ => i64::from(l.pitch.x.min(l.pitch.y)),
                 },
                 offset: (i64::from(l.offset.x), i64::from(l.offset.y)),
+                window: 0,
             }
         })
         .collect();
@@ -250,17 +258,20 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
         let e = narrowest.entry((t.metal, t.context)).or_insert(t.width_um);
         *e = e.min(t.width_um);
     }
-    // The window of the neighbour search, rounded up to a database unit.
+    // The window of the neighbour search: `cc_model` tracks, as OpenRCX pairs wires; the largest
+    // spacing of the tables, rounded up to a database unit, for a layer without a pitch.
     #[allow(
         clippy::cast_possible_truncation,
         reason = "a spacing of a table is a few micrometres"
     )]
     let far_dbu = (far_um * 1000.0).ceil() as i64;
+    for l in &mut layers {
+        l.window = if l.pitch > 0 { CC_MODEL * l.pitch } else { far_dbu };
+    }
     Some(Tech {
         layers,
         metals,
         far_um,
-        far_dbu,
         narrowest,
         origin: d
             .die
