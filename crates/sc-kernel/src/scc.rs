@@ -1,7 +1,7 @@
 //! Strongly connected components of a directed graph that hold a cycle.
 //!
-//! [`cyclic_components`] first trims the graph in parallel and then splits what is left with
-//! [`tarjan`]:
+//! [`cyclic_components`] trims the graph, takes the components of the pivots out of what is left
+//! in parallel, and splits the rest with [`tarjan`]:
 //!
 //! 1. The nodes that no cycle reaches are the ones [`levels`](crate::levels()) gives a level
 //!    (Kahn's count). Drop them.
@@ -9,26 +9,44 @@
 //!    reversed arcs. Drop them too. What is left, the core, holds every cycle and the nodes
 //!    between cycles (trimming, as in Fleischer, Hendrickson and Pinar, "On identifying strongly
 //!    connected components in parallel", IPDPS Workshops 2000, doi 10.1007/3-540-45591-4_62).
-//! 3. [`tarjan`] on the core (R. Tarjan, "Depth-First Search and Linear Graph Algorithms", SIAM
-//!    J. Comput. 1(2), 1972, doi 10.1137/0201010), without recursion.
+//! 3. While the core has more than [`TARJAN_BOUND`] nodes, one forward-backward step of the same
+//!    paper: the pivot is the node with the largest product of in-degree and out-degree (the
+//!    lowest index on a tie), the nodes it reaches and the nodes that reach it are two parallel
+//!    searches ([`reach`](crate::reach)), and their intersection is the component of the pivot.
+//!    Take it out, trim what is left (step 1 and 2 again) and repeat, at most [`MAX_STEPS`]
+//!    times. A core that is one giant component (every design whose clock gates and registers
+//!    feed each other) is gone in the first step.
+//! 4. [`tarjan`] on what is left (R. Tarjan, "Depth-First Search and Linear Graph Algorithms",
+//!    SIAM J. Comput. 1(2), 1972, doi 10.1137/0201010), without recursion.
 //!
-//! Serial: the search of step 3, inherently ordered, on the core only: its size is the number of
-//! nodes that lie on a cycle or between two cycles, which is small beside the graph for a
-//! design whose feedback is local (a counter, a hold loop) and grows with the feedback of the
-//! design. Steps 1 and 2 and the building of the sub-graphs are parallel. The result does not
-//! depend on the thread count: the trimmed sets are sets, and the search runs on the core in
-//! node order.
+//! Serial: the search of step 4, inherently ordered, on at most [`TARJAN_BOUND`] nodes when the
+//! steps of 3 take out the components that hold most of the core (one step per giant
+//! component). A core of many components of comparable size, none of them a giant, takes
+//! [`MAX_STEPS`] steps and leaves the rest to the serial search, which then grows with the
+//! design. Steps 1 to 3, the building of the sub-graphs and the numbering are parallel. The
+//! result does not depend on the thread count: the trimmed sets and the reaches are sets, the
+//! pivot is a maximum with a fixed tie break, and the search runs on its nodes in node order.
 //!
 //! Memory: the levels and the reversed sub-graph of the nodes that survive step 1 (a few `u32`
-//! arrays by node and by arc of that part), then the core.
+//! arrays by node and by arc of that part), then the core, its reversed graph and two bit sets.
 
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
 
 use crate::codes;
 use crate::csr::csr_from_pairs;
-use crate::levels::levels;
-use crate::rows::{compact, fill_rows, row_offsets};
+use crate::levels::{levels, reach};
+use crate::reduce::{GRAIN, tree_reduce};
+use crate::rows::{compact, fill_rows, map_range, row_offsets, scatter};
+use crate::sort::sort_by_key;
+
+/// The size of a core below which [`tarjan`] takes it whole: a serial search over 16 384 nodes
+/// and their arcs is about a millisecond, less than the passes of one more step.
+pub const TARJAN_BOUND: usize = 1 << 14;
+
+/// The most forward-backward steps before [`tarjan`] takes the rest, whatever its size: every
+/// step costs a pass over the rest and takes out one component.
+pub const MAX_STEPS: usize = 8;
 
 /// The components of a graph that hold a cycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +58,7 @@ pub struct Cyclic {
 }
 
 /// The components of the `n` nodes of the graph `succ` that hold a cycle: more than one node,
-/// or a node with an arc to itself. `check` runs before each wave of the trimming.
+/// or a node with an arc to itself. `check` runs before each wave of the trimming and each step.
 ///
 /// # Errors
 ///
@@ -54,35 +72,123 @@ pub fn cyclic_components(
     succ: &Csr<u32>,
     check: impl Fn() -> Result<(), Diagnostic>,
 ) -> Result<Cyclic, Diagnostic> {
-    let fwd = levels(n, succ, &check)?;
+    cyclic_components_with(n, succ, check, TARJAN_BOUND)
+}
+
+/// [`cyclic_components`] with the size of the core that [`tarjan`] takes whole given: a test
+/// sets it small to take the forward-backward steps on a small graph. The result does not
+/// depend on it.
+///
+/// # Errors
+///
+/// As [`cyclic_components`].
+///
+/// # Panics
+///
+/// As [`cyclic_components`].
+#[doc(hidden)]
+pub fn cyclic_components_with(
+    n: usize,
+    succ: &Csr<u32>,
+    check: impl Fn() -> Result<(), Diagnostic>,
+    bound: usize,
+) -> Result<Cyclic, Diagnostic> {
+    let mut rest = trim(n, succ, &check)?;
+    let mut found: Vec<Vec<u32>> = Vec::new();
+    let mut steps = 0;
+    while rest.len() > bound && steps < MAX_STEPS {
+        check()?;
+        steps += 1;
+        let sub = induced(&rest, succ, false)?;
+        let rev = induced(&rest, succ, true)?;
+        let pivot = pivot(&sub, &rev);
+        let down = reach(rest.len(), vec![pivot], |v, visit| {
+            sub.row(v as usize).iter().for_each(|&w| visit(w));
+        });
+        let up = reach(rest.len(), vec![pivot], |v, visit| {
+            rev.row(v as usize).iter().for_each(|&w| visit(w));
+        });
+        let in_both = |i: usize| (down[i / 64] & up[i / 64]) >> (i % 64) & 1 == 1;
+        let comp: Vec<u32> = compact(rest.len(), in_both)
+            .into_iter()
+            .map(|i| rest[i as usize])
+            .collect();
+        if comp.len() > 1 || sub.row(pivot as usize).contains(&pivot) {
+            found.push(comp);
+        }
+        let others: Vec<u32> = compact(rest.len(), |i| !in_both(i))
+            .into_iter()
+            .map(|i| rest[i as usize])
+            .collect();
+        drop((sub, rev));
+        // What is left may have lost its cycles with the component.
+        let sub = induced(&others, succ, false)?;
+        rest = trim(others.len(), &sub, &check)?
+            .into_iter()
+            .map(|i| others[i as usize])
+            .collect();
+    }
+    let sub = induced(&rest, succ, false)?;
+    found.extend(
+        tarjan(&sub)
+            .into_iter()
+            .filter(|c| c.len() > 1 || sub.row(c[0] as usize).contains(&c[0]))
+            .map(|c| {
+                c.into_iter()
+                    .map(|i| rest[i as usize])
+                    .collect::<Vec<u32>>()
+            }),
+    );
+    drop(sub);
+    // Members ascend (the core does and Tarjan sorts each component); order the components.
+    sort_by_key(&mut found, |c| c[0]);
+    let comps = found;
+    let starts = row_offsets(comps.len(), |k| {
+        u32::try_from(comps[k].len()).unwrap_or(u32::MAX)
+    })
+    .ok_or_else(|| Diagnostic::new(codes::LIMIT, "the components do not fit u32"))?;
+    let total = starts.last().map_or(0, |&t| t as usize);
+    let comp = scatter(n, u32::MAX, total, |i| {
+        let k = starts.partition_point(|&s| s as usize <= i) - 1;
+        Some((
+            comps[k][i - starts[k] as usize],
+            u32::try_from(k).unwrap_or(u32::MAX),
+        ))
+    });
+    Ok(Cyclic { comp, comps })
+}
+
+/// The nodes of the graph `succ` of `n` nodes that lie on a cycle or between two cycles,
+/// ascending: steps 1 and 2.
+fn trim(
+    n: usize,
+    succ: &Csr<u32>,
+    check: &impl Fn() -> Result<(), Diagnostic>,
+) -> Result<Vec<u32>, Diagnostic> {
+    let fwd = levels(n, succ, check)?;
     // On or behind a cycle.
     let behind = compact(n, |v| fwd.level[v] == u32::MAX);
     drop(fwd);
     let rev = induced(&behind, succ, true)?;
-    let back = levels(behind.len(), &rev, &check)?;
+    let back = levels(behind.len(), &rev, check)?;
     drop(rev);
     // Also on or before a cycle: the core.
-    let core: Vec<u32> = compact(behind.len(), |i| back.level[i] == u32::MAX)
+    Ok(compact(behind.len(), |i| back.level[i] == u32::MAX)
         .into_iter()
         .map(|i| behind[i as usize])
-        .collect();
-    drop(behind);
-    drop(back);
-    let sub = induced(&core, succ, false)?;
-    let mut comps: Vec<Vec<u32>> = tarjan(&sub)
-        .into_iter()
-        .filter(|c| c.len() > 1 || sub.row(c[0] as usize).contains(&c[0]))
-        .map(|c| c.into_iter().map(|i| core[i as usize]).collect())
-        .collect();
-    // Members ascend (the core does and Tarjan sorts each component); order the components.
-    comps.sort_unstable_by_key(|c| c[0]);
-    let mut comp = vec![u32::MAX; n];
-    for (k, c) in comps.iter().enumerate() {
-        for &v in c {
-            comp[v as usize] = u32::try_from(k).unwrap_or(u32::MAX);
-        }
-    }
-    Ok(Cyclic { comp, comps })
+        .collect())
+}
+
+/// The node with the largest product of in-degree and out-degree, the lowest index on a tie.
+fn pivot(sub: &Csr<u32>, rev: &Csr<u32>) -> u32 {
+    let n = sub.offsets.len().saturating_sub(1);
+    let ids = map_range(n, |i| u32::try_from(i).unwrap_or(u32::MAX));
+    let score = |i: u32| (sub.row(i as usize).len() as u64) * (rev.row(i as usize).len() as u64);
+    let best = |a: u32, b: u32| {
+        let (sa, sb) = (score(a), score(b));
+        if sb > sa || (sb == sa && b < a) { b } else { a }
+    };
+    tree_reduce(&ids, GRAIN, |c| c.iter().copied().fold(c[0], best), best).unwrap_or(0)
 }
 
 /// The arcs of `succ` between the nodes `nodes` (ascending), numbered by position in `nodes`,
@@ -284,6 +390,84 @@ mod tests {
             let inside: usize = want.iter().map(Vec::len).sum();
             assert_eq!(got.comp.iter().filter(|&&c| c != u32::MAX).count(), inside);
         }
+    }
+
+    /// The forward-backward steps (a core bound of 0 takes every step) give the components of the
+    /// mutual reachability and of the serial search alone, at any thread count.
+    #[test]
+    fn forward_backward_steps_equal_the_serial_search() {
+        for seed in 0..20 {
+            let n = 60;
+            let g = graph(n, seed, 90);
+            let got = determinism_check(|| cyclic_components_with(n, &g, || Ok(()), 0).unwrap());
+            let mut want: Vec<Vec<u32>> = naive(n, &g)
+                .into_iter()
+                .filter(|c| c.len() > 1 || g.row(c[0] as usize).contains(&c[0]))
+                .collect();
+            want.sort_by_key(|c| c[0]);
+            assert_eq!(got.comps, want, "seed {seed}");
+            let alone = cyclic_components_with(n, &g, || Ok(()), usize::MAX).unwrap();
+            assert_eq!(got, alone, "seed {seed}");
+        }
+    }
+
+    /// A giant component, a few small ones and a chain between them: numbered the same by the
+    /// steps and by the search alone, and the same at 1 and 8 threads.
+    #[test]
+    fn a_giant_component_is_taken_in_the_first_step() {
+        let n = 40_000_usize;
+        let mut s = 5_u64;
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        // The giant: a ring over 0..30000 with random chords.
+        for v in 0..30_000_u32 {
+            pairs.push((v, (v + 1) % 30_000));
+            let w = (splitmix64(&mut s) % 30_000) as u32;
+            pairs.push((v, w));
+        }
+        // Rings of three, a self-loop, and arcs between the parts.
+        for k in 0..100_u32 {
+            let b = 30_000 + 3 * k;
+            pairs.extend([(b, b + 1), (b + 1, b + 2), (b + 2, b)]);
+            pairs.push((k, b + 1));
+        }
+        pairs.push((35_000, 35_000));
+        pairs.push((35_001, 35_002));
+        let g = crate::csr_from_pairs(n, &pairs).unwrap();
+        let got = determinism_check(|| cyclic_components(n, &g, || Ok(())).unwrap());
+        // The core is above the bound, so the first step took the giant component.
+        assert!(got.comps[0].len() > 29_000, "{}", got.comps[0].len());
+        let alone = cyclic_components_with(n, &g, || Ok(()), usize::MAX).unwrap();
+        assert_eq!(got, alone);
+        let small = got.comps.iter().filter(|c| c.len() == 3).count();
+        assert_eq!(small, 100);
+        assert_ne!(got.comp[35_000], u32::MAX);
+        assert_eq!(got.comp[35_001], u32::MAX);
+    }
+
+    /// The pivot has the largest product of in-degree and out-degree, the lowest index on a tie.
+    #[test]
+    fn the_pivot_is_the_node_of_most_arcs_with_the_lowest_index_on_a_tie() {
+        // 0 -> 1, 0 -> 2, 1 -> 0, 2 -> 0, 3 -> 0, 0 -> 3: node 0 has 3 in and 3 out.
+        let pairs = [
+            (0_u32, 1_u32),
+            (0, 2),
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (0, 3),
+            (4, 5),
+            (5, 4),
+        ];
+        let rev: Vec<(u32, u32)> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+        let sub = crate::csr_from_pairs(6, &pairs).unwrap();
+        let rsub = crate::csr_from_pairs(6, &rev).unwrap();
+        assert_eq!(determinism_check(|| pivot(&sub, &rsub)), 0);
+        // Without node 0 the pairs 1, 2, 3 tie at 1 and the lowest wins.
+        let pairs = [(1_u32, 2_u32), (2, 3), (3, 1), (4, 5), (5, 4)];
+        let rev: Vec<(u32, u32)> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+        let sub = crate::csr_from_pairs(6, &pairs).unwrap();
+        let rsub = crate::csr_from_pairs(6, &rev).unwrap();
+        assert_eq!(determinism_check(|| pivot(&sub, &rsub)), 1);
     }
 
     #[test]
