@@ -135,3 +135,14 @@ design = "opentitan.earlgrey"
 measured_cpu_s = 3730.4
 margin = 1.25
 note = "the synthesis of 1.16M cells is 3296 s of it; the stages of the variant sum to more than 2,200 s, approved by the owner of the benchmarks on 2026-11-17"
+
+# cv32e40p.default: its route stage with the detailed-route repair at its defaults; its other
+# stages are within the default.
+[kit.sky130.variant."cv32e40p.default".route]
+commit = "220447a9c"
+date = "2026-11-19"
+loadavg = "38.72/37.58"
+design = "cv32e40p.default"
+measured_cpu_s = 11144.6
+margin = 1.25
+note = "the detailed-route repair at its defaults, 0 violations at the end; droute 11118.5 s CPU and 4436.3 s wall at 8 threads (the late rows run on one thread); measured with --cpu-limit 40000"
