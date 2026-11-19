@@ -3,7 +3,7 @@ title: Netlist mapping
 description: How a gate-level Verilog netlist becomes the implementation side of the equivalence model.
 ---
 
-`sc-equiv-net` reads a netlist with `sc_io::verilog::read` and maps the parse model onto the equivalence model. The loader of `sc-io` is not used: it joins nets and ties constants by its own rules, and the check owns the meaning of the netlist.
+`sc-equiv-net` reads a netlist with `sc_verilog::read` and maps the parse model onto the equivalence model. The loader of `sc-io` is not used (the group never uses `sc-io`): it joins nets and ties constants by its own rules, and the check owns the meaning of the netlist.
 
 ## Rules
 

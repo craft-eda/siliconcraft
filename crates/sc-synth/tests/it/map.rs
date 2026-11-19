@@ -194,7 +194,7 @@ fn verify(db: &Db, work: &BitIr, seq: &SeqMap) {
     let d = &snap.design;
     netlist_sim::check(work, seq, libs(), d).unwrap_or_else(|e| panic!("written netlist: {e}"));
     let text = verilog_of(d);
-    let (netlist, _) = sc_io::verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let (netlist, _) = sc_verilog::read(text.as_bytes(), "mapped.v").unwrap();
     let mut back = new_db();
     let mut t = back.begin();
     let top = d.top.map(|t| module_name(d, t));
@@ -524,7 +524,7 @@ fn map_then_write_verilog_then_read_round_trips() {
     let (db, out) = mapped(&design());
     let text = verilog_of(&db.snapshot().design);
     assert!(text.contains("q_reg[5]"), "{text}");
-    let (netlist, _) = sc_io::verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let (netlist, _) = sc_verilog::read(text.as_bytes(), "mapped.v").unwrap();
     let mut back = new_db();
     let mut t = back.begin();
     let (summary, _) = sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
@@ -544,7 +544,7 @@ fn map_then_write_verilog_then_read_round_trips() {
     // Nets that an `assign` joins are one net after the load, so the second text differs from
     // the first; the text is a fixed point from there on.
     let text2 = verilog_of(&snap_back.design);
-    let (netlist2, _) = sc_io::verilog::read(text2.as_bytes(), "mapped.v").unwrap();
+    let (netlist2, _) = sc_verilog::read(text2.as_bytes(), "mapped.v").unwrap();
     let mut again = new_db();
     let mut t = again.begin();
     sc_io::verilog::load(&[netlist2], Some("top"), &mut t).unwrap();
@@ -2469,7 +2469,7 @@ fn a_port_of_one_bit_with_a_declared_range_stays_a_vector_through_the_netlist() 
     assert!(text.contains("input b;"), "{text}");
     assert!(text.contains("output [0:0] o;"), "{text}");
     assert!(text.contains("output p;"), "{text}");
-    let (netlist, _) = sc_io::verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let (netlist, _) = sc_verilog::read(text.as_bytes(), "mapped.v").unwrap();
     let mut back = new_db();
     let mut t = back.begin();
     sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();

@@ -4,8 +4,9 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_format::IO0002;
-use sc_io::verilog::{self, Netlist};
+use sc_io::verilog;
 use sc_kernel::Ctx;
+use sc_verilog::Netlist;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -102,7 +103,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
         }
         let mut failed = false;
         for (f, bytes) in &sources {
-            match verilog::read(bytes, f) {
+            match sc_verilog::read(bytes, f) {
                 Ok((nl, d)) => {
                     diags.extend(d);
                     netlists.push(nl);

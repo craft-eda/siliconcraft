@@ -35,7 +35,7 @@ flowchart TD
   net --> model
   model --> aig
   search --> aig
-  group["sc-api, sc-core, sc-aiger, sc-format, sc-liberty, sc-io"]
+  group["sc-api, sc-core, sc-aiger, sc-format, sc-liberty, sc-verilog"]
   equiv -.-> group
   model -.-> group
 ```
@@ -46,26 +46,26 @@ flowchart TD
 
 The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
 
-`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Liberty parse model comes from `sc-liberty`, the Verilog one from `sc-io`, and the Word IR text from `sc-word`.
+`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Liberty parse model comes from `sc-liberty`, the Verilog one from `sc-verilog`, and the Word IR text from `sc-word`.
 
 | Crate | May use outside the group |
 |---|---|
-| `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io` |
+| `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger` |
 | `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-format`, `sc-liberty` |
-| `sc-equiv-net` | `sc-api`, `sc-core`, `sc-io`, `sc-liberty` |
-| `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
-| `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
-| `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-sat`, `sc-check`, `sc-kernel` |
-| `sc-equiv` | `sc-api`, `sc-io`, `sc-liberty`, `sc-worker`, `sc-kernel` |
+| `sc-equiv-net` | `sc-api`, `sc-core`, `sc-liberty`, `sc-verilog` |
+| `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-word` |
+| `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-slang`, `sc-worker` |
+| `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-sat`, `sc-check`, `sc-kernel` |
+| `sc-equiv` | `sc-api`, `sc-liberty`, `sc-verilog`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
 External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `rustix`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
 
 No other group crate may use an external crate.
 
-As a dev-dependency only: `sc-alloc-probe`, `sc-io`.
+As a dev-dependency only: `sc-alloc-probe`.
 
-Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, and every crate on layer 4 or above (`sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
+Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, `sc-io`, and every crate on layer 4 or above (`sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
 
 Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
 
@@ -78,20 +78,22 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`.
 - `sc-format`: `Span`, `Spanned`, `span`.
 - `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `Library`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`.
-- `sc-io`: `verilog::Assign`, `verilog::Bit`, `verilog::Conns`, `verilog::Decl`, `verilog::DeclKind`, `verilog::Expr`, `verilog::Instance`, `verilog::Module`, `verilog::Netlist`, `verilog::Sel`, `verilog::model`, `verilog::read`.
+- `sc-verilog`: `Assign`, `Bit`, `Conns`, `Decl`, `DeclKind`, `Expr`, `Instance`, `Module`, `Netlist`, `Sel`, `model`, `read`.
+- `sc-io`: no path at all.
 
 Why:
 
 - `sc-word`: the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers.
 - `sc-frontend`: the frontend is the code under check.
 - `sc-bit`: the Bit IR is reached through sc-check inside the search only.
-- `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-io and the Word IR text from sc-word.
+- `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word.
 - `sc-check`: sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued.
 - `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
 - `sc-kernel`: the checker uses the job runner and the random streams; the context (it holds the database), the data-parallel helpers, the commit rounds and the backends belong to the placers.
 - `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
 - `sc-liberty`: the checker uses the Liberty reader and its parse model only.
-- `sc-io`: the checker uses the Verilog reader and its parse model only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself.
+- `sc-verilog`: the checker uses the Verilog reader and its parse model only; the loader that joins nets and ties constants is in sc-io, which the group never uses, and the checker maps the parse model itself.
+- `sc-io`: the checker reads files through the format crates, never the database mapping layer.
 
 Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-check` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-check`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`). A crate that a group crate reaches and that has no list fails, even when it has no workspace dependency. The external crates of each shared crate are on `[isolated.equiv.shared-external]`, default deny like `external`. So `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-check` to `sc-synth` fails for every crate that reaches them.
 

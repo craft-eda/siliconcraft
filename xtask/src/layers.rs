@@ -2005,37 +2005,33 @@ mod tests {
         // A module that only leads to an allowed path is not an allowed path: its uses could
         // not be told from the uses of another module of the same name.
         for (text, want) in [
-            ("use sc_io::verilog;", "`sc_io::verilog`"),
-            ("use sc_io::{verilog, model};", "`sc_io::verilog`"),
+            ("use sc_verilog::{self, Netlist};", "`sc_verilog::self`"),
             (
-                "use sc_io::verilog::{self, read};",
+                "use sc_verilog::read::{self, read};",
                 "is not an allowed path",
             ),
-            ("use sc_io::verilog as v;", "`sc_io::verilog`"),
+            ("use sc_verilog as v;", "is used without a path"),
             ("use sc_liberty as lib;", "is used without a path"),
             ("use sc_liberty::model::*;", "is not an allowed path"),
-            ("use sc_io::verilog::*;", "is not an allowed path"),
-            ("use sc_io::*;", "`sc_io`"),
-            ("use sc_io as io;", "is used without a path"),
+            ("use sc_verilog::model::*;", "is not an allowed path"),
+            ("use sc_verilog::*;", "`sc_verilog`"),
         ] {
             let v = bans("sc-equiv-net", text);
             assert!(!v.is_empty(), "{text}");
             assert!(v.iter().any(|m| m.contains(want)), "{text}: {v:?}");
         }
-        let v = bans("sc-equiv-net", "use sc_io::{verilog, model};");
-        assert_eq!(v.len(), 2, "{v:?}");
         // Spelled out, the same items are allowed.
         none(
             "sc-equiv-net",
             &[
-                "use sc_io::verilog::read;",
-                "use sc_io::verilog::read::read;",
-                "use sc_io::verilog::{Netlist, Module, model::Instance};",
-                "use sc_io::verilog::model::Netlist;",
+                "use sc_verilog::read;",
+                "use sc_verilog::read::read;",
+                "use sc_verilog::{Netlist, Module, model::Instance};",
+                "use sc_verilog::model::Netlist;",
                 "use sc_liberty::expr::Expr;",
                 "use sc_liberty::{read, Library};",
                 "use sc_liberty::{model};",
-                "let n = sc_io::verilog::read(src);",
+                "let n = sc_verilog::read(src);",
             ],
         );
         none(
@@ -2081,34 +2077,55 @@ mod tests {
     }
 
     #[test]
-    fn sc_io_paths_are_the_readers_and_their_models() {
+    fn sc_verilog_paths_are_the_reader_and_its_model() {
         each_hits(
             "sc-equiv-net",
             &[
-                "use sc_io::verilog::load;",
-                "let d = sc_io::verilog::load(src, &mut db);",
-                "use sc_io::verilog::load::load;",
-                "use sc_io::verilog::{read, load};",
-                "use sc_io::{verilog::load};",
-                "use sc_io::verilog::LoadSummary;",
-                "use sc_io::verilog::write::write;",
-                "use sc_io::verilog::write_counted;",
-                "use sc_io::verilog::scan::Token;",
-                "use sc_io::def::read;",
-                "use sc_io::lef::read;",
-                "use sc_io::sdc::read;",
-                "use sc_io::guides::read;",
-                "use sc_io::bookshelf::load;",
-                "use sc_io::glob::matches;",
-                "use sc_io::testdata::X;",
+                "use sc_verilog::scan::Token;",
+                "use sc_verilog::CONSTRUCTS;",
+                "use sc_verilog::INVENTORY;",
+                "use sc_verilog::VLG0001;",
+                "use sc_verilog::codes::VLG0001;",
+                "use sc_verilog::fuzz::verilog;",
+                "use sc_verilog::constructs::CONSTRUCTS;",
+                "use sc_verilog::Name;",
             ],
         );
-        for root_item in [
-            "codes", "CODES", "IO0001", "IO0002", "coverage", "fuzz", "num", "Span", "Spanned",
-            "span",
-        ] {
-            let text = format!("use sc_io::{root_item};");
-            assert_eq!(bans("sc-equiv-net", &text).len(), 1, "{text}");
+    }
+
+    #[test]
+    fn sc_io_is_banned_for_the_group() {
+        for krate in ["sc-equiv-net", "sc-equiv", "sc-equiv-model", "sc-equiv-aig"] {
+            each_hits(
+                krate,
+                &[
+                    "use sc_io::verilog::read;",
+                    "use sc_io::verilog::model::Netlist;",
+                    "use sc_io::verilog::load;",
+                    "let n = sc_io::verilog::read(src);",
+                    "use sc_io::liberty::read;",
+                    "use sc_io::lef::read;",
+                    "use sc_io::testdata::X;",
+                    "use sc_io::{verilog::read};",
+                    "use sc_io::*;",
+                    "use sc_io as io;",
+                ],
+            );
+            for root_item in [
+                "codes", "CODES", "IO0001", "coverage", "fuzz", "num", "Span",
+            ] {
+                let text = format!("use sc_io::{root_item};");
+                assert!(!bans(krate, &text).is_empty(), "{krate}: {text}");
+            }
+        }
+        // As a dev-dependency too.
+        let t = real();
+        for krate in ["sc-equiv-net", "sc-equiv", "sc-equiv-model"] {
+            let v = found_one(&t, krate, &["dev:sc-io"]);
+            assert!(
+                v.iter().any(|m| m.contains(&format!("{krate} -> sc-io"))),
+                "{krate}: {v:?}"
+            );
         }
     }
 
@@ -3345,7 +3362,11 @@ mod tests {
             Vec::<String>::new()
         );
         // A crate that gains an external crate not on its list.
-        for (krate, kind) in [("sc-format", ""), ("sc-io", "build:"), ("sc-kernel", "")] {
+        for (krate, kind) in [
+            ("sc-format", ""),
+            ("sc-liberty", "build:"),
+            ("sc-kernel", ""),
+        ] {
             let mut ext = exact.clone();
             ext.retain(|(n, _)| n != krate);
             let mut list = exact

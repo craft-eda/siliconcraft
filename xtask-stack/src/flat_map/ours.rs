@@ -292,7 +292,7 @@ endmodule
         let mut t = db.begin();
         t.set_libs(libs.clone()).unwrap();
         let _ = t.commit("libs");
-        let (netlist, _) = sc_io::verilog::read(NETLIST.as_bytes(), "t.v").unwrap();
+        let (netlist, _) = sc_verilog::read(NETLIST.as_bytes(), "t.v").unwrap();
         let mut t = db.begin();
         sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
         let _ = t.commit("read");

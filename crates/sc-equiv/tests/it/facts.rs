@@ -129,7 +129,7 @@ fn the_enum_fact_is_what_proves_the_state_output() {
     let bytes = std::fs::read(sky130_lib()).unwrap();
     let (lib, _) = sc_liberty::read(&bytes, "hd.lib").unwrap();
     let cells = sc_equiv::model::cells::from_liberty(&lib).unwrap();
-    let (nl, _) = sc_io::verilog::read(NET_FACTS.as_bytes(), "impl.v").unwrap();
+    let (nl, _) = sc_verilog::read(NET_FACTS.as_bytes(), "impl.v").unwrap();
     let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
     let imp = sc_equiv_net::map_netlist_with(&nl, "net_facts", &cells, &deps, &Rules::exact())
         .unwrap_or_else(|d| panic!("{d:?}"));

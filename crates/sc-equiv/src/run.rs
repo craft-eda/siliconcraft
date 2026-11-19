@@ -5,7 +5,7 @@
 //! implementation, maps both onto the model, builds the miter and the cover model and searches:
 //! name pairs and simulation give candidate lemmas, induction keeps the inductive ones.
 //! [`run_netlist`] takes the same gold design and a gate-level Verilog netlist as the
-//! implementation, read by `sc_io::verilog::read` and mapped with the cells and the
+//! implementation, read by `sc_verilog::read` and mapped with the cells and the
 //! combinational dependencies of the Liberty files (which are required); its candidate lemmas
 //! add the register pairs by name (`seed_candidates`). Every other step is shared. When the
 //! lemmas prove every bad the run writes the witness and asks the pinned certifaiger about
@@ -1184,7 +1184,7 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
             drop(p);
             flush_stats(cx, st);
             let p = cx.live.phase("impl");
-            let imp = match sc_io::verilog::read(&src, &file_name(path)) {
+            let imp = match sc_verilog::read(&src, &file_name(path)) {
                 Ok((nl, notes)) => {
                     st.diags.extend(notes);
                     let deps = sc_equiv_net::CellDeps::from_liberty(&lib);

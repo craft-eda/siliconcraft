@@ -10,6 +10,7 @@
 "sc-format" = 0
 "sc-db" = 1
 "sc-liberty" = 1
+"sc-verilog" = 1
 "sc-mmap" = 1
 "sc-word" = 1
 "sc-aiger" = 1
@@ -114,9 +115,9 @@
 match = "sc-equiv*"
 # Named for the message; every crate on `forbidden-layer` or above is forbidden as well, and
 # so is every crate that no list names.
-forbidden = ["sc-synth", "sc-libbuild", "sc-frontend", "sc-floorplan", "sc-place"]
+forbidden = ["sc-synth", "sc-libbuild", "sc-frontend", "sc-floorplan", "sc-place", "sc-io"]
 forbidden-layer = 4
-dev-allow = ["sc-alloc-probe", "sc-io"]
+dev-allow = ["sc-alloc-probe"]
 closed = ["sc-equiv-cert"]
 # Group crates that may have a build script or a proc-macro target. None today.
 build-allow = []
@@ -124,13 +125,13 @@ build-allow = []
 # Per group crate: the crates outside the group that it may depend on directly. The group
 # crates a crate may use are limited by `same-layer` above.
 [isolated.equiv.allow]
-"sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger", "sc-io"]
+"sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger"]
 "sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-format", "sc-liberty"]
-"sc-equiv-net" = ["sc-api", "sc-core", "sc-io", "sc-liberty"]
-"sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
-"sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
-"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-sat", "sc-check", "sc-kernel"]
-"sc-equiv" = ["sc-api", "sc-io", "sc-liberty", "sc-worker", "sc-kernel"]
+"sc-equiv-net" = ["sc-api", "sc-core", "sc-liberty", "sc-verilog"]
+"sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-word"]
+"sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-slang", "sc-worker"]
+"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-check", "sc-kernel"]
+"sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel"]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
 # dependencies. Default deny: a dependency that is not listed fails, and so does a listed one
@@ -142,14 +143,13 @@ build-allow = []
 "sc-equiv-cert" = ["rustc-hash", "rustix", "serde_json", "tempfile"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
-# the group. `sc-db` is reached through `sc-io` and the crates that use it, `sc-bit` only
+# the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`), `sc-bit` only
 # through `sc-check`.
 [isolated.equiv.shared]
 "sc-api" = ["sc-core"]
 "sc-core" = []
 "sc-mmap" = []
 "sc-db" = ["sc-api", "sc-core", "sc-mmap"]
-"sc-io" = ["sc-api", "sc-core", "sc-db", "sc-format", "sc-text"]
 "sc-kernel" = ["sc-api", "sc-core", "sc-db"]
 "sc-worker" = ["sc-api", "sc-kernel"]
 "sc-slang" = ["sc-api", "sc-worker"]
@@ -163,6 +163,7 @@ build-allow = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
 "sc-liberty" = ["sc-api", "sc-format", "sc-text"]
+"sc-verilog" = ["sc-api", "sc-format"]
 
 # Per crate outside the group that a group crate reaches (every such crate is a key of `shared`,
 # also one without workspace dependencies): the external (non-workspace) crates it may depend
@@ -185,7 +186,6 @@ build-allow = []
   "tempfile",
   "thiserror",
 ]
-"sc-io" = ["roxmltree", "serde_json"]
 "sc-liberty" = ["winnow"]
 "sc-format" = ["serde_json"]
 "sc-kernel" = ["rayon"]
@@ -235,7 +235,7 @@ why = "the Bit IR is reached through sc-check inside the search only"
 
 [isolated.equiv.paths.sc-db]
 allow = []
-why = "no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-io and the Word IR text from sc-word"
+why = "no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word"
 
 [isolated.equiv.paths.sc-check]
 allow = ["Patterns", "patterns"]
@@ -290,28 +290,32 @@ allow = [
 ]
 why = "the checker uses the Liberty reader and its parse model only"
 
-[isolated.equiv.paths.sc-io]
+[isolated.equiv.paths.sc-verilog]
 allow = [
-  "verilog::Assign",
-  "verilog::Bit",
-  "verilog::Conns",
-  "verilog::Decl",
-  "verilog::DeclKind",
-  "verilog::Expr",
-  "verilog::Instance",
-  "verilog::Module",
-  "verilog::Netlist",
-  "verilog::Sel",
-  "verilog::model",
-  "verilog::read",
+  "Assign",
+  "Bit",
+  "Conns",
+  "Decl",
+  "DeclKind",
+  "Expr",
+  "Instance",
+  "Module",
+  "Netlist",
+  "Sel",
+  "model",
+  "read",
 ]
-why = "the checker uses the readers and their parse models only: the Verilog loader joins nets and ties constants, and the checker maps the parse model itself"
+why = "the checker uses the Verilog reader and its parse model only; the loader that joins nets and ties constants is in sc-io, which the group never uses, and the checker maps the parse model itself"
+
+[isolated.equiv.paths.sc-io]
+allow = []
+why = "the checker reads files through the format crates, never the database mapping layer"
 
 # Crates that read or write a file format. A crate that is not listed under `users` (and is not
 # one of `crates`) may depend on them only as a dev-dependency, so an algorithm crate does not
 # rebuild when a format changes.
 [readers]
-crates = ["sc-io", "sc-liberty"]
+crates = ["sc-io", "sc-liberty", "sc-verilog"]
 users = [
   "sc-app",
   "sc-cli",

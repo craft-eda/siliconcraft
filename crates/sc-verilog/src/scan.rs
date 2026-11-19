@@ -8,10 +8,10 @@
 
 use sc_api::diag::Diagnostic;
 
-use crate::Span;
 use crate::codes::VLG0001;
-use crate::coverage::{Support, lookup};
-use crate::verilog::constructs::CONSTRUCTS;
+use crate::constructs::CONSTRUCTS;
+use sc_format::Span;
+use sc_format::coverage::{Support, lookup};
 
 /// The kind of a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub enum Kind {
 }
 
 /// A token and where it is: 12 bytes. Offsets fit in `u32` because readers reject longer
-/// inputs first with [`crate::check_len`].
+/// inputs first with [`sc_format::check_len`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tok {
     /// The token kind.
@@ -89,7 +89,7 @@ pub struct Scanned {
 
 /// True for the bytes that end an escaped identifier: ASCII white space.
 #[must_use]
-pub(crate) fn ends_escaped(b: u8) -> bool {
+pub fn ends_escaped(b: u8) -> bool {
     b.is_ascii_whitespace()
 }
 
@@ -113,7 +113,7 @@ fn is_ident(b: u8) -> bool {
 /// empty or not UTF-8, a based number without digits, or a byte that starts no token; `IO0001`
 /// for an input longer than `u32::MAX` bytes.
 pub fn scan(src: &[u8], file: &str) -> Result<Scanned, Diagnostic> {
-    crate::check_len(src, file)?;
+    sc_format::check_len(src, file)?;
     let mut out = Scanned::default();
     let mut s = Scanner::new(src, file);
     while let Some(t) = s.next_tok(&mut out.attributes)? {

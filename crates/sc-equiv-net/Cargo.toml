@@ -11,6 +11,6 @@ workspace = true
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
-sc-io = { path = "../sc-io" }
+sc-verilog = { path = "../sc-verilog" }
 sc-liberty = { path = "../sc-liberty" }
 sc-equiv-model = { path = "../sc-equiv-model" }

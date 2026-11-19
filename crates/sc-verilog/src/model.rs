@@ -1,7 +1,7 @@
-//! The structural Verilog model. It borrows the file passed to [`crate::verilog::read()`]:
+//! The structural Verilog model. It borrows the file passed to [`crate::read()`]:
 //! a name is the span of its token, and every span is a byte range in that file.
 
-use crate::{Span, Spanned};
+use sc_format::{Span, Spanned};
 
 /// A simple or escaped identifier: the span of its token in the source. The span of an
 /// escaped identifier includes the backslash; its text does not.

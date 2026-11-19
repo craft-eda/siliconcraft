@@ -40,7 +40,7 @@ use super::scan::ends_escaped;
 use crate::codes::{VLG0201, VLG0202, VLG0203, VLG0204, VLG0205, VLG0206, VLG0207, VLG0208};
 use crate::coverage::lookup;
 
-/// The Supported rows of [`crate::verilog::CONSTRUCTS`] that the writer emits.
+/// The Supported rows of [`sc_verilog::CONSTRUCTS`] that the writer emits.
 pub const WRITTEN: &[(&str, &str)] = &[
     ("keyword", "module"),
     ("keyword", "endmodule"),

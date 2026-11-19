@@ -17,8 +17,8 @@ use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Module, Op, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_net::{CellDeps, map_netlist, map_netlist_with};
-use sc_io::verilog::model::{Conns, Netlist};
 use sc_liberty::{Library, SeqKind};
+use sc_verilog::model::{Conns, Netlist};
 
 struct Lib {
     liberty: Library,
@@ -44,7 +44,7 @@ fn lib() -> &'static Lib {
 }
 
 fn parse(src: &str) -> Netlist<'_> {
-    sc_io::verilog::read(src.as_bytes(), "t.v").unwrap().0
+    sc_verilog::read(src.as_bytes(), "t.v").unwrap().0
 }
 
 fn map(src: &str, top: &str) -> Result<Model, Vec<Diagnostic>> {
@@ -771,7 +771,7 @@ fn ibex_netlist() -> Option<String> {
 // Check each source clock gate against the model, including any retained extra-pin instance.
 // Return the numbers represented solely by gate nodes and by gate nodes plus instances.
 fn gate_instances(
-    source: &sc_io::verilog::model::Module<'_>,
+    source: &sc_verilog::model::Module<'_>,
     mapped: &Module,
     cells: &CellLib,
 ) -> (usize, usize) {
@@ -936,7 +936,7 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         return;
     };
     let bytes = std::fs::read(&path).unwrap();
-    let (nl, _) = sc_io::verilog::read(&bytes, &path).unwrap();
+    let (nl, _) = sc_verilog::read(&bytes, &path).unwrap();
     let l = lib();
     let top = "ibex_top";
     assert!(
@@ -959,7 +959,7 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         .filter(|c| c.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Ff))
         .map(|c| c.name.as_str())
         .collect();
-    let by_name: HashMap<&str, &sc_io::verilog::model::Module<'_>> =
+    let by_name: HashMap<&str, &sc_verilog::model::Module<'_>> =
         nl.modules.iter().map(|m| (m.text(m.name), m)).collect();
     // The modules the top reaches.
     let mut reach: HashSet<&str> = HashSet::new();
@@ -1231,7 +1231,7 @@ fn ibex_small_flops_are_named_after_their_nets() {
         return;
     };
     let bytes = std::fs::read(&path).unwrap();
-    let (nl, _) = sc_io::verilog::read(&bytes, &path).unwrap();
+    let (nl, _) = sc_verilog::read(&bytes, &path).unwrap();
     let l = lib();
     let rules = Rules::exact();
     let m = map_netlist_with(&nl, "ibex_top", &l.cells, &l.deps, &rules).unwrap();

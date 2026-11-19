@@ -4870,6 +4870,7 @@ dependencies = [
  "sc-text",
  "sc-tiles",
  "sc-timing",
+ "sc-verilog",
  "sc-word",
  "sc-worker",
  "schemars 1.2.3",
@@ -5059,8 +5060,8 @@ dependencies = [
  "sc-equiv-rtl",
  "sc-equiv-search",
  "sc-equiv-word",
- "sc-io",
  "sc-liberty",
+ "sc-verilog",
  "serde_json",
  "tempfile",
 ]
@@ -5105,8 +5106,8 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-equiv-model",
- "sc-io",
  "sc-liberty",
+ "sc-verilog",
 ]
 
 [[package]]
@@ -5219,6 +5220,7 @@ dependencies = [
  "sc-db",
  "sc-format",
  "sc-text",
+ "sc-verilog",
  "serde_json",
 ]
 
@@ -5457,6 +5459,7 @@ dependencies = [
  "sc-libbuild",
  "sc-sat",
  "sc-text",
+ "sc-verilog",
  "sc-word",
  "sc-worker",
  "serde_json",
@@ -5478,7 +5481,6 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-format",
- "sc-io",
  "sc-kernel",
  "sc-word",
  "sc-worker",
@@ -5532,6 +5534,7 @@ dependencies = [
  "sc-libbuild",
  "sc-steiner",
  "sc-text",
+ "sc-verilog",
  "tempfile",
 ]
 
@@ -5559,6 +5562,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "sc-verilog"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-format",
 ]
 
 [[package]]
@@ -7851,6 +7863,7 @@ dependencies = [
  "sc-text",
  "sc-tiles",
  "sc-timing",
+ "sc-verilog",
  "sc-word",
  "sc-worker",
  "schemars 1.2.3",

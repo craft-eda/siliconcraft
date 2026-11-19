@@ -106,6 +106,7 @@ mod tests {
             ("sc-kernel", vec!["KRN"]),
             ("sc-format", vec!["IO"]),
             ("sc-liberty", vec!["LIB"]),
+            ("sc-verilog", vec!["VLG"]),
             (
                 "sc-io",
                 vec![
@@ -212,6 +213,53 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    /// The `VLG` numbers of `sc-verilog`: the reader codes 0001 to 0006. `sc-io` has every other
+    /// `VLG` number (the loader and the writer).
+    fn is_verilog_reader_vlg(n: u32) -> bool {
+        (1..=6).contains(&n)
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed in the `VLG` split, or `None`.
+    fn vlg_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let number = code.strip_prefix("VLG")?.parse::<u32>().ok()?;
+        match krate {
+            "sc-verilog" if !is_verilog_reader_vlg(number) => Some(format!(
+                "{code} in sc-verilog is not one of VLG0001 to VLG0006"
+            )),
+            "sc-io" if is_verilog_reader_vlg(number) => {
+                Some(format!("{code} in sc-io belongs to sc-verilog"))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn vlg_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                if c.code.as_str().starts_with("VLG") {
+                    seen += 1;
+                }
+                if let Some(why) = vlg_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        assert!(seen > 30, "{seen}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail.
+        assert!(vlg_out_of_range("sc-verilog", "VLG0001").is_none());
+        assert!(vlg_out_of_range("sc-verilog", "VLG0006").is_none());
+        assert!(vlg_out_of_range("sc-verilog", "VLG0007").is_some());
+        assert!(vlg_out_of_range("sc-verilog", "VLG0101").is_some());
+        assert!(vlg_out_of_range("sc-io", "VLG0005").is_some());
+        assert!(vlg_out_of_range("sc-io", "VLG0101").is_none());
+        assert!(vlg_out_of_range("sc-io", "VLG0201").is_none());
     }
 
     #[test]

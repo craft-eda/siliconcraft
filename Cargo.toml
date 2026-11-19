@@ -54,6 +54,7 @@ default-members = [
   "crates/sc-synth",
   "crates/sc-format",
   "crates/sc-liberty",
+  "crates/sc-verilog",
   "crates/sc-text",
   "crates/sc-timing",
   "crates/sc-word",

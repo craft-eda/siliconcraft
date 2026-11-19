@@ -34,6 +34,7 @@ sc-frontend = { path = "../crates/sc-frontend" }
 sc-grid = { path = "../crates/sc-grid" }
 sc-format = { path = "../crates/sc-format" }
 sc-io = { path = "../crates/sc-io" }
+sc-verilog = { path = "../crates/sc-verilog" }
 sc-liberty = { path = "../crates/sc-liberty" }
 sc-text = { path = "../crates/sc-text" }
 sc-kernel = { path = "../crates/sc-kernel" }

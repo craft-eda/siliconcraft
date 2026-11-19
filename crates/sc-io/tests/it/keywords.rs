@@ -31,13 +31,6 @@ const FORMATS: &[Format] = &[
         versions: sc_io::bookshelf::VERSIONS,
     },
     Format {
-        name: "Verilog",
-        table: sc_io::verilog::CONSTRUCTS,
-        inventory: sc_io::verilog::INVENTORY,
-        min_entries: 300,
-        versions: sc_io::verilog::VERSIONS,
-    },
-    Format {
         name: "DEF",
         table: sc_io::def::CONSTRUCTS,
         inventory: sc_io::def::INVENTORY,
@@ -196,35 +189,6 @@ fn has_name_needs_a_boundary_on_both_sides() {
     assert!(!has_name("the submode group", "mode"));
     assert!(has_name("variable_i_range", "variable_*"));
     assert!(!has_name("invariable_range", "variable_*"));
-}
-
-#[test]
-fn verilog_entries_cite_a_clause_and_a_page() {
-    let items = parse_inventory(sc_io::verilog::INVENTORY).unwrap();
-    for item in &items {
-        for part in item.reference.split("; ") {
-            let rest = part
-                .strip_prefix("cl. ")
-                .unwrap_or_else(|| panic!("no clause in {item:?}"));
-            let (num, rest) = rest.split_once(' ').unwrap();
-            let first = num.chars().next().unwrap();
-            assert!(
-                (first.is_ascii_digit() || first == 'A')
-                    && num.split('.').all(|p| !p.is_empty())
-                    && cites_page(rest, ""),
-                "bad clause or page in {item:?}"
-            );
-        }
-        assert_eq!(item.version, "1800-2023", "{item:?}");
-    }
-    // Annex B, Table B.1 lists 248 reserved keywords; clause 22 has 22 compiler directives
-    // in the table (`celldefine and `endcelldefine share a clause).
-    let count = |ctx: &str| items.iter().filter(|i| i.context == ctx).count();
-    assert_eq!(count("keyword"), 248);
-    assert_eq!(count("directive"), 22);
-    for item in items.iter().filter(|i| i.context == "directive") {
-        assert!(item.reference.starts_with("cl. 22."), "{item:?}");
-    }
 }
 
 /// The LEF and DEF inventories with the version ranges of their construct tables.

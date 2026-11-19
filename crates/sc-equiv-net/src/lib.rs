@@ -1,5 +1,5 @@
 //! The implementation side of the netlist sign-off: a gate-level Verilog netlist, read by
-//! `sc_io::verilog::read` into its parse model, mapped onto the equivalence model.
+//! `sc_verilog::read` into its parse model, mapped onto the equivalence model.
 //!
 //! The mapping is this crate's own code (the loader of `sc-io` joins nets and ties constants
 //! by its own rules and is not used). The rules are on the design page `Netlist mapping` of

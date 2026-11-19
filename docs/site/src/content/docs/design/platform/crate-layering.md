@@ -7,7 +7,7 @@ The crates are in layers (`xtask/layers.toml`): a crate depends only on lower la
 
 ## Decision
 
-Crates that read or write a file format are readers (`[readers] crates` in `xtask/layers.toml`). Today that is `sc-io` and `sc-liberty`. A reader may be used as a normal or build dependency only by the crates in `[readers] users`: the application and its front ends, the library builder, the equivalence crates that read Liberty and Verilog, and the repository tooling that needs the stack. Every other crate may name a reader only as a dev-dependency, for its tests. `cargo xtask layers` checks it, and its message names the edge: `sc-timing depends on the reader sc-io; use it as a dev-dependency or add sc-timing to [readers] users`.
+Crates that read or write a file format are readers (`[readers] crates` in `xtask/layers.toml`). Today that is `sc-io`, `sc-liberty` and `sc-verilog`. A reader may be used as a normal or build dependency only by the crates in `[readers] users`: the application and its front ends, the library builder, the equivalence crates that read Liberty and Verilog, and the repository tooling that needs the stack. Every other crate may name a reader only as a dev-dependency, for its tests. `cargo xtask layers` checks it, and its message names the edge: `sc-timing depends on the reader sc-io; use it as a dev-dependency or add sc-timing to [readers] users`.
 
 Text helpers that a reader and an algorithm crate both need live in a crate that is not a reader. `sc-text` (layer 0, depends only on `sc-core` for the hierarchy separator) holds the step-counted wildcard matcher (`sc_text::glob`) and numbers that keep their source lexeme (`sc_text::num`). `sc-io` uses them through crate-private aliases and does not re-export them.
 
@@ -18,10 +18,13 @@ What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): by
 | `sc-text` | 0 | wildcard matcher, `Num` |
 | `sc-format` | 0 | spans, read result, coverage helpers, `IO` codes |
 | `sc-liberty` | 1 | the Liberty reader and its parse model; reader |
+| `sc-verilog` | 1 | the Verilog reader and its parse model; reader |
 | `sc-io` | 2 | readers, loaders and writers of the other file formats; reader |
 | `sc-timing`, `sc-synth` | 3 | algorithms; `sc-io` only as a dev-dependency |
 
 The Liberty reader is its own crate, `sc-liberty` (layer 1, depends on `sc-api`, `sc-format`, `sc-text` and `winnow`, never on the database). The equivalence crates read Liberty from it, and `sc-libbuild` maps its parse model into library data. Its tests and the fuzz seeds are in the crate. `sc-liberty` and its external crate `winnow` are on `[isolated.equiv.shared]` and `[isolated.equiv.shared-external]`.
+
+The Verilog reader is `sc-verilog` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` keeps the loader and the writer, which use the database, and reaches the reader through crate-private aliases. The equivalence group uses `sc-liberty` and `sc-verilog` and never `sc-io`: `sc-io` is on `forbidden` and has an empty path rule, `dev-allow` holds only `sc-alloc-probe`, and `sc-io` is gone from `[isolated.equiv.shared]` and `[isolated.equiv.shared-external]`. `sc-db` stays there: `sc-kernel` and `sc-word` still reach it. `sc-verilog` is on `[isolated.equiv.shared]` and has no external crate.
 
 ## Evidence
 

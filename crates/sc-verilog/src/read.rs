@@ -1,7 +1,7 @@
 //! The structural Verilog reader.
 //!
-//! A recursive-descent reader over the tokens of [`crate::verilog::scan`]. Recursion is bounded
-//! by [`crate::MAX_DEPTH`] for concatenations and parentheses, and no declared count is used
+//! A recursive-descent reader over the tokens of [`crate::scan`]. Recursion is bounded
+//! by [`sc_format::MAX_DEPTH`] for concatenations and parentheses, and no declared count is used
 //! to preallocate. The first error ends the read.
 
 use std::collections::HashMap;
@@ -10,13 +10,13 @@ use std::sync::LazyLock;
 use sc_api::diag::Diagnostic;
 
 use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
-use crate::coverage::{Support, Tally, lookup};
-use crate::verilog::constructs::CONSTRUCTS;
-use crate::verilog::model::{
+use crate::constructs::CONSTRUCTS;
+use crate::model::{
     Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Name, Netlist, Sel,
 };
-use crate::verilog::scan::{Kind, Scanner, Tok};
-use crate::{MAX_DEPTH, ReadResult, Span, Spanned, check_len};
+use crate::scan::{Kind, Scanner, Tok};
+use sc_format::coverage::{Support, Tally, lookup};
+use sc_format::{MAX_DEPTH, ReadResult, Span, Spanned, check_len};
 
 /// The most bits one declaration, one expression or one replication may have.
 pub const MAX_BITS: u64 = 1 << 20;
@@ -1297,7 +1297,7 @@ mod tests {
 
     use super::*;
     use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
-    use crate::verilog::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
+    use crate::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
     use Bit::{One, X, Z, Zero};
 
     fn ok(src: &str) -> (Netlist<'_>, Vec<Diagnostic>) {
@@ -1313,7 +1313,7 @@ mod tests {
         assert_eq!(d.len(), 1, "{d:?}");
         let d = d.remove(0);
         for loc in &d.locations {
-            crate::span::assert_location_in_bounds(loc, "t.v", src.len());
+            sc_format::span::assert_location_in_bounds(loc, "t.v", src.len());
         }
         d
     }
@@ -1634,7 +1634,7 @@ mod tests {
         let mut d = read(src, "t.v").expect_err("must fail");
         let d = d.remove(0);
         assert_eq!(d.code(), VLG0001);
-        crate::span::assert_location_in_bounds(&d.locations[0], "t.v", src.len());
+        sc_format::span::assert_location_in_bounds(&d.locations[0], "t.v", src.len());
     }
 
     #[test]

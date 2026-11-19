@@ -86,7 +86,7 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
         ));
     }
     let src = std::fs::read(o.netlist).with_context(|| o.netlist.display().to_string())?;
-    let (nl, _) = sc_io::verilog::read(&src, "netlist.v").map_err(|d| diags(&d))?;
+    let (nl, _) = sc_verilog::read(&src, "netlist.v").map_err(|d| diags(&d))?;
     let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
     let imp =
         sc_equiv_net::map_netlist_with(&nl, o.top, &cells, &deps, &rules).map_err(|d| diags(&d))?;

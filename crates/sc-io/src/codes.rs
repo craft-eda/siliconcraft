@@ -3,6 +3,7 @@
 use sc_api::diag::{Code, CodeInfo};
 
 pub(crate) use sc_format::codes::IO0002;
+pub(crate) use sc_verilog::codes::{VLG0005, VLG0006};
 
 /// Bookshelf syntax error.
 pub const BKS0001: Code = Code::error("BKS0001");
@@ -340,19 +341,6 @@ pub const SDC0025: Code = Code::error("SDC0025");
 pub const SDC0026: Code = Code::error("SDC0026");
 /// A skip of the flow that names a file that is not read (error).
 pub const SDC0027: Code = Code::error("SDC0027");
-
-/// Verilog syntax error.
-pub const VLG0001: Code = Code::error("VLG0001");
-/// A Verilog construct the reader rejects (error).
-pub const VLG0002: Code = Code::error("VLG0002");
-/// A Verilog construct the reader ignores (note, folded per construct).
-pub const VLG0003: Code = Code::note("VLG0003");
-/// An undefined macro or unknown directive in Verilog (error).
-pub const VLG0004: Code = Code::error("VLG0004");
-/// A Verilog number or range value that is not valid or out of range.
-pub const VLG0005: Code = Code::error("VLG0005");
-/// A Verilog limit exceeded (nesting depth, bit count, or rows and assign bits of the design).
-pub const VLG0006: Code = Code::error("VLG0006");
 
 /// A Verilog instance whose master is neither a module nor a library cell.
 pub const VLG0101: Code = Code::error("VLG0101");
@@ -1600,57 +1588,6 @@ pub const CODES: &[CodeInfo] = &[
                       read). Nothing is skipped, so the skip would hide a change of the file. \
                       The message gives the line and the reason. Correct the line. \
                       Severity: error.",
-    },
-    CodeInfo {
-        code: VLG0001,
-        summary: "Verilog syntax error",
-        explanation: "The Verilog text breaks the syntax: an unclosed comment, string or \
-                      attribute, a missing `;`, `)` or `endmodule`, a name that is not valid \
-                      UTF-8 or a token in the wrong place. The location is the byte range of \
-                      the problem. Severity: error.",
-    },
-    CodeInfo {
-        code: VLG0002,
-        summary: "Verilog construct not supported",
-        explanation: "The Verilog file uses a construct that is not part of the structural subset, \
-                      such as behavioural code, `generate`, a primitive gate, a parameter \
-                      override, `.*` or an operator. The message names the construct and says why. \
-                      Rewrite the netlist in the structural subset. Severity: error.",
-    },
-    CodeInfo {
-        code: VLG0003,
-        summary: "Verilog construct ignored",
-        explanation: "The Verilog file uses a construct that does not change connectivity, such as \
-                      `timescale`, an attribute or a `specify` block, and the reader skips it. The \
-                      note says what is lost. One note per construct, with a count. The reader \
-                      coverage page lists every construct. Severity: note.",
-    },
-    CodeInfo {
-        code: VLG0004,
-        summary: "undefined macro or unknown Verilog directive",
-        explanation: "The Verilog file uses a backtick name that the reader does not know. Nothing \
-                      is preprocessed, so a macro use is never defined. Preprocess the netlist \
-                      first. Severity: error.",
-    },
-    CodeInfo {
-        code: VLG0005,
-        summary: "Verilog number or range not valid",
-        explanation: "A number in the Verilog file has a digit that its base does not allow, \
-                      a size of zero, a value that does not fit its size (a digit that \
-                      differs from the extension digit would be cut off), an operation that \
-                      overflows or divides by zero, or a range bound or select outside the \
-                      32-bit integers or equal to -2147483648, which the database reserves. \
-                      Severity: error.",
-    },
-    CodeInfo {
-        code: VLG0006,
-        summary: "Verilog limit exceeded",
-        explanation: "The Verilog file nests concatenations or parentheses deeper than \
-                      `MAX_DEPTH`, builds more than `MAX_BITS` bits in one declaration, one \
-                      expression or one replication, has constants that add up to more \
-                      bits than the file can describe, or the design has more net bits, \
-                      port rows, pin rows and assign bits than the loader accepts \
-                      (`MAX_NET_BITS`). Severity: error.",
     },
     CodeInfo {
         code: VLG0101,

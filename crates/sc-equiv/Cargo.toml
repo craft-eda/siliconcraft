@@ -22,7 +22,7 @@ sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] 
 [dependencies]
 blake3 = "1.8.7"
 sc-api = { path = "../sc-api" }
-sc-io = { path = "../sc-io" }
+sc-verilog = { path = "../sc-verilog" }
 sc-liberty = { path = "../sc-liberty" }
 serde_json = { workspace = true }
 sc-equiv-aig = { path = "../sc-equiv-aig" }

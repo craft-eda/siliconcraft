@@ -61,7 +61,7 @@ use sc_equiv_model::ir::{
 use sc_equiv_model::ir::{Wire, WireMember};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_io::verilog::model::{
+use sc_verilog::model::{
     Assign, Bit, Conns, DeclKind, Expr, Instance, Module as VModule, Netlist, Sel,
 };
 

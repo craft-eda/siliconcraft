@@ -14,7 +14,6 @@ molt-forked = { workspace = true }
 sc-api = { path = "../sc-api" }
 sc-app = { path = "../sc-app" }
 sc-format = { path = "../sc-format" }
-sc-io = { path = "../sc-io" }
 serde_json = { workspace = true }
 
 [dev-dependencies]

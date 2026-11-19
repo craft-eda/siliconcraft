@@ -19,6 +19,7 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-format = { path = "../sc-format" }
 sc-text = { path = "../sc-text" }
+sc-verilog = { path = "../sc-verilog" }
 roxmltree = { version = "0.20.0", default-features = false, features = ["std"] }
 serde_json = { workspace = true }
 

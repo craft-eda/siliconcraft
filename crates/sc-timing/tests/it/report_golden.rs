@@ -24,7 +24,7 @@ fn timer() -> Timer {
     let dir = std::path::Path::new(crate::manifest_dir()).join("testdata");
     let v = std::fs::read(dir.join("small.v")).unwrap();
     let sdc = std::fs::read_to_string(dir.join("small.sdc")).unwrap();
-    let (netlist, _) = sc_io::verilog::read::read(&v, "small.v").unwrap();
+    let (netlist, _) = sc_verilog::read::read(&v, "small.v").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();

@@ -77,7 +77,7 @@ mod tests {
         let _ = t.commit("libs");
 
         let text = std::fs::read(dir.join("netlist.v")).unwrap();
-        let (netlist, nd) = sc_io::verilog::read(&text, "netlist.v").unwrap();
+        let (netlist, nd) = sc_verilog::read(&text, "netlist.v").unwrap();
         assert!(
             nd.iter()
                 .all(|d| d.severity() != sc_api::diag::Severity::Error),
