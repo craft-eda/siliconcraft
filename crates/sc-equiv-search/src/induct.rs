@@ -253,7 +253,7 @@ pub struct RoundLog {
     /// (`induct/step.rs`).
     pub refines: u64,
     /// The items that stored counterexample states of earlier loops dropped before round 1
-    /// ([`replay`]); not part of `dropped` (those are the drops of the calls and the lanes of
+    /// (`replay`); not part of `dropped` (those are the drops of the calls and the lanes of
     /// the round).
     pub replayed: u64,
 }
@@ -2050,8 +2050,8 @@ fn lanes_drop(
 /// before may count after it: the waves run again until a whole pass drops nothing. An item
 /// whose call ran out in an earlier loop was never stored, and is called again.
 ///
-/// This is Houdini [@houdini01] with the counterexample simulation of signal correspondence
-/// [@vaneijk00; @mishchenko08]; keeping the states across loops is our bookkeeping.
+/// This is Houdini \[@houdini01\] with the counterexample simulation of signal correspondence
+/// \[@vaneijk00; @mishchenko08\]; keeping the states across loops is our bookkeeping.
 ///
 /// Work: one unit per batch of 64 states and per pass (the unit of a solver call: a batch is two
 /// passes over the AIG and one over the items, as much as the cone work of a call), charged to the
