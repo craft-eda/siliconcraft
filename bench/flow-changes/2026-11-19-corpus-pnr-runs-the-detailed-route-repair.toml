@@ -1,0 +1,4 @@
+subject = "feat(bench): corpus pnr runs the detailed-route repair at its defaults"
+date = "2026-11-19"
+text = "The `droute` step of `bench corpus pnr` carries no knobs: route.detailed runs its repair rows (registered default) instead of the first pass only, so the detailed route violations, opens, wire, vias and the route stage CPU and wall time of every routing row change meaning; earlier rows are first-pass figures."
+stages = ["routing"]
