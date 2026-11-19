@@ -4009,7 +4009,7 @@ mod tests {
         let u = uses(None, Some(0));
         assert_eq!(u[0].forced, [550]);
         assert_eq!(u[0].coords, [350]);
-        assert!(u[1].forced.is_empty());
+        assert!(u[1].forced.is_empty(), "{:?}", u[1].forced);
     }
 
     #[test]
