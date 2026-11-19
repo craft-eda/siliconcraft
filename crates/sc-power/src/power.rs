@@ -6,60 +6,90 @@
 //!
 //! The rules, stated in the report of a run and on the design page:
 //!
-//! - **Leakage.** The states of a cell are the assignments of the pins its `leakage_power`
-//!   conditions name. Each state has the probability of its pins (independent, from the
-//!   activities) and takes the value of the first group, in file order, whose condition holds;
-//!   a state no group covers takes the cell value `cell_leakage_power`, or the group without a
-//!   condition when the cell has no cell value, or 0 with a note (`PWR0018`). A condition over
-//!   more than 12 pins is not evaluated: the cell takes its cell value (`PWR0022`). The
-//!   state variables of a sequential cell have the probability 0.5 (`PWR0023`).
+//! - **Cells without Liberty** (`has_liberty` false: fill and tap cells, made from the LEF
+//!   alone) have no power data. They are left out of every group and of the voltage check, and
+//!   one note counts them (`PWR0025`).
+//! - **Conditions and functions.** Every `when` condition and pin function is rewritten before
+//!   it is enumerated: an output pin in a condition is replaced by its function, and the state
+//!   variables of a register or latch are replaced by the state `IQ` (the second variable,
+//!   `IQN`, is its complement). The variables are then input pins and the state. The state
+//!   takes the probability of the net of an output pin whose function is the state (or its
+//!   complement, for the complemented pin), which the activities give; a state with no
+//!   connected output pin of that kind takes 0.5 (`PWR0023`). An input pin the design does not
+//!   connect takes 0.5 (`PWR0026`). Inputs are independent. A rewritten condition over more
+//!   than 12 variables is not evaluated (`PWR0022`).
+//! - **Supply pins.** A group names the supply pin it draws from (`related_pg_pin`). The groups
+//!   of different supply pins add up (Liberty Reference Manual R-2020.09, p301 to p304; User
+//!   Guide Volume 1, p308): every rule below is applied per supply pin and the results are
+//!   summed. Groups with no supply pin are one rail of their own.
+//! - **Leakage.** The states of a cell are the assignments of the variables its `leakage_power`
+//!   conditions name. Each state has the probability of its variables and, per supply pin,
+//!   takes the value of the first group of that pin, in file order, whose condition holds
+//!   (the conditions of a pin must be exclusive, and the build warns if they are not); the
+//!   values of the pins add. A state no group covers takes the cell value `cell_leakage_power`
+//!   (or the library default, which the build has applied), or the groups without a condition
+//!   when the cell has no cell value, or 0 with a note (`PWR0018`). A condition over more than
+//!   12 variables is not evaluated: the cell takes its cell value (`PWR0022`).
 //! - **Internal power of an output pin.** A group counts once per output transition, whatever
 //!   the number of its related pins. The output density D is split over the pairs of a group and
-//!   a related pin of the pin in proportion to `a = d_r * c`: `d_r` is the density of the related
-//!   pin and `c` the probability that the related pin is the one that moves the output while the
-//!   `when` condition holds (the Boolean difference of the output function with respect to the
-//!   related pin, anded with the condition). A related pin that the output function does not read
-//!   (a clock pin of a register) has `c` = the probability of the condition, or 1 without one.
-//!   The energy of a pair is the mean of the rise and fall tables at the output load and at the
-//!   slew of the related pin (late, the edge of the related pin that causes the output edge: the
-//!   same edge for a positive or non-unate function, the other for a negative unate one). Pairs
-//!   with no related pin carry no slew: see below. The energy of the pin is `D * sum(a / A * E)`.
-//!   When no related pin moves (`A = 0`) the pairs share the transitions equally.
+//!   a related pin of the same supply pin in proportion to `a = d_r * c`: `d_r` is the density
+//!   of the related pin and `c` the probability that the related pin is the one that moves the
+//!   output while the `when` condition holds (the Boolean difference of the output function with
+//!   respect to the related pin, anded with the condition). A related pin that the output
+//!   function does not read (a clock pin of a register) has `c` = the probability of the
+//!   condition, or 1 without one. The energy of a pair is the mean of the rise and fall tables
+//!   at the output load and at the slew of the related pin (late, the edge of the related pin
+//!   that causes the output edge: the same edge for a positive or non-unate function, the other
+//!   for a negative unate one; for a pin the function does not read, the sense of its timing
+//!   arc). A group with one edge table has the energy 0 for the missing edge, and the mean still
+//!   counts both edges (the build warns of such a group, `LB0123`). The slew of a pin the timer
+//!   has none at (a path with no launch) is the slew of the design-rule check; a pair with no
+//!   slew at all (a constant net) is left out and the share is split over the other pairs of
+//!   its supply pin (`PWR0021` counts the edges that had none). The energy of the pin is
+//!   `D * sum(a / A * E)`. When no related pin moves (`A = 0`) the pairs share the transitions
+//!   equally.
 //! - **A group without `related_pin` on an output pin** is counted once per output transition,
 //!   times the probability of its condition, at the input slew 0: power the output draws on
 //!   every transition whatever moved it (`PWR0019`).
-//! - **A group with one edge table** (`rise_power` or `fall_power` only) has the energy 0 for the
-//!   missing edge, and the mean still counts both edges (`PWR0020`).
 //! - **Input pins.** The energy of a group is the mean of its tables at the slew of the pin (and
-//!   the load 0), times the density of the pin and the probability of its condition.
+//!   the load 0), times the density of the pin and the probability of its condition. An inout
+//!   pin takes this for its groups without `related_pin` and the output rule for the others.
 //! - **Switching.** `0.5 * C * V^2 * D` for each output pin, with `C` the late load of the net
 //!   from the timer (the pin and port capacitances and the wire capacitance, stored parasitics
 //!   when the net has them) and `V` the `nom_voltage` of the library of the cell. A library
-//!   without it is the error `PWR0017`.
+//!   without it is the error `PWR0017`. Supply pins are no output.
 //! - **Groups**, in this order: macro (a block cell), I/O (a pad), clock network (every output
 //!   pin of the cell is in the clock network, so also a cell with no output), registers (the
 //!   cell has a sequential description, which a clock gate has), combinational.
 //!
 //! Parallelism: the work per instance is independent. The instances are cut by cost into tasks of
 //! about `TASK_COST` units (`sc_kernel::cost_ranges`; the cost of a cell is its groups times the
-//! rows of their conditions, computed once per library cell), which the pool balances by
-//! stealing. A task sums its instances by group in instance order; the parts are combined in
-//! task order, so the sums and the notes do not depend on the thread count (the cut depends on
-//! the costs only). Serial: the combination (a few additions per task and a copy of the lists of
-//! instances), the voltage check, which is parallel, and nothing that grows with more than a
-//! copy of the output.
+//! rows of their conditions, computed once per library cell, and each item is capped at a share
+//! of the 32 bits of the prefix sums that depends on the number of instances only), which the pool
+//! balances by stealing. A task sums its instances by group in instance order; the parts are
+//! combined in task order, so the sums and the notes do not depend on the thread count (the cut
+//! depends on the costs only). Serial: the combination (a few additions per task) and the copy
+//! of the lists of instances into the one list of the report (32 bytes per instance: a memory
+//! copy, as large as the output itself and small beside the evaluation of the instances, which
+//! it follows); the voltage check is parallel.
 //!
-//! Memory: the result per instance (an `(InstId, InstPower)`, 32 bytes) held in its task until
-//! the combination, per task a few vectors of at most 4096 entries (the rows of one condition
-//! set), and the library records, one per library cell. Threads times the largest unit of work
-//! for the working set, the output for the rest.
+//! Memory: for the run, the pin table (12 bytes per cell pin of the design, as a CSR by
+//! instance), the late slews of the design-rule check (16 bytes per vertex of the timer), the
+//! slews of the clock network (24 bytes per pin of it) and the list of instances and their costs
+//! (8 bytes per instance). Temporary: the pairs of instance and pin while the table is built
+//! (16 bytes per cell pin, dropped before the tasks run). Per library cell one record (its rows
+//! at most 4096 entries per condition set). The result per instance (an `(InstId, InstPower)`,
+//! 32 bytes) is held in its task until the combination, and per task a few vectors of at most
+//! 4096 entries (the rows of one condition set). So threads times the largest unit of work for
+//! the working set, and the output and the tables above, which grow with the design, for the
+//! rest.
 
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::library::{
-    FnVar, Function, InternalPowerArc, Master, MasterClass, PinDirection, PinUse,
+    ArcKind, FnVar, InternalPowerArc, Master, MasterClass, MasterPin, PinDirection, PinUse, Sense,
 };
 use sc_db::{LibSet, Snapshot};
 use sc_kernel::{Job, try_map};
@@ -69,8 +99,8 @@ use sc_timing::{El, Rf, Scenario, Timer};
 
 use crate::activity::Activities;
 use crate::codes::{
-    CONDITION_TOO_LARGE, MISSING_EDGE, NO_LEAKAGE, NO_RELATED_PIN, NO_SLEW, NO_VOLTAGE,
-    STATE_VARIABLE,
+    CONDITION_TOO_LARGE, NO_CLOCK_TIMES, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW,
+    NO_VOLTAGE, STATE_VARIABLE, UNCONNECTED_PIN,
 };
 use crate::prob::{MAX_VARS, Table};
 use crate::report::{Group, InstPower, PowerReport};
@@ -79,8 +109,12 @@ use crate::rules::{NONE, id};
 /// nW in one uW: an energy in fJ times a density in 1/ns is a power in uW.
 pub const NW_PER_UW: f64 = 1000.0;
 
-/// The probability of a pin the design does not connect, and of a state variable.
+/// The probability of a pin the design does not connect, and of a state with no net.
 const HALF: f64 = 0.5;
+
+/// The largest cost of one item of the task cut: the cost of a cell with conditions of 12
+/// variables (4097 rows) in several groups stays in proportion up to here.
+const COST_CAP: u64 = 65_536;
 
 /// A row of a condition set: bit `k` is variable `k`.
 type Rows = Vec<u8>;
@@ -90,8 +124,12 @@ struct Rec {
     base: Base,
     lib: usize,
     volt: Option<f64>,
+    has_liberty: bool,
     leak: Leak,
     pins: Vec<PinRec>,
+    /// The output pins whose function is the state `IQ` (`false`) or its complement (`true`):
+    /// the nets that give the probability of the state, in pin order.
+    state: Vec<(u16, bool)>,
     cost: u64,
 }
 
@@ -107,11 +145,13 @@ enum Base {
 struct Leak {
     /// The value of the states no conditional group covers.
     rest: Option<f64>,
-    /// The pins the conditions name.
+    /// The variables the conditions name, after the rewrite.
     vars: Vec<FnVar>,
-    /// For each row of `vars`, the index of the first group that holds, or `NONE`.
-    winner: Vec<u32>,
-    values: Vec<f64>,
+    /// For each row of `vars`, the sum over the supply pins of the value of the first group of
+    /// the pin that holds.
+    value: Vec<f64>,
+    /// For each row, whether some group holds.
+    hit: Vec<bool>,
     /// A condition has more variables than the method evaluates.
     big: bool,
 }
@@ -123,6 +163,9 @@ struct PinRec {
     big: bool,
     whens: Vec<Option<Rows>>,
     sens: Vec<Sens>,
+    /// The supply pin of each group, as an index into the distinct supply pins of the pin.
+    rail: Vec<usize>,
+    rails: usize,
 }
 
 /// How an output pin depends on one related pin.
@@ -130,89 +173,276 @@ struct Sens {
     pin: u16,
     /// The function of the pin reads the related pin.
     in_f: bool,
-    /// For each row, whether the output changes when the related pin changes.
+    /// For each row, whether the output changes when the related pin changes. Empty when the
+    /// conditions are too large to evaluate, or the function does not read the pin.
     rows: Rows,
-    /// The function is negative unate in the pin: no row where a rise of the pin raises the
-    /// output, and some where it lowers it.
+    /// The output falls when the related pin rises: the negative unate sense of the function
+    /// when it reads the pin, else that of the timing arcs from the pin.
     negative: bool,
 }
 
-/// The value of table `t` at each row of the variables `vars`, which include its own.
-fn rows_of(t: &Table, vars: &[FnVar]) -> Rows {
-    // By construction every variable of `t` is in `vars`; position 0 is never taken.
-    let pos: Vec<usize> = t
-        .vars()
-        .iter()
-        .map(|v| vars.iter().position(|u| u == v).unwrap_or(0))
-        .collect();
-    (0..1_usize << vars.len())
-        .map(|r| {
-            let mut i = 0;
-            for (j, &p) in pos.iter().enumerate() {
-                i |= (r >> p & 1) << j;
-            }
-            u8::from(t.bit(i))
-        })
-        .collect()
+/// A pin of the supply: it is bidirectional in the library and is no output.
+fn supply(p: &MasterPin) -> bool {
+    matches!(p.use_, PinUse::Power | PinUse::Ground)
 }
 
-fn leak_of(m: &Master) -> Leak {
-    let mut uncond = None;
-    let mut conds: Vec<(Table, f64)> = Vec::new();
+fn drives(p: &MasterPin) -> bool {
+    matches!(p.direction, PinDirection::Output | PinDirection::Inout) && !supply(p)
+}
+
+/// The literal a variable stands for: the second state variable is the complement of the first.
+fn lit(v: FnVar) -> (FnVar, bool) {
+    match v {
+        FnVar::State(1) => (FnVar::State(0), true),
+        v => (v, false),
+    }
+}
+
+/// The rewrite of the variables of conditions and functions: the function of an output pin
+/// replaces the pin, and the state variables become the state `IQ`.
+struct Rewrite {
+    /// By pin, the function of an output pin as a table, if it has one the method evaluates.
+    funcs: Vec<Option<Table>>,
+}
+
+/// How a variable of a table is read from a row of the rewritten variables.
+enum Src {
+    /// A position of the rewritten variables, complemented or not.
+    Bit(usize, bool),
+    /// The function of an output pin over positions of the rewritten variables.
+    Func(Table, Vec<(usize, bool)>),
+}
+
+impl Src {
+    fn read(&self, row: usize) -> bool {
+        match self {
+            Src::Bit(pos, neg) => (row >> pos & 1 == 1) != *neg,
+            Src::Func(func, at) => {
+                let mut index = 0;
+                for (k, &(pos, neg)) in at.iter().enumerate() {
+                    index |= usize::from((row >> pos & 1 == 1) != neg) << k;
+                }
+                func.bit(index)
+            }
+        }
+    }
+}
+
+impl Rewrite {
+    fn of(m: &Master) -> Rewrite {
+        Rewrite {
+            funcs: m
+                .pins
+                .iter()
+                .map(|p| {
+                    if drives(p) {
+                        p.function.as_ref().and_then(Table::of)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn func(&self, v: FnVar) -> Option<&Table> {
+        match v {
+            FnVar::Pin(i) => self.funcs.get(usize::from(i)).and_then(Option::as_ref),
+            FnVar::State(_) => None,
+        }
+    }
+
+    /// Adds the variables that `v` stands for to `out`.
+    fn expand(&self, v: FnVar, out: &mut Vec<FnVar>) {
+        let mut put = |u: FnVar| {
+            let u = lit(u).0;
+            if !out.contains(&u) {
+                out.push(u);
+            }
+        };
+        match self.func(v) {
+            Some(t) => t.vars().iter().for_each(|&u| put(u)),
+            None => put(v),
+        }
+    }
+
+    /// The rewritten variables of the tables `ts`, in the order of first use.
+    fn vars_of<'a>(&self, ts: impl IntoIterator<Item = &'a Table>) -> Vec<FnVar> {
+        let mut out = Vec::new();
+        for t in ts {
+            for &v in t.vars() {
+                self.expand(v, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The value of `table` at each row of the variables `vars`, which hold every variable
+    /// `table` stands for after the rewrite.
+    fn rows(&self, table: &Table, vars: &[FnVar]) -> Rows {
+        // By construction every variable is in `vars`; position 0 is never taken.
+        let at = |v: FnVar| {
+            let (u, neg) = lit(v);
+            (vars.iter().position(|x| *x == u).unwrap_or(0), neg)
+        };
+        let srcs: Vec<Src> = table
+            .vars()
+            .iter()
+            .map(|&v| {
+                if let Some(func) = self.func(v) {
+                    Src::Func(func.clone(), func.vars().iter().map(|&u| at(u)).collect())
+                } else {
+                    let (pos, neg) = at(v);
+                    Src::Bit(pos, neg)
+                }
+            })
+            .collect();
+        (0..1_usize << vars.len())
+            .map(|row| {
+                let index = srcs
+                    .iter()
+                    .enumerate()
+                    .fold(0, |i, (k, s)| i | usize::from(s.read(row)) << k);
+                u8::from(table.bit(index))
+            })
+            .collect()
+    }
+}
+
+/// Whether the output of `f` falls when variable `v` rises and never rises: `None` when `f` does
+/// not read `v`.
+fn negative_in(f: &Table, v: FnVar) -> Option<bool> {
+    let p = f.vars().iter().position(|u| *u == v)?;
+    let (mut up, mut down) = (false, false);
+    for row in 0..1_usize << f.vars().len() {
+        if row >> p & 1 == 0 {
+            let (lo, hi) = (f.bit(row), f.bit(row | 1 << p));
+            up |= !lo && hi;
+            down |= lo && !hi;
+        }
+    }
+    Some(down && !up)
+}
+
+/// The timing arcs from pin `from` to pin `to` that move the output are all negative unate (and
+/// there is one): the sense of a related pin the function does not read, such as a preset.
+fn arcs_negative(m: &Master, from: u16, to: u16) -> bool {
+    let mut any = false;
+    for a in &m.arcs {
+        if a.from != from || a.to != to {
+            continue;
+        }
+        if matches!(
+            a.kind,
+            ArcKind::SetupRising
+                | ArcKind::SetupFalling
+                | ArcKind::HoldRising
+                | ArcKind::HoldFalling
+                | ArcKind::RecoveryRising
+                | ArcKind::RecoveryFalling
+                | ArcKind::RemovalRising
+                | ArcKind::RemovalFalling
+                | ArcKind::NonSeqSetupRising
+                | ArcKind::NonSeqHoldRising
+                | ArcKind::MinPulseWidth
+        ) {
+            continue;
+        }
+        if a.sense != Sense::Negative {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+fn leak_of(m: &Master, rw: &Rewrite) -> Leak {
+    // The first group without a condition of each supply pin, and the groups with one.
+    let mut uncond: Vec<(Option<u16>, f64)> = Vec::new();
+    let mut conds: Vec<(Table, f64, Option<u16>)> = Vec::new();
     let mut big = false;
-    for (f, v) in &m.leakage_states {
-        match Table::of(f) {
+    for s in &m.leakage_states {
+        match Table::of(&s.when) {
             None => big = true,
             Some(t) if t.vars().is_empty() => {
-                if t.bit(0) && uncond.is_none() {
-                    uncond = Some(*v);
+                if t.bit(0) && !uncond.iter().any(|u| u.0 == s.pg_pin) {
+                    uncond.push((s.pg_pin, s.value_nw));
                 }
             }
-            Some(t) => conds.push((t, *v)),
+            Some(t) => conds.push((t, s.value_nw, s.pg_pin)),
         }
     }
-    let rest = m.leakage_nw.or(uncond);
-    let mut vars: Vec<FnVar> = Vec::new();
-    for (t, _) in &conds {
-        for v in t.vars() {
-            if !vars.contains(v) {
-                vars.push(*v);
-            }
-        }
-    }
+    let rest = m
+        .leakage_nw
+        .or_else(|| (!uncond.is_empty()).then(|| uncond.iter().map(|u| u.1).sum()));
+    let vars = rw.vars_of(conds.iter().map(|c| &c.0));
     big |= vars.len() > MAX_VARS;
     if big || conds.is_empty() {
         return Leak {
             rest,
             vars: Vec::new(),
-            winner: Vec::new(),
-            values: Vec::new(),
+            value: Vec::new(),
+            hit: Vec::new(),
             big,
         };
     }
-    let tabs: Vec<Rows> = conds.iter().map(|(t, _)| rows_of(t, &vars)).collect();
-    let winner = (0..1_usize << vars.len())
-        .map(|r| tabs.iter().position(|t| t[r] == 1).map_or(NONE, id))
-        .collect();
+    let tabs: Vec<Rows> = conds.iter().map(|c| rw.rows(&c.0, &vars)).collect();
+    let mut rails: Vec<Option<u16>> = Vec::new();
+    for c in &conds {
+        if !rails.contains(&c.2) {
+            rails.push(c.2);
+        }
+    }
+    let n = 1_usize << vars.len();
+    let mut value = vec![0.0; n];
+    let mut hit = vec![false; n];
+    for rail in &rails {
+        for r in 0..n {
+            let first = conds
+                .iter()
+                .zip(&tabs)
+                .find(|(c, t)| c.2 == *rail && t[r] == 1);
+            if let Some((c, _)) = first {
+                value[r] += c.1;
+                hit[r] = true;
+            }
+        }
+    }
     Leak {
         rest,
         vars,
-        winner,
-        values: conds.iter().map(|c| c.1).collect(),
+        value,
+        hit,
         big,
     }
 }
 
-fn pin_rec(func: Option<&Function>, arcs: &[InternalPowerArc]) -> PinRec {
+fn pin_rec(m: &Master, pin: usize, rw: &Rewrite) -> PinRec {
+    let arcs: &[InternalPowerArc] = &m.pins[pin].internal;
     let mut rec = PinRec {
         vars: Vec::new(),
         big: false,
         whens: Vec::new(),
         sens: Vec::new(),
+        rail: Vec::new(),
+        rails: 0,
     };
     if arcs.is_empty() {
         return rec;
     }
+    let mut rails: Vec<Option<u16>> = Vec::new();
+    for a in arcs {
+        let k = rails
+            .iter()
+            .position(|r| *r == a.pg_pin)
+            .unwrap_or_else(|| {
+                rails.push(a.pg_pin);
+                rails.len() - 1
+            });
+        rec.rail.push(k);
+    }
+    rec.rails = rails.len();
+    let func = m.pins[pin].function.as_ref();
     let f = func.and_then(Table::of);
     rec.big = func.is_some() && f.is_none();
     let tabs: Vec<Option<Table>> = arcs
@@ -225,61 +455,85 @@ fn pin_rec(func: Option<&Function>, arcs: &[InternalPowerArc]) -> PinRec {
             })
         })
         .collect();
-    let mut vars: Vec<FnVar> = f.as_ref().map(|t| t.vars().to_vec()).unwrap_or_default();
-    for t in tabs.iter().flatten() {
-        for v in t.vars() {
-            if !vars.contains(v) {
-                vars.push(*v);
-            }
-        }
-    }
+    let vars = rw.vars_of(f.iter().chain(tabs.iter().flatten()));
     rec.big |= vars.len() > MAX_VARS;
-    if rec.big {
-        return rec;
+    let out = u16::try_from(pin).unwrap_or(u16::MAX);
+    let frows = (!rec.big)
+        .then(|| f.as_ref().map(|t| rw.rows(t, &vars)))
+        .flatten();
+    if !rec.big {
+        rec.whens = tabs
+            .iter()
+            .map(|t| t.as_ref().map(|t| rw.rows(t, &vars)))
+            .collect();
     }
-    rec.whens = tabs
-        .iter()
-        .map(|t| t.as_ref().map(|t| rows_of(t, &vars)))
-        .collect();
-    let frows = f.as_ref().map(|t| rows_of(t, &vars));
     for a in arcs {
         for &r in &a.related {
             if rec.sens.iter().any(|s| s.pin == r) {
                 continue;
             }
-            let pos = vars.iter().position(|v| *v == FnVar::Pin(r));
-            let sens = match (&frows, pos) {
-                (Some(fr), Some(p)) => {
-                    let (mut up, mut down) = (false, false);
-                    let rows: Rows = (0..fr.len())
-                        .map(|row| {
-                            let flipped = fr[row ^ (1 << p)];
-                            if row >> p & 1 == 0 {
-                                up |= fr[row] == 0 && flipped == 1;
-                                down |= fr[row] == 1 && flipped == 0;
-                            }
-                            u8::from(fr[row] != flipped)
-                        })
-                        .collect();
+            // The sense does not depend on the conditions, so it is kept when they are too large.
+            let read = f.as_ref().and_then(|t| negative_in(t, FnVar::Pin(r)));
+            let sens = match read {
+                Some(negative) => {
+                    let p = vars.iter().position(|v| *v == FnVar::Pin(r));
+                    let rows = match (&frows, p) {
+                        (Some(fr), Some(p)) => (0..fr.len())
+                            .map(|row| u8::from(fr[row] != fr[row ^ (1 << p)]))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
                     Sens {
                         pin: r,
-                        in_f: true,
+                        in_f: !rows.is_empty(),
                         rows,
-                        negative: down && !up,
+                        negative,
                     }
                 }
-                _ => Sens {
+                None => Sens {
                     pin: r,
                     in_f: false,
                     rows: Vec::new(),
-                    negative: false,
+                    negative: arcs_negative(m, r, out),
                 },
             };
             rec.sens.push(sens);
         }
     }
-    rec.vars = vars;
+    if !rec.big {
+        rec.vars = vars;
+    }
     rec
+}
+
+/// The output pins that carry the state `IQ`: a pin whose function is exactly the state or its
+/// complement. A pin that is the second state variable is the complement of `IQ`.
+fn state_pins(m: &Master) -> Vec<(u16, bool)> {
+    let mut out = Vec::new();
+    for (i, p) in m.pins.iter().enumerate() {
+        if !drives(p) {
+            continue;
+        }
+        let Some(t) = p.function.as_ref().and_then(Table::of) else {
+            continue;
+        };
+        let [v] = t.vars() else {
+            continue;
+        };
+        let (FnVar::State(_), neg) = lit(*v) else {
+            continue;
+        };
+        // Row 1 is the state at 1: the pin follows the variable when it is 1 there only.
+        let follows = t.bit(1) && !t.bit(0);
+        let inverts = t.bit(0) && !t.bit(1);
+        let Ok(i) = u16::try_from(i) else {
+            continue;
+        };
+        if follows || inverts {
+            out.push((i, neg != inverts));
+        }
+    }
+    out
 }
 
 fn rec_of(libs: &LibSet, cell: LibCellId) -> Rec {
@@ -294,13 +548,10 @@ fn rec_of(libs: &LibSet, cell: LibCellId) -> Rec {
     } else {
         Base::Plain
     };
-    let leak = leak_of(m);
-    let pins: Vec<PinRec> = m
-        .pins
-        .iter()
-        .map(|p| pin_rec(p.function.as_ref(), &p.internal))
-        .collect();
-    let mut cost = 1 + leak.winner.len() as u64;
+    let rw = Rewrite::of(m);
+    let leak = leak_of(m, &rw);
+    let pins: Vec<PinRec> = (0..m.pins.len()).map(|i| pin_rec(m, i, &rw)).collect();
+    let mut cost = 1 + leak.value.len() as u64;
     for (p, r) in m.pins.iter().zip(&pins) {
         cost += p.internal.len() as u64 * (1 + (1_u64 << r.vars.len().min(MAX_VARS)));
     }
@@ -308,10 +559,20 @@ fn rec_of(libs: &LibSet, cell: LibCellId) -> Rec {
         base,
         lib,
         volt: libs.libs[lib].library.nom_voltage_v,
+        has_liberty: m.has_liberty,
         leak,
         pins,
+        state: state_pins(m),
         cost,
     }
+}
+
+/// The cap of one item of the cost prefix for `n` items: the sum of `n` capped items fits 32
+/// bits, and the cap does not depend on the thread count. 0 above `u32::MAX` items, where an
+/// item costs its one unit.
+fn cost_cap(n: usize) -> u64 {
+    let n = u64::try_from(n).unwrap_or(u64::MAX).max(1);
+    (u64::from(u32::MAX) / n).min(COST_CAP)
 }
 
 /// The probabilities of rows over `p`: row `r` has bit `k` set for variable `k` at 1.
@@ -344,12 +605,13 @@ struct Counts {
     no_leakage: u16,
     cond_too_large: u16,
     no_related: u16,
-    missing_edge: u16,
     no_slew: u16,
     state_var: u16,
+    unconnected: u16,
+    no_clock_times: u16,
 }
 
-const NOTES: usize = 6;
+const NOTES: usize = 7;
 
 impl Counts {
     fn all(&self) -> [u16; NOTES] {
@@ -357,9 +619,10 @@ impl Counts {
             self.no_leakage,
             self.cond_too_large,
             self.no_related,
-            self.missing_edge,
             self.no_slew,
             self.state_var,
+            self.unconnected,
+            self.no_clock_times,
         ]
     }
 }
@@ -372,8 +635,64 @@ fn bump(c: &mut u16) {
 #[derive(Clone, Copy)]
 struct PinAct {
     vertex: u32,
+    /// The pin is on a net of the activities.
+    conn: bool,
     prob: f64,
     density: f64,
+}
+
+/// The pins of one instance and the probability of its state.
+struct InstPins {
+    pa: Vec<PinAct>,
+    state: Option<f64>,
+}
+
+impl InstPins {
+    fn prob_of(&self, v: FnVar, counts: &mut Counts) -> f64 {
+        match v {
+            FnVar::Pin(i) => match self.pa.get(usize::from(i)) {
+                Some(p) if p.conn => p.prob,
+                _ => {
+                    bump(&mut counts.unconnected);
+                    HALF
+                }
+            },
+            FnVar::State(0) => self.state.unwrap_or_else(|| {
+                bump(&mut counts.state_var);
+                HALF
+            }),
+            FnVar::State(_) => {
+                bump(&mut counts.state_var);
+                HALF
+            }
+        }
+    }
+
+    fn weights(&self, vars: &[FnVar], counts: &mut Counts) -> Vec<f64> {
+        let p: Vec<f64> = vars.iter().map(|&v| self.prob_of(v, counts)).collect();
+        let mut w = Vec::new();
+        row_weights(&p, &mut w);
+        w
+    }
+}
+
+/// Which groups of a pin a rule takes: an inout pin takes the groups tied to an input as output
+/// power and the others as input power.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    All,
+    Related,
+    Unrelated,
+}
+
+impl Take {
+    fn has(self, arc: &InternalPowerArc) -> bool {
+        match self {
+            Take::All => true,
+            Take::Related => !arc.related.is_empty(),
+            Take::Unrelated => arc.related.is_empty(),
+        }
+    }
 }
 
 struct Item {
@@ -398,21 +717,23 @@ struct Shared<'a> {
     pins: &'a sc_db::Csr<(u16, u32, u32)>,
     acts: &'a Activities,
     /// The late slew by edge of the pins of the clock network, by vertex.
-    clock_slews: &'a [(u32, [f64; 2])],
+    clock_slews: &'a [(u32, [f64; 2], bool)],
+    /// The late slews of the design-rule check by edge, by vertex: those of the timer and the
+    /// slews of the pins no launch reaches.
+    untimed: &'a [[f64; 2]],
 }
 
-fn prob_of(v: FnVar, pa: &[PinAct], counts: &mut Counts) -> f64 {
-    match v {
-        FnVar::Pin(i) => pa.get(usize::from(i)).map_or(HALF, |p| p.prob),
-        FnVar::State(_) => {
-            bump(&mut counts.state_var);
-            HALF
-        }
-    }
+/// Whether one of the edges of the related pin that cause the output edges has a slew.
+fn has_edge(slews: [f64; 2], negative: bool) -> bool {
+    Rf::ALL.iter().any(|&to| {
+        let from = if negative { to.flip() } else { to };
+        !slews[from.idx()].is_nan()
+    })
 }
 
 /// The energy of one group at the given slews of the related pin by edge of that pin, in fJ:
-/// the mean over the output edges whose slew is known.
+/// the mean over the output edges whose slew is known. A missing table is the energy 0 of its
+/// edge, which the mean counts.
 fn energy(
     arc: &InternalPowerArc,
     slews: [f64; 2],
@@ -420,7 +741,7 @@ fn energy(
     load: f64,
     counts: &mut Counts,
 ) -> f64 {
-    let (mut sum, mut n, mut missing) = (0.0, 0_u32, false);
+    let (mut sum, mut n) = (0.0, 0_u32);
     for to in Rf::ALL {
         let from = if negative { to.flip() } else { to };
         let s = slews[from.idx()];
@@ -429,59 +750,75 @@ fn energy(
             continue;
         }
         n += 1;
-        match &match to {
+        let table = match to {
             Rf::Rise => &arc.rise,
             Rf::Fall => &arc.fall,
-        } {
-            Some(t) => {
-                sum += lookup_table(t, |v| match v {
-                    sc_db::library::TableVar::InputSlewPs => s,
-                    sc_db::library::TableVar::LoadFf => load,
-                    _ => f64::NAN,
-                });
-            }
-            None => missing = true,
+        };
+        if let Some(t) = table {
+            sum += lookup_table(t, |v| match v {
+                sc_db::library::TableVar::InputSlewPs => s,
+                sc_db::library::TableVar::LoadFf => load,
+                _ => f64::NAN,
+            });
         }
-    }
-    if missing {
-        bump(&mut counts.missing_edge);
     }
     if n == 0 { 0.0 } else { sum / f64::from(n) }
 }
 
+/// A group and a related pin of an output pin.
+struct Pair {
+    group: usize,
+    /// The unnormalised share of the output transitions.
+    a: f64,
+    negative: bool,
+    slews: [f64; 2],
+}
+
 impl Shared<'_> {
-    fn late_slews(&self, vertex: u32) -> Result<[f64; 2], Diagnostic> {
+    /// The late slews of a pin by edge: the clock network's or the timer's, and where the pin
+    /// has none the slew of the design-rule check, which NaN says no source reaches.
+    fn late_slews(&self, vertex: u32, counts: &mut Counts) -> Result<[f64; 2], Diagnostic> {
         if vertex == NONE {
             return Ok([f64::NAN; 2]);
         }
-        if let Ok(k) = self.clock_slews.binary_search_by_key(&vertex, |c| c.0) {
-            return Ok(self.clock_slews[k].1);
+        let mut s = match self.clock_slews.binary_search_by_key(&vertex, |c| c.0) {
+            Ok(k) => {
+                // A pin of an ideal clock has the slew 0 and no clock times: a note counts it.
+                if !self.clock_slews[k].2 {
+                    bump(&mut counts.no_clock_times);
+                }
+                self.clock_slews[k].1
+            }
+            Err(_) => self.timer.slew_ready(VertexId(vertex), self.sc)?[El::Late.idx()],
+        };
+        for (e, x) in s.iter_mut().enumerate() {
+            if x.is_nan() {
+                *x = self.untimed.get(vertex as usize).map_or(f64::NAN, |u| u[e]);
+            }
         }
-        Ok(self.timer.slew_ready(VertexId(vertex), self.sc)?[El::Late.idx()])
+        Ok(s)
     }
 
-    fn leakage(rec: &Rec, pa: &[PinAct], counts: &mut Counts) -> f64 {
+    fn leakage(rec: &Rec, ip: &InstPins, counts: &mut Counts) -> f64 {
         let l = &rec.leak;
         if l.big {
             bump(&mut counts.cond_too_large);
         }
-        if l.winner.is_empty() {
+        if l.value.is_empty() {
             return l.rest.unwrap_or_else(|| {
                 bump(&mut counts.no_leakage);
                 0.0
             });
         }
-        let p: Vec<f64> = l.vars.iter().map(|&v| prob_of(v, pa, counts)).collect();
-        let mut w = Vec::new();
-        row_weights(&p, &mut w);
+        let w = ip.weights(&l.vars, counts);
         let mut total = 0.0;
         let mut uncovered = false;
-        for (&x, &g) in w.iter().zip(&l.winner) {
-            if g == NONE {
+        for ((&x, &v), &h) in w.iter().zip(&l.value).zip(&l.hit) {
+            if h {
+                total += x * v;
+            } else {
                 uncovered = true;
                 total += x * l.rest.unwrap_or(0.0);
-            } else {
-                total += x * l.values[g as usize];
             }
         }
         if uncovered && l.rest.is_none() {
@@ -499,17 +836,17 @@ impl Shared<'_> {
         &self,
         pr: &PinRec,
         arcs: &[InternalPowerArc],
-        pa: &[PinAct],
+        ip: &InstPins,
         density: f64,
         load: f64,
+        take: Take,
         counts: &mut Counts,
     ) -> Result<f64, Diagnostic> {
         let mut w = Vec::new();
         if pr.big {
             bump(&mut counts.cond_too_large);
         } else {
-            let p: Vec<f64> = pr.vars.iter().map(|&v| prob_of(v, pa, counts)).collect();
-            row_weights(&p, &mut w);
+            w = ip.weights(&pr.vars, counts);
         }
         let pw = |g: usize| -> f64 {
             match pr.whens.get(g) {
@@ -518,16 +855,20 @@ impl Shared<'_> {
             }
         };
         // The pairs of a group and a related pin, and the groups without one.
-        let mut pairs: Vec<(usize, u16, f64, bool)> = Vec::new();
+        let mut pairs: Vec<Pair> = Vec::new();
         let mut alone = 0.0;
         for (g, arc) in arcs.iter().enumerate() {
+            if !take.has(arc) {
+                continue;
+            }
             if arc.related.is_empty() {
                 bump(&mut counts.no_related);
                 alone += pw(g) * energy(arc, [0.0; 2], false, load, counts);
                 continue;
             }
             for &r in &arc.related {
-                let d = pa.get(usize::from(r)).map_or(0.0, |p| p.density);
+                let me = ip.pa.get(usize::from(r));
+                let d = me.map_or(0.0, |p| p.density);
                 let s = pr.sens.iter().find(|s| s.pin == r);
                 let c = match (pr.big, s) {
                     (true, _) => 1.0,
@@ -543,19 +884,49 @@ impl Shared<'_> {
                     }
                     _ => pw(g),
                 };
-                pairs.push((g, r, d * c, s.is_some_and(|s| s.negative)));
+                pairs.push(Pair {
+                    group: g,
+                    a: d * c,
+                    negative: s.is_some_and(|s| s.negative),
+                    slews: self.late_slews(me.map_or(NONE, |p| p.vertex), counts)?,
+                });
             }
         }
-        let total: f64 = pairs.iter().map(|p| p.2).sum();
-        let n = f64::from(u32::try_from(pairs.len()).unwrap_or(u32::MAX));
+        // The share of each supply pin is split over its pairs. A pair with no slew at either
+        // edge is left out and the share goes to the others of its supply pin.
+        let rails = pr.rails.max(1);
+        let (mut all_a, mut all_n) = (vec![0.0; rails], vec![0_u32; rails]);
+        let (mut live_a, mut live_n) = (vec![0.0; rails], vec![0_u32; rails]);
+        for p in &pairs {
+            let k = pr.rail[p.group];
+            all_a[k] += p.a;
+            all_n[k] += 1;
+            if has_edge(p.slews, p.negative) {
+                live_a[k] += p.a;
+                live_n[k] += 1;
+            }
+        }
+        let share_of = |a: f64, total: f64, n: u32| {
+            if total > 0.0 {
+                a / total
+            } else {
+                1.0 / f64::from(n)
+            }
+        };
         let mut e = alone;
-        for &(g, r, a, neg) in &pairs {
-            let weight = if total > 0.0 { a / total } else { 1.0 / n };
+        for p in &pairs {
+            let k = pr.rail[p.group];
+            if !has_edge(p.slews, p.negative) {
+                if share_of(p.a, all_a[k], all_n[k]) > 0.0 {
+                    counts.no_slew = counts.no_slew.saturating_add(2);
+                }
+                continue;
+            }
+            let weight = share_of(p.a, live_a[k], live_n[k]);
             if weight == 0.0 {
                 continue;
             }
-            let slews = self.late_slews(pa.get(usize::from(r)).map_or(NONE, |p| p.vertex))?;
-            e += weight * energy(&arcs[g], slews, neg, load, counts);
+            e += weight * energy(&arcs[p.group], p.slews, p.negative, load, counts);
         }
         Ok(density * e)
     }
@@ -565,20 +936,23 @@ impl Shared<'_> {
         &self,
         pr: &PinRec,
         arcs: &[InternalPowerArc],
-        pa: &[PinAct],
+        ip: &InstPins,
         me: &PinAct,
+        take: Take,
         counts: &mut Counts,
     ) -> Result<f64, Diagnostic> {
         let mut w = Vec::new();
         if pr.big {
             bump(&mut counts.cond_too_large);
         } else {
-            let p: Vec<f64> = pr.vars.iter().map(|&v| prob_of(v, pa, counts)).collect();
-            row_weights(&p, &mut w);
+            w = ip.weights(&pr.vars, counts);
         }
-        let slews = self.late_slews(me.vertex)?;
+        let slews = self.late_slews(me.vertex, counts)?;
         let mut e = 0.0;
         for (g, arc) in arcs.iter().enumerate() {
+            if !take.has(arc) {
+                continue;
+            }
             let p = match pr.whens.get(g) {
                 Some(Some(rows)) => share(&w, rows),
                 _ => 1.0,
@@ -590,87 +964,9 @@ impl Shared<'_> {
         Ok(me.density * e)
     }
 
-    fn inst(&self, inst: u32) -> Result<Item, Diagnostic> {
-        let row = self.pins.row(inst as usize);
-        let cell = self
-            .timer
-            .vertex_info(VertexId(row[0].1))
-            .cell
-            .unwrap_or(LibCellId::new(0));
-        let rec = &self.recs[cell.index()];
-        let m = self.libs.master(cell);
-        let mut pa = vec![
-            PinAct {
-                vertex: NONE,
-                prob: HALF,
-                density: 0.0,
-            };
-            m.pins.len()
-        ];
-        let flat = self.acts.flat();
-        let mut out_vertices: Vec<u32> = Vec::new();
-        for &(pin, v, net) in row {
-            let Some(slot) = pa.get_mut(usize::from(pin)) else {
-                continue;
-            };
-            slot.vertex = v;
-            if net != NONE {
-                let a = &flat[net as usize];
-                slot.prob = a.prob;
-                slot.density = a.density;
-            }
-            let mp = &m.pins[usize::from(pin)];
-            // A supply pin is bidirectional in the library and is no output.
-            if matches!(mp.direction, PinDirection::Output | PinDirection::Inout)
-                && !matches!(mp.use_, PinUse::Power | PinUse::Ground)
-            {
-                out_vertices.push(v);
-            }
-        }
-        let mut counts = Counts::default();
-        let mut power = InstPower {
-            leakage_nw: Self::leakage(rec, &pa, &mut counts),
-            ..InstPower::default()
-        };
-        let volt = rec.volt.unwrap_or(0.0);
-        let mut internal = 0.0;
-        let mut switching = 0.0;
-        for (i, (mp, pr)) in m.pins.iter().zip(&rec.pins).enumerate() {
-            let me = pa[i];
-            if me.vertex == NONE {
-                continue;
-            }
-            match mp.direction {
-                PinDirection::Output | PinDirection::Inout => {
-                    let load = self
-                        .timer
-                        .driven_load(self.sc, VertexId(me.vertex))?
-                        .unwrap_or(0.0);
-                    if me.density > 0.0 {
-                        switching += 0.5 * load * volt * volt * me.density;
-                        if !mp.internal.is_empty() {
-                            internal += self.internal_out(
-                                pr,
-                                &mp.internal,
-                                &pa,
-                                me.density,
-                                load,
-                                &mut counts,
-                            )?;
-                        }
-                    }
-                }
-                PinDirection::Input => {
-                    if me.density > 0.0 && !mp.internal.is_empty() {
-                        internal += self.internal_in(pr, &mp.internal, &pa, &me, &mut counts)?;
-                    }
-                }
-                PinDirection::Internal => {}
-            }
-        }
-        power.internal_nw = internal * NW_PER_UW;
-        power.switching_nw = switching * NW_PER_UW;
-        let group = match rec.base {
+    /// The group of an instance: the rule of the module comment.
+    fn group_of(&self, base: Base, out_vertices: &[u32]) -> Group {
+        match base {
             Base::Macro => Group::Macros,
             Base::Pad => Group::Io,
             base => {
@@ -686,7 +982,96 @@ impl Shared<'_> {
                     Group::Combinational
                 }
             }
+        }
+    }
+
+    fn inst(&self, inst: u32) -> Result<Item, Diagnostic> {
+        let row = self.pins.row(inst as usize);
+        let cell = self
+            .timer
+            .vertex_info(VertexId(row[0].1))
+            .cell
+            .unwrap_or(LibCellId::new(0));
+        let rec = &self.recs[cell.index()];
+        let m = self.libs.master(cell);
+        let mut pa = vec![
+            PinAct {
+                vertex: NONE,
+                conn: false,
+                prob: HALF,
+                density: 0.0,
+            };
+            m.pins.len()
+        ];
+        let flat = self.acts.flat();
+        let mut out_vertices: Vec<u32> = Vec::new();
+        for &(pin, v, net) in row {
+            let Some(slot) = pa.get_mut(usize::from(pin)) else {
+                continue;
+            };
+            slot.vertex = v;
+            if net != NONE {
+                let a = &flat[net as usize];
+                slot.conn = true;
+                slot.prob = a.prob;
+                slot.density = a.density;
+            }
+            if drives(&m.pins[usize::from(pin)]) {
+                out_vertices.push(v);
+            }
+        }
+        // The probability of the state: the first output pin that carries it and is on a net.
+        let state = rec.state.iter().find_map(|&(p, neg)| {
+            let a = pa.get(usize::from(p))?;
+            a.conn.then_some(if neg { 1.0 - a.prob } else { a.prob })
+        });
+        let ip = InstPins { pa, state };
+        let mut counts = Counts::default();
+        let mut power = InstPower {
+            leakage_nw: Self::leakage(rec, &ip, &mut counts),
+            ..InstPower::default()
         };
+        let volt = rec.volt.unwrap_or(0.0);
+        let mut internal = 0.0;
+        let mut switching = 0.0;
+        for (i, (mp, pr)) in m.pins.iter().zip(&rec.pins).enumerate() {
+            let me = ip.pa[i];
+            if me.vertex == NONE || supply(mp) {
+                continue;
+            }
+            let inout = mp.direction == PinDirection::Inout;
+            if matches!(mp.direction, PinDirection::Output | PinDirection::Inout) {
+                let load = self
+                    .timer
+                    .driven_load(self.sc, VertexId(me.vertex))?
+                    .unwrap_or(0.0);
+                if me.density > 0.0 {
+                    switching += 0.5 * load * volt * volt * me.density;
+                    if !mp.internal.is_empty() {
+                        let take = if inout { Take::Related } else { Take::All };
+                        internal += self.internal_out(
+                            pr,
+                            &mp.internal,
+                            &ip,
+                            me.density,
+                            load,
+                            take,
+                            &mut counts,
+                        )?;
+                    }
+                }
+            }
+            if matches!(mp.direction, PinDirection::Input | PinDirection::Inout)
+                && me.density > 0.0
+                && !mp.internal.is_empty()
+            {
+                let take = if inout { Take::Unrelated } else { Take::All };
+                internal += self.internal_in(pr, &mp.internal, &ip, &me, take, &mut counts)?;
+            }
+        }
+        power.internal_nw = internal * NW_PER_UW;
+        power.switching_nw = switching * NW_PER_UW;
+        let group = self.group_of(rec.base, &out_vertices);
         Ok(Item {
             power,
             group,
@@ -698,14 +1083,18 @@ impl Shared<'_> {
 /// The power of every instance of library cells in scenario `sc`, and the totals by group.
 ///
 /// The activities are those of [`crate::propagate`] for the same timer. The timer is brought to
-/// a state with arrivals and slews (`Timer::forward_ready`) first.
+/// a state with arrivals and slews (`Timer::forward_ready`) first. Instances of cells without
+/// Liberty (fill and tap cells) are not in the report.
 ///
-/// The notes are in the order of their codes (`PWR0018` to `PWR0023`); each gives the count and
-/// the first cell, by instance order. They count the evaluations of pins that toggle.
+/// The notes are in the order of their codes (`PWR0018`, `PWR0019`, `PWR0021` to `PWR0023`,
+/// `PWR0025`, `PWR0026`); each gives the count and the first cell, by instance order. The counts
+/// of the leakage and of the conditions are per evaluation of an instance, whether or not its
+/// pins toggle; those of the internal power are of the pins that toggle.
 ///
 /// # Errors
-/// `PWR0017` for a cell of a library without `nom_voltage`, `TIM0001` for a scenario the timer
-/// does not have (also `Scenario::WORST`), and the errors of the job and of the timer.
+/// `PWR0017` for a cell with Liberty data of a library without `nom_voltage`, `TIM0001` for a
+/// scenario the timer does not have (also `Scenario::WORST`), and the errors of the job and of
+/// the timer.
 #[allow(
     clippy::too_many_lines,
     reason = "setup, the parallel pass, the sums and the notes of one run, in the order they happen"
@@ -721,13 +1110,23 @@ pub fn analyse(
     timer.sinks_load_ff(sc, &[])?;
     timer.forward_ready(job)?;
     // The clock network has no data slew: a propagated clock has its own, an ideal clock the
-    // slew 0, as the timer reads them for the clock-to-output arcs.
+    // slew 0, as the timer reads them for the clock-to-output arcs. A pin without clock times
+    // (a pin of an ideal clock) takes the slew 0, and each use of it is counted in a note
+    // (`PWR0027`).
     let cpins = timer.clock_network_pins();
-    let clock_slews: Vec<(u32, [f64; 2])> = cpins
+    let clock_times = timer.clock_pin_times(sc, &cpins, job)?;
+    let clock_slews: Vec<(u32, [f64; 2], bool)> = cpins
         .iter()
-        .zip(timer.clock_pin_times(sc, &cpins, job)?)
-        .map(|(v, t)| (v.0, t.map_or([0.0; 2], |t| t.slew[El::Late.idx()])))
+        .zip(&clock_times)
+        .map(|(v, t)| match t {
+            Some(t) => (v.0, t.slew[El::Late.idx()], true),
+            None => (v.0, [0.0; 2], false),
+        })
         .collect();
+    drop(clock_times);
+    // The slews of the pins no launch reaches (an input with no input delay): the design-rule
+    // check's, which hold the timer's own where there are any.
+    let untimed = timer.untimed_slews_ready(sc)?.slew;
     let timer: &Timer = timer;
     let design = &snap.design;
     let libs: &LibSet = design.libs.as_deref().ok_or_else(|| {
@@ -766,9 +1165,6 @@ pub fn analyse(
     drop(cell_vertices);
     let pins = sc_kernel::csr_from_pairs(design.insts.name.len() as usize, &pairs)?;
     drop(pairs);
-    let insts = sc_kernel::compact(design.insts.name.len() as usize, |i| {
-        !pins.row(i).is_empty()
-    });
     let cell_of = |inst: u32| -> usize {
         let v = pins.row(inst as usize)[0].1;
         timer
@@ -776,6 +1172,15 @@ pub fn analyse(
             .cell
             .map_or(0, LibCellId::index)
     };
+    // Instances of cells without Liberty (fill and tap cells) have no power data: they are
+    // counted in one note and left out of the groups and of the voltage check.
+    let n_all = design.insts.name.len() as usize;
+    let skipped = sc_kernel::compact(n_all, |i| {
+        !pins.row(i).is_empty() && !recs[cell_of(id(i))].has_liberty
+    });
+    let insts = sc_kernel::compact(n_all, |i| {
+        !pins.row(i).is_empty() && recs[cell_of(id(i))].has_liberty
+    });
     job.check()?;
 
     // A library without a voltage: the lowest instance that uses it.
@@ -800,12 +1205,14 @@ pub fn analyse(
         pins: &pins,
         acts: act,
         clock_slews: &clock_slews,
+        untimed: &untimed,
     };
-    // Tasks of about equal cost: the cost of an instance is that of its library cell, capped so
-    // that the sum fits 32 bits for any design below 16 million instances (above, tasks of a fixed
-    // number of instances). The cut depends on the costs only, not on the thread count.
+    // Tasks of about equal cost: the cost of an instance is that of its library cell, capped
+    // so that the sum fits 32 bits (the cap depends on the number of instances only). The cut
+    // depends on the costs only, not on the thread count.
+    let cap = cost_cap(insts.len());
     let costs: Vec<u32> = sc_kernel::map_range(insts.len(), |k| {
-        u32::try_from(recs[cell_of(insts[k])].cost.min(255)).unwrap_or(255)
+        u32::try_from(recs[cell_of(insts[k])].cost.min(cap)).unwrap_or(u32::MAX)
     });
     let ranges = match sc_kernel::exclusive_scan(&costs) {
         Some(prefix) => sc_kernel::cost_ranges(&prefix),
@@ -839,7 +1246,8 @@ pub fn analyse(
     })?;
     job.check()?;
 
-    // The combination of the parts: a sum of a few numbers per task and a copy of the lists.
+    // The combination of the parts: a sum of a few numbers per task and the copy of their
+    // lists into the one list of the report (a serial memory copy, see the module comment).
     let mut sums = [InstPower::default(); 5];
     let mut per_inst = Vec::with_capacity(insts.len());
     let mut totals = [0_u64; NOTES];
@@ -864,7 +1272,7 @@ pub fn analyse(
             .clone()
     };
     let mut diags = Vec::new();
-    let mut note = |n: usize, code, text: &str| {
+    let note = |diags: &mut Vec<Diagnostic>, n: usize, code, text: &str| {
         if let Some(k) = first[n] {
             diags.push(Diagnostic::new(
                 code,
@@ -877,38 +1285,65 @@ pub fn analyse(
         }
     };
     note(
+        &mut diags,
         0,
         NO_LEAKAGE,
-        "{} evaluations of a cell whose leakage states no group covers and that has no \
-         cell_leakage_power: those states take 0 nW",
+        "{} evaluations of a cell whose leakage states no group covers and that has neither \
+         cell_leakage_power nor a default: those states take 0 nW, the published default",
     );
     note(
+        &mut diags,
         2,
         NO_RELATED_PIN,
         "{} evaluations of an output group without related_pin: counted once per output \
          transition at the input slew 0, times the probability of its condition",
     );
     note(
+        &mut diags,
         3,
-        MISSING_EDGE,
-        "{} evaluations of a group with only one of rise_power and fall_power: the missing \
-         edge has the energy 0 and the mean still counts both edges",
-    );
-    note(
-        4,
         NO_SLEW,
-        "{} output edges with no slew at the related pin: left out of the mean of the energy",
+        "{} output edges with no slew at the related pin, neither from the timer nor from the \
+         design-rule check: left out of the mean of the energy, and a pair with no edge left out \
+         of the shares",
     );
     note(
+        &mut diags,
         1,
         CONDITION_TOO_LARGE,
         "{} evaluations of conditions over more than 12 pins: not evaluated, the leakage takes \
-         the cell value and the output transitions are shared equally with a condition probability of 1",
+         the cell value and the output transitions are shared by the densities of the related \
+         pins with a condition probability of 1",
     );
     note(
-        5,
+        &mut diags,
+        4,
         STATE_VARIABLE,
-        "{} uses of a state variable in a condition: its probability is 0.5",
+        "{} uses of a state with no connected output pin that carries it: its probability is 0.5",
+    );
+    if let Some(&k) = skipped.first() {
+        diags.push(Diagnostic::new(
+            NO_LIBERTY,
+            format!(
+                "{} instances of cells without Liberty data (fill and tap cells, made from the \
+                 LEF alone) are left out: they have no power data (first: cell {})",
+                skipped.len(),
+                libs.master(LibCellId::new(id(cell_of(k)))).name
+            ),
+        ));
+    }
+    note(
+        &mut diags,
+        6,
+        NO_CLOCK_TIMES,
+        "{} uses of the slew of a clock pin with no propagated clock (an ideal clock): the slew \
+         0, as the timer does",
+    );
+    note(
+        &mut diags,
+        5,
+        UNCONNECTED_PIN,
+        "{} uses of an input pin the design does not connect in a condition: its probability \
+         is 0.5",
     );
     let name = timer
         .scenarios()
@@ -923,4 +1358,26 @@ pub fn analyse(
         },
         diags,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cost_cap_keeps_the_sum_in_32_bits_and_the_weight_of_big_conditions() {
+        // A cell with 12-variable conditions has the cost of its 4096 rows: not capped at 255.
+        assert!(cost_cap(39_098) >= 4097 * 4);
+        for n in [1_usize, 255, 39_098, 1_000_000, 16_000_000, 100_000_000] {
+            let cap = cost_cap(n);
+            assert!(
+                u32::try_from(cap * u64::try_from(n).unwrap()).is_ok(),
+                "{n}"
+            );
+            assert!(cap <= COST_CAP, "{n}");
+        }
+        // The cap still gives every item a few units at 16 million instances.
+        assert!(cost_cap(16_000_000) >= 255);
+        assert_eq!(cost_cap(0), COST_CAP);
+    }
 }

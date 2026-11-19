@@ -41,14 +41,21 @@ pub const NO_VOLTAGE: Code = Code::error("PWR0017");
 pub const NO_LEAKAGE: Code = Code::note("PWR0018");
 /// An output pin has an internal power group without `related_pin`.
 pub const NO_RELATED_PIN: Code = Code::note("PWR0019");
-/// An internal power group has the table of one edge only.
-pub const MISSING_EDGE: Code = Code::note("PWR0020");
+// `PWR0020` (an internal power group has the table of one edge only) is retired and never
+// reused: the build reports such a group once (`LB0123`), and the power analysis takes the
+// energy of the missing edge as 0.
 /// An output edge has no slew at the related pin.
 pub const NO_SLEW: Code = Code::note("PWR0021");
 /// A condition of a power group has more variables than the method evaluates.
 pub const CONDITION_TOO_LARGE: Code = Code::note("PWR0022");
 /// A condition of a power group reads a state variable of the cell.
 pub const STATE_VARIABLE: Code = Code::note("PWR0023");
+/// Instances of cells without Liberty data are left out of the power.
+pub const NO_LIBERTY: Code = Code::note("PWR0025");
+/// A condition of a power group reads an input pin the design does not connect.
+pub const UNCONNECTED_PIN: Code = Code::note("PWR0026");
+/// A pin of the clock network has no clock times, so its slew is 0.
+pub const NO_CLOCK_TIMES: Code = Code::note("PWR0027");
 /// A register has an asynchronous clear or preset on a net that takes the default activity.
 pub const ASYNC_DEFAULT: Code = Code::note("PWR0024");
 
@@ -198,9 +205,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_LEAKAGE,
         summary: "Leakage states without a value",
-        explanation: "A cell has states that no `leakage_power` group covers and has no \
-                      `cell_leakage_power` (or, with no group at all, no leakage data), so \
-                      those states take 0 nW. The message gives the number of evaluations \
+        explanation: "A cell has states that no `leakage_power` group covers and has neither \
+                      a `cell_leakage_power` nor a library `default_cell_leakage_power` (or, \
+                      with no group at all, no leakage data), so those states take 0 nW, the \
+                      published default of the attribute (Liberty User Guide Volume 1, \
+                      R-2020.09, p304 and p307). The message gives the number of evaluations \
                       and the first cell. Severity: note.",
     },
     CodeInfo {
@@ -213,38 +222,65 @@ pub const CODES: &[CodeInfo] = &[
                       cell. Severity: note.",
     },
     CodeInfo {
-        code: MISSING_EDGE,
-        summary: "Power group with one edge table",
-        explanation: "An `internal_power` group has `rise_power` or `fall_power` but not \
-                      both. The missing edge has the energy 0 and the mean over the two \
-                      edges still counts both. The message gives the number of evaluations \
-                      and the first cell. Severity: note.",
-    },
-    CodeInfo {
         code: NO_SLEW,
         summary: "Output edge without a slew",
         explanation: "The related pin of an internal power group has no slew for the edge \
-                      that causes an output edge, for example a pin on a constant net. The \
-                      edge is left out of the mean of the energy. The message gives the \
-                      number of edges and the first cell. Severity: note.",
+                      that causes an output edge, neither from the timer nor from the \
+                      design-rule check (which gives a slew to a pin that no launch reaches, \
+                      such as the sink of an input with no input delay), for example a pin on \
+                      a constant net. The edge is left out of the mean of the energy. A pair \
+                      of group and related pin with no slew at either edge is left out of \
+                      the shares of the output transitions, and the other pairs of its supply \
+                      pin take them. The message gives the number of edges and the first \
+                      cell. Severity: note.",
     },
     CodeInfo {
         code: CONDITION_TOO_LARGE,
         summary: "Power condition too large",
-        explanation: "The `when` conditions of a cell or pin, with the function of the pin, \
-                      name more than 12 pins, which the method does not evaluate. The \
-                      leakage takes the cell value and the output transitions are shared \
-                      equally between the groups, each with the condition probability 1. The \
+        explanation: "The `when` conditions of a cell or pin, with the function of the pin and \
+                      after the output pins in them are replaced by their functions, name more \
+                      than 12 variables, which the method does not evaluate. The leakage takes \
+                      the cell value. The output transitions are shared between the related \
+                      pins by their densities, each with the condition probability 1, and \
+                      the sense of each related pin (negative unate or not) is kept. The \
                       message gives the number of evaluations and the first cell. \
                       Severity: note.",
     },
     CodeInfo {
         code: STATE_VARIABLE,
-        summary: "Power condition reads a state variable",
-        explanation: "A `when` condition or the function of a pin reads a state variable of \
-                      the cell (the internal state of a register or latch), whose \
-                      probability the activities do not give. It is taken as 0.5. The \
-                      message gives the number of uses and the first cell. Severity: note.",
+        summary: "Power condition reads a state with no net",
+        explanation: "A `when` condition or the function of a pin reads the internal state \
+                      of a register or latch, whose probability is that of the net of an \
+                      output pin whose function is the state (or its complement). The cell \
+                      has no such output pin on a net of the design, so the state is taken as \
+                      0.5. The message gives the number of uses and the first cell. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: NO_LIBERTY,
+        summary: "Cells without Liberty data are left out",
+        explanation: "Instances of cells that have no Liberty cell (fill and tap cells, made \
+                      from the LEF alone) have no power data. They are left out of every group \
+                      and of the voltage check. The message gives the number of instances and \
+                      the first cell. Severity: note.",
+    },
+    CodeInfo {
+        code: UNCONNECTED_PIN,
+        summary: "Power condition reads an unconnected input",
+        explanation: "A `when` condition (or the function of a pin) reads an input pin that \
+                      the design does not connect, so no net gives its probability. It is \
+                      taken as 0.5. The message gives the number of uses and the first cell. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: NO_CLOCK_TIMES,
+        summary: "Clock pins without clock times",
+        explanation: "The related pin of an internal power group, or an input pin with \
+                      internal power, is a pin of the clock network that has no propagated \
+                      clock (a pin of an ideal clock), so the timer has no clock slew for it. \
+                      The slew 0 is used, as the timer does for the clock-to-output arcs. A \
+                      propagated clock gives its own slews. The message gives the number of \
+                      uses and the first cell. Severity: note.",
     },
     CodeInfo {
         code: ASYNC_DEFAULT,
@@ -275,6 +311,14 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        assert_eq!(CODES.len(), 24);
+        // PWR0001 to PWR0027 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 26);
+        for n in (1..=27).filter(|&n| n != 20) {
+            assert!(
+                seen.contains(&format!("PWR{n:04}")),
+                "PWR{n:04} not registered"
+            );
+        }
+        assert!(!seen.contains("PWR0020"), "PWR0020 is retired");
     }
 }

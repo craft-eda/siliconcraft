@@ -8,11 +8,13 @@ use std::fmt::Write as _;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId};
 use sc_db::Snapshot;
-use sc_db::library::{FnVar, Function, InternalPowerArc, Library, Table, TableVar};
+use sc_db::library::{
+    FnVar, Function, InternalPowerArc, LeakageState, Library, PinDirection, Table, TableVar,
+};
 use sc_kernel::{Job, run_at};
 use sc_power::codes::{
-    CONDITION_TOO_LARGE, MISSING_EDGE, NO_LEAKAGE, NO_RELATED_PIN, NO_SLEW, NO_VOLTAGE,
-    STATE_VARIABLE,
+    CONDITION_TOO_LARGE, NO_CLOCK_TIMES, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW,
+    NO_VOLTAGE, STATE_VARIABLE, UNCONNECTED_PIN,
 };
 use sc_power::{
     Activity, ActivitySource, Group, InstPower, PowerKnobs, PowerReport, analyse, propagate,
@@ -78,8 +80,18 @@ fn arc(related: Vec<u16>, rise: Option<Table>, fall: Option<Table>) -> InternalP
     InternalPowerArc {
         related,
         when: None,
+        pg_pin: None,
         rise,
         fall,
+    }
+}
+
+/// A leakage group on the supply pin `pg_pin`.
+fn ls(when: Function, value_nw: f64, pg_pin: Option<u16>) -> LeakageState {
+    LeakageState {
+        when,
+        value_nw,
+        pg_pin,
     }
 }
 
@@ -204,7 +216,7 @@ fn leakage_when_states_and_rest() {
     const NAND: &str = "module top(input clk, input a, input b, output y);\n\
         sky130_fd_sc_hd__nand2_1 u (.A(a), .B(b), .Y(y));\nendmodule\n";
     let cell = "sky130_fd_sc_hd__nand2_1";
-    let states = |lib: &Library, which: u8| -> Vec<(Function, f64)> {
+    let states = |lib: &Library, which: u8| -> Vec<LeakageState> {
         let (a, b) = (
             FnVar::Pin(pin_ix(lib, cell, "A")),
             FnVar::Pin(pin_ix(lib, cell, "B")),
@@ -214,16 +226,17 @@ fn leakage_when_states_and_rest() {
             bits,
         };
         match which {
-            0 => vec![(f(0b1000), 100.0), (f(0b0001), 50.0)],
+            0 => vec![ls(f(0b1000), 100.0, None), ls(f(0b0001), 50.0, None)],
             _ => vec![
-                (
+                ls(
                     Function::TruthTable {
                         vars: vec![a],
                         bits: 0b10,
                     },
                     7.0,
+                    None,
                 ),
-                (f(0b1000), 100.0),
+                ls(f(0b1000), 100.0, None),
             ],
         }
     };
@@ -346,6 +359,7 @@ fn an_output_group_without_related_pin_is_weighted_by_its_condition() {
                 vars: vec![FnVar::Pin(a)],
                 bits: 0b10,
             }),
+            pg_pin: None,
             rise: Some(constant(40.0)),
             fall: Some(constant(40.0)),
         }];
@@ -358,16 +372,16 @@ fn an_output_group_without_related_pin_is_weighted_by_its_condition() {
     );
 }
 
-/// A group with the rise table only: the missing edge is 0 and the mean counts both edges.
+/// A group with the rise table only: the missing edge is 0 and the mean counts both edges. The
+/// power run says nothing about it: the library build warned of the group (`LB0123`), and no
+/// code of the power run is left for it.
 #[test]
-fn a_missing_edge_is_zero_with_a_note() {
+fn a_missing_edge_is_zero_and_the_mean_counts_both_edges() {
     let libs = inv_lib(|a| vec![arc(vec![a], Some(constant(40.0)), None)]);
     let snap = design_on(&libs, INV, SDC_INV);
     let (rep, notes, _) = run_power(&snap, &[("a", 2.0, 0.5)]).unwrap();
     close(of(&rep, inst(&snap, "u")).internal_nw, 2.0 * 20.0 * 1000.0);
-    let n = notes.iter().find(|d| d.code() == MISSING_EDGE).unwrap();
-    assert!(n.message.contains("1 evaluations"), "{}", n.message);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes.is_empty(), "{notes:?}");
 }
 
 /// Two related pins in one group count once per output transition: the density of the output
@@ -403,6 +417,29 @@ fn a_group_with_two_related_pins_counts_once() {
     close(of(&rep, inst(&snap, "u")).internal_nw, 2.0 * 100.0 * 1000.0);
 }
 
+/// A pin of an ideal clock has no clock times: it takes the slew 0, like the timer, and a note
+/// counts these pins. A propagated clock has times at every pin and no note.
+#[test]
+fn clock_pins_without_clock_times_are_a_note_not_a_silent_zero() {
+    let sdc =
+        format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\nset_load 0.01 [get_ports q]\n");
+    let snap = design_on(common::sky130(), MIX, &sdc);
+    let (rep, notes, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
+    let n = notes.iter().find(|d| d.code() == NO_CLOCK_TIMES).unwrap();
+    // The clock buffer reads its input pin, the flop its clock pin for the input power and for
+    // the group of Q.
+    assert!(n.message.contains("3 uses"), "{}", n.message);
+    assert!(n.message.contains("clkbuf_1"), "{}", n.message);
+    assert!(of(&rep, inst(&snap, "cb")).internal_nw > 0.0);
+    let propagated = format!("{sdc}set_propagated_clock [get_clocks clk]\n");
+    let snap = design_on(common::sky130(), MIX, &propagated);
+    let (_, notes, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
+    assert!(
+        notes.iter().all(|d| d.code() != NO_CLOCK_TIMES),
+        "{notes:?}"
+    );
+}
+
 /// The groups of an output pin share its transitions by the density of the related pin times
 /// the probability that it moves the output while the condition holds. On an AND gate A moves the
 /// output only when B is 1, and B only when A is 1.
@@ -434,6 +471,7 @@ fn output_groups_share_the_transitions_by_condition_and_boolean_difference() {
                             vars: vec![FnVar::Pin(other)],
                             bits: if bits == 1 { 0b01 } else { 0b10 },
                         }),
+                        pg_pin: None,
                         rise: Some(constant(e)),
                         fall: Some(constant(e)),
                     }
@@ -479,12 +517,14 @@ fn an_input_group_is_weighted_by_its_condition() {
         m.pins[usize::from(a)].internal = vec![
             InternalPowerArc {
                 related: vec![],
+                pg_pin: None,
                 when: when(0b10),
                 rise: Some(constant(10.0)),
                 fall: Some(constant(10.0)),
             },
             InternalPowerArc {
                 related: vec![],
+                pg_pin: None,
                 when: when(0b01),
                 rise: Some(constant(30.0)),
                 fall: Some(constant(30.0)),
@@ -526,10 +566,11 @@ fn big_conditions_are_not_evaluated_with_a_note() {
             .map(|k| FnVar::Pin(u16::try_from(base + k).unwrap()))
             .collect();
         m.leakage_nw = Some(5.0);
-        m.leakage_states = vec![(first_var(vars.clone()), 99.0)];
+        m.leakage_states = vec![ls(first_var(vars.clone()), 99.0, None)];
         m.pins[usize::from(a)].internal.clear();
         m.pins[usize::from(y)].internal = vec![InternalPowerArc {
             related: vec![a],
+            pg_pin: None,
             when: Some(first_var(vars)),
             rise: Some(constant(10.0)),
             fall: Some(constant(10.0)),
@@ -547,32 +588,6 @@ fn big_conditions_are_not_evaluated_with_a_note() {
         .unwrap();
     assert!(big.message.contains("2 evaluations"), "{}", big.message);
     assert!(big.message.contains("inv_1"), "{}", big.message);
-}
-
-/// The function of a register output reads its state, whose probability the activities do not
-/// give: 0.5, with a note.
-#[test]
-fn a_state_variable_has_the_probability_one_half_with_a_note() {
-    const FF: &str = "module top(input clk, input d, output q);
-        sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(d), .Q(q));
-endmodule
-";
-    let cell = "sky130_fd_sc_hd__dfxtp_1";
-    let libs = lib_with(&|lib| {
-        let (clk, q) = (pin_ix(lib, cell, "CLK"), pin_ix(lib, cell, "Q"));
-        let m = master(lib, cell);
-        for p in &mut m.pins {
-            p.internal.clear();
-        }
-        m.pins[usize::from(q)].internal =
-            vec![arc(vec![clk], Some(constant(10.0)), Some(constant(10.0)))];
-    });
-    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\n");
-    let snap = design_on(&libs, FF, &sdc);
-    let (_, notes, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
-    let n = notes.iter().find(|d| d.code() == STATE_VARIABLE).unwrap();
-    assert!(n.message.contains("1 uses"), "{}", n.message);
-    assert!(n.message.contains("dfxtp_1"), "{}", n.message);
 }
 
 /// A related pin on a constant net has no slew: the edge is left out of the mean, with a note.
@@ -600,6 +615,473 @@ fn a_related_pin_without_a_slew_is_a_note() {
     // slew, so both edges are left out.
     let n = notes.iter().find(|d| d.code() == NO_SLEW).unwrap();
     assert!(n.message.contains("2 output edges"), "{}", n.message);
+}
+
+/// The state of a register has the probability of its output net, as the activities give it: a
+/// leakage state on the state `IQ` of a flop whose data is high 80 percent of the time. The
+/// complement `IQN` and a function over the outputs follow from it.
+#[test]
+fn a_state_takes_the_probability_of_the_output_net() {
+    const FF: &str = "module top(input clk, input d, input rb, output q);\n\
+        sky130_fd_sc_hd__dfrtp_1 ff (.CLK(clk), .D(d), .RESET_B(rb), .Q(q));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__dfrtp_1";
+    let libs = lib_with(&|lib| {
+        let m = master(lib, cell);
+        m.leakage_nw = Some(0.0);
+        m.leakage_states = vec![ls(
+            Function::TruthTable {
+                vars: vec![FnVar::State(0)],
+                bits: 0b10,
+            },
+            100.0,
+            None,
+        )];
+    });
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports {{d rb}}]\n");
+    let snap = design_on(&libs, FF, &sdc);
+    let user = [("d", 1.0, 0.8), ("rb", 0.0, 1.0)];
+    let (rep, notes, _) = run_power(&snap, &user).unwrap();
+    let (acts, _) = common::run(&snap, &user);
+    let pq = common::act(&snap, &acts, "q").prob;
+    assert!(
+        (pq - 0.5).abs() > 0.1,
+        "{pq}: a probability that is not 0.5"
+    );
+    close(of(&rep, inst(&snap, "ff")).leakage_nw, pq * 100.0);
+    assert!(
+        notes.iter().all(|d| d.code() != STATE_VARIABLE),
+        "{notes:?}"
+    );
+}
+
+/// `Q` and `Q_N` of a flop with two outputs are one state: the condition `Q and not Q_N` holds
+/// when the state is 1, whether or not `Q_N` is connected, not with the probability of two
+/// independent pins.
+#[test]
+fn complementary_outputs_are_one_state() {
+    const FF: &str = "module top(input clk, input d, output q);\n\
+        sky130_fd_sc_hd__dfxbp_1 ff (.CLK(clk), .D(d), .Q(q));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__dfxbp_1";
+    let libs = lib_with(&|lib| {
+        let (q, qn) = (pin_ix(lib, cell, "Q"), pin_ix(lib, cell, "Q_N"));
+        let m = master(lib, cell);
+        m.leakage_nw = Some(1000.0);
+        // Variable 0 is Q, variable 1 is Q_N: the row of Q = 1 and Q_N = 0 is 0b01.
+        m.leakage_states = vec![ls(
+            Function::TruthTable {
+                vars: vec![FnVar::Pin(q), FnVar::Pin(qn)],
+                bits: 0b0010,
+            },
+            100.0,
+            None,
+        )];
+    });
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\n");
+    let snap = design_on(&libs, FF, &sdc);
+    let user = [("d", 1.0, 0.8)];
+    let (rep, notes, _) = run_power(&snap, &user).unwrap();
+    let (acts, _) = common::run(&snap, &user);
+    let pq = common::act(&snap, &acts, "q").prob;
+    close(
+        of(&rep, inst(&snap, "ff")).leakage_nw,
+        pq * 100.0 + (1.0 - pq) * 1000.0,
+    );
+    // Q_N has no net and no note about it is raised: the state comes from Q.
+    assert!(
+        notes
+            .iter()
+            .all(|d| d.code() != STATE_VARIABLE && d.code() != UNCONNECTED_PIN),
+        "{notes:?}"
+    );
+}
+
+/// A state with no output pin on a net takes 0.5 and a note counts it.
+#[test]
+fn a_state_with_no_connected_output_is_one_half_with_a_note() {
+    const FF: &str = "module top(input clk, input d);\n\
+        sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(d));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__dfxtp_1";
+    let libs = lib_with(&|lib| {
+        let m = master(lib, cell);
+        m.leakage_nw = Some(0.0);
+        m.leakage_states = vec![ls(
+            Function::TruthTable {
+                vars: vec![FnVar::State(0)],
+                bits: 0b10,
+            },
+            100.0,
+            None,
+        )];
+    });
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\n");
+    let snap = design_on(&libs, FF, &sdc);
+    let (rep, notes, _) = run_power(&snap, &[("d", 1.0, 0.8)]).unwrap();
+    close(of(&rep, inst(&snap, "ff")).leakage_nw, 50.0);
+    let n = notes.iter().find(|d| d.code() == STATE_VARIABLE).unwrap();
+    assert!(n.message.contains("1 uses"), "{}", n.message);
+    assert!(n.message.contains("dfxtp_1"), "{}", n.message);
+}
+
+/// An input pin the design does not connect takes 0.5 in a condition, and a note counts it.
+#[test]
+fn an_unconnected_input_in_a_condition_is_one_half_with_a_note() {
+    const AND: &str = "module top(input clk, input a, output y);\n\
+        sky130_fd_sc_hd__and2_1 u (.A(a), .X(y));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__and2_1";
+    let libs = lib_with(&|lib| {
+        let b = pin_ix(lib, cell, "B");
+        let m = master(lib, cell);
+        m.leakage_nw = Some(0.0);
+        m.leakage_states = vec![ls(
+            Function::TruthTable {
+                vars: vec![FnVar::Pin(b)],
+                bits: 0b10,
+            },
+            100.0,
+            None,
+        )];
+    });
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports a]\n");
+    let snap = design_on(&libs, AND, &sdc);
+    let (rep, notes, _) = run_power(&snap, &[("a", 1.0, 0.5)]).unwrap();
+    close(of(&rep, inst(&snap, "u")).leakage_nw, 50.0);
+    let n = notes.iter().find(|d| d.code() == UNCONNECTED_PIN).unwrap();
+    // The leakage condition and the function of the output pin read B.
+    assert!(n.message.contains("2 uses"), "{}", n.message);
+    assert!(n.message.contains("and2_1"), "{}", n.message);
+}
+
+/// An input with no input delay has no slew in the timer but one in the design-rule check, and
+/// the internal power of the cell it drives counts: the same energy as with the delay.
+#[test]
+fn a_related_pin_on_an_untimed_path_takes_the_slew_of_the_check() {
+    let sdc = "create_clock -name clk -period 10 [get_ports clk]\n\
+        set_input_transition -rise 0.2 [get_ports a]\n\
+        set_input_transition -fall 0.4 [get_ports a]\nset_load 0.02 [get_ports y]\n";
+    let libs = inv_lib(|a| vec![arc(vec![a], Some(plane(1.0)), Some(plane(2.0)))]);
+    let snap = design_on(&libs, INV, sdc);
+    let (rep, notes, mut t) = run_power(&snap, &[("a", 2.0, 0.5)]).unwrap();
+    let v = t.vertex("u/A").unwrap();
+    assert!(
+        t.slew(v, SC).unwrap()[1][0].is_nan(),
+        "the timer has no slew here"
+    );
+    let load = t
+        .driven_load(SC, t.vertex("u/Y").unwrap())
+        .unwrap()
+        .unwrap();
+    // As in `inverter_hand_case`: the output rise follows the input fall (400), the output
+    // fall the input rise (200).
+    let e_rise = 10.0 + 0.02 * 400.0 + 1.5 * load;
+    let e_fall = 2.0 * (10.0 + 0.02 * 200.0 + 1.5 * load);
+    close(
+        of(&rep, inst(&snap, "u")).internal_nw,
+        2.0 * (e_rise + e_fall) / 2.0 * 1000.0,
+    );
+    assert!(notes.iter().all(|d| d.code() != NO_SLEW), "{notes:?}");
+}
+
+/// A pair that has a share of the transitions and no slew at all (its pin is on a constant net)
+/// is left out, and the other pair takes the share: the output moves by A and by the constant
+/// net B, whose activity is a user value. The group of B draws 50 fJ and the group of A 10 fJ.
+#[test]
+fn a_pair_without_any_slew_is_left_out_and_the_share_goes_to_the_others() {
+    const AND: &str = "module top(input clk, input a, output y);\n\
+        wire tie;\n\
+        sky130_fd_sc_hd__conb_1 t (.HI(tie));\n\
+        sky130_fd_sc_hd__and2_1 u (.A(a), .B(tie), .X(y));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__and2_1";
+    let libs = lib_with(&|lib| {
+        let (a, b, x) = (
+            pin_ix(lib, cell, "A"),
+            pin_ix(lib, cell, "B"),
+            pin_ix(lib, cell, "X"),
+        );
+        let m = master(lib, cell);
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+        m.pins[usize::from(x)].internal = vec![
+            arc(vec![a], Some(constant(10.0)), Some(constant(10.0))),
+            arc(vec![b], Some(constant(50.0)), Some(constant(50.0))),
+        ];
+    });
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports a]\n");
+    let snap = design_on(&libs, AND, &sdc);
+    let user = [("a", 4.0, 0.5), ("tie", 3.0, 0.5)];
+    let (rep, notes, _) = run_power(&snap, &user).unwrap();
+    let (acts, _) = common::run(&snap, &user);
+    let d = common::act(&snap, &acts, "y").density;
+    assert!(d > 0.0);
+    // All of the output transitions take the energy of A.
+    close(of(&rep, inst(&snap, "u")).internal_nw, d * 10.0 * 1000.0);
+    let n = notes.iter().find(|d| d.code() == NO_SLEW).unwrap();
+    assert!(n.message.contains("2 output edges"), "{}", n.message);
+}
+
+/// The groups of two supply pins add up: each pair of group and related pin shares the output
+/// transitions with the groups of its own supply pin only. 10 fJ on VPWR and 20 fJ on VGND at
+/// 2 transitions per ns is 60 uW, not the mean of the two.
+#[test]
+fn the_internal_power_of_two_supply_pins_adds_up() {
+    let cell = "sky130_fd_sc_hd__inv_1";
+    let libs = lib_with(&|lib| {
+        let (a, y) = (pin_ix(lib, cell, "A"), pin_ix(lib, cell, "Y"));
+        let (vp, vg) = (pin_ix(lib, cell, "VPWR"), pin_ix(lib, cell, "VGND"));
+        let m = master(lib, cell);
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+        let on = |g: u16, e: f64| InternalPowerArc {
+            pg_pin: Some(g),
+            ..arc(vec![a], Some(constant(e)), Some(constant(e)))
+        };
+        m.pins[usize::from(y)].internal = vec![on(vp, 10.0), on(vg, 20.0)];
+    });
+    let snap = design_on(&libs, INV, SDC_INV);
+    let (rep, notes, _) = run_power(&snap, &[("a", 2.0, 0.5)]).unwrap();
+    close(of(&rep, inst(&snap, "u")).internal_nw, 2.0 * 30.0 * 1000.0);
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+/// The leakage of two supply pins adds up, whichever is listed first: the first group that
+/// holds is taken per supply pin, not over all of them.
+#[test]
+fn the_leakage_of_two_supply_pins_adds_up_in_any_file_order() {
+    let cell = "sky130_fd_sc_hd__inv_1";
+    let leak = |vss_first: bool| {
+        let libs = lib_with(&|lib| {
+            let a = pin_ix(lib, cell, "A");
+            let (vp, vg) = (pin_ix(lib, cell, "VPWR"), pin_ix(lib, cell, "VGND"));
+            let when = |high: bool| Function::TruthTable {
+                vars: vec![FnVar::Pin(a)],
+                bits: if high { 0b10 } else { 0b01 },
+            };
+            let m = master(lib, cell);
+            m.leakage_nw = Some(100.0);
+            let vss = [
+                ls(when(true), 0.0, Some(vg)),
+                ls(when(false), 1.0, Some(vg)),
+            ];
+            let vdd = [
+                ls(when(true), 6.0, Some(vp)),
+                ls(when(false), 2.0, Some(vp)),
+            ];
+            m.leakage_states = if vss_first {
+                vss.into_iter().chain(vdd).collect()
+            } else {
+                vdd.into_iter().chain(vss).collect()
+            };
+        });
+        let snap = design_on(&libs, INV, SDC_INV);
+        let (rep, notes, _) = run_power(&snap, &[("a", 2.0, 0.25)]).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        of(&rep, inst(&snap, "u")).leakage_nw
+    };
+    // P(A) = 0.25: 0.25 * (6 + 0) + 0.75 * (2 + 1) = 3.75, the cell value never applies.
+    close(leak(true), 3.75);
+    close(leak(false), 3.75);
+}
+
+/// A cell with no Liberty data (a fill cell) is left out of the report and of the groups, and
+/// one note counts the instances; it raises no note about leakage.
+#[test]
+fn cells_without_liberty_are_left_out_with_one_note() {
+    const WITH_FILL: &str = "module top(input clk, input d, output q);\n\
+        wire clkb, n, qq;\n\
+        sky130_fd_sc_hd__clkbuf_1 cb (.A(clk), .X(clkb));\n\
+        sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clkb), .D(n), .Q(qq));\n\
+        sky130_fd_sc_hd__inv_1 iv (.A(d), .Y(n));\n\
+        sky130_fd_sc_hd__buf_1 ob (.A(qq), .X(q));\n\
+        sky130_fd_sc_hd__fill_1 f1 ();\n\
+        sky130_fd_sc_hd__fill_2 f2 ();\n\
+        sky130_fd_sc_hd__tapvpwrvgnd_1 tap ();\nendmodule\n";
+    let sdc =
+        format!("{SDC}set_input_delay 0 -clock clk [get_ports d]\nset_load 0.01 [get_ports q]\n");
+    let snap = design_on(common::sky130(), WITH_FILL, &sdc);
+    let (rep, notes, _) = run_power(&snap, &[("d", 1.0, 0.5)]).unwrap();
+    assert_eq!(rep.per_inst.len(), 4);
+    for n in ["f1", "f2", "tap"] {
+        assert!(rep.per_inst.iter().all(|p| p.0 != inst(&snap, n)), "{n}");
+    }
+    let n = notes.iter().find(|d| d.code() == NO_LIBERTY).unwrap();
+    assert!(n.message.contains("3 instances"), "{}", n.message);
+    assert!(n.message.contains("fill_1"), "{}", n.message);
+    assert!(notes.iter().all(|d| d.code() != NO_LEAKAGE), "{notes:?}");
+    // The clock group has the clock buffer alone.
+    assert_eq!(
+        rep.groups[&Group::ClockNetwork],
+        of(&rep, inst(&snap, "cb"))
+    );
+}
+
+/// Cells with no Liberty data are no reason for `PWR0017`: a library without `nom_voltage`
+/// that serves only a fill cell (made from the LEF alone) gives a run.
+#[test]
+fn a_lef_only_cell_without_a_voltage_is_no_error() {
+    const FILL: &str = "module top(input clk);\nsky130_fd_sc_hd__fill_1 f1 ();\nendmodule\n";
+    let libs = lib_with(&|lib| lib.nom_voltage_v = None);
+    let snap = design_on(&libs, FILL, SDC);
+    let (rep, notes, _) = run_power(&snap, &[]).unwrap();
+    assert_eq!(rep.per_inst.len(), 0);
+    assert_eq!(rep.total(), InstPower::default());
+    let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["PWR0025"], "{notes:?}");
+}
+
+/// A supply pin on a net with an activity adds no power: its pin is no output.
+#[test]
+fn a_supply_pin_adds_no_power() {
+    const SUPPLY: &str = "module top(input clk, input a, input vdd, output y);\n\
+        sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y), .VPWR(vdd));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__inv_1";
+    let plain = inv_lib(|a| vec![arc(vec![a], Some(plane(1.0)), Some(plane(2.0)))]);
+    let with = {
+        let mut l = (*plain.libs[0].library).clone();
+        let vp = pin_ix(&l, cell, "VPWR");
+        master(&mut l, cell).pins[usize::from(vp)].internal =
+            vec![arc(vec![], Some(constant(100.0)), Some(constant(100.0)))];
+        let loaded = sc_db::LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: std::sync::Arc::new(l),
+        };
+        sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
+    };
+    let run = |libs: &sc_db::LibSet, v: &str, user: &[(&str, f64, f64)]| {
+        let snap = design_on(libs, v, SDC_INV);
+        let (rep, _, _) = run_power(&snap, user).unwrap();
+        of(&rep, inst(&snap, "u"))
+    };
+    let base = run(&plain, INV, &[("a", 2.0, 0.5)]);
+    let on_vdd = run(&with, SUPPLY, &[("a", 2.0, 0.5), ("vdd", 3.0, 0.5)]);
+    assert!(base.internal_nw > 0.0);
+    assert_eq!(on_vdd.internal_nw.to_bits(), base.internal_nw.to_bits());
+    assert_eq!(on_vdd.switching_nw.to_bits(), base.switching_nw.to_bits());
+}
+
+/// A related pin the function does not read takes the sense of its timing arc: the preset of a
+/// flop (`SET_B`, negative unate) raises Q when it falls, so the rise energy is read at the fall
+/// slew of the pin (400) and the fall energy at its rise slew (200).
+#[test]
+fn a_related_pin_outside_the_function_takes_the_sense_of_its_arc() {
+    const FF: &str = "module top(input clk, input d, input sb, output q);\n\
+        sky130_fd_sc_hd__dfsbp_1 ff (.CLK(clk), .D(d), .SET_B(sb), .Q(q));\nendmodule\n";
+    let cell = "sky130_fd_sc_hd__dfsbp_1";
+    let libs = lib_with(&|lib| {
+        let (sb, q) = (pin_ix(lib, cell, "SET_B"), pin_ix(lib, cell, "Q"));
+        let m = master(lib, cell);
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+        m.leakage_states.clear();
+        m.pins[usize::from(q)].internal = vec![arc(vec![sb], Some(plane(1.0)), Some(plane(2.0)))];
+    });
+    let sdc = format!(
+        "{SDC}set_input_delay 0 -clock clk [get_ports {{d sb}}]\n\
+         set_input_transition -rise 0.2 [get_ports sb]\n\
+         set_input_transition -fall 0.4 [get_ports sb]\nset_load 0.02 [get_ports q]\n"
+    );
+    let snap = design_on(&libs, FF, &sdc);
+    let user = [("d", 1.0, 0.5), ("sb", 2.0, 0.5)];
+    let (rep, _, t) = run_power(&snap, &user).unwrap();
+    let (acts, _) = common::run(&snap, &user);
+    let d = common::act(&snap, &acts, "q").density;
+    let load = t
+        .driven_load(SC, t.vertex("ff/Q").unwrap())
+        .unwrap()
+        .unwrap();
+    let e_rise = 10.0 + 0.02 * 400.0 + 1.5 * load;
+    let e_fall = 2.0 * (10.0 + 0.02 * 200.0 + 1.5 * load);
+    close(
+        of(&rep, inst(&snap, "ff")).internal_nw,
+        d * (e_rise + e_fall) / 2.0 * 1000.0,
+    );
+}
+
+/// With conditions too large to evaluate the sense of the related pin is still the sense of the
+/// function: the inverter's output rise reads the input fall slew.
+#[test]
+fn big_conditions_keep_the_negative_unate_sense() {
+    let cell = "sky130_fd_sc_hd__inv_1";
+    let libs = lib_with(&|lib| {
+        let (a, y) = (pin_ix(lib, cell, "A"), pin_ix(lib, cell, "Y"));
+        let m = master(lib, cell);
+        let base = m.pins.len();
+        for k in 0..13 {
+            let mut p = m.pins[usize::from(a)].clone();
+            p.name = format!("Z{k:02}");
+            p.internal.clear();
+            m.pins.push(p);
+        }
+        let vars: Vec<FnVar> = (0..13)
+            .map(|k| FnVar::Pin(u16::try_from(base + k).unwrap()))
+            .collect();
+        m.leakage_states.clear();
+        m.pins[usize::from(a)].internal.clear();
+        m.pins[usize::from(y)].internal = vec![InternalPowerArc {
+            related: vec![a],
+            pg_pin: None,
+            when: Some(first_var(vars)),
+            rise: Some(plane(1.0)),
+            fall: Some(plane(2.0)),
+        }];
+    });
+    let snap = design_on(&libs, INV, SDC_INV);
+    let (rep, _, t) = run_power(&snap, &[("a", 2.0, 0.5)]).unwrap();
+    let load = t
+        .driven_load(SC, t.vertex("u/Y").unwrap())
+        .unwrap()
+        .unwrap();
+    let e_rise = 10.0 + 0.02 * 400.0 + 1.5 * load;
+    let e_fall = 2.0 * (10.0 + 0.02 * 200.0 + 1.5 * load);
+    close(
+        of(&rep, inst(&snap, "u")).internal_nw,
+        2.0 * (e_rise + e_fall) / 2.0 * 1000.0,
+    );
+}
+
+/// An inout pin takes input internal power for its groups without a related pin: the energy at
+/// the slew of the pin (200 and 400 ps) and the load 0, not the output rule at the slew 0.
+#[test]
+fn an_inout_pin_takes_input_internal_power() {
+    let cell = "sky130_fd_sc_hd__inv_1";
+    let libs = lib_with(&|lib| {
+        let (a, y) = (pin_ix(lib, cell, "A"), pin_ix(lib, cell, "Y"));
+        let m = master(lib, cell);
+        m.leakage_states.clear();
+        m.pins[usize::from(y)].internal.clear();
+        m.pins[usize::from(a)].direction = PinDirection::Inout;
+        m.pins[usize::from(a)].internal = vec![arc(vec![], Some(plane(1.0)), Some(plane(1.0)))];
+    });
+    let snap = design_on(&libs, INV, SDC_INV);
+    let (rep, notes, _) = run_power(&snap, &[("a", 2.0, 0.5)]).unwrap();
+    // The mean of the rise at 200 ps and the fall at 400 ps: (14 + 18) / 2 fJ at 2 per ns.
+    close(of(&rep, inst(&snap, "u")).internal_nw, 2.0 * 16.0 * 1000.0);
+    assert!(
+        notes.iter().all(|d| d.code() != NO_RELATED_PIN),
+        "{notes:?}"
+    );
+}
+
+/// A cell with no output (a diode) and a clock gate are in the clock network group, and the
+/// register it clocks is a register.
+#[test]
+fn cells_without_an_output_and_clock_gates_are_in_the_clock_group() {
+    const GATED: &str = "module top(input clk, input en, input d, output q);\n\
+        wire g;\n\
+        sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk), .GATE(en), .GCLK(g));\n\
+        sky130_fd_sc_hd__dfxtp_1 ff (.CLK(g), .D(d), .Q(q));\n\
+        sky130_fd_sc_hd__diode_2 dd (.DIODE(d));\nendmodule\n";
+    let sdc = format!("{SDC}set_input_delay 0 -clock clk [get_ports {{d en}}]\n");
+    let snap = design_on(common::sky130(), GATED, &sdc);
+    let (rep, _, _) = run_power(&snap, &[("d", 1.0, 0.5), ("en", 0.0, 0.7)]).unwrap();
+    let mut clock = InstPower::default();
+    clock.add(&of(&rep, inst(&snap, "icg")));
+    clock.add(&of(&rep, inst(&snap, "dd")));
+    assert_eq!(rep.groups[&Group::ClockNetwork], clock);
+    assert_eq!(rep.groups[&Group::Registers], of(&rep, inst(&snap, "ff")));
+    assert_eq!(rep.groups[&Group::Combinational], InstPower::default());
 }
 
 #[test]
