@@ -467,15 +467,15 @@ margin = 1.2
         let p = b
             .plan("sky130", "ibex.minimal", &["load", "cts_check", "groute"])
             .unwrap();
+        // The values are the rows of the file, never numbers of this test.
+        let rows = &b.kit["sky130"].variant["ibex.minimal"];
         assert_eq!(
             p.iter()
                 .map(|p| (p.name.as_str(), p.cpu_s, p.from))
                 .collect::<Vec<_>>(),
-            [
-                ("synth_place", 900, "variant"),
-                ("cts", 600, "variant"),
-                ("route", 1200, "variant")
-            ]
+            ["synth_place", "cts", "route"]
+                .map(|s| (s, rows[s].cpu_s(), "variant"))
+                .to_vec()
         );
     }
 }

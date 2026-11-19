@@ -259,12 +259,6 @@ const TIMED_STEPS: [&str; 13] = [
     "drc",
 ];
 
-/// The step knobs of the detailed routing (`droute`): the first pass only, no repair. The repair
-/// of `route.detailed` does not converge yet (on `ibex.minimal` it takes 3 % of the violations
-/// on sky130 and half on ASAP7 at 1145 s; detailed routing page), so at its default of 16
-/// iterations it would spend the CPU budget of the stage without a clean result.
-const DETAILED_ROUTE_KNOBS: [(&str, i64); 1] = [("route.detailed.iterations", 0)];
-
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
 /// assignment rough places of the nets, so it stops at a density overflow of 0.5 instead of the
 /// knob default 0.1: half the iterations, the same final HPWL within the spread of global
@@ -345,8 +339,8 @@ const GDS_STEP: (&str, &str) = ("gds", "io.write_gds");
 /// it stored, `route.detailed` on that route, the routed DEF and the timing report of the routed
 /// design (the DEF first, so a failing report keeps it) and `route.antenna_check` of the routed
 /// DEF (`require = "report"`, between the DEF and the timing report). `route.detailed` takes its layers
-/// and grid from the stored route, and its knobs keep their registered defaults but the repair,
-/// which is off ([`DETAILED_ROUTE_KNOBS`]); rule violations and open nets are results, not
+/// and grid from the stored route, and its knobs keep their registered defaults, the repair
+/// iterations included; rule violations and open nets are results, not
 /// failures. `timing_route` (`timing.report`, with the step knobs of the timing repairs and
 /// propagated clocks on a kit with a clock tree) times the routed design after `routed_def`.
 /// The timer has no wires extracted from the routed shapes, so it estimates the wires of the
@@ -1885,14 +1879,6 @@ fn back_steps_with(
             let knobs = toml::Value::try_from(r.knobs())?;
             let _ = writeln!(one, "knobs = {knobs}");
         }
-        if path == "droute" {
-            let knobs: serde_json::Map<String, serde_json::Value> = DETAILED_ROUTE_KNOBS
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
-                .collect();
-            let knobs = toml::Value::try_from(knobs)?;
-            let _ = writeln!(one, "knobs = {knobs}");
-        }
         if let Some(k) = cts.filter(|_| CTS_STEPS.iter().any(|(p, _)| *p == path)) {
             let knobs = toml::Value::try_from(cts_knobs(k, path))?;
             let _ = writeln!(one, "knobs = {knobs}");
@@ -3356,7 +3342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_detailed_routing_of_the_flow_runs_the_first_pass_only() {
+    fn the_detailed_routing_of_the_flow_runs_the_repair_at_its_defaults() {
         let grid = RouteGrid {
             tile_um: 6.9,
             min_layer: "met1".into(),
@@ -3391,8 +3377,13 @@ mod tests {
                 .unwrap()
         };
         let knob = |name: &str| res.for_step(&reg, &flow, at("droute")).get(name).cloned();
-        assert_eq!(knob("route.detailed.iterations"), Some(KnobValue::Int(0)));
-        // Only the repair: the other knobs of the step keep their registered defaults.
+        // The flow sets no knob of the step: the repair runs its registered iterations.
+        let default = sc_route::knobs::RouteDetailedKnobs::default().iterations;
+        assert_eq!(
+            knob("route.detailed.iterations"),
+            Some(KnobValue::Int(default))
+        );
+        assert!(default > 0);
         assert_eq!(
             knob("route.detailed.outside_guide"),
             Some(KnobValue::Int(1))
@@ -4707,7 +4698,12 @@ mod tests {
             .iter()
             .find(|s| s["path"].as_str() == Some("droute"))
             .unwrap();
-        assert!(other["knobs"].get("route.estimate.reserve_max").is_none());
+        assert!(
+            other
+                .get("knobs")
+                .and_then(|k| k.get("route.estimate.reserve_max"))
+                .is_none()
+        );
     }
 
     /// The output of `route.detailed` on a routed design, as `--print-output` shows it.

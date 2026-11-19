@@ -117,13 +117,13 @@ margin = 1.25
 note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
 
 [kit.sky130.variant."ibex.minimal".route]
-commit = "461833009"
-date = "2026-11-07"
-loadavg = "1.02/1.59"
+commit = "220447a9c"
+date = "2026-11-19"
+loadavg = "5.28/2.87"
 design = "ibex.minimal"
-measured_cpu_s = 960.0
+measured_cpu_s = 3725.5
 margin = 1.25
-note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
+note = "the detailed-route repair at its defaults (64 rows), 0 violations at the end; droute 3718.0 s CPU and 2256.7 s wall at 8 threads (the late rows run on one thread); measured with --cpu-limit 30000"
 
 # The chip floorplan of `--corpus rtl-bench` is one stage: the synthesis steps and the floorplan
 # steps of the variant (`pnr/chip.rs`) up to the DEF.
