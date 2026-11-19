@@ -176,7 +176,7 @@ impl TaMetal {
     pub(super) fn new(kit: &Kit<'_>, wires: &[TaWire]) -> TaMetal {
         let wires: Vec<TaWire> = wires
             .iter()
-            .filter(|w| w.hi - w.lo != 1 && w.hi >= w.lo && usize::from(w.layer) < kit.layers.len())
+            .filter(|w| w.hi >= w.lo && w.hi - w.lo != 1 && usize::from(w.layer) < kit.layers.len())
             .copied()
             .collect();
         let items: Vec<_> = wires

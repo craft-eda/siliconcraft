@@ -1371,7 +1371,8 @@ impl SearchGraph for NetView<'_> {
             let taken = g.ww_priv[k0 as usize] && g.ww_own.binary_search(&(k0, self.me)).is_err();
             // A path does not step back across to the line it came from at the same coordinate
             // (`isExpandable`: the reverse of the last direction): the out-and-back costs
-            // nothing and leaves a stub the route-line rule keeps.
+            // little and leaves a stub the route-line rule keeps. The step back is read from
+            // `back`, which `lookback` fills when `gap_hops` is on.
             let came_across = back
                 .first()
                 .filter(|&&b| self.pin_of(b).is_none())

@@ -1,12 +1,12 @@
-//! The pin nodes of a window: one node per access point whose via leaves the range, below the
-//! grid node it lands on. The access via is the edge between the pin node and the grid node, as
+//! The pin nodes of a window: one node per access point with a via, below the grid node it
+//! lands on. The access via is the edge between the pin node and the grid node, as
 //! in the detailed router of the reference flow (`FlexDR_init.cpp`, `FlexGridGraph.cpp`: the
 //! layer below the routing layers is a layer of the graph, and the via up from it is priced at
 //! its node like any other via).
 //!
 //! **Nodes.** A pin node has the id `n_nodes + k` and the one search state `n_states + k`; the
-//! grid keeps its ids. Sparse: the window holds one per access point of its terminals, 56 bytes
-//! each, and the marks 12 more.
+//! grid keeps its ids. Sparse: the window holds one per access point of its terminals, 136 bytes
+//! each, 16 more of index, and the marks 12 more.
 //!
 //! **Marks.** The three pads of the via of a pin node (bottom, cut, top) are marked by the metal
 //! and cuts of the nets that lie within the spacing of them (`short`: touching or overlapping,
