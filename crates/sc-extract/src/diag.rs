@@ -15,7 +15,9 @@
 //! in every track after the first (`placeWire`, `grids.cpp:1635-1668`); the pass to the high
 //! side takes it in the track of its upper edge only (`extCC.cpp:377-379`), so the tracks and
 //! the context of its diagonal are counted from there, and the reversed pass takes the wire
-//! itself in the track of its lower edge. Copies are also targets, in each track they are in.
+//! itself in the track of its lower edge. As a target (in the context of the diagonal) a wire is
+//! in the lowest track that it covers within `cc_model` tracks of the source track, not in
+//! every track (`Track::getTrackWires`, `Grid::buildDgContext`, `extCC.cpp:522-537`, `615-639`).
 //!
 //! In a block, the metals above the source are walked nearest first, up to three levels. For a
 //! metal `k` it takes the part of the block that no metal below `k` and `k` itself covers
@@ -464,13 +466,17 @@ fn blocks_of(
 /// The wires of `tree` that run `horiz` and are in the tracks `from..=to` of the grid with the
 /// first track at `base` and the pitch `pitch`, by track and in order along it. A wire is in
 /// every track from the one of its lower edge to the one of its upper edge (itself in the first,
-/// its copies in the others). `span` is the extent along the tracks that is wanted.
+/// its copies in the others), or, with `lowest_only`, only in the lowest of them that is in
+/// `tracks` (the context of the diagonal, where a wire is taken once, from its source or the
+/// first of its copies: `Track::getTrackWires`, `extCC.cpp:522-537`). `span` is the extent along
+/// the tracks that is wanted.
 fn track_lists<'a>(
     tree: &'a RTree<Shape>,
     horiz: bool,
     span: (i64, i64),
     grid: (i64, i64),
     tracks: (i64, i64),
+    lowest_only: bool,
 ) -> Vec<Vec<Wire<'a>>> {
     let (base, pitch) = grid;
     let (from, to) = tracks;
@@ -496,6 +502,9 @@ fn track_lists<'a>(
         let (first, last) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
         for tt in first.max(from)..=last.min(to) {
             lists[usize::try_from(tt - from).unwrap_or(0)].push(w);
+            if lowest_only {
+                break;
+            }
         }
     }
     for list in &mut lists {
@@ -531,9 +540,19 @@ fn levels_of<'a>(
             {
                 let base = base_of(tech, slot, group.horiz);
                 let k0 = track_of(src_base, base, pitch);
-                let lists = track_lists(tree, group.horiz, span, (base, pitch), (k0 - 3, k0 + 3));
+                // A wire is in the context of the lowest track it covers within `cc_model`
+                // tracks of the source track (`buildDgContext`, `extCC.cpp:615-639`); the walk
+                // reads the offsets of `OFFSETS` only.
+                let lists = track_lists(
+                    tree,
+                    group.horiz,
+                    span,
+                    (base, pitch),
+                    (k0 - CC_MODEL, k0 + CC_MODEL),
+                    true,
+                );
                 for (oi, o) in OFFSETS.iter().enumerate() {
-                    if let Some(list) = lists.get(usize::try_from(o + 3).unwrap_or(0)) {
+                    if let Some(list) = lists.get(usize::try_from(o + CC_MODEL).unwrap_or(0)) {
                         level.wires[oi].clone_from(list);
                     }
                 }
@@ -572,6 +591,7 @@ fn of_group(group: &Group<'_>, tech: &Tech, rules: &Rules, index: &Index) -> Vec
                     span,
                     (base, pitch),
                     (track - CC_MODEL, track + CC_MODEL),
+                    false,
                 )
             },
         );

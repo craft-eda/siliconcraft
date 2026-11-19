@@ -703,3 +703,48 @@ fn a_wide_wire_is_measured_from_the_track_of_its_upper_edge() {
         5.0 * fr
     );
 }
+
+#[test]
+fn a_wide_target_is_in_its_lowest_track_only() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // A wire of 0.48 um (610 to 1090, lower edge on track 2, upper edge on track 3) is a source
+    // of the pass to the high side counted from track 3. A supply wire of m3 of 0.3 um (700 to
+    // 1000, tracks 2 and 3, its pixels not on the row of the lower edge of the source) is in
+    // the context of the lowest track that it covers, track 2, which is offset -1: the signal
+    // wire on track 4 (offset +1) is walked before it and takes the positions
+    // (`Track::getTrackWires` and `Grid::buildDgContext`, `extCC.cpp:522-537`, `615-639`).
+    // Counted in both of its tracks, as a copy is a target in each, the supply wire would be
+    // at offset 0, walked first, and take them. In the reversed pass (counted from track 2) the
+    // supply wire is at offset 0 in both counts and the signal wire gets nothing.
+    let [_, s] = w.route(["a", "s"], |t, [a, s]| {
+        t.add_seg(sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(a, M1, pt(0, 850), pt(5_000, 850), 480)
+        })
+        .unwrap();
+        t.add_seg(bare(s, M3, pt(0, track(4)), pt(5_000, track(4))))
+            .unwrap();
+    });
+    let _ = w.route(["g"], |t, [g]| {
+        t.add_seg(sc_db::Seg {
+            kind: sc_db::RouteKind::Special,
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(g, M3, pt(0, 850), pt(5_000, 850), 300)
+        })
+        .unwrap();
+    });
+    let rules = rules();
+    let fr = rules
+        .lookup(1, Context::DiagUnder { above: 3 }, 0.48, 0.2)
+        .unwrap()
+        .fringe;
+    let t = terms_of(&w, &rules, s);
+    assert!(
+        close(t.fringe[Group::Diag as usize], 5.0 * fr),
+        "{t:?} {}",
+        5.0 * fr
+    );
+}
