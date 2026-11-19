@@ -1,7 +1,7 @@
 //! The Bookshelf model: what the readers return. Lengths are in Bookshelf units as finite
 //! `f64`; names are as written.
 
-use crate::{Span, Spanned};
+use sc_format::{Span, Spanned};
 
 /// How a node is placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

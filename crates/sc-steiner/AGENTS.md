@@ -4,7 +4,7 @@
 
 Layer 2, see `xtask/layers.toml`. Owns the Steiner trees of nets, shared by the timer and routing: FLUTE08 (`flute.rs`: exact lookup-table trees up to degree 9, net breaking above), the FLUTE tables (`lut.rs`, data in `data/flute/`), the Prim-Dijkstra tree on the rectilinear spanning graph of ZSN02, made a Steiner tree (`pd.rs`) and the BI1S oracle (`bi1s.rs`, tests only). `steiner()` builds a FLUTE tree up to `SteinerKnobs::pd_degree` pins and a Prim-Dijkstra tree above; the tree does not depend on the input order of the pins.
 
-- Depends on `sc-api` and `sc-core`. `sc-io` (Bookshelf reader for the ignored measurement), `blake3` and `proptest` are dev-dependencies. No dependency on the timer, the database or any engine.
+- Depends on `sc-api` and `sc-core`. `sc-bookshelf` (the Bookshelf reader, for the ignored measurement), `blake3` and `proptest` are dev-dependencies. No dependency on the timer, the database or any engine.
 - Codes use the prefix `STN`, in `CODES`: `STN0001` malformed FLUTE table.
 - The FLUTE tables `POWV9.dat` and `POST9.dat` are in `data/flute/` with their licence and origin (`README.md`), and `lut.rs` embeds them with `include_bytes!`. A build needs no nix and no environment variable. `.gitattributes` marks them `-text`, and the test `embedded_tables_are_unchanged` pins their length and blake3 hash. `THIRD_PARTY.md` holds their notice.
 - Design page: `design/timing/steiner-trees.mdx` (the routing pages `design/routing/` name this crate). The measurements behind the timer knobs are `cargo xtask bench steiner-pd` and the ignored test of `measure.rs`.

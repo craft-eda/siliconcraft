@@ -33,8 +33,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use sc_core::geom::Point;
-use sc_io::bookshelf::model::{Fixed, PinDir};
-use sc_io::bookshelf::{Files, read};
+use sc_bookshelf::model::{Fixed, PinDir};
+use sc_bookshelf::{Files, read};
 
 use super::{SteinerKnobs, Tree, steiner_counted};
 

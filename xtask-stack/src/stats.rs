@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use sc_io::bookshelf::{Bookshelf, masters};
+use sc_bookshelf::{Bookshelf, masters};
 
 use crate::oracle::read_ours;
 

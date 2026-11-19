@@ -25,7 +25,7 @@ All inside `nix develop .#bench`, release build. The runs on the results pages u
 | `cargo xtask bench ispd2005 --place-sweep [names]` | Runs the flow up to legalisation once per design and `place.detailed` once per `place.dp` setting on the same legal placement. |
 | `cargo xtask bench ispd2005 --load [--only name]` | Reads, groups, builds the synthetic library and loads the design; times it and reads the peak memory. |
 | `cargo xtask bench ispd2005 --contest-check <name>` | Compares our HPWL with `hpwl.pl` on the original and a derived `.pl`. |
-| `cargo xtask ispd2005-stats` | Reads each design with `sc_io::bookshelf::read`, groups the nodes and prints the masters table and the smallest scale at which every library length is a whole number of database units. |
+| `cargo xtask ispd2005-stats` | Reads each design with `sc_bookshelf::read`, groups the nodes and prints the masters table and the smallest scale at which every library length is a whole number of database units. |
 | `cargo nextest run -p sc-place --release --run-ignored only ispd2005_filler_counts` | Asserts that none of the eight benchmarks is refused for its filler count. |
 
 Wall times and memory are printed measurements on a shared host, never results; the load average is given with each table.

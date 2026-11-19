@@ -24,13 +24,6 @@ const FORMATS: &[Format] = &[
         versions: sc_io::lef::VERSIONS,
     },
     Format {
-        name: "Bookshelf",
-        table: sc_io::bookshelf::CONSTRUCTS,
-        inventory: sc_io::bookshelf::INVENTORY,
-        min_entries: 60,
-        versions: sc_io::bookshelf::VERSIONS,
-    },
-    Format {
         name: "DEF",
         table: sc_io::def::CONSTRUCTS,
         inventory: sc_io::def::INVENTORY,
@@ -121,32 +114,6 @@ fn extra_rows_carry_a_reason() {
                 "extra row needs a reason: {item:?}"
             );
         }
-    }
-}
-
-#[test]
-fn bookshelf_versions_follow_the_source() {
-    // Only the route information fields are cited to DAC 2012; Limbo is the source of the rest.
-    const ROUTE_INFO: [&str; 9] = [
-        "Grid",
-        "VerticalCapacity",
-        "HorizontalCapacity",
-        "MinWireWidth",
-        "MinWireSpacing",
-        "ViaSpacing",
-        "GridOrigin",
-        "TileSize",
-        "BlockagePorosity",
-    ];
-    for item in parse_inventory(sc_io::bookshelf::INVENTORY).unwrap() {
-        let want = if item.version == EXTRA {
-            EXTRA
-        } else if item.context == "route" && ROUTE_INFO.contains(&item.name) {
-            "DAC2012"
-        } else {
-            "Limbo"
-        };
-        assert_eq!(item.version, want, "{item:?}");
     }
 }
 

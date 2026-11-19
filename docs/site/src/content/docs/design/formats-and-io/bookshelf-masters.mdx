@@ -6,7 +6,7 @@ import BookshelfMasters from "../../../../components/BookshelfMasters.tsx";
 
 ## Decision
 
-A Bookshelf design has no cell library: each node has its own size and each net pin its own offset. `sc_io::bookshelf::masters` groups the nodes into masters, and `sc_libbuild::source` turns the masters into a synthetic library source for `build_synthetic`.
+A Bookshelf design has no cell library: each node has its own size and each net pin its own offset. `sc_bookshelf::masters` groups the nodes into masters, and `sc_libbuild::source` turns the masters into a synthetic library source for `build_synthetic`.
 
 - Two nodes share a master when their size, kind and ordered pin list are equal. A pin list is the net pins of the node in `.nets` order, each with its direction and offset; a missing offset is `(0, 0)`. A node listed twice on a net has two pins.
 - Masters are numbered by their first node in `.nodes` order and named `m<k>`. Master pins are named `p<i>`, `i` counted in Bookshelf order. `Masters::pin_of[n][k]` gives `i` for pin `k` of net `n`. A library sorts pins by name, so `p10` comes before `p2` there; the loader maps through the pin name, not through the position. A pin on a node that `.nodes` does not list gets `Masters::UNKNOWN_NODE`, which the loader reports.
@@ -35,7 +35,7 @@ The figure groups five nodes. Pick a change to see which nodes still share a mas
 ## Evidence
 
 - The synthetic library rule is spec section 4.1: one routing layer without R or C, one core site, unit delay on every input to output pair.
-- Scale, measured with `cargo xtask ispd2005-stats` on the eight ISPD 2005 benchmarks (`SC_ISPD2005`, `nix develop .#bench`). The helper reads each design with `sc_io::bookshelf::read`, groups the nodes, and checks every library length: node sizes, pin positions (`size/2 + offset`) and row site width and height. Every value in all eight designs is a whole number, although about half of the nodes have an odd width or height (their pin offsets are half units that cancel the half size). The minimal exact scale is therefore 1, and the default is 1. A design that needs more gets `LB0002` with the scale to use, never a rounded value.
+- Scale, measured with `cargo xtask ispd2005-stats` on the eight ISPD 2005 benchmarks (`SC_ISPD2005`, `nix develop .#bench`). The helper reads each design with `sc_bookshelf::read`, groups the nodes, and checks every library length: node sizes, pin positions (`size/2 + offset`) and row site width and height. Every value in all eight designs is a whole number, although about half of the nodes have an odd width or height (their pin offsets are half units that cancel the half size). The minimal exact scale is therefore 1, and the default is 1. A design that needs more gets `LB0002` with the scale to use, never a rounded value.
 - The unit delay is a relative scale only; no timing-driven result in this repository depends on its value, so it stays `proposed`.
 - Masters per benchmark (nodes, masters, nodes per master, nodes with an odd width or height):
 

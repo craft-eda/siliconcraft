@@ -383,42 +383,6 @@ set_dont_touch [get_cells -h u7*]
 "#,
 ];
 
-/// Small valid Bookshelf files that cover every supported construct, keyed by file kind
-/// (`aux`, `nodes`, `nets`, `wts`, `pl` or `scl`). A file kind that `.aux` names but the
-/// reader does not accept (`.shapes`) has no seed.
-pub const SEEDS_BOOKSHELF: &[(&str, &str)] = &[
-    (
-        "aux",
-        "RowBasedPlacement : tiny.nodes tiny.nets tiny.wts tiny.pl tiny.scl\n",
-    ),
-    (
-        "nodes",
-        "UCLA nodes 1.0\n# a comment\n\nNumNodes : 4\nNumTerminals : 2\n\
-         \ta0\t12\t16\n\ta1\t8\t16\n\tp0\t1\t1\tterminal\n\tp1\t2\t2\tterminal_NI\n",
-    ),
-    (
-        "nets",
-        "UCLA nets 1.0\n\nNumNets : 2\nNumPins : 5\n\n\
-         NetDegree : 3 n0\n\ta0 O : 0.5 -1\n\ta1 I : -0.5 1.5\n\tp0 B : 0 0\n\
-         NetDegree : 2 n1\n\ta1 O\n\tp1 I : 0 0\n",
-    ),
-    ("wts", "UCLA wts 1.0\n\nn0 1\nn1 2.5\n"),
-    (
-        "pl",
-        "UCLA pl 1.0\n\na0 0 0 : N\na1 12 0 : S\na2 0 16 : E\na3 12 16 : W\n\
-         a4 0 32 : FN\na5 12 32 : FS\na6 0 48 : FE\na7 12 48 : FW /PLACED\n\
-         p0 100 5 : N /FIXED\np1 0 7.5 : N /FIXED_NI\n",
-    ),
-    (
-        "scl",
-        "UCLA scl 1.0\n\nNumRows : 2\n\nCoreRow Horizontal\n  Coordinate : 0\n  Height : 16\n\
-         \x20 Sitewidth : 1\n  Sitespacing : 1\n  Siteorient : 1\n  Sitesymmetry : 1\n\
-         \x20 SubrowOrigin : 0\tNumSites : 100\nEnd\n\
-         CoreRow Horizontal\n  Coordinate : 16\n  Height : 16\n  Sitewidth : 1\n\
-         \x20 Sitespacing : 1\n  SubrowOrigin : 0\tNumSites : 100\nEnd\n",
-    ),
-];
-
 /// Small valid DEF snippets that cover every supported construct.
 pub const SEEDS_DEF: &[&str] = &[
     // Routing: vias, the gcell grid, special and regular wiring.
@@ -621,44 +585,6 @@ pub fn sdc(data: &[u8]) {
     }
 }
 
-/// Reads `data` as a Bookshelf file and checks every diagnostic span. The first byte picks the
-/// file kind (`aux`, `nodes`, `nets`, `wts`, `pl` or `scl`) and the rest is the file.
-///
-/// # Panics
-///
-/// Only when a diagnostic span is out of bounds.
-pub fn bookshelf(data: &[u8]) {
-    use crate::bookshelf;
-
-    let Some((&kind, file)) = data.split_first() else {
-        return;
-    };
-    let diags = match kind % 6 {
-        0 => bookshelf::read_aux(file, "fuzz.aux").map(|r| r.1),
-        1 => bookshelf::read_nodes(file, "fuzz.nodes").map(|r| r.1),
-        2 => bookshelf::read_nets(file, "fuzz.nets").map(|r| r.1),
-        3 => bookshelf::read_wts(file, "fuzz.wts").map(|r| r.1),
-        4 => bookshelf::read_pl(file, "fuzz.pl").map(|r| r.1),
-        _ => bookshelf::read_scl(file, "fuzz.scl").map(|r| r.1),
-    };
-    match diags {
-        Ok(d) | Err(d) => check(&d, file.len()),
-    }
-}
-
-/// The index of a Bookshelf file kind in the first byte of a [`bookshelf`] input.
-#[cfg(test)]
-fn bookshelf_kind(name: &str) -> u8 {
-    match name {
-        "aux" => 0,
-        "nodes" => 1,
-        "nets" => 2,
-        "wts" => 3,
-        "pl" => 4,
-        _ => 5,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -666,10 +592,6 @@ mod tests {
     use super::*;
     use crate::coverage::{Construct, Support};
     use crate::{def as def_reader, lef, sdc};
-
-    const INSERTS: &[&str] = &[
-        "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
-    ];
 
     const INSERTS_LEF: &[&str] = &[
         "{",
@@ -701,21 +623,6 @@ mod tests {
         mutated_bytes(
             seeds.iter().map(|s| s.as_bytes().to_vec()).collect(),
             inserts,
-        )
-    }
-
-    /// A Bookshelf input (file kind byte and file) with up to 8 edits of the file.
-    fn mutated_bookshelf() -> impl Strategy<Value = Vec<u8>> {
-        mutated_bytes(
-            SEEDS_BOOKSHELF
-                .iter()
-                .map(|(kind, text)| {
-                    let mut b = vec![bookshelf_kind(kind)];
-                    b.extend_from_slice(text.as_bytes());
-                    b
-                })
-                .collect(),
-            INSERTS,
         )
     }
 
@@ -813,16 +720,6 @@ mod tests {
         #[test]
         fn def_mutated_seeds(d in mutated(SEEDS_DEF, INSERTS_DEF)) {
             def(&d);
-        }
-
-        #[test]
-        fn bookshelf_random_bytes(d in prop::collection::vec(any::<u8>(), 0..4096)) {
-            bookshelf(&d);
-        }
-
-        #[test]
-        fn bookshelf_mutated_seeds(d in mutated_bookshelf()) {
-            bookshelf(&d);
         }
     }
 

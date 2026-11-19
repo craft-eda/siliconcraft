@@ -1,3 +1,3 @@
 #![no_main]
 
-libfuzzer_sys::fuzz_target!(|d: &[u8]| sc_io::fuzz::bookshelf(d));
+libfuzzer_sys::fuzz_target!(|d: &[u8]| sc_bookshelf::fuzz::bookshelf(d));

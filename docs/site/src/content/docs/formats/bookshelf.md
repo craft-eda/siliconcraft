@@ -18,4 +18,4 @@ For a design loaded from Bookshelf and without unplaced instances, reading the w
 
 The versions are Limbo and DAC2012. Every construct is supported, ignored with a note, or an error; ignored and unknown constructs give one folded diagnostic with a count (`BKS0003`, `BKS0004`).
 
-See the [Bookshelf coverage](/coverage/bookshelf/), which also lists what the writer emits, and the codes with prefix `BKS` in the [code reference](/reference/codes/). Code: `crates/sc-io/src/bookshelf/`.
+See the [Bookshelf coverage](/coverage/bookshelf/), which also lists what the writer emits, and the codes with prefix `BKS` in the [code reference](/reference/codes/). Code: `crates/sc-bookshelf/src/` (the reader) and `crates/sc-io/src/bookshelf/` (the loader and the writer).

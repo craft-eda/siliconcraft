@@ -16,6 +16,7 @@ sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
 sc-db = { path = "../crates/sc-db", features = ["testing"] }
 sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-io = { path = "../crates/sc-io", features = ["testing"] }
+sc-bookshelf = { path = "../crates/sc-bookshelf", features = ["testing"] }
 sc-verilog = { path = "../crates/sc-verilog", features = ["testing"] }
 sc-liberty = { path = "../crates/sc-liberty", features = ["testing"] }
 sc-libbuild = { path = "../crates/sc-libbuild", features = ["testing"] }

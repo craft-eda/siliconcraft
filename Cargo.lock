@@ -4838,6 +4838,7 @@ dependencies = [
  "sc-alloc-probe",
  "sc-api",
  "sc-bit",
+ "sc-bookshelf",
  "sc-buffer",
  "sc-check",
  "sc-core",
@@ -4899,6 +4900,16 @@ dependencies = [
  "sc-irtext",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-bookshelf"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-format",
+ "sc-text",
 ]
 
 [[package]]
@@ -5217,6 +5228,7 @@ dependencies = [
  "proptest",
  "roxmltree",
  "sc-api",
+ "sc-bookshelf",
  "sc-core",
  "sc-db",
  "sc-format",
@@ -5258,6 +5270,7 @@ dependencies = [
  "proptest",
  "rayon",
  "sc-api",
+ "sc-bookshelf",
  "sc-core",
  "sc-db",
  "sc-format",
@@ -5337,6 +5350,7 @@ dependencies = [
  "proptest",
  "rustfft",
  "sc-api",
+ "sc-bookshelf",
  "sc-core",
  "sc-db",
  "sc-grid",
@@ -5440,8 +5454,8 @@ dependencies = [
  "blake3",
  "proptest",
  "sc-api",
+ "sc-bookshelf",
  "sc-core",
- "sc-io",
 ]
 
 [[package]]
@@ -7849,6 +7863,7 @@ dependencies = [
  "sc-api",
  "sc-app",
  "sc-bit",
+ "sc-bookshelf",
  "sc-cli",
  "sc-core",
  "sc-db",

@@ -4,20 +4,6 @@ use sc_api::diag::{Code, CodeInfo};
 
 pub(crate) use sc_verilog::codes::{VLG0005, VLG0006};
 
-/// Bookshelf syntax error.
-pub const BKS0001: Code = Code::error("BKS0001");
-/// A Bookshelf construct the reader rejects (error).
-pub const BKS0002: Code = Code::error("BKS0002");
-/// A Bookshelf construct the reader ignores (note, folded per construct).
-pub const BKS0003: Code = Code::note("BKS0003");
-/// A Bookshelf keyword that is not in the Limbo grammar (warning, folded per keyword).
-pub const BKS0004: Code = Code::warning("BKS0004");
-/// A Bookshelf value of the wrong type or range.
-pub const BKS0005: Code = Code::error("BKS0005");
-/// A declared Bookshelf count that differs from what the file lists (warning).
-pub const BKS0006: Code = Code::warning("BKS0006");
-/// A Bookshelf file kind given twice in the `.aux` file.
-pub const BKS0007: Code = Code::error("BKS0007");
 /// A node in a Bookshelf `.nets` or `.pl` file that `.nodes` does not list.
 pub const BKS0101: Code = Code::error("BKS0101");
 /// A Bookshelf node without a `.pl` line.
@@ -36,12 +22,6 @@ pub const BKS0107: Code = Code::warning("BKS0107");
 pub const BKS0108: Code = Code::note("BKS0108");
 /// A Bookshelf length that is not a whole number of DBU or is out of range.
 pub const BKS0109: Code = Code::error("BKS0109");
-/// A Bookshelf node with more than 65535 net pins.
-pub const BKS0110: Code = Code::error("BKS0110");
-/// A node name listed twice in a Bookshelf `.nodes` file.
-pub const BKS0111: Code = Code::error("BKS0111");
-/// A Bookshelf design with more masters than a `u32` numbers.
-pub const BKS0112: Code = Code::error("BKS0112");
 /// Bookshelf fixed nodes that lie outside the die (note, folded).
 pub const BKS0113: Code = Code::note("BKS0113");
 /// The masters or the library set do not match the Bookshelf design.
@@ -52,8 +32,6 @@ pub const BKS0115: Code = Code::note("BKS0115");
 pub const BKS0116: Code = Code::error("BKS0116");
 /// A `.nodes` path with no file stem to name the top module.
 pub const BKS0117: Code = Code::error("BKS0117");
-/// A Bookshelf file with more errors than the reader reports.
-pub const BKS0118: Code = Code::error("BKS0118");
 /// The `Sitespacing` of a row of one site differs from its `Sitewidth` and is not kept (note, folded).
 pub const BKS0119: Code = Code::note("BKS0119");
 /// The database units per micron are not exact in decimal.
@@ -523,57 +501,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A net name appears twice in a route guide file, so the file does not say which guide it has. The message names the net. Severity: error.",
     },
     CodeInfo {
-        code: BKS0001,
-        summary: "Bookshelf syntax error",
-        explanation: "A Bookshelf file breaks the line syntax: a missing or wrong header, a \
-                      line with too few or too many fields, a missing `:`, a `CoreRow` that \
-                      is not closed, or a byte that is not text. The location is the byte \
-                      range of the problem. Severity: error.",
-    },
-    CodeInfo {
-        code: BKS0002,
-        summary: "Bookshelf construct not supported",
-        explanation: "The Bookshelf input uses a construct that the reader cannot represent \
-                      without losing meaning: a `.shapes` file, a `Vertical` row or a net \
-                      without a name. The message names the construct. Severity: error.",
-    },
-    CodeInfo {
-        code: BKS0003,
-        summary: "Bookshelf construct ignored",
-        explanation: "The Bookshelf input uses a construct that the reader skips because the \
-                      design does not store it, such as net weights or the routing grid. The note \
-                      says what is lost. One note per construct and file kind, with a count. The \
-                      reader coverage page lists every construct. Severity: note.",
-    },
-    CodeInfo {
-        code: BKS0004,
-        summary: "unknown Bookshelf keyword",
-        explanation: "The Bookshelf input has a keyword that is not in the Limbo grammar \
-                      inventory. The reader skips it. One warning per keyword and file kind, with \
-                      a count. Check the spelling. Severity: warning.",
-    },
-    CodeInfo {
-        code: BKS0005,
-        summary: "Bookshelf value of the wrong type or range",
-        explanation: "A Bookshelf value is not a finite number where a number is required, a \
-                      count or size is negative or not an integer, or a pin direction or \
-                      orientation is not one the format knows. The message names the field. \
-                      Severity: error.",
-    },
-    CodeInfo {
-        code: BKS0006,
-        summary: "declared Bookshelf count differs",
-        explanation: "A count in the file (`NumNodes`, `NumTerminals`, `NumNets`, `NumPins`, \
-                      `NumRows` or a `NetDegree`) differs from the number of items the file \
-                      lists. The reader keeps what it read. Severity: warning.",
-    },
-    CodeInfo {
-        code: BKS0007,
-        summary: "Bookshelf file kind given twice",
-        explanation: "The `.aux` file lists two files of the same kind, such as two `.nodes` \
-                      files. Keep one. Severity: error.",
-    },
-    CodeInfo {
         code: BKS0101,
         summary: "Bookshelf node not in .nodes",
         explanation: "A `.nets` or `.pl` line names a node that `.nodes` does not \
@@ -635,24 +562,6 @@ pub const CODES: &[CodeInfo] = &[
                       `lib.synthetic.scale` or shrink the design. Severity: error.",
     },
     CodeInfo {
-        code: BKS0110,
-        summary: "Bookshelf node with too many pins",
-        explanation: "A node has more than 65535 pins on the nets, which is more than a \
-                      library master can number. Severity: error.",
-    },
-    CodeInfo {
-        code: BKS0111,
-        summary: "Bookshelf node name listed twice",
-        explanation: "The `.nodes` file lists the same node name twice, so a net pin cannot \
-                      name one node. Severity: error.",
-    },
-    CodeInfo {
-        code: BKS0112,
-        summary: "too many Bookshelf masters",
-        explanation: "The design has more than 4294967295 distinct masters, which is more \
-                      than a `u32` numbers. Severity: error.",
-    },
-    CodeInfo {
         code: BKS0113,
         summary: "Bookshelf fixed nodes not inside the die",
         explanation: "The die is the bounding box of the rows. Fixed nodes that do not \
@@ -693,13 +602,6 @@ pub const CODES: &[CodeInfo] = &[
         code: BKS0119,
         summary: "spacing of a one-site row not kept",
         explanation: "A row of one site has a `Sitespacing` other than its `Sitewidth`. A single site has no spacing, so the database stores none and the row is one site width long. One note, with a count. Severity: note.",
-    },
-    CodeInfo {
-        code: BKS0118,
-        summary: "too many Bookshelf errors",
-        explanation: "A Bookshelf file has more than 100 errors, so the reader stopped reading. \
-                      The error has no location. Fix the errors above and read again. \
-                      Severity: error.",
     },
     CodeInfo {
         code: BKS0201,
@@ -1922,6 +1824,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 211);
+        assert_eq!(CODES.len(), 200);
     }
 }

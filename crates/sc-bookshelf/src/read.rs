@@ -6,14 +6,15 @@
 
 use sc_api::diag::{Code, Diagnostic};
 
-use crate::bookshelf::constructs;
-use crate::bookshelf::model::{
+use crate::constructs;
+use crate::model::{
     Aux, Bookshelf, BsOrient, FileKind, Fixed, Net, NetPin, Node, NodeKind, PinDir, Place, SclRow,
 };
-use crate::bookshelf::scan::{Kind, Scanner, Tok};
+use crate::scan::{Kind, Scanner, Tok};
 use crate::codes::{BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0118};
-use crate::coverage::{Tally, lookup};
-use crate::{ReadResult, Span, Spanned, check_len, num};
+use sc_format::coverage::{Tally, lookup};
+use sc_format::{ReadResult, Span, Spanned, check_len};
+use sc_text::num;
 
 /// The most errors a reader collects before it stops.
 const MAX_ERRORS: usize = 100;
@@ -937,7 +938,7 @@ mod tests {
 
     use super::*;
     use crate::codes::{BKS0004, BKS0006};
-    use crate::span::assert_location_in_bounds;
+    use sc_format::span::assert_location_in_bounds;
 
     const NODES: &str = "UCLA nodes 1.0\n# Created by a test\n\nNumNodes : 4\nNumTerminals : 2\n\
         \ta0\t12\t16\n\ta1\t8\t16\n\tp0\t1\t1\tterminal\n\tp1\t2\t2\tterminal\n";
@@ -1129,7 +1130,7 @@ mod tests {
         assert_eq!(codes(&diags), ["BKS0002"]);
         assert_eq!(
             diags[0].locations,
-            vec![crate::Span { start: 28, end: 36 }.loc("a.aux")]
+            vec![sc_format::Span { start: 28, end: 36 }.loc("a.aux")]
         );
     }
 
@@ -1344,7 +1345,7 @@ mod tests {
         let diags = read_nodes(src.as_bytes(), "a.nodes").unwrap_err();
         assert_eq!(
             diags[0].locations,
-            vec![crate::Span { start: 17, end: 18 }.loc("a.nodes")]
+            vec![sc_format::Span { start: 17, end: 18 }.loc("a.nodes")]
         );
     }
 
@@ -1373,7 +1374,7 @@ mod tests {
 
     #[test]
     fn seeds_cover_supported_constructs() {
-        use crate::coverage::Support;
+        use sc_format::coverage::Support;
         for c in constructs::CONSTRUCTS
             .iter()
             .filter(|c| c.support == Support::Supported)

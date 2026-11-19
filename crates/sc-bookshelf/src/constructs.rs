@@ -9,7 +9,7 @@
 //! The inventory in `data/bookshelf-inventory.tsv` lists the constructs of the Limbo grammar;
 //! `tests/it/keywords.rs` checks it against this table both ways.
 
-use crate::coverage::Construct;
+use sc_format::coverage::Construct;
 use sc_api::construct_table;
 
 /// Every construct the reader knows, by (context, name). Anything else in a position where a

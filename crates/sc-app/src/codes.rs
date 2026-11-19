@@ -1495,6 +1495,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_verilog::CODES],
         },
         CrateCodes {
+            krate: "sc-bookshelf",
+            about: "The Bookshelf reader (`BKS0001` to `BKS0007`, `BKS0110` to `BKS0112`, `BKS0118`).",
+            codes: &[sc_bookshelf::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
             about: "The LEF (`LEF`) reader, the Verilog loader and writer (`VLG0101` and up) and the other file formats.",
             codes: &[sc_io::CODES],

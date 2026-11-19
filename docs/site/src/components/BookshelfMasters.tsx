@@ -1,4 +1,4 @@
-// How `sc_io::bookshelf::masters` groups nodes (crates/sc-io/src/bookshelf/masters.rs): the pins
+// How `sc_bookshelf::masters` groups nodes (crates/sc-bookshelf/src/masters.rs): the pins
 // of a node are its net pins in `.nets` order, each with direction and offset (a missing offset
 // is (0, 0)); two nodes share a master when size, kind and that ordered list are equal; masters
 // are numbered by their first node in `.nodes` order; `pin_of[n][k]` is the number `i` of the

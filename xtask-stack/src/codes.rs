@@ -107,6 +107,7 @@ mod tests {
             ("sc-format", vec!["IO"]),
             ("sc-liberty", vec!["LIB"]),
             ("sc-verilog", vec!["VLG"]),
+            ("sc-bookshelf", vec!["BKS"]),
             (
                 "sc-io",
                 vec!["BKS", "DEF", "GDE", "GDS", "IGR", "LEF", "SDC", "VLG"],
@@ -231,6 +232,58 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    /// The `BKS` numbers of `sc-bookshelf`: the reader codes 0001 to 0007, the masters codes 0110
+    /// to 0112 and 0118. `sc-io` has every other `BKS` number (the loader and the writer).
+    fn is_bookshelf_reader_bks(n: u32) -> bool {
+        (1..=7).contains(&n) || (110..=112).contains(&n) || n == 118
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed in the `BKS` split, or `None`.
+    fn bks_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let number = code.strip_prefix("BKS")?.parse::<u32>().ok()?;
+        match krate {
+            "sc-bookshelf" if !is_bookshelf_reader_bks(number) => Some(format!(
+                "{code} in sc-bookshelf is not one of BKS0001 to BKS0007, BKS0110 to BKS0112, BKS0118"
+            )),
+            "sc-io" if is_bookshelf_reader_bks(number) => {
+                Some(format!("{code} in sc-io belongs to sc-bookshelf"))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn bks_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                if c.code.as_str().starts_with("BKS") {
+                    seen += 1;
+                }
+                if let Some(why) = bks_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        assert!(seen > 30, "{seen}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail.
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0001").is_none());
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0007").is_none());
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0110").is_none());
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0118").is_none());
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0008").is_some());
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0101").is_some());
+        assert!(bks_out_of_range("sc-bookshelf", "BKS0113").is_some());
+        assert!(bks_out_of_range("sc-io", "BKS0003").is_some());
+        assert!(bks_out_of_range("sc-io", "BKS0112").is_some());
+        assert!(bks_out_of_range("sc-io", "BKS0118").is_some());
+        assert!(bks_out_of_range("sc-io", "BKS0101").is_none());
+        assert!(bks_out_of_range("sc-io", "BKS0212").is_none());
     }
 
     #[test]

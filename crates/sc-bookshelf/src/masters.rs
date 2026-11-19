@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 
-use crate::bookshelf::model::{Bookshelf, NodeKind, PinDir};
+use crate::model::{Bookshelf, NodeKind, PinDir};
 use crate::codes::{BKS0110, BKS0111, BKS0112};
 
 /// A master: the geometry that nodes share.
@@ -170,13 +170,13 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Spanned;
-    use crate::bookshelf::model::{Net, NetPin, Node};
+    use sc_format::Spanned;
+    use crate::model::{Net, NetPin, Node};
 
     fn sp(s: &str) -> Spanned<String> {
         Spanned {
             value: s.to_owned(),
-            span: crate::Span::from_range(0, 0),
+            span: sc_format::Span::from_range(0, 0),
         }
     }
 
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn read_design_has_one_master_per_distinct_node() {
-        use crate::bookshelf::read::{read_nets, read_nodes};
+        use crate::read::{read_nets, read_nodes};
         let nodes = "UCLA nodes 1.0\nNumNodes : 4\nNumTerminals : 2\n\
             \ta0\t12\t16\n\ta1\t8\t16\n\tp0\t1\t1\tterminal\n\tp1\t2\t2\tterminal\n";
         let nets = "UCLA nets 1.0\nNumNets : 2\nNumPins : 5\n\

@@ -6,7 +6,7 @@
 
 use sc_api::diag::Diagnostic;
 
-use crate::Span;
+use sc_format::Span;
 use crate::codes::BKS0001;
 
 /// The kind of a token.

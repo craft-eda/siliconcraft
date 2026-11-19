@@ -19,10 +19,10 @@ use sc_core::geom::{Orient, Point, Rect};
 use sc_db::library::model::{MasterClass, Shape};
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
 use sc_format::coverage::Support;
-use sc_io::bookshelf::{
-    Bookshelf, CONSTRUCTS, FileNames, Masters, WRITTEN, Written, load, masters, read_nets,
-    read_nodes, read_pl, read_scl, site_size, write,
+use sc_bookshelf::{
+    Bookshelf, CONSTRUCTS, Masters, masters, read_nets, read_nodes, read_pl, read_scl,
 };
+use sc_io::bookshelf::{FileNames, WRITTEN, Written, load, site_size, write};
 use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 
 const NODES: &str = "UCLA nodes 1.0\nNumNodes : 4\nNumTerminals : 2\n\
@@ -562,12 +562,12 @@ fn fixed_kinds_need_fixed_status() {
 /// A library built by hand: one cell with named pins and shapes of several rectangles.
 fn lef_like(shapes_a: Vec<Rect>, shapes_y: Vec<Rect>) -> Design {
     let m = Masters {
-        masters: vec![sc_io::bookshelf::NodeMaster {
+        masters: vec![sc_bookshelf::NodeMaster {
             size: (1.38, 2.72),
-            kind: sc_io::bookshelf::NodeKind::Movable,
+            kind: sc_bookshelf::NodeKind::Movable,
             pins: vec![
-                (sc_io::bookshelf::PinDir::In, (0.0, 0.0)),
-                (sc_io::bookshelf::PinDir::Out, (0.0, 0.0)),
+                (sc_bookshelf::PinDir::In, (0.0, 0.0)),
+                (sc_bookshelf::PinDir::Out, (0.0, 0.0)),
             ],
         }],
         of_node: vec![0],

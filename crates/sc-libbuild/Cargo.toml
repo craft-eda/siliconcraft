@@ -14,6 +14,7 @@ sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-format = { path = "../sc-format" }
+sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-liberty = { path = "../sc-liberty" }
 sc-text = { path = "../sc-text" }

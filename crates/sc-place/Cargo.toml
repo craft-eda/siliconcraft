@@ -21,6 +21,7 @@ pathfinding = "=4.16.0"
 
 [dev-dependencies]
 sc-api = { path = "../sc-api", features = ["testing"] }
+sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
 proptest = "1.12.0"

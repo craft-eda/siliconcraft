@@ -33,6 +33,7 @@ sc-equiv-search = { path = "../crates/sc-equiv-search" }
 sc-frontend = { path = "../crates/sc-frontend" }
 sc-grid = { path = "../crates/sc-grid" }
 sc-format = { path = "../crates/sc-format" }
+sc-bookshelf = { path = "../crates/sc-bookshelf" }
 sc-io = { path = "../crates/sc-io" }
 sc-verilog = { path = "../crates/sc-verilog" }
 sc-liberty = { path = "../crates/sc-liberty" }

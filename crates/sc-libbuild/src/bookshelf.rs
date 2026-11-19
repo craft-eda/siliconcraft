@@ -1,7 +1,7 @@
 //! The synthetic library source of a Bookshelf design.
 
 use sc_db::library::model::PinDirection;
-use sc_io::bookshelf::{Masters, NodeKind, PinDir};
+use sc_bookshelf::{Masters, NodeKind, PinDir};
 
 use crate::synthetic::{SyntheticKind, SyntheticMaster, SyntheticPin, SyntheticSource};
 
@@ -47,7 +47,7 @@ pub fn source(name: &str, m: &Masters, site: (f64, f64)) -> SyntheticSource {
 #[cfg(test)]
 mod tests {
     use sc_db::library::model::MasterClass;
-    use sc_io::bookshelf::NodeMaster;
+    use sc_bookshelf::NodeMaster;
 
     use super::*;
     use crate::synthetic::{SyntheticKnobs, build_synthetic};

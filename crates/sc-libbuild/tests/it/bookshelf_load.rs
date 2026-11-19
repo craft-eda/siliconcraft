@@ -16,10 +16,8 @@ mod bookshelf {
 
         use sc_core::geom::{Orient, Point, Rect};
         use sc_db::{Db, LibSet, PlaceStatus};
-        use sc_io::bookshelf::{
-            Bookshelf, BookshelfSummary, Masters, load, masters, read_nets, read_nodes, read_pl,
-            read_scl, site_size,
-        };
+        use sc_bookshelf::{Bookshelf, Masters, masters, read_nets, read_nodes, read_pl, read_scl};
+        use sc_io::bookshelf::{BookshelfSummary, load, site_size};
         use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 
         const NODES: &str = "UCLA nodes 1.0\nNumNodes : 4\nNumTerminals : 2\n\

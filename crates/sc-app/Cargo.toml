@@ -63,6 +63,7 @@ sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-route = { path = "../sc-route" }
 sc-frontend = { path = "../sc-frontend" }
 sc-format = { path = "../sc-format" }
+sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-verilog = { path = "../sc-verilog" }
 sc-kernel = { path = "../sc-kernel" }

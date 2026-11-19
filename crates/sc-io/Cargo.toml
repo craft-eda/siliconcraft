@@ -15,6 +15,7 @@ testing = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-bookshelf = { path = "../sc-bookshelf" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-format = { path = "../sc-format" }

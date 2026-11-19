@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use sc_io::bookshelf::{self, Bookshelf, BsOrient, Fixed, NodeKind, PinDir};
+use sc_bookshelf::{self as bookshelf, Bookshelf, BsOrient, Fixed, NodeKind, PinDir};
 
 use crate::cmd;
 
@@ -465,7 +465,7 @@ row\t459\t12\t1\t1\t459\t10692\n";
 
     #[test]
     fn model_maps_to_dump_words() {
-        use sc_io::bookshelf::{Net, NetPin, Node, Place};
+        use sc_bookshelf::{Net, NetPin, Node, Place};
         let orients = [
             (BsOrient::N, "N"),
             (BsOrient::S, "S"),

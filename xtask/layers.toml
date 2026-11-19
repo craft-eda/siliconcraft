@@ -12,6 +12,7 @@
 "sc-db" = 1
 "sc-liberty" = 1
 "sc-verilog" = 1
+"sc-bookshelf" = 1
 "sc-mmap" = 1
 "sc-word" = 1
 "sc-aiger" = 1
@@ -80,7 +81,6 @@
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-worker"]
 "sc-slang" = ["sc-worker"]
 "sc-libbuild" = ["sc-io"]
-"sc-steiner" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]
 "sc-ctree" = ["sc-kernel"]
 "sc-buffer" = ["sc-steiner"]
@@ -316,7 +316,7 @@ why = "the checker reads files through the format crates, never the database map
 # one of `crates`) may depend on them only as a dev-dependency, so an algorithm crate does not
 # rebuild when a format changes.
 [readers]
-crates = ["sc-io", "sc-liberty", "sc-verilog"]
+crates = ["sc-io", "sc-liberty", "sc-verilog", "sc-bookshelf"]
 users = [
   "sc-app",
   "sc-cli",

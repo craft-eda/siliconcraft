@@ -55,6 +55,7 @@ default-members = [
   "crates/sc-format",
   "crates/sc-liberty",
   "crates/sc-verilog",
+  "crates/sc-bookshelf",
   "crates/sc-testdata",
   "crates/sc-text",
   "crates/sc-timing",
