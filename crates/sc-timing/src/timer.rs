@@ -42,6 +42,7 @@ use crate::para::{BufTable, Estimator, Placed, WireCtx};
 use crate::prop::bwd::endpoint_requirements;
 use crate::prop::fwd::VFallbacks;
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
+use crate::prop::untimed::{Untimed, untimed_slews};
 use crate::prop::wire::{
     Buffered, DriveClasses, NetWire, NoWireIn, Parasitics, SpecIn, WireIn, WireModel, any_placed,
     parasitics, rows_without_wire,
@@ -2199,6 +2200,26 @@ impl Timer {
             }
         }
         Ok(s)
+    }
+
+    /// The late slews of every vertex of scenario `sc` with those that no launch reaches
+    /// (`Timer::slew_ready` gives NaN there): the slews of the design-rule check
+    /// ([`crate::prop::untimed`]). A pin the timer has a slew at keeps it unless a source no
+    /// launch reaches gives a larger one; the timer's own values do not change. The forward
+    /// pass is up to date, as for [`Timer::slew_ready`], which the caller has run.
+    ///
+    /// Memory: 16 bytes per vertex, held by the caller as long as it reads them. The work runs
+    /// in parallel by level (see the module of the slews).
+    ///
+    /// # Errors
+    /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.
+    pub fn untimed_slews_ready(&self, sc: Scenario) -> Result<Untimed, Diagnostic> {
+        let sn = usize::from(self.one_scenario(sc)?);
+        Ok(untimed_slews(
+            &self.env_of(sn),
+            &self.sv[sn].vals,
+            self.grain,
+        ))
     }
 }
 

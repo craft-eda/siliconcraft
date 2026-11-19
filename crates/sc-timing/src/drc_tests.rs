@@ -23,7 +23,7 @@ use crate::knobs::WireKnobs;
 use crate::source::netlist::NetlistSource;
 use crate::timer::Timer;
 use crate::timer::tests::{HEAD, SC, design_db_in, knobs, libs_edit, parse, reg_to_reg};
-use crate::types::Rf;
+use crate::types::{El, Rf};
 
 const IO: &str = "set_input_delay 100 -clock clk [get_ports din]\n\
                   set_input_transition 20 [get_ports din]\n";
@@ -1199,6 +1199,50 @@ fn sweeps_that_stop_at_their_limit_are_reported() {
         m.starts_with("the slews of the design-rule check did not settle: 1 pins"),
         "{m}"
     );
+}
+
+/// `Timer::untimed_slews_ready` gives the slews of the check for a reader outside the crate: a
+/// pin on an input with no input delay has none in the timer and one here, a clocked register
+/// output behind it too, and the scenario is checked.
+#[test]
+fn untimed_slews_ready_fills_the_pins_the_timer_has_no_slew_at() {
+    let snap = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("u_b", "INV", &[("A", "nt"), ("Y", "nt2")]),
+            ("u_ff", "DFF", &[("D", "n0"), ("CK", "nt2"), ("Q", "nq")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("tck", PortDir::Input, "nt"),
+        ],
+    )
+    .snapshot();
+    let mut t = timer_raw(&snap, "set_input_transition 20 [get_ports tck]\n");
+    t.forward_ready(&Job::new(None)).unwrap();
+    let u = t.untimed_slews_ready(SC).unwrap();
+    assert_eq!(u.unsettled, 0);
+    for pin in ["u_b/A", "u_b/Y", "u_ff/Q"] {
+        let v = t.vertex(pin).unwrap();
+        let timed = t.slew_ready(v, SC).unwrap()[El::Late.idx()];
+        assert!(timed[0].is_nan() && timed[1].is_nan(), "{pin} {timed:?}");
+        let got = u.slew[v.0 as usize];
+        assert!(
+            got.iter().all(|x| x.is_finite() && *x > 0.0),
+            "{pin} {got:?}"
+        );
+    }
+    // The input transition of the port is the slew at the sink pin.
+    let a = t.vertex("u_b/A").unwrap();
+    assert!(
+        (u.slew[a.0 as usize][0] - 20.0).abs() < 1.0,
+        "{:?}",
+        u.slew[a.0 as usize]
+    );
+    for sc in [crate::types::Scenario(7), crate::types::Scenario::WORST] {
+        assert!(t.untimed_slews_ready(sc).is_err());
+    }
 }
 
 /// The sweeps over cut arcs (a ripple chain of registers and a ring of latches without a clock)
