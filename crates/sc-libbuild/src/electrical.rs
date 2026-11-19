@@ -1288,7 +1288,7 @@ fn table_vars_allowed(
 
 /// The `lu_table_template` of this name. A `power_lut_template` is a separate namespace in
 /// Liberty and never serves a timing table.
-fn timing_template<'a>(env: &Env<'a>, name: &str) -> Option<&'a sc_io::liberty::Template> {
+fn timing_template<'a>(env: &Env<'a>, name: &str) -> Option<&'a sc_liberty::Template> {
     env.lib
         .templates
         .iter()

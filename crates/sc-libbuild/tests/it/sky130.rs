@@ -86,9 +86,9 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn compiled_inv_power_equals_liberty() {
     use sc_db::library::{FnVar, Function, TableVar};
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let bytes = std::fs::read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")).unwrap();
-    let src = sc_io::liberty::read(&bytes, "sky130.lib").unwrap().0;
+    let src = sc_liberty::read(&bytes, "sky130.lib").unwrap().0;
     let cell = src
         .cells
         .iter()

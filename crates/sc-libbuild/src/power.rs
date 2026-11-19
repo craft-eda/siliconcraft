@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Code;
 use sc_db::library::{FnVar, Function, InternalPowerArc, Master, Table, TableVar};
-use sc_io::Span;
-use sc_io::liberty::{Cell, Library, Pin, Table as LibTable, Template, expr};
+use sc_format::Span;
+use sc_liberty::{Cell, Library, Pin, Table as LibTable, Template, expr};
 use sc_text::num::Num;
 
 use crate::codes::{
@@ -650,7 +650,7 @@ mod tests {
 
     fn run_lef(lef_text: &str, header: &str, body: &str) -> (Master, Option<f64>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{body}\n}}\n");
-        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let tech = lef(TECH);
         let cells = lef(lef_text);
         let mut ctx = Ctx::new();
