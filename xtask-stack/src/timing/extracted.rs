@@ -246,11 +246,11 @@ fn port_aliases(def: &[u8], name: &str) -> Result<BTreeMap<String, String>> {
 }
 
 /// `theirs` with the nets that `ours` has under the port name renamed to it.
-fn match_port_names(
-    ours: &BTreeMap<String, Tot>,
-    theirs: BTreeMap<String, Tot>,
+pub(super) fn match_port_names<O, T>(
+    ours: &BTreeMap<String, O>,
+    theirs: BTreeMap<String, T>,
     aliases: &BTreeMap<String, String>,
-) -> BTreeMap<String, Tot> {
+) -> BTreeMap<String, T> {
     theirs
         .into_iter()
         .map(|(k, v)| match aliases.get(&k) {
@@ -517,6 +517,7 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         wire: &wire,
         term_limits: limit.map_or(&no_terms, |l| &l.terms),
         class_limits: limit.map_or(&no_classes, |l| &l.classes),
+        aliases: &aliases,
         unmatched_max: limit.map_or(0, |l| l.terms_unmatched_max),
         check: t.set.is_empty() && limit.is_some(),
     })?;

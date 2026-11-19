@@ -283,6 +283,9 @@ pub(super) struct Inputs<'a> {
     pub wire: &'a BTreeMap<String, Wire>,
     pub term_limits: &'a BTreeMap<String, TermLimit>,
     pub class_limits: &'a BTreeMap<String, ClassLimit>,
+    /// The port aliases of the DEF: a net that the design names by its port and the reference
+    /// by its net name (see `extracted::port_aliases`).
+    pub aliases: &'a BTreeMap<String, String>,
     /// The nets of ours without a match in the comparison, at most.
     pub unmatched_max: u64,
     /// False when knobs are set: nothing is checked.
@@ -305,6 +308,7 @@ struct NetRow {
 pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
     let ours_terms = ours_terms(i.terms_file)?;
     let (theirs_terms, base_sum) = openrcx_terms(i.t, i.work, i.def, i.rules)?;
+    let theirs_terms = super::extracted::match_port_names(&ours_terms, theirs_terms, i.aliases);
     let mut rows: BTreeMap<&str, NetRow> = BTreeMap::new();
     let mut unmatched: Vec<&str> = Vec::new();
     for (name, o) in &ours_terms {
@@ -342,7 +346,12 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
     if !unmatched.is_empty() {
         println!(
             "  without a match: {}",
-            unmatched.iter().take(5).copied().collect::<Vec<_>>().join(", ")
+            unmatched
+                .iter()
+                .take(5)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let sums = |f: &dyn Fn(&NetRow) -> [f64; 9]| -> [f64; 9] {
@@ -422,7 +431,7 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
         return Ok(bad);
     }
     let sum_diff = ((sum_terms - base_sum) / base_sum).abs();
-    if !(sum_diff <= SUM_TOLERANCE) {
+    if sum_diff.is_nan() || sum_diff > SUM_TOLERANCE {
         bad.push(format!(
             "the nine runs of OpenRCX add up to {sum_terms:.1} fF against {base_sum:.1} fF of the unchanged rules: {:.4} %, above {} %",
             100.0 * sum_diff,
@@ -538,9 +547,15 @@ mod tests {
 
     #[test]
     fn a_header_the_classifier_does_not_know_is_an_error_naming_its_line() {
-        let text = format!("{RULES}Metal 2 OVER 1 UNDER 3 EXTRA\nDIST count 1 width 0.17\n0.1 1 2 3\n");
-        let e = rules_variant(&text, "over0", Col::Coupling).unwrap_err().to_string();
-        assert!(e.contains("line 18") && e.contains("OVER 1 UNDER 3 EXTRA"), "{e}");
+        let text =
+            format!("{RULES}Metal 2 OVER 1 UNDER 3 EXTRA\nDIST count 1 width 0.17\n0.1 1 2 3\n");
+        let e = rules_variant(&text, "over0", Col::Coupling)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("line 18") && e.contains("OVER 1 UNDER 3 EXTRA"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -554,6 +569,16 @@ mod tests {
         let v = rules_variant(RULES, "ou", Col::Fringe).unwrap();
         assert!(v.contains("\n0.1 0 2 3\n"), "{v}");
         assert!(v.contains("\n0.1 0 0 0.9\n"), "{v}");
+    }
+
+    #[test]
+    fn the_terms_of_a_net_on_a_port_are_matched_under_the_port_name() {
+        let ours = BTreeMap::from([("outputs_o[0]".to_owned(), [1.0; 9])]);
+        let theirs = BTreeMap::from([("net7".to_owned(), [2.0; 9])]);
+        let aliases = BTreeMap::from([("net7".to_owned(), "outputs_o[0]".to_owned())]);
+        let m = crate::timing::extracted::match_port_names(&ours, theirs, &aliases);
+        assert_eq!(m["outputs_o[0]"], [2.0; 9]);
+        assert!(!m.contains_key("net7"));
     }
 
     #[test]
