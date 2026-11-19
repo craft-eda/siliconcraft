@@ -1460,6 +1460,113 @@ fn zero_extra(g: &WindowGraph) -> Extra {
     }
 }
 
+/// The wires and vias of the members of a clip binned by the cells of a coarse grid over the
+/// route box, so a marker meets the objects near it and not every object of the clip. It only
+/// narrows the objects a marker tests: the test of each is the exact one.
+struct ObjectIndex {
+    /// The box and its cell side.
+    lo: Point,
+    side: i32,
+    /// Cells per row and column.
+    n: usize,
+    /// Per cell the objects (net, is a via, index in its list), in the order of `mark_objects`.
+    cells: Vec<Vec<(usize, bool, usize)>>,
+    /// Every object, for a single marker (no index is built).
+    all: Vec<(usize, bool, usize)>,
+}
+
+impl ObjectIndex {
+    /// The cells per side.
+    const CELLS: i32 = 16;
+
+    fn new(
+        kit: &Kit<'_>,
+        input: &DetailedInput,
+        ids: &[u32],
+        metal: &[Metal],
+        area: Rect,
+        binned: bool,
+    ) -> ObjectIndex {
+        let mut all = Vec::new();
+        for (m, (wires, vias)) in metal.iter().enumerate() {
+            all.extend((0..wires.len()).map(|k| (m, false, k)));
+            all.extend((0..vias.len()).map(|k| (m, true, k)));
+        }
+        let extent = (area.hi.x - area.lo.x).max(area.hi.y - area.lo.y).max(1);
+        let side = (extent / ObjectIndex::CELLS + 1).max(1);
+        let n = (extent / side + 1) as usize;
+        let mut ix = ObjectIndex {
+            lo: area.lo,
+            side,
+            n,
+            cells: Vec::new(),
+            all,
+        };
+        if !binned {
+            return ix;
+        }
+        ix.cells = vec![Vec::new(); n * n];
+        let at = |p: Point| touches(area, Rect { lo: p, hi: p });
+        let mut shapes = Vec::new();
+        for (m, (wires, vias)) in metal.iter().enumerate() {
+            for (k, w) in wires.iter().enumerate() {
+                if !at(w.a) || !at(w.b) {
+                    continue;
+                }
+                let hw = kit.layers[usize::from(w.layer)].width / 2;
+                ix.put(grown(line_of(w), hw), (m, false, k));
+            }
+            for (k, v) in vias.iter().enumerate() {
+                if !at(v.at) {
+                    continue;
+                }
+                shapes.clear();
+                via_shapes(input, v, ids[m], &mut shapes);
+                if let Some(b) = hull(shapes.iter().map(|s| s.rect), 0) {
+                    ix.put(b, (m, true, k));
+                }
+            }
+        }
+        ix
+    }
+
+    fn span(&self, r: Rect) -> (usize, usize, usize, usize) {
+        let c = |v: i32, lo: i32| (((v - lo).max(0) / self.side) as usize).min(self.n - 1);
+        (
+            c(r.lo.x, self.lo.x),
+            c(r.hi.x, self.lo.x),
+            c(r.lo.y, self.lo.y),
+            c(r.hi.y, self.lo.y),
+        )
+    }
+
+    fn put(&mut self, r: Rect, o: (usize, bool, usize)) {
+        let (x0, x1, y0, y1) = self.span(r);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.cells[y * self.n + x].push(o);
+            }
+        }
+    }
+
+    /// The objects that may meet `r`, in the order of the nets, wires before vias, then the lists.
+    fn of(&self, r: Rect, out: &mut Vec<(usize, bool, usize)>) {
+        out.clear();
+        if self.cells.is_empty() {
+            out.extend_from_slice(&self.all);
+            return;
+        }
+        let (x0, x1, y0, y1) = self.span(r);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                out.extend_from_slice(&self.cells[y * self.n + x]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
 /// The metal of the members of a clip: wires and vias.
 type Metal = (Vec<RoutedWire>, Vec<RoutedVia>);
 
@@ -1486,10 +1593,19 @@ fn mark_objects(
     area: Rect,
 ) {
     let at = |p: Point| touches(area, Rect { lo: p, hi: p });
+    let index = ObjectIndex::new(kit, input, ids, metal, area, ms.len() > 2);
+    let mut cands: Vec<(usize, bool, usize)> = Vec::new();
     for &(lib, r) in ms {
         let mut by_net: Vec<usize> = Vec::new();
-        for (m, (wires, vias)) in metal.iter().enumerate() {
-            for w in wires {
+        index.of(r, &mut cands);
+        for &(m, is_via, k) in &cands {
+            let (wires, vias) = (&metal[m].0, &metal[m].1);
+            #[allow(
+                clippy::if_not_else,
+                reason = "the wire test stays first, as the order of the objects"
+            )]
+            if !is_via {
+                let w = &wires[k];
                 let l = usize::from(w.layer);
                 let info = &kit.layers[l];
                 if info.lib != lib || !at(w.a) || !at(w.b) {
@@ -1586,8 +1702,8 @@ fn mark_objects(
                     let n = grid.node(i as u32, c as u32) as usize;
                     bump(e, 0, n);
                 }
-            }
-            for v in vias {
+            } else {
+                let v = &vias[k];
                 if !at(v.at) || by_net.contains(&m) {
                     continue;
                 }
@@ -1632,15 +1748,18 @@ fn mark_objects(
         // The access via of a pin that has no metal of its own in the clip (it is in the fixed
         // shapes): the pin node carries the marker when a pad or the cut meets it.
         for (p, pin) in g.pins.nodes.iter().enumerate() {
-            let Some(m) = ids.iter().position(|&x| x == pin.net) else {
-                continue;
-            };
             let n = g.n_nodes as usize + p;
             let meets = [pin.bottom, pin.cut, pin.top]
                 .into_iter()
                 .flatten()
                 .any(|x| x.lib == lib && touches(x.rect, r));
-            if meets && !by_net.contains(&m) && e.via[n] == 0 {
+            if !meets {
+                continue;
+            }
+            let Some(m) = ids.iter().position(|&x| x == pin.net) else {
+                continue;
+            };
+            if !by_net.contains(&m) && e.via[n] == 0 {
                 bump(e, 1, n);
                 by_net.push(m);
             }
@@ -5625,6 +5744,49 @@ mod tests {
             })
             .collect();
         WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses)
+    }
+
+    #[test]
+    fn markers_binned_by_cell_raise_the_counts_of_one_marker_at_a_time() {
+        use super::{mark_objects, zero_extra};
+        with_kit(|kit| {
+            let i = input();
+            let g = graph_of(kit);
+            let area = rect(0, 0, 2000, 2000);
+            // Three nets with wires on many lines, and markers over several of them.
+            let metal: Vec<_> = (0..3)
+                .map(|n| {
+                    let wires = (0..6)
+                        .map(|k| {
+                            let y = 100 + 300 * k + 100 * n;
+                            wire(0, at(100 + 50 * n, y), at(1500 + 100 * k, y))
+                        })
+                        .collect();
+                    (wires, Vec::new())
+                })
+                .collect();
+            let ms: Vec<(u16, super::Rect)> = (0..7)
+                .map(|k| {
+                    (
+                        0u16,
+                        rect(150 + 250 * k, 80 + 230 * k, 300 + 250 * k, 220 + 230 * k),
+                    )
+                })
+                .collect();
+            let ids = [0, 1, 2];
+            let mut whole = zero_extra(&g);
+            mark_objects(kit, &i, &g, &mut whole, &ms, &metal, &ids, area);
+            let mut one_by_one = zero_extra(&g);
+            for m in &ms {
+                mark_objects(kit, &i, &g, &mut one_by_one, &[*m], &metal, &ids, area);
+            }
+            assert!(
+                whole.wire.iter().any(|&v| v > 0),
+                "the markers meet no wire"
+            );
+            assert_eq!(whole.wire, one_by_one.wire);
+            assert_eq!(whole.on, one_by_one.on);
+        });
     }
 
     #[test]
