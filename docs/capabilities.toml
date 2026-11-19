@@ -123,7 +123,7 @@ need = "Read cell timing, power and function"
 reference = "OpenSTA liberty reader"
 status = "done"
 issues = [46]
-note = "sc-io `liberty/`; construct inventory and coverage page; the reader keeps leakage and internal power, the compiled library does not yet"
+note = "sc-io `liberty/`; construct inventory and coverage page; the reader keeps leakage and internal power; the lib build compiles them"
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"
@@ -1524,8 +1524,9 @@ guide = "power/power-analysis#power-models-in-the-library"
 name = "Leakage and internal power models in the library"
 need = "Power data in library"
 reference = "OpenSTA power"
-status = "planned"
+status = "done"
 issues = [32]
+note = "sc-libbuild `power.rs`, sc-db `library/`: leakage per state, internal power tables per pin and related pin, supply voltage"
 
 [[capability]]
 guide = "power/power-analysis#power-estimation"

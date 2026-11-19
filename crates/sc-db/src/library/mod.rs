@@ -18,12 +18,12 @@ pub use io::{
 };
 pub use model::{
     Aig, ArcKind, ClockGate, DelayKind, DesignRules, Direction, Family, Fit, FittedDelay, FnVar,
-    Footprint, Foreign, Function, GateEdge, GateTest, InputDigest, InputRole, Layer, LayerKind,
-    Library, Line, MAX_TREE_STAGES, Master, MasterBus, MasterClass, MasterFrame, MasterPin, Nldm,
-    PinDirection, PinThresholds, PinUse, RefSlew, RefSlewSource, Repeater, RepeaterPins, Sense,
-    SeqKind, Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits, SpecialRole, Symmetry,
-    Table, TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
-    ideal_tree_stages,
+    Footprint, Foreign, Function, GateEdge, GateTest, InputDigest, InputRole, InternalPowerArc,
+    Layer, LayerKind, Library, Line, MAX_TREE_STAGES, Master, MasterBus, MasterClass, MasterFrame,
+    MasterPin, Nldm, PinDirection, PinThresholds, PinUse, RefSlew, RefSlewSource, Repeater,
+    RepeaterPins, Sense, SeqKind, Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits,
+    SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange,
+    WireLoadSelection, WireLoads, ideal_tree_stages,
 };
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,

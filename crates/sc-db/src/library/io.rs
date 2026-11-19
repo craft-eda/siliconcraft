@@ -422,6 +422,7 @@ mod tests {
             fanout_load: None,
             pad,
             antenna: crate::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 
@@ -462,6 +463,8 @@ mod tests {
                 ..MasterIo::default()
             }),
             frame: crate::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
         }
     }
 
@@ -484,6 +487,7 @@ mod tests {
             route: RouteRules::default(),
             design_rules: DesignRules::default(),
             wire_loads: WireLoads::default(),
+            nom_voltage_v: None,
         }
     }
 

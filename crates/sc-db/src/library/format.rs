@@ -913,6 +913,27 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
         check_pin_pad(p, m, &pf)?;
         check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
+        for (i, a) in p.internal.iter().enumerate() {
+            let af = format_args!("{pf}.internal[{i}]");
+            if a.related.is_some_and(|r| usize::from(r) >= pins) {
+                return Err(invalid(format!("{af}.related: pin index out of range")));
+            }
+            check_opt_function(a.when.as_ref(), pins, has_seq, format_args!("{af}.when"))?;
+            if a.rise.is_none() && a.fall.is_none() {
+                return Err(invalid(format!("{af} has neither a rise nor a fall table")));
+            }
+            for (t, e) in [(&a.rise, "rise"), (&a.fall, "fall")] {
+                if let Some(t) = t {
+                    check_table(t, format_args!("{af}.{e}"))?;
+                }
+            }
+        }
+    }
+    opt_num(m.leakage_nw, format_args!("{field}.leakage_nw"))?;
+    for (i, (f, v)) in m.leakage_states.iter().enumerate() {
+        let lf = format_args!("{field}.leakage_states[{i}]");
+        num(*v, format_args!("{lf}.value"))?;
+        check_function(f, pins, has_seq, lf)?;
     }
     for b in &m.buses {
         if b.pins.iter().any(|&i| usize::from(i) >= pins) {
@@ -1074,6 +1095,7 @@ impl Library {
             non_negative(v, format_args!("design_rules.{name}"))?;
         }
         check_wire_loads(&self.wire_loads)?;
+        opt_num(self.nom_voltage_v, format_args!("nom_voltage_v"))?;
         if let Some(u) = &self.source_units {
             for (v, name) in [(u.time_ps, "time_ps"), (u.cap_ff, "cap_ff")] {
                 num(v, format_args!("source_units.{name}"))?;
@@ -1396,10 +1418,33 @@ mod tests {
             }],
             pad: None,
             antenna: crate::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 
     fn master(name: &str) -> Master {
+        let mut m = master_without_power(name);
+        m.pins[1].internal = vec![
+            InternalPowerArc {
+                related: Some(0),
+                when: None,
+                rise: Some(table()),
+                fall: Some(table()),
+            },
+            InternalPowerArc {
+                related: None,
+                when: Some(Function::TruthTable {
+                    vars: vec![FnVar::Pin(0)],
+                    bits: 0b10,
+                }),
+                rise: Some(table()),
+                fall: None,
+            },
+        ];
+        m
+    }
+
+    fn master_without_power(name: &str) -> Master {
         Master {
             name: name.into(),
             class: MasterClass::Core,
@@ -1455,6 +1500,23 @@ mod tests {
             footprint: FootprintId::new(0),
             io: None,
             frame: crate::library::MasterFrame::default(),
+            leakage_nw: Some(0.25),
+            leakage_states: vec![
+                (
+                    Function::TruthTable {
+                        vars: vec![FnVar::Pin(0)],
+                        bits: 0b10,
+                    },
+                    0.5,
+                ),
+                (
+                    Function::TruthTable {
+                        vars: vec![FnVar::Pin(0)],
+                        bits: 0b01,
+                    },
+                    0.125,
+                ),
+            ],
         }
     }
 
@@ -1474,6 +1536,7 @@ mod tests {
             },
             design_rules: crate::library::DesignRules::default(),
             wire_loads: crate::library::WireLoads::default(),
+            nom_voltage_v: Some(1.8),
             source_units: Some(SourceUnits {
                 time_ps: 1000.0,
                 cap_ff: 1000.0,
@@ -2852,16 +2915,77 @@ mod tests {
     }
 
     #[test]
+    fn power_data_round_trips_and_is_validated() {
+        type Edit = fn(&mut Library);
+        let l = lib();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        assert_eq!(back.nom_voltage_v, Some(1.8));
+        assert_eq!(back.masters[0].leakage_nw, Some(0.25));
+        assert_eq!(back.masters[0].leakage_states.len(), 2);
+        assert_eq!(back.masters[0].pins[1].internal.len(), 2);
+        assert_eq!(back.masters[0].pins[1].internal[1].related, None);
+        let cases: [(Edit, &str); 7] = [
+            (|l| l.nom_voltage_v = Some(f64::NAN), "nom_voltage_v"),
+            (
+                |l| l.masters[0].leakage_nw = Some(f64::INFINITY),
+                "leakage_nw",
+            ),
+            (
+                |l| l.masters[0].leakage_states[0].1 = f64::NAN,
+                "leakage_states[0].value",
+            ),
+            (
+                |l| {
+                    l.masters[0].leakage_states[1].0 = Function::TruthTable {
+                        vars: vec![FnVar::Pin(9)],
+                        bits: 0b10,
+                    };
+                },
+                "leakage_states[1]",
+            ),
+            (
+                |l| l.masters[0].pins[1].internal[0].related = Some(7),
+                "internal[0].related",
+            ),
+            (
+                |l| {
+                    let a = &mut l.masters[0].pins[1].internal[1];
+                    a.rise = None;
+                },
+                "neither a rise nor a fall",
+            ),
+            (
+                |l| {
+                    l.masters[0].pins[1].internal[0]
+                        .fall
+                        .as_mut()
+                        .unwrap()
+                        .values[0] = f64::NAN;
+                },
+                "internal[0].fall",
+            ),
+        ];
+        for (edit, want) in cases {
+            let mut l = lib();
+            edit(&mut l);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+        }
+    }
+
+    #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "746720707e2713106f56aadca48e8b6cf9ed4172e449309cf54a64b116bc7885"
+            "c8504e8bd9cb00e84a3781d4e6d0c621424522d038087ca8160af2630033b23e"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "9fb31e98526485f6fd4226dd2c4ffb6109527a8db236e63d92b29af82443c9e0"
+            "fbcc1c4d64a804d7c75666e8d2dd074098f5fd3e3e895793fbd871475f01b1c3"
         );
     }
 

@@ -250,6 +250,7 @@ mod tests {
             shapes: Vec::new(),
             pad: None,
             antenna: sc_db::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 
@@ -296,6 +297,8 @@ mod tests {
             footprint: FootprintId::new(0),
             io: None,
             frame: sc_db::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
         }
     }
 

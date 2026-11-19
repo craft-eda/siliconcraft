@@ -1396,6 +1396,7 @@ mod tests {
             thresholds: sc_db::library::Thresholds::default(),
             design_rules: sc_db::library::DesignRules::default(),
             wire_loads: sc_db::library::WireLoads::default(),
+            nom_voltage_v: None,
             source_units: None,
             inputs: vec![],
             layers: vec![],

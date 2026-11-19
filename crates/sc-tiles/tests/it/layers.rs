@@ -85,6 +85,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         fanout_load: None,
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
     };
     let cell = Master {
         name: "CELL".into(),
@@ -116,6 +117,8 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         footprint: FootprintId::new(0),
         io: None,
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     };
     let mut masters = vec![cell.clone()];
     let mut footprints = vec![Footprint {
@@ -132,6 +135,8 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
             obstructions: vec![shape(MET1, rect(0, 0, 4000, 3000))],
             footprint: FootprintId::new(1),
             frame: sc_db::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
             ..cell.clone()
         });
         footprints.push(Footprint {
@@ -195,6 +200,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         thresholds: sc_db::library::Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: vec![

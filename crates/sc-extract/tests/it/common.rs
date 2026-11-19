@@ -83,6 +83,7 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         shapes: vec![Shape { layer: M1, rect }],
         pad: None,
         antenna: PinAntenna::default(),
+        internal: Vec::new(),
     };
     Master {
         name: name.into(),
@@ -105,6 +106,8 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         footprint: FootprintId::new(footprint),
         io: None,
         frame: MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 
@@ -179,6 +182,7 @@ fn library(m1_pitch: Point) -> LibSet {
         thresholds: sc_db::library::Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: vec![

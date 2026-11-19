@@ -50,6 +50,8 @@ fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u3
         footprint: FootprintId::new(fp),
         io: None,
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 
@@ -65,6 +67,7 @@ fn libs() -> LibSet {
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
         wire_loads: WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),

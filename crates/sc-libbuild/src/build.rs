@@ -12,7 +12,7 @@ use sc_format::IO0002;
 use crate::ctx::Ctx;
 use crate::fit::{FitKnobs, FitSummary};
 use crate::techrc::TechRc;
-use crate::{electrical, family, fit, merge, physical, units};
+use crate::{electrical, family, fit, merge, physical, power, units};
 
 /// One input file: its path as given (for diagnostics and metadata) and its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +376,22 @@ fn digests(inputs: &LibInputs, more: &[SourceFile]) -> Vec<InputDigest> {
     out
 }
 
+/// A VIA or VIARULE of a cell LEF is not stored: the library takes its vias from the technology LEF.
+fn note_cell_lef_vias(lefs: &[(&str, &sc_io::lef::Lef)], ctx: &mut Ctx) {
+    for (path, lef) in lefs {
+        for (n, kind) in [(lef.vias.len(), "VIA"), (lef.via_rules.len(), "VIARULE")] {
+            for _ in 0..n {
+                ctx.fold(
+                    crate::codes::LB0069,
+                    kind,
+                    &format!("a {kind} of a cell LEF is not stored; the library takes its vias from the technology LEF"),
+                    Some(sc_format::Span { start: 0, end: 0 }.loc(path)),
+                );
+            }
+        }
+    }
+}
+
 /// Runs the import steps on read files. `None` when a step cannot continue.
 fn import(
     libs: &[(&str, &sc_liberty::Library)],
@@ -397,24 +413,14 @@ fn import(
     rc.apply(&mut layers, ctx);
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
-    for (path, lef) in lefs {
-        for (n, kind) in [(lef.vias.len(), "VIA"), (lef.via_rules.len(), "VIARULE")] {
-            for _ in 0..n {
-                ctx.fold(
-                    crate::codes::LB0069,
-                    kind,
-                    &format!("a {kind} of a cell LEF is not stored; the library takes its vias from the technology LEF"),
-                    Some(sc_format::Span { start: 0, end: 0 }.loc(path)),
-                );
-            }
-        }
-    }
+    note_cell_lef_vias(lefs, ctx);
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
     merge::check(&libs, lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
     let design_rules = electrical::design_rules(liberty, lib_path, u, &thresholds, ctx);
     let wire_loads = electrical::wire_loads(liberty, lib_path, u, ctx);
+    let mut nom_voltage_v: Option<f64> = None;
     for (i, &(path, lib)) in libs.iter().enumerate() {
         let (lu, lt) = if i == 0 {
             (u, thresholds)
@@ -434,6 +440,15 @@ fn import(
             (lu, lt)
         };
         electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
+        power::file(
+            lib,
+            path,
+            lib_path,
+            lu,
+            &mut nom_voltage_v,
+            &mut masters,
+            ctx,
+        );
         if i > 0 {
             let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
             if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
@@ -466,6 +481,7 @@ fn import(
         thresholds,
         design_rules,
         wire_loads,
+        nom_voltage_v,
         source_units: Some(units::source_units(u)?),
         inputs: Vec::new(),
         layers,

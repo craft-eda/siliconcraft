@@ -451,6 +451,8 @@ pub(crate) mod testlib {
                 footprint: FootprintId::new(0),
                 io: None,
                 frame: crate::library::MasterFrame::default(),
+                leakage_nw: None,
+                leakage_states: Vec::new(),
             })
             .collect();
         let members = (0..masters.len())
@@ -466,6 +468,7 @@ pub(crate) mod testlib {
             thresholds: crate::library::Thresholds::default(),
             design_rules: crate::library::DesignRules::default(),
             wire_loads: crate::library::WireLoads::default(),
+            nom_voltage_v: None,
             source_units: None,
             inputs: vec![],
             layers: layers

@@ -1175,6 +1175,7 @@ pub(in crate::def) mod tests {
             shapes: vec![],
             pad: None,
             antenna: sc_db::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 
@@ -1203,6 +1204,8 @@ pub(in crate::def) mod tests {
             footprint: FootprintId::new(0),
             io: None,
             frame: sc_db::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
         }
     }
 
@@ -1270,6 +1273,7 @@ pub(in crate::def) mod tests {
             thresholds: sc_db::library::Thresholds::default(),
             design_rules: sc_db::library::DesignRules::default(),
             wire_loads: sc_db::library::WireLoads::default(),
+            nom_voltage_v: None,
             source_units: None,
             inputs: vec![],
             layers: vec![

@@ -30,6 +30,7 @@ fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
         fanout_load: None,
         pad,
         antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
     }
 }
 
@@ -76,6 +77,8 @@ fn master(
             ..MasterIo::default()
         }),
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 
@@ -229,6 +232,7 @@ fn library(k: Kit) -> Library {
         route: RouteRules::default(),
         design_rules: DesignRules::default(),
         wire_loads: WireLoads::default(),
+        nom_voltage_v: None,
     }
 }
 

@@ -904,6 +904,7 @@ fn pin(name: &str, direction: PinDirection, use_: PinUse) -> MasterPin {
         shapes: Vec::new(),
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
     }
 }
 
@@ -1037,6 +1038,8 @@ fn icg_set() -> LibSet {
             footprint: FootprintId::new(0),
             io: None,
             frame: sc_db::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
         })
         .collect();
     let mut masters = masters;
@@ -1114,6 +1117,7 @@ fn icg_set() -> LibSet {
         thresholds: sc_db::library::Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: vec![],
         layers: vec![],

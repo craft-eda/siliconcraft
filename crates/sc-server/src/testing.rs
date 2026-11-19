@@ -53,6 +53,8 @@ fn bare_master() -> Master {
         footprint: FootprintId::new(0),
         io: None,
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 
@@ -67,6 +69,7 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers,
@@ -160,6 +163,7 @@ fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPi
         fanout_load: None,
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
     }
 }
 
@@ -513,6 +517,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         fanout_load: None,
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
     };
     let mut masters = Vec::new();
     let mut base = None;
@@ -553,6 +558,8 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
             footprint: FootprintId::new(0),
             io: None,
             frame: sc_db::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
         };
         if base.is_none() {
             base = Some(m.clone());
@@ -571,6 +578,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: vec![TechLayer {

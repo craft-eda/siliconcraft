@@ -314,6 +314,7 @@ mod tests {
             fanout_load: None,
             pad: None,
             antenna: crate::library::PinAntenna::default(),
+            internal: Vec::new(),
         };
         let build = |sense| {
             let mut l = tiny("l", &["AND"], &["met1"]);
@@ -354,6 +355,7 @@ mod tests {
             fanout_load: None,
             pad: None,
             antenna: crate::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 

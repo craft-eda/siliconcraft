@@ -74,6 +74,8 @@ pub(super) fn master(name: &str, class: MasterClass, size: Point) -> Master {
         footprint: FootprintId::new(0),
         io: None,
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 
@@ -99,6 +101,7 @@ pub(crate) fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
         thresholds: sc_db::library::Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: vec![

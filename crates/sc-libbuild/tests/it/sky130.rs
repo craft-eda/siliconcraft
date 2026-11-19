@@ -78,6 +78,89 @@ fn sky130_builds() {
     println!("sclib bytes: {}", b.bytes.len());
 }
 
+/// `a` equals `b` up to the rounding of one multiplication.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+}
+
+#[test]
+fn compiled_inv_power_equals_liberty() {
+    use sc_db::library::{FnVar, Function, TableVar};
+    let dir = sc_io::testdata::sky130_hd();
+    let bytes = std::fs::read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")).unwrap();
+    let src = sc_io::liberty::read(&bytes, "sky130.lib").unwrap().0;
+    let cell = src
+        .cells
+        .iter()
+        .find(|c| c.name == "sky130_fd_sc_hd__inv_1")
+        .unwrap();
+    let lib = &built().library;
+    let m = lib
+        .masters
+        .iter()
+        .find(|m| m.name == "sky130_fd_sc_hd__inv_1")
+        .unwrap();
+    assert_eq!(lib.nom_voltage_v, Some(1.8));
+    // The library is in nW: the value is the file's, unchanged.
+    assert_eq!(m.leakage_nw, Some(0.005_326_682_0));
+    let a = u16::try_from(m.pins.iter().position(|p| p.name == "A").unwrap()).unwrap();
+    let states: Vec<(Function, f64)> = vec![
+        (
+            Function::TruthTable {
+                vars: vec![FnVar::Pin(a)],
+                bits: 0b10,
+            },
+            0.010_457_5,
+        ),
+        (
+            Function::TruthTable {
+                vars: vec![FnVar::Pin(a)],
+                bits: 0b01,
+            },
+            0.000_195_8,
+        ),
+    ];
+    assert_eq!(m.leakage_states, states);
+    assert_eq!(m.leakage_states.len(), cell.leakage.len());
+    let y = m.pins.iter().find(|p| p.name == "Y").unwrap();
+    let src_y = cell.pins.iter().find(|p| p.name == "Y").unwrap();
+    let ([arc], [src_arc]) = (&y.internal[..], &src_y.internal_power[..]) else {
+        panic!("one internal_power group of Y");
+    };
+    assert_eq!((arc.related, arc.when.as_ref()), (Some(a), None));
+    for (t, src_t) in [
+        (arc.rise.as_ref().unwrap(), src_arc.rise.as_ref().unwrap()),
+        (arc.fall.as_ref().unwrap(), src_arc.fall.as_ref().unwrap()),
+    ] {
+        assert_eq!(t.var_1, Some(TableVar::InputSlewPs));
+        assert_eq!(t.var_2, Some(TableVar::LoadFf));
+        // Slew from ns to ps, load from pF to fF, energy from pJ to fJ: all by 1000.
+        for (got, want) in [(&t.index_1, &src_t.index[0]), (&t.index_2, &src_t.index[1])] {
+            assert_eq!(got.len(), want.len());
+            for (g, w) in got.iter().zip(want) {
+                assert!(close(*g, w.value * 1000.0), "{g} {}", w.value);
+            }
+        }
+        assert_eq!(t.values.len(), src_t.values.len());
+        for (g, w) in t.values.iter().zip(&src_t.values) {
+            assert!(close(*g, w.value * 1000.0), "{g} {}", w.value);
+        }
+    }
+    // The first slew point of the file is 0.0230505800 ns.
+    assert!(close(arc.rise.as_ref().unwrap().index_1[1], 23.050_58));
+    // A pin with no `internal_power` in the file has none here.
+    assert!(m.pins.iter().filter(|p| p.name == "A").all(|p| {
+        p.internal.len()
+            == cell
+                .pins
+                .iter()
+                .find(|q| q.name == "A")
+                .unwrap()
+                .internal_power
+                .len()
+    }));
+}
+
 #[test]
 fn sky130_diagnostics() {
     use Severity::{Note, Warning};
@@ -460,7 +543,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "ab7791ea44324f380c462f965b9d18c832036d0077691d5841de9a2ac9066df7";
+const SKY130_BODY_DIGEST: &str = "76996c2b99bbc3f23dca7ed90cf15fbd1fdb5625743fe4411d0f90ce49d8889e";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

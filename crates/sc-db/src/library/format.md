@@ -70,7 +70,8 @@ the measurements.
 
 # Units
 
-Time is `f64` ps, capacitance `f64` fF, resistance `f64` kOhm. Per-length values are
+Time is `f64` ps, capacitance `f64` fF, resistance `f64` kOhm, voltage `f64` V, leakage power `f64` nW and
+internal energy `f64` fJ. Per-length values are
 `r_kohm_per_um` and `c_ff_per_um`. Coordinates are `i32` DBU. The routing data (`route`: vias, via rules
 and the rules of each layer) keeps lengths in DBU and areas in `f64` square microns. Every stored `f64` is
 finite and `-0.0` is stored as `0.0`.
@@ -133,6 +134,39 @@ layer are in `LayerRules.antenna`, one entry per oxide model.
 `validate` checks that the antenna layers are in range, every value is finite and not negative,
 each list has one value per layer, the oxide models are 1 to 32 and distinct, and that the
 thickness is not negative.
+
+# Power data
+
+`Library.nom_voltage_v` is the supply voltage of the library in volts (`nom_voltage` times the
+`voltage_unit`), `None` when the library gives none. Nothing assumes a voltage. `Master.leakage_nw`
+is the `cell_leakage_power` in nW, `None` when the cell gives none (not zero).
+`Master.leakage_states` has one entry per `leakage_power` group, in file order: the `when` condition
+as a `Function` over the pins of the cell (inputs and outputs) and the value in nW. A group without
+`when` is the constant true function. The entries may overlap and need not cover every state; the
+reader of the library decides what the uncovered states take. `related_pg_pin` is not stored.
+
+`MasterPin.internal` has one `InternalPowerArc` per `internal_power` group and related pin, in file
+order: `related` (`None` when the group has no `related_pin`, as for an input pin or an output whose
+power is not tied to one input), `when` as a `Function`, and the energy per transition in fJ for a
+rising (`rise`) and a falling (`fall`) transition of the pin. A `power` table, which holds for both
+edges, is stored as the same table in both. A group with no table is not stored.
+
+Units are converted on read. The leakage unit is `leakage_power_unit`, a power of ten times pW, nW,
+uW, mW or W; a file with leakage and no unit has none stored (`LB0108`, `LB0109`). The energy unit
+of the internal power tables is the unit of switching energy, the capacitance unit times the square
+of `voltage_unit` (Liberty User Guide Volume 1, R-2020.09, p331 to p332), so 1 pF at `1V` is
+1000 fJ. The guide derives it from the capacitance unit with the multiplier discarded, which the
+library follows (`LB0111`). A file without `voltage_unit` takes 1V, the published default
+(`LB0110`).
+
+A power table has one or two axes, `TableVar::InputSlewPs` (`input_transition_time`) and
+`TableVar::LoadFf` (`total_output_net_capacitance`), in the order of the template. A table with
+three axes (a `power_lut_template` of three variables) is not compiled yet: the whole group is not
+stored and the build reports `LB0112`; no axis is ever dropped from a table. A template variable
+that is neither axis, such as `equal_or_opposite_output_net_capacitance`, is `LB0113` and the group
+is not stored either. A power template and a timing template of one name are different templates.
+`validate` checks that every number is finite, the pin indices are in range, the functions are
+well formed, each arc has a rise or a fall table and the tables are well formed.
 
 # Thresholds and source units
 

@@ -304,6 +304,7 @@ mod tests {
             shapes: vec![shape(0)],
             pad: None,
             antenna: sc_db::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 
@@ -334,6 +335,8 @@ mod tests {
             special: Vec::new(),
             liberty_footprint: None,
             frame: sc_db::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
             estimated: false,
             buses: Vec::new(),
             pins,

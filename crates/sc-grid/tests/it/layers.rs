@@ -43,6 +43,7 @@ fn libs(layers: Vec<Layer>) -> LibSet {
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers,

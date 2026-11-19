@@ -48,6 +48,9 @@ pub struct Library {
     pub design_rules: DesignRules,
     /// The wire-load models of the Liberty source. Empty for a library without any.
     pub wire_loads: WireLoads,
+    /// The supply voltage of the library in volts (`nom_voltage` times the `voltage_unit`).
+    /// `None` when the library gives none: nothing assumes one.
+    pub nom_voltage_v: Option<f64>,
 }
 
 /// The wire-load models of a library (`wire_load` groups, `default_wire_load`,
@@ -446,6 +449,13 @@ pub struct Master {
     pub io: Option<super::io::MasterIo>,
     /// The `ORIGIN` and the `FOREIGN` structure of the macro.
     pub frame: MasterFrame,
+    /// The leakage of the cell in nW (`cell_leakage_power`), which holds for the states no
+    /// entry of `leakage_states` covers. `None` when the cell gives none: not zero.
+    pub leakage_nw: Option<f64>,
+    /// The state-dependent leakage (`leakage_power` groups) in nW: the condition (`when`) as a
+    /// function of the pins of the cell, and the value while it holds. In file order; the
+    /// conditions may overlap and need not cover every state. Empty when the cell has none.
+    pub leakage_states: Vec<(Function, f64)>,
 }
 
 /// A bus port of a cell: the order of its bits as the Liberty `type` group declares it.
@@ -522,6 +532,29 @@ pub struct MasterPin {
     pub pad: Option<super::io::PinPad>,
     /// The antenna data of the LEF pin (areas in square microns, layers by ID).
     pub antenna: super::rules::PinAntenna,
+    /// The internal power groups of the pin (`internal_power`), in file order; one per related
+    /// pin of a group. Empty when the pin has none.
+    pub internal: Vec<InternalPowerArc>,
+}
+
+/// One `internal_power` group of a pin for one related pin: the energy per transition of the
+/// pin, as tables over the input slew and the output load.
+///
+/// The energy is in fJ, converted from the library units (voltage unit squared times the
+/// capacitance unit). A `power` table (one table for both edges) is stored as the same table
+/// in `rise` and in `fall`. Tables have one or two axes; a table with three axes is not
+/// compiled.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct InternalPowerArc {
+    /// The related pin (`related_pin`). `None` when the group has none: the power of a pin
+    /// that is not tied to one input, or of an input pin.
+    pub related: Option<u16>,
+    /// The state condition (`when`) as a function of the pins of the cell, if given.
+    pub when: Option<Function>,
+    /// The energy of a rising transition of the pin in fJ (`rise_power`, or `power`).
+    pub rise: Option<Table>,
+    /// The energy of a falling transition of the pin in fJ (`fall_power`, or `power`).
+    pub fall: Option<Table>,
 }
 
 /// The signal direction of a pin.

@@ -35,6 +35,8 @@ fn one_cell_libs() -> sc_db::LibSet {
         footprint: FootprintId::new(0),
         io: None,
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     };
     let library = Library {
         route: RouteRules::default(),
@@ -46,6 +48,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),

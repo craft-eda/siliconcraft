@@ -15,6 +15,7 @@ mod knobs;
 mod merge;
 mod pads;
 mod physical;
+mod power;
 mod route;
 mod synthetic;
 mod techrc;

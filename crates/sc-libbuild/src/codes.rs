@@ -347,6 +347,37 @@ pub const LB0106: Code = Code::error("LB0106");
 /// A Liberty `pg_pin` of a pad cell that the LEF macro does not draw (warning).
 pub const LB0107: Code = Code::warning("LB0107");
 
+/// A Liberty file has leakage values and no `leakage_power_unit` (warning).
+pub const LB0108: Code = Code::warning("LB0108");
+
+/// A Liberty `leakage_power_unit` is not a published value (warning).
+pub const LB0109: Code = Code::warning("LB0109");
+
+/// A Liberty file has power data and no `voltage_unit`: the published default 1V applies (note).
+pub const LB0110: Code = Code::note("LB0110");
+
+/// The multiplier of `capacitive_load_unit` is not 1 and the unit of internal power ignores it
+/// (note).
+pub const LB0111: Code = Code::note("LB0111");
+
+/// An internal power table has more than two axes and is not compiled (warning).
+pub const LB0112: Code = Code::warning("LB0112");
+
+/// An internal power table uses a variable the compiled library has no axis for (warning).
+pub const LB0113: Code = Code::warning("LB0113");
+
+/// A malformed internal power group or table (error).
+pub const LB0114: Code = Code::error("LB0114");
+
+/// An internal power group names a pin that is not a pin of the macro (warning).
+pub const LB0115: Code = Code::warning("LB0115");
+
+/// A `when` condition of a leakage or internal power group does not lower (warning).
+pub const LB0116: Code = Code::warning("LB0116");
+
+/// Two Liberty files give a different `nom_voltage` (warning).
+pub const LB0117: Code = Code::warning("LB0117");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1221,6 +1252,88 @@ pub const CODES: &[CodeInfo] = &[
                       shape. The message names the pin and the cell. For any other cell it is \
                       `LB0042`. Severity: warning.",
     },
+    CodeInfo {
+        code: LB0108,
+        summary: "leakage values without leakage_power_unit",
+        explanation: "A Liberty file has `cell_leakage_power` or `leakage_power` values and no \
+                      `leakage_power_unit`. The reference gives no default unit (Liberty RM \
+                      R-2020.09 p27), so the values have no unit, and the library keeps no \
+                      leakage of this file rather than guess one. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0109,
+        summary: "unsupported leakage_power_unit",
+        explanation: "The `leakage_power_unit` is not a power of ten times pW, nW, uW, mW or \
+                      W. The library keeps no leakage of this file. The message names the \
+                      unit. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0110,
+        summary: "power data without voltage_unit, 1V used",
+        explanation: "A Liberty file has `internal_power` groups or a `nom_voltage` and no \
+                      `voltage_unit`. The Liberty Reference Manual R-2020.09 (p33) gives the \
+                      default 1V and the library applies it to the voltage and to the unit of \
+                      the internal energy. The message names the file. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0111,
+        summary: "capacitive_load_unit multiplier ignored in the unit of internal power",
+        explanation: "The multiplier of `capacitive_load_unit` is not 1. The unit of internal \
+                      energy is derived from the capacitance unit with the multiplier \
+                      discarded (Liberty User Guide Volume 1 R-2020.09, p332), so the energy \
+                      of the file uses the unit name only. The message names the file. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0112,
+        summary: "internal power table with more than two axes not compiled",
+        explanation: "An `internal_power` group uses a `power_lut_template` with three \
+                      variables (or a table with three indexes). The compiled library stores \
+                      power tables with one or two axes and never drops an axis, so the group \
+                      is not stored. The message names the cell, the pin and the template. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0113,
+        summary: "internal power table variable not supported",
+        explanation: "A `power_lut_template` of an `internal_power` group has a variable other \
+                      than `input_transition_time` and `total_output_net_capacitance`, such \
+                      as `equal_or_opposite_output_net_capacitance`. The compiled library has \
+                      no axis for it, so the group is not stored. The message names the \
+                      variable. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0114,
+        summary: "malformed internal power group or table",
+        explanation: "An `internal_power` group has a `power` table together with a \
+                      `rise_power` or `fall_power` table, or one of its tables names an unknown \
+                      `power_lut_template`, has more indexes than the template has variables, \
+                      has no index, has an index that is not strictly increasing, or has a \
+                      `values` count that is not the product of its index lengths. Fix the \
+                      group. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0115,
+        summary: "internal power group names an unknown pin",
+        explanation: "The `related_pin` of an `internal_power` group, or the pin that holds the \
+                      group, is not a pin of the cell. The group, or that related pin of it, \
+                      is not stored. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0116,
+        summary: "when condition of a power group does not lower",
+        explanation: "The `when` condition of a `leakage_power` or `internal_power` group names \
+                      something that is not a pin of the cell. The group is not stored. The \
+                      message names the group and the name. A condition that does not parse is \
+                      `LIB0008`. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0117,
+        summary: "files give a different nom_voltage",
+        explanation: "Two Liberty files of one library give a different `nom_voltage`. The \
+                      library keeps the voltage of the first file that gives one. The message \
+                      names both files. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -1236,9 +1349,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0107 with no gap.
-        assert_eq!(CODES.len(), 107);
-        for n in 1..=107 {
+        // LB0001 to LB0117 with no gap.
+        assert_eq!(CODES.len(), 117);
+        for n in 1..=117 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

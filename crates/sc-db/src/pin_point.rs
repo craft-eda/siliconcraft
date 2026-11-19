@@ -177,6 +177,7 @@ mod tests {
             fanout_load: None,
             pad: None,
             antenna: crate::library::PinAntenna::default(),
+            internal: Vec::new(),
         }
     }
 
@@ -210,6 +211,8 @@ mod tests {
             footprint: FootprintId::new(0),
             io: None,
             frame: crate::library::MasterFrame::default(),
+            leakage_nw: None,
+            leakage_states: Vec::new(),
         };
         let library = Library {
             route: RouteRules::default(),
@@ -221,6 +224,7 @@ mod tests {
             thresholds: Thresholds::default(),
             design_rules: DesignRules::default(),
             wire_loads: crate::library::WireLoads::default(),
+            nom_voltage_v: None,
             source_units: None,
             inputs: Vec::new(),
             layers: vec![Layer {

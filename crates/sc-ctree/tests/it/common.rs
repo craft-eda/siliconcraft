@@ -42,6 +42,7 @@ fn pin(
         }],
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
     }
 }
 
@@ -88,6 +89,8 @@ fn master(name: &str, pins: Vec<MasterPin>) -> Master {
         footprint: FootprintId::new(0),
         io: None,
         frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 
@@ -208,6 +211,7 @@ pub fn libset() -> LibSet {
         thresholds: sc_db::library::Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: ["m1", "via1", "m2"]

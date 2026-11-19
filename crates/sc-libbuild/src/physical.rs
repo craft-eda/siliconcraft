@@ -895,6 +895,7 @@ fn master(
             shapes,
             pad: None,
             antenna,
+            internal: Vec::new(),
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -927,6 +928,8 @@ fn master(
             ..MasterIo::default()
         }),
         frame: frame(m, file, dbu, ctx),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
     }
 }
 

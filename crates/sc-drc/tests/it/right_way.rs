@@ -170,6 +170,7 @@ fn libs() -> LibSet {
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
         wire_loads: WireLoads::default(),
+        nom_voltage_v: None,
         source_units: None,
         inputs: Vec::new(),
         layers: crate::common::layers(),
