@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
-use sc_kernel::{Job, try_map};
+use sc_kernel::{Job, try_map, try_map_costed};
 
 use crate::codes;
 use cluster::{
@@ -128,6 +128,20 @@ impl Phased<'_> {
     ) -> Result<Vec<R>, Diagnostic> {
         let _p = self.0.phase(name);
         try_map(items, f)
+    }
+
+    /// `try_map_costed` over `items`, as phase `name`: the items start in order of falling
+    /// `cost` from one shared queue, for items of very different cost.
+    pub(crate) fn map_costed<T: Sync, R: Send>(
+        &self,
+        name: &'static str,
+        items: &[T],
+        cost: impl Fn(usize) -> u64,
+        f: impl Fn(usize, &T) -> Result<R, Diagnostic> + Sync,
+    ) -> Result<Vec<R>, Diagnostic> {
+        let _p = self.0.phase(name);
+        let at: Vec<(usize, &T)> = items.iter().enumerate().collect();
+        try_map_costed(&at, |x| cost(x.0), |_, x| f(x.0, x.1))
     }
 
     /// `f` as phase `name`: a serial step, or blocks that run in parallel inside.
@@ -478,5 +492,59 @@ impl AccessResult {
             ));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Phased;
+    use sc_api::live::Live;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// The items the clips of a colour are: a few that cost a lot, listed first, then many that
+    /// cost little. Peak number of heavy items running at once, and the results.
+    fn run(threads: usize, costed: bool) -> (usize, Vec<usize>) {
+        const HEAVY: usize = 16;
+        let items: Vec<usize> = (0..160).collect();
+        let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let work = |i: usize, &x: &usize| {
+            if i < HEAVY {
+                let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(n, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(40));
+                now.fetch_sub(1, Ordering::SeqCst);
+            }
+            Ok(x * 2)
+        };
+        let live = Live::none();
+        let phases = Phased(&live);
+        let out = sc_kernel::run_at(threads, || {
+            if costed {
+                phases.map_costed("t", &items, |k| u64::from(k < HEAVY), work)
+            } else {
+                phases.map("t", &items, work)
+            }
+        })
+        .unwrap()
+        .unwrap();
+        (peak.load(Ordering::SeqCst), out)
+    }
+
+    #[test]
+    fn the_costly_items_of_a_phase_run_on_all_threads() {
+        // The costliest items come first in the list, as the clips of a colour do. A split of
+        // the list gives the first of its leaves all of them, one after the other on one thread.
+        let (peak, out) = run(8, true);
+        assert!(peak >= 6, "heavy items ran {peak} at a time on 8 threads");
+        let (plain, same) = run(8, false);
+        assert!(
+            plain < peak,
+            "the split list ran {plain} at a time, no fewer"
+        );
+        // The results do not depend on the schedule or on the thread count.
+        assert_eq!(out, same);
+        assert_eq!(out, run(1, true).1);
+        assert_eq!(out[5], 10);
     }
 }

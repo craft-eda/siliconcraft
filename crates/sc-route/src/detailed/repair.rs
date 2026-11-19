@@ -4034,7 +4034,7 @@ impl Repair<'_> {
                     let pl = &plans;
                     // The costly windows (by the terminals of their plans) start first, so no
                     // large one is left for the end; the results go back to their slots.
-                    let mut idx: Vec<usize> = (0..mine.len()).collect();
+                    let idx: Vec<usize> = (0..mine.len()).collect();
                     // A clip routes every net of its queue among the metal of all the others, so
                     // its work grows with the nets times their terminals; the search window is
                     // sized by its terminals.
@@ -4042,29 +4042,36 @@ impl Repair<'_> {
                         let t = pl[i].iter().map(|p| p.terms.len()).sum::<usize>();
                         t * pl[i].len().max(1)
                     };
-                    idx.sort_by_key(|&i| (std::cmp::Reverse(cost(i)), i));
-                    let got = phases.map("repair", &idx, |_, &i| {
-                        job.check()?;
-                        let w = &wins[mine[i] as usize];
-                        let wr = &rows[mine[i] as usize];
-                        Ok(route_plans(
-                            kit,
-                            input,
-                            &pins,
-                            self.guides,
-                            prices_of(o, wr),
-                            e,
-                            w,
-                            &pl[i],
-                            wr,
-                            every,
-                            ta_metal.as_ref().map(|metal| initdr::Row0 {
-                                metal,
-                                map: &clip_map,
-                                me: mine[i] as usize,
-                            }),
-                        ))
-                    })?;
+                    // One shared queue in the order of falling cost (`map_costed`), not a split
+                    // of the sorted list: the leaf of a split that holds the costliest clips
+                    // would run them one after the other on one thread.
+                    let got = phases.map_costed(
+                        "repair",
+                        &idx,
+                        |k| cost(idx[k]) as u64,
+                        |_, &i| {
+                            job.check()?;
+                            let w = &wins[mine[i] as usize];
+                            let wr = &rows[mine[i] as usize];
+                            Ok(route_plans(
+                                kit,
+                                input,
+                                &pins,
+                                self.guides,
+                                prices_of(o, wr),
+                                e,
+                                w,
+                                &pl[i],
+                                wr,
+                                every,
+                                ta_metal.as_ref().map(|metal| initdr::Row0 {
+                                    metal,
+                                    map: &clip_map,
+                                    me: mine[i] as usize,
+                                }),
+                            ))
+                        },
+                    )?;
                     let mut slots: Vec<Option<Window>> = (0..mine.len()).map(|_| None).collect();
                     for (&i, r) in idx.iter().zip(got) {
                         slots[i] = Some(r);
