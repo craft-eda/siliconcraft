@@ -861,3 +861,57 @@ fn a_same_net_wire_across_the_wire_is_not_a_neighbour() {
         "{both} {wire_only} {stub_only}"
     );
 }
+
+#[test]
+fn wires_in_many_strips_of_tracks_and_across_a_strip_boundary_are_all_measured() {
+    use sc_extract::Group;
+    let mut w = World::new();
+    // The diagonal pass gathers the wires in strips of 64 tracks. The wire of the test above
+    // is moved up by 60 tracks: its lower edge is in track 63 (the strip of tracks 0 to 63) and
+    // its upper edge in track 64 (the next strip), so its entry of the high pass is made in
+    // another strip than the wire. A plain wire with an m3 wire above it is placed on the first
+    // track of each of five strips (tracks 128, 192, ...): its lower edge is on the line between
+    // two strips, which the queries of both strips find.
+    let [_, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(sc_db::Seg {
+            ext_a: Some(0),
+            ext_b: Some(0),
+            ..wire(
+                a,
+                M1,
+                pt(0, 1_190 + 60 * 340),
+                pt(5_000, 1_190 + 60 * 340),
+                480,
+            )
+        })
+        .unwrap();
+        t.add_seg(bare(b, M3, pt(0, track(67)), pt(5_000, track(67))))
+            .unwrap();
+    });
+    let mut plain = Vec::new();
+    for k in 2..=6 {
+        let [_, u] = w.route(
+            [format!("s{k}").as_str(), format!("u{k}").as_str()],
+            |t, [s, u]| {
+                let (ys, yu) = (track(64 * k), track(64 * k + 3));
+                t.add_seg(bare(s, M1, pt(0, ys), pt(5_000, ys))).unwrap();
+                t.add_seg(bare(u, M3, pt(0, yu), pt(5_000, yu))).unwrap();
+            },
+        );
+        plain.push(u);
+    }
+    let rules = rules();
+    let i = Group::Diag as usize;
+    let fr = rules
+        .lookup(1, Context::DiagUnder { above: 3 }, 0.48, 0.88)
+        .unwrap()
+        .fringe;
+    let t = terms_of(&w, &rules, b);
+    assert!(close(t.fringe[i], 5.0 * fr), "{t:?} {}", 5.0 * fr);
+    // A plain wire (0.14 um) with the m3 wire 3 tracks above (gap 0.88 um): two passes.
+    let f = diag_fringe(&rules, 0.88);
+    for (k, u) in plain.iter().enumerate() {
+        let t = terms_of(&w, &rules, *u);
+        assert!(close(t.fringe[i], 2.0 * 5.0 * f), "{k}: {t:?} {}", 10.0 * f);
+    }
+}

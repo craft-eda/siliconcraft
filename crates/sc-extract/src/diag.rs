@@ -1,11 +1,12 @@
-//! The diagonal capacitance: the `DIAGUNDER` term of `OpenRCX` (`calcDiagRC`, `computeDiag`).
+//! The diagonal capacitance: the `DIAGUNDER` term of `OpenRCX` (`computeDiag`, and `calcDiagRC`
+//! of `DIAGMODEL ON`, `extmeasure.cpp:2133-2153`).
 //!
 //! `OpenRCX` measures the diagonal in every measured block, not once per wire
 //! (`computeAndStoreRC`, `measureDiagOU`, `underFlowStep` and `computeDiagOU`,
 //! `extmeasure.cpp:2402-2425`, `1603`). A source track is walked in two passes
 //! (`Grid::couplingCaps`, `extCC.cpp:739-768`). The pass to the high side cuts every wire into
 //! blocks: the overlaps with wires of the next tracks up (nearest track first, within `cc_model`
-//! tracks, `Track::findOverlap`, `extCC.cpp:120-285`), then the parts with no such wire. The
+//! tracks, `Track::findOverlap`, `extCC.cpp:88-285`), then the parts with no such wire. The
 //! reversed pass cuts the parts with no wire on the tracks below and measures those only
 //! (`setHandleEmptyOnly`). A part of a wire with no neighbour below is therefore measured
 //! twice, a part with one once. A source on a signal wire is measured in all blocks; a supply
@@ -42,19 +43,24 @@
 //! The pass runs over the tracks of every metal in parallel, one task per track (a track is
 //! the unit of the cursor), largest first by length, and returns the entries of every net
 //! grouped by net (`csr_from_pairs`); a net adds its entries to its nodes when it extracts.
-//! The serial part is the grouping of the entries. Memory per task: the wires of the track
-//! and of the ten tracks on each side. Differences from `OpenRCX`: wires of one track that
-//! overlap along it (its sub-tracks) are one sequence here, and the track of a wire is its
-//! lower edge on the pitch grid of the layer from the offset of the layer, not from the first
-//! track of the DEF.
-
-use std::collections::BTreeMap;
+//! The wires are put in their tracks in parallel too (`gather`): strips of tracks of each layer
+//! are one task each, the entries are sorted by a parallel stable sort and the starts of the
+//! tracks are found in chunks. The serial parts are the copy that joins the lists of the strips
+//! (a memory copy of the entries, a few bytes per wire), the merge of the two lists of track
+//! starts (the number of tracks, which grows with the side of the die and not with the wires)
+//! and the grouping of the entries by net. Memory: the entries of all wires (two per wire),
+//! and per task the wires of its track and of the ten tracks on each side. Differences from
+//! `OpenRCX`: it keeps the wires of one track that have different bases in sub-tracks (one per
+//! distinct base, `getTrackPtr`, `grids.cpp:628-678`) and walks them in turn (`getNextSubTrack`,
+//! `extCC.cpp:302-313`), where the wires of a track are one sequence here, ordered along it;
+//! and the track of a wire is its lower edge on the pitch grid of the layer from the offset of
+//! the layer, not from the first track of the DEF.
 
 use rstar::{AABB, RTree};
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Rect};
 use sc_db::Csr;
-use sc_kernel::{csr_from_pairs, try_map_costed};
+use sc_kernel::{csr_from_pairs, sort_by_key, try_map, try_map_costed};
 use sc_rcx_rules::{Context, Rules};
 
 use crate::cap::{Index, Shape, cover_runs};
@@ -228,8 +234,26 @@ struct Level<'a> {
     cursor: [usize; 7],
 }
 
-/// The wires of a track that are measured in its pass to the high side and in its reversed pass.
-type Lists<'a> = (Vec<Wire<'a>>, Vec<Wire<'a>>);
+/// A wire in a track, for the grouping: the layer, the direction, the track and the wire.
+#[derive(Clone, Copy)]
+struct Entry<'a> {
+    slot: usize,
+    horiz: bool,
+    track: i64,
+    w: Wire<'a>,
+}
+
+impl Entry<'_> {
+    /// The track of a layer and direction that the entry is in.
+    fn group(&self) -> (usize, bool, i64) {
+        (self.slot, self.horiz, self.track)
+    }
+
+    /// The order of the entries: by track, then the order of a track.
+    fn key(&self) -> ((usize, bool, i64), (i64, i64, i64, i64, usize, bool)) {
+        (self.group(), self.w.key())
+    }
+}
 
 /// One source track: the wires measured in its pass to the high side and in its reversed pass.
 struct Group<'a> {
@@ -241,10 +265,10 @@ struct Group<'a> {
     /// side in the last track it covers, by the copy that `placeWire` puts in each track after
     /// its first (`grids.cpp:1635-1668`), which the source loop takes when the track of its upper
     /// edge is the source track (`extCC.cpp:377-379`).
-    high: Vec<Wire<'a>>,
+    high: &'a [Entry<'a>],
     /// The wires whose lower edge is in this track: the wires of the reversed pass, not their
     /// copies.
-    low: Vec<Wire<'a>>,
+    low: &'a [Entry<'a>],
 }
 
 /// The diagonal entries of one pass over a track, appended to `out`.
@@ -384,7 +408,7 @@ fn get_overlap(
     *cursor = idx;
 }
 
-/// The blocks of `src` of one pass (`Track::findOverlap`, `extCC.cpp:120-285`) over the wires
+/// The blocks of `src` of one pass (`Track::findOverlap`, `extCC.cpp:88-285`) over the wires
 /// of the tracks at `deltas` from its track, nearest first. `ptrs` are the positions in the
 /// lists of the tracks, kept over the wires of a pass.
 fn blocks_of(
@@ -572,7 +596,11 @@ fn of_group(group: &Group<'_>, tech: &Tech, rules: &Rules, index: &Index) -> Vec
     let horiz = group.horiz;
     let base = base_of(tech, group.slot, horiz);
     let track = group.track;
-    let sources = || group.high.iter().chain(&group.low);
+    let (high_wires, low_wires): (Vec<Wire<'_>>, Vec<Wire<'_>>) = (
+        group.high.iter().map(|e| e.w).collect(),
+        group.low.iter().map(|e| e.w).collect(),
+    );
+    let sources = || high_wires.iter().chain(&low_wires);
     let span = (
         sources().map(|w| w.lo).min().unwrap_or(0),
         sources().map(|w| w.hi).max().unwrap_or(0),
@@ -608,7 +636,7 @@ fn of_group(group: &Group<'_>, tech: &Tech, rules: &Rules, index: &Index) -> Vec
             .map(|d| sides[if high { middle + d } else { middle - d }].as_slice())
             .collect();
         let mut ptrs = vec![0usize; tracks.len()];
-        for src in if high { &group.high } else { &group.low } {
+        for src in if high { &high_wires } else { &low_wires } {
             let blocks = blocks_of(src, high, &tracks, &mut ptrs, CC_MODEL * pitch);
             // The reversed pass measures only the parts with no wire below.
             let blocks: Vec<Block> = blocks
@@ -645,6 +673,151 @@ fn of_group(group: &Group<'_>, tech: &Tech, rules: &Rules, index: &Index) -> Vec
     out
 }
 
+/// The tracks of a layer and direction in one task of the grouping.
+const STRIP_TRACKS: i64 = 64;
+
+/// A strip of the tracks `first..first + STRIP_TRACKS` of a layer, for wires that run `horiz`.
+struct Strip {
+    slot: usize,
+    horiz: bool,
+    first: i64,
+}
+
+/// A track of a layer and direction and the range of the entries in it.
+type Run = ((usize, bool, i64), usize, usize);
+
+/// The starts of the groups of the entries (the entries are sorted): the track, and the range of
+/// the entries in it. The starts are found in chunks in parallel.
+fn runs(v: &[Entry<'_>]) -> Result<Vec<Run>, Diagnostic> {
+    const CHUNK: usize = 1 << 14;
+    let chunks: Vec<usize> = (0..v.len().div_ceil(CHUNK)).collect();
+    let starts = try_map(&chunks, |_, &c| {
+        let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(v.len()));
+        Ok((a..b)
+            .filter(|&i| i == 0 || v[i].group() != v[i - 1].group())
+            .collect::<Vec<usize>>())
+    })?;
+    let starts: Vec<usize> = starts.into_iter().flatten().collect();
+    Ok(starts
+        .iter()
+        .enumerate()
+        .map(|(k, &s)| {
+            (
+                v[s].group(),
+                s,
+                starts.get(k + 1).copied().unwrap_or(v.len()),
+            )
+        })
+        .collect())
+}
+
+/// The entries with the track of the upper edge and those with the track of the lower edge.
+type Entries<'a> = (Vec<Entry<'a>>, Vec<Entry<'a>>);
+
+/// The wires of every metal by track: the entries with the track of the upper edge (`high`) and
+/// with the track of the lower edge (`low`), each sorted by track and then in the order of a
+/// track.
+///
+/// Parallel at every step. Strips of 64 tracks of each layer and direction are gathered one
+/// task each, from the tree (a wire belongs to the strip of its lower edge), many more tasks
+/// than threads, so a dense strip does not leave a long tail; the entries are sorted by a
+/// parallel stable sort (the order is a total order on the wires, so it is the same at any
+/// thread count), and the starts of the tracks are found in chunks in parallel. What stays
+/// serial is edit-sized next to that: joining the lists of the strips (a copy of the entries,
+/// proportional to the wires but a memory copy, not a search or a sort) and merging the two
+/// lists of track starts (the number of tracks, which grows with the side of the die, not with
+/// the wires).
+fn gather<'a>(tech: &Tech, index: &'a Index) -> Result<Entries<'a>, Diagnostic> {
+    let mut strips: Vec<Strip> = Vec::new();
+    for &(_, slot) in &tech.metals {
+        let pitch = tech.layers[slot].pitch;
+        let Some(Some(tree)) = index.trees.get(slot) else {
+            continue;
+        };
+        if pitch <= 0 || tree.size() == 0 {
+            continue;
+        }
+        let hi = tree.root().envelope().upper();
+        for horiz in [true, false] {
+            let last = track_of(hi[usize::from(horiz)], base_of(tech, slot, horiz), pitch);
+            strips.extend((0..=last / STRIP_TRACKS).map(|k| Strip {
+                slot,
+                horiz,
+                first: k * STRIP_TRACKS,
+            }));
+        }
+    }
+    let parts = try_map(&strips, |_, st| {
+        let mut out: Entries<'a> = (Vec::new(), Vec::new());
+        let Some(Some(tree)) = index.trees.get(st.slot) else {
+            return Ok(out);
+        };
+        let pitch = tech.layers[st.slot].pitch;
+        let base = base_of(tech, st.slot, st.horiz);
+        let env = tree.root().envelope();
+        let (elo, ehi) = (env.lower(), env.upper());
+        let across = (
+            if st.first == 0 {
+                i64::MIN / 4
+            } else {
+                base + st.first * pitch
+            },
+            base + (st.first + STRIP_TRACKS) * pitch,
+        );
+        let q = if st.horiz {
+            AABB::from_corners([elo[0], across.0], [ehi[0], across.1])
+        } else {
+            AABB::from_corners([across.0, elo[1]], [across.1, ehi[1]])
+        };
+        for shape in tree.locate_in_envelope_intersecting(q) {
+            if is_horiz(shape.rect) != st.horiz {
+                continue;
+            }
+            let w = Wire::of(shape, st.horiz);
+            let (lower, upper) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
+            if lower < st.first || lower >= st.first + STRIP_TRACKS {
+                continue;
+            }
+            let e = |track| Entry {
+                slot: st.slot,
+                horiz: st.horiz,
+                track,
+                w,
+            };
+            out.0.push(e(upper));
+            out.1.push(e(lower));
+        }
+        Ok(out)
+    })?;
+    let (mut high, mut low): Entries<'a> = (
+        Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum()),
+        Vec::with_capacity(parts.iter().map(|p| p.1.len()).sum()),
+    );
+    for (h, l) in parts {
+        high.extend(h);
+        low.extend(l);
+    }
+    sort_by_key(&mut high, Entry::key);
+    sort_by_key(&mut low, Entry::key);
+    Ok((high, low))
+}
+
+/// The entries of the run at `at` of `runs` when it is the track `key` (and move on), else none.
+fn take<'a>(
+    runs: &[Run],
+    at: &mut usize,
+    v: &'a [Entry<'a>],
+    key: (usize, bool, i64),
+) -> &'a [Entry<'a>] {
+    match runs.get(*at) {
+        Some(&(k, s, e)) if k == key => {
+            *at += 1;
+            &v[s..e]
+        }
+        _ => &[],
+    }
+}
+
 /// The entries of all nets, by net row.
 ///
 /// # Errors
@@ -660,51 +833,41 @@ pub(crate) fn pass(
     }
     // The tracks of every metal: the wires that run the same way and have the lower edge in
     // the same track of the layer.
-    let mut tracks: BTreeMap<(usize, bool, i64), Lists<'_>> = BTreeMap::new();
-    let mut metal_of: BTreeMap<usize, u8> = BTreeMap::new();
-    for &(metal, slot) in &tech.metals {
-        let pitch = tech.layers[slot].pitch;
-        if pitch <= 0 {
-            continue;
-        }
-        let Some(Some(tree)) = index.trees.get(slot) else {
-            continue;
+    let (high, low) = gather(tech, index)?;
+    let (high_runs, low_runs) = (runs(&high)?, runs(&low)?);
+    let metal_of = |slot: usize| {
+        tech.metals
+            .iter()
+            .find(|&&(_, s)| s == slot)
+            .map_or(0, |&(m, _)| m)
+    };
+    let mut groups: Vec<Group<'_>> = Vec::with_capacity(high_runs.len().max(low_runs.len()));
+    let (mut i, mut j) = (0, 0);
+    while i < high_runs.len() || j < low_runs.len() {
+        let key = match (high_runs.get(i), low_runs.get(j)) {
+            (Some(a), Some(b)) => a.0.min(b.0),
+            (Some(a), None) => a.0,
+            (None, Some(b)) => b.0,
+            (None, None) => break,
         };
-        metal_of.insert(slot, metal);
-        for shape in tree {
-            let horiz = is_horiz(shape.rect);
-            let w = Wire::of(shape, horiz);
-            let base = base_of(tech, slot, horiz);
-            let (lower, upper) = (track_of(w.c0, base, pitch), track_of(w.c1, base, pitch));
-            tracks.entry((slot, horiz, upper)).or_default().0.push(w);
-            tracks.entry((slot, horiz, lower)).or_default().1.push(w);
-        }
+        groups.push(Group {
+            slot: key.0,
+            metal: metal_of(key.0),
+            horiz: key.1,
+            track: key.2,
+            high: take(&high_runs, &mut i, &high, key),
+            low: take(&low_runs, &mut j, &low, key),
+        });
     }
-    let groups: Vec<Group<'_>> = tracks
-        .into_iter()
-        .map(|((slot, horiz, track), (mut high, mut low))| {
-            high.sort_by_key(Wire::key);
-            low.sort_by_key(Wire::key);
-            Group {
-                slot,
-                metal: metal_of[&slot],
-                horiz,
-                track,
-                high,
-                low,
-            }
-        })
-        .collect();
-    // The trees are built from the segments in a fixed order, so their iteration order is the
-    // same at any thread count.
+    // The groups and the wires in them are in a total order, the same at any thread count.
     let parts = try_map_costed(
         &groups,
         |g| {
             let len: i64 = g
                 .high
                 .iter()
-                .chain(&g.low)
-                .map(|w| (w.hi - w.lo) / 1000 + 1)
+                .chain(g.low.iter())
+                .map(|e| (e.w.hi - e.w.lo) / 1000 + 1)
                 .sum();
             u64::try_from(len).unwrap_or(0) + 1
         },
