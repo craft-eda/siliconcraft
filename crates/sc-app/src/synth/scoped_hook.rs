@@ -3,7 +3,7 @@
 //! make `check_region` fail inside the command. Off in every run but such a test; one relaxed
 //! load per wave.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
 static CORRUPT: AtomicBool = AtomicBool::new(false);
 /// The first round (counted from 1) in which the hook acts; 0 is every round.
@@ -23,6 +23,25 @@ pub fn corrupt_from_round(round: u32) {
     FROM_ROUND.store(round, Ordering::Relaxed);
     ROUND.store(0, Ordering::Relaxed);
     CORRUPT.store(true, Ordering::Relaxed);
+}
+
+/// The region (by its place in the plan) whose cover the area gate sees as too large; -1 none.
+static INFLATE: AtomicI64 = AtomicI64::new(-1);
+
+/// Makes the cover of region `index` of every plan look a million um2 larger to the gate of
+/// the area recovery, or clears the hook with `None` (process-wide).
+pub fn inflate_cover_of_region(index: Option<usize>) {
+    let v = index.map_or(-1, |i| i64::try_from(i).unwrap_or(i64::MAX));
+    INFLATE.store(v, Ordering::Relaxed);
+}
+
+/// The area added to the cover of region `index` by the hook.
+pub(crate) fn inflated(index: usize) -> f64 {
+    if INFLATE.load(Ordering::Relaxed) == i64::try_from(index).unwrap_or(-2) {
+        1.0e6
+    } else {
+        0.0
+    }
 }
 
 /// A round starts.

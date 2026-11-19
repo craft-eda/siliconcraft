@@ -60,6 +60,11 @@ pub(crate) struct ScopeReport {
     pub created_ids: Vec<(ModuleId, InstId)>,
     /// The instances the splices deleted, with their module.
     pub deleted_ids: Vec<(ModuleId, InstId)>,
+    /// The regions whose cover was spliced.
+    pub spliced: u32,
+    /// The regions left as they are because their cover is larger than their cells (a
+    /// rewrite that only shrinks).
+    pub skipped_larger: u32,
     /// The leaf nets of the regions covered, ascending.
     pub leaf_nets: Vec<NetId>,
     /// The instances of the regions left as they are because their cover is their cells,
@@ -479,6 +484,35 @@ struct Wave<'a> {
     before: &'a sc_db::Design,
 }
 
+/// Whether the cover `c` of region `p` has less area than the cells it replaces, with the
+/// buffers of its feeds.
+fn shrinks(
+    w: &Wave<'_>,
+    p: &Prepared,
+    c: &RegionCover,
+    buffer: Option<sc_synth::RegionBuffer>,
+) -> bool {
+    let old = region_area(w.before, w.libs, &p.region.region.gates);
+    let feeds = f64::from(u32::try_from(c.feeds.len()).unwrap_or(u32::MAX));
+    let feed = buffer
+        .and_then(|b| w.libs.master(b.cell).area_um2)
+        .unwrap_or(0.0)
+        * feeds;
+    c.area + feed + super::scoped_hook::inflated(p.index) < old - 1e-9
+}
+
+/// The summed area of the cells of the gates `gates` of a region (one row per root, a cell with
+/// two outputs once), in um^2.
+fn region_area(d: &sc_db::Design, libs: &sc_db::LibSet, gates: &[(sc_bit::Lit, InstId)]) -> f64 {
+    let ids: BTreeSet<InstId> = gates.iter().map(|g| g.1).collect();
+    ids.into_iter()
+        .map(|i| match *d.insts.master.get(i.raw()) {
+            sc_db::MasterRef::LibCell(c) => libs.master(c).area_um2.unwrap_or(0.0),
+            sc_db::MasterRef::Module(_) => 0.0,
+        })
+        .sum()
+}
+
 /// The cells of the design `d` that have two outputs among `insts`.
 fn two_output_cells(d: &sc_db::Design, insts: impl Iterator<Item = InstId>) -> u32 {
     let Some(libs) = d.libs.as_deref() else {
@@ -543,6 +577,14 @@ fn run_wave(
                 .extend(p.region.region.gates.iter().map(|g| g.1));
             continue;
         }
+        // A rewrite that only shrinks never makes a region bigger: a cover with at least the
+        // area of the cells it replaces (and the buffers of its feeds) leaves the region as it
+        // is.
+        if w.rw.shrink_only() && !shrinks(w, p, c, buffer) {
+            report.skipped_larger += 1;
+            continue;
+        }
+        report.spliced += 1;
         kept.push((p, c));
     }
     let wave: Vec<&Prepared> = kept.iter().map(|k| k.0).collect();
@@ -859,6 +901,7 @@ pub(crate) fn plan(
         select,
         only: None,
         two_outputs: false,
+        shrink_only: false,
     };
     let rw: &dyn RegionRewrite = if crit { &critical } else { &area };
     rewrite_round(

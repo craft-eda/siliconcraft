@@ -11574,6 +11574,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "remap.area_remap.regions_kept"
+stage = "synth"
+label = "remap: area remap regions spliced"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.area_remap.regions_skipped"
+stage = "synth"
+label = "remap: area remap regions left as they were"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "remap.area_remap.created"
 stage = "synth"
 label = "remap: area remap gates made"

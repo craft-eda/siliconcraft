@@ -10,15 +10,17 @@
 //! bring to the target is timed so, unbuffered, at its real gain, also above the target: a net
 //! is an ideal tree only when its load is above `h` times the gain unit `C_max` of the largest
 //! cell of the sizing family of its driver (`ArcRec::family_cap_ff`; the cell's own `C_in`
-//! without a family; the driving cell of a port has no tree). Then the driver drives the root of an ideal buffer tree at
-//! gain `h`, and the tree adds `ceil(log_h(C / C_max)) - 1` stages of the reference buffer at
-//! gain `h`, each at the reference slew of its library; the output slew is the slew line of the
-//! reference buffer at `h`. This is the `ceil(log_h(C / C_in))` stages of logical effort
+//! without a family; the driving cell of a port has no tree). Then the driver drives the root
+//! of an ideal buffer tree at gain `h`, and the tree adds `ceil(log_h(C / C_max)) - 1` stages
+//! of the reference buffer at gain `h`, each at the reference slew of its library; the output
+//! slew is the slew line of the reference buffer at `h`. This is the `ceil(log_h(C / C_in))` stages of logical effort
 //! (I. Sutherland, B. Sproull, D. Harris, *Logical Effort*, Morgan Kaufmann, 1999) with the
-//! root as large as the family allows. The delay of a net never falls as its load rises: above
-//! the threshold a net costs at least the driver unbuffered at the threshold load, `fit(h *
-//! C_max / C_in)`, so no local move gains from the step between the two regimes. An arc without a fit reads its tables, as in
-//! estimate mode, and a fixed-delay library gives its delay.
+//! root as large as the family allows. The delay and the output slew of a net never fall as its
+//! load rises: above the threshold a net costs at least the driver unbuffered at the threshold
+//! load, `fit(h * C_max / C_in)`, and its slew is at least the slew of that driver, so no local
+//! move gains from the step between the two regimes and a path through the net never speeds up
+//! as its load grows. The price is a pessimistic slew for a large tree. An arc without a fit
+//! reads its tables, as in estimate mode, and a fixed-delay library gives its delay.
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
@@ -217,14 +219,27 @@ impl Gain {
                 // The driver of a family is not the root of the tree: above the threshold the
                 // net costs at least what the driver has unbuffered at the threshold load
                 // `target * family_cap_ff`, so the delay does not fall as the load rises.
-                let at_threshold = if a.family_cap_ff > a.from_cap_ff && a.from_cap_ff > 0.0 {
-                    fit.delay_ps(g.target * a.family_cap_ff / a.from_cap_ff, in_slew)
-                } else {
-                    0.0
-                };
+                // The slew follows the same rule: the larger of the stage slew and the slew of
+                // the driver at the threshold, so a path through the net does not speed up
+                // either.
+                let (at_threshold, slew_at_threshold) =
+                    if a.family_cap_ff > a.from_cap_ff && a.from_cap_ff > 0.0 {
+                        let gain_thr = g.target * a.family_cap_ff / a.from_cap_ff;
+                        let slew_thr = match slew {
+                            Some(line) => line.slew_ps(gain_thr),
+                            None => lookup_vars(
+                                a.slew[out.idx()].as_ref()?,
+                                &lib.data,
+                                delay_args(in_slew, g.target * a.family_cap_ff),
+                            ),
+                        };
+                        (fit.delay_ps(gain_thr, in_slew), slew_thr)
+                    } else {
+                        (0.0, 0.0)
+                    };
                 let r = super::finish(ArcOut {
                     delay: tree.max(at_threshold),
-                    slew: stage.slew_ps,
+                    slew: stage.slew_ps.max(slew_at_threshold),
                     clamped: false,
                     gain_clamped: false,
                 });
@@ -438,13 +453,34 @@ mod tests {
             let far = g.arc(&p, &a, 100.0, 400.0, out).unwrap();
             assert!(near(far.delay, 42.0 + 60.0), "{far:?}");
         }
-        // A sweep of the load never lowers the delay.
-        let mut last = 0.0;
+        // The output slew does not fall across the threshold either: the slew line of the
+        // driver at gain 16 is 39 ps, the stage slew 9 ps.
+        for out in Rf::ALL {
+            let below = g.arc(&p, &a, 100.0, 31.9, out).unwrap();
+            let above = g.arc(&p, &a, 100.0, 32.1, out).unwrap();
+            assert!(above.slew >= below.slew, "below {below:?}, above {above:?}");
+            assert!(near(above.slew, 7.0 + 32.0), "{above:?}");
+        }
+        // A sweep of the load never lowers the delay, the slew, or a path of two arcs: the
+        // driver and a downstream arc of the same cell at a fixed load, which reads the slew.
+        let (mut d_last, mut s_last, mut p_last) = (0.0, 0.0, 0.0);
         for k in 0..2000 {
             let load = f64::from(k) * 0.25;
-            let d = g.arc(&p, &a, 100.0, load, Rf::Rise).unwrap().delay;
-            assert!(d >= last, "load {load}: {d} after {last}");
-            last = d;
+            let r = g.arc(&p, &a, 100.0, load, Rf::Rise).unwrap();
+            let next = g.arc(&p, &a, r.slew, 8.0, Rf::Rise).unwrap();
+            let path = r.delay + next.delay;
+            assert!(
+                r.delay >= d_last,
+                "load {load}: delay {} after {d_last}",
+                r.delay
+            );
+            assert!(
+                r.slew >= s_last,
+                "load {load}: slew {} after {s_last}",
+                r.slew
+            );
+            assert!(path >= p_last, "load {load}: path {path} after {p_last}");
+            (d_last, s_last, p_last) = (r.delay, r.slew, path);
         }
     }
 

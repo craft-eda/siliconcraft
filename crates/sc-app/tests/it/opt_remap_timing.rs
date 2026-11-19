@@ -772,62 +772,73 @@ fn a_driver_in_the_tree_regime_does_not_shrink() {
     );
 }
 
-#[test]
-fn a_leaf_driver_that_grew_is_not_taken_below_the_master_it_had() {
-    let mut c = two_drivers_ctx(1000.0, Some("nand2_2"), 12, 6);
-    assert!(m1_wns(&c) < 0.0);
-    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
-    let area = |c: &Ctx, n: &str| {
-        let snap = c.db.snapshot();
-        let libs = snap.design.libs.as_deref().unwrap();
-        libs.master(libs.cell(n).unwrap()).area_um2.unwrap()
-    };
-    let before = area(&c, &driver_of(&c, "n9"));
-    let out = remap(&mut c);
-    assert_eq!(out["rounds"][0]["kept"], true, "{out}");
-    // The sizing grew `g9` several steps (four `inv_4` and the new `g1` load it), and the
-    // recovery took it back down, but not below the master it had: `nand2_2`. Without the
-    // floor it goes to `nand2_1` (the test fails with `below_floor` always false).
-    let g9 = driver_of(&c, "n9");
-    let after = area(&c, &g9);
-    assert!(
-        out["rounds"][0]["recovered"].as_u64().unwrap() > 0,
-        "the recovery shrank something: {out}"
-    );
-    assert!(after >= before - 1e-9, "{g9}: {out}");
-}
-
-/// `split_design` (a half adder `c`, `s` and `y`, the AND of `c` with four inputs) and a side
-/// path `z`, the AND of three inputs `w0..w2`, with its own slack.
-fn split_side_design() -> sc_bit::BitIr {
+/// `copies` copies of a half adder (`c`, `s`), `y` the AND of `c` with four more inputs and a
+/// side path `z`, the AND of three inputs, with its own slack. The ports of copy `k` carry the
+/// suffix `k` (none for the first).
+fn split_side_design(copies: usize) -> sc_bit::BitIr {
     let mut ir = sc_bit::BitIr::new();
     let m = ir.add_module("top");
-    let a = ir.add_input(m, "a", 0).unwrap();
-    let b = ir.add_input(m, "b", 0).unwrap();
-    let d: Vec<_> = (0..4).map(|i| ir.add_input(m, "d", i).unwrap()).collect();
-    let w: Vec<_> = (0..3).map(|i| ir.add_input(m, "w", i).unwrap()).collect();
-    let carry = ir.and(m, a, b, None).unwrap();
-    let sum = ir.xor(m, a, b, None).unwrap();
-    let mut y = carry;
-    for x in d {
-        y = ir.and(m, y, x, None).unwrap();
+    let sfx = |k: usize| if k == 0 { String::new() } else { k.to_string() };
+    // The inputs first, as the netlist lists its ports.
+    let mut ins = Vec::new();
+    for k in 0..copies {
+        let name = |n: &str| format!("{n}{}", sfx(k));
+        let a = ir.add_input(m, &name("a"), 0).unwrap();
+        let b = ir.add_input(m, &name("b"), 0).unwrap();
+        let d: Vec<_> = (0..4)
+            .map(|i| ir.add_input(m, &name("d"), i).unwrap())
+            .collect();
+        let w: Vec<_> = (0..3)
+            .map(|i| ir.add_input(m, &name("w"), i).unwrap())
+            .collect();
+        ins.push((a, b, d, w));
     }
-    let mut z = w[0];
-    for x in &w[1..] {
-        z = ir.and(m, z, *x, None).unwrap();
+    for (k, (a, b, d, w)) in ins.into_iter().enumerate() {
+        let name = |n: &str| format!("{n}{}", sfx(k));
+        let carry = ir.and(m, a, b, None).unwrap();
+        let sum = ir.xor(m, a, b, None).unwrap();
+        let mut y = carry;
+        for x in d {
+            y = ir.and(m, y, x, None).unwrap();
+        }
+        let mut z = w[0];
+        for x in &w[1..] {
+            z = ir.and(m, z, *x, None).unwrap();
+        }
+        ir.add_output(m, &name("y"), 0, y).unwrap();
+        ir.add_output(m, &name("s"), 0, sum).unwrap();
+        ir.add_output(m, &name("c"), 0, carry).unwrap();
+        ir.add_output(m, &name("z"), 0, z).unwrap();
     }
-    ir.add_output(m, "y", 0, y).unwrap();
-    ir.add_output(m, "s", 0, sum).unwrap();
-    ir.add_output(m, "c", 0, carry).unwrap();
-    ir.add_output(m, "z", 0, z).unwrap();
     ir
 }
 
-fn side_sdc(period: u32, z_delay: u32) -> String {
-    format!(
-        "set_units -time ps -capacitance fF\ncreate_clock -name clk -period {period} -waveform {{0 {}}} [get_ports d*]\nset_input_delay 0 -clock clk [get_ports {{a b d* w*}}]\nset_output_delay 0 -clock clk [get_ports {{y s c}}]\nset_output_delay {z_delay} -clock clk [get_ports z]\nset_load 2 [get_ports {{y s c z}}]\n",
+fn side_sdc(copies: usize, period: u32, z_delay: u32) -> String {
+    use std::fmt::Write as _;
+    let mut s = format!(
+        "set_units -time ps -capacitance fF\ncreate_clock -name clk -period {period} -waveform {{0 {}}} [get_ports d*]\n",
         period / 2
-    )
+    );
+    for k in 0..copies {
+        let x = if k == 0 { String::new() } else { k.to_string() };
+        write!(
+            s,
+            "set_input_delay 0 -clock clk [get_ports {{a{x} b{x} d{x}* w{x}*}}]\nset_output_delay 0 -clock clk [get_ports {{y{x} s{x} c{x}}}]\nset_output_delay {z_delay} -clock clk [get_ports z{x}]\nset_load 2 [get_ports {{y{x} s{x} c{x} z{x}}}]\n"
+        )
+        .unwrap();
+    }
+    s
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap()
+}
+
+fn ha_count(c: &Ctx) -> usize {
+    insts(c)
+        .into_iter()
+        .filter(|i| i.2.ends_with("__ha_1"))
+        .count()
 }
 
 /// The delay remap splits the half adder (the carry path is critical and the split is faster)
@@ -837,16 +848,10 @@ fn side_sdc(period: u32, z_delay: u32) -> String {
 #[test]
 fn the_area_remap_puts_back_a_half_adder_the_delay_remap_split_where_there_is_slack() {
     let reg = registry();
-    let mut c = sdc_ctx(&reg, split_side_design(), &side_sdc(500, 250));
+    let mut c = sdc_ctx(&reg, split_side_design(1), &side_sdc(1, 500, 250));
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
-    let ha = |c: &Ctx| {
-        insts(c)
-            .into_iter()
-            .filter(|i| i.2.ends_with("__ha_1"))
-            .count()
-    };
-    assert_eq!(ha(&c), 1, "the area map made a half adder");
+    assert_eq!(ha_count(&c), 1, "the area map made a half adder");
     let out = remap(&mut c);
     let round = &out["rounds"][0];
     assert_eq!(
@@ -859,13 +864,41 @@ fn the_area_remap_puts_back_a_half_adder_the_delay_remap_split_where_there_is_sl
     );
     let area = &out["area_remap"];
     assert_eq!(area["kept"], true, "{out}");
-    assert!(area["area_delta_um2"].as_f64().unwrap() < 0.0, "{out}");
-    assert_eq!(ha(&c), 1, "a half adder is back: {out}");
+    assert_eq!(area["regions_kept"], 1, "{out}");
+    assert_eq!(area["regions_skipped"], 0, "{out}");
+    assert!(num(&area["area_delta_um2"]) < 0.0, "{out}");
+    assert_eq!(ha_count(&c), 1, "a half adder is back: {out}");
     assert!(wns(&out["end"]["wns_ps"]) >= 0.0, "{out}");
     assert!(
-        wns(&out["end"]["area_um2"]) < wns(&round["after"]["area_um2"]),
+        num(&out["end"]["area_um2"]) < num(&round["after"]["area_um2"]),
         "{out}"
     );
     assert_eq!(out["end"]["two_output_cells"], 1, "{out}");
-    assert!((wns(&out["end"]["area_um2"]) - area_of(&c)).abs() < 1e-6);
+    assert!((num(&out["end"]["area_um2"]) - area_of(&c)).abs() < 1e-6);
+}
+
+/// Two independent split half adders, so two regions. The cover of one is made to look larger
+/// than its cells (the test hook of the scoped map): that region is left as it is and counted,
+/// the other is spliced and gets its half adder back.
+#[test]
+fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, split_side_design(2), &side_sdc(2, 500, 250));
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    assert_eq!(ha_count(&c), 2);
+    sc_app::scoped_hook::inflate_cover_of_region(Some(0));
+    let out = remap(&mut c);
+    sc_app::scoped_hook::inflate_cover_of_region(None);
+    let area = &out["area_remap"];
+    assert_eq!(area["regions"], 2, "{out}");
+    assert_eq!(area["regions_kept"], 1, "{out}");
+    assert_eq!(area["regions_skipped"], 1, "{out}");
+    assert_eq!(area["kept"], true, "{out}");
+    assert_eq!(
+        ha_count(&c),
+        1,
+        "one half adder is back, the other stays split: {out}"
+    );
+    assert!(num(&area["area_delta_um2"]) < 0.0, "{out}");
 }

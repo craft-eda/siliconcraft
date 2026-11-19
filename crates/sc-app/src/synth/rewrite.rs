@@ -48,6 +48,11 @@ pub(crate) trait RegionRewrite: Sync {
     fn siblings(&self) -> bool {
         false
     }
+    /// Whether a region whose cover is not smaller than its cells is left as it is (a rewrite
+    /// for area never makes a region bigger).
+    fn shrink_only(&self) -> bool {
+        false
+    }
     /// The cover of one region.
     ///
     /// # Errors
@@ -184,15 +189,18 @@ impl RegionRewrite for CriticalRemap<'_> {
 }
 
 /// The area recovery: the gates the selector leaves out (the ones in `only` when given), halo
-/// 0, no sizing. With `two_outputs` the cells with two outputs are seeds too and `run.groups`
-/// lets the cover put them back; the two roots of such a cell are two rows of one instance,
-/// so they are seeded together and a region holds both or neither (the splice deletes the cell
-/// once). Without it a cell with two outputs is never taken.
+/// 0, no sizing. With `shrink_only` a region whose cover is not smaller than its cells is left as it is. With
+/// `two_outputs` the cells with two outputs are seeds too and `run.groups` lets the cover put
+/// them back. The seeds are instances: a cell with two outputs is one gate, so it is one seed
+/// and a region takes it whole (the splice deletes it once). Without it a cell with two
+/// outputs is never taken.
 pub(crate) struct AreaRemap<'a> {
     pub run: RegionRun<'a>,
     pub select: Selector,
     pub only: Option<&'a BTreeSet<InstId>>,
     pub two_outputs: bool,
+    /// Whether a region whose cover is not smaller than its cells is left as it is.
+    pub shrink_only: bool,
 }
 
 impl RegionRewrite for AreaRemap<'_> {
@@ -230,6 +238,10 @@ impl RegionRewrite for AreaRemap<'_> {
 
     fn siblings(&self) -> bool {
         self.two_outputs
+    }
+
+    fn shrink_only(&self) -> bool {
+        self.shrink_only
     }
 
     fn rewrite(
@@ -774,22 +786,20 @@ pub(crate) mod tests {
         let (db, u1, _u2) = chain(0);
         let snap = db.snapshot();
         let view = NetView::new(&snap.design);
-        let sizes = Sizes::new(libs, |_| false);
         let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
         let cin = |n: &str| gain_cin(libs, cell(n));
         let d = &snap.design;
         // `u1` is a `nand2_1`; the largest cell of its family is `nand2_8`. The net of `u1` has
         // the pin of `u2` and the port load.
+        let (mut packed, _) = sc_timing::delay::PackedLib::build(libs).unwrap();
+        packed.set_family_caps(libs);
         let at = |port_ff: f64, target: f64| {
             let rv = RoundView {
                 nets: &view,
                 port_load: &move |_| Ok(port_ff),
             };
-            let unit = |c: LibCellId| {
-                let largest = sizes.larger(c).last().unwrap_or(c);
-                gain_cin(libs, c).max(gain_cin(libs, largest))
-            };
-            in_tree_regime(d, &rv, &unit, u1, target).unwrap()
+            // The timer's own unit: the packed library with its family caps.
+            in_tree_regime(d, &rv, &|c| packed.tree_unit_ff(c), u1, target).unwrap()
         };
         let max = cin("nand2_8");
         assert!(max > cin("nand2_1"));
