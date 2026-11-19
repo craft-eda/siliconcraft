@@ -46,6 +46,10 @@ pub(crate) enum RefKind {
     /// The synthesis stage of the pinned OpenROAD-flow-scripts (`SC_ORFS`), run as ORFS runs it
     /// (`abc_speed.script`, the platform constraint file of ABC).
     Orfs,
+    /// The Yosys steps of `bench/reference/synth.ys` up to the `abc` call, then
+    /// `abc -D <period> -script <file>`, the file being `abc_speed.script` of the pinned ORFS
+    /// flow scripts with `-D <period>` on `&nf`, `upsize` and `dnsize`.
+    AbcSpeed,
 }
 
 impl RefKind {
@@ -54,6 +58,7 @@ impl RefKind {
         let c = match self {
             RefKind::Yosys => CAVEATS,
             RefKind::Orfs => ORFS_CAVEATS,
+            RefKind::AbcSpeed => ABC_SPEED_CAVEATS,
         };
         c.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -67,6 +72,7 @@ impl RefKind {
                 format!("ORFS synthesis (stage 1_synth, abc_speed.script) of {pin}")
             }
             (RefKind::Orfs, None) => "ORFS synthesis (stage 1_synth, abc_speed.script)".to_owned(),
+            (RefKind::AbcSpeed, _) => ABC_SPEED_LABEL.to_owned(),
         }
     }
 }
@@ -97,6 +103,32 @@ set_driving_cell and set_load as in the constraint file of abc in the reference 
 OpenSTA on both netlists; the critical path is the longest setup path by delay (launch edge to \
 endpoint) over the 20000 least-slack paths of each path group, so a half-cycle path of a clock \
 gate latch does not stand for the design";
+
+/// The label of the ABC speed reference. It is not the ORFS flow: only the ABC script is from it.
+const ABC_SPEED_LABEL: &str = "ABC speed script with the target period (bench/reference/synth.ys, abc -D period -script abc_speed.script with -D)";
+
+/// The differences of ours and the ABC speed reference that the ratios do not show.
+const ABC_SPEED_CAVEATS: &[&str] = &[
+    "The reference runs the Yosys steps of bench/reference/synth.ys unchanged, then `abc -D \
+     <period> -constr <file> -liberty <lib> -script <file>`. The script file is \
+     flow/scripts/abc_speed.script of the pinned OpenROAD-flow-scripts (SC_ORFS), with `-D \
+     <period>` (picoseconds, the target of the point) added to every `&nf`, `upsize` and `dnsize` \
+     command (`&nf -h`, `upsize -h` and `dnsize -h` of the pinned yosys-abc give the flag); the \
+     other lines are as in the source. Yosys fills {D} only in its own default scripts, so the \
+     number is written into the file for each run. It is not the ORFS synthesis stage: the \
+     Yosys steps, the constraint file of ABC and the flow around it are those of the Yosys \
+     reference.",
+    "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, \
+     fanout-of-4 load) and the reference script under its own constraint file (driving cell and \
+     load of the library entry); both netlists are timed under the second, with io delays 0.",
+    "abc_speed.script ends in `buffer -c; upsize -c; dnsize -c`, so ABC buffers and sizes the \
+     reference netlist; ours has the buffer trees of opt.buffer and the copies of modules. The \
+     area of both counts every module instance. The reference has no mapped netlist before \
+     buffering (`map_netlist` is absent): that run cuts the default ABC script, not this one.",
+    "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the \
+     equivalence check and the timing steps are not in it); the reference is the wall time of one \
+     Yosys process (single threaded apart from ABC).",
+];
 
 /// The differences of ours and the ORFS synthesis that the ratios do not show.
 const ORFS_CAVEATS: &[&str] = &[
@@ -806,10 +838,11 @@ fn cached_reference(
         let (mut side, netlist, pre) = reference_side(env, v, dir, view, target_ps)?;
         judge.measure(&mut side, &netlist, dir);
         match pre {
-            Ok(pre) => record_map_netlist(&mut side, &pre, &judge.areas),
-            Err(e) => side
+            Some(Ok(pre)) => record_map_netlist(&mut side, &pre, &judge.areas),
+            Some(Err(e)) => side
                 .failed
                 .push(format!("mapped netlist before buffering: {e:#}")),
+            None => {}
         }
         Ok((side, read(&netlist)?))
     };
@@ -869,36 +902,50 @@ fn reference_key(
     let abc = env.yosys.with_file_name("yosys-abc");
     let sdc = read(&judge.sdc)?;
     let judged = judge_text(&sdc, &v.top, &cache::pin(&env.opensta), view);
+    let mut tools = format!("{} {}", cache::pin(&env.yosys), cache::pin(&abc));
+    // The script text of the key: for the Yosys reference the script and the same cut after the
+    // mapping (a function of the script and of the code that cuts it); for the ABC speed
+    // reference the script with its `-script` call and the edited ABC script, which holds the
+    // period.
+    let script_text = if env.o.reference == RefKind::AbcSpeed {
+        let abc_script = speed_script(target_ps)?;
+        tools = format!("abc-speed {tools} {}", cache::pin(&orfs_dir()?));
+        format!(
+            "{}\n{abc_script}",
+            crate::ref_synth::with_abc_script_file(&p.script, &dir.join("abc_speed.script"))?
+        )
+    } else {
+        format!(
+            "{}\n{}",
+            p.script,
+            crate::ref_synth::before_buffering(&p.script)?
+        )
+    };
     Ok(cache::Key {
         design: v.id.clone(),
         target_ps,
-        yosys: format!("{} {}", cache::pin(&env.yosys), cache::pin(&abc)),
-        // The script cut after the mapping is part of the key: it is a function of the script and
-        // of the code that cuts it.
-        script: cache::script_hash(
-            &format!(
-                "{}\n{}",
-                p.script,
-                crate::ref_synth::before_buffering(&p.script)?
-            ),
-            &p.constr,
-            &read_files(&p),
-            env.root,
-            dir,
-        )?,
+        yosys: tools,
+        script: cache::script_hash(&script_text, &p.constr, &read_files(&p), env.root, dir)?,
         liberty: cache::files_hash(&libs)?,
         judge: crate::place_eval::sha256_hex(judged.as_bytes()),
     })
 }
 
-/// The reference side: the script of Yosys, with the macros renamed to their view.
+/// The edited `abc_speed.script` of the pinned ORFS flow scripts at `target_ps`.
+fn speed_script(target_ps: u64) -> Result<String> {
+    let file = orfs_dir()?.join(crate::ref_synth::ORFS_ABC_SCRIPT);
+    crate::ref_synth::abc_speed_script(&read(&file)?, target_ps)
+}
+
+/// The reference side: the script of Yosys, with the macros renamed to their view. The third
+/// part is the run with the `abc` call cut after the mapping; the ABC speed reference has none.
 fn reference_side(
     env: &Env,
     v: &Variant,
     dir: &Path,
     view: Option<&str>,
     target_ps: u64,
-) -> Result<(Side, PathBuf, Result<PathBuf>)> {
+) -> Result<(Side, PathBuf, Option<Result<PathBuf>>)> {
     std::fs::create_dir_all(dir)?;
     let raw = dir.join("netlist-yosys.v");
     #[allow(
@@ -907,9 +954,23 @@ fn reference_side(
     )]
     let start = std::time::Instant::now();
     let cfg = cfg_at(env, &v.id, target_ps)?;
-    crate::ref_synth::run_script(
-        env.root, &env.yosys, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
-    )?;
+    let speed = env.o.reference == RefKind::AbcSpeed;
+    if speed {
+        crate::ref_synth::run_with_abc_script(
+            env.root,
+            &env.yosys,
+            &cfg,
+            &v.id,
+            &env.hd,
+            dir,
+            &raw,
+            &speed_script(target_ps)?,
+        )?;
+    } else {
+        crate::ref_synth::run_script(
+            env.root, &env.yosys, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
+        )?;
+    }
     let wall = start.elapsed().as_secs_f64();
     // The same script with the `abc` call cut after the mapping, in its own folder; the wall time
     // above is the full script only.
@@ -927,14 +988,16 @@ fn reference_side(
     };
     let netlist = renamed(&raw, dir.join("netlist.v"))?;
     // A failure of the second run leaves the final figures; the caller reports the missing one.
-    let pre = (|| -> Result<PathBuf> {
-        std::fs::create_dir_all(&pre_dir)?;
-        crate::ref_synth::run_before_buffering(
-            env.root, &env.yosys, &cfg, &v.id, &env.hd, &pre_dir, &pre_raw,
-        )?;
-        renamed(&pre_raw, pre_dir.join("netlist.v"))
-    })()
-    .context("the run of the script cut after the mapping, before buffering");
+    let pre = (!speed).then(|| {
+        (|| -> Result<PathBuf> {
+            std::fs::create_dir_all(&pre_dir)?;
+            crate::ref_synth::run_before_buffering(
+                env.root, &env.yosys, &cfg, &v.id, &env.hd, &pre_dir, &pre_raw,
+            )?;
+            renamed(&pre_raw, pre_dir.join("netlist.v"))
+        })()
+        .context("the run of the script cut after the mapping, before buffering")
+    });
     Ok((
         Side {
             wall_s: Some(wall),
@@ -1238,7 +1301,9 @@ fn point_sides(
     let rdir = dir.join("reference");
     let mut reference = Side::default();
     let got = match env.o.reference {
-        RefKind::Yosys => cached_reference(env, v, judge, &rdir, view, target_ps),
+        RefKind::Yosys | RefKind::AbcSpeed => {
+            cached_reference(env, v, judge, &rdir, view, target_ps)
+        }
         RefKind::Orfs => cached_orfs_reference(env, v, judge, &rdir, target_ps),
     };
     match got {
@@ -1394,6 +1459,11 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     let orfs = match o.reference {
         RefKind::Orfs => Some(cache::pin(&orfs_dir()?)),
         RefKind::Yosys => None,
+        RefKind::AbcSpeed => {
+            // The script is read from the pinned flow scripts; a missing SC_ORFS is an error now.
+            orfs_dir()?;
+            None
+        }
     };
     if o.reference == RefKind::Orfs && o.sweep.is_some() {
         bail!(
@@ -1774,6 +1844,44 @@ mod tests {
         let l = RefKind::Orfs.label(Some("/nix/store/abc-source"));
         assert!(l.contains("/nix/store/abc-source"), "{l}");
         assert!(!RefKind::Yosys.label(None).contains("ORFS"));
+    }
+
+    #[test]
+    fn the_abc_speed_reference_has_its_own_label_and_caveats() {
+        let l = RefKind::AbcSpeed.label(None);
+        assert!(l.contains("ABC speed script with the target period"), "{l}");
+        assert!(!l.contains("ORFS") && !l.contains("Yosys+ABC"), "{l}");
+        assert_ne!(l, RefKind::Yosys.label(None));
+        assert_ne!(l, RefKind::Orfs.label(None));
+        let c = RefKind::AbcSpeed.caveats().join("\n");
+        for must in [
+            "abc_speed.script",
+            "&nf",
+            "upsize",
+            "dnsize",
+            "{D}",
+            "not the ORFS synthesis stage",
+        ] {
+            assert!(c.contains(must), "{must}");
+        }
+        assert_ne!(RefKind::AbcSpeed.caveats(), RefKind::Yosys.caveats());
+    }
+
+    #[test]
+    fn the_abc_speed_key_covers_the_script_text_and_the_period() {
+        let dir = Path::new("/run/d");
+        let root = Path::new("/root");
+        let src = "&nf\nupsize\ndnsize\n";
+        let hash = |abc: &str| {
+            cache::script_hash(&format!("abc -D 5000\n{abc}"), "c", &[], root, dir).unwrap()
+        };
+        let a = crate::ref_synth::abc_speed_script(src, 5000).unwrap();
+        let b = crate::ref_synth::abc_speed_script(src, 4500).unwrap();
+        let c =
+            crate::ref_synth::abc_speed_script(&src.replace("dnsize", "dnsize -c"), 5000).unwrap();
+        assert_eq!(hash(&a), hash(&a));
+        assert_ne!(hash(&a), hash(&b), "the period");
+        assert_ne!(hash(&a), hash(&c), "the script text");
     }
 
     #[test]

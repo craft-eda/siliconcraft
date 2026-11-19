@@ -712,6 +712,102 @@ pub(crate) fn run_before_buffering(
     Ok(())
 }
 
+/// The ABC script of the ORFS synthesis stage, relative to the flow scripts (`SC_ORFS`).
+pub(crate) const ORFS_ABC_SCRIPT: &str = "flow/scripts/abc_speed.script";
+
+/// The ABC commands of `abc_speed.script` that take a delay target, with the flag that gives it
+/// (`&nf -h`, `upsize -h`, `dnsize -h` of the pinned `yosys-abc`: `-D <num>`, picoseconds). The
+/// command is matched as the whole first word of a line.
+const SPEED_D: [&str; 3] = ["&nf", "upsize", "dnsize"];
+
+/// The script file of `abc -script` for the ABC speed reference: the text of `abc_speed.script`
+/// of the ORFS flow scripts with `-D <period_ps>` added to every `&nf`, `upsize` and `dnsize`
+/// command, and a header that names the source and the edit. Yosys replaces `{D}` only in its own
+/// default scripts, not in a script file, so the number is written in. Everything else stays.
+///
+/// # Errors
+/// The text has no `&nf`, `upsize` or `dnsize` command, or one has a `-D` already.
+pub(crate) fn abc_speed_script(orfs_text: &str, period_ps: u64) -> Result<String> {
+    let mut out = format!(
+        "# abc_speed.script of the OpenROAD-flow-scripts pinned by SC_ORFS ({ORFS_ABC_SCRIPT}),\n\
+         # with the delay target of the run added: `-D {period_ps}` (picoseconds) on every &nf,\n\
+         # upsize and dnsize command. No other line is changed.\n"
+    );
+    let mut seen = [0usize; 3];
+    for line in orfs_text.lines() {
+        let mut words = line.split_whitespace();
+        let first = words.next();
+        match first.and_then(|w| SPEED_D.iter().position(|c| *c == w)) {
+            Some(i) => {
+                if line.split_whitespace().any(|w| w == "-D") {
+                    bail!("{ORFS_ABC_SCRIPT}: `{line}` has a -D already");
+                }
+                seen[i] += 1;
+                out.push_str(&format!("{} -D {period_ps}", SPEED_D[i]));
+                for w in words {
+                    out.push(' ');
+                    out.push_str(w);
+                }
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    for (c, n) in SPEED_D.iter().zip(seen) {
+        if n == 0 {
+            bail!("{ORFS_ABC_SCRIPT}: no `{c}` command to give a delay target");
+        }
+    }
+    Ok(out)
+}
+
+/// The script `script` (the filled reference script) with `-script <file>` on its one `abc` call.
+///
+/// # Errors
+/// The script has not exactly one `abc` call, or the call has `-script`.
+pub(crate) fn with_abc_script_file(script: &str, file: &Path) -> Result<String> {
+    let mut found = 0;
+    let mut text = String::new();
+    for line in script.lines() {
+        if line.split_whitespace().next() == Some("abc") {
+            found += 1;
+            if line.split_whitespace().any(|w| w == "-script") {
+                bail!("the abc call has -script already: `{line}`");
+            }
+            text.push_str(line.trim_end());
+            text.push_str(&format!(" -script {}", file.display()));
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    if found != 1 {
+        bail!("the script has {found} abc calls, expected one");
+    }
+    Ok(text)
+}
+
+/// Runs the reference script for design `name` with `abc -script` set to `abc_script` (written to
+/// `dir/abc_speed.script`), writing the netlist to `out`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_abc_script(
+    root: &Path,
+    bin: &Path,
+    cfg: &Config,
+    name: &str,
+    lib_root: &Path,
+    dir: &Path,
+    out: &Path,
+    abc_script: &str,
+) -> Result<()> {
+    let p = prepare_script(root, cfg, name, SCRIPT, lib_root, dir, out)?;
+    let file = dir.join("abc_speed.script");
+    std::fs::write(&file, abc_script)?;
+    std::fs::write(&p.script_file, with_abc_script_file(&p.script, &file)?)?;
+    yosys(bin, &["-q", "-s", &p.script_file.display().to_string()])?;
+    Ok(())
+}
+
 /// Synthesises `design` into `out` and returns the cell count and the area of the netlist.
 pub(crate) fn synthesise(
     root: &Path,
@@ -961,6 +1057,67 @@ mod tests {
                 golden_map: Path::new("/m.v"),
             },
         )
+    }
+
+    /// The shape of `abc_speed.script` of the pinned flow scripts, shortened.
+    const SPEED: &str = "&get -n\n&st\n&dch\n&nf\n&st\n&syn2\n&if -g -K 6\n&nf\n&put\nbuffer -c\ntopo\nstime -c\nupsize -c\ndnsize -c\n";
+
+    #[test]
+    fn the_speed_script_has_the_period_on_nf_upsize_and_dnsize_only() {
+        let t = abc_speed_script(SPEED, 4321).unwrap();
+        let body: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            body,
+            [
+                "&get -n",
+                "&st",
+                "&dch",
+                "&nf -D 4321",
+                "&st",
+                "&syn2",
+                "&if -g -K 6",
+                "&nf -D 4321",
+                "&put",
+                "buffer -c",
+                "topo",
+                "stime -c",
+                "upsize -D 4321 -c",
+                "dnsize -D 4321 -c",
+            ]
+        );
+        // The header names the source and the edit.
+        let head = t.lines().next().unwrap();
+        assert!(
+            head.starts_with("# abc_speed.script of the OpenROAD-flow-scripts"),
+            "{head}"
+        );
+        assert!(t.contains("-D 4321"), "{t}");
+        assert_ne!(t, abc_speed_script(SPEED, 4000).unwrap());
+    }
+
+    #[test]
+    fn the_speed_script_refuses_a_missing_command_and_a_delay_target_already_there() {
+        let e = abc_speed_script("&nf\nupsize -c\n", 1000)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no `dnsize` command"), "{e}");
+        let e = abc_speed_script("&nf -D 5\nupsize\ndnsize\n", 1000)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("has a -D already"), "{e}");
+    }
+
+    #[test]
+    fn the_script_file_goes_on_the_one_abc_call() {
+        let full = filled(include_str!("../../bench/reference/synth.ys")).unwrap();
+        let t = with_abc_script_file(&full, Path::new("/d/abc_speed.script")).unwrap();
+        let abc = t.lines().find(|l| l.starts_with("abc ")).unwrap();
+        assert!(abc.contains(" -D "), "{abc}");
+        assert!(abc.ends_with(" -script /d/abc_speed.script"), "{abc}");
+        let lines = |t: &str| t.lines().filter(|l| !l.starts_with("abc ")).count();
+        assert_eq!(lines(&t), lines(&full));
+        assert!(with_abc_script_file("read_liberty x\n", Path::new("/f")).is_err());
+        assert!(with_abc_script_file(&t, Path::new("/f")).is_err());
     }
 
     #[test]

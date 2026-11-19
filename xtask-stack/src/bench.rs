@@ -422,7 +422,9 @@ pub enum Suite {
         /// The synthesis that ours is compared with: `yosys` (the script
         /// `bench/reference/synth.ys`) or `orfs` (the synthesis stage of the pinned
         /// OpenROAD-flow-scripts, `1_synth`, judged by the same timer, constraint text and
-        /// period). The default is `yosys`.
+        /// period) or `abc-speed` (the Yosys script with `abc -script` of the `abc_speed.script`
+        /// of the pinned flow scripts, `-D <period>` added to `&nf`, `upsize` and `dnsize`).
+        /// The default is `yosys`.
         #[arg(long, value_enum, default_value = "yosys")]
         reference: crate::synth_compare::RefKind,
         /// Wall time limit of the ORFS synthesis stage in seconds (`--reference orfs`); the

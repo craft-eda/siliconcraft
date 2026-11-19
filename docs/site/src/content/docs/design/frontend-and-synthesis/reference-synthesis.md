@@ -84,6 +84,16 @@ Where the entries come from:
 - **dont_use list.** The 36 cells of `DONT_USE_CELLS` in `flow/platforms/sky130hd/config.mk` of `The-OpenROAD-Project/OpenROAD-flow-scripts`, commit `64939f3717ad7c694199ba04cb98924b98022868` (the probe cells and the multi-power-domain `lpflow` cells), copied exactly into `bench/reference/synth.toml`. The tie cell `sky130_fd_sc_hd__conb_1` with pins `HI` and `LO` is the `TIEHI_CELL_AND_PORT` and `TIELO_CELL_AND_PORT` of the same file.
 - **Driving cell and output load** (`sky130_fd_sc_hd__buf_2`, 10 fF): `proposed` placeholders. The SDCs of the pinned designs state the same values. The same file sets `ABC_DRIVER_CELL = sky130_fd_sc_hd__buf_1` and `ABC_LOAD_IN_FF = 5` for its own ABC call; they are not adopted.
 
+### The ABC speed reference
+
+`bench synth-compare --reference abc-speed` runs the same Yosys steps as the Yosys reference (`bench/reference/synth.ys` up to the `abc` call), then `abc -D <period> -constr <file> -liberty <lib> -script <file>`. The script file is `flow/scripts/abc_speed.script` of the pinned OpenROAD-flow-scripts (`SC_ORFS`), with `-D <period>` (picoseconds, the target of the point) added to every `&nf`, `upsize` and `dnsize` command; `&nf -h`, `upsize -h` and `dnsize -h` of the pinned `yosys-abc` give the flag. No other line changes. It is the ORFS ABC script with a delay target, not the ORFS synthesis stage, and its label says so.
+
+- **The period is written in.** Yosys fills `{D}` only in its own default scripts (`help abc`), not in a script file, so each run writes the file with the number filled in. The file starts with a header that names the source and the edit.
+- **It sweeps.** Each point of `--sweep` has its own period, so the script text differs per point.
+- **Cache.** The key is the one of the Yosys reference, with the filled Yosys script (its `-script` call) and the text of the edited ABC script (which holds the period) in the script hash, and the `SC_ORFS` store path in the tool field.
+- **No mapped netlist before buffering.** That second run cuts the default ABC script, so the side has no `map_netlist`.
+- **Judge.** The same timer, constraint text and Liberty area as the other references.
+
 ### The ORFS reference
 
 `bench synth-compare --reference orfs` replaces the Yosys script by the synthesis stage of the pinned OpenROAD-flow-scripts (`SC_ORFS`, read unmodified): the stage `1_synth` of the same run that `bench corpus pnr --flow orfs` makes, stopped after that stage, from the same RTL, Slang options and constraint text. Our flow and this reference are judged by the same OpenSTA run (no wires, one constraint text, the design period, Liberty area), so the numbers compare like with like.
