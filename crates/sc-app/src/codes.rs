@@ -1625,6 +1625,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_timing::CODES],
         },
         CrateCodes {
+            krate: "sc-power",
+            about: "The power analysis (`PWR`).",
+            codes: &[sc_power::CODES],
+        },
+        CrateCodes {
             krate: "sc-frontend",
             about: "The RTL frontend (`RTL`).",
             codes: &[sc_frontend::CODES],

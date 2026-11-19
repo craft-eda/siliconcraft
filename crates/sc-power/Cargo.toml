@@ -1,0 +1,27 @@
+[package]
+autotests = false
+name = "sc-power"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+sc-kernel = { path = "../sc-kernel" }
+sc-timing = { path = "../sc-timing" }
+
+[dev-dependencies]
+sc-io = { path = "../sc-io" }
+sc-libbuild = { path = "../sc-libbuild" }
+sc-testdata = { path = "../sc-testdata" }
+sc-verilog = { path = "../sc-verilog" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

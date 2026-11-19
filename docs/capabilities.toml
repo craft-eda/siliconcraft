@@ -1541,9 +1541,9 @@ guide = "power/power-analysis#activity"
 name = "Activity propagation (user, vectors, defaults)"
 need = "Switching activity; propagate switching activity by simulation until it converges, with effort levels"
 reference = "OpenSTA (static propagation, SAIF)"
-status = "planned"
+status = "in-progress"
 issues = [207]
-note = "Expected impact: medium to high. Published source: Burch et al. 1993; Najm 1994 (matches)."
+note = "Activity of every net from the input defaults, the clocks, the cell functions, registers, latches and clock gates, for independent inputs; user values by net through the library interface of sc-power. No command and no vector input yet. Published sources: Najm 1993, Ghosh et al. 1992"
 
 [[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"

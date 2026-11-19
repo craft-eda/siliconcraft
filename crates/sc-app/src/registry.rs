@@ -159,6 +159,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WireKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, HfnKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, sc_power::PowerKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptBufferKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptRepairTimingKnobs::defs());

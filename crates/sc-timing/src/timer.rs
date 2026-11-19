@@ -2020,6 +2020,13 @@ impl Timer {
         self.info[v.0 as usize].kind
     }
 
+    /// What vertex `v` is in the library: the kind of pin, the library cell of the cell it
+    /// belongs to and its position in that cell. A spare slot has no cell.
+    #[must_use]
+    pub fn vertex_info(&self, v: VertexId) -> crate::prop::VInfo {
+        self.info[v.0 as usize]
+    }
+
     /// The location of the pin of vertex `v` in DBU at the positions of `placement`, if it has
     /// one. The timer keeps no position.
     #[must_use]

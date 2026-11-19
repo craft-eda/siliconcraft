@@ -2829,3 +2829,33 @@ pages = "257-271"
 year = 1999
 doi = "10.1109/4235.797969"
 note = "The hypervolume of a front against a reference point."
+
+# Power
+
+[najm-transition-density]
+uncited = true
+authors = ["F. N. Najm"]
+title = "Transition density: a new measure of activity in digital circuits"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "12(2)"
+pages = "310-323"
+year = 1993
+doi = "10.1109/43.205010"
+note = "The transition density of a Boolean function: the sum over the inputs of the probability of the Boolean difference times the density of the input, for independent inputs."
+
+[ghosh-switching-activity]
+uncited = true
+authors = ["Abhijit Ghosh", "Srinivas Devadas", "Kurt Keutzer", "Jacob White"]
+title = "Estimation of average switching activity in combinational and sequential circuits"
+venue = "29th ACM/IEEE Design Automation Conference"
+pages = "253-259"
+year = 1992
+doi = "10.1109/DAC.1992.227826"
+note = "Switching rates of flip-flop outputs in sequential circuits under random input sequences."
+
+[opensta-commands]
+uncited = true
+title = "OpenSTA commands: set_power_activity and report_power"
+publisher = "OpenSTA documentation"
+url = "https://github.com/parallaxsw/OpenSTA/blob/b3e1b3989809e1c70f265a9e7be33438c3ebf8bf/doc/Commands.md"
+note = "Commit b3e1b3989809e1c70f265a9e7be33438c3ebf8bf: the default input activity of 0.1 transitions per minimum clock period and the default input duty of 0.5."

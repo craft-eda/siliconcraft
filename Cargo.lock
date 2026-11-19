@@ -4863,6 +4863,7 @@ dependencies = [
  "sc-opt",
  "sc-pins",
  "sc-place",
+ "sc-power",
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",
@@ -5371,6 +5372,21 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+]
+
+[[package]]
+name = "sc-power"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
+ "sc-testdata",
+ "sc-timing",
+ "sc-verilog",
 ]
 
 [[package]]

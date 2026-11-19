@@ -72,6 +72,7 @@ sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-liberty = { path = "../sc-liberty" }
 sc-opt = { path = "../sc-opt" }
+sc-power = { path = "../sc-power" }
 sc-sat = { path = "../sc-sat" }
 sc-spef = { path = "../sc-spef" }
 sc-tiles = { path = "../sc-tiles" }
