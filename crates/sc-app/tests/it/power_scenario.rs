@@ -115,7 +115,7 @@ fn the_scenario_parameter_picks_one_scenario() {
     assert_eq!(list[0]["groups"], all["scenarios"][1]["groups"]);
     // An unknown name lists both.
     let e = run(&reg, "power.report", &mut ctx, json!({"scenario": "none"})).unwrap_err();
-    assert_eq!(e.code().as_str(), "APP1439");
+    assert_eq!(e.code().as_str(), "APP1441");
     assert!(
         e.message.contains("the design has: fast, slow"),
         "{}",

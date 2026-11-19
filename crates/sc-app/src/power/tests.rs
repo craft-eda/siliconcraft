@@ -161,7 +161,7 @@ fn unknown_scenario_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
     let e = run(&reg, "power.report", &mut ctx, json!({"scenario": "nope"})).unwrap_err();
-    assert_eq!(e.code().as_str(), "APP1439");
+    assert_eq!(e.code().as_str(), "APP1441");
     assert!(e.message.contains("`nope`"), "{}", e.message);
     assert!(
         e.message.contains("the design has: default"),

@@ -297,7 +297,7 @@ pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// `power.report` names a scenario the design does not have.
-pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1439");
+pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
 pub const POWER_NETS_OUT: Code = Code::error("APP1440");
 
