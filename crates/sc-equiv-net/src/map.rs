@@ -401,19 +401,17 @@ fn decl_name(name: &str, range: Option<(i32, i32)>) -> DeclName {
         }
         prefix.push(c);
     }
-    DeclName {
-        pieces: vec![NamePiece {
-            prefix,
-            selectors: range
-                .map(|(m, l)| Selector::Range {
-                    msb: i64::from(m),
-                    lsb: i64::from(l),
-                })
-                .into_iter()
-                .collect(),
-            written: None,
-        }],
-    }
+    DeclName::from_pieces(vec![NamePiece {
+        prefix,
+        selectors: range
+            .map(|(m, l)| Selector::Range {
+                msb: i64::from(m),
+                lsb: i64::from(l),
+            })
+            .into_iter()
+            .collect(),
+        written: None,
+    }])
 }
 
 fn bit4(b: Bit) -> Bit4 {

@@ -136,11 +136,11 @@ fn struct_reg(head: &str, range: (i64, i64), members: &[(&str, Option<(i64, i64)
     RegName(
         members
             .iter()
-            .map(|(m, sel)| DeclName {
-                pieces: vec![
+            .map(|(m, sel)| {
+                DeclName::from_pieces(vec![
                     piece(head, vec![r(range)]),
                     piece(m, sel.map(r).into_iter().collect()),
-                ],
+                ])
             })
             .collect(),
     )
@@ -240,20 +240,18 @@ fn flat_bit_of_one_element_of_an_unpacked_array() {
     assert_eq!(rn("a[0][0:3]").bit(0), "a[0][3]");
     assert_eq!(rn("a[0][0:3]").flat_bit(0).as_deref(), Some("a[3]"));
     // A single struct member that ends in an index and a range keeps the struct name.
-    let one = RegName(vec![DeclName {
-        pieces: vec![
-            NamePiece {
-                prefix: "s".to_owned(),
-                selectors: vec![Selector::Range { msb: 3, lsb: 0 }],
-                written: None,
-            },
-            NamePiece {
-                prefix: "a".to_owned(),
-                selectors: vec![Selector::Index(1), Selector::Range { msb: 3, lsb: 0 }],
-                written: None,
-            },
-        ],
-    }]);
+    let one = RegName(vec![DeclName::from_pieces(vec![
+        NamePiece {
+            prefix: "s".to_owned(),
+            selectors: vec![Selector::Range { msb: 3, lsb: 0 }],
+            written: None,
+        },
+        NamePiece {
+            prefix: "a".to_owned(),
+            selectors: vec![Selector::Index(1), Selector::Range { msb: 3, lsb: 0 }],
+            written: None,
+        },
+    ])]);
     assert_eq!(one.width(), Some(4));
     assert_eq!(one.flat_bit(2).as_deref(), Some("s[2]"));
     // No alias: a plain range, a scalar element.
@@ -288,6 +286,38 @@ fn single_bit_items_of_one_range_join_into_a_range_item() {
     assert_eq!(w.bit(1), "u.s.c[3]");
     // A list that is not a run has no alias, as before.
     assert_eq!(join(&["q[1][3]", "q[1][1]"]).flat_bit(0), None);
+}
+
+/// A part of a variable names its bits by the vector index of the whole variable, whatever
+/// element the run is, whatever the direction of the ranges, and with a gap of unwritten bits.
+#[test]
+fn a_part_of_a_variable_has_the_vector_names_of_the_whole() {
+    let q = rn("q[2:0][3:0]");
+    // The highest element: bits 11 to 8, not 3 to 0.
+    let hi = q.part(8, 12);
+    assert_eq!(hi.to_string(), "q[2][3:0]");
+    assert_eq!(hi.bit(3), "q[2][3]");
+    assert_eq!(hi.flat_bit(3).as_deref(), Some("q[11]"));
+    assert_eq!(hi.flat_bit(0).as_deref(), Some("q[8]"));
+    // Two elements: each item keeps its own names.
+    let lo = q.part(0, 8);
+    assert_eq!(lo.to_string(), "q[1][3:0],q[0][3:0]");
+    assert_eq!(lo.flat_bit(7).as_deref(), Some("q[7]"));
+    assert_eq!(lo.flat_bit(4).as_deref(), Some("q[4]"));
+    assert_eq!(lo.flat_bit(0).as_deref(), Some("q[0]"));
+    // A run inside an element, and one that straddles two.
+    assert_eq!(q.part(5, 7).flat_bit(1).as_deref(), Some("q[6]"));
+    let mid = q.part(2, 6);
+    assert_eq!(mid.flat_bit(3).as_deref(), Some("q[5]"));
+    assert_eq!(mid.flat_bit(0).as_deref(), Some("q[2]"));
+    // An ascending outer range: element 1 is the least significant.
+    let up = rn("r[0:1][1:0]");
+    assert_eq!(up.part(0, 2).to_string(), "r[1][1:0]");
+    assert_eq!(up.part(0, 2).flat_bit(1).as_deref(), Some("r[1]"));
+    assert_eq!(up.part(2, 4).to_string(), "r[0][1:0]");
+    assert_eq!(up.part(2, 4).flat_bit(1).as_deref(), Some("r[3]"));
+    // A bit outside the width gives no name at all.
+    assert_eq!(q.part(10, 13), RegName(Vec::new()));
 }
 
 #[test]

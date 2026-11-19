@@ -852,6 +852,65 @@ fn an_element_of_a_packed_array_register_pairs_with_its_flops() {
     assert!(t.contains("gold-total\t0\t0\n"), "{t}");
 }
 
+/// `net_pipe_hi` as synthesis writes it: the flops are named by vector bit, `q_reg[11]` to
+/// `q_reg[0]`. The reset writes element 2 (`q[2][3:0]`, vector bits 11 to 8); elements 1 and 0
+/// hold while it is active.
+const PIPE_HI: &str = "module net_pipe_hi (clk_i, rst_ni, d_i, q_o);
+  input clk_i, rst_ni;
+  input [11:0] d_i;
+  output [11:0] q_o;
+  wire [7:0] n;
+  sky130_fd_sc_hd__mux2_1 m0 (.A0(q_o[0]), .A1(d_i[0]), .S(rst_ni), .X(n[0]));
+  sky130_fd_sc_hd__mux2_1 m1 (.A0(q_o[1]), .A1(d_i[1]), .S(rst_ni), .X(n[1]));
+  sky130_fd_sc_hd__mux2_1 m2 (.A0(q_o[2]), .A1(d_i[2]), .S(rst_ni), .X(n[2]));
+  sky130_fd_sc_hd__mux2_1 m3 (.A0(q_o[3]), .A1(d_i[3]), .S(rst_ni), .X(n[3]));
+  sky130_fd_sc_hd__mux2_1 m4 (.A0(q_o[4]), .A1(d_i[4]), .S(rst_ni), .X(n[4]));
+  sky130_fd_sc_hd__mux2_1 m5 (.A0(q_o[5]), .A1(d_i[5]), .S(rst_ni), .X(n[5]));
+  sky130_fd_sc_hd__mux2_1 m6 (.A0(q_o[6]), .A1(d_i[6]), .S(rst_ni), .X(n[6]));
+  sky130_fd_sc_hd__mux2_1 m7 (.A0(q_o[7]), .A1(d_i[7]), .S(rst_ni), .X(n[7]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[0]  (.CLK(clk_i), .D(n[0]), .Q(q_o[0]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[1]  (.CLK(clk_i), .D(n[1]), .Q(q_o[1]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[2]  (.CLK(clk_i), .D(n[2]), .Q(q_o[2]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[3]  (.CLK(clk_i), .D(n[3]), .Q(q_o[3]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[4]  (.CLK(clk_i), .D(n[4]), .Q(q_o[4]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[5]  (.CLK(clk_i), .D(n[5]), .Q(q_o[5]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[6]  (.CLK(clk_i), .D(n[6]), .Q(q_o[6]));
+  sky130_fd_sc_hd__dfxtp_1 \\q_reg[7]  (.CLK(clk_i), .D(n[7]), .Q(q_o[7]));
+  sky130_fd_sc_hd__dfrtp_1 \\q_reg[8]  (.CLK(clk_i), .D(d_i[8]), .RESET_B(rst_ni), .Q(q_o[8]));
+  sky130_fd_sc_hd__dfrtp_1 \\q_reg[9]  (.CLK(clk_i), .D(d_i[9]), .RESET_B(rst_ni), .Q(q_o[9]));
+  sky130_fd_sc_hd__dfrtp_1 \\q_reg[10]  (.CLK(clk_i), .D(d_i[10]), .RESET_B(rst_ni), .Q(q_o[10]));
+  sky130_fd_sc_hd__dfrtp_1 \\q_reg[11]  (.CLK(clk_i), .D(d_i[11]), .RESET_B(rst_ni), .Q(q_o[11]));
+endmodule
+";
+
+/// A register that is a higher element of a packed array pairs with the flop of each bit by its
+/// vector bit, not by the index inside its element: `q[2][3]` is `q_reg[11]`, never `q_reg[3]`,
+/// and the registers of elements 1 and 0 pair by their own vector bits. Every bit pairs and the
+/// run is proved.
+#[test]
+fn a_higher_element_register_pairs_with_the_flops_of_its_own_vector_bits() {
+    assert_equivalent("net_pipe_hi", PIPE_HI, true);
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(
+        &clocked(d.path(), "net_pipe_hi", PIPE_HI),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    let count = |name: &str| {
+        r.stats
+            .counts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+    };
+    assert_eq!(count("register-pairs"), Some(12), "{:?}", r.stats.counts);
+    assert_eq!(count("register-unmatched-gold"), Some(0));
+    assert_eq!(count("register-unmatched-impl"), Some(0));
+    // The start pairs follow the register pairs: a wrong pair (bits 3 to 0 of element 2 with
+    // the flops of element 0) would also pair them, with the flops of the wrong elements.
+    assert_eq!(count("start-pairs"), Some(12), "{:?}", r.stats.counts);
+}
+
 /// The run writes the names of the unmatched registers next to `stats.json`: none when every
 /// register pairs, and the stems of both sides when the flops are named after another register.
 #[test]

@@ -130,6 +130,30 @@ impl std::error::Error for NameError {}
 pub struct DeclName {
     /// The pieces joined by `.`; never empty.
     pub pieces: Vec<NamePiece>,
+    /// How [`RegName::flat_bit`] names the bits of the item.
+    pub flat: Flat,
+}
+
+/// The vector-bit names of the bits of one item, for [`RegName::flat_bit`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum Flat {
+    /// Read from the shape of the item (packed ranges, struct members, one element of an
+    /// array): the item is the whole declaration, or a whole element of an unpacked array.
+    #[default]
+    Shape,
+    /// A run of consecutive bits of a larger variable (see [`RegName::part`]): bit `k` of the
+    /// item counted from its most significant bit is `prefix[first + step * k]`, the name that
+    /// bit has in the declaration of the whole variable.
+    Run {
+        /// The name of the vector, without an index.
+        prefix: String,
+        /// The index of the most significant bit of the item.
+        first: i64,
+        /// One step per bit towards the least significant one: 1 or -1.
+        step: i64,
+    },
+    /// A run of a larger variable whose bits have no one vector name.
+    Unnamed,
 }
 
 /// The comma list of items that names the bits of a register, latch or clock gate. The first
@@ -261,7 +285,7 @@ impl Parser<'_> {
                 ));
             }
         }
-        Ok(DeclName { pieces })
+        Ok(DeclName::from_pieces(pieces))
     }
 }
 
@@ -370,6 +394,15 @@ impl DeclName {
 }
 
 impl DeclName {
+    /// An item of the given pieces, named by its shape ([`Flat::Shape`]).
+    #[must_use]
+    pub fn from_pieces(pieces: Vec<NamePiece>) -> DeclName {
+        DeclName {
+            pieces,
+            flat: Flat::Shape,
+        }
+    }
+
     /// The last piece, its leading index selectors and the number of range selectors that end
     /// it; `None` when it has no range selector at the end, a selector before them is not an
     /// index, or `i` is not below the width.
@@ -417,6 +450,24 @@ impl DeclName {
         }
         let _ = write!(out, "[{i}]");
         Some(out)
+    }
+
+    /// The vector name of the bit at position `pos` from the most significant bit of an item
+    /// that is a run of a larger variable; `None` for any other item.
+    fn run_flat(&self, pos: u64) -> Option<String> {
+        let Flat::Run {
+            prefix,
+            first,
+            step,
+        } = &self.flat
+        else {
+            return None;
+        };
+        let k = i64::try_from(pos).ok()?;
+        Some(format!(
+            "{prefix}[{}]",
+            first.checked_add(step.checked_mul(k)?)?
+        ))
     }
 
     /// The alias of value bit `i` for an item whose last piece ends in one or more index
@@ -486,7 +537,9 @@ impl DeclName {
 
     /// Joins runs of single-bit items that are consecutive bits of one range into range items
     /// (`q[1][63]`, `q[1][62]`, ... become `q[1][63:0]`), keeping the order. The label of each
-    /// bit is unchanged ([`DeclName::try_bit`]); the list names the same bits in fewer items.
+    /// bit is unchanged ([`DeclName::try_bit`]); the list names the same bits in fewer items. The
+    /// items are named by their shape ([`Flat::Shape`]); a part of a variable needs
+    /// [`RegName::part`], which gives each item the vector names of the whole variable.
     #[must_use]
     pub fn join_runs(items: Vec<DeclName>) -> Vec<DeclName> {
         let mut out: Vec<DeclName> = Vec::with_capacity(items.len());
@@ -524,6 +577,80 @@ impl std::str::FromStr for DeclName {
 }
 
 impl RegName {
+    /// The name of bits `lo..hi` of the variable `self` names: one item per bit, the most
+    /// significant first, each with the declared name of that bit, runs of consecutive bits of
+    /// one range joined into range items (`q[1][63:0]`). Each item keeps the vector name its
+    /// bits have in `self` ([`RegName::flat_bit`]), so the name of a run does not depend on how
+    /// the run was cut: the run `q[2][3:0]` of `q[2:0][3:0]` names `q[11]` to `q[8]`, not
+    /// `q[3]` to `q[0]`. An item whose bits have no consecutive vector names, or a run with a bit
+    /// that has no declared name (`hi` above the width), gives an empty name. Time and space are
+    /// linear in `hi - lo`.
+    #[must_use]
+    pub fn part(&self, lo: u64, hi: u64) -> RegName {
+        let Some(bits): Option<Vec<DeclName>> = (lo..hi)
+            .rev()
+            .map(|i| self.try_bit(i).and_then(|s| DeclName::parse(&s).ok()))
+            .collect()
+        else {
+            return RegName(Vec::new());
+        };
+        let mut items = DeclName::join_runs(bits);
+        // The bits of each joined item, counted down from `hi`.
+        let mut top = hi;
+        for item in &mut items {
+            let Some(w) = item.width() else {
+                return RegName(Vec::new());
+            };
+            item.flat = self.run_names(top, w);
+            top -= w;
+        }
+        RegName(items)
+    }
+
+    /// The vector names of the `w` bits from `top - 1` down, as one run of this name.
+    fn run_names(&self, top: u64, w: u64) -> Flat {
+        let split = |i: u64| -> Option<(String, i64)> {
+            let name = self.flat_bit(i)?;
+            let at = name.rfind('[')?;
+            let idx = name[at + 1..].strip_suffix(']')?.parse().ok()?;
+            Some((name[..at].to_owned(), idx))
+        };
+        let Some((prefix, first)) = split(top - 1) else {
+            return Flat::Unnamed;
+        };
+        let step = if w < 2 {
+            1
+        } else {
+            match split(top - 2) {
+                Some((p, n))
+                    if p == prefix && n.checked_sub(first).is_some_and(|d| d.abs() == 1) =>
+                {
+                    n - first
+                }
+                _ => return Flat::Unnamed,
+            }
+        };
+        let consistent = (0..w).all(|k| {
+            i64::try_from(k)
+                .ok()
+                .and_then(|k| {
+                    let want = first.checked_add(step.checked_mul(k)?)?;
+                    split(top - 1 - u64::try_from(k).ok()?)
+                        .filter(|(p, n)| *p == prefix && *n == want)
+                })
+                .is_some()
+        });
+        if consistent {
+            Flat::Run {
+                prefix,
+                first,
+                step,
+            }
+        } else {
+            Flat::Unnamed
+        }
+    }
+
     /// Reads a comma list of items.
     ///
     /// # Errors
@@ -588,6 +715,18 @@ impl RegName {
     pub fn flat_bit(&self, i: u64) -> Option<String> {
         let width = self.width()?;
         if i >= width {
+            return None;
+        }
+        if self.0.iter().any(|d| d.flat != Flat::Shape) {
+            // Runs of a larger variable: each item names its own bits.
+            let mut pos = width - 1 - i;
+            for item in &self.0 {
+                let w = item.width()?;
+                if pos < w {
+                    return item.run_flat(pos);
+                }
+                pos -= w;
+            }
             return None;
         }
         if let [item] = self.0.as_slice()

@@ -239,7 +239,7 @@ pub fn elements(
             )]
         })?;
         out.push(Element {
-            name: DeclName { pieces },
+            name: DeclName::from_pieces(pieces),
             lo,
             width: sh.leaf.width,
         });
@@ -433,7 +433,7 @@ fn leaves_of(
                 last.selectors.extend(sel);
             }
             out.push(Element {
-                name: DeclName { pieces: name },
+                name: DeclName::from_pieces(name),
                 lo: base,
                 width,
             });

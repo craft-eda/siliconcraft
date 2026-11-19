@@ -54,8 +54,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding};
 use sc_equiv_model::ir::{
-    Bit4, Bits4, DeclName, Edge, Latch, Level, Module, Node as ModelNode, Op, Reg, RegName, Sig,
-    SigId,
+    Bit4, Bits4, Edge, Latch, Level, Module, Node as ModelNode, Op, Reg, RegName, Sig, SigId,
 };
 use sc_equiv_model::rules::Rules;
 
@@ -653,20 +652,6 @@ fn async_block(
     build(bm, &plans, Some(reset), clk, edge)
 }
 
-/// The name of bits `lo..hi` of a variable named `full`: one item per bit, the most significant
-/// first, each the declared name of that bit, runs of consecutive bits of one range joined into
-/// range items (`q[1][63:0]`). Empty when a bit has no name. `O(hi - lo)`.
-fn part_name(full: &RegName, lo: usize, hi: usize) -> RegName {
-    let items: Option<Vec<DeclName>> = (lo..hi)
-        .rev()
-        .map(|i| {
-            full.try_bit(i as u64)
-                .and_then(|s| DeclName::parse(&s).ok())
-        })
-        .collect();
-    RegName(DeclName::join_runs(items.unwrap_or_default()))
-}
-
 /// The registers of one variable: the next value and the class of each bit.
 struct Plan {
     sym: NodeId,
@@ -763,10 +748,10 @@ fn build(
                 (Some(dn), None) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
                 // A run of part of the variable: its bits by name. A variable whose bits have
                 // no names (an unpacked struct) leaves the run without one, as before.
-                (Some(dn), None) => bm
-                    .ctx
-                    .reg_name(node, &dn.pieces)
-                    .map_or_else(|_| RegName(Vec::new()), |full| part_name(&full, lo, hi)),
+                (Some(dn), None) => bm.ctx.reg_name(node, &dn.pieces).map_or_else(
+                    |_| RegName(Vec::new()),
+                    |full| full.part(lo as u64, hi as u64),
+                ),
                 _ => RegName(Vec::new()),
             };
             let mut en = None;

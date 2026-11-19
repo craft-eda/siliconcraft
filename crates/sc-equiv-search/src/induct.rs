@@ -253,7 +253,8 @@ pub struct RoundLog {
     /// (`induct/step.rs`).
     pub refines: u64,
     /// The items that stored counterexample states of earlier loops dropped before round 1
-    /// ([`replay`]); not part of `dropped`.
+    /// ([`replay`]); not part of `dropped` (those are the drops of the calls and the lanes of
+    /// the round).
     pub replayed: u64,
 }
 
@@ -449,7 +450,7 @@ pub struct RoundProgress {
     /// The candidates still live at the end of the round.
     pub kept: u64,
     /// The candidates the stored counterexample states of earlier loops dropped before the
-    /// round (round 1 only; included in `drops`).
+    /// round (round 1 only; not included in `drops`, subtracted in `kept`).
     pub replayed: u64,
     /// Whether the budget cut the round short.
     pub cut: bool,
@@ -695,7 +696,9 @@ impl Run {
             sweep_calls: log.sweep_calls,
             sat: log.sat,
             drops: log.dropped,
-            kept: log.live.saturating_sub(log.dropped),
+            kept: log
+                .live
+                .saturating_sub(log.dropped.saturating_add(log.replayed)),
             replayed: log.replayed,
             cut,
             ms: log.ms,
@@ -716,6 +719,13 @@ impl Run {
     /// The work units charged so far.
     fn work(&self) -> u64 {
         self.job.progress().done
+    }
+
+    /// Charges `units` of work outside a solver call and checks the hang guard, so a loop of
+    /// the search that makes no call stops on the same budgets as a call does.
+    fn charge(&self, units: u64) -> Result<(), SearchStop> {
+        self.before_call()?;
+        self.job.charge_checked(units).map_err(|_| self.stop_of())
     }
 }
 
@@ -1157,23 +1167,35 @@ struct Recorder {
     store: CtiStore,
 }
 
-/// The frame-0 states (latches, then inputs) and the inputs of frame 1 of the counterexamples to induction of the step
-/// rounds that dropped an item, kept for the loops that follow ([`replay`]).
+/// The frame-0 states (latches, then inputs) and the inputs of frame 1 of the counterexamples to
+/// induction of the step rounds that dropped an item, kept for the loops that follow
+/// ([`replay`]).
 ///
-/// Memory: a state is `(latches + 2 * inputs)` bits, and one is stored per dropped item at most (a
-/// solver model, or a lane around it that dropped an item the model did not). The first loop
-/// has `items` items, so its states are at most `items * (latches + 2 * inputs) / 8` bytes; the
-/// store stops growing at that many states (`cap`, set by the first loop), so later loops
-/// add nothing once it is full.
+/// Memory: a state is `(latches + 2 * inputs)` bits, and one is stored per dropped item at most
+/// (a solver model, or a lane that dropped an item). The store holds at most `cap_bytes`, set
+/// from the AIG of the run by [`replay_cap_bytes`]: the bytes that one wave of [`replay`] holds
+/// in flight anyway. So the store is bounded by the design (linear in its variables) and not
+/// by its number of items, and it never exceeds the working set of the replay that reads it;
+/// later loops add nothing once it is full.
 #[derive(Debug, Default)]
 struct CtiStore {
     /// Bits per state; 0 until the first state.
     width: usize,
-    /// The most states kept; `None` until the first loop knows its number of items.
-    cap: Option<usize>,
+    /// The most bytes the states may take; `None` (no bound) only in the unit tests of
+    /// [`replay`].
+    cap_bytes: Option<usize>,
     /// Per state, `width.div_ceil(64)` words.
     bits: Vec<u64>,
     count: usize,
+}
+
+/// The bytes the store of counterexample states may take: [`REPLAY_WAVE`] batches in flight
+/// hold two words of 8 bytes per variable each (`eval_words` of frame 0 and frame 1), and the
+/// store may hold as many bytes as that.
+fn replay_cap_bytes(aig: &Aig) -> usize {
+    (aig.num_vars() as usize + 1)
+        .saturating_mul(16)
+        .saturating_mul(REPLAY_WAVE)
 }
 
 impl CtiStore {
@@ -1184,14 +1206,17 @@ impl CtiStore {
     /// Keeps the state (`state`, then the inputs of frame 0 and of frame 1) unless the store
     /// is full.
     fn push(&mut self, state: &[bool], inputs: &[bool], next_inputs: &[bool]) {
-        if self.cap.is_some_and(|c| self.count >= c) {
-            return;
-        }
         let width = state.len() + inputs.len() + next_inputs.len();
         if self.count == 0 {
             self.width = width;
         }
         if width != self.width {
+            return;
+        }
+        let bytes = (self.count + 1)
+            .saturating_mul(self.words())
+            .saturating_mul(8);
+        if self.cap_bytes.is_some_and(|c| bytes > c) {
             return;
         }
         let at = self.bits.len();
@@ -1261,7 +1286,7 @@ impl Recorder {
     }
 
     /// The x claims among the items of the next loop: a candidate `x == 0` of an x latch.
-    fn prepare(&mut self, items: &[Item], cands: &[Candidate]) {
+    fn prepare(&mut self, aig: &Aig, items: &[Item], cands: &[Candidate]) {
         self.claim = items
             .iter()
             .map(|it| match it.kind {
@@ -1273,7 +1298,7 @@ impl Recorder {
             })
             .collect();
         self.done = vec![false; items.len()];
-        self.store.cap.get_or_insert(items.len());
+        self.store.cap_bytes.get_or_insert(replay_cap_bytes(aig));
     }
 
     /// Whether the CTI of item `k` is wanted.
@@ -1457,7 +1482,7 @@ fn fixed_point(
 ) -> Result<(Vec<usize>, Vec<u32>), SearchStop> {
     let items = items(aig, rails, first, cands);
     if let Some(r) = rec {
-        r.borrow_mut().prepare(&items, cands);
+        r.borrow_mut().prepare(aig, &items, cands);
     }
     let n = items.len();
     let mut alive = vec![true; n];
@@ -1691,14 +1716,15 @@ fn reduced_rounds(
         if round == 1
             && let Some(r) = rec
         {
-            let d = replay(cx.aig, cx.items, alive, &r.borrow().store);
+            let (d, stop) = replay(run, cx.aig, cx.items, alive, &r.borrow().store);
             log.replayed = d;
             out.drops.replayed += d;
+            result = stop;
             note_drops(out, &before, alive, out.rounds, DropCause::Replay);
             before.copy_from_slice(alive);
         }
         // Without a latch there is no reset state: the step is the whole check.
-        if round == 1 && cx.first.is_some() {
+        if result.is_ok() && round == 1 && cx.first.is_some() {
             result = step::run_round(
                 cx,
                 run,
@@ -1976,7 +2002,9 @@ fn lanes_drop(
     let in1: Vec<u64> = (0..ni).map(|i| r.row(ni + i)[0]).collect();
     let v1 = eval_words(aig, &in1, &st1);
     let mut dropped = 0;
-    // The lanes that dropped an item; lane 0 is the model's own state, stored by the caller.
+    // The lanes that dropped an item. Lane 0 has the model's state and frame-0 inputs but
+    // random frame-1 inputs; the caller stores the model's own state with its own frame-1
+    // inputs, and lane 0 is stored here like the others, with the random ones.
     let mut dropping = 0u64;
     for (k, (item, live)) in items.iter().zip(alive.iter_mut()).enumerate() {
         if !*live {
@@ -2000,7 +2028,7 @@ fn lanes_drop(
         }
     }
     if let Some(r) = rec {
-        for lane in (1..64).filter(|l| dropping >> l & 1 == 1) {
+        for lane in (0..64).filter(|l| dropping >> l & 1 == 1) {
             let bit = |w: u64| w >> lane & 1 == 1;
             let lane_state: Vec<bool> = st0.iter().map(|&w| bit(w)).collect();
             let lane_in: Vec<bool> = in0.iter().map(|&w| bit(w)).collect();
@@ -2025,22 +2053,36 @@ fn lanes_drop(
 /// This is Houdini [@houdini01] with the counterexample simulation of signal correspondence
 /// [@vaneijk00; @mishchenko08]; keeping the states across loops is our bookkeeping.
 ///
-/// Parallel over batches of 64 states (one word per variable), in waves of [`REPLAY_WAVE`]
-/// batches; the drops of a wave are applied together in item order after it, so the result is
+/// Work: one unit per batch of 64 states and per pass (the unit of a solver call: a batch is two
+/// passes over the AIG and one over the items, as much as the cone work of a call), charged to the
+/// run before each wave, so the work budget stops it at a point that depends on the
+/// store only; the hang guard is checked there too. Parallel over batches of 64 states (one
+/// word per variable), in waves of [`REPLAY_WAVE`] batches; the drops of a wave are applied together in item order after it, so the result is
 /// the same at any thread count. Memory: per batch in flight two words per variable
 /// (`16 * vars` bytes), plus a wave's lists of failing items, at most `REPLAY_WAVE * items`
 /// indices. Time: per pass `states / 64` batches of two passes over the AIG and one over the
-/// items. Returns the number of items dropped.
-fn replay(aig: &Aig, items: &[Item], alive: &mut [bool], store: &CtiStore) -> u64 {
+/// items. Returns the number of items dropped and, when a budget stopped it, the stop.
+fn replay(
+    run: &Run,
+    aig: &Aig,
+    items: &[Item],
+    alive: &mut [bool],
+    store: &CtiStore,
+) -> (u64, Result<(), SearchStop>) {
     let batches: Vec<usize> = (0..store.count.div_ceil(64)).collect();
     let (ni, nl) = (aig.inputs().count(), aig.latches().len());
     if batches.is_empty() || store.width != nl + 2 * ni {
-        return 0;
+        return (0, Ok(()));
     }
     let mut dropped = 0;
     loop {
         let mut changed = false;
         for wave in batches.chunks(REPLAY_WAVE) {
+            // One unit per batch, before the wave runs: the charge depends on the store only,
+            // never on the host, and the backstop is checked between waves.
+            if let Err(stop) = run.charge(wave.len() as u64) {
+                return (dropped, Err(stop));
+            }
             let live: &[bool] = alive;
             let fails =
                 sc_kernel::try_map(wave, |_, &b| Ok(replay_batch(aig, items, live, store, b)))
@@ -2058,7 +2100,7 @@ fn replay(aig: &Aig, items: &[Item], alive: &mut [bool], store: &CtiStore) -> u6
             }
         }
         if !changed {
-            return dropped;
+            return (dropped, Ok(()));
         }
     }
 }
@@ -4013,7 +4055,10 @@ mod tests {
         let its = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
         let mut alive = vec![true; its.len()];
         let store = store_of(&[(&[false, true, false], &[false], &[true])]);
-        assert_eq!(replay(&aig, &its, &mut alive, &store), 0);
+        assert_eq!(
+            replay(&Run::new(budget()), &aig, &its, &mut alive, &store).0,
+            0
+        );
         assert!(alive.iter().all(|&a| a));
     }
 
@@ -4024,7 +4069,10 @@ mod tests {
         let cand = |k: usize| its.iter().position(|it| it.kind == Kind::Cand(k)).unwrap();
         let mut alive = vec![true; its.len()];
         let store = store_of(&[(&[false, false, false], &[true], &[false])]);
-        assert_eq!(replay(&aig, &its, &mut alive, &store), 1);
+        assert_eq!(
+            replay(&Run::new(budget()), &aig, &its, &mut alive, &store).0,
+            1
+        );
         assert_eq!(
             (alive[cand(0)], alive[cand(1)], alive[cand(2)]),
             (true, true, false)
@@ -4043,12 +4091,111 @@ mod tests {
             (&[false, true, true], &[false], &[false]),
             (&[false, false, false], &[true], &[false]),
         ]);
-        assert_eq!(replay(&aig, &its, &mut alive, &store), 2);
+        assert_eq!(
+            replay(&Run::new(budget()), &aig, &its, &mut alive, &store).0,
+            2
+        );
         assert!(
             its.iter()
                 .zip(&alive)
                 .all(|(it, &a)| a == (it.kind != Kind::Cand(0) && it.kind != Kind::Cand(1)))
         );
+    }
+
+    #[test]
+    fn the_replay_is_charged_one_unit_per_batch_and_stops_on_the_work_budget() {
+        let (aig, cands) = lanes_design();
+        let its = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
+        // 130 states are 3 batches; every one violates the live `c == 0`, so nothing counts.
+        let mut store = CtiStore::default();
+        for _ in 0..130 {
+            store.push(&[false, false, true], &[false], &[false]);
+        }
+        let run = Run::new(budget());
+        let mut alive = vec![true; its.len()];
+        let (d, stop) = replay(&run, &aig, &its, &mut alive, &store);
+        assert_eq!((d, stop), (0, Ok(())));
+        assert_eq!(run.work(), 3);
+        // Two units: the third batch is not run.
+        let run = Run::new(SearchBudget {
+            work: 2,
+            ..budget()
+        });
+        let mut alive = vec![true; its.len()];
+        let (_, stop) = replay(&run, &aig, &its, &mut alive, &store);
+        assert_eq!(stop, Err(SearchStop::Work));
+        // A hang guard that has run out stops it before the first wave.
+        let run = Run::new(SearchBudget {
+            backstop: Duration::ZERO,
+            ..budget()
+        });
+        let mut alive = vec![true; its.len()];
+        let (_, stop) = replay(&run, &aig, &its, &mut alive, &store);
+        assert_eq!(stop, Err(SearchStop::Time));
+    }
+
+    #[test]
+    fn the_store_stops_at_its_byte_bound() {
+        let (aig, _) = lanes_design();
+        let mut st = CtiStore {
+            cap_bytes: Some(3 * 8),
+            ..CtiStore::default()
+        };
+        // 3 latches, 1 input twice: 5 bits, one word of 8 bytes per state.
+        for _ in 0..10 {
+            st.push(&[true, false, true], &[true], &[false]);
+        }
+        assert_eq!(st.count, 3);
+        assert!(st.bits.len() * 8 <= 3 * 8);
+        // The bound of a run is the bytes of the waves of the replay, per variable.
+        assert_eq!(
+            replay_cap_bytes(&aig),
+            (aig.num_vars() as usize + 1) * 16 * REPLAY_WAVE
+        );
+    }
+
+    #[test]
+    fn the_lane_that_dropped_an_item_is_stored_lane_zero_too() {
+        // An input `i` and a latch `l` that holds 0; the candidate `i == 0` is violated at
+        // frame 1 by the lanes whose frame-1 input is 1, from the lanes where it holds at
+        // frame 0 (lane 0 has the model's input 0).
+        let mut b = Aig::builder();
+        let i = b.input("i");
+        let l = b.latch("l", Init::Zero);
+        let ll = b.latch_lit(l);
+        b.set_next(l, ll);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let cands = vec![Candidate::Const(i, false)];
+        let its = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
+        let mut with_zero = 0;
+        for round in 1..64u64 {
+            let rec = RefCell::new(Recorder::new(&RailMap::new(), Lit::FALSE, &params()));
+            let mut alive = vec![true; its.len()];
+            let n = lanes_drop(
+                &aig,
+                &its,
+                &mut alive,
+                &[false],
+                &[false],
+                round,
+                Some(&rec),
+            );
+            let seed = sc_kernel::Rng::new(round, "equiv-search.induct", sc_kernel::TaskKey(round))
+                .next_u64();
+            let r = sc_check::patterns::patterns(seed, 3, 6);
+            let in0 = r.row(0)[0] & !1;
+            let flip = r.row(2).iter().fold(!0u64, |a, &x| a & x) & 0xFFFF_FFFF_0000_0000;
+            let lanes = r.row(1)[0] & !in0 & !flip;
+            // The lowest such lane is stored, as one state for the one item it dropped.
+            assert_eq!(n, u64::from(lanes != 0), "round {round}");
+            assert_eq!(
+                rec.borrow().store.count,
+                usize::from(lanes != 0),
+                "round {round}"
+            );
+            with_zero += lanes & 1;
+        }
+        assert!(with_zero > 0, "lane 0 never dropped in these rounds");
     }
 
     #[test]
@@ -4853,17 +5000,57 @@ mod tests {
         assert!(is_inductive(&w));
     }
 
+    /// The rows of a loop that replays add up: the replayed drops of the rows are those of the
+    /// loop, only round 1 replays, and the items that a round keeps are those the next one
+    /// starts with (`kept = live - dropped - replayed`).
     #[test]
-    fn the_replay_counts_are_the_sum_of_the_rounds_of_each_loop() {
-        let d = covered(false);
-        let r = run_covered(&d, &params());
-        for l in r.batches.iter().chain([&r.last]) {
-            assert_eq!(
-                l.drops.replayed,
-                l.log.iter().map(|x| x.replayed).sum::<u64>()
+    fn the_rows_of_a_loop_that_replays_add_up() {
+        let mut replayed = 0u64;
+        for seed in 0..400 {
+            let (aig, first, rails, c) = random_design(seed);
+            let rec = RefCell::new(Recorder::new(&rails, first, &params()));
+            let half = &c[..c.len() / 2];
+            let _ = induct_rec(&aig, &rails, first, half, &budget(), UNLIMITED, Some(&rec));
+            let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = std::sync::Arc::clone(&rows);
+            let progress = Progress::new(move |row| {
+                if let Row::Round(r) = row {
+                    sink.lock().unwrap().push(*r);
+                }
+            });
+            let with = induct_run(
+                &aig,
+                &rails,
+                first,
+                &c,
+                &budget(),
+                UNLIMITED,
+                Some(&rec),
+                None,
+                Some(&progress),
             );
-            assert!(l.log.iter().skip(1).all(|x| x.replayed == 0));
+            assert_eq!(
+                with.drops.replayed,
+                with.log.iter().map(|x| x.replayed).sum::<u64>(),
+                "seed {seed}"
+            );
+            assert!(with.log.iter().skip(1).all(|x| x.replayed == 0), "{seed}");
+            // The row of a round adds up, and the next round starts with what it keeps.
+            let rows = rows.lock().unwrap();
+            assert_eq!(rows.len(), with.log.len(), "seed {seed}");
+            for r in rows.iter() {
+                assert_eq!(
+                    r.kept + r.drops + r.replayed,
+                    r.candidates,
+                    "seed {seed}: {r:?}"
+                );
+            }
+            for w in rows.windows(2) {
+                assert_eq!(w[1].candidates, w[0].kept, "seed {seed}: {:?}", w[0]);
+            }
+            replayed += with.drops.replayed;
         }
+        assert!(replayed > 0, "no stored state dropped anything");
     }
 
     #[test]

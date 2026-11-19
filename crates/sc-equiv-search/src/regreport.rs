@@ -10,12 +10,13 @@
 //! The report is the text of `equiv/register-unmatched.txt`. It is bounded: at most
 //! [`MAX_STEMS`] stem rows per side (the largest first), [`MAX_EXAMPLES`] examples per stem and
 //! [`MAX_NEAR`] nearby gold stems per flop stem, so at most
-//! `2 * MAX_STEMS * (1 + MAX_NEAR) + 8` lines whatever the design. Collecting costs one map
+//! `MAX_STEMS * (MAX_NEAR + 2) + 6` lines whatever the design: the two header lines, the two
+//! totals and the two cut lines, a row and its near rows per flop stem, a row per gold stem. Collecting costs one map
 //! update per unmatched bit; the memory is one entry per unmatched stem. The order is by count,
 //! then by name: no hash order.
 //!
-//! The instance path of a stem is the text before its last `.`, parsed as a [`HierPath`] with
-//! the separator `.`; a dotted struct field reads as an instance, as in [`crate::regpair`].
+//! The instance path of a stem is the stem parsed as a [`HierPath`] with the separator `.`, less
+//! its last segment; a dotted struct field reads as an instance, as in [`crate::regpair`].
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -105,11 +106,14 @@ fn ranked(m: &BTreeMap<String, Group>) -> Vec<&str> {
     v
 }
 
-/// The instance path of a stem: the text before its last `.`; the root when there is none or
-/// it is not a path.
+/// The instance path of a stem: the stem read as a [`HierPath`] (separator `.`) without its
+/// last segment; the root when the stem has one segment or is not a path (an empty segment).
+/// `hier_name` has no escape syntax, so a `.` inside an escaped identifier splits there, on
+/// both sides alike.
 fn instance_of(stem: &str) -> HierPath {
-    stem.rsplit_once('.')
-        .and_then(|(scope, _)| HierPath::parse(Form::Sdc('.'), scope).ok())
+    HierPath::parse(Form::Sdc('.'), stem)
+        .ok()
+        .and_then(|p| p.split_leaf().map(|(scope, _)| scope))
         .unwrap_or_else(HierPath::root)
 }
 
@@ -161,6 +165,32 @@ mod tests {
              gold\tu0.x\t2\tu0.x[0][0]\tu0.x[1][0]\n\
              gold\tu1.y\t1\tu1.y[0]\n"
         );
+    }
+
+    #[test]
+    fn the_instance_path_is_the_stem_less_its_last_segment() {
+        let path = |s: &str| instance_of(s).as_flat().to_owned();
+        assert_eq!(path("u0.u1.x_reg"), "u0/u1");
+        assert_eq!(path("x_reg"), "");
+        // Not a path (an empty segment): the root, as for a bare name.
+        assert_eq!(path("u0..x"), "");
+        assert_eq!(path(""), "");
+        // The same instance gives the same key whatever the leaf.
+        assert_eq!(path("top.g[1].x"), path("top.g[1].y_reg"));
+    }
+
+    #[test]
+    fn the_bound_is_the_true_line_count() {
+        let mut u = Unmatched::default();
+        for s in 0..MAX_STEMS + 5 {
+            u.add_impl(&format!("u.s{s:04}"), format!("u.s{s:04}[0]"));
+            for g in 0..MAX_NEAR + 3 {
+                u.add_gold(&format!("u.g{s:04}_{g}"), format!("u.g{s:04}_{g}[0]"));
+            }
+        }
+        let lines = u.render().lines().count();
+        assert!(lines <= MAX_STEMS * (MAX_NEAR + 2) + 6, "{lines}");
+        assert_eq!(MAX_STEMS * (MAX_NEAR + 2) + 6, 2006);
     }
 
     #[test]

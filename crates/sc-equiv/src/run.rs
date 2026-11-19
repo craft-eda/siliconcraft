@@ -1656,10 +1656,6 @@ fn calls(ind: &Induction) -> u64 {
 /// (live items, calls, counterexamples, calls out of conflicts, drops, conflicts, assumption
 /// literals, ms, items settled without a call, sweep calls, sweep merges, sweep ms).
 fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
-    st.counts.push((
-        format!("replayed-drops-{stage}"),
-        ind.log.iter().map(|r| r.replayed).sum(),
-    ));
     for (k, r) in ind.log.iter().enumerate() {
         for (field, v) in [
             ("live", r.live),

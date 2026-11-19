@@ -2698,7 +2698,7 @@ impl ExprCtx<'_> {
         if let Some(last) = pieces.last_mut() {
             last.selectors = sel;
         }
-        Ok(DeclName { pieces })
+        Ok(DeclName::from_pieces(pieces))
     }
 
     /// The names of the bits of a register or latch `holder` (the items of a [`RegName`]): one

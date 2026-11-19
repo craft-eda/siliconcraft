@@ -197,12 +197,12 @@ fn str_of(ir: &WordIr, id: u32) -> &str {
 
 /// The name of a port: the page grammar when it parses, else the text as one identifier.
 fn decl_name(text: &str) -> DeclName {
-    DeclName::parse(text).unwrap_or_else(|_| DeclName {
-        pieces: vec![NamePiece {
+    DeclName::parse(text).unwrap_or_else(|_| {
+        DeclName::from_pieces(vec![NamePiece {
             prefix: text.to_owned(),
             selectors: Vec::new(),
             written: None,
-        }],
+        }])
     })
 }
 
