@@ -84,6 +84,18 @@ Where the entries come from:
 - **dont_use list.** The 36 cells of `DONT_USE_CELLS` in `flow/platforms/sky130hd/config.mk` of `The-OpenROAD-Project/OpenROAD-flow-scripts`, commit `64939f3717ad7c694199ba04cb98924b98022868` (the probe cells and the multi-power-domain `lpflow` cells), copied exactly into `bench/reference/synth.toml`. The tie cell `sky130_fd_sc_hd__conb_1` with pins `HI` and `LO` is the `TIEHI_CELL_AND_PORT` and `TIELO_CELL_AND_PORT` of the same file.
 - **Driving cell and output load** (`sky130_fd_sc_hd__buf_2`, 10 fF): `proposed` placeholders. The SDCs of the pinned designs state the same values. The same file sets `ABC_DRIVER_CELL = sky130_fd_sc_hd__buf_1` and `ABC_LOAD_IN_FF = 5` for its own ABC call; they are not adopted.
 
+### The ORFS reference
+
+`bench synth-compare --reference orfs` replaces the Yosys script by the synthesis stage of the pinned OpenROAD-flow-scripts (`SC_ORFS`, read unmodified): the stage `1_synth` of the same run that `bench corpus pnr --flow orfs` makes, stopped after that stage, from the same RTL, Slang options and constraint text. Our flow and this reference are judged by the same OpenSTA run (no wires, one constraint text, the design period, Liberty area), so the numbers compare like with like.
+
+- **Netlist.** The judged file is `1_2_yosys.v`, the netlist that the Yosys stage writes. `1_synth.odb` is derived from it by the next step (`synth_odb`) and holds nothing the timer needs.
+- **No period.** The stage reads `abc_speed.script`, which has no `{D}` term, so ABC gets no clock period and the netlist does not depend on the target. The period reaches the flow only through the constraint file, which later stages read. The comparison therefore has one ORFS point per design, and `--sweep` is refused with this reference.
+- **ABC constraints.** The stage writes its own `abc.constr` from the platform: `ABC_DRIVER_CELL = sky130_fd_sc_hd__buf_1` and `ABC_LOAD_IN_FF = 5` of `flow/platforms/sky130hd/config.mk`. They differ from the driving cell and load of the Yosys script (`buf_2`, 10 fF); the judge uses the latter for both netlists.
+- **Buffering and sizing.** `abc_speed.script` ends in `buffer -c; topo; stime -c; upsize -c; dnsize -c`, so the netlist is buffered and sized by ABC, like the netlist of the Yosys script and unlike our mapped netlist before `opt.buffer`.
+- **Wall time.** It is the sum of the walls of the stage `1_synth`: canonicalisation, the Yosys synthesis, the `synth_odb` step and the metrics. It is not the wall time of one Yosys process.
+- **Cache.** The reference is cached like the Yosys one. The key holds the design, the period, the resolved store path of `SC_ORFS`, the `config.mk` text and the constraint text of the run (the paths of the pinned tools and the sources are in the former), the hash of the contents of the sources and of the headers they include, the Liberty files and the judge. The row and the record name the pinned flow scripts.
+- **Limits.** A design with memory macros is refused (the stage reads no macro views here). The stage has a wall limit of 7200 s, as the stage runs of the corpus; `--orfs-timeout` sets it. A cell name of the kit in the netlist that no Liberty file defines fails the side, because the area reader counts only the cells it knows.
+
 ## Evidence
 
 - `-constr` selects the ABC script that ends in `buffer; upsize {D}; dnsize {D}; stime -p`. In `passes/techmap/abc.cc` at `v0.70`, `ABC_COMMAND_CTR` (with the constraint file) has that tail; `ABC_COMMAND_LIB` (without) ends at `&nf {D}; &put`. The smoke run shows the `upsize -D 2000` and `stime -p` commands in the ABC log.
@@ -94,6 +106,24 @@ Where the entries come from:
 - kepler-formal: the LICENSES folder of the commit also holds GPL-3.0-only text. The REUSE file applies it only to generated benchmark data under `regress/`, which the build does not use.
 - nixpkgs at the locked revision packages Yosys 0.70, so no derivation of ours is needed for it.
 - The kepler-formal command line `kepler-formal -verilog -v lec <netlist1> <netlist2> <liberty>` is the first form of its `--help` text at the pinned commit. The Liberty reader warns that it leaves the truth table of latch-like clock gate cells uninitialised; the smoke design uses none.
+- Measured against the ORFS synthesis (`bench synth-compare --reference orfs --no-equiv`, sky130, one run each, the design period, OpenSTA without wires, Liberty area, host load average 30 to 100 so wall times are not comparable; our flow with `opt.remap_timing.enabled` off, then on). The Yosys column is the script of this page at `abc -D <period>`.
+
+  | design (period) | flow | path ns | area um2 | cells |
+  |---|---|---|---|---|
+  | ibex.minimal (13.0 ns) | ORFS synthesis | 11.724 | 137880 | 14789 |
+  | | Yosys script | 18.408 | 128095 | 14528 |
+  | | ours, timing pass off | 14.851 | 120433 | 14055 |
+  | | ours, timing pass on | 11.929 | 125086 | 14875 |
+  | cvfpu.fp32_fma (28.0 ns) | ORFS synthesis | 22.667 | 44449 | 5911 |
+  | | Yosys script | 28.688 | 33085 | 4754 |
+  | | ours, timing pass off | 35.917 | 30616 | 4860 |
+  | | ours, timing pass on | 25.939 | 38996 | 5912 |
+  | serial_link.default (4.8 ns) | ORFS synthesis | 4.589 | 101959 | 8841 |
+  | | Yosys script | 4.350 | 97281 | 8997 |
+  | | ours, timing pass off | 4.409 | 100832 | 10553 |
+  | | ours, timing pass on | 3.912 | 101084 | 10575 |
+
+  Ours over ORFS with the timing pass off: path 1.267, 1.584 and 0.961, area 0.873, 0.689 and 0.989. With it on: path 1.017, 1.144 and 0.852, area 0.907, 0.877 and 0.991. The ORFS synthesis is faster than the Yosys script on ibex.minimal and cvfpu.fp32_fma, at 8 and 34 percent more area.
 - Smoke result: Yosys 0.70 maps `mac4` to 123 cells, 1182.384000 um^2 (300.288 um^2 sequential), identical over two runs.
 
 ## Revisit when

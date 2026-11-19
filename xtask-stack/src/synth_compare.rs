@@ -49,11 +49,24 @@ pub(crate) enum RefKind {
 }
 
 impl RefKind {
-    /// The label of the reference in a row and in the table.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            RefKind::Yosys => "Yosys+ABC (bench/reference/synth.ys, abc -D period)",
-            RefKind::Orfs => "ORFS synthesis (1_synth: synth.tcl, abc_speed.script)",
+    /// The differences of ours and this reference that the ratios do not show.
+    fn caveats(self) -> Vec<String> {
+        let c = match self {
+            RefKind::Yosys => CAVEATS,
+            RefKind::Orfs => ORFS_CAVEATS,
+        };
+        c.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// The label of the reference in a row and in the table; `orfs` is the pinned flow scripts
+    /// (the resolved `SC_ORFS`), which the label of the ORFS reference names.
+    pub(crate) fn label(self, orfs: Option<&str>) -> String {
+        match (self, orfs) {
+            (RefKind::Yosys, _) => "Yosys+ABC (bench/reference/synth.ys, abc -D period)".to_owned(),
+            (RefKind::Orfs, Some(pin)) => {
+                format!("ORFS synthesis (stage 1_synth, abc_speed.script) of {pin}")
+            }
+            (RefKind::Orfs, None) => "ORFS synthesis (stage 1_synth, abc_speed.script)".to_owned(),
         }
     }
 }
@@ -84,6 +97,25 @@ set_driving_cell and set_load as in the constraint file of abc in the reference 
 OpenSTA on both netlists; the critical path is the longest setup path by delay (launch edge to \
 endpoint) over the 20000 least-slack paths of each path group, so a half-cycle path of a clock \
 gate latch does not stand for the design";
+
+/// The differences of ours and the ORFS synthesis that the ratios do not show.
+const ORFS_CAVEATS: &[&str] = &[
+    "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, \
+     fanout-of-4 load). The ORFS synthesis runs ABC under the platform constraint file \
+     (abc.constr: ABC_DRIVER_CELL sky130_fd_sc_hd__buf_1, ABC_LOAD_IN_FF 5 of the platform \
+     config.mk) and reads the corpus constraint text of the variant (the same copy as ours). Both \
+     netlists are timed under the evaluation constraint (driving cell and load of the Yosys \
+     reference script, io delays 0).",
+    "abc_speed.script ends in `buffer -c; upsize -c; dnsize -c`, so ABC buffers and sizes the ORFS \
+     netlist; ours has the buffer trees of opt.buffer and the copies of modules. The area of both \
+     counts every module instance.",
+    "abc_speed.script has no {D} term: ABC gets no clock period, so the ORFS netlist does not \
+     depend on the period; the period reaches the ORFS flow through its constraint file only.",
+    "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the \
+     equivalence check and the timing steps are not in it); the ORFS side is the whole stage \
+     1_synth (canonicalize, the Yosys synthesis, the synth_odb step and the metrics), which \
+     includes the writing of its database.",
+];
 
 /// The differences of the two flows that the ratios do not show.
 const CAVEATS: &[&str] = &[
@@ -217,6 +249,10 @@ pub(crate) struct Record {
     pub flake_lock_sha256: String,
     pub yosys: String,
     pub opensta: String,
+    /// The pinned OpenROAD-flow-scripts of an ORFS reference (`--reference orfs`); absent for the
+    /// Yosys script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orfs: Option<String>,
     pub machine: Machine,
     pub loadavg_start: String,
     pub loadavg_end: String,
@@ -465,6 +501,8 @@ pub(crate) struct Options {
     pub fresh: bool,
     /// `--reference`: the synthesis that ours is compared with.
     pub reference: RefKind,
+    /// `--orfs-timeout`: the wall time limit of the ORFS synthesis stage, seconds.
+    pub orfs_timeout_s: u64,
 }
 
 /// The tools and data every design shares.
@@ -479,7 +517,16 @@ struct Env<'a> {
     hd: PathBuf,
     kit_libertys: Vec<PathBuf>,
     buffering: crate::pulp::kit::BufferingKit,
+    /// The resolved pinned flow scripts of `--reference orfs`.
+    orfs: Option<String>,
     pkg: PathBuf,
+}
+
+impl Env<'_> {
+    /// The label of the reference of this run.
+    fn reference_label(&self) -> String {
+        self.o.reference.label(self.orfs.as_deref())
+    }
 }
 
 /// A period in ps as ns.
@@ -918,19 +965,12 @@ fn orfs_job(
     dir: &Path,
     target_ps: u64,
 ) -> Result<(crate::ref_pnr::FullJob, String)> {
-    let cfg = cfg_at(env, &v.id, target_ps)?;
-    if !cfg.design[&v.id].blackbox.is_empty() {
-        bail!(
-            "{}: the design has memory macros; the ORFS synthesis reads no macro views here",
-            v.id
-        );
-    }
     let text = orfs_sdc(env, v, target_ps)?;
     let out = std::path::absolute(dir.join("orfs"))?;
     std::fs::create_dir_all(&out)?;
     let sdc = out.join("flow.sdc");
     std::fs::write(&sdc, &text)?;
-    let mut job = pnr::synth_job(&env.pkg, v, env.o.threads, env.o.cpu_limit_s, &sdc)?;
+    let mut job = pnr::synth_job(&env.pkg, v, env.o.threads, env.o.orfs_timeout_s, &sdc)?;
     job.out = out;
     Ok((job, text))
 }
@@ -949,7 +989,16 @@ fn cached_orfs_reference(
     let run = || -> Result<(Side, String)> {
         let (mut side, netlist) = orfs_side(env, &job, dir)?;
         judge.measure(&mut side, &netlist, dir);
-        Ok((side, read(&netlist)?))
+        let text = read(&netlist)?;
+        let unknown = unknown_cells(&text, &judge.areas, KIT_CELL_PREFIX);
+        if !unknown.is_empty() {
+            side.failed.push(format!(
+                "area: the netlist has {} cells that no Liberty file of the kit defines, first: {}",
+                unknown.len(),
+                unknown[0]
+            ));
+        }
+        Ok((side, text))
     };
     let key = orfs_key(env, v, judge, &job, &sdc_text, target_ps);
     let cache_dir = env.root.join(cache::DIR);
@@ -988,33 +1037,81 @@ fn orfs_key(
     let orfs = orfs_dir()?;
     let sdc = read(&judge.sdc)?;
     let judged = judge_text(&sdc, &v.top, &cache::pin(&env.opensta), None);
-    Ok(orfs_key_of(
-        &v.id,
+    let rtl = cache::files_hash(&crate::pulp::pnr::rtl_files(&env.pkg, v)?)?;
+    Ok(orfs_key_of(&OrfsKeyInputs {
+        design: &v.id,
         target_ps,
-        &orfs,
-        &crate::ref_pnr::orfs_key(&orfs, &job.config_text(env.root)?, sdc_text),
-        cache::files_hash(&judge.libertys)?,
-        &judged,
-    ))
+        orfs: &orfs,
+        config_text: &job.config_text(env.root)?,
+        sdc_text,
+        rtl_hash: &rtl,
+        liberty_hash: cache::files_hash(&judge.libertys)?,
+        judged: &judged,
+    }))
 }
 
-/// The fields of the key of an ORFS reference.
-fn orfs_key_of(
-    design: &str,
+/// What the ORFS reference of a design depends on, as texts and hashes.
+struct OrfsKeyInputs<'a> {
+    design: &'a str,
     target_ps: u64,
-    orfs: &Path,
-    run_key: &str,
-    liberty: String,
-    judged: &str,
-) -> cache::Key {
+    /// The pinned flow scripts (the store path).
+    orfs: &'a Path,
+    /// The `config.mk` of the run (with the paths of the pinned tools and the sources).
+    config_text: &'a str,
+    /// The constraint text the flow reads.
+    sdc_text: &'a str,
+    /// Hash of the contents of the sources and the headers they include.
+    rtl_hash: &'a str,
+    liberty_hash: String,
+    /// The text of what judges the netlist.
+    judged: &'a str,
+}
+
+/// The key of an ORFS reference: the run key of `ref_pnr::orfs_key` (flow scripts, configuration
+/// and constraint text) with the contents of the RTL, the Liberty hash and the judge.
+fn orfs_key_of(i: &OrfsKeyInputs) -> cache::Key {
+    let run_key = crate::ref_pnr::orfs_key(i.orfs, i.config_text, i.sdc_text);
     cache::Key {
-        design: design.to_owned(),
-        target_ps,
-        yosys: format!("orfs {}", cache::pin(orfs)),
-        script: run_key.to_owned(),
-        liberty,
-        judge: crate::place_eval::sha256_hex(judged.as_bytes()),
+        design: i.design.to_owned(),
+        target_ps: i.target_ps,
+        yosys: format!("orfs {}", cache::pin(i.orfs)),
+        script: crate::place_eval::sha256_hex(format!("{run_key}\nrtl={}", i.rtl_hash).as_bytes()),
+        liberty: i.liberty_hash.clone(),
+        judge: crate::place_eval::sha256_hex(i.judged.as_bytes()),
     }
+}
+
+/// The prefix of the cell names of the sky130 HD library.
+const KIT_CELL_PREFIX: &str = "sky130_fd_sc_hd__";
+
+/// The instances of `netlist` whose first word starts like a cell of the kit but is no cell of
+/// `cells`: the text reader of the area counts only the cells it knows, so a name it does not know
+/// would be left out of the area and the cell count without a word.
+fn unknown_cells(netlist: &str, cells: &LibCells, prefix: &str) -> Vec<String> {
+    netlist
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|w| w.starts_with(prefix) && !cells.contains_key(*w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The refusal of `--reference orfs` for a design with memory macros: the ORFS synthesis is run
+/// on the RTL alone and reads no views of the macros.
+fn refuse_macros(cfg: &Config, designs: &[String]) -> Result<()> {
+    for id in designs {
+        let d = cfg
+            .design
+            .get(id)
+            .with_context(|| format!("{CONFIG}: no design `{id}`"))?;
+        if !d.blackbox.is_empty() {
+            bail!(
+                "--reference orfs: design `{id}` has memory macros ({} black box patterns); the ORFS synthesis reads no macro views",
+                d.blackbox.len()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The folder of the pinned OpenROAD-flow-scripts.
@@ -1137,7 +1234,7 @@ fn point_sides(
     }
 
     // The reference.
-    println!("{label}: {}", env.o.reference.label());
+    println!("{label}: {}", env.reference_label());
     let rdir = dir.join("reference");
     let mut reference = Side::default();
     let got = match env.o.reference {
@@ -1236,7 +1333,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
         period_source: period.source,
         ours,
         reference,
-        reference_label: Some(env.o.reference.label().to_owned()),
+        reference_label: Some(env.reference_label()),
         ratios: r,
         ours_status: ours_row.status.as_str().to_owned(),
         ours_failed_step: ours_row.failed_step.clone(),
@@ -1294,6 +1391,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     if o.record {
         crate::benchmarks::require_recordable(root)?;
     }
+    let orfs = match o.reference {
+        RefKind::Orfs => Some(cache::pin(&orfs_dir()?)),
+        RefKind::Yosys => None,
+    };
     if o.reference == RefKind::Orfs && o.sweep.is_some() {
         bail!(
             "--sweep does not take --reference orfs: the synthesis of ORFS takes no period (its ABC script has no {{D}}), so the points would repeat one run"
@@ -1306,6 +1407,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     };
     let cfg: Config =
         toml::from_str(&read(&root.join(CONFIG))?).with_context(|| format!("bad {CONFIG}"))?;
+    if o.reference == RefKind::Orfs {
+        refuse_macros(&cfg, &designs)?;
+    }
     let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     let sc = crate::ref_designs::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, Kit::Sky130, &sc)?;
@@ -1323,6 +1427,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         hd,
         kit_libertys: kit.libertys.clone(),
         buffering: kit.buffering,
+        orfs: orfs.clone(),
         pkg: crate::pulp::package()?,
     };
     let loadavg_start = load_average();
@@ -1356,7 +1461,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         machine: machine(),
         loadavg_start,
         loadavg_end: load_average(),
-        caveats: CAVEATS.iter().map(|s| (*s).to_owned()).collect(),
+        orfs,
+        caveats: o.reference.caveats(),
         rows,
     };
     print!("\n{}", table(&record.rows));
@@ -1395,6 +1501,7 @@ mod tests {
             sweep: None,
             fresh: false,
             reference: RefKind::Yosys,
+            orfs_timeout_s: 7200,
             sets: Vec::new(),
         };
         let f = ours_options(&o, "ibex.minimal", None, None).unwrap();
@@ -1417,6 +1524,7 @@ mod tests {
             sweep: None,
             fresh: false,
             reference: RefKind::Yosys,
+            orfs_timeout_s: 7200,
             sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
         };
         let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
@@ -1538,60 +1646,148 @@ mod tests {
         assert!((synthesis_wall_s(&r) - 7.0).abs() < 1e-12);
     }
 
-    #[test]
-    fn the_orfs_key_follows_the_flow_path_the_period_the_run_and_the_judge() {
-        let base = || {
-            orfs_key_of(
-                "a.b",
-                10_000,
-                Path::new("/nix/store/orfs-1"),
-                "run1",
-                "lib".to_owned(),
-                "judge",
-            )
-        };
-        let k = base();
-        assert!(k.yosys.starts_with("orfs "), "{}", k.yosys);
-        assert_eq!(k.id(), base().id());
-        let other = |k: cache::Key| assert_ne!(k.id(), base().id(), "{}", k.text());
-        other(orfs_key_of(
-            "a.b",
-            10_000,
-            Path::new("/nix/store/orfs-2"),
-            "run1",
-            "lib".to_owned(),
-            "judge",
-        ));
-        other(orfs_key_of(
-            "a.b",
-            9_000,
-            Path::new("/nix/store/orfs-1"),
-            "run1",
-            "lib".to_owned(),
-            "judge",
-        ));
-        other(orfs_key_of(
-            "a.b",
-            10_000,
-            Path::new("/nix/store/orfs-1"),
-            "run2",
-            "lib".to_owned(),
-            "judge",
-        ));
-        other(orfs_key_of(
-            "a.b",
-            10_000,
-            Path::new("/nix/store/orfs-1"),
-            "run1",
-            "lib".to_owned(),
-            "judge2",
-        ));
+    fn key_inputs() -> OrfsKeyInputs<'static> {
+        OrfsKeyInputs {
+            design: "a.b",
+            target_ps: 10_000,
+            orfs: Path::new("/nix/store/orfs-1"),
+            config_text: "export TOP = t\nexport VERILOG_FILES = /r/a.sv\n",
+            sdc_text: "create_clock -period 10 clk\n",
+            rtl_hash: "rtl1",
+            liberty_hash: "lib1".to_owned(),
+            judged: "judge1",
+        }
     }
 
     #[test]
-    fn the_two_references_have_their_own_labels() {
-        assert_ne!(RefKind::Yosys.label(), RefKind::Orfs.label());
-        assert!(RefKind::Orfs.label().contains("ORFS"));
+    fn every_input_of_the_orfs_run_is_in_its_cache_key() {
+        let base = orfs_key_of(&key_inputs());
+        assert!(base.yosys.starts_with("orfs "), "{}", base.yosys);
+        assert_eq!(base.id(), orfs_key_of(&key_inputs()).id());
+        let changed: Vec<(&str, OrfsKeyInputs)> = vec![
+            (
+                "design",
+                OrfsKeyInputs {
+                    design: "a.c",
+                    ..key_inputs()
+                },
+            ),
+            (
+                "period",
+                OrfsKeyInputs {
+                    target_ps: 9_000,
+                    ..key_inputs()
+                },
+            ),
+            (
+                "flow scripts",
+                OrfsKeyInputs {
+                    orfs: Path::new("/nix/store/orfs-2"),
+                    ..key_inputs()
+                },
+            ),
+            (
+                "config text",
+                OrfsKeyInputs {
+                    config_text: "export TOP = t\nexport VERILOG_FILES = /r/b.sv\n",
+                    ..key_inputs()
+                },
+            ),
+            (
+                "constraint text",
+                OrfsKeyInputs {
+                    sdc_text: "create_clock -period 9 clk\n",
+                    ..key_inputs()
+                },
+            ),
+            (
+                "rtl contents",
+                OrfsKeyInputs {
+                    rtl_hash: "rtl2",
+                    ..key_inputs()
+                },
+            ),
+            (
+                "liberty",
+                OrfsKeyInputs {
+                    liberty_hash: "lib2".to_owned(),
+                    ..key_inputs()
+                },
+            ),
+            (
+                "judge",
+                OrfsKeyInputs {
+                    judged: "judge2",
+                    ..key_inputs()
+                },
+            ),
+        ];
+        for (what, i) in &changed {
+            assert_ne!(orfs_key_of(i).id(), base.id(), "{what} is not in the key");
+        }
+        // The folders of the run are not in it: the same inputs from another work folder.
+        let moved = OrfsKeyInputs {
+            config_text: "export TOP = t\nexport VERILOG_FILES = /r/a.sv\nexport WORK_HOME = /elsewhere\n",
+            ..key_inputs()
+        };
+        assert_eq!(orfs_key_of(&moved).id(), base.id());
+    }
+
+    #[test]
+    fn a_cell_name_of_the_kit_that_the_liberty_files_lack_is_found() {
+        let mut cells = LibCells::new();
+        crate::synth_area::liberty_cells(
+            "cell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 4;\n}\n",
+            &mut cells,
+        );
+        let nl = "module top (a);\n  sky130_fd_sc_hd__inv_1 g (.A(a));\n  \
+                  sky130_fd_sc_hd__nosuch_9 h (.A(a));\n  other u (.a(a));\nendmodule\n";
+        assert_eq!(
+            unknown_cells(nl, &cells, KIT_CELL_PREFIX),
+            vec!["sky130_fd_sc_hd__nosuch_9".to_owned()]
+        );
+        let known = unknown_cells(&nl.replace("nosuch_9", "inv_1"), &cells, KIT_CELL_PREFIX);
+        assert_eq!(known, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_orfs_reference_is_refused_for_a_design_with_memory_macros() {
+        let root = crate::xtask_dir().join("..");
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
+        refuse_macros(&cfg, &["ibex.minimal".to_owned()]).unwrap();
+        let e = refuse_macros(
+            &cfg,
+            &[
+                "ibex.minimal".to_owned(),
+                "snitch_cluster.minimal".to_owned(),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("snitch_cluster.minimal"), "{e}");
+        assert!(e.contains("memory macros"), "{e}");
+    }
+
+    #[test]
+    fn the_orfs_label_names_the_pinned_flow_scripts() {
+        let l = RefKind::Orfs.label(Some("/nix/store/abc-source"));
+        assert!(l.contains("/nix/store/abc-source"), "{l}");
+        assert!(!RefKind::Yosys.label(None).contains("ORFS"));
+    }
+
+    #[test]
+    fn the_orfs_caveats_state_its_own_constraints_script_and_wall_time() {
+        let t = ORFS_CAVEATS.join("\n");
+        for must in [
+            "ABC_DRIVER_CELL sky130_fd_sc_hd__buf_1",
+            "ABC_LOAD_IN_FF 5",
+            "buffer -c; upsize -c; dnsize -c",
+            "no {D} term",
+            "1_synth",
+        ] {
+            assert!(t.contains(must), "{must}");
+        }
     }
 
     #[test]
@@ -1721,6 +1917,7 @@ SC_PATHS_END\n";
             machine: machine(),
             loadavg_start: "1 1 1".into(),
             loadavg_end: "1 1 1".into(),
+            orfs: None,
             caveats: vec!["c".into()],
             rows: vec![row()],
         };

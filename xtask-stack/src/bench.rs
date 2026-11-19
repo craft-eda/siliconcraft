@@ -377,7 +377,9 @@ pub enum Suite {
     /// `snitch_cluster.minimal`) on sky130 at the same clock period: Liberty area, cell count, wall
     /// time and the critical path delay of both netlists from one timer (`OpenSTA`, no wires, one
     /// constraint text with the driving cell and the load of the reference script), the ratios
-    /// ours over reference, and the verdict of the equivalence check of our netlist. Needs
+    /// ours over reference, and the verdict of the equivalence check of our netlist. With
+    /// `--reference orfs` the reference is the synthesis stage (`1_synth`) of the pinned
+    /// OpenROAD-flow-scripts, with its own ABC script and constraints, judged the same way. Needs
     /// `nix develop .#ref`.
     SynthCompare {
         /// A corpus variant of `bench/reference/synth.toml`; repeatable. Default: the five
@@ -412,8 +414,9 @@ pub enum Suite {
         /// A run with any is not recorded (`--record` refuses it).
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// Run the Yosys and ABC reference again and rewrite its cache entry
-        /// (`out/synth-compare-cache/`); else a reference with an unchanged key is reused.
+        /// Run the reference (the Yosys and ABC script or the ORFS synthesis) again and rewrite
+        /// its cache entry (`out/synth-compare-cache/`); else a reference with an unchanged key
+        /// is reused.
         #[arg(long)]
         fresh: bool,
         /// The synthesis that ours is compared with: `yosys` (the script
@@ -422,6 +425,10 @@ pub enum Suite {
         /// period). The default is `yosys`.
         #[arg(long, value_enum, default_value = "yosys")]
         reference: crate::synth_compare::RefKind,
+        /// Wall time limit of the ORFS synthesis stage in seconds (`--reference orfs`); the
+        /// default is the 7200 s of the stage runs of `bench corpus pnr --flow orfs`.
+        #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
+        orfs_timeout: u64,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1269,6 +1276,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             set,
             fresh,
             reference,
+            orfs_timeout,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1287,6 +1295,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     sets: set.clone(),
                     fresh: *fresh,
                     reference: *reference,
+                    orfs_timeout_s: *orfs_timeout,
                 },
             );
         }

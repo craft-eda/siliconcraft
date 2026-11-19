@@ -137,6 +137,19 @@ pub(crate) fn synth_job(
     )
 }
 
+/// The RTL files that the job of ORFS for `v` reads: the sources of the file list and the headers
+/// they include (what a cache key hashes).
+pub(crate) fn rtl_files(pkg: &Path, v: &Variant) -> Result<Vec<PathBuf>> {
+    let (family, name) =
+        v.id.split_once('.')
+            .context("the variant id is not design.variant")?;
+    let vdir = pkg.join(family).join("variants").join(name);
+    let list = crate::pulp::filelist::parse(&read(&vdir.join("filelist.f"))?, &vdir)?;
+    let mut files = list.sources.clone();
+    files.extend(crate::pulp::filelist::headers(&list)?);
+    Ok(files)
+}
+
 #[allow(clippy::too_many_arguments, reason = "the inputs of one job of ORFS")]
 fn job_for(
     pkg: &Path,
