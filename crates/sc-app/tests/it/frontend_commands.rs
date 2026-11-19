@@ -1287,6 +1287,7 @@ fn section_registry_has_rtl() {
             "pdn",
             "pin_rules",
             "rtl",
+            "saif",
             "seq_relations",
             "slang.bundle",
             "tap",

@@ -321,7 +321,8 @@ params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annota
             ctx.env.emit(n);
         }
         let snap = ctx.db.snapshot();
-        let m = sc_power::saif::annotate(&saif, &p.scope, &p.path, &snap.design, p.list_out.is_some())?;
+        let m =
+            sc_power::saif::annotate(&saif, &p.scope, &p.path, &snap.design, p.list_out.is_some())?;
         let report = &m.report;
         for n in report.notes() {
             ctx.env.emit(n);

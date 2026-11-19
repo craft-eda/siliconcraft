@@ -338,3 +338,168 @@ fn measure_power_wide_1_thread() {
 fn measure_power_wide_8_threads() {
     measure(8, Design::Wide, true);
 }
+
+/// The instances of a SAIF file below `top`, built from the `/` of the net names.
+#[derive(Default)]
+struct Tree {
+    kids: BTreeMap<String, Tree>,
+    nets: Vec<(String, u32)>,
+}
+
+fn escaped(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if !(c.is_ascii_alphanumeric() || c == '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn write_tree(t: &Tree, s: &mut String) {
+    use std::fmt::Write as _;
+    if !t.nets.is_empty() {
+        s.push_str("(NET\n");
+        for (name, i) in &t.nets {
+            let t1 = 1000 * u64::from(i % 997);
+            writeln!(
+                s,
+                "({name} (T0 {}) (T1 {t1}) (TC {}))",
+                1_000_000_u64 - t1,
+                i % 5003
+            )
+            .unwrap();
+        }
+        s.push_str(")\n");
+    }
+    for (k, v) in &t.kids {
+        writeln!(s, "(INSTANCE {}", escaped(k)).unwrap();
+        write_tree(v, s);
+        s.push_str(")\n");
+    }
+}
+
+/// A backward SAIF file with an entry for every net of the top module, in the instance
+/// hierarchy of the `/` of the names: `TC` from the index, the times add up to the duration. A bit
+/// net is written in the bus form.
+fn saif_of_every_net(d: &sc_db::Design) -> String {
+    let mut root = Tree::default();
+    for i in 0..d.nets.len() {
+        let Some(name) = sc_power::saif::net_name(d, i) else {
+            continue;
+        };
+        let (path, local) = name.rsplit_once('/').unwrap_or(("", &name));
+        let (base, bit) = match local.rfind('[') {
+            Some(k) if *d.nets.bit.get(i) != i32::MIN => (&local[..k], &local[k..]),
+            _ => (local, ""),
+        };
+        let mut node = &mut root;
+        for seg in path.split('/').filter(|p| !p.is_empty()) {
+            node = node.kids.entry(seg.to_owned()).or_default();
+        }
+        node.nets.push((format!("{}{bit}", escaped(base)), i));
+    }
+    let mut s = String::from(
+        "(SAIFILE\n(SAIFVERSION \"2.0\")\n(DIRECTION \"backward\")\n(DESIGN \"top\")\n\
+         (DIVIDER /)\n(TIMESCALE 1 ns)\n(DURATION 1000000)\n(INSTANCE top\n",
+    );
+    write_tree(&root, &mut s);
+    s.push_str(")\n)\n");
+    s
+}
+
+fn measure_saif(threads: usize, wide: bool) {
+    let snap = if wide {
+        let n = std::env::var("SC_POWER_WIDE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150_000);
+        common::design(&crate::activity::wide(n), common::SDC)
+    } else {
+        let Ok(dir) = std::env::var("SC_POWER_IBEX") else {
+            eprintln!("SC_POWER_IBEX is not set");
+            return;
+        };
+        let v = std::fs::read_to_string(std::path::Path::new(&dir).join("netlist.v")).unwrap();
+        let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "netlist.v").unwrap();
+        let mut db = sc_db::Db::new();
+        let mut t = db.begin();
+        t.set_libs(common::sky130().clone()).unwrap();
+        sc_io::verilog::load(&[netlist], Some("ibex_minimal_synth"), &mut t).unwrap();
+        let _ = t.commit("ibex");
+        db.snapshot()
+    };
+    let text = saif_of_every_net(&snap.design);
+    let (_, base) = usage();
+    println!(
+        "saif file {:.1} MiB, design loaded, peak RSS so far {base:.0} MiB",
+        text.len() as f64 / 1_048_576.0
+    );
+    for round in 0..3 {
+        let (cpu0, _) = usage();
+        let load0 = load();
+        let sampler = Sampler::start();
+        let start = std::time::Instant::now();
+        let (out, ts) = run_at(threads, || {
+            let (saif, _) = sc_saif::read(text.as_bytes(), "all.saif").unwrap();
+            let t_read = start.elapsed().as_secs_f64();
+            let m =
+                sc_power::saif::annotate(&saif, "top", "all.saif", &snap.design, false).unwrap();
+            let t_ann = start.elapsed().as_secs_f64();
+            if round == 0 {
+                for d in m.report.notes() {
+                    println!("{} {}", d.code().as_str(), d.message);
+                }
+            }
+            let a = m.annotation.apply(&snap.design);
+            (
+                (m.report.annotated, m.report.nets, a.nets.len()),
+                (t_read, t_ann, start.elapsed().as_secs_f64()),
+            )
+        })
+        .unwrap();
+        let wall = start.elapsed().as_secs_f64();
+        let one_busy = sampler.finish();
+        let (cpu1, hwm) = usage();
+        let cpu = cpu1 - cpu0;
+        println!(
+            "saif threads {threads} round {round}: wall {wall:.3} s (read {:.3}, annotate {:.3}, \
+             apply {:.3}), cpu {cpu:.3} s, efficiency {:.2}, at most one thread busy {:.0} \
+             percent, peak RSS {hwm:.0} MiB (design alone {base:.0}), annotated {} of {} nets, \
+             applied {}, load before {load0}",
+            ts.0,
+            ts.1 - ts.0,
+            ts.2 - ts.1,
+            cpu / (wall * f64::from(u32::try_from(threads).unwrap())),
+            100.0 * one_busy,
+            out.0,
+            out.1,
+            out.2
+        );
+    }
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist"]
+fn measure_saif_1_thread() {
+    measure_saif(1, false);
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist"]
+fn measure_saif_8_threads() {
+    measure_saif(8, false);
+}
+
+#[test]
+#[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
+fn measure_saif_wide_1_thread() {
+    measure_saif(1, true);
+}
+
+#[test]
+#[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
+fn measure_saif_wide_8_threads() {
+    measure_saif(8, true);
+}

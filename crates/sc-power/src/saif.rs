@@ -52,7 +52,7 @@ use sc_saif::{Activity as SaifActivity, Content, Entry, EntryKind, Kind, Saif, n
 
 use crate::activity::{Activity, ActivitySource};
 use crate::codes::{
-    SAIF_NOT_BACKWARD, SAIF_NO_DURATION, SAIF_SCOPE_EMPTY, SAIF_SHARE_LOW, SAIF_STALE,
+    SAIF_NO_DURATION, SAIF_NOT_BACKWARD, SAIF_SCOPE_EMPTY, SAIF_SHARE_LOW, SAIF_STALE,
 };
 
 /// How many names a class keeps.
@@ -387,12 +387,13 @@ pub fn net_name(d: &Design, i: u32) -> Option<String> {
     })
 }
 
-/// The time unit of the file in femtoseconds. The one place that reads the time scale of the
-/// header: after the reader gives `Option<Timescale>` (`None` for a forward file, which
-/// `annotate` has refused by then) only this line changes, to
-/// `h.timescale.map_or(Timescale::DEFAULT, |t| t).femtoseconds()`.
+/// The time unit of the file in femtoseconds. The reader resolves an absent `TIMESCALE` of a
+/// backward file to the default of the annex (1 ns, note SAF0120); a forward file has none and
+/// `annotate` has refused it by then, so the default only keeps the function total.
 fn timescale_fs(h: &sc_saif::Header) -> u64 {
-    h.timescale.femtoseconds()
+    h.timescale
+        .unwrap_or(sc_saif::Timescale::DEFAULT)
+        .femtoseconds()
 }
 
 /// The duration in ns of `duration` time units of `unit_fs` femtoseconds each.
@@ -541,7 +542,7 @@ impl Fold {
         if self.first.is_empty() {
             return self.count.to_string();
         }
-        let more = if self.count as usize > self.first.len() {
+        let more = if usize::try_from(self.count).map_or(true, |c| c > self.first.len()) {
             ", ..."
         } else {
             ""
@@ -657,11 +658,7 @@ struct Measured {
 /// The values of an entry, or the class that says why it has none.
 fn measure(a: &SaifActivity, duration: f64, dur_ns: f64) -> Result<Measured, Class> {
     let all = [a.t0(), a.t1(), a.tx(), a.tz(), a.tc(), a.ig(), a.tg()];
-    if all
-        .iter()
-        .flatten()
-        .any(|v| !v.is_finite() || *v < 0.0)
-    {
+    if all.iter().flatten().any(|v| !v.is_finite() || *v < 0.0) {
         return Err(Class::BadValue);
     }
     let Some(tc) = a.tc() else {
@@ -768,9 +765,8 @@ struct TopNets {
 impl TopNets {
     fn of(d: &Design) -> Self {
         let n = d.nets.len() as usize;
-        let all: Vec<Option<String>> = sc_kernel::map_range(n, |k| {
-            net_name(d, u32::try_from(k).unwrap_or(u32::MAX))
-        });
+        let all: Vec<Option<String>> =
+            sc_kernel::map_range(n, |k| net_name(d, u32::try_from(k).unwrap_or(u32::MAX)));
         let mut s = TopNets {
             nets: Vec::new(),
             names: Vec::new(),
@@ -978,9 +974,7 @@ pub fn annotate(
             Outcome::CellInternal => (Class::CellInternal, String::new()),
             Outcome::Net(n, rule, m) => {
                 let name = format!(" (net `{}`)", top.names[*n as usize]);
-                if owner[*n as usize] != NONE {
-                    (Class::Duplicate, name)
-                } else {
+                if owner[*n as usize] == NONE {
                     owner[*n as usize] = i;
                     match m {
                         Ok(m) => {
@@ -989,6 +983,8 @@ pub fn annotate(
                         }
                         Err(why) => (*why, name),
                     }
+                } else {
+                    (Class::Duplicate, name)
                 }
             }
         };
@@ -1082,9 +1078,15 @@ pub fn annotate(
     if want_list {
         // The class and net of every entry by position: under the scope from the records, the
         // others are outside it.
-        let mut by_seq: Vec<(Class, u32)> = vec![(Class::Outside, NONE); entries as usize];
+        // `entries` counts the entries the reader parsed, so it fits memory and `usize`.
+        let len = usize::try_from(entries).unwrap_or(0);
+        let mut by_seq: Vec<(Class, u32)> = vec![(Class::Outside, NONE); len];
         for ((r, c), o) in recs.iter().zip(&final_class).zip(&outcomes) {
-            let net = if let Outcome::Net(n, ..) = o { *n } else { NONE };
+            let net = if let Outcome::Net(n, ..) = o {
+                *n
+            } else {
+                NONE
+            };
             by_seq[r.seq as usize] = (*c, net);
         }
         let mut at = 0_u32;
@@ -1204,6 +1206,10 @@ impl Report {
     /// The notes and warnings of the match, one for each class that has entries, in the order of
     /// the codes.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of the codes and their texts, read top to bottom"
+    )]
     pub fn notes(&self) -> Vec<Diagnostic> {
         use crate::codes::{
             SAIF_ALL_UNKNOWN, SAIF_BAD_VALUE, SAIF_CELL_INTERNAL, SAIF_DUPLICATE, SAIF_DURATION,
@@ -1248,7 +1254,11 @@ impl Report {
             if f.count > 0 {
                 out.push(Diagnostic::new(
                     code,
-                    format!("{} entries {what}; the first: {}", f.count, f.first.join(", ")),
+                    format!(
+                        "{} entries {what}; the first: {}",
+                        f.count,
+                        f.first.join(", ")
+                    ),
                 ));
             }
         };
@@ -1388,14 +1398,31 @@ mod tests {
     #[test]
     fn unusable_entries_have_their_own_class() {
         let t = |v: &[(Attr, f64)]| measure(&act(v), 100.0, 100.0).err();
-        assert_eq!(t(&[(Attr::T0, 50.0), (Attr::T1, 50.0), (Attr::Tc, -1.0)]), Some(Class::BadValue));
-        assert_eq!(t(&[(Attr::T0, f64::NAN), (Attr::T1, 50.0), (Attr::Tc, 1.0)]), Some(Class::BadValue));
+        assert_eq!(
+            t(&[(Attr::T0, 50.0), (Attr::T1, 50.0), (Attr::Tc, -1.0)]),
+            Some(Class::BadValue)
+        );
+        assert_eq!(
+            t(&[(Attr::T0, f64::NAN), (Attr::T1, 50.0), (Attr::Tc, 1.0)]),
+            Some(Class::BadValue)
+        );
         assert_eq!(t(&[(Attr::Tc, f64::INFINITY)]), Some(Class::BadValue));
         assert_eq!(t(&[(Attr::T0, 50.0), (Attr::T1, 50.0)]), Some(Class::NoTc));
-        assert_eq!(t(&[(Attr::T1, 100.0), (Attr::Tc, 1.0)]), Some(Class::TcNoTimes));
-        assert_eq!(t(&[(Attr::T0, 50.0), (Attr::T1, 49.0), (Attr::Tc, 1.0)]), Some(Class::Mismatch));
         assert_eq!(
-            t(&[(Attr::T0, 0.0), (Attr::T1, 0.0), (Attr::Tz, 100.0), (Attr::Tc, 1.0)]),
+            t(&[(Attr::T1, 100.0), (Attr::Tc, 1.0)]),
+            Some(Class::TcNoTimes)
+        );
+        assert_eq!(
+            t(&[(Attr::T0, 50.0), (Attr::T1, 49.0), (Attr::Tc, 1.0)]),
+            Some(Class::Mismatch)
+        );
+        assert_eq!(
+            t(&[
+                (Attr::T0, 0.0),
+                (Attr::T1, 0.0),
+                (Attr::Tz, 100.0),
+                (Attr::Tc, 1.0)
+            ]),
             Some(Class::AllUnknown)
         );
         assert!(t(&[(Attr::T0, 50.0), (Attr::T1, 50.0), (Attr::Tc, 0.0)]).is_none());
@@ -1403,9 +1430,19 @@ mod tests {
 
     #[test]
     fn the_annotation_survives_a_copy_of_its_rows() {
-        let rows = vec![Row { net: "a[1]".into(), density: 0.25, prob: 0.75, ig: 1.0, tg: 2.0, txz: 3.0 }];
+        let rows = vec![Row {
+            net: "a[1]".into(),
+            density: 0.25,
+            prob: 0.75,
+            ig: 1.0,
+            tg: 2.0,
+            txz: 3.0,
+        }];
         let a = SaifAnnotation::new("f.saif", "tb/top", "top", 10.0, 1_000_000, &rows);
-        assert_eq!((a.file(), a.scope(), a.design()), ("f.saif", "tb/top", "top"));
+        assert_eq!(
+            (a.file(), a.scope(), a.design()),
+            ("f.saif", "tb/top", "top")
+        );
         assert_eq!(a.duration_ns(), 10.0);
         assert_eq!(a.row(0), rows[0]);
     }

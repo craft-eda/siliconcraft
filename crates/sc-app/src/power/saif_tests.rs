@@ -128,19 +128,33 @@ fn every_entry_and_every_net_ends_in_one_class() {
     let m = &out["matched"];
     assert_eq!(m["total"], 8);
     assert_eq!(count(&m["name"]), 4);
-    assert_eq!(names(&m["name"]), ["tb/top/n1 as `n1`", "tb/top/n2 as `n2`", "tb/top/d[1] as `d[1]`", "tb/top/a as `a`"]);
+    assert_eq!(
+        names(&m["name"]),
+        [
+            "tb/top/n1 as `n1`",
+            "tb/top/n2 as `n2`",
+            "tb/top/d[1] as `d[1]`",
+            "tb/top/a as `a`"
+        ]
+    );
     assert_eq!(count(&m["divider"]), 0);
     assert_eq!(count(&m["escape"]), 2);
     assert_eq!(
         names(&m["escape"]),
-        ["tb/top/esc\\.name as `esc.name`", "tb/top/d\\[0\\] as `d[0]`"]
+        [
+            "tb/top/esc\\.name as `esc.name`",
+            "tb/top/d\\[0\\] as `d[0]`"
+        ]
     );
     assert_eq!(names(&m["bus_bit"]), ["tb/top/x[01] as `x[1]`"]);
     assert_eq!(names(&m["port"]), ["tb/top/clk as `clk`"]);
     assert_eq!(names(&out["outside_scope"]), ["tb/tbclk", "tb/other/n1"]);
     assert_eq!(names(&out["no_net"]), ["tb/top/ghost"]);
     assert_eq!(count(&out["cell_internal"]), 3);
-    assert_eq!(names(&out["cell_internal"]), ["tb/top/u1/zz", "tb/top/u1/A", "tb/top/u1/Y"]);
+    assert_eq!(
+        names(&out["cell_internal"]),
+        ["tb/top/u1/zz", "tb/top/u1/A", "tb/top/u1/Y"]
+    );
     let u = &out["unusable"];
     assert_eq!(names(&u["duplicate"]), ["tb/top/a (net `a`)"]);
     assert_eq!(names(&u["tc_without_times"]), ["tb/top/q (net `q`)"]);
@@ -170,7 +184,11 @@ fn every_entry_and_every_net_ends_in_one_class() {
             .message
             .clone()
     };
-    assert!(by("PWR0031").starts_with("8 entries are matched to nets, by rule: name 4 ("), "{}", by("PWR0031"));
+    assert!(
+        by("PWR0031").starts_with("8 entries are matched to nets, by rule: name 4 ("),
+        "{}",
+        by("PWR0031")
+    );
     assert!(by("PWR0032").starts_with("2 entries are not under the scope"));
     assert!(by("PWR0033").starts_with("1 entries have no net"));
     assert!(by("PWR0034").starts_with("3 entries are cell internals"));
@@ -212,8 +230,17 @@ fn the_divider_of_the_file_is_a_rule() {
   (INSTANCE blk (NET (n9 (T0 750) (T1 250) (TC 40))))))\n)\n",
     );
     let file = write(dir.path(), "dot.saif", &s);
-    let out = run(&reg, "io.read_saif", &mut ctx, json!({"path": file, "scope": "tb.top"})).unwrap();
-    assert_eq!(names(&out["matched"]["divider"]), ["tb.top.blk.n9 as `blk/n9`"]);
+    let out = run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": file, "scope": "tb.top"}),
+    )
+    .unwrap();
+    assert_eq!(
+        names(&out["matched"]["divider"]),
+        ["tb.top.blk.n9 as `blk/n9`"]
+    );
     assert_eq!(names(&out["matched"]["name"]), ["tb.top.n1 as `n1`"]);
     assert_eq!(out["entries"], 2);
     // `blk` is no instance of the netlist, and the entry is matched, not a cell internal.
@@ -229,7 +256,10 @@ fn the_minimum_share_passes_or_fails_the_step() {
     // 8 of 13 nets is 0.615.
     let e = run(&reg, "io.read_saif", &mut ctx, p(0.7)).unwrap_err();
     assert_eq!(e.code().as_str(), "PWR0045");
-    assert_eq!(e.message, "8 of 13 nets (61.5 percent) are annotated, below the minimum of 70.0 percent");
+    assert_eq!(
+        e.message,
+        "8 of 13 nets (61.5 percent) are annotated, below the minimum of 70.0 percent"
+    );
     // The failed step stores nothing: power.report has no annotation.
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
     assert!(out["saif"].is_null());
@@ -248,22 +278,50 @@ fn files_that_cannot_give_activity_are_errors() {
     let d = dir.path();
     let go = |ctx: &mut sc_kernel::Ctx, text: &str, scope: &str| {
         let f = write(d, "x.saif", text);
-        run(&reg, "io.read_saif", ctx, json!({"path": f, "scope": scope})).unwrap_err()
+        run(
+            &reg,
+            "io.read_saif",
+            ctx,
+            json!({"path": f, "scope": scope}),
+        )
+        .unwrap_err()
     };
     let body = "(INSTANCE top (NET (n1 (T0 1) (T1 1) (TC 1))))\n)\n";
     // A header without DURATION is the reader's error; a duration of 0 is ours.
     let e = go(&mut ctx, &format!("{}{body}", header('/', "")), "top");
     assert_eq!(e.code().as_str(), "SAF0105");
-    let e = go(&mut ctx, &format!("{}{body}", header('/', "(DURATION 0)")), "top");
+    let e = go(
+        &mut ctx,
+        &format!("{}{body}", header('/', "(DURATION 0)")),
+        "top",
+    );
     assert_eq!(e.code().as_str(), "PWR0046");
-    let e = go(&mut ctx, &format!("{}{body}", header('/', "(DURATION 10)")), "nope/top");
+    let e = go(
+        &mut ctx,
+        &format!("{}{body}", header('/', "(DURATION 10)")),
+        "nope/top",
+    );
     assert_eq!(e.code().as_str(), "PWR0048");
-    assert!(e.message.contains("the instances of the file include: top"), "{}", e.message);
+    assert!(
+        e.message.contains("the instances of the file include: top"),
+        "{}",
+        e.message
+    );
     let fwd = "(SAIFILE\n(SAIFVERSION \"2.0\" \"lib\")\n(DIRECTION \"forward\")\n(DESIGN)\n(DIVIDER /)\n)\n";
     let e = go(&mut ctx, fwd, "alu");
     assert_eq!(e.code().as_str(), "PWR0047");
-    assert!(e.message.contains("is not a backward SAIF file"), "{}", e.message);
-    let e = run(&reg, "io.read_saif", &mut ctx, json!({"path": "/no/such.saif", "scope": "t"})).unwrap_err();
+    assert!(
+        e.message.contains("is not a backward SAIF file"),
+        "{}",
+        e.message
+    );
+    let e = run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": "/no/such.saif", "scope": "t"}),
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "IO0002");
     let f = write(d, "ok.saif", &full_saif());
     let e = run(
@@ -279,7 +337,13 @@ fn files_that_cannot_give_activity_are_errors() {
 fn annotated_power(dir: &std::path::Path, extra: &Value) -> (Value, String) {
     let (reg, mut ctx) = start(dir);
     let file = write(dir, "full.saif", &full_saif());
-    run(&reg, "io.read_saif", &mut ctx, json!({"path": file, "scope": "tb/top"})).unwrap();
+    run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": file, "scope": "tb/top"}),
+    )
+    .unwrap();
     let nets = dir.join("nets.tsv");
     let mut p = json!({"per_instance": true, "nets_out": nets.display().to_string()});
     for (k, v) in extra.as_object().unwrap() {
@@ -294,12 +358,19 @@ fn annotated_nets_have_their_hand_values_and_the_others_propagate() {
     let dir = tempfile::tempdir().unwrap();
     let (out, nets) = annotated_power(dir.path(), &json!({}));
     let row = |n: &str| -> Vec<String> {
-        nets.lines().map(|l| l.split('\t').map(str::to_owned).collect::<Vec<_>>()).find(|r| r[0] == n).unwrap()
+        nets.lines()
+            .map(|l| l.split('\t').map(str::to_owned).collect::<Vec<_>>())
+            .find(|r| r[0] == n)
+            .unwrap()
     };
     // density = TC / duration in ns, probability = T1 / (T0 + T1), by hand.
     assert_eq!(row("n1"), ["n1", "0.1", "0.4", "annotated"]);
     assert_eq!(row("n2")[1], "0.05");
-    assert_eq!(row("n2")[2], (500.0_f64 / 900.0).to_string(), "TX time is left out");
+    assert_eq!(
+        row("n2")[2],
+        (500.0_f64 / 900.0).to_string(),
+        "TX time is left out"
+    );
     assert_eq!(row("d[1]"), ["d[1]", "0.03", "0.3", "annotated"]);
     // An annotated clock port keeps the measured values.
     assert_eq!(row("clk"), ["clk", "2", "0.5", "annotated"]);
@@ -343,7 +414,13 @@ fn an_annotated_design_has_the_power_of_the_same_activity_given_by_the_user() {
         {"net": "a", "density": 0.06, "prob": 0.5},
         {"net": "clk", "density": 2.0, "prob": 0.5},
     ]);
-    let u = run(&reg, "power.report", &mut ctx, json!({"per_instance": true, "activity": user})).unwrap();
+    let u = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"per_instance": true, "activity": user}),
+    )
+    .unwrap();
     assert_eq!(ann["scenarios"], u["scenarios"]);
     assert!(switching(&ann, "u1") > 0.0);
     // A file with TC 200 on n1 gives twice the switching power of u1 (it drives n1 only).
@@ -351,8 +428,20 @@ fn an_annotated_design_has_the_power_of_the_same_activity_given_by_the_user() {
     let (reg, mut ctx) = start(dir3.path());
     let text = full_saif().replace("(TC 100) (IG 3)", "(TC 200) (IG 3)");
     let f = write(dir3.path(), "twice.saif", &text);
-    run(&reg, "io.read_saif", &mut ctx, json!({"path": f, "scope": "tb/top"})).unwrap();
-    let twice = run(&reg, "power.report", &mut ctx, json!({"per_instance": true})).unwrap();
+    run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": f, "scope": "tb/top"}),
+    )
+    .unwrap();
+    let twice = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"per_instance": true}),
+    )
+    .unwrap();
     let (a, b) = (switching(&ann, "u1"), switching(&twice, "u1"));
     assert!((b - 2.0 * a).abs() <= 1e-9 * b, "{a} {b}");
 }
@@ -360,7 +449,10 @@ fn an_annotated_design_has_the_power_of_the_same_activity_given_by_the_user() {
 #[test]
 fn a_user_value_replaces_an_annotated_one_and_a_netlist_edit_is_counted() {
     let dir = tempfile::tempdir().unwrap();
-    let (out, nets) = annotated_power(dir.path(), &json!({"activity": [{"net": "n1", "density": 0.5, "prob": 0.5}]}));
+    let (out, nets) = annotated_power(
+        dir.path(),
+        &json!({"activity": [{"net": "n1", "density": 0.5, "prob": 0.5}]}),
+    );
     assert_eq!(out["saif"]["overridden"], 1);
     assert_eq!(out["saif"]["nets"], 7);
     assert!(nets.lines().any(|l| l == "n1\t0.5\t0.5\tuser"));
@@ -381,13 +473,28 @@ fn the_results_are_identical_at_1_and_8_threads() {
                 json!({"path": file, "scope": "tb/top", "list_out": list.display().to_string()}),
             )
             .unwrap();
-            let pw = run(&reg, "power.report", &mut ctx, json!({"per_instance": true})).unwrap();
-            (out.to_string(), std::fs::read_to_string(list).unwrap(), pw["scenarios"].to_string())
+            let pw = run(
+                &reg,
+                "power.report",
+                &mut ctx,
+                json!({"per_instance": true}),
+            )
+            .unwrap();
+            (
+                out.to_string(),
+                std::fs::read_to_string(list).unwrap(),
+                pw["scenarios"].to_string(),
+            )
         })
         .unwrap()
     };
     // The path of the file is in the output; it differs by directory, so compare the rest.
-    let strip = |s: &str| s.replace(|c: char| c == '/' || c.is_ascii_alphanumeric() || c == '_' || c == '.', "x");
+    let strip = |s: &str| {
+        s.replace(
+            |c: char| c == '/' || c.is_ascii_alphanumeric() || c == '_' || c == '.',
+            "x",
+        )
+    };
     let (a, b) = (go(1), go(8));
     assert_eq!(a.1, b.1);
     assert_eq!(a.2, b.2);
@@ -399,7 +506,13 @@ fn the_annotation_survives_a_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start(dir.path());
     let file = write(dir.path(), "full.saif", &full_saif());
-    run(&reg, "io.read_saif", &mut ctx, json!({"path": file, "scope": "tb/top"})).unwrap();
+    run(
+        &reg,
+        "io.read_saif",
+        &mut ctx,
+        json!({"path": file, "scope": "tb/top"}),
+    )
+    .unwrap();
     let cp = dir.path().join("a.sccp");
     sc_db::checkpoint::write(
         &ctx.db,
@@ -409,16 +522,26 @@ fn the_annotation_survives_a_checkpoint() {
         &cp,
     )
     .unwrap();
-    let (db, _) = sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+    let (db, _) =
+        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
     let get = |db: &sc_db::Db| {
         let snap = db.snapshot();
-        let a = snap.design.ext::<sc_power::SaifAnnotation>(&sc_power::SAIF).unwrap();
-        (a.file().to_owned(), a.scope().to_owned(), (0..a.len()).map(|i| a.row(i)).collect::<Vec<_>>())
+        let a = snap
+            .design
+            .ext::<sc_power::SaifAnnotation>(&sc_power::SAIF)
+            .unwrap();
+        (
+            a.file().to_owned(),
+            a.scope().to_owned(),
+            (a.design().to_owned(), a.duration_ns()),
+            (0..a.len()).map(|i| a.row(i)).collect::<Vec<_>>(),
+        )
     };
-    let (f, s, rows) = get(&db);
+    let (f, s, meta, rows) = get(&db);
     assert!(f.ends_with("full.saif"));
     assert_eq!(s, "tb/top");
+    assert_eq!(meta, ("top".to_owned(), 1000.0));
     assert_eq!(rows.len(), 8);
-    assert_eq!(rows, get(&ctx.db).2);
+    assert_eq!(rows, get(&ctx.db).3);
     assert_eq!(rows[0].net, "clk");
 }

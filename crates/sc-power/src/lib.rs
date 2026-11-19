@@ -20,8 +20,8 @@ pub mod knobs;
 pub mod power;
 pub mod prob;
 pub mod report;
-pub mod saif;
 mod rules;
+pub mod saif;
 mod solve;
 
 pub use activity::{

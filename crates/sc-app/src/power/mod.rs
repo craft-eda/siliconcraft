@@ -249,7 +249,7 @@ fn annotated_nets(
     let overridden = user.keys().filter(|k| all.contains_key(k)).count() as u64;
     let nets = all.len() as u64 - overridden;
     all.extend(user);
-    let used = SaifUsed {
+    let saif_used = SaifUsed {
         file: ann.file().to_owned(),
         scope: ann.scope().to_owned(),
         nets,
@@ -259,11 +259,11 @@ fn annotated_nets(
     ctx.env.emit(Diagnostic::new(
         sc_power::codes::SAIF_IN_USE,
         format!(
-            "the activity of {} nets is read from the SAIF file {} at the scope `{}` (annotated);              {} of them are replaced by `activity`; the other nets take propagation from them",
-            used.nets, used.file, used.scope, used.overridden
+            "the activity of {} nets is read from the SAIF file {} at the scope `{}` (annotated); {} of them are replaced by `activity`; the other nets take propagation from them",
+            saif_used.nets, saif_used.file, saif_used.scope, saif_used.overridden
         ),
     ));
-    (all, Some(used))
+    (all, Some(saif_used))
 }
 
 /// The nets of the top module by the names in `user`, as the propagation takes them.

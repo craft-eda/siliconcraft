@@ -108,7 +108,7 @@ pub const SAIF_STALE: Code = Code::warning("PWR0049");
 /// Power uses a SAIF annotation.
 pub const SAIF_IN_USE: Code = Code::note("PWR0050");
 
-/// io.read_saif cannot write its list file.
+/// `io.read_saif` cannot write its list file.
 pub const SAIF_LIST_OUT: Code = Code::error("PWR0051");
 /// Minimum annotated share not valid.
 pub const SAIF_BAD_SHARE: Code = Code::error("PWR0052");
