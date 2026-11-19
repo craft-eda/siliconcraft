@@ -4867,6 +4867,7 @@ dependencies = [
  "sc-spef",
  "sc-steiner",
  "sc-synth",
+ "sc-testdata",
  "sc-text",
  "sc-tiles",
  "sc-timing",
@@ -4941,12 +4942,12 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-format",
- "sc-io",
  "sc-kernel",
  "sc-liberty",
  "sc-mmap",
  "sc-server",
  "sc-tcl",
+ "sc-testdata",
  "sc-tiles",
  "sc-worker",
  "schemars 1.2.3",
@@ -5219,6 +5220,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-format",
+ "sc-testdata",
  "sc-text",
  "sc-verilog",
  "serde_json",
@@ -5261,6 +5263,7 @@ dependencies = [
  "sc-format",
  "sc-io",
  "sc-liberty",
+ "sc-testdata",
  "sc-text",
  "serde_json",
 ]
@@ -5272,6 +5275,7 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-format",
+ "sc-testdata",
  "sc-text",
  "winnow",
 ]
@@ -5458,6 +5462,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-testdata",
  "sc-text",
  "sc-verilog",
  "sc-word",
@@ -5489,6 +5494,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "sc-testdata"
+version = "0.0.0"
 
 [[package]]
 name = "sc-text"
@@ -5533,6 +5542,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-steiner",
+ "sc-testdata",
  "sc-text",
  "sc-verilog",
  "tempfile",
@@ -7860,6 +7870,7 @@ dependencies = [
  "sc-steiner",
  "sc-synth",
  "sc-tcl",
+ "sc-testdata",
  "sc-text",
  "sc-tiles",
  "sc-timing",

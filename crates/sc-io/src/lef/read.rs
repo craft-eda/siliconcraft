@@ -2582,7 +2582,7 @@ END m
 
     #[test]
     fn hand_written_6_0_library_reads() {
-        let (lef, d) = read(crate::testdata::LEF60.as_bytes(), "lef60.lef").unwrap();
+        let (lef, d) = read(sc_testdata::LEF60.as_bytes(), "lef60.lef").unwrap();
         assert_eq!(lef.version.as_deref(), Some("6.0"));
         assert!(
             d.iter()
@@ -2620,7 +2620,7 @@ END m
             );
         }
         // The same file declared as 5.8: every 6.0 construct is warned.
-        let older = crate::testdata::LEF60.replacen("VERSION 6.0", "VERSION 5.8", 1);
+        let older = sc_testdata::LEF60.replacen("VERSION 6.0", "VERSION 5.8", 1);
         let (_, d) = read(older.as_bytes(), "lef58.lef").unwrap();
         assert_eq!(
             constructs_of(&d, &LEF0007),
@@ -2790,7 +2790,7 @@ END m
 
     #[test]
     fn sky130_tech_lef() {
-        let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef");
+        let path = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef");
         let src = std::fs::read(path).unwrap();
         let (lef, diags) = read(&src, "tech.tlef").unwrap();
         assert!(
@@ -2869,7 +2869,7 @@ END m
 
     #[test]
     fn sky130_cell_lef() {
-        let dir = crate::testdata::sky130_hd().join("cells");
+        let dir = sc_testdata::sky130_hd().join("cells");
         let mut n = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();

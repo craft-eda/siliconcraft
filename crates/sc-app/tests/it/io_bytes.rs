@@ -102,9 +102,9 @@ fn io_bytes_are_pinned() {
     // The DEF fixtures: the hash after the read and the bytes of every write form.
     let routed = include_str!("../../../../bench/reference/routed-def/routed.def");
     let defs: [(&str, &str); 4] = [
-        ("orfs_pins", sc_io::testdata::ORFS_PINS_DEF),
-        ("sky130_60", sc_io::testdata::SKY130_60_DEF),
-        ("sky130_flat", sc_io::testdata::SKY130_FLAT_DEF),
+        ("orfs_pins", sc_testdata::ORFS_PINS_DEF),
+        ("sky130_60", sc_testdata::SKY130_60_DEF),
+        ("sky130_flat", sc_testdata::SKY130_FLAT_DEF),
         ("routed", routed),
     ];
     for (name, text) in defs {
@@ -132,7 +132,7 @@ fn io_bytes_are_pinned() {
 
     // The Verilog writer, then the SDC reader, on the flat sky130 netlist.
     let (reg, mut ctx) = loaded();
-    let v = write("flat.v", sc_io::testdata::SKY130_FLAT_V);
+    let v = write("flat.v", sc_testdata::SKY130_FLAT_V);
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     let verilog_hash = state_hash(&ctx);
     let out = dir.path().join("flat-out.v");

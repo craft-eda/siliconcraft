@@ -31,7 +31,7 @@ use crate::matchlib::MatchLib;
 fn lib() -> &'static MatchLib {
     static LIB: OnceLock<MatchLib> = OnceLock::new();
     LIB.get_or_init(|| {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),

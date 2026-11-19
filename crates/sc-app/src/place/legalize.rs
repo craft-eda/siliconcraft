@@ -414,7 +414,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         let f = |ext: &str| {
-            sc_io::testdata::bookshelf_tiny()
+            sc_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()

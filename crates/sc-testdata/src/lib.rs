@@ -1,4 +1,4 @@
-//! Paths to external test data.
+//! Paths to external test data and the fixtures of `crates/sc-io/testdata/`.
 
 use std::path::PathBuf;
 
@@ -18,6 +18,8 @@ pub fn sky130_hd() -> PathBuf {
 /// The directory of the ASAP7 RVT TT kit (`nix/asap7.nix`): the five Liberty files, the 1x
 /// tech LEF and the 1x cell LEF.
 ///
+/// # Panics
+///
 /// Panics when `SC_ASAP7` is not set.
 #[must_use]
 pub fn asap7() -> PathBuf {
@@ -30,6 +32,8 @@ pub fn asap7() -> PathBuf {
 /// The directory of the efabless sky130 SRAM macros (`nix/sky130-sram.nix`): `<macro>.lef`
 /// and `<macro>_TT_1p8V_25C.lib` for each of the three macros.
 ///
+/// # Panics
+///
 /// Panics when `SC_SKY130_SRAM` is not set.
 #[must_use]
 pub fn sky130_sram() -> PathBuf {
@@ -41,6 +45,8 @@ pub fn sky130_sram() -> PathBuf {
 
 /// The directory of the sky130 I/O cells (`nix/sky130-io.nix`): the `sky130_ef_io__*.lef` files
 /// and the TT Liberty files that go with them.
+///
+/// # Panics
 ///
 /// Panics when `SC_SKY130_IO` is not set.
 #[must_use]
@@ -55,6 +61,8 @@ pub fn sky130_io() -> PathBuf {
 /// `coyote_tc.tcl`, the golden `coyote_tc.defok`, `coyote_tc.v`, `lef/*.lef`, `lib/*.lib` and
 /// `sky130hs.tlef`.
 ///
+/// # Panics
+///
 /// Panics when `SC_OPENROAD_PAD_TEST` is not set.
 #[must_use]
 pub fn openroad_pad_test() -> PathBuf {
@@ -66,6 +74,8 @@ pub fn openroad_pad_test() -> PathBuf {
 
 /// The directory of the IHP sg13g2 I/O cells (`nix/ihp-io.nix`): the technology LEF,
 /// `sg13g2_io.lef`, `bondpad_70x70.lef` and the six `sg13g2_io_*.lib` files.
+///
+/// # Panics
 ///
 /// Panics when `SC_IHP_IO` is not set.
 #[must_use]
@@ -85,10 +95,14 @@ pub const SKY130_SRAM_MACROS: [&str; 3] = [
 
 /// A small netlist of sky130 high-density cells: two modules, vector ports, constant ties and
 /// escaped names.
-pub const SKY130_SMALL_V: &str = include_str!("../testdata/verilog/sky130_small.v");
+pub const SKY130_SMALL_V: &str = include_str!("../../sc-io/testdata/verilog/sky130_small.v");
 
 /// The directory of the tiny Bookshelf design (`tiny.aux`, `.nodes`, `.nets`, `.wts`, `.pl`,
 /// `.scl`): 10 nodes, 2 of them terminals, 8 nets, 5 rows.
+///
+/// # Panics
+///
+/// Panics when `CARGO_MANIFEST_DIR` is not set.
 #[must_use]
 pub fn bookshelf_tiny() -> PathBuf {
     // Read at run time from the crate that runs the test (the crates are sibling folders): the
@@ -100,31 +114,31 @@ pub fn bookshelf_tiny() -> PathBuf {
 
 /// A small placed design of sky130 high-density cells: four rows, 20 components, 7 I/O pins,
 /// 20 nets, tracks on `met1` and `met2`, a blockage, a region and a group.
-pub const SKY130_SMALL_DEF: &str = include_str!("../testdata/def/sky130_small.def");
+pub const SKY130_SMALL_DEF: &str = include_str!("../../sc-io/testdata/def/sky130_small.def");
 
 /// A flat netlist of 20 sky130 high-density cells: a vector input and output and a tie cell.
 /// It is the netlist of [`SKY130_FLAT_DEF`].
-pub const SKY130_FLAT_V: &str = include_str!("../testdata/verilog/sky130_flat.v");
+pub const SKY130_FLAT_V: &str = include_str!("../../sc-io/testdata/verilog/sky130_flat.v");
 
 /// The placement of [`SKY130_FLAT_V`]: four rows, 20 components, 10 I/O pins, 26 nets and
 /// tracks on `met1` and `met2`.
-pub const SKY130_FLAT_DEF: &str = include_str!("../testdata/def/sky130_flat.def");
+pub const SKY130_FLAT_DEF: &str = include_str!("../../sc-io/testdata/def/sky130_flat.def");
 
 /// The pins of an OpenROAD-flow-scripts DEF in their written form: `VDD` and `VSS` with three
 /// `met5` shapes each in one `+ PORT`, two signal pins with one shape, two rows and two
 /// components. A trimmed excerpt, copied unchanged otherwise, of `3_2_place_iop.odb` of the
 /// design `serial_link` on the platform `sky130hd` of OpenROAD-flow-scripts, written by its
 /// `write_def` command; the comment at the top of the file records the same.
-pub const ORFS_PINS_DEF: &str = include_str!("../testdata/def/orfs_pins.def");
+pub const ORFS_PINS_DEF: &str = include_str!("../../sc-io/testdata/def/orfs_pins.def");
 
 /// A small LEF 6.0 library of sky130-like layers and one cell that uses the 6.0 additions:
 /// the `PORTOBS` and `SITE` property types, a site property, a layer manufacturing grid, shape
 /// and via properties, the `REAL`, `ABSTRACT` and `NOROUTE` obstruction kinds, `OBSSPACING`
 /// and `LEF_CDN_` properties.
-pub const LEF60: &str = include_str!("../testdata/lef/lef60.lef");
+pub const LEF60: &str = include_str!("../../sc-io/testdata/lef/lef60.lef");
 
 /// A small DEF 6.0 design of sky130 high-density cells that uses the 6.0 additions: the new
 /// property types and properties, absolute pin shapes, `PHYSICAL` and `PINPROPERTY`
 /// components, blockage names and `ONLYPGNET`, route `WIDTH` and `SHIELD`, track `WIDTH`,
 /// named ordered scan chains and a group with `POWERDOMAIN` and `COMPONENTS`.
-pub const SKY130_60_DEF: &str = include_str!("../testdata/def/sky130_60.def");
+pub const SKY130_60_DEF: &str = include_str!("../../sc-io/testdata/def/sky130_60.def");

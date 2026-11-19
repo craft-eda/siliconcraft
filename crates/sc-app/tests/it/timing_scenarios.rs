@@ -30,7 +30,7 @@ fn libs() -> &'static (tempfile::TempDir, [String; 2]) {
         for d in LibFitKnobs::defs() {
             ctx.env.knobs.insert(d.name, d.default);
         }
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

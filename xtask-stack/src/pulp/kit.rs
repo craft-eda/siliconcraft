@@ -942,7 +942,7 @@ mod tests {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         let cfg: Config = toml::from_str(&text).unwrap();
         let lib = &cfg.library["sky130_hd"];
-        let file = sc_io::testdata::sky130_hd().join(&lib.liberty);
+        let file = sc_testdata::sky130_hd().join(&lib.liberty);
         let r = reference(&file, lib, Kit::Sky130.cap_unit_pf()).unwrap();
         assert_eq!(r.driving_cell, "sky130_fd_sc_hd__inv_1");
         assert_eq!((r.driving_pin.as_str(), r.input_pin.as_str()), ("Y", "A"));

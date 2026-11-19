@@ -2994,7 +2994,7 @@ pub(crate) mod tests {
     pub(crate) fn sky130() -> &'static (Vec<Master>, Vec<Diagnostic>) {
         static BUILT: OnceLock<(Vec<Master>, Vec<Diagnostic>)> = OnceLock::new();
         BUILT.get_or_init(|| {
-            let dir = sc_io::testdata::sky130_hd();
+            let dir = sc_testdata::sky130_hd();
             let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
             let tech_lef =
                 sc_io::lef::read(&read(dir.join("sky130_fd_sc_hd__nom.tlef")), "tech.lef")

@@ -379,7 +379,7 @@ mod tests {
 
     /// The sclib of sky130 in `dir`, built once per call.
     fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -531,7 +531,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         let r = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
         assert_eq!(r["mode"], "build");
         assert_eq!(r["components"], 20);
@@ -557,7 +557,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s60.def", sc_io::testdata::SKY130_60_DEF);
+        let def = write_file(dir.path(), "s60.def", sc_testdata::SKY130_60_DEF);
         let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
         assert_eq!(r["mode"], "build");
         assert_eq!(r["components"], 3);
@@ -597,7 +597,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut a = session(&reg, dir.path());
-        let def = write_file(dir.path(), "orfs.def", sc_io::testdata::ORFS_PINS_DEF);
+        let def = write_file(dir.path(), "orfs.def", sc_testdata::ORFS_PINS_DEF);
         let r = run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
         assert_eq!(r["mode"], "build");
         assert_eq!(r["components"], 2);
@@ -641,7 +641,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
         assert_eq!(r["mode"], "build");
         assert_eq!(r["components"], 20);
@@ -695,7 +695,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
-        let bad = sc_io::testdata::SKY130_SMALL_DEF.replace(
+        let bad = sc_testdata::SKY130_SMALL_DEF.replace(
             "b3 sky130_fd_sc_hd__buf_1 + PLACED ( 5980 0 ) N",
             "b3 sky130_fd_sc_hd__buf_1 + UNPLACED",
         );
@@ -783,7 +783,7 @@ mod tests {
         let mut ctx = session(&reg, dir.path());
         let before = ctx.db.snapshot().design;
         let epoch = ctx.db.snapshot().epoch;
-        let bad = sc_io::testdata::SKY130_SMALL_DEF.replace("buf_1 + PLACED", "nope_1 + PLACED");
+        let bad = sc_testdata::SKY130_SMALL_DEF.replace("buf_1 + PLACED", "nope_1 + PLACED");
         let def = write_file(dir.path(), "bad.def", &bad);
         let e = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap_err();
         assert_eq!(e.severity(), Severity::Error);
@@ -793,7 +793,7 @@ mod tests {
         assert!(ctx.db.snapshot().design.libs.is_none());
         ctx.db.redo().unwrap();
         // The design is still empty, so a good read works.
-        let good = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let good = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         run(&reg, "io.read_def", &mut ctx, json!({"def": good})).unwrap();
     }
 
@@ -802,7 +802,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
         let before = ctx.db.snapshot().design;
         let epoch = ctx.db.snapshot().epoch;
@@ -817,7 +817,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut a = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
         let _ = events(&mut a);
         let out = dir.path().join("out.def").display().to_string();
@@ -854,7 +854,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut a = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
         let _ = events(&mut a);
         let out = dir.path().join("out60.def").display().to_string();
@@ -887,7 +887,7 @@ mod tests {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = session(&reg, dir.path());
-        let def = write_file(dir.path(), "s.def", sc_io::testdata::SKY130_SMALL_DEF);
+        let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
         run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
         let out = dir.path().join("o.def").display().to_string();
         // The version is required and only 5.8 and 6.0 exist.

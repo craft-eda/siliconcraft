@@ -210,7 +210,7 @@ END LIBRARY
 ";
 
 fn sclib(reg: &sc_app::Registry, dir: &Path) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

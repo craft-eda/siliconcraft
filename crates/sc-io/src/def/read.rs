@@ -2872,7 +2872,7 @@ END NETS
 
     #[test]
     fn orfs_pins_read_with_every_shape() {
-        let (d, diags) = ok(crate::testdata::ORFS_PINS_DEF);
+        let (d, diags) = ok(sc_testdata::ORFS_PINS_DEF);
         assert!(diags.is_empty(), "{diags:#?}");
         let names: Vec<_> = d.pins.iter().map(|p| p.name.value.name.as_str()).collect();
         assert_eq!(names, ["VDD", "VSS", "apb_req_i", "clk_i"]);
@@ -3052,7 +3052,7 @@ END NETS
 
     #[test]
     fn hand_written_6_0_design_reads() {
-        let src = crate::testdata::SKY130_60_DEF;
+        let src = sc_testdata::SKY130_60_DEF;
         let (d, diags) = ok(src);
         assert_eq!(d.version.map(|v| v.value), Some(Version::V6_0));
         assert!(

@@ -84,7 +84,7 @@ fn m1_spacing(tech: &str) -> i64 {
 
 #[test]
 fn decap_m1_obstructions_keep_the_m1_spacing_from_the_edge_and_the_rails() {
-    let dir = sc_io::testdata::asap7();
+    let dir = sc_testdata::asap7();
     let cells = std::fs::read_to_string(dir.join("asap7sc7p5t_28_R_1x_220121a.lef")).unwrap();
     let tech = std::fs::read_to_string(dir.join("asap7_tech_1x_201209.lef")).unwrap();
     let spacing = m1_spacing(&tech);

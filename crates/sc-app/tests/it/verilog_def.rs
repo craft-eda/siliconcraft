@@ -29,7 +29,7 @@ impl Sink for Memory {
 }
 
 fn sclib_params(out: &Path) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -78,8 +78,8 @@ fn verilog_then_def_sky130() {
     let reg = Arc::new(Registry::standard(&build).unwrap());
     let dir = tempfile::tempdir().unwrap();
     let p = |n: &str| dir.path().join(n);
-    std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
-    std::fs::write(p("flat.def"), sc_io::testdata::SKY130_FLAT_DEF).unwrap();
+    std::fs::write(p("flat.v"), sc_testdata::SKY130_FLAT_V).unwrap();
+    std::fs::write(p("flat.def"), sc_testdata::SKY130_FLAT_DEF).unwrap();
     let sclib = p("hd.sclib");
     let params: serde_json::Value = serde_json::from_str(&sclib_params(&sclib)).unwrap();
     let load = serde_json::json!({"corner": "tt", "sclib": [sclib]});

@@ -71,7 +71,7 @@ fn testdata(name: &str) -> String {
 /// The sky130 `.sclib` built from the cell LEFs, where `edit` changes the text of each.
 fn build_sclib(edit: impl Fn(&str, String) -> String) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<std::path::PathBuf> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

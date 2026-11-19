@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::diag::Severity;
-use sc_io::testdata::{SKY130_SRAM_MACROS, sky130_sram};
+use sc_testdata::{SKY130_SRAM_MACROS, sky130_sram};
 
 #[test]
 fn lef_files_read() {

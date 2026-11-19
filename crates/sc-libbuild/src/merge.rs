@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn sky130_matches_lef() {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
         let tech_src = read(dir.join("sky130_fd_sc_hd__nom.tlef"));
         let tech = sc_io::lef::read(&tech_src, "tech.lef").unwrap().0;

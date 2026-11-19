@@ -456,7 +456,7 @@ mod tests {
 
     /// Builds sky130 into `out` and returns the digest of the library.
     fn build_sky130(reg: &Registry, ctx: &mut Ctx, out: &str) -> String {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

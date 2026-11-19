@@ -315,13 +315,13 @@ mod tests {
     /// Writes the test netlist into `dir` and returns its path.
     fn netlist_path(dir: &std::path::Path) -> String {
         let path = dir.join("sky130_small.v");
-        std::fs::write(&path, sc_io::testdata::SKY130_SMALL_V).unwrap();
+        std::fs::write(&path, sc_testdata::SKY130_SMALL_V).unwrap();
         path.display().to_string()
     }
 
     /// A session with the sky130 library built and loaded.
     fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

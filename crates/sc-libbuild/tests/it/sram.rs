@@ -4,8 +4,8 @@
 
 use sc_api::diag::Severity;
 use sc_db::library::{ArcKind, Master, MasterClass, PinDirection, PinUse};
-use sc_io::testdata::{SKY130_SRAM_MACROS, sky130_hd, sky130_sram};
 use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_testdata::{SKY130_SRAM_MACROS, sky130_hd, sky130_sram};
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {

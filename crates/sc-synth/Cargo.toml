@@ -32,7 +32,8 @@ serde_json = { workspace = true }
 tracing = "0.1.44"
 
 [dev-dependencies]
-sc-io = { path = "../sc-io", features = ["testing"] }
+sc-io = { path = "../sc-io" }
+sc-testdata = { path = "../sc-testdata" }
 sc-verilog = { path = "../sc-verilog" }
 sc-bit = { path = "../sc-bit", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }

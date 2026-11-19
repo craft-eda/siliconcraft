@@ -655,7 +655,7 @@ mod tests {
                 .unwrap();
         // The LEF files of the PDK package (`nix develop` sets it); the report was written from
         // the platform copy of the same cells.
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<PathBuf> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

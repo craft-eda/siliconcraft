@@ -40,7 +40,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn sky130_inputs() -> LibInputs {
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

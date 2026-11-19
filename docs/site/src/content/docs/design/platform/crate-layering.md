@@ -17,6 +17,7 @@ What every reader shares lives in `sc-format` (layer 0, depends on `sc-api`): by
 |---|---|---|
 | `sc-text` | 0 | wildcard matcher, `Num` |
 | `sc-format` | 0 | spans, read result, coverage helpers, `IO` codes |
+| `sc-testdata` | 0 | kit paths and fixtures for tests; dev-dependency (`xtask-stack` also normal); never reached by the equivalence group |
 | `sc-liberty` | 1 | the Liberty reader and its parse model; reader |
 | `sc-verilog` | 1 | the Verilog reader and its parse model; reader; `sc-format` with `testing` is its only dev-dependency |
 | `sc-io` | 2 | readers, loaders and writers of the other file formats; reader |
@@ -26,9 +27,11 @@ The Liberty reader is its own crate, `sc-liberty` (layer 1, depends on `sc-api`,
 
 The Verilog reader is `sc-verilog` (layer 1, depends on `sc-api` and `sc-format`). `sc-io` keeps the loader and the writer, which use the database, and reaches the reader through crate-private aliases. The equivalence group uses `sc-liberty` and `sc-verilog` and never `sc-io`: `sc-io` is on `forbidden` and has an empty path rule, `dev-allow` holds only `sc-alloc-probe`. `sc-io` is on neither `[isolated.equiv.shared]` nor `[isolated.equiv.shared-external]`; `sc-db` is on both because `sc-kernel` and `sc-word` reach it. `sc-verilog` is on `[isolated.equiv.shared]` and has no external crate.
 
+The test data that several crates share is `sc-testdata` (layer 0, no dependencies): the kit paths read from the `SC_*` variables, and the fixtures of `crates/sc-io/testdata/`, which it includes with `include_str!`. The files stay where the help examples and the guide name them. A crate takes it as a dev-dependency (`xtask-stack` as a normal one); the equivalence group never reaches it, so it has no `shared` entry.
+
 ## Evidence
 
-The timer and the synthesis crate use one thing from the readers' text code: the wildcard matcher (`glob::Pattern`). It lives in `sc-text`, so neither crate has a normal edge to `sc-io`. Their other uses of `sc-io` are in tests: `sdc::read`, `sdc::PortNames`, `verilog::{read, load, write}` and `testdata`, which are dev-dependencies. A change in `sc-io` no longer reaches the libraries of `sc-timing`, `sc-synth` or `sc-opt` (`sc-opt` reaches `sc-io` only through `sc-synth`). Measured as lines of Rust in `src/` (`find crates/<crate>/src -name '*.rs' | xargs cat | wc -l`): `sc-timing` 79k, `sc-synth` 46k and `sc-opt` 6.5k lines are not rebuilt, and not checked by clippy, for a change in a reader. Their test builds still run, because a reader change can change a test input.
+The timer and the synthesis crate use one thing from the readers' text code: the wildcard matcher (`glob::Pattern`). It lives in `sc-text`, so neither crate has a normal edge to `sc-io`. Their other uses of `sc-io` are in tests: `sdc::read`, `sdc::PortNames` and `verilog::{read, load, write}`, which are dev-dependencies. Their test data comes from `sc-testdata`. A change in `sc-io` no longer reaches the libraries of `sc-timing`, `sc-synth` or `sc-opt` (`sc-opt` reaches `sc-io` only through `sc-synth`). Measured as lines of Rust in `src/` (`find crates/<crate>/src -name '*.rs' | xargs cat | wc -l`): `sc-timing` 79k, `sc-synth` 46k and `sc-opt` 6.5k lines are not rebuilt, and not checked by clippy, for a change in a reader. Their test builds still run, because a reader change can change a test input.
 
 The matcher and the number type are small (two files, whose only dependency is `sc-core`) and change rarely. `coverage.rs`, which changes often, is in `sc-format`, so a change to it does not touch `sc-text`.
 

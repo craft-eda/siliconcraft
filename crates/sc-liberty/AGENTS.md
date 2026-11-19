@@ -4,7 +4,7 @@
 
 Layer 1, see `xtask/layers.toml`. The Liberty reader: a statement scanner (`scan.rs`), the parse model (`model.rs`), the typed reader (`read.rs`), function expressions (`expr.rs`), the construct table (`constructs.rs`), the inventory of the published references (`data/liberty-inventory.tsv`) and the codes `LIB0001` to `LIB0014` (`codes.rs`). It has no database: `sc-libbuild` maps the parse model into library data.
 
-- Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, `MAX_DEPTH`, the construct table helpers) and `sc-text` (`Num`), and on `winnow`. It does not depend on `sc-io`, not even as a dev-dependency (layer 2): the tests read `SC_SKY130_HD` and `SC_SKY130_SRAM` themselves. The checker crates (`sc-equiv-*`) may use this crate.
+- Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, `MAX_DEPTH`, the construct table helpers) and `sc-text` (`Num`), and on `winnow`. It does not depend on `sc-io`, not even as a dev-dependency (layer 2): the tests take the kit paths from `sc-testdata` (dev-dependency). The checker crates (`sc-equiv-*`) may use this crate.
 - Codes use the prefix `LIB`, in `CODES`.
 - The `testing` feature exposes `fuzz` (the entry points and seeds for the `fuzz/` crate and `sc-libbuild`).
 - Design page: `design/platform/crate-layering.md`.

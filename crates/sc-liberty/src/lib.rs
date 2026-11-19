@@ -22,15 +22,6 @@ pub use model::{
 };
 pub use read::read;
 
-/// The directory of the fetched sky130 high-density files (`SC_SKY130_HD`), for the tests.
-#[cfg(test)]
-pub(crate) fn sky130_hd() -> std::path::PathBuf {
-    match std::env::var_os("SC_SKY130_HD") {
-        Some(p) => p.into(),
-        None => panic!("SC_SKY130_HD is not set; run inside nix develop"),
-    }
-}
-
 /// The inventory of the Liberty references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../data/liberty-inventory.tsv");
 

@@ -48,8 +48,8 @@ fn build(liberty: &[PathBuf], tech: &Path, lefs: &[PathBuf]) -> Built {
 fn sky130() -> &'static Built {
     static B: OnceLock<Built> = OnceLock::new();
     B.get_or_init(|| {
-        let io = sc_io::testdata::sky130_io();
-        let hd = sc_io::testdata::sky130_hd();
+        let io = sc_testdata::sky130_io();
+        let hd = sc_testdata::sky130_hd();
         build(
             &sorted(&io, "sky130_ef_io__", ".lib"),
             &hd.join("sky130_fd_sc_hd__nom.tlef"),
@@ -61,7 +61,7 @@ fn sky130() -> &'static Built {
 /// The IHP I/O library of one corner file, with the I/O LEF, the bond pad LEF and the
 /// technology LEF.
 fn ihp(corner: &str) -> Built {
-    let io = sc_io::testdata::ihp_io();
+    let io = sc_testdata::ihp_io();
     build(
         &[io.join(format!("sg13g2_io_{corner}.lib"))],
         &io.join("sg13g2_tech.lef"),

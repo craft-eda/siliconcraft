@@ -13,9 +13,6 @@ pub mod ispd08;
 pub mod lef;
 pub mod lefdef;
 pub mod sdc;
-#[cfg(any(test, feature = "testing"))]
-#[doc(hidden)]
-pub mod testdata;
 pub mod verilog;
 
 // Crate-private aliases keep the `crate::` paths of the readers valid.

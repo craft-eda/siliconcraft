@@ -454,7 +454,7 @@ fn source(path: &str, bytes: &[u8]) -> SourceFile {
 fn with_aux() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let tlef = std::fs::read(dir.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
         let inputs = LibInputs {
             liberty: source("aux.lib", aux_liberty().as_bytes()),

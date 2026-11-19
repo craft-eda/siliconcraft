@@ -27,7 +27,8 @@ serde_json = { workspace = true }
 testing = ["sc-io/testing", "sc-liberty/testing"]
 
 [dev-dependencies]
-sc-io = { path = "../sc-io", features = ["testing"] }
+sc-io = { path = "../sc-io" }
+sc-testdata = { path = "../sc-testdata" }
 sc-liberty = { path = "../sc-liberty", features = ["testing"] }
 # `work::steps` counts the unit conversion work, for a test that bounds it without a clock.
 sc-core = { path = "../sc-core", features = ["work-count"] }

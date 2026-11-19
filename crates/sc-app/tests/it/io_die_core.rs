@@ -14,7 +14,7 @@ use crate::timing_driven::{generated, new_ctx, run, standard};
 
 /// A library of sky130 hd and a signal pad `tpad` of 40 by 40 um with the pin `PAD`.
 fn sclib_with_pad(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

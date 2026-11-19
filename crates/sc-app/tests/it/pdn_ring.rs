@@ -134,8 +134,8 @@ fn sclib(reg: &sc_app::Registry) -> String {
     static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_io::testdata::sky130_hd();
-        let io = sc_io::testdata::sky130_io();
+        let hd = sc_testdata::sky130_hd();
+        let io = sc_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
         let out = dir.path().join("all.sclib").display().to_string();
@@ -165,8 +165,8 @@ fn sclib_split(reg: &sc_app::Registry) -> String {
     static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_io::testdata::sky130_hd();
-        let io = sc_io::testdata::sky130_io();
+        let hd = sc_testdata::sky130_hd();
+        let io = sc_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         for f in files(&io, "sky130_ef_io__", ".lef") {
             if f.ends_with("sky130_ef_io__vccd_lvc_clamped_pad.lef") {
@@ -213,8 +213,8 @@ fn sclib_macro(reg: &sc_app::Registry) -> String {
     static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_io::testdata::sky130_hd();
-        let io = sc_io::testdata::sky130_io();
+        let hd = sc_testdata::sky130_hd();
+        let io = sc_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
         let m = dir.path().join("tmacro.lef");
@@ -251,8 +251,8 @@ fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
     static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_io::testdata::sky130_hd();
-        let io = sc_io::testdata::sky130_io();
+        let hd = sc_testdata::sky130_hd();
+        let io = sc_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
         let pin = |n: &str, u: &str, x: f64, layer: &str| {

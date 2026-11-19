@@ -49,7 +49,7 @@ pub(super) fn step(path: &str, command: &str, params: &serde_json::Value) -> Str
 }
 
 pub(super) fn lib_params(out: &Path) -> serde_json::Value {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -91,7 +91,7 @@ pub(super) fn run(text: &str) -> (Session, Memory) {
 
 pub(super) fn flow_text(dir: &Path) -> String {
     let p = |n: &str| dir.join(n);
-    std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
+    std::fs::write(p("flat.v"), sc_testdata::SKY130_FLAT_V).unwrap();
     let sclib = p("hd.sclib");
     [
         step("build", "lib.build", &lib_params(&sclib)),

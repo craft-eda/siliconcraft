@@ -231,7 +231,7 @@ fn lefs(data: &Path) -> Vec<String> {
 }
 
 fn data() -> PathBuf {
-    sc_io::testdata::openroad_pad_test()
+    sc_testdata::openroad_pad_test()
 }
 
 const DIE: (i64, i64) = (5_400_000, 4_616_330);

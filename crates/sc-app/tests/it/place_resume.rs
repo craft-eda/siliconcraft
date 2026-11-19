@@ -33,7 +33,7 @@ fn opts() -> RunOptions {
 /// Reads the tiny Bookshelf design, places it globally, legalises and checks it.
 fn flow(sclib: &Path) -> String {
     let f = |ext: &str| {
-        sc_io::testdata::bookshelf_tiny()
+        sc_testdata::bookshelf_tiny()
             .join(format!("tiny.{ext}"))
             .display()
             .to_string()

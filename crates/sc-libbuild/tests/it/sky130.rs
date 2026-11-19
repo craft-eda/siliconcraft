@@ -20,7 +20,7 @@ fn inputs() -> LibInputs {
 }
 
 fn inputs_of(liberty: &str) -> LibInputs {
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -341,7 +341,7 @@ fn cell_paths() -> Vec<std::path::PathBuf> {
 
 #[test]
 fn build_files_round_trip() {
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let i = inputs();
     let cells: Vec<std::path::PathBuf> =
         i.cell_lefs.iter().map(|f| f.path.clone().into()).collect();
@@ -385,7 +385,7 @@ fn build_files_round_trip() {
 
 #[test]
 fn build_files_missing_input() {
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let missing = dir.join("no-such.lef");
     let err = build_files(
         &dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
@@ -403,7 +403,7 @@ fn build_files_missing_input() {
 
 #[test]
 fn build_files_unwritable_output() {
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let out = std::env::temp_dir()
         .join("sc-libbuild-no-such-dir")
         .join("x.sclib");

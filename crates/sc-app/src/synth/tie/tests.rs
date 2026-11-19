@@ -46,7 +46,7 @@ fn run(
 
 /// Builds the sky130 library into `dir/<name>`.
 fn sclib(reg: &Registry, dir: &std::path::Path, name: &str) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

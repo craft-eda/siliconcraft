@@ -1025,7 +1025,7 @@ fn sky130(dir: &Path) -> sc_db::LibSet {
         bytes: std::fs::read(p).unwrap(),
         path: p.display().to_string(),
     };
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

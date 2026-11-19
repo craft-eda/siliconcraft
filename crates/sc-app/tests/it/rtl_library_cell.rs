@@ -17,7 +17,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 
 /// The sky130 high-density library as a library set, built from the fetched files.
 fn sky130(dir: &std::path::Path) -> LibSet {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

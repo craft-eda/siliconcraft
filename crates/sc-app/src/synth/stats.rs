@@ -966,7 +966,7 @@ mod tests {
     /// A session with the sky130 library loaded and the Verilog `text` read.
     fn session(dir: &std::path::Path, text: &str) -> (Registry, Ctx) {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

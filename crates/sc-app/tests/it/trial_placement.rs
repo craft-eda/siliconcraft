@@ -146,7 +146,7 @@ fn the_tap_cells_of_the_trial_are_blockages_of_its_floorplan() {
 /// A library of sky130 hd and one block `tblock` of 40 by 54.4 um (twenty rows), with an input
 /// pin `A`.
 fn sclib_with_block(reg: &Registry, dir: &std::path::Path) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -230,7 +230,7 @@ fn the_trial_taps_go_in_after_the_macros_are_placed() {
 /// (before the solver), and the count is not lost.
 /// A library of sky130 hd and a signal pad `tpad` of `size` by `size` um with the pin `PAD`.
 fn sclib_with_pad(reg: &Registry, dir: &std::path::Path, size: u32) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

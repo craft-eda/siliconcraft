@@ -8,6 +8,7 @@
 "sc-alloc-probe" = 0
 "sc-text" = 0
 "sc-format" = 0
+"sc-testdata" = 0
 "sc-db" = 1
 "sc-liberty" = 1
 "sc-verilog" = 1

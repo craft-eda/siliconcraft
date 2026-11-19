@@ -1729,7 +1729,7 @@ mod tests {
         use sc_bit::DffSpec;
         use sc_kernel::determinism_check;
         use std::sync::Arc;
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
@@ -1794,7 +1794,7 @@ mod tests {
     #[test]
     fn shared_logic_is_charged_once_over_its_registers() {
         use std::sync::Arc;
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),

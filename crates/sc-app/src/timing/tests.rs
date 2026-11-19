@@ -100,7 +100,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, sdc: &str) -> Ctx {
 
 /// A session with sky130 loaded and the Verilog file `verilog` with the SDC file `sdc` read.
 fn session_of(reg: &Registry, dir: &std::path::Path, verilog: &str, sdc: &str) -> Ctx {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -686,7 +686,7 @@ const SPEF_SDC: &str = "create_clock -name vclk -period 10\n";
 /// A session with sky130 loaded, [`SPEF_NETLIST`] and [`SPEF_SDC`] read and, if `place`, a
 /// floorplan, a global placement and a legal one.
 fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

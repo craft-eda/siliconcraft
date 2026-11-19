@@ -166,7 +166,7 @@ mod tests {
             ctx.env.knobs.insert(d.name, d.default);
         }
         let f = |ext: &str| {
-            sc_io::testdata::bookshelf_tiny()
+            sc_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()

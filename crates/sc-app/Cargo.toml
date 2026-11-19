@@ -105,7 +105,8 @@ sc-equiv = { path = "../sc-equiv", features = ["testing"] }
 sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }
 sc-equiv-rtl = { path = "../sc-equiv-rtl", features = ["mutation-controls"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
-sc-io = { path = "../sc-io", features = ["testing"] }
+sc-io = { path = "../sc-io" }
+sc-testdata = { path = "../sc-testdata" }
 # The compressed reference run of `tests/it/parasitics_commands.rs`.
 zstd = { version = "0.13.3", default-features = false }
 

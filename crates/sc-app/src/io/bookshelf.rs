@@ -384,7 +384,7 @@ mod tests {
 
     /// The files of the tiny design, copied into `dir`.
     fn copy_tiny(dir: &Path) {
-        for e in std::fs::read_dir(sc_io::testdata::bookshelf_tiny()).unwrap() {
+        for e in std::fs::read_dir(sc_testdata::bookshelf_tiny()).unwrap() {
             let p = e.unwrap().path();
             std::fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
         }

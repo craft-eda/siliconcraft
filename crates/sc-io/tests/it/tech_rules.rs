@@ -20,11 +20,11 @@ fn tech(path: &std::path::Path) -> (Lef, Vec<Diagnostic>) {
 }
 
 fn asap7() -> (Lef, Vec<Diagnostic>) {
-    tech(&sc_io::testdata::asap7().join("asap7_tech_1x_201209.lef"))
+    tech(&sc_testdata::asap7().join("asap7_tech_1x_201209.lef"))
 }
 
 fn sky130() -> (Lef, Vec<Diagnostic>) {
-    tech(&sc_io::testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef"))
+    tech(&sc_testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef"))
 }
 
 fn rules<'a>(lef: &'a Lef, layer: &str) -> &'a LayerRules<f64, String> {
@@ -386,7 +386,7 @@ fn sky130_layer_thickness_is_read() {
 
 #[test]
 fn sky130_cell_lef_pin_antenna_is_read_as_published() {
-    let path = sc_io::testdata::sky130_hd()
+    let path = sc_testdata::sky130_hd()
         .join("cells")
         .join("sky130_fd_sc_hd__a2111o_1.lef");
     let (lef, diags) = tech(&path);

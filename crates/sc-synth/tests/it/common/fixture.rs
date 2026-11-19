@@ -24,7 +24,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub fn libs() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -50,7 +50,7 @@ pub fn libs() -> &'static LibSet {
 pub fn asap7_libs() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_io::testdata::asap7();
+        let dir = sc_testdata::asap7();
         let groups = [
             "INVBUF_RVT_TT_nldm_220122",
             "SIMPLE_RVT_TT_nldm_211120",
@@ -91,7 +91,7 @@ pub fn asap7_match_lib() -> &'static MatchLib {
 pub fn libs_with_an_inout_pin() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

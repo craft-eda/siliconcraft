@@ -1474,7 +1474,7 @@ mod standard {
     }
 
     fn lib_params(out: &Path) -> serde_json::Value {
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1492,7 +1492,7 @@ mod standard {
 
     fn flow_text(dir: &Path, knobs: &str) -> String {
         let p = |n: &str| dir.join(n);
-        std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
+        std::fs::write(p("flat.v"), sc_testdata::SKY130_FLAT_V).unwrap();
         let sdc = Path::new(crate::manifest_dir()).join("help/data/flat.sdc");
         let sclib = p("hd.sclib");
         let fp = serde_json::json!({

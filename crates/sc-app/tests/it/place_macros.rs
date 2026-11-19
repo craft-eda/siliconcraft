@@ -20,7 +20,7 @@ use crate::timing_driven::{generated, new_ctx, run, standard};
 /// A library of sky130 hd and the block `tblk`: 40 by 54.4 um, `SYMMETRY X Y`, its one signal
 /// pin `A` on the bottom edge.
 pub(crate) fn sclib_with_block(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

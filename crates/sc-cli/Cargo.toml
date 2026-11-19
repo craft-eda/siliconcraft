@@ -64,7 +64,6 @@ sc-tcl = { path = "../sc-tcl", optional = true }
 sc-tiles = { path = "../sc-tiles" }
 rayon = "1.12.0"
 sc-format = { path = "../sc-format" }
-sc-io = { path = "../sc-io" }
 sc-liberty = { path = "../sc-liberty" }
 sc-kernel = { path = "../sc-kernel" }
 sc-worker = { path = "../sc-worker" }
@@ -85,7 +84,7 @@ rustix = { version = "1.1.5", features = ["event", "std"], optional = true }
 sc-api = { path = "../sc-api", features = ["testing"] }
 blake3 = "1.8.7"
 sc-core = { path = "../sc-core" }
-sc-io = { path = "../sc-io", features = ["testing"] }
+sc-testdata = { path = "../sc-testdata" }
 sc-server = { path = "../sc-server", features = ["testing"] }
 proptest = "1.12.0"
 schemars = "1.2.3"

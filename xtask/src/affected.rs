@@ -614,6 +614,11 @@ mod tests {
         for c in ["sc-format", "sc-io", "sc-libbuild", "sc-equiv-model"] {
             assert!(format.crates.contains(c), "{c} follows sc-format");
         }
+        let fixture = sel(&ws, &["crates/sc-io/testdata/def/sky130_flat.def"]);
+        assert!(!fixture.is_full(), "a fixture is not a full run");
+        for c in ["sc-testdata", "sc-io"] {
+            assert!(fixture.crates.contains(c), "{c} follows a fixture of sc-io");
+        }
         let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
         assert_eq!(names(&ui), ["sc-ui"]);
         let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);

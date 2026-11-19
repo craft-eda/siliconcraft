@@ -30,7 +30,7 @@ pub fn sky130_bytes() -> &'static [u8] {
 fn built() -> &'static (LibSet, Vec<u8>) {
     static S: OnceLock<(LibSet, Vec<u8>)> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

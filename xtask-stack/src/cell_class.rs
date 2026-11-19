@@ -406,7 +406,7 @@ pub(crate) mod testlib {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
         };
-        let dir = sc_io::testdata::sky130_hd();
+        let dir = sc_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

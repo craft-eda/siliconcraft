@@ -6,7 +6,7 @@ Layer 2, see `xtask/layers.toml`. Owns the readers and writers for external form
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-verilog` (the Verilog reader and its parse model; the loader maps it, `verilog/mod.rs` has crate-private aliases) and `sc-format` (spans, `ReadResult`, `check_len`, `MAX_DEPTH`, the construct table helpers and coverage report, and `IO0001` to `IO0003`) and `sc-text` (the wildcard matcher and `Num`). `sc-io` does not re-export them. `roxmltree` and `serde_json` are normal dependencies, and `sc-format` with `testing` is a dev-dependency. An algorithm crate depends on `sc-io` as a dev-dependency only (`[readers]` in `layers.toml`). Loaders write into the database through `Txn`.
 - Codes use the prefixes `BKS`, `DEF`, `GDE`, `IGR`, `LEF`, `GDS`, `SDC` and `VLG` (`VLG0101` and up: the loader and the writer; `VLG0001` to `VLG0006` are in `sc-verilog`, and the loader imports `VLG0005` and `VLG0006`), in `CODES`.
-- The `testing` feature exposes `testdata` and `fuzz` to other crates' tests.
+- The `testing` feature exposes `fuzz` to the fuzz crate. The test data is the crate `sc-testdata`, a dev-dependency.
 - `sc-core` with `work-count` is a dev-dependency for the step-count test in `bookshelf/load.rs`. Product builds never enable it.
 
 ## Invariants

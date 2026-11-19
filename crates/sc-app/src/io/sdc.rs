@@ -1088,7 +1088,7 @@ mod tests {
 
     /// A session with the sky130 library built and loaded.
     fn sky130_session(reg: &Registry, dir: &std::path::Path) -> Ctx {
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

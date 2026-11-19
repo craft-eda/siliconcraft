@@ -1879,7 +1879,7 @@ library (tiny) {
 
     #[test]
     fn sky130_reads_clean() {
-        let path = crate::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let path = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();
         let (lib, diags) = read(&src, "sky130.lib").unwrap();
         assert_eq!(lib.cells.len(), 428);
@@ -1958,7 +1958,7 @@ library (tiny) {
 
     #[test]
     fn the_sky130_file_has_four_wire_loads_and_no_diagnostic_for_them() {
-        let path = crate::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let path = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();
         let (lib, diags) = read(&src, "sky130.lib").unwrap();
         let names: Vec<&str> = lib.wire_loads.iter().map(|w| w.name.as_str()).collect();

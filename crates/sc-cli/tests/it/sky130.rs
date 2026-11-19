@@ -34,7 +34,7 @@ impl Buf {
 
 /// Runs `sc lib build` on sky130 into `out` and returns the printed result.
 fn build(out: &Path, id: &BuildId) -> (serde_json::Value, String) {
-    let dir = sc_io::testdata::sky130_hd();
+    let dir = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

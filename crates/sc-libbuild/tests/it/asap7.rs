@@ -27,7 +27,7 @@ const GROUPS: [&str; 5] = [
 ];
 
 fn file(name: &str) -> SourceFile {
-    let path = sc_io::testdata::asap7().join(name);
+    let path = sc_testdata::asap7().join(name);
     SourceFile {
         bytes: std::fs::read(&path).unwrap(),
         path: path.display().to_string(),
@@ -87,7 +87,7 @@ fn the_five_groups_build_one_library_without_an_error() {
 
 #[test]
 fn a_file_with_other_units_is_lb0074() {
-    let hd = sc_io::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    let hd = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     let other = SourceFile {
         bytes: std::fs::read(&hd).unwrap(),
         path: hd.display().to_string(),

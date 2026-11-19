@@ -12,7 +12,7 @@ use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 
 fn file(name: &str) -> SourceFile {
-    let path = sc_io::testdata::asap7().join(name);
+    let path = sc_testdata::asap7().join(name);
     SourceFile {
         bytes: std::fs::read(&path).unwrap(),
         path: path.display().to_string(),

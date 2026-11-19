@@ -34,7 +34,7 @@ pub(super) fn run(
 
 /// Builds the sky130 library into `dir/hd.sclib`.
 pub(super) fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -66,7 +66,7 @@ pub(super) fn netlist(reg: &Registry, dir: &std::path::Path) -> Ctx {
     )
     .unwrap();
     let v = dir.join("n.v");
-    std::fs::write(&v, sc_io::testdata::SKY130_FLAT_V).unwrap();
+    std::fs::write(&v, sc_testdata::SKY130_FLAT_V).unwrap();
     run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     let _ = ctx.env.events.take_sorted();
     ctx

@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn scans_sky130_liberty() {
-        let path = crate::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let path = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
         let src = std::fs::read(path).unwrap();
         let mut depth = 0i64;
         let mut groups = 0usize;

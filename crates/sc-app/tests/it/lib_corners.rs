@@ -31,7 +31,7 @@ fn run(reg: &sc_app::Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Valu
 
 /// Builds the sky130 library of the Liberty file `liberty` into `dir` and returns its path.
 fn build(reg: &sc_app::Registry, ctx: &mut Ctx, dir: &Path, liberty: &str) -> String {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

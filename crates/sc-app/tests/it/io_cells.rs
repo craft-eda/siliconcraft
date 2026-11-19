@@ -74,8 +74,8 @@ fn loaded(liberty: &[String], tech: &Path, lefs: &[String]) -> (Ctx, sc_app::Reg
 }
 
 pub(crate) fn sky130() -> (Ctx, sc_app::Registry) {
-    let io = sc_io::testdata::sky130_io();
-    let hd = sc_io::testdata::sky130_hd();
+    let io = sc_testdata::sky130_io();
+    let hd = sc_testdata::sky130_hd();
     loaded(
         &files(&io, "sky130_ef_io__", ".lib"),
         &hd.join("sky130_fd_sc_hd__nom.tlef"),
@@ -84,7 +84,7 @@ pub(crate) fn sky130() -> (Ctx, sc_app::Registry) {
 }
 
 fn ihp() -> (Ctx, sc_app::Registry) {
-    let io = sc_io::testdata::ihp_io();
+    let io = sc_testdata::ihp_io();
     loaded(
         &[io.join("sg13g2_io_typ_1p2V_3p3V_25C.lib")
             .display()

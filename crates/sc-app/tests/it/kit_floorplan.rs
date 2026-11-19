@@ -87,7 +87,7 @@ pub(crate) fn kit_data(sky130: bool) -> toml::Value {
 }
 
 fn sky130_lib(out: &Path) -> serde_json::Value {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<PathBuf> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -103,7 +103,7 @@ fn sky130_lib(out: &Path) -> serde_json::Value {
 }
 
 fn asap7_lib(out: &Path) -> serde_json::Value {
-    let a = sc_io::testdata::asap7();
+    let a = sc_testdata::asap7();
     serde_json::json!({
         "liberty": a.join("asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib"),
         "tech_lef": a.join("asap7_tech_1x_201209.lef"),

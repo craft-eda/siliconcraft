@@ -178,7 +178,7 @@ endmodule
     /// A session with the library and the two-level netlist, uniquified, the copy `leaf_1`
     /// (instance `k`) kept as a block.
     fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
-        let hd = sc_io::testdata::sky130_hd();
+        let hd = sc_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

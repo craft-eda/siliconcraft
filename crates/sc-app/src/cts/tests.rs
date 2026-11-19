@@ -41,7 +41,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
 
 /// sky130 loaded, the netlist `v` and the constraints `s` read.
 fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
-    let hd = sc_io::testdata::sky130_hd();
+    let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
