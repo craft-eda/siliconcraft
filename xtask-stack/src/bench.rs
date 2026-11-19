@@ -603,6 +603,13 @@ pub enum Suite {
         /// `bench/reference/timing.toml`. One corner (`tt`).
         #[arg(long)]
         power: bool,
+        /// With `--power`: also simulate the netlist with random inputs (`iverilog` and the
+        /// functional cell models, zero delay; needs `nix develop .#ref`) and compare the
+        /// counted activity of every net with the propagated activity of `sc` and of
+        /// `OpenSTA`, per class of nets, and the power recomputed with the simulated activity
+        /// against the propagated one.
+        #[arg(long)]
+        simulate: bool,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1007,7 +1014,7 @@ fn core_area(scl: &str) -> Result<(u64, u64, u64, u64)> {
 }
 
 /// The splitmix64 generator (Steele, Lea, Flood, OOPSLA 2014) at `index`.
-fn splitmix64(index: u64) -> u64 {
+pub(crate) fn splitmix64(index: u64) -> u64 {
     let mut z = index.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -1608,8 +1615,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             corners,
             parasitics,
             power,
+            simulate,
         } => {
-            return crate::timing::run(root, designs, set, corners, *parasitics, *power);
+            return crate::timing::run(root, designs, set, corners, *parasitics, *power, *simulate);
         }
     };
     if let Some(name) = contest {

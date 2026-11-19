@@ -30,6 +30,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use sc_core::id::LibCellId;
+use sc_db::PortDir;
 use sc_db::library::{FnVar, Function, PinDirection, SeqKind};
 use sc_db::{Db, LibSet, MasterRef};
 
@@ -101,6 +102,8 @@ pub struct Flop {
     pub clock: Option<String>,
     /// The net of the first pin the next-state function reads.
     pub data: Option<String>,
+    /// The pins the next-state function reads (one for a plain `D` flop).
+    pub data_pins: usize,
     pub cone: Option<Cone>,
 }
 
@@ -111,11 +114,110 @@ pub struct RegOut {
     pub class: Class,
 }
 
+/// What drives a net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Driver {
+    /// No cell: a port of the top module, a constant or an open net.
+    None,
+    /// The output of a flop.
+    Flop,
+    /// The output of another sequential cell (a latch or a clock gate).
+    Other,
+    /// The output of a combinational cell.
+    Comb,
+    /// The output of a cell that reads no net (a tie cell).
+    Tie,
+}
+
+/// One net of the top module.
+#[derive(Debug, Clone)]
+pub struct NetInfo {
+    /// The name as `power.report` writes it: `name` or `name[bit]`.
+    pub name: String,
+    /// The declared name: the vector name for a bus bit, else the same as `name`.
+    pub base: String,
+    /// The bit of a bus bit.
+    pub bit: Option<i32>,
+    pub driver: Driver,
+    /// Whether the net is in the clock network: a clock pin of a sequential cell, and what
+    /// drives it through buffers, inverters and clock gates (a cell with several inputs other
+    /// than a clock gate ends the walk).
+    pub clock: bool,
+    /// The nets (positions in [`Registers::nets`]) that the driver reads: the pins of a
+    /// combinational cell function, or of the next-state function of a flop.
+    pub reads: Vec<usize>,
+    /// For the output of a combinational cell: its function and, for each of its variables, the
+    /// net it reads (`None` for a pin on no net).
+    pub function: Option<(Function, Vec<Option<usize>>)>,
+    /// The levels of combinational cells between the net and the nearest source (a port, a flop
+    /// or another sequential cell): 0 for a net that no combinational cell drives.
+    pub depth: u32,
+}
+
+/// One port of the top module: a scalar, or a vector with its declared range.
+#[derive(Debug, Clone)]
+pub struct PortInfo {
+    pub name: String,
+    /// The declared `(msb, lsb)` of a vector, `None` for a scalar.
+    pub range: Option<(i32, i32)>,
+    pub input: bool,
+}
+
 /// The registers of a netlist.
 #[derive(Debug)]
 pub struct Registers {
     pub flops: Vec<Flop>,
     pub outs: Vec<RegOut>,
+    /// The nets of the top module in design order.
+    pub nets: Vec<NetInfo>,
+    /// The ports of the top module in declaration order.
+    pub ports: Vec<PortInfo>,
+    /// The library cells the netlist uses, sorted.
+    pub masters: Vec<String>,
+    /// The output pins of flops that carry the state and are connected to no net.
+    pub unconnected_outs: usize,
+}
+
+/// The ports of the top module, grouped by name, in declaration order.
+fn top_ports(d: &sc_db::Design) -> Vec<PortInfo> {
+    let mut out: Vec<PortInfo> = Vec::new();
+    for i in 0..d.ports.len() {
+        if !*d.ports.alive.get(i) || Some(*d.ports.module.get(i)) != d.top {
+            continue;
+        }
+        let name = d.names.get(d.ports.name.get(i).raw()).to_string();
+        let bit = *d.ports.bit.get(i);
+        let input = *d.ports.dir.get(i) == PortDir::Input;
+        if let Some(p) = out.iter_mut().find(|p| p.name == name) {
+            if bit != i32::MIN
+                && let Some((hi, lo)) = p.range.as_mut()
+            {
+                *hi = (*hi).max(bit);
+                *lo = (*lo).min(bit);
+            }
+            continue;
+        }
+        out.push(PortInfo {
+            range: (bit != i32::MIN).then_some((bit, bit)),
+            name,
+            input,
+        });
+    }
+    // The declared order of a vector, `[0:7]` or `[7:0]`.
+    for p in &mut out {
+        if let Some(r) = p.range.as_mut() {
+            for b in 0..d.buses.len() {
+                if *d.buses.alive.get(b)
+                    && Some(*d.buses.module.get(b)) == d.top
+                    && **d.names.get(d.buses.name.get(b).raw()) == *p.name
+                {
+                    *r = (*d.buses.msb.get(b), *d.buses.lsb.get(b));
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The name of net `i` as `power.report` writes it: `name`, or `name[bit]` for a bus bit.
@@ -344,11 +446,226 @@ impl Registers {
             driver,
             names,
         };
-        nl.registers()
+        let mut regs = nl.registers()?;
+        regs.nets = nl.net_infos(d);
+        regs.ports = top_ports(d);
+        regs.masters = nl
+            .insts
+            .iter()
+            .map(|i| libs.master(i.lc).name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(regs)
     }
 }
 
+/// A net or position index as the `u32` of the netlist tables.
+fn id32(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
 impl Netlist<'_> {
+    /// The nets of the top module with what drives them and their combinational depth.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the kinds, the clock network, the depths and the reads of one netlist, in order"
+    )]
+    fn net_infos(&self, d: &sc_db::Design) -> Vec<NetInfo> {
+        let n = self.names.len();
+        let mut kind = vec![Driver::None; n];
+        for (&net, &(i, p)) in &self.driver {
+            kind[net as usize] = if self.is_comb(i, p) {
+                Driver::Comb
+            } else if self
+                .libs
+                .master(self.insts[i].lc)
+                .seq
+                .as_ref()
+                .is_some_and(|s| s.kind == SeqKind::Flop && s.clock_gate.is_none())
+            {
+                Driver::Flop
+            } else {
+                Driver::Other
+            };
+        }
+        let mut clock = vec![false; n];
+        let mut walk: Vec<u32> = Vec::new();
+        for inst in &self.insts {
+            let m = self.libs.master(inst.lc);
+            if let Some(f) = m
+                .seq
+                .as_ref()
+                .filter(|s| s.clock_gate.is_none())
+                .and_then(|s| s.clocked_on.as_ref())
+            {
+                for v in vars_of(f) {
+                    if let FnVar::Pin(p) = *v
+                        && let Some(net) = inst.nets[usize::from(p)]
+                    {
+                        walk.push(net);
+                    }
+                }
+            }
+        }
+        while let Some(net) = walk.pop() {
+            if std::mem::replace(&mut clock[net as usize], true) {
+                continue;
+            }
+            let Some(&(i, p)) = self.driver.get(&net) else {
+                continue;
+            };
+            let m = self.libs.master(self.insts[i].lc);
+            if let Some(g) = m.seq.as_ref().and_then(|s| s.clock_gate) {
+                if let Some(c) = self.insts[i].nets[usize::from(g.clock)] {
+                    walk.push(c);
+                }
+            } else if kind[net as usize] == Driver::Comb
+                && let Some(f) = m.pins[p].function.as_ref()
+            {
+                let ins: Vec<u32> = vars_of(f)
+                    .iter()
+                    .filter_map(|v| match *v {
+                        FnVar::Pin(k) => self.insts[i].nets[usize::from(k)],
+                        FnVar::State(_) => None,
+                    })
+                    .collect();
+                if let [one] = ins.as_slice() {
+                    walk.push(*one);
+                }
+            }
+        }
+        let inputs = |net: u32| -> Vec<u32> {
+            let Some(&(i, p)) = self.driver.get(&net) else {
+                return Vec::new();
+            };
+            if !self.is_comb(i, p) {
+                return Vec::new();
+            }
+            self.libs.master(self.insts[i].lc).pins[p]
+                .function
+                .as_ref()
+                .map(|f| {
+                    vars_of(f)
+                        .iter()
+                        .filter_map(|v| match *v {
+                            FnVar::Pin(k) => self.insts[i].nets[usize::from(k)],
+                            FnVar::State(_) => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // Depth by an explicit stack: a net waits for the nets its driver reads. A net met
+        // again while it waits (a combinational loop) counts 0.
+        let mut depth: Vec<Option<u32>> = vec![None; n];
+        let mut on_stack = vec![false; n];
+        let mut tie = vec![false; n];
+        for start in 0..n {
+            if depth[start].is_some() {
+                continue;
+            }
+            let mut stack = vec![id32(start)];
+            while let Some(&net) = stack.last() {
+                let ins = inputs(net);
+                on_stack[net as usize] = true;
+                let waiting: Vec<u32> = ins
+                    .iter()
+                    .copied()
+                    .filter(|&x| depth[x as usize].is_none() && !on_stack[x as usize])
+                    .collect();
+                if waiting.is_empty() {
+                    let below = ins.iter().map(|&x| depth[x as usize].unwrap_or(0)).max();
+                    depth[net as usize] = Some(match kind[net as usize] {
+                        Driver::Comb if ins.is_empty() => {
+                            tie[net as usize] = true;
+                            0
+                        }
+                        Driver::Comb => below.map_or(1, |m| m + 1),
+                        _ => 0,
+                    });
+                    on_stack[net as usize] = false;
+                    stack.pop();
+                } else {
+                    stack.extend(waiting);
+                }
+            }
+        }
+        let keep: Vec<usize> = (0..self.names.len())
+            .filter(|&i| {
+                let id = id32(i);
+                *d.nets.alive.get(id) && Some(*d.nets.parent.get(id)) == d.top
+            })
+            .collect();
+        let mut pos = vec![usize::MAX; n];
+        for (k, &i) in keep.iter().enumerate() {
+            pos[i] = k;
+        }
+        let reads = |net: u32| -> Vec<usize> {
+            let Some(&(i, p)) = self.driver.get(&net) else {
+                return Vec::new();
+            };
+            let m = self.libs.master(self.insts[i].lc);
+            let f = if self.is_comb(i, p) {
+                m.pins[p].function.as_ref()
+            } else {
+                m.seq.as_ref().and_then(|s| s.next_state.as_ref())
+            };
+            let mut out: Vec<usize> = f
+                .map(|f| {
+                    vars_of(f)
+                        .iter()
+                        .filter_map(|v| match *v {
+                            FnVar::Pin(k) => self.insts[i].nets[usize::from(k)],
+                            FnVar::State(_) => None,
+                        })
+                        .map(|x| pos[x as usize])
+                        .filter(|&x| x != usize::MAX)
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        let function = |net: u32| -> Option<(Function, Vec<Option<usize>>)> {
+            let &(i, p) = self.driver.get(&net)?;
+            if !self.is_comb(i, p) {
+                return None;
+            }
+            let f = self.libs.master(self.insts[i].lc).pins[p]
+                .function
+                .clone()?;
+            let ins: Vec<Option<usize>> = vars_of(&f)
+                .iter()
+                .map(|v| match *v {
+                    FnVar::Pin(k) => self.insts[i].nets[usize::from(k)]
+                        .map(|x| pos[x as usize])
+                        .filter(|&x| x != usize::MAX),
+                    FnVar::State(_) => None,
+                })
+                .collect();
+            Some((f, ins))
+        };
+        keep.iter()
+            .copied()
+            .map(|i| {
+                let id = id32(i);
+                let bit = *d.nets.bit.get(id);
+                NetInfo {
+                    name: self.names[i].clone(),
+                    base: d.names.get(d.nets.name.get(id).raw()).to_string(),
+                    bit: (bit != i32::MIN).then_some(bit),
+                    driver: if tie[i] { Driver::Tie } else { kind[i] },
+                    clock: clock[i],
+                    reads: reads(id32(i)),
+                    function: function(id32(i)),
+                    depth: depth[i].unwrap_or(0),
+                }
+            })
+            .collect()
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the cones, the sharing of the leaves and the classes of one netlist, in order"
@@ -443,6 +760,7 @@ impl Netlist<'_> {
         }
         let mut flops = Vec::new();
         let mut outs = Vec::new();
+        let mut unconnected_outs = 0;
         for r in raws {
             let inst = &self.insts[r.inst];
             let m = self.libs.master(inst.lc);
@@ -464,6 +782,28 @@ impl Netlist<'_> {
                 }
                 Some(_) => Class::Plain,
             };
+            unconnected_outs += m
+                .pins
+                .iter()
+                .enumerate()
+                .filter(|(pi, mp)| {
+                    mp.direction == PinDirection::Output
+                        && inst.nets[*pi].is_none()
+                        && mp.function.as_ref().is_some_and(|f| {
+                            vars_of(f).iter().all(|v| matches!(v, FnVar::State(_)))
+                        })
+                })
+                .count();
+            let data_pins = m
+                .seq
+                .as_ref()
+                .and_then(|s| s.next_state.as_ref())
+                .map_or(0, |f| {
+                    vars_of(f)
+                        .iter()
+                        .filter(|v| matches!(v, FnVar::Pin(_)))
+                        .count()
+                });
             let clock = m
                 .seq
                 .as_ref()
@@ -504,6 +844,7 @@ impl Netlist<'_> {
                 q,
                 clock,
                 data,
+                data_pins,
                 cone: r.cone.map(|(l, next)| Cone {
                     leaves: l.iter().map(|&n| self.names[n as usize].clone()).collect(),
                     next,
@@ -514,7 +855,14 @@ impl Netlist<'_> {
         if outs.is_empty() {
             bail!("the netlist has no flop output");
         }
-        Ok(Registers { flops, outs })
+        Ok(Registers {
+            flops,
+            outs,
+            nets: Vec::new(),
+            ports: Vec::new(),
+            masters: Vec::new(),
+            unconnected_outs,
+        })
     }
 }
 

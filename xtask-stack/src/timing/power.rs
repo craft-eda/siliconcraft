@@ -38,7 +38,9 @@ use serde::Deserialize;
 
 use super::correlate::{INPUT_ACTIVITY, INPUT_DUTY, Script, ToolOut, parse_tool, plain, script};
 use super::extracted::{DESIGN, FLOW, LIMITS, TOP, setup_with};
-use super::power_regs::{Class, Cone, Flop, Registers, ours_rule, reference_rule};
+use super::power_regs::{Class, Cone, Driver, Flop, Registers, ours_rule, reference_rule};
+use super::power_sim::{self, Plan};
+use super::power_sim_report::{self as sim_report, Side, Sim};
 use super::stats::quantile;
 use super::{Tools, run_tcl};
 
@@ -89,6 +91,10 @@ struct GroupLimits {
 struct RunLimits {
     /// The total power, at most.
     total_rel: f64,
+    /// The uniform run only: the combinational switching of `sc` minus that of the reference
+    /// tool without its tie cells, relative to the reference tool, at most.
+    #[serde(default)]
+    tie_rest_rel: Option<f64>,
     /// By the group key of [`GROUPS`].
     groups: BTreeMap<String, GroupLimits>,
 }
@@ -100,6 +106,9 @@ struct Limits {
     name: String,
     uniform: RunLimits,
     registers: RunLimits,
+    /// The bands of `--simulate`, by quantity name (see `power_sim_report::check_bands`).
+    #[serde(default)]
+    simulate: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -254,6 +263,8 @@ fn read_nets(path: &Path) -> Result<Nets> {
 struct StaActs {
     nets: BTreeMap<String, Act>,
     outputs: BTreeSet<String>,
+    /// The minimum rise and fall slew in ns of the driver of a net (the `ALL` lines).
+    slews: BTreeMap<String, (f64, f64)>,
     /// The `ALL` lines: the activity and the library cell of every driver, by net name.
     drivers: BTreeMap<String, (Act, String)>,
 }
@@ -264,11 +275,15 @@ fn parse_acts(text: &str) -> Result<StaActs> {
     let mut out = StaActs::default();
     for l in text.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
-        if let ["ALL", net, cell, d, p, ..] = w.as_slice() {
+        if let ["ALL", net, cell, d, p, _origin, sr, sf] = w.as_slice() {
             let d: f64 = d.parse().with_context(|| format!("bad activity {l}"))?;
             let p: f64 = p.parse().with_context(|| format!("bad activity {l}"))?;
             out.drivers
                 .insert(plain(net), ((d * STA_DENSITY_TO_NS, p), (*cell).to_owned()));
+            // A pin without a slew prints nothing useful: the cap is then unknown.
+            if let (Ok(r), Ok(f)) = (sr.parse::<f64>(), sf.parse::<f64>()) {
+                out.slews.insert(plain(net), (r, f));
+            }
         }
         if let ["ACT", net, _pin, dir, d, p, ..] = w.as_slice() {
             let net = plain(net);
@@ -299,7 +314,7 @@ const DUMP_ALL: &str = "foreach inst [get_cells *] {\n  \
     if {[get_property $pin direction] eq \"output\"} {\n        \
     set net [get_nets -quiet -of_objects $pin]\n        \
     if {$net ne \"\"} {\n          \
-    puts \"ALL [get_full_name $net] [get_property $inst ref_name] [get_property $pin activity]\"\n        }\n      }\n    }\n  }\n}\n";
+    puts \"ALL [get_full_name $net] [get_property $inst ref_name] [get_property $pin activity] [get_property $pin slew_min_rise] [get_property $pin slew_min_fall]\"\n        }\n      }\n    }\n  }\n}\n";
 
 /// The Tcl that reports the power of the tie cells (`conb`) of the reference tool.
 const TIE_POWER: &str =
@@ -329,18 +344,51 @@ fn uniform_tcl() -> String {
     format!("set_power_activity -global -density {FIXED_DENSITY} -duty {FIXED_DUTY}\n")
 }
 
-/// The Tcl of the registers run: the output pins of the flops on a net.
+/// The Tcl of the registers run: the output pins of the flops on a net. The pins no net carries
+/// are counted (`NOREGNET`): they take the register rule of each tool.
 fn registers_tcl() -> String {
     format!(
-        "set sc_regs {{}}\n\
+        "set sc_regs {{}}\nset sc_nonet 0\n\
          foreach pin [all_registers -edge_triggered -output_pins] {{\n  \
-         if {{[get_nets -quiet -of_objects $pin] ne \"\"}} {{ lappend sc_regs $pin }}\n}}\n\
+         if {{[get_nets -quiet -of_objects $pin] ne \"\"}} {{ lappend sc_regs $pin }} \
+         else {{ incr sc_nonet }}\n}}\n\
+         puts \"NOREGNET $sc_nonet\"\n\
          set_power_activity -pins $sc_regs -density {FIXED_DENSITY} -duty {FIXED_DUTY}\n"
     )
 }
 
-/// The two steps appended to the flow: the uniform run and the registers run.
-fn extra_steps(outs: &[String]) -> Result<String> {
+/// The activity list of `power.report`.
+fn activity_list(acts: &[(String, f64, f64)]) -> toml::Value {
+    toml::Value::Array(
+        acts.iter()
+            .map(|(n, d, p)| {
+                let mut e = toml::Table::new();
+                e.insert("net".into(), n.clone().into());
+                e.insert("density".into(), (*d).into());
+                e.insert("prob".into(), (*p).into());
+                toml::Value::Table(e)
+            })
+            .collect(),
+    )
+}
+
+/// The steps of `--simulate`: the activities of the held inputs and of the simulated nets.
+#[derive(Debug)]
+struct SimSteps {
+    /// The held inputs (name, density per ns, probability): the run of the propagation with
+    /// the assumptions of the simulation.
+    held: Vec<(String, f64, f64)>,
+    /// The activity of every net by the simulation.
+    all: Vec<(String, f64, f64)>,
+}
+
+/// The file of the activity of every net of the held run, relative to the work folder.
+const NETS_HELD: &str = "out/nets_held.tsv";
+
+/// The steps appended to the flow: the uniform run, the registers run and, with `--simulate`,
+/// the held run (the propagation with the held inputs) and the simulated run (the activity of
+/// every net from the simulation).
+fn extra_steps(outs: &[String], sim: Option<&SimSteps>) -> Result<String> {
     let knobs = |t: &mut toml::Table| {
         let mut k = toml::Table::new();
         k.insert("timing.delay_calc".into(), "correlate".into());
@@ -379,20 +427,37 @@ fn extra_steps(outs: &[String]) -> Result<String> {
     regs.insert("params".into(), toml::Value::Table(p));
     knobs(&mut regs);
 
+    let mut steps = vec![toml::Value::Table(uniform), toml::Value::Table(regs)];
+    if let Some(sim) = sim {
+        for (path, acts, nets_out) in [
+            ("power_held", &sim.held, Some(NETS_HELD)),
+            ("power_simulated", &sim.all, None),
+        ] {
+            let mut t = toml::Table::new();
+            t.insert("path".into(), path.into());
+            t.insert("command".into(), "power.report".into());
+            let mut p = toml::Table::new();
+            p.insert("per_instance".into(), false.into());
+            if let Some(f) = nets_out {
+                p.insert("nets_out".into(), f.into());
+            }
+            p.insert("activity".into(), activity_list(acts));
+            t.insert("params".into(), toml::Value::Table(p));
+            knobs(&mut t);
+            steps.push(toml::Value::Table(t));
+        }
+    }
     let mut doc = toml::Table::new();
-    doc.insert(
-        "step".into(),
-        toml::Value::Array(vec![toml::Value::Table(uniform), toml::Value::Table(regs)]),
-    );
+    doc.insert("step".into(), toml::Value::Array(steps));
     toml::to_string(&doc).context("cannot write the steps of the flow")
 }
 
 /// Writes the flow of the run: the flow of the default run and the two steps after it.
-fn write_flow(t: &Tools, work: &Path, outs: &[String]) -> Result<PathBuf> {
+fn write_flow(t: &Tools, work: &Path, outs: &[String], sim: Option<&SimSteps>) -> Result<PathBuf> {
     let base = std::fs::read_to_string(t.root.join(FLOW))
         .with_context(|| format!("cannot read {FLOW}"))?;
     let path = work.join("flow.toml");
-    std::fs::write(&path, format!("{base}\n{}", extra_steps(outs)?))?;
+    std::fs::write(&path, format!("{base}\n{}", extra_steps(outs, sim)?))?;
     Ok(path)
 }
 
@@ -599,12 +664,15 @@ fn rule_check(flop: &Flop, ours: &BTreeMap<String, Act>, sta: &StaActs) -> Resul
 }
 
 /// A flop of `class` that the rule check can use: its cone, nets and activities in both tools
-/// are there and not zero (the first such flop, in instance order).
+/// are there and not zero, and its next-state function reads one pin (the reference tool takes
+/// the density of the whole function, which for one pin is the density of that net; the first
+/// such flop, in instance order).
 fn usable(f: &Flop, class: Class, ours: &BTreeMap<String, Act>, sta: &StaActs) -> bool {
     let (Some(q), Some(data)) = (f.q.as_deref(), f.data.as_deref()) else {
         return false;
     };
     f.class == class
+        && f.data_pins == 1
         && f.cone.is_some()
         && f.clock.is_some()
         && ours.get(q).is_some_and(|a| a.0 > 0.0)
@@ -612,44 +680,162 @@ fn usable(f: &Flop, class: Class, ours: &BTreeMap<String, Act>, sta: &StaActs) -
         && sta.nets.get(data).is_some_and(|a| a.0 > 0.0)
 }
 
+/// The sums of one set of nets in [`print_propagation`].
+#[derive(Default, Clone, Copy)]
+struct Acc {
+    n: u32,
+    ours: f64,
+    sta: f64,
+    higher: u32,
+    lower: u32,
+    low_ours: f64,
+    low_sta: f64,
+}
+
 /// How the densities of the nets that `sc` propagated differ from the reference tool's, in the
 /// registers run (the registers are fixed, so the difference comes from the propagation
-/// through the cells).
-fn print_propagation(ours: &Nets, sta: &StaActs) {
-    let mut n = 0_u64;
-    let mut differ: Vec<(&str, f64, f64, &str)> = Vec::new();
-    let (mut sum_o, mut sum_s) = (0.0, 0.0);
-    for (net, a) in &ours.acts {
-        if ours.source.get(net).map(String::as_str) != Some("propagated") {
+/// through the cells). The reference tool limits the density of a net to one over the average
+/// of the minimum rise and fall slew at its driver (`Power.cc`, 740 to 744), and gives the
+/// output of a tie cell the input default, so the nets are split into four sets, in this
+/// order: the constants of `sc` (source `constant`), the nets at the cap, the nets in the fan-out
+/// of a net at the cap (through the cells and the next-state functions), and the rest.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the slews, the sets and the table of one comparison, in order"
+)]
+fn print_propagation(regs: &Registers, ours: &Nets, sta: &StaActs) {
+    const SETS: [&str; 4] = [
+        "constants of sc",
+        "at the cap",
+        "behind a net at the cap, through cells",
+        "the rest",
+    ];
+    let index: BTreeMap<&str, usize> = regs
+        .nets
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.name.as_str(), i))
+        .collect();
+    // The cap of a net in toggles per ns, where the reference tool printed a slew.
+    let cap = |name: &str| -> Option<f64> {
+        let (r, f) = sta.slews.get(name)?;
+        let avg = (r + f) / 2.0;
+        (avg > 0.0).then(|| 1.0 / avg)
+    };
+    let mut capped = vec![false; regs.nets.len()];
+    let (mut n_slews, mut n_prop) = (0_u32, 0_u32);
+    let mut slew_min = f64::INFINITY;
+    for (i, n) in regs.nets.iter().enumerate() {
+        if ours.source.get(&n.name).map(String::as_str) != Some("propagated") {
             continue;
         }
-        let Some((s, cell)) = sta.drivers.get(net) else {
+        let (Some(c), Some((s, _))) = (cap(&n.name), sta.drivers.get(&n.name)) else {
             continue;
         };
-        n += 1;
-        sum_o += a.0;
-        sum_s += s.0;
-        if (a.0 - s.0).abs() > 1e-3 * a.0.max(s.0).max(1e-9) {
-            differ.push((net, a.0, s.0, cell));
+        n_slews += 1;
+        slew_min = slew_min.min(1.0 / c);
+        capped[i] = s.0 >= c * (1.0 - 1e-4);
+    }
+    for (net, a) in &ours.acts {
+        if ours.source.get(net).map(String::as_str) == Some("propagated") && a.0 >= 0.0 {
+            n_prop += 1;
         }
     }
-    let higher = differ.iter().filter(|d| d.1 > d.2).count();
-    let (do_, ds): (f64, f64) = differ
-        .iter()
-        .fold((0.0, 0.0), |a, d| (a.0 + d.1, a.1 + d.2));
+    // The fan-out of the nets at the cap.
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); regs.nets.len()];
+    for (i, n) in regs.nets.iter().enumerate() {
+        // The registers are fixed in this run, so the cap passes through cells only.
+        if n.driver != Driver::Comb {
+            continue;
+        }
+        for &r in &n.reads {
+            readers[r].push(i);
+        }
+    }
+    let mut behind = vec![false; regs.nets.len()];
+    let mut stack: Vec<usize> = (0..capped.len()).filter(|&i| capped[i]).collect();
+    while let Some(i) = stack.pop() {
+        for &j in &readers[i] {
+            if !behind[j] {
+                behind[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    let n_capped = capped.iter().filter(|&&c| c).count();
     println!(
-        "    propagated nets: {n}; density sum sc {sum_o:.3}, OpenSTA {sum_s:.3} toggles per ns; \
-         {} nets differ by more than 0.1 % ({higher} of them higher in sc; their sum sc \
-         {do_:.3}, OpenSTA {ds:.3})",
-        differ.len()
+        "    reference tool: {n_slews} of {n_prop} propagated nets have a minimum slew (smallest \
+         average {slew_min:.4} ns); {n_capped} of them sit at the cap (density within 0.01 % of \
+         one over the average minimum slew)"
     );
-    differ.sort_by(|a, b| (b.1 - b.2).total_cmp(&(a.1 - a.2)).then(a.0.cmp(b.0)));
-    for (net, o, s, cell) in differ.iter().take(3) {
+    // Per set: nets, density sums, nets lower and higher in sc, the sums over the lower ones.
+    let mut acc = [Acc::default(); 4];
+    let mut lower_rest: Vec<(f64, &str, f64, f64, &str)> = Vec::new();
+    for (net, a) in &ours.acts {
+        if !matches!(
+            ours.source.get(net).map(String::as_str),
+            Some("propagated" | "constant")
+        ) {
+            continue;
+        }
+        let Some((s, _)) = sta.drivers.get(net) else {
+            continue;
+        };
+        let i = index.get(net.as_str()).copied();
+        let set = if ours.source.get(net).map(String::as_str) == Some("constant") {
+            0
+        } else if i.is_some_and(|i| capped[i]) {
+            1
+        } else if i.is_some_and(|i| behind[i]) {
+            2
+        } else {
+            3
+        };
+        let x = &mut acc[set];
+        x.n += 1;
+        x.ours += a.0;
+        x.sta += s.0;
+        if (a.0 - s.0).abs() > 1e-3 * a.0.max(s.0).max(1e-9) {
+            if a.0 > s.0 {
+                x.higher += 1;
+            } else {
+                x.lower += 1;
+                x.low_ours += a.0;
+                x.low_sta += s.0;
+                if set == 3
+                    && let Some((_, cell)) = sta.drivers.get(net)
+                {
+                    lower_rest.push((s.0 - a.0, net.as_str(), a.0, s.0, cell.as_str()));
+                }
+            }
+        }
+    }
+    println!(
+        "    propagated nets by set (nets; density sum of sc and of the reference tool in toggles \
+         per ns; nets that differ by more than 0.1 % and are higher, lower in sc; the sums over \
+         the lower ones):"
+    );
+    for (name, x) in SETS.iter().zip(&acc) {
         println!(
-            "      largest: {} ({cell}) sc {o:.4}, OpenSTA {s:.4}",
+            "      {name:<24} {:>6} nets  sc {:10.3}  OpenSTA {:10.3}  higher {:>5}  lower {:>5}  \
+             lower: sc {:8.3} OpenSTA {:8.3}",
+            x.n, x.ours, x.sta, x.higher, x.lower, x.low_ours, x.low_sta
+        );
+    }
+    lower_rest.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    for (_, net, o, s, cell) in lower_rest.iter().take(3) {
+        println!(
+            "      lower in the rest, largest: {} ({cell}) sc {o:.4}, OpenSTA {s:.4}",
             short(net)
         );
     }
+    let total_o: f64 = acc.iter().map(|x| x.ours).sum();
+    let total_s: f64 = acc.iter().map(|x| x.sta).sum();
+    println!(
+        "      all                      density sum sc {total_o:.3}, OpenSTA {total_s:.3} \
+         ({:+.2} %)",
+        100.0 * (total_o - total_s) / total_s
+    );
 }
 
 /// The last 40 characters of a net name.
@@ -662,6 +848,329 @@ fn short(n: &str) -> String {
     }
 }
 
+/// The input that is held low in the first cycles of the simulation and high after.
+const RESET: &str = "rst_ni";
+
+/// The inputs held at a constant in the simulation, and on both tools' side: the test enable
+/// of the clock gates.
+const HELD: [(&str, bool); 1] = [("test_en_i", false)];
+
+/// The plan of the simulation: the change probability of an input is the input default.
+const PLAN: Plan = Plan {
+    seed: power_sim::SEED,
+    q: INPUT_ACTIVITY,
+    warmup: 20_000,
+    batches: 10,
+    batch_cycles: 8000,
+    reset: power_sim::RESET_CYCLES,
+};
+
+/// The clock port and the period in ns of the first `create_clock` of the constraints.
+fn read_clock(sdc: &str) -> Result<(String, f64)> {
+    let line = sdc
+        .lines()
+        .find(|l| l.trim_start().starts_with("create_clock"))
+        .context("the constraints have no create_clock")?;
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let period: f64 = w
+        .iter()
+        .position(|x| *x == "-period")
+        .and_then(|i| w.get(i + 1))
+        .and_then(|x| x.parse().ok())
+        .with_context(|| format!("no period in `{line}`"))?;
+    let port = line
+        .split_once("get_ports")
+        .and_then(|(_, r)| r.split(['{', '}', ']']).nth(1))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .with_context(|| format!("no port in `{line}`"))?;
+    Ok((port.to_owned(), period))
+}
+
+/// The held inputs as the activities of both tools take them: density 0, and the probability
+/// of the held value (the reset is high after its first cycles).
+fn held_activities() -> Vec<(String, f64, f64)> {
+    let mut v: Vec<(String, f64, f64)> = vec![(RESET.to_owned(), 0.0, 1.0)];
+    v.extend(
+        HELD.iter()
+            .map(|(n, val)| ((*n).to_owned(), 0.0, if *val { 1.0 } else { 0.0 })),
+    );
+    v
+}
+
+/// The Tcl of the held run of `OpenSTA`: the same held inputs.
+fn held_tcl() -> String {
+    use std::fmt::Write as _;
+    let mut t = String::new();
+    for (n, d, p) in held_activities() {
+        let _ = writeln!(
+            t,
+            "set_power_activity -input_ports [get_ports {{{n}}}] -density {d} -duty {p}"
+        );
+    }
+    t
+}
+
+/// What the simulation of one run produced.
+struct SimRun {
+    sim: Sim,
+    timing: power_sim::Timing,
+    steps: SimSteps,
+    inputs: Vec<String>,
+    clock: String,
+}
+
+/// Simulates the netlist of `plain_dir` with the inputs drawn as the propagation assumes.
+fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .map(PathBuf::from)
+            .with_context(|| format!("{v} is not set (run inside `nix develop .#ref`)"))
+    };
+    let (iverilog, models) = (var("SC_IVERILOG")?, var("SC_SKY130_MODELS")?);
+    let sdc =
+        std::fs::read_to_string(plain_dir.join("flow.sdc")).context("cannot read flow.sdc")?;
+    let (clock, period) = read_clock(&sdc)?;
+    let inputs = power_sim::input_bits(&regs.ports, &clock, RESET, &HELD)?;
+    let data_idx: Vec<usize> = (0..regs.nets.len())
+        .filter(|&i| !regs.nets[i].clock)
+        .collect();
+    let clock_idx: Vec<usize> = (0..regs.nets.len())
+        .filter(|&i| regs.nets[i].clock)
+        .collect();
+    let data: Vec<&super::power_regs::NetInfo> = data_idx.iter().map(|&i| &regs.nets[i]).collect();
+    let clocks: Vec<&super::power_regs::NetInfo> =
+        clock_idx.iter().map(|&i| &regs.nets[i]).collect();
+    let (files, include) =
+        power_sim::model_files(&models, &regs.masters, &work.join("sim/models"))?;
+    let spec = power_sim::Spec {
+        top: TOP,
+        clock: &clock,
+        inputs: &inputs,
+        data: &data,
+        clocks: &clocks,
+        plan: &PLAN,
+    };
+    println!(
+        "  simulation: {} input bits, {} nets counted by their changes and {} clock nets by their \
+         rising edges",
+        inputs.len(),
+        data.len(),
+        clocks.len()
+    );
+    let (counts, timing) = power_sim::run(
+        &work.join("sim"),
+        &iverilog,
+        &plain_dir.join("netlist.v"),
+        &files,
+        &include,
+        &spec,
+        &power_sim::stimulus(&inputs, &PLAN),
+    )?;
+    if counts.unknown.0 > 0 {
+        let first: Vec<&str> = counts
+            .unknown
+            .1
+            .iter()
+            .map(|&k| data[k].name.as_str())
+            .collect();
+        bail!(
+            "{} nets are still unknown after the warm-up of {} cycles, for example {first:?}",
+            counts.unknown.0,
+            PLAN.warmup
+        );
+    }
+    let sim = Sim::new(
+        PLAN,
+        period,
+        regs.nets.len(),
+        &data_idx,
+        &clock_idx,
+        &counts,
+    )?;
+    let steps = SimSteps {
+        held: held_activities(),
+        all: sim.activity(&regs.nets),
+    };
+    Ok(SimRun {
+        sim,
+        timing,
+        steps,
+        inputs: inputs.iter().map(|b| b.name.clone()).collect(),
+        clock,
+    })
+}
+
+/// The per-net values of a tool by net, per cycle: density, probability.
+fn per_net(
+    regs: &Registers,
+    period: f64,
+    get: impl Fn(&str) -> Option<Act>,
+) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+    let mut d = Vec::with_capacity(regs.nets.len());
+    let mut p = Vec::with_capacity(regs.nets.len());
+    for n in &regs.nets {
+        let a = get(&n.name);
+        d.push(a.map(|x| x.0 * period));
+        p.push(a.map(|x| x.1));
+    }
+    (d, p)
+}
+
+/// The report of `--simulate`: the setup, the classes, the power by group and the measured
+/// values.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one report of one run"
+)]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "p is the plan, od, op, sd, sp the activities"
+)]
+fn report_simulation(
+    work: &Path,
+    regs: &Registers,
+    sr: &SimRun,
+    ours_held: &BTreeMap<String, [f64; 4]>,
+    ours_sim: &BTreeMap<String, [f64; 4]>,
+    held: &ToolOut,
+    held_text: &str,
+) -> Result<sim_report::Measured> {
+    let sim = &sr.sim;
+    let p = &sim.plan;
+    println!("  --- simulation: random inputs as the propagation assumes (report, gated by bands)");
+    println!(
+        "  setup: iverilog, zero delay, seed {}, change probability {} per cycle at the active \
+         edge, duty 0.5, clock period {} ns; warm-up {} cycles (reset for the first {}), {} \
+         counted cycles in {} batches of {}; compile {:.1} s, simulation {:.1} s",
+        p.seed,
+        p.q,
+        sim.period,
+        p.warmup,
+        p.reset,
+        p.counted(),
+        p.batches,
+        p.batch_cycles,
+        sr.timing.compile.as_secs_f64(),
+        sr.timing.simulate.as_secs_f64()
+    );
+    println!(
+        "  held inputs, the same in the simulation, in sc (activity) and in OpenSTA \
+         (set_power_activity -input_ports): {}",
+        held_activities()
+            .iter()
+            .map(|(n, _, pr)| format!(
+                "{n} = {}",
+                if (*pr - 1.0).abs() < f64::EPSILON {
+                    "1 (low for the first cycles)"
+                } else {
+                    "0"
+                }
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let nets_held = read_nets(&work.join(NETS_HELD))?;
+    let sta = parse_acts(held_text)?;
+    let (od, op) = per_net(regs, sim.period, |n| nets_held.acts.get(n).copied());
+    let (sd, sp) = per_net(regs, sim.period, |n| sta.drivers.get(n).map(|x| x.0));
+    let reg_class: std::collections::HashMap<&str, Class> = regs
+        .outs
+        .iter()
+        .map(|o| (o.net.as_str(), o.class))
+        .collect();
+    let input_names: BTreeSet<&str> = sr
+        .inputs
+        .iter()
+        .map(String::as_str)
+        .chain([sr.clock.as_str()])
+        .collect();
+    let class: Vec<usize> = regs
+        .nets
+        .iter()
+        .map(|n| sim_report::class_of(n, &reg_class, input_names.contains(n.name.as_str())))
+        .collect();
+    // The structural clock network against the nets that sc gives the source `clock`.
+    let (mut only_ours, mut only_struct) = (0_u32, 0_u32);
+    for n in &regs.nets {
+        let ours_clock = nets_held.source.get(&n.name).map(String::as_str) == Some("clock");
+        match (ours_clock, n.clock) {
+            (true, false) => only_ours += 1,
+            (false, true) => only_struct += 1,
+            _ => {}
+        }
+    }
+    println!(
+        "  clock network: {} nets by structure; {only_ours} nets are clock for sc only and \
+         {only_struct} by structure only",
+        regs.nets.iter().filter(|n| n.clock).count()
+    );
+    let sides = [
+        Side {
+            name: "sc",
+            density: &od,
+            prob: &op,
+        },
+        Side {
+            name: "OpenSTA",
+            density: &sd,
+            prob: &sp,
+        },
+    ];
+    let (mut measured, cis) = sim_report::report(sim, &class, &sides, p.counted())?;
+    sim_report::stationarity(sim, &class);
+    sim_report::simultaneity(sim, &regs.nets, &od);
+    sim_report::leaf_rates(sim, &regs.nets, &regs.flops, &op);
+    sim_report::register_rule(sim, &regs.nets, &regs.flops, &od, &op);
+    for (name, ci) in &cis {
+        if name.starts_with("flops") {
+            continue;
+        }
+        let is_register = [Class::RegisterFile, Class::Enable, Class::Plain]
+            .iter()
+            .any(|c| name.starts_with(c.name()));
+        if is_register && *ci > 0.05 {
+            println!(
+                "  WARNING {name}: the interval is {:.1} % of the mean, above the 5 % target: \
+                 more cycles are needed",
+                ci * 100.0
+            );
+        }
+    }
+    println!(
+        "  power by group, nW (propagated sc / simulated activity in sc / OpenSTA propagated):"
+    );
+    for (key, name) in GROUPS.iter().copied().chain([("total", "Total")]) {
+        let (Some(o), Some(s), Some(t)) =
+            (ours_held.get(key), ours_sim.get(key), held.power.get(name))
+        else {
+            bail!("a power row of {key} is missing");
+        };
+        for (part, i) in [
+            ("leakage", 2),
+            ("internal", 0),
+            ("switching", 1),
+            ("total", 3),
+        ] {
+            if key != "total" && part == "total" {
+                continue;
+            }
+            if key == "total" && part != "total" {
+                continue;
+            }
+            let (a, b) = (rel(o[i], s[i]), rel(t[i], s[i]));
+            println!(
+                "    {key:<14} {part:<9} {:14.2} {:14.2} {:14.2}   sc vs sim {a:+9.4}   OpenSTA vs sim {b:+9.4}",
+                o[i], s[i], t[i]
+            );
+            measured.insert(format!("power/{key}/{part}"), a);
+            measured.insert(format!("power/{key}/{part}_sta"), b);
+        }
+    }
+    Ok(measured)
+}
+
 /// Runs the power correlation for the routed reference run.
 ///
 /// # Errors
@@ -671,7 +1180,7 @@ fn short(n: &str) -> String {
     clippy::too_many_lines,
     reason = "one report: the runs, then the tables, then the checks"
 )]
-pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
+pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()> {
     let limits: LimitsFile = toml::from_str(
         &std::fs::read_to_string(t.root.join(LIMITS))
             .with_context(|| format!("cannot read {LIMITS}"))?,
@@ -683,11 +1192,15 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         .find(|l| l.name == DESIGN)
         .with_context(|| format!("no [[power]] entry for {DESIGN} in {LIMITS}"))?;
     let mut found: Option<Registers> = None;
+    let mut simulated: Option<SimRun> = None;
     let (work, plain_dir) = setup_with(t, names, "--power", |work, plain_dir| {
         let libs = super::design::sky130()?;
         let regs = Registers::load(&plain_dir.join("netlist.v"), TOP, &libs)?;
         let outs: Vec<String> = regs.outs.iter().map(|o| o.net.clone()).collect();
-        let flow = write_flow(t, work, &outs)?;
+        if simulate_too {
+            simulated = Some(simulate(work, plain_dir, &regs)?);
+        }
+        let flow = write_flow(t, work, &outs, simulated.as_ref().map(|s| &s.steps))?;
         found = Some(regs);
         Ok(flow)
     })?;
@@ -782,15 +1295,49 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
     let ties = parse_instances(&uniform_text);
     let tie_switching: f64 = ties.iter().map(|r| r[1]).sum();
     let gap = ours_uniform["combinational"][1] - uniform.power["Combinational"][1];
+    let tie_rest = (ours_uniform["combinational"][1]
+        - (uniform.power["Combinational"][1] - tie_switching))
+        / uniform.power["Combinational"][1];
     println!(
         "    tie cells (conb): {} instances, switching {tie_switching:.1} nW in OpenSTA and 0 in sc \
          (a constant does not toggle); the combinational switching of sc minus OpenSTA is \
-         {gap:.1} nW",
+         {gap:.1} nW; the remainder (sc - (OpenSTA - tie)) / OpenSTA is {tie_rest:+.2e}",
         ties.len()
     );
     println!("  --- registers run: every register output {FIXED_DENSITY} toggles per ns (gate)");
     print_table("OpenSTA with our SPEF", &ours_regs, &fixed);
-    print_propagation(&nets_regs, &fixed_acts);
+    let sta_nonet: Option<usize> = fixed_text
+        .lines()
+        .find_map(|l| l.strip_prefix("NOREGNET "))
+        .and_then(|n| n.trim().parse().ok());
+    println!(
+        "    register output pins on no net, which take the register rule of each tool: {} in \
+         sc, {} in OpenSTA",
+        regs.unconnected_outs,
+        sta_nonet.map_or("unknown".to_owned(), |n| n.to_string())
+    );
+    print_propagation(&regs, &nets_regs, &fixed_acts);
+    let mut sim_measured = None;
+    if let Some(sr) = &simulated {
+        let (held, held_text) = sta_run(
+            t,
+            &work,
+            &plain_dir,
+            "sta-power-held",
+            &our_spef,
+            &held_tcl(),
+            DUMP_ALL,
+        )?;
+        sim_measured = Some(report_simulation(
+            &work,
+            &regs,
+            sr,
+            &ours(&work, 3)?,
+            &ours(&work, 4)?,
+            &held,
+            &held_text,
+        )?);
+    }
     if !t.set.is_empty() {
         println!("  limits not checked: knobs set ({})", t.set.join(", "));
         return Ok(());
@@ -804,6 +1351,14 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
             bad.push(format!("{what} run: {b}"));
         }
     }
+    match l.uniform.tie_rest_rel {
+        Some(max) if tie_rest.abs() > max => bad.push(format!(
+            "uniform run: the combinational switching without the tie cells differs by \
+             {tie_rest:+.2e}, beyond {max}"
+        )),
+        Some(_) => {}
+        None => bad.push("uniform run: no tie_rest_rel limit".to_owned()),
+    }
     for (name, (o, s)) in &ratios {
         if (o - 1.0).abs() > RULE_TOLERANCE {
             bad.push(format!(
@@ -814,6 +1369,19 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
             bad.push(format!(
                 "OpenSTA does not follow its rule on {name}: reported / rule = {s:.4}"
             ));
+        }
+    }
+    if let Some(m) = &sim_measured {
+        let b = sim_report::check_bands(m, &l.simulate);
+        if !b.is_empty() {
+            println!("  measured values of the simulation, as limits:");
+            println!("  [power.simulate]");
+            for (k, v) in m {
+                println!("  \"{k}\" = {v:.5}");
+            }
+        }
+        for b in b {
+            bad.push(format!("simulation: {b}"));
         }
     }
     for b in &bad {
@@ -863,6 +1431,7 @@ mod tests {
         };
         RunLimits {
             total_rel: rel,
+            tie_rest_rel: None,
             groups: GROUPS.iter().map(|k| (k.0.to_owned(), g())).collect(),
         }
     }
@@ -922,7 +1491,7 @@ mod tests {
     /// output.
     #[test]
     fn the_extra_steps_hold_the_uniform_run_and_the_register_nets() {
-        let s = extra_steps(&["a\"b".to_owned(), "c".to_owned()]).unwrap();
+        let s = extra_steps(&["a\"b".to_owned(), "c".to_owned()], None).unwrap();
         let v: toml::Table = toml::from_str(&s).unwrap();
         let steps = v["step"].as_array().unwrap();
         assert_eq!(steps[0]["path"].as_str(), Some("power_uniform"));
@@ -962,5 +1531,55 @@ mod tests {
         let r = registers_tcl();
         assert!(r.contains("all_registers -edge_triggered -output_pins"));
         assert!(r.ends_with("set_power_activity -pins $sc_regs -density 0.01 -duty 0.5\n"));
+    }
+
+    #[test]
+    fn the_registers_tcl_counts_the_output_pins_no_net_carries() {
+        let r = registers_tcl();
+        assert!(r.contains("else { incr sc_nonet }"), "{r}");
+        assert!(r.contains("puts \"NOREGNET $sc_nonet\""), "{r}");
+    }
+
+    #[test]
+    fn the_all_lines_carry_the_minimum_slews_of_the_driver() {
+        let a = parse_acts(
+            "ALL n1 sky130_fd_sc_hd__nand2_1 1.5e8 0.25 propagated 0.034851 0.030116\n\
+             ALL n2 sky130_fd_sc_hd__inv_1 0 0.5 default 0.1 0.2\n",
+        )
+        .unwrap();
+        assert_eq!(a.slews["n1"], (0.034_851, 0.030_116));
+        assert_eq!(a.slews["n2"], (0.1, 0.2));
+        assert!((a.drivers["n1"].0.0 - 0.15).abs() < 1e-12);
+        assert!((a.drivers["n1"].0.1 - 0.25).abs() < 1e-12);
+        // A line without the slews is not read as an ALL line.
+        let a = parse_acts("ALL n3 inv 1 0.5 default\n").unwrap();
+        assert!(a.drivers.is_empty() && a.slews.is_empty());
+    }
+
+    #[test]
+    fn a_flop_that_reads_two_pins_is_not_used_for_the_reference_rule() {
+        let flop = |pins: usize| Flop {
+            name: "f".to_owned(),
+            cell: "c".to_owned(),
+            class: Class::Plain,
+            q: Some("q".to_owned()),
+            clock: Some("clk".to_owned()),
+            data: Some("d".to_owned()),
+            data_pins: pins,
+            cone: Some(Cone {
+                leaves: vec!["d".to_owned()],
+                next: vec![false, false, true, true],
+            }),
+        };
+        let a: BTreeMap<String, Act> = [("q", (0.1, 0.5)), ("d", (0.1, 0.5))]
+            .into_iter()
+            .map(|(n, a)| (n.to_owned(), a))
+            .collect();
+        let sta = StaActs {
+            nets: a.clone(),
+            ..StaActs::default()
+        };
+        assert!(usable(&flop(1), Class::Plain, &a, &sta));
+        assert!(!usable(&flop(2), Class::Plain, &a, &sta));
     }
 }

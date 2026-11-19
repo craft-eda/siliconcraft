@@ -200,7 +200,11 @@ r_median = 1e-05      # measured 0.000140 %, floor 1e-5
 # with a limit per part of each group and of the total: the largest absolute relative difference
 # `(sc - OpenSTA) / OpenSTA`, so a result too low fails as a result too high does. A limit is the
 # measured value of a run times 1.25, or the floor of its part when that is larger (the leakage
-# measures 0.0 and has a floor); a part that is 0 on both sides has the limit 0. The run
+# measures 0.0 and has a floor; the switching floor of 1e-5 is the bound of the single-precision
+# sums of the reference tool over thousands of instances); a part that is 0 on both sides has the
+# limit 0. The uniform run is gated a second time on the combinational switching without the
+# tie cells (`tie_rest_rel`): the reference tool gives a tie cell the global activity, `sc`
+# keeps it constant, and the run prints the switching of the tie cells. The run
 # `uniform` gives every net one density (`power.report` argument `uniform`, `OpenSTA`
 # `set_power_activity -global`); the run `registers` gives the output of every flop one density
 # (`activity`, `set_power_activity -pins`) and propagates the rest. The default run is printed
@@ -209,17 +213,18 @@ r_median = 1e-05      # measured 0.000140 %, floor 1e-5
 name = "ibex.minimal"
 
 [power.uniform]
-total_rel = 0.001971 # measured -0.001576
+total_rel = 0.001971     # measured -0.001576
+tie_rest_rel = 0.0000118 # the remainder (sc - (OpenSTA - tie switching)) / OpenSTA, measured -0.00000938
 
 [power.uniform.groups.clock_network]
-leakage_rel = 0.000148   # measured +0.000118
-internal_rel = 0.000754  # measured -0.000603
-switching_rel = 0.000001 # measured -0.0000002, floor 1e-6
+leakage_rel = 0.000148  # measured +0.000118
+internal_rel = 0.000754 # measured -0.000603
+switching_rel = 0.00001 # measured -0.0000002, floor 1e-5
 
 [power.uniform.groups.registers]
-leakage_rel = 0.0001     # measured -0.000014, floor 1e-4
-internal_rel = 0.000669  # measured -0.000535
-switching_rel = 0.000001 # measured -0.0000002, floor 1e-6
+leakage_rel = 0.0001    # measured -0.000014, floor 1e-4
+internal_rel = 0.000669 # measured -0.000535
+switching_rel = 0.00001 # measured -0.0000002, floor 1e-5
 
 [power.uniform.groups.combinational]
 leakage_rel = 0.0001     # measured +0.000069, floor 1e-4
@@ -245,9 +250,9 @@ internal_rel = 0.001473  # measured -0.001178
 switching_rel = 0.000749 # measured -0.000599
 
 [power.registers.groups.registers]
-leakage_rel = 0.0001     # measured -0.000078, floor 1e-4
-internal_rel = 0.001346  # measured -0.001077
-switching_rel = 0.000001 # measured -0.0000002, floor 1e-6
+leakage_rel = 0.0001    # measured -0.000078, floor 1e-4
+internal_rel = 0.001346 # measured -0.001077
+switching_rel = 0.00001 # measured -0.0000002, floor 1e-5
 
 [power.registers.groups.combinational]
 leakage_rel = 0.0001     # measured +0.000002, floor 1e-4
@@ -263,3 +268,122 @@ switching_rel = 0.0 # measured 0
 leakage_rel = 0.0   # measured 0
 internal_rel = 0.0  # measured 0
 switching_rel = 0.0 # measured 0
+
+# The simulation (`--simulate`): `power.report` of `sc` and `OpenSTA` against a zero-delay simulation
+# of the netlist with random inputs. Each entry is a value of the run and its limit is a band
+# around it: the run fails when `|value - entry| > max(0.25 |entry|, floor)` (floor 0.02 for the
+# relative differences of the class means and of the per-net errors, 0.01 for the power), so a
+# result too low fails as a result too high does. The keys are `<class>/rel_density` and
+# `<class>/rel_prob` (the mean of `sc` over the mean of the simulation, minus 1),
+# `<class>/err_<density|prob>_<p50|p90>` (the median and the 90th percentile of the relative error
+# of `sc` over the nets with at least 100 simulated changes or cycles at 1), and
+# `power/<group>/<part>` and `power/<group>/<part>_sta` (the power with the propagated activity of
+# `sc` and of `OpenSTA` against the power of `sc` with the simulated activity, minus 1).
+[power.simulate]
+"clock network/err_density_p50" = 0.00198
+"clock network/err_density_p90" = 0.00198
+"clock network/err_prob_p50" = 0.00198
+"clock network/err_prob_p90" = 0.00198
+"clock network/rel_density" = -0.00190
+"clock network/rel_prob" = -0.00190
+"combinational depth 1/err_density_p50" = 0.75771
+"combinational depth 1/err_density_p90" = 2.58603
+"combinational depth 1/err_prob_p50" = 0.04368
+"combinational depth 1/err_prob_p90" = 0.99914
+"combinational depth 1/rel_density" = 0.42274
+"combinational depth 1/rel_prob" = 0.03733
+"combinational depth 16+/err_density_p50" = 3.24006
+"combinational depth 16+/err_density_p90" = 25.76821
+"combinational depth 16+/err_prob_p50" = 0.41817
+"combinational depth 16+/err_prob_p90" = 0.99999
+"combinational depth 16+/rel_density" = 4.91661
+"combinational depth 16+/rel_prob" = -0.00381
+"combinational depth 2-3/err_density_p50" = 0.79897
+"combinational depth 2-3/err_density_p90" = 3.41978
+"combinational depth 2-3/err_prob_p50" = 0.04070
+"combinational depth 2-3/err_prob_p90" = 0.40086
+"combinational depth 2-3/rel_density" = 0.54193
+"combinational depth 2-3/rel_prob" = -0.01191
+"combinational depth 4-7/err_density_p50" = 0.76320
+"combinational depth 4-7/err_density_p90" = 4.88255
+"combinational depth 4-7/err_prob_p50" = 0.03483
+"combinational depth 4-7/err_prob_p90" = 0.63268
+"combinational depth 4-7/rel_density" = 0.88771
+"combinational depth 4-7/rel_prob" = 0.01266
+"combinational depth 8-15/err_density_p50" = 0.95238
+"combinational depth 8-15/err_density_p90" = 4.91831
+"combinational depth 8-15/err_prob_p50" = 0.33312
+"combinational depth 8-15/err_prob_p90" = 0.99308
+"combinational depth 8-15/rel_density" = 2.27124
+"combinational depth 8-15/rel_prob" = 0.03349
+"inverted outputs/err_density_p50" = 0.92357
+"inverted outputs/err_density_p90" = 15.00689
+"inverted outputs/err_prob_p50" = 0.11724
+"inverted outputs/err_prob_p90" = 1.00000
+"inverted outputs/rel_density" = 1.02904
+"inverted outputs/rel_prob" = -0.14033
+"other enable flops/err_density_p50" = 1.23056
+"other enable flops/err_density_p90" = 2.78907
+"other enable flops/err_prob_p50" = 0.27275
+"other enable flops/err_prob_p90" = 0.99947
+"other enable flops/rel_density" = 2.07111
+"other enable flops/rel_prob" = -0.02685
+"other flops/err_density_p50" = 0.05666
+"other flops/err_density_p90" = 0.25430
+"other flops/err_prob_p50" = 0.32799
+"other flops/err_prob_p90" = 1.23048
+"other flops/rel_density" = -0.09656
+"other flops/rel_prob" = -0.10875
+"plain flops/err_density_p50" = 0.17014
+"plain flops/err_density_p90" = 2.46433
+"plain flops/err_prob_p50" = 0.24944
+"plain flops/err_prob_p90" = 3.21405
+"plain flops/rel_density" = 2.07501
+"plain flops/rel_prob" = -0.08596
+"power/clock_network/internal" = -0.00193
+"power/clock_network/internal_sta" = 0.00057
+"power/clock_network/leakage" = -0.00031
+"power/clock_network/leakage_sta" = -0.00001
+"power/clock_network/switching" = -0.00197
+"power/clock_network/switching_sta" = 0.00001
+"power/combinational/internal" = 2.53418
+"power/combinational/internal_sta" = 34.96547
+"power/combinational/leakage" = -0.02626
+"power/combinational/leakage_sta" = -0.00758
+"power/combinational/switching" = 2.82411
+"power/combinational/switching_sta" = 31.97289
+"power/io/internal" = 0.00000
+"power/io/internal_sta" = 0.00000
+"power/io/leakage" = 0.00000
+"power/io/leakage_sta" = 0.00000
+"power/io/switching" = 0.00000
+"power/io/switching_sta" = 0.00000
+"power/macros/internal" = 0.00000
+"power/macros/internal_sta" = 0.00000
+"power/macros/leakage" = 0.00000
+"power/macros/leakage_sta" = 0.00000
+"power/macros/switching" = 0.00000
+"power/macros/switching_sta" = 0.00000
+"power/registers/internal" = 0.01058
+"power/registers/internal_sta" = 0.37092
+"power/registers/leakage" = 0.12241
+"power/registers/leakage_sta" = 0.11683
+"power/registers/switching" = 1.40474
+"power/registers/switching_sta" = 92.41980
+"power/total/total" = 0.19390
+"power/total/total_sta" = 2.58282
+"primary inputs/err_density_p50" = 0.00692
+"primary inputs/err_density_p90" = 0.01720
+"primary inputs/err_prob_p50" = 0.00680
+"primary inputs/err_prob_p90" = 0.01730
+"primary inputs/rel_density" = 0.00005
+"primary inputs/rel_prob" = 0.00075
+"register file/err_density_p50" = 1.89382
+"register file/err_density_p90" = 15.20753
+"register file/err_prob_p50" = 0.94469
+"register file/err_prob_p90" = 0.96423
+"register file/rel_density" = 0.41628
+"register file/rel_prob" = -0.78084
+"tie cells/err_prob_p50" = 0.00000
+"tie cells/err_prob_p90" = 0.00000
+"tie cells/rel_prob" = 0.00000

@@ -39,6 +39,8 @@ pub mod extract;
 mod extracted;
 mod power;
 mod power_regs;
+mod power_sim;
+mod power_sim_report;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
@@ -1263,6 +1265,7 @@ pub fn run(
     corner_names: &[String],
     parasitics: crate::bench::ParasiticsKind,
     power: bool,
+    simulate: bool,
 ) -> Result<()> {
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
@@ -1280,11 +1283,14 @@ pub fn run(
         sclib,
         hd,
     };
+    if simulate && !power {
+        bail!("--simulate is a part of --power: add --power");
+    }
     if power {
         if !corner_names.is_empty() {
             bail!("--power times one corner (tt): drop --corner (TIM0805)");
         }
-        return power::run(&t, names);
+        return power::run(&t, names, simulate);
     }
     if parasitics == crate::bench::ParasiticsKind::Extracted {
         if !corner_names.is_empty() {
