@@ -320,3 +320,126 @@ fn a_pin_node_and_its_marks_take_the_bytes_the_design_page_says() {
     assert_eq!(std::mem::size_of::<super::PinNode>(), 136);
     assert_eq!(std::mem::size_of::<super::PinMark>(), 12);
 }
+
+/// The marks of the lookup by bins against a scan over every pin node, with the test of the
+/// rectangle written out in full.
+fn mark_pins_scan(
+    kit: &Kit<'_>,
+    nodes: &[super::PinNode],
+    marks: &mut [super::PinMark],
+    lib: u16,
+    rect: Rect,
+    owner: u32,
+    cut: bool,
+) {
+    use super::super::graph::{add, gap_violates};
+    let reach = kit.extent + kit.tech.max_halo();
+    for (k, n) in nodes.iter().enumerate() {
+        if n.at.x < rect.lo.x - reach || n.at.x > rect.hi.x + reach {
+            continue;
+        }
+        for pad in [n.bottom, n.cut, n.top]
+            .into_iter()
+            .flatten()
+            .filter(|p| p.lib == lib)
+        {
+            let is_cut = n.cut.is_some_and(|c| c.lib == lib && c.rect == pad.rect);
+            if is_cut != cut {
+                continue;
+            }
+            let (pw, rw) = (
+                pad.rect.width().min(pad.rect.height()),
+                rect.width().min(rect.height()),
+            );
+            let s = if cut {
+                kit.tech.cut_reach(usize::from(lib))
+            } else {
+                kit.tech.spacing(usize::from(lib), pw, rw, 0, true) as i32
+            };
+            let p = pad.rect;
+            let near = rect.lo.x - s < p.hi.x
+                && p.lo.x < rect.hi.x + s
+                && rect.lo.y - s < p.hi.y
+                && p.lo.y < rect.hi.y + s;
+            if !near {
+                continue;
+            }
+            let m = &mut marks[k];
+            add(&mut m.space, owner);
+            if rect.lo.x <= p.hi.x
+                && p.lo.x <= rect.hi.x
+                && rect.lo.y <= p.hi.y
+                && p.lo.y <= rect.hi.y
+            {
+                add(&mut m.short, owner);
+            }
+            if !cut && gap_violates(kit.tech, usize::from(lib), p, rect) {
+                add(&mut m.gap, owner);
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "a small random generator over small ranges"
+)]
+fn the_marks_of_the_pin_lookup_equal_a_scan_over_every_pin_node() {
+    let t = tech();
+    let mut i = input();
+    i.xs = vec![0, 8000];
+    i.ys = vec![0, 8000];
+    let tracks: Vec<i32> = (0..40).map(|k| 100 + 200 * k).collect();
+    for l in i.layers.iter_mut().chain(i.pin_layers.iter_mut()) {
+        l.tracks = tracks.clone();
+    }
+    let mut kit = kit(&t, &i);
+    for l in &mut kit.layers {
+        l.tracks = tracks.clone();
+    }
+    let uses: Vec<LayerUse> = (0..2)
+        .map(|_| LayerUse {
+            forced: Vec::new(),
+            coords: Vec::new(),
+        })
+        .collect();
+    let mut g = WindowGraph::build(&kit, rect(0, 0, 8000, 8000), (0, 0), (1, 1), &uses);
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut rnd = move |n: i32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as i32
+    };
+    for _ in 0..300 {
+        let (x, y) = (100 + 200 * rnd(39), 100 + 200 * rnd(39));
+        g.add_pin(&kit, &i, 1 + rnd(5) as u32, &term(x, y));
+    }
+    assert!(g.pins.nodes.len() > 100);
+    let mut want = vec![super::PinMark::EMPTY; g.pins.nodes.len()];
+    for _ in 0..3000 {
+        let lib = [0u16, 1, 2][rnd(3) as usize];
+        let (x, y) = (rnd(8000), rnd(8000));
+        let r = rect(
+            x,
+            y,
+            (x + 20 + rnd(1500)).min(8000),
+            (y + 20 + rnd(300)).min(8000),
+        );
+        let owner = 1 + rnd(5) as u32;
+        g.mark_pins(&kit, lib, r, owner, lib == 1);
+        mark_pins_scan(&kit, &g.pins.nodes, &mut want, lib, r, owner, lib == 1);
+    }
+    let got: Vec<_> = g
+        .marks
+        .pin
+        .iter()
+        .map(|m| (m.short, m.space, m.gap))
+        .collect();
+    let want: Vec<_> = want.iter().map(|m| (m.short, m.space, m.gap)).collect();
+    assert!(want.iter().any(|m| m.1 != EMPTY));
+    assert_eq!(got, want);
+}

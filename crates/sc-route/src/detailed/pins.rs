@@ -21,6 +21,8 @@
     reason = "the notation of the graph; indexes below 2^31 inside one window"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use sc_core::geom::{Point, Rect};
 
 use super::graph::{
@@ -74,30 +76,63 @@ impl PinMark {
     };
 }
 
-/// The pin nodes of a window, sorted by the x of their point for the lookup of the nodes near a
-/// shape.
+/// Side of a bin of the lookup of the pin nodes by point.
+const BIN: i32 = 1024;
+
+/// The bin of a coordinate.
+#[inline]
+fn bin(v: i32) -> i32 {
+    v.div_euclid(BIN)
+}
+
+/// The pin nodes of a window, binned by their point in both axes for the lookup of the nodes near
+/// a shape.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PinTable {
     pub nodes: Vec<PinNode>,
-    order: Vec<(i32, u32)>,
+    /// The pin nodes by bin of their point (x, y), in the order they were made.
+    bins: BTreeMap<(i32, i32), Vec<u32>>,
+    /// The largest distance of a pad edge from the point of its pin node.
+    pad_reach: i32,
     /// The pin nodes by the grid node above them, sorted.
-    by_node: Vec<(u32, u32)>,
+    by_node: BTreeSet<(u32, u32)>,
     /// One bit per grid node: some pin node lies under it.
     bits: Vec<u64>,
+    /// The largest halo of the technology, read on the first lookup.
+    halo: Option<i32>,
 }
 
 impl PinTable {
     /// The pin node index of the access point of `net` at `at` with `via`, if made.
     pub fn find(&self, net: u32, at: Point, via: u32) -> Option<u32> {
-        let lo = self.order.partition_point(|&(x, _)| x < at.x);
-        self.order[lo..]
+        self.bins
+            .get(&(bin(at.x), bin(at.y)))?
             .iter()
-            .take_while(|&&(x, _)| x == at.x)
-            .map(|&(_, k)| k)
+            .copied()
             .find(|&k| {
                 let n = &self.nodes[k as usize];
                 n.at == at && n.net == net && n.via == via
             })
+    }
+
+    /// Files pin node `k` (the last of `nodes`) in the lookups.
+    fn index(&mut self, k: u32) {
+        let n = self.nodes[k as usize];
+        for p in [n.bottom, n.cut, n.top].into_iter().flatten() {
+            let r = p.rect;
+            let d = [
+                n.at.x - r.lo.x,
+                r.hi.x - n.at.x,
+                n.at.y - r.lo.y,
+                r.hi.y - n.at.y,
+            ];
+            self.pad_reach = d.into_iter().fold(self.pad_reach, i32::max);
+        }
+        self.bins
+            .entry((bin(n.at.x), bin(n.at.y)))
+            .or_default()
+            .push(k);
+        self.by_node.insert((n.node, k));
     }
 
     /// The library layers with a pad of some pin node that the graph has no marks for: the layer
@@ -121,18 +156,16 @@ impl PinTable {
 
     /// The pin nodes under grid node `node`.
     pub fn at_node(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
-        let lo = self.by_node.partition_point(|&(n, _)| n < node);
-        self.by_node[lo..]
-            .iter()
-            .take_while(move |&&(n, _)| n == node)
+        self.by_node
+            .range((node, 0)..=(node, u32::MAX))
             .map(|&(_, k)| k)
     }
 
     /// The bytes the table holds.
     pub fn bytes(&self) -> u64 {
         (self.nodes.capacity() * std::mem::size_of::<PinNode>()
-            + self.order.capacity() * std::mem::size_of::<(i32, u32)>()
-            + self.by_node.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.nodes.len() * (std::mem::size_of::<u32>() + 8)
+            + self.by_node.len() * 2 * std::mem::size_of::<(u32, u32)>()
             + self.bits.capacity() * 8) as u64
     }
 }
@@ -192,10 +225,7 @@ impl WindowGraph {
             self.pins.bits = vec![0; self.n_nodes as usize / 64 + 1];
         }
         self.pins.bits[node as usize / 64] |= 1 << (node % 64);
-        let at_node = self.pins.by_node.partition_point(|&x| x <= (node, k));
-        self.pins.by_node.insert(at_node, (node, k));
-        let at = self.pins.order.partition_point(|&(x, _)| x <= t.at.x);
-        self.pins.order.insert(at, (t.at.x, k));
+        self.pins.index(k);
         self.marks.pin.push(PinMark::EMPTY);
         Some(k)
     }
@@ -246,10 +276,7 @@ impl WindowGraph {
             top: None,
             access,
         });
-        self.pins.order.push((at.x, k));
-        self.pins.order.sort_unstable();
-        self.pins.by_node.push((node, k));
-        self.pins.by_node.sort_unstable();
+        self.pins.index(k);
         if self.pins.bits.is_empty() {
             self.pins.bits = vec![0; self.n_nodes as usize / 64 + 1];
         }
@@ -264,17 +291,29 @@ impl WindowGraph {
         if self.pins.nodes.is_empty() || owner == EMPTY || is_fixed(owner) || is_block(owner) {
             return;
         }
-        let reach = kit.extent + kit.tech.max_halo();
-        let from = self
-            .pins
-            .order
-            .partition_point(|&(x, _)| x < rect.lo.x - reach);
-        let to = self
-            .pins
-            .order
-            .partition_point(|&(x, _)| x <= rect.hi.x + reach);
-        for e in from..to {
-            let k = self.pins.order[e].1 as usize;
+        let halo = *self.pins.halo.get_or_insert_with(|| kit.tech.max_halo());
+        let reach = kit.extent + halo;
+        // The largest spacing a pad on this layer can ask of `rect`, so a pad beyond it in x or y
+        // is no candidate before the exact spacing is computed.
+        let bound = if cut {
+            kit.tech.cut_reach(usize::from(lib))
+        } else {
+            kit.tech.max_spacing(usize::from(lib))
+        };
+        let across = self.pins.pad_reach.saturating_add(bound.max(0));
+        let (x_lo, x_hi) = (rect.lo.x - reach, rect.hi.x + reach);
+        let (y_lo, y_hi) = (rect.lo.y - across, rect.hi.y + across);
+        let mut found: Vec<u32> = Vec::new();
+        for bx in bin(x_lo)..=bin(x_hi) {
+            for (_, ks) in self.pins.bins.range((bx, bin(y_lo))..=(bx, bin(y_hi))) {
+                found.extend(ks.iter().copied().filter(|&k| {
+                    let at = self.pins.nodes[k as usize].at;
+                    x_lo <= at.x && at.x <= x_hi && y_lo <= at.y && at.y <= y_hi
+                }));
+            }
+        }
+        for k in found {
+            let k = k as usize;
             let n = self.pins.nodes[k];
             let pads = [n.bottom, n.cut, n.top];
             for pad in pads.into_iter().flatten().filter(|p| p.lib == lib) {
@@ -282,16 +321,23 @@ impl WindowGraph {
                 if is_cut != cut {
                     continue;
                 }
+                let p = pad.rect;
+                if rect.lo.x - bound >= p.hi.x
+                    || p.lo.x >= rect.hi.x + bound
+                    || rect.lo.y - bound >= p.hi.y
+                    || p.lo.y >= rect.hi.y + bound
+                {
+                    continue;
+                }
                 let (pw, rw) = (
                     pad.rect.width().min(pad.rect.height()),
                     rect.width().min(rect.height()),
                 );
                 let s = if cut {
-                    kit.tech.cut_reach(usize::from(lib))
+                    bound
                 } else {
                     kit.tech.spacing(usize::from(lib), pw, rw, 0, true) as i32
                 };
-                let p = pad.rect;
                 let near = rect.lo.x - s < p.hi.x
                     && p.lo.x < rect.hi.x + s
                     && rect.lo.y - s < p.hi.y
