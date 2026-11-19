@@ -1606,6 +1606,11 @@ pub(super) fn run_round(
         .inputs()
         .map(|(_, v)| m.lit(0, Lit::new(v, false)))
         .collect();
+    // The frame-1 inputs of the model, kept with a stored counterexample state.
+    let next_input_g: Vec<G> = aig
+        .inputs()
+        .map(|(_, v)| m.lit(1, Lit::new(v, false)))
+        .collect();
 
     let reset = matches!(mode, Mode::Reset);
     let round_no = u32::try_from(round).unwrap_or(u32::MAX);
@@ -1692,6 +1697,7 @@ pub(super) fn run_round(
     let viol: Vec<(usize, G)> = viol.into_iter().map(|(i, v)| (i, lifted(v))).collect();
     let latch_g: Vec<G> = latch_g.into_iter().map(&mut lifted).collect();
     let input_g: Vec<G> = input_g.into_iter().map(&mut lifted).collect();
+    let next_input_g: Vec<G> = next_input_g.into_iter().map(&mut lifted).collect();
     let g = &out_g;
 
     let nodes = g.nodes.len();
@@ -1727,6 +1733,7 @@ pub(super) fn run_round(
         mode,
         latch_g: &latch_g,
         input_g: &input_g,
+        next_input_g: &next_input_g,
         round,
     };
     let mut grp = Group::start(run, log);
@@ -2140,6 +2147,8 @@ struct Refute<'r, 'a> {
     /// The frame-0 latches and inputs in the swept model.
     latch_g: &'r [G],
     input_g: &'r [G],
+    /// The frame-1 inputs in the swept model.
+    next_input_g: &'r [G],
     round: u64,
 }
 
@@ -2167,11 +2176,16 @@ impl Refute<'_, '_> {
             None
         };
         let wanted = rec.is_some_and(|r| r.borrow().wants(i));
-        if self.lanes.on || wanted {
+        if self.lanes.on || wanted || rec.is_some() {
             let state: Vec<bool> = self.latch_g.iter().map(|&l| hy.point(t, l)).collect();
             let ins: Vec<bool> = self.input_g.iter().map(|&l| hy.point(t, l)).collect();
-            if let (true, Some(r)) = (wanted, rec) {
-                r.borrow_mut().record(self.aig, i, &state, &ins);
+            if let Some(r) = rec {
+                if wanted {
+                    r.borrow_mut().record(self.aig, i, &state, &ins);
+                }
+                // The state dropped item `i`: a later loop replays it.
+                let ins1: Vec<bool> = self.next_input_g.iter().map(|&l| hy.point(t, l)).collect();
+                r.borrow_mut().store.push(&state, &ins, &ins1);
             }
             if self.lanes.on {
                 let d = super::lanes_drop(
@@ -2281,6 +2295,7 @@ mod tests {
             mode: Mode::Step,
             latch_g: &[],
             input_g: &[],
+            next_input_g: &[],
             round: 1,
         };
         let mut alive = vec![true];

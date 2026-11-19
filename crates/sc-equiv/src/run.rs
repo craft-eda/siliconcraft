@@ -932,7 +932,7 @@ fn flush_stats(cx: &Ctx<'_>, st: &State) {
 fn row_line(row: &Row) -> String {
     match row {
         Row::Round(r) => format!(
-            "{{\"row\":\"round\",\"loop\":{},\"round\":{},\"candidates\":{},\"sat_calls\":{},\"sweep_calls\":{},\"sat\":{},\"drops\":{},\"kept\":{},\"cut\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
+            "{{\"row\":\"round\",\"loop\":{},\"round\":{},\"candidates\":{},\"sat_calls\":{},\"sweep_calls\":{},\"sat\":{},\"drops\":{},\"replayed\":{},\"kept\":{},\"cut\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
             r.loop_no,
             r.round,
             r.candidates,
@@ -940,6 +940,7 @@ fn row_line(row: &Row) -> String {
             r.sweep_calls,
             r.sat,
             r.drops,
+            r.replayed,
             r.kept,
             r.cut,
             r.ms,
@@ -1635,11 +1636,13 @@ fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Ind
         ind.rounds += one.rounds;
         ind.drops.by_model += one.drops.by_model;
         ind.drops.by_lanes += one.drops.by_lanes;
+        ind.drops.replayed += one.drops.replayed;
     }
     for b in &staged.batches {
         ind.rounds += b.rounds;
         ind.drops.by_model += b.drops.by_model;
         ind.drops.by_lanes += b.drops.by_lanes;
+        ind.drops.replayed += b.drops.replayed;
     }
     ind
 }
@@ -1653,6 +1656,10 @@ fn calls(ind: &Induction) -> u64 {
 /// (live items, calls, counterexamples, calls out of conflicts, drops, conflicts, assumption
 /// literals, ms, items settled without a call, sweep calls, sweep merges, sweep ms).
 fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
+    st.counts.push((
+        format!("replayed-drops-{stage}"),
+        ind.log.iter().map(|r| r.replayed).sum(),
+    ));
     for (k, r) in ind.log.iter().enumerate() {
         for (field, v) in [
             ("live", r.live),
@@ -1670,6 +1677,7 @@ fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
             ("retries", r.retries),
             ("retried", r.retried),
             ("refines", r.refines),
+            ("replayed", r.replayed),
         ] {
             st.counts
                 .push((format!("induct-{stage}-{}-{field}", k + 1), v));
@@ -1989,6 +1997,10 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         (
             "drops-lanes",
             usize::try_from(ind.drops.by_lanes).unwrap_or(usize::MAX),
+        ),
+        (
+            "drops-replayed",
+            usize::try_from(ind.drops.replayed).unwrap_or(usize::MAX),
         ),
     ] {
         st.counts.push((name.to_owned(), n as u64));

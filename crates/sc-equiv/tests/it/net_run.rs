@@ -1506,6 +1506,7 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         "kept",
         "loop",
         "ms",
+        "replayed",
         "round",
         "sat",
         "sat_calls",
