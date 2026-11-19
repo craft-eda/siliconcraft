@@ -1535,7 +1535,7 @@ need = "Estimate power from RTL"
 reference = "OpenSTA report_power"
 status = "in-progress"
 issues = [70]
-note = "`power.report` gives leakage, internal and switching power per group and per instance for each scenario, from the library power data, the clocks and the activity; it needs a library, a netlist and constraints. Estimation from RTL, power per corner voltage and vector activity are missing"
+note = "`power.report` gives leakage, internal and switching power per group and per instance for each scenario, from the library power data, the clocks and the activity; it needs a library, a netlist and constraints. The corpus flow of a kit with routing data runs it last, with the default activity, and tracks its figures with the routing stage. Estimation from RTL, power per corner voltage and vector activity are missing"
 
 [[capability]]
 guide = "power/power-analysis#activity"
