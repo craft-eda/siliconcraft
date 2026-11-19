@@ -11,8 +11,9 @@ sc_api::knobs! {
         input_duty: f64 = 0.5, range(0.0, 1.0), literature("OpenSTA command reference, set_power_activity: default input duty 0.5; equiprobable inputs, Najm 1993 and Ghosh et al. 1992"), experimental, semantic;
         /// The most sweeps over one component of nets with register feedback to settle its
         /// activities. The sweeps stop when no net is left to evaluate, or when the estimated
-        /// distance to the fixed point (the last change times r / (1 - r), for the ratio r of the
-        /// last two changes) is at most the tolerance (0.01).
-        max_passes: i64 = 50, range(1, 1000), proposed, experimental, semantic;
+        /// distance to the fixed point of every net evaluated in two sweeps in a row (its last
+        /// change times r / (1 - r), for the larger r of its last two ratios of changes) is at
+        /// most the tolerance (0.01). The routed ibex.minimal needs 60.
+        max_passes: i64 = 100, range(1, 1000), proposed, experimental, semantic;
     }
 }

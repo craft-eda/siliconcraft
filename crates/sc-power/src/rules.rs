@@ -74,6 +74,8 @@ pub(crate) struct MasterRec {
     pub seq: Option<SeqRec>,
     pub bad: Option<SeqBad>,
     pub gate: Option<GateRec>,
+    /// The pins that the asynchronous clear and preset functions of a register read.
+    pub async_pins: Vec<u16>,
 }
 
 impl MasterRec {
@@ -97,10 +99,24 @@ impl MasterRec {
             seq: None,
             bad: None,
             gate: None,
+            async_pins: Vec::new(),
         };
         let Some(s) = seq else {
             return rec;
         };
+        for f in [&s.clear, &s.preset].into_iter().flatten() {
+            let vars = match f {
+                Function::TruthTable { vars, .. } => vars,
+                Function::Aig(a) => &a.vars,
+            };
+            for v in vars {
+                if let FnVar::Pin(p) = *v
+                    && !rec.async_pins.contains(&p)
+                {
+                    rec.async_pins.push(p);
+                }
+            }
+        }
         if let Some(cg) = &s.clock_gate {
             rec.gate = Some(GateRec {
                 out: cg.out,
@@ -157,7 +173,10 @@ pub(crate) struct Class {
 }
 
 /// The depths, in levels of cells, that the composition of the next-state function tries, the
-/// deepest first.
+/// deepest first. A data constant: depth 4 reaches a hold loop behind a multiplexer and a gate
+/// or two (a register with an enable and a clear in the data path), and costs at most 4096 rows
+/// and 6^4 cells per register; depth 1 and 0 are what is left when the leaves of depth 4 do not
+/// fit a table.
 const LOOK_THROUGH: [usize; 3] = [4, 1, 0];
 
 /// The next-state function of a register as a function of its stored state and of the nets it
@@ -167,7 +186,8 @@ const LOOK_THROUGH: [usize; 3] = [4, 1, 0];
 ///
 /// The data input is looked through: when the net on a next-state input is the output of a
 /// combinational cell that reads an output of the register itself (a hold multiplexer, an
-/// inverter of a toggle flop), within [`LOOK_THROUGH`] levels of cells, the functions of those
+/// inverter of a toggle flop), within [`LOOK_THROUGH`] levels of cells (the deepest that fits a
+/// table of 12 variables: four, then one, then none), the functions of those
 /// cells are composed into the table, so their reads of the register's own state are the state
 /// variable. A loop deeper than that, or that needs more leaves than a table of 12 variables
 /// holds, is not looked through: its nets are read as leaves, and the state is then settled by
@@ -196,8 +216,9 @@ pub(crate) fn table_cost(t: &Table) -> u32 {
 pub(crate) type Pd = (f64, f64);
 
 /// What a net evaluation reads: the activities of the design, and inside a component the
-/// values of the component: `cur` for same-cycle reads (the net is already evaluated in this
-/// sweep) and `prev` for reads of register inputs (the value of the last sweep).
+/// values of the component: `cur` for same-cycle reads (the net is of an earlier wave, already
+/// evaluated in this sweep) and `prev` for reads of register inputs (the value of the last
+/// sweep).
 pub(crate) struct Rd<'a> {
     pub acts: &'a [Activity],
     pub local: Option<Local<'a>>,
@@ -207,28 +228,36 @@ pub(crate) struct Local<'a> {
     pub comp: u32,
     pub comp_of: &'a [u32],
     pub pos: &'a [u32],
-    pub cur: &'a [Activity],
+    /// The slots of the members of the earlier waves of the sweep, by position: a same-cycle
+    /// read is of one of them.
+    pub cur: &'a [Slot],
     pub prev: &'a [Activity],
 }
 
+/// The state of one member of a component in the sweeps.
+#[derive(Clone, Copy)]
+pub(crate) struct Slot {
+    /// The value now.
+    pub act: Activity,
+    /// The value last signalled to the readers.
+    pub seen: Activity,
+    /// The change of the last evaluation (twice the step of a damped register).
+    pub last: f64,
+    /// The ratio of the last two changes (valid when [`HIST_RATIO`] is set).
+    pub ratio: f64,
+    /// The sweep of the last evaluation, 0 for never.
+    pub last_sweep: u32,
+    /// The signs of the last steps of the probability and the density, and whether the
+    /// register takes half steps ([`HIST_DAMPED`]).
+    pub hist: u8,
+}
+
+/// The register takes half steps: it was seen to oscillate.
+pub(crate) const HIST_DAMPED: u8 = 16;
+/// The slot has the ratio of its last two changes.
+pub(crate) const HIST_RATIO: u8 = 32;
+
 impl Rd<'_> {
-    /// Whether `net` is in the component being solved.
-    pub(crate) fn in_comp(&self, net: u32) -> bool {
-        net != NONE
-            && self
-                .local
-                .as_ref()
-                .is_some_and(|l| l.comp_of[net as usize] == l.comp)
-    }
-
-    /// The current value of `net`: in the component its value of this sweep.
-    pub(crate) fn value(&self, net: u32) -> &Activity {
-        match &self.local {
-            Some(l) if l.comp_of[net as usize] == l.comp => &l.cur[l.pos[net as usize] as usize],
-            _ => &self.acts[net as usize],
-        }
-    }
-
     /// The probability and density of `net`; `back` reads a register input.
     pub(crate) fn pd(&self, net: u32, back: bool) -> Pd {
         if net == NONE {
@@ -237,7 +266,12 @@ impl Rd<'_> {
         let a = match &self.local {
             Some(l) if l.comp_of[net as usize] == l.comp => {
                 let i = l.pos[net as usize] as usize;
-                if back { &l.prev[i] } else { &l.cur[i] }
+                if back {
+                    &l.prev[i]
+                } else {
+                    // Every same-cycle read is an arc, so the net is of an earlier wave.
+                    l.cur.get(i).map_or(&self.acts[net as usize], |s| &s.act)
+                }
             }
             _ => &self.acts[net as usize],
         };
@@ -299,16 +333,15 @@ impl Model {
         match c.kind {
             Kind::Comb => self.table_reads(c.inst, self.table(c), false, &mut visit),
             Kind::Gate => {
-                // A gate that latches its enable samples it like the data of a register: the
-                // enable and the test enable are read a cycle later, so the loop of a gate
-                // whose enable depends on registers on its own output is a loop through a
-                // register and not a combinational one.
+                // The enable and the test enable are read like the data of a register, a cycle
+                // later, for every kind of gate. A gate that latches its enable samples it that
+                // way. For a latch-free gate the stationary activity is the same fixed point
+                // whatever the order, and a true combinational path from its output back to
+                // its enable is not a design anyone builds: the loop of a gate whose enable
+                // depends on registers on its own output goes through those registers, and
+                // taking it as a combinational loop would drop everything on it to the default.
                 if let Some(g) = self.masters[c.lc as usize].gate.as_ref() {
-                    for (p, back) in [
-                        (Some(g.clk), false),
-                        (Some(g.en), g.latch_based),
-                        (g.test, g.latch_based),
-                    ] {
+                    for (p, back) in [(Some(g.clk), false), (Some(g.en), true), (g.test, true)] {
                         let m = p.map_or(NONE, |p| self.net_of(c.inst, p));
                         if m != NONE {
                             visit(m, back);
@@ -320,6 +353,8 @@ impl Model {
                 if let Some(rec) = self.seq_rec(c) {
                     self.table_reads(c.inst, &rec.clk, false, &mut visit);
                     self.table_reads(c.inst, &rec.next, true, &mut visit);
+                    // An input pin that the output function reads is a same-cycle read.
+                    self.table_reads(c.inst, self.table(c), false, &mut visit);
                 }
             }
             Kind::Fixed | Kind::Default => {}
@@ -344,6 +379,7 @@ impl Model {
         if c.kind == Kind::Seq {
             if let Some(rec) = self.seq_rec(c) {
                 self.table_reads(c.inst, &rec.clk, false, &mut visit);
+                self.table_reads(c.inst, self.table(c), false, &mut visit);
             }
             for &m in &self.regs[c.reg as usize].leaves {
                 if m != NONE {
@@ -384,7 +420,21 @@ impl Model {
         )
     }
 
-    /// The activity of net `net` from what `rd` reads.
+    /// Whether the register output `net` reads the component through its next-state function,
+    /// so that its value is a step of the iteration over the component (`in_comp` says whether
+    /// a net is in it). A register that reads nothing of it is exact at once.
+    pub(crate) fn iterative(&self, net: u32, in_comp: impl Fn(u32) -> bool) -> bool {
+        let c = &self.class[net as usize];
+        c.kind == Kind::Seq
+            && self
+                .regs
+                .get(c.reg as usize)
+                .is_some_and(|r| r.leaves.iter().any(|&l| l != NONE && in_comp(l)))
+    }
+
+    /// The activity of net `net` from what `rd` reads: the value of the rule, a step of the
+    /// iteration for a register in a component (the solver takes the step, see
+    /// [`crate::solve`]).
     pub(crate) fn eval(&self, rd: &Rd<'_>, net: u32) -> Activity {
         let cls = &self.class[net as usize];
         let source = if cls.is_clock {
@@ -406,29 +456,7 @@ impl Model {
                     source,
                 )
             }
-            Kind::Seq => {
-                let new = self.eval_seq(rd, net, cls, source);
-                // A register that reads the component through its next-state function is a
-                // step of the iteration over the component. The step is the mean of the old
-                // and the new value (Krasnoselskii-Mann), which has the same fixed points and
-                // converges where substitution alone swings between two values (registers that
-                // exchange their values). A register that reads nothing of the component is
-                // exact at once.
-                let iterative = self.regs[cls.reg as usize]
-                    .leaves
-                    .iter()
-                    .any(|&l| rd.in_comp(l));
-                if iterative {
-                    let old = rd.value(net);
-                    Activity {
-                        density: f64::midpoint(old.density, new.density),
-                        prob: f64::midpoint(old.prob, new.prob),
-                        source: new.source,
-                    }
-                } else {
-                    new
-                }
-            }
+            Kind::Seq => self.eval_seq(rd, net, cls, source),
             Kind::Gate => {
                 let Some(gate) = self.masters[cls.lc as usize].gate.as_ref() else {
                     return rd.acts[net as usize];
@@ -452,13 +480,13 @@ impl Model {
     fn eval_gate(&self, rd: &Rd<'_>, cls: &Class, gate: &GateRec) -> Pd {
         let net = |pin: u16| self.net_of(cls.inst, pin);
         let (p_clk, d_clk) = rd.pd(net(gate.clk), false);
-        let sampled = gate.latch_based;
-        let (p_en, d_en) = rd.pd(net(gate.en), sampled);
+        // The enable and the test enable are register-like reads (a cycle later).
+        let (p_en, d_en) = rd.pd(net(gate.en), true);
         let (p_te, d_te) = gate
             .test
             .map(net)
             .filter(|&t| t != NONE)
-            .map_or((0.0, 0.0), |t| rd.pd(t, sampled));
+            .map_or((0.0, 0.0), |t| rd.pd(t, true));
         let p_any = 1.0 - (1.0 - p_en) * (1.0 - p_te);
         let d_any = (1.0 - p_te) * d_en + (1.0 - p_en) * d_te;
         let idle_low = !gate.falling;
@@ -529,13 +557,17 @@ impl Model {
         let changes = 2.0 * a * b / sum;
         probs[0] = p;
         let d_in = t.density(&probs[..nv], &dens[..nv]);
-        let bounded = t.flips(0, &probs[..nv]) == 0.0;
+        // Our own bound for every register: a change of the output that no input change
+        // causes needs an input assignment that makes the register toggle by itself, at that
+        // capture or the one before, so the density is at most `d_in` plus the probability of
+        // such an assignment times the capture rate. It is `d_in` for a register that cannot
+        // toggle by itself, and no bound for a toggle flop (`flips = 1`).
+        let capture = d_clk / 2.0;
+        let bound = d_in + t.flips(0, &probs[..nv]) * capture;
         let d_state = if rec.latch {
-            let open = d_in * p_clk + changes * d_clk / 2.0;
-            if bounded { open.min(d_in) } else { open }
+            (d_in * p_clk + changes * capture).min(bound)
         } else {
-            let rate = changes * d_clk / 2.0;
-            if bounded { rate.min(d_in) } else { rate }
+            (changes * capture).min(bound)
         };
         make(
             self.eval_pins(&fwd, cls.inst, out, Some((p, d_state))),
@@ -543,8 +575,8 @@ impl Model {
         )
     }
 
-    /// The next-state function of the register output `net` as a [`RegFn`], looking one level
-    /// through the cell on a data input that reads the register itself. `None` when the
+    /// The next-state function of the register output `net` as a [`RegFn`], looking through the
+    /// cells on a data input (see [`LOOK_THROUGH`]) that reads the register itself. `None` when the
     /// function has more variables than the method evaluates.
     pub(crate) fn build_reg(&self, net: u32) -> Option<RegFn> {
         let c = &self.class[net as usize];
@@ -561,6 +593,9 @@ impl Model {
                     && self.class[m as usize].inst == c.inst
             })
             .map(|m| (m, self.table(&self.class[m as usize])))
+            // An output function that reads an input pin is not a function of the state alone:
+            // its net is read as a leaf.
+            .filter(|(_, t)| t.vars().iter().all(|v| matches!(v, FnVar::State(_))))
             .collect();
         // Looking through more levels finds more loops and may need more leaves than a table
         // holds: then fewer levels.

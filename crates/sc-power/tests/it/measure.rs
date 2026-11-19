@@ -1,6 +1,6 @@
 //! The cost of `propagate` on the routed `ibex.minimal` (ignored: it needs the plain netlist and
 //! SDC of `bench/reference/ibex-routed` in the folder `SC_POWER_IBEX`; decompress the `.zst`
-//! file first). Run each test alone, it prints wall time, CPU time and peak memory:
+//! file first; `SC_POWER_RING` sets the nets of the ring test, 350000 by default, about a million nets in one component). Run each test alone, it prints wall time, CPU time and peak memory:
 //! `SC_POWER_IBEX=<dir> cargo nextest run -p sc-power --run-ignored only --no-capture measure_`.
 #![allow(
     clippy::unwrap_used,
@@ -164,8 +164,45 @@ fn power_round(
     }
 }
 
-fn measure(threads: usize, wide: bool, power: bool) {
-    let snap = if wide {
+/// A ring of `n` flops with an AND and an XOR in front of each: one component of 3 `n` nets,
+/// where every net moves in the first sweeps (the gain of a hop is a half).
+fn ring_logic(n: usize) -> String {
+    use std::fmt::Write as _;
+    let mut v = String::from("module top(input clk");
+    for i in 0..n {
+        write!(v, ", input a{i}, input b{i}").unwrap();
+    }
+    v.push_str(");\n");
+    for i in 0..n {
+        let p = (i + n - 1) % n;
+        writeln!(
+            v,
+            "wire g{i}, h{i}, q{i};\n\
+             sky130_fd_sc_hd__and2_1 ga{i} (.A(a{i}), .B(q{p}), .X(g{i}));\n\
+             sky130_fd_sc_hd__xor2_1 gx{i} (.A(g{i}), .B(b{i}), .X(h{i}));\n\
+             sky130_fd_sc_hd__dfxtp_1 f{i} (.CLK(clk), .D(h{i}), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Design {
+    Ibex,
+    Wide,
+    Ring,
+}
+
+fn measure(threads: usize, design: Design, power: bool) {
+    let snap = if design == Design::Ring {
+        let n = std::env::var("SC_POWER_RING")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(350_000);
+        common::design(&ring_logic(n), common::SDC)
+    } else if design == Design::Wide {
         let n = std::env::var("SC_POWER_WIDE")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -245,47 +282,59 @@ fn measure(threads: usize, wide: bool, power: bool) {
 #[test]
 #[ignore = "measurement: needs the reference netlist"]
 fn measure_1_thread() {
-    measure(1, false, false);
+    measure(1, Design::Ibex, false);
 }
 
 #[test]
 #[ignore = "measurement: needs the reference netlist"]
 fn measure_8_threads() {
-    measure(8, false, false);
+    measure(8, Design::Ibex, false);
 }
 
 #[test]
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_wide_1_thread() {
-    measure(1, true, false);
+    measure(1, Design::Wide, false);
 }
 
 #[test]
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_wide_8_threads() {
-    measure(8, true, false);
+    measure(8, Design::Wide, false);
+}
+
+#[test]
+#[ignore = "measurement: a generated ring of SC_POWER_RING flops, one component of about a million nets"]
+fn measure_ring_1_thread() {
+    measure(1, Design::Ring, false);
+}
+
+#[test]
+#[ignore = "measurement: a generated ring of SC_POWER_RING flops, one component of about a million nets"]
+fn measure_ring_8_threads() {
+    measure(8, Design::Ring, false);
 }
 
 #[test]
 #[ignore = "measurement: needs the reference netlist"]
 fn measure_power_1_thread() {
-    measure(1, false, true);
+    measure(1, Design::Ibex, true);
 }
 
 #[test]
 #[ignore = "measurement: needs the reference netlist"]
 fn measure_power_8_threads() {
-    measure(8, false, true);
+    measure(8, Design::Ibex, true);
 }
 
 #[test]
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_power_wide_1_thread() {
-    measure(1, true, true);
+    measure(1, Design::Wide, true);
 }
 
 #[test]
 #[ignore = "measurement: a generated design, SC_POWER_WIDE cells per level"]
 fn measure_power_wide_8_threads() {
-    measure(8, true, true);
+    measure(8, Design::Wide, true);
 }

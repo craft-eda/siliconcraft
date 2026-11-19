@@ -49,6 +49,8 @@ pub const NO_SLEW: Code = Code::note("PWR0021");
 pub const CONDITION_TOO_LARGE: Code = Code::note("PWR0022");
 /// A condition of a power group reads a state variable of the cell.
 pub const STATE_VARIABLE: Code = Code::note("PWR0023");
+/// A register has an asynchronous clear or preset on a net that takes the default activity.
+pub const ASYNC_DEFAULT: Code = Code::note("PWR0024");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -58,9 +60,13 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Reports how many nets took the default activity of an input port (the \
                       knobs `power.input_activity` and `power.input_duty`) because nothing \
                       else sets their activity: input ports without a user value, undriven \
-                      nets, and the outputs of cells the method cannot evaluate. The message \
-                      gives the count, the share of all nets and the number of nets of each \
-                      source (default, clock, propagated, user). Severity: note.",
+                      nets, the outputs of cells the method cannot evaluate, the outputs of \
+                      registers that never change (the next state equals the stored state \
+                      for every input: no stationary probability exists, so the output takes \
+                      the probability `power.input_duty` and the density 0) and the nets \
+                      behind a combinational loop. The message gives the count, the share of \
+                      all nets and the number of nets of each source (default, clock, \
+                      propagated, user). Severity: note.",
     },
     CodeInfo {
         code: NO_FUNCTION,
@@ -86,9 +92,10 @@ pub const CODES: &[CodeInfo] = &[
         summary: "Register activities did not settle",
         explanation: "The probabilities and densities of the nets of a component with \
                       register feedback still changed after `power.max_passes` sweeps, and \
-                      the estimate of the distance to the fixed point (the last change times \
-                      r / (1 - r) for the ratio r of the last two changes) is above the \
-                      tolerance. The last sweep is kept. The message gives the number of \
+                      the estimate of the distance to the fixed point of one of its nets (its \
+                      last change times r / (1 - r), with r the larger of the last two ratios \
+                      of its consecutive changes) is above the tolerance. The last sweep is \
+                      kept. The message gives the number of \
                       components that did not settle and, for the worst, its size in nets, its \
                       estimated error and its sweeps. Severity: warning.",
     },
@@ -239,6 +246,17 @@ pub const CODES: &[CodeInfo] = &[
                       probability the activities do not give. It is taken as 0.5. The \
                       message gives the number of uses and the first cell. Severity: note.",
     },
+    CodeInfo {
+        code: ASYNC_DEFAULT,
+        summary: "Register with a default asynchronous control",
+        explanation: "The asynchronous clear or preset of a register is an input that takes \
+                      the default activity. The activity of the register output follows its \
+                      clock and data and does not model the asynchronous control, as in the \
+                      published methods: a reset that is released stays so, the usual case. \
+                      Give the control a user activity or a constant to make the choice \
+                      explicit. The message gives the number of registers and the first \
+                      cell. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -257,6 +275,6 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        assert_eq!(CODES.len(), 23);
+        assert_eq!(CODES.len(), 24);
     }
 }

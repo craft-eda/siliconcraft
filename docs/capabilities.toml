@@ -1543,7 +1543,7 @@ need = "Switching activity; propagate switching activity by simulation until it 
 reference = "OpenSTA (static propagation, SAIF)"
 status = "in-progress"
 issues = [207]
-note = "Activity of every net from the input defaults, the clocks, the cell functions, registers, latches and clock gates, for independent inputs, in the order of the strongly connected components of the register feedback; user values by net through the library interface of sc-power. No command and no vector input yet. Published sources: Najm 1993, Ghosh et al. 1992, Najm, Goel and Hajj 1995"
+note = "Activity of every net from the input defaults, the clocks, the cell functions, registers, latches and clock gates, for independent inputs, in the order of the strongly connected components of the register feedback; user values by net through the library interface of sc-power. No command and no vector input yet. Published sources: Najm 1993, Ghosh et al. 1992, Najm, Goel and Hajj 1995, Mann 1953"
 
 [[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"

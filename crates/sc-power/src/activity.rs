@@ -20,18 +20,23 @@
 //!   1994, as summarised by Najm, Goel and Hajj 1995; for one register it is solved here in
 //!   closed form). A plain D flop has `p = P(D)` and `2p(1-p)`; an enable flop `e * 2p(1-p)`
 //!   with `e` the probability of its enable. The density is the change probability times the
-//!   capture rate (half the toggle rate of its clock net). One level of a data input that reads
+//!   capture rate (half the toggle rate of its clock net). A data input that reads
 //!   the register itself (a hold multiplexer, the inverter of a toggle flop) is looked through
-//!   (see `RegFn` in the rules). A register that never changes takes `power.input_duty` and
+//!   up to four levels of cells, then one, then none (`LOOK_THROUGH` in the rules: the deepest
+//!   table of at most 12 variables that holds; four levels cover a hold multiplexer behind a
+//!   gate or two, and a deeper loop is left to the sweeps). A register that never changes takes `power.input_duty` and
 //!   density 0 and counts as a default.
-//!   Our own bound: when no assignment of the other inputs makes the register toggle by
-//!   itself, its density is at most the density of the next-state function over its non-state
-//!   inputs, because every change of the output follows a change of an input. The default
+//!   Our own bound, for every register: its density is at most `d_in + P(self-toggle) *
+//!   f_capture`, with `d_in` the density of the next-state function over its non-state inputs
+//!   and `P(self-toggle)` the probability of an input assignment that makes the register toggle
+//!   by itself: every change of the output that no input change causes needs such an assignment
+//!   at that capture or the one before. It is `d_in` for a register that cannot toggle by
+//!   itself, and no bound for a toggle flop. The default
 //!   input activity is not independent from cycle to cycle, so the closed form alone would
 //!   overestimate slow data.
 //! - A **latch** passes the density of its data while open and catches up with the data of
-//!   the closed phase at each opening: `d = min(d_D, d_D P(G) + changes * d_G / 2)` (our own
-//!   rule; no published latch rule).
+//!   the closed phase at each opening: `d = min(d_in P(G) + changes * d_G / 2, d_in + P(self-
+//!   toggle) * d_G / 2)` (our own rule; no published latch rule).
 //! - An **integrated clock gate** toggles its output with its clock while the enable is 1: the
 //!   clock density times the probability of the enable or of the test enable, for a gate that
 //!   latches the enable (`latch_*`); the Boolean difference of the AND (or of the OR with the
@@ -40,23 +45,29 @@
 //!   running at least half the time: a note counts the gates.
 //! - A net with a **user** activity has it, and its inputs are not followed.
 //!
+//! Asynchronous clear and preset are not modelled (the published methods do not); a note
+//! (`PWR0024`) counts the registers whose control takes the input default.
+//!
 //! Order and solution: see `solve.rs`. In short, the nets are levelled by their
 //! same-cycle reads; the strongly connected components of the graph with the register reads
 //! are solved by sweeps, event-driven, and everything else is evaluated once, in order.
 //!
-//! Parallelism: the arcs, the levels, the trimming of the graph and the notes are parallel
-//! (`sc_kernel::levels`, `cyclic_components`, `tree_reduce` in a fixed tree); the evaluation is
-//! `sc_kernel::run_waves` over the condensation. Serial parts (each stated where it is): the
-//! Tarjan search on the trimmed core, the numbering of the members of the components, the
-//! append of each chunk, and the user values and clock sources (a few entries).
+//! Parallelism: the arcs, the levels, the components (trim and forward-backward steps, then a
+//! serial search on what is left), the numbering of the members, the counts and the notes are
+//! parallel (`sc_kernel::levels`, `cyclic_components`, `scatter`, `tree_reduce` in a fixed
+//! tree); the evaluation is `sc_kernel::run_waves` over the condensation and, inside a
+//! component, waves of chunks that write their slots in place (see `solve.rs`). Serial parts
+//! (each stated where it is): the Tarjan search on at most the core bound after the steps, the
+//! copy of a finished component into the design, the cut of a wave of few nets, and the user
+//! values and clock sources (a few entries).
 //!
 //! Memory: the model holds per net a `Class` of 48 bytes, a forward level, a component and a
 //! position (`u32` each) and the activity (24 bytes); per register its next-state table and
 //! leaves; per cell of the design the pin list; per cell of the library one table per distinct
 //! function. The arcs and the quotient graph are `u32` arrays by arc and net, dropped after the
 //! levels. A chunk holds its output until its batch is appended (`4 * threads` chunks of at
-//! most `TASK_COST` cost units, or one big component), and a component holds three arrays by
-//! its nets.
+//! most `TASK_COST` cost units, or one big component), and a component holds per net a slot
+//! of 72 bytes, the value of the last sweep (24 bytes), three bit maps and its readers.
 
 use std::collections::BTreeMap;
 
@@ -70,9 +81,9 @@ use sc_timing::source::PinKind;
 use sc_timing::types::VertexId;
 
 use crate::codes::{
-    BAD_ACTIVITY, CLOCK_DUTY, CLOCK_PERIOD, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION,
-    NO_LIBRARY, NO_SEQ_FUNCTION, NOT_SETTLED, TEST_DEFAULT, TOO_MANY_INPUTS, TOO_MANY_VARS,
-    UNCONNECTED, UNKNOWN_NET,
+    ASYNC_DEFAULT, BAD_ACTIVITY, CLOCK_DUTY, CLOCK_PERIOD, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK,
+    NO_FUNCTION, NO_LIBRARY, NO_SEQ_FUNCTION, NOT_SETTLED, TEST_DEFAULT, TOO_MANY_INPUTS,
+    TOO_MANY_VARS, UNCONNECTED, UNKNOWN_NET,
 };
 use crate::knobs::PowerKnobs;
 use crate::prob::MAX_VARS;
@@ -147,6 +158,8 @@ pub struct SolveStats {
     pub waves: u64,
     /// The most chunks of one wave of the condensation.
     pub widest_wave_chunks: u64,
+    /// The most chunks of one wave of one sweep over a component.
+    pub widest_comp_chunks: u64,
 }
 
 /// The activities of the nets of the flat design.
@@ -191,11 +204,19 @@ impl Activities {
     /// The number of nets of each source: default, clock, propagated, user.
     #[must_use]
     pub fn count(&self) -> [u64; 4] {
-        let mut n = [0_u64; 4];
-        for a in &self.flat {
-            n[a.source.index()] += 1;
-        }
-        n
+        sc_kernel::tree_reduce(
+            &self.flat,
+            sc_kernel::GRAIN,
+            |chunk| {
+                let mut n = [0_u64; 4];
+                for a in chunk {
+                    n[a.source.index()] += 1;
+                }
+                n
+            },
+            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -520,31 +541,44 @@ pub fn propagate_with(
     })?;
     let succ = sc_kernel::csr_from_pairs(n_nets, &all)?;
     job.check()?;
-    let cyc = cyclic_components(n_nets, &succ, || job.check())?;
+    let mut cyc = cyclic_components(n_nets, &succ, || job.check())?;
     drop(succ);
-    // Members in the order of their forward levels, where each sweep evaluates them.
-    let mut members: Vec<Vec<u32>> = sc_kernel::map_range(cyc.comps.len(), |c| {
-        let mut v = cyc.comps[c].clone();
-        v.sort_unstable_by_key(|&n| (fwd.level[n as usize], n));
-        v
-    });
-    let comp = cyc.comp;
-    // Serial, the size of the cyclic nets.
-    let mut pos = vec![0_u32; n_nets];
-    for m in &members {
-        for (i, &n) in m.iter().enumerate() {
-            pos[n as usize] = id(i);
+    // Members in the order of their forward levels, where each sweep evaluates them. Each
+    // component sorts in place, a big one in parallel.
+    sc_kernel::for_chunks_mut(&mut cyc.comps, 64, |_, chunk| {
+        for v in chunk {
+            if v.len() > sc_kernel::GRAIN {
+                sc_kernel::sort_by_key(v, |&n| (fwd.level[n as usize], n));
+            } else {
+                v.sort_unstable_by_key(|&n| (fwd.level[n as usize], n));
+            }
         }
-    }
-    let cost: Vec<u32> = sc_kernel::map_range(members.len(), |c| {
-        members[c]
+    });
+    let start =
+        sc_kernel::row_offsets(cyc.comps.len(), |c| id(cyc.comps[c].len())).ok_or_else(|| {
+            Diagnostic::new(
+                TOO_MANY_INPUTS,
+                "the nets of the components do not fit the 32-bit offsets",
+            )
+        })?;
+    let flat = sc_kernel::fill_rows(&start, 0_u32, |c, row| row.copy_from_slice(&cyc.comps[c]));
+    let comp = cyc.comp;
+    drop(cyc.comps);
+    // The position of each net in its component.
+    let pos = sc_kernel::scatter(n_nets, 0, flat.len(), |k| {
+        let c = start.partition_point(|&s| s as usize <= k) - 1;
+        Some((flat[k], id(k - start[c] as usize)))
+    });
+    let members = |c: usize| &flat[start[c] as usize..start[c + 1] as usize];
+    let cost: Vec<u32> = sc_kernel::map_range(start.len() - 1, |c| {
+        members(c)
             .iter()
             .fold(0_u32, |s, &n| s.saturating_add(model.cost(n)))
             .saturating_mul(SWEEPS_GUESS)
     });
     let rep = |n: u32| -> u32 {
         let c = comp[n as usize];
-        if c == NONE { n } else { members[c as usize][0] }
+        if c == NONE { n } else { members(c as usize)[0] }
     };
     // The condensation: an arc of the graph between two items, a net on no cycle or a component
     // represented by its first member.
@@ -573,7 +607,8 @@ pub fn propagate_with(
     drop(lv);
     let comps = Comps {
         comp,
-        members: std::mem::take(&mut members),
+        flat,
+        start,
         pos,
         cost,
         fwd: fwd.level,
@@ -770,6 +805,7 @@ struct Notes {
     too_many: Tally,
     seq: Tally,
     test_default: Tally,
+    async_default: Tally,
     unconnected: u64,
 }
 
@@ -780,6 +816,7 @@ impl Notes {
             too_many: self.too_many.merge(o.too_many),
             seq: self.seq.merge(o.seq),
             test_default: self.test_default.merge(o.test_default),
+            async_default: self.async_default.merge(o.async_default),
             unconnected: self.unconnected + o.unconnected,
         }
     }
@@ -839,6 +876,17 @@ impl Notes {
                 ),
             ));
         }
+        if self.async_default.n > 0 {
+            d.push(Diagnostic::new(
+                ASYNC_DEFAULT,
+                format!(
+                    "{} registers have an asynchronous clear or preset on a net that takes the \
+                     default activity (first: {}): the register outputs do not model it",
+                    self.async_default.n,
+                    self.async_default.first()
+                ),
+            ));
+        }
         d
     }
 }
@@ -874,6 +922,21 @@ fn tally(model: &Model, acts: &[Activity]) -> Notes {
                     format!("{}, no {which}", m.name)
                 }),
                 _ => {}
+            }
+            if c.kind == Kind::Seq && !m.async_pins.is_empty() {
+                // One count per register cell: its first output that has a rule.
+                let first = model.pins.row(c.inst as usize).iter().find(|&&(_, x)| {
+                    x != NONE
+                        && model.class[x as usize].kind == Kind::Seq
+                        && model.class[x as usize].inst == c.inst
+                });
+                let defaulted = m.async_pins.iter().any(|&p| {
+                    let x = model.net_of(c.inst, p);
+                    x != NONE && acts[x as usize].source == ActivitySource::Default
+                });
+                if first.is_some_and(|&(_, x)| x == n) && defaulted {
+                    t.async_default.add(|| m.name.clone());
+                }
             }
             if c.kind == Kind::Gate {
                 let test = m.gate.as_ref().and_then(|g| g.test);

@@ -9,8 +9,8 @@ use sc_core::id::NetId;
 use sc_db::library::{Aig, FnVar, Function};
 use sc_kernel::{Job, run_at};
 use sc_power::codes::{
-    BAD_ACTIVITY, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION, NOT_SETTLED, TEST_DEFAULT,
-    UNCONNECTED, UNKNOWN_NET,
+    ASYNC_DEFAULT, BAD_ACTIVITY, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION, NOT_SETTLED,
+    TEST_DEFAULT, UNCONNECTED, UNKNOWN_NET,
 };
 use sc_power::{
     Activities, Activity, ActivitySource, PowerKnobs, propagate, propagate_with, signal_prob,
@@ -418,8 +418,9 @@ fn a_component_in_waves_is_identical_at_1_and_8_threads() {
     let one = run_at(1, go).unwrap();
     let eight = run_at(8, go).unwrap();
     assert!(one == eight, "1 and 8 threads differ");
-    // Several nets in one component, solved over more than one sweep.
+    // Several nets in one component, solved over more than one sweep, a wave in several chunks.
     assert!(one.1.largest > 1000 && one.1.sweeps > 1, "{:?}", one.1);
+    assert!(one.1.widest_comp_chunks >= 4, "{:?}", one.1);
 }
 
 /// A ring of `n` flops on one clock, each reading the one before it: directly, through an AND
@@ -485,6 +486,8 @@ fn a_ring_of_registers_reads_the_last_sweep() {
     let st = one.1;
     assert_eq!((st.components, st.largest), (1, 600 + 400), "{st:?}");
     assert!(st.sweeps > 2 && st.unsettled == 0, "{st:?}");
+    // The 600 flops are one wave of the component: it is cut into chunks of cost 512.
+    assert!(st.widest_comp_chunks >= 4, "{st:?}");
 }
 
 /// An N-bit counter: bit 0 toggles, bit k toggles when the lower bits are all 1.
@@ -769,4 +772,320 @@ fn unsettled_components_are_a_warning() {
     let (a, diags) = run(&snap, &[]);
     assert_eq!(a.solve().unsettled, 0);
     assert!(diags.iter().all(|d| d.code() != NOT_SETTLED));
+}
+
+/// Two registers in a loop: `R1.D = x AND R2.Q`, `R2.D = y OR R1.Q`, with a rarely true `x`.
+const SLOW_AND: &str = "module top(input clk, input x, input y);\n\
+    wire q1, q2, d1, d2;\n\
+    sky130_fd_sc_hd__and2_1 a (.A(q2), .B(x), .X(d1));\n\
+    sky130_fd_sc_hd__or2_1 o (.A(q1), .B(y), .X(d2));\n\
+    sky130_fd_sc_hd__dfxtp_1 f1 (.CLK(clk), .D(d1), .Q(q1));\n\
+    sky130_fd_sc_hd__dfxtp_1 f2 (.CLK(clk), .D(d2), .Q(q2));\nendmodule\n";
+
+/// The fixed point of the loop of [`SLOW_AND`] by a long plain substitution of the rule of a
+/// register (`p = a / (a + b)`, changes `2ab / (a + b)` per capture of 0.1 per ns, bounded by
+/// the density of the inputs because no register toggles by itself), as `(p1, d1, p2, d2)`.
+fn slow_and_fixed_point(px: f64, dx: f64, py: f64, dy: f64) -> (f64, f64, f64, f64) {
+    let capture = 0.1;
+    let (mut p1, mut p2, mut d1, mut d2) = (0.5, 0.5, 0.0, 0.0);
+    for _ in 0..5000 {
+        let a1 = p2 * px;
+        let a2 = 1.0 - (1.0 - p1) * (1.0 - py);
+        let n1 = (2.0 * a1 * (1.0 - a1) * capture).min(px * d2 + p2 * dx);
+        let n2 = (2.0 * a2 * (1.0 - a2) * capture).min((1.0 - py) * d1 + (1.0 - p1) * dy);
+        (p1, p2, d1, d2) = (a1, a2, n1, n2);
+    }
+    (p1, d1, p2, d2)
+}
+
+/// A damped register is evaluated again until its own step is small: a loop whose rarely true
+/// AND input stops the changes of the leaves after four sweeps must not stop half way to its
+/// fixed point (the probability 0.0005 and the density 0.00006 per ns of `q1`).
+#[test]
+fn a_register_loop_settles_on_its_fixed_point() {
+    let snap = design(SLOW_AND, SDC);
+    let user = [("x", 1e-4, 0.001), ("y", 0.01, 0.5)];
+    let (a, diags) = run(&snap, &user);
+    let st = a.solve();
+    // The values of the rule are substituted as they are until a register is seen to swing,
+    // which this loop does not: four sweeps of changes, not the many of half steps.
+    assert!(st.sweeps <= 6 && st.unsettled == 0, "{st:?}");
+    let (p1, d1, p2, d2) = slow_and_fixed_point(0.001, 1e-4, 0.5, 0.01);
+    assert!((p1 - 0.0005).abs() < 1e-5, "{p1}");
+    assert!(diags.iter().all(|d| d.code() != NOT_SETTLED));
+    // The default input density is 0.01 per ns, the scale of the relative change of a density.
+    let off = |got: f64, want: f64| (got - want).abs() / (got + want + 0.01);
+    for (name, p, d) in [("q1", p1, d1), ("q2", p2, d2)] {
+        let q = act(&snap, &a, name);
+        assert!((q.prob - p).abs() <= 0.01, "{name} p {} != {p}", q.prob);
+        assert!(off(q.density, d) <= 0.01, "{name} d {} != {d}", q.density);
+    }
+}
+
+/// A slow loop with a stage behind it in the same component: `S = w XOR q1` follows `q1` with
+/// the gain `1 - 2 P(w)` (0.02), `T` is a buffer of `S`, and `c = T AND kk` brings `T` back to
+/// the loop with a negligible gain.
+const STAGE: &str = "module top(input clk, input x, input y, input w, input kk);\n\
+    wire q1, q2, d1, d2, s, t, c;\n\
+    sky130_fd_sc_hd__and2_1 a (.A(q2), .B(x), .X(d1));\n\
+    sky130_fd_sc_hd__or3_1 o (.A(q1), .B(y), .C(c), .X(d2));\n\
+    sky130_fd_sc_hd__xor2_1 g (.A(q1), .B(w), .X(s));\n\
+    sky130_fd_sc_hd__buf_1 b (.A(s), .X(t));\n\
+    sky130_fd_sc_hd__and2_1 k (.A(t), .B(kk), .X(c));\n\
+    sky130_fd_sc_hd__dfxtp_1 f1 (.CLK(clk), .D(d1), .Q(q1));\n\
+    sky130_fd_sc_hd__dfxtp_1 f2 (.CLK(clk), .D(d2), .Q(q2));\nendmodule\n";
+
+/// The changes of a net that stay under the event tolerance add up: they signal the readers
+/// once their sum passes it, so a reader is never further than the tolerance behind its input.
+/// The loop moves `q1` by 0.02 per sweep at first, so `S` moves by 0.0004 per sweep, under the
+/// event tolerance (0.000625), and by 0.002 in all. No density moves (the default input
+/// activity is 0), so only the probabilities signal.
+#[test]
+fn small_changes_add_up_until_they_signal() {
+    let snap = design(STAGE, SDC);
+    let t = timer(&snap);
+    let user: BTreeMap<NetId, Activity> = [("x", 0.96), ("y", 0.06), ("w", 0.49), ("kk", 0.001)]
+        .iter()
+        .map(|&(n, prob)| {
+            (
+                net(&snap, n),
+                Activity {
+                    density: 0.0,
+                    prob,
+                    source: ActivitySource::User,
+                },
+            )
+        })
+        .collect();
+    let knobs = PowerKnobs {
+        input_activity: 0.0,
+        ..PowerKnobs::default()
+    };
+    let (a, _) = propagate(&t, &snap, &knobs, &user, &Job::new(None)).unwrap();
+    let s = act(&snap, &a, "s");
+    let t = act(&snap, &a, "t");
+    let q1 = act(&snap, &a, "q1");
+    // The loop has moved by more than the sum the stage drifts by, and the buffer follows the
+    // stage to within the event tolerance.
+    assert!((q1.prob - 0.5).abs() > 0.05, "{q1:?}");
+    assert!((s.prob - (0.49 + 0.02 * q1.prob)).abs() <= 0.001, "{s:?}");
+    assert!((t.prob - s.prob).abs() <= 0.000_625, "{t:?} {s:?}");
+}
+
+/// A fast loop and a slow loop in one component (a coupling of probability 1e-6 joins them):
+/// the fast loop is done after a few sweeps and the slow one still moves by 0.004 per sweep, so
+/// the largest changes of two sweeps come from two loops. The estimate of the distance to the
+/// fixed point takes each net against its own last change, so it stays far above the tolerance.
+const TWO_LOOPS: &str = "module top(input clk, input x, input y, input x3, input y3, input k);\n\
+    wire q1, q2, q3, q4, d1, d2, d3, d4, c1, c2;\n\
+    sky130_fd_sc_hd__and2_1 a1 (.A(q2), .B(x), .X(d1));\n\
+    sky130_fd_sc_hd__or3_1 o2 (.A(q1), .B(y), .C(c1), .X(d2));\n\
+    sky130_fd_sc_hd__and2_1 k1 (.A(q3), .B(k), .X(c1));\n\
+    sky130_fd_sc_hd__and2_1 a3 (.A(q4), .B(x3), .X(d3));\n\
+    sky130_fd_sc_hd__or3_1 o4 (.A(q3), .B(y3), .C(c2), .X(d4));\n\
+    sky130_fd_sc_hd__and2_1 k2 (.A(q1), .B(k), .X(c2));\n\
+    sky130_fd_sc_hd__dfxtp_1 f1 (.CLK(clk), .D(d1), .Q(q1));\n\
+    sky130_fd_sc_hd__dfxtp_1 f2 (.CLK(clk), .D(d2), .Q(q2));\n\
+    sky130_fd_sc_hd__dfxtp_1 f3 (.CLK(clk), .D(d3), .Q(q3));\n\
+    sky130_fd_sc_hd__dfxtp_1 f4 (.CLK(clk), .D(d4), .Q(q4));\nendmodule\n";
+
+#[test]
+fn a_slow_loop_next_to_a_fast_one_is_not_reported_settled() {
+    let snap = design(TWO_LOOPS, SDC);
+    let user = [
+        ("x", 0.995),
+        ("y", 0.01),
+        ("x3", 0.01),
+        ("y3", 0.5),
+        ("k", 1e-6),
+    ];
+    let t = timer(&snap);
+    let user: BTreeMap<NetId, Activity> = user
+        .iter()
+        .map(|&(n, prob)| {
+            (
+                net(&snap, n),
+                Activity {
+                    density: 0.0,
+                    prob,
+                    source: ActivitySource::User,
+                },
+            )
+        })
+        .collect();
+    let knobs = PowerKnobs {
+        max_passes: 50,
+        ..PowerKnobs::default()
+    };
+    let (a, diags) = propagate(&t, &snap, &knobs, &user, &Job::new(None)).unwrap();
+    let st = a.solve();
+    assert_eq!((st.components, st.largest), (1, 10), "{st:?}");
+    let w = diags.iter().find(|d| d.code() == NOT_SETTLED);
+    assert!(
+        w.is_some() && st.unsettled == 1 && st.sweeps == 50,
+        "{st:?} {diags:?}"
+    );
+}
+
+/// A loop whose rule swings (the steps of `q1` change sign) takes half steps from then on and
+/// reaches the fixed point `0.0576 / 0.0976` of `q1`.
+#[test]
+fn an_oscillating_loop_reaches_its_fixed_point() {
+    let snap = design(STAGE, SDC);
+    let t = timer(&snap);
+    let user: BTreeMap<NetId, Activity> = [("x", 0.96), ("y", 0.06), ("w", 0.49), ("kk", 0.001)]
+        .iter()
+        .map(|&(n, prob)| {
+            (
+                net(&snap, n),
+                Activity {
+                    density: 0.0,
+                    prob,
+                    source: ActivitySource::User,
+                },
+            )
+        })
+        .collect();
+    let knobs = PowerKnobs {
+        input_activity: 0.0,
+        max_passes: 1000,
+        ..PowerKnobs::default()
+    };
+    let (a, _) = propagate(&t, &snap, &knobs, &user, &Job::new(None)).unwrap();
+    let st = a.solve();
+    assert!(st.unsettled == 0 && st.sweeps > 50, "{st:?}");
+    let q1 = act(&snap, &a, "q1");
+    assert!((q1.prob - 0.0576 / 0.0976).abs() <= 0.01, "{q1:?}");
+}
+
+/// An input pin that the output function of a register reads is a same-cycle read: the net on
+/// it is evaluated first. `Q = IQ & RESET_B` (an edited cell), with `RESET_B` three buffers
+/// behind an input of probability 0.4 and the state at 0.5, gives 0.2.
+#[test]
+fn an_output_function_that_reads_an_input_pin_has_an_arc() {
+    let libs = common::sky130_edited(&|t| {
+        let at = t.find("cell (\"sky130_fd_sc_hd__dfrtp_1\")").unwrap();
+        let q = at + t[at..].find("pin (\"Q\")").unwrap();
+        let f = q + t[q..].find("function : \"IQ\";").unwrap();
+        let mut s = t.clone();
+        s.replace_range(
+            f..f + "function : \"IQ\";".len(),
+            "function : \"IQ&RESET_B\";",
+        );
+        s
+    });
+    let v = "module top(input clk, input d, input rst, output q);\n\
+        wire r1, r2, r3;\n\
+        sky130_fd_sc_hd__buf_1 b1 (.A(rst), .X(r1));\n\
+        sky130_fd_sc_hd__buf_1 b2 (.A(r1), .X(r2));\n\
+        sky130_fd_sc_hd__buf_1 b3 (.A(r2), .X(r3));\n\
+        sky130_fd_sc_hd__dfrtp_1 f (.CLK(clk), .D(d), .RESET_B(r3), .Q(q));\nendmodule\n";
+    let snap = design_on(&libs, v, SDC);
+    let (a, _) = run(&snap, &[("rst", 0.0, 0.4), ("d", 0.0, 0.5)]);
+    close(act(&snap, &a, "r3").prob, 0.4);
+    close(act(&snap, &a, "q").prob, 0.5 * 0.4);
+}
+
+/// A latch-free clock gate whose enable depends on registers on its own output is no
+/// combinational loop: the enable is a register-like read, as for a gate that latches it.
+#[test]
+fn a_latch_free_gate_with_an_enable_from_its_own_registers_is_no_loop() {
+    let libs = common::sky130_edited(&|t| {
+        let at = t.find("cell (\"sky130_fd_sc_hd__dlclkp_1\")").unwrap();
+        let f = at + t[at..].find("\"latch_posedge\"").unwrap();
+        let mut s = t.clone();
+        s.replace_range(f..f + "\"latch_posedge\"".len(), "\"none_posedge\"");
+        s
+    });
+    let v = "module top(input clk, input d);\n\
+        wire g, q, en;\n\
+        sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk), .GATE(en), .GCLK(g));\n\
+        sky130_fd_sc_hd__dfxtp_1 f (.CLK(g), .D(d), .Q(q));\n\
+        sky130_fd_sc_hd__buf_1 b (.A(q), .X(en));\nendmodule\n";
+    let snap = design_on(&libs, v, SDC);
+    let (a, diags) = run(&snap, &[("d", 0.0, 0.5)]);
+    assert!(diags.iter().all(|d| d.code() != LOOP), "{diags:?}");
+    // The data never changes, so `q` is bounded by it and has density 0; the gate passes the
+    // clock while `q` is 1: probability 0.5 * 0.5, density 0.5 * 0.2 (0.5 of 0.2 per ns).
+    let g = act(&snap, &a, "g");
+    assert_ne!(g.source, ActivitySource::Default);
+    close(g.prob, 0.25);
+    close(g.density, 0.1);
+    close(act(&snap, &a, "q").density, 0.0);
+}
+
+/// The bound of a register by the density of its inputs is `d_in` plus the probability that an
+/// input assignment makes it toggle by itself times the capture rate (0.1 per ns): continuous
+/// in that probability, `d_in` when it is 0, the rate of the rule when it is large.
+/// `D = s ? din : (q xor t)`; `s` and `din` at 0.5 and 0.001 per ns, so `d_in = 0.001`; the
+/// rate is `(0.25 + 0.5 P(t)) * 0.1` and the toggling probability `0.5 P(t)`.
+#[test]
+fn the_bound_of_a_register_is_continuous_in_its_self_toggling() {
+    let v = "module top(input clk, input s, input din, input t, output q);\n\
+        wire n, d;\n\
+        sky130_fd_sc_hd__xor2_1 x (.A(q), .B(t), .X(n));\n\
+        sky130_fd_sc_hd__mux2_1 m (.A0(n), .A1(din), .S(s), .X(d));\n\
+        sky130_fd_sc_hd__dfxtp_1 f (.CLK(clk), .D(d), .Q(q));\nendmodule\n";
+    let snap = design(v, SDC);
+    for pt in [0.0, 1e-6, 0.1, 1.0] {
+        let (a, _) = run(
+            &snap,
+            &[("s", 0.001, 0.5), ("din", 0.001, 0.5), ("t", 0.0, pt)],
+        );
+        let rate = (0.25 + 0.5 * pt) * 0.1;
+        let bound = 0.001 + 0.5 * pt * 0.1;
+        let q = act(&snap, &a, "q");
+        close(q.prob, 0.5);
+        assert!(
+            (q.density - rate.min(bound)).abs() < 1e-12,
+            "pt {pt}: {q:?}"
+        );
+    }
+}
+
+/// A register whose asynchronous clear is an input without a value says so; a value or a
+/// constant makes the note go.
+#[test]
+fn a_default_asynchronous_control_is_a_note() {
+    let v = "module top(input clk, input d, input rst, output q);\n\
+        sky130_fd_sc_hd__dfrtp_1 f (.CLK(clk), .D(d), .RESET_B(rst), .Q(q));\nendmodule\n";
+    let snap = design(v, SDC);
+    let (_, diags) = run(&snap, &[("d", 0.1, 0.5)]);
+    let n = diags.iter().find(|d| d.code() == ASYNC_DEFAULT).unwrap();
+    assert!(
+        n.message.starts_with("1 registers") && n.message.contains("sky130_fd_sc_hd__dfrtp_1"),
+        "{}",
+        n.message
+    );
+    let (_, diags) = run(&snap, &[("d", 0.1, 0.5), ("rst", 0.0, 1.0)]);
+    assert!(diags.iter().all(|d| d.code() != ASYNC_DEFAULT));
+}
+
+/// An output function that reads an input pin is not looked through as the state: the hold
+/// multiplexer behind such a register is read through the net, and the register is the enable
+/// flop it would be without the pin (`P(din) = 0.3`), not a register stuck at 0.
+#[test]
+fn an_output_function_with_a_pin_is_a_leaf_of_the_hold_loop() {
+    let libs = common::sky130_edited(&|t| {
+        let at = t.find("cell (\"sky130_fd_sc_hd__dfrtp_1\")").unwrap();
+        let q = at + t[at..].find("pin (\"Q\")").unwrap();
+        let f = q + t[q..].find("function : \"IQ\";").unwrap();
+        let mut s = t.clone();
+        s.replace_range(
+            f..f + "function : \"IQ\";".len(),
+            "function : \"IQ&RESET_B\";",
+        );
+        s
+    });
+    let v = "module top(input clk, input sel, input din, input rst, output q);\n\
+        wire d;\n\
+        sky130_fd_sc_hd__mux2_1 m (.A0(q), .A1(din), .S(sel), .X(d));\n\
+        sky130_fd_sc_hd__dfrtp_1 f (.CLK(clk), .D(d), .RESET_B(rst), .Q(q));\nendmodule\n";
+    let snap = design_on(&libs, v, SDC);
+    let (a, _) = run(
+        &snap,
+        &[("sel", 0.001, 0.5), ("din", 0.5, 0.3), ("rst", 0.0, 1.0)],
+    );
+    let q = act(&snap, &a, "q");
+    assert!((q.prob - 0.3).abs() <= 0.01, "{q:?}");
 }
