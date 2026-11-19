@@ -10,7 +10,7 @@ fn port(name: &str) -> Expr {
 }
 
 fn and(a: Expr, b: Expr) -> Expr {
-    Expr::And(Box::new(a), Box::new(b))
+    Expr::And(vec![a, b])
 }
 
 #[test]
@@ -29,10 +29,10 @@ fn backward_header_of_the_annex_example() {
     assert_eq!(h.divider, '/');
     assert_eq!(
         h.timescale,
-        Timescale {
+        Some(Timescale {
             factor: 1,
             unit: TimeUnit::Ns
-        }
+        })
     );
     assert_eq!(h.duration, Some(5000.0));
     assert!(notes.is_empty(), "{notes:?}");
@@ -43,10 +43,11 @@ fn backward_header_of_the_annex_example() {
 fn timescale_scales_every_time_value() {
     let text = backward("").replace("(TIMESCALE 1 ns)", "(TIMESCALE 100 us)");
     let (s, _) = ok(&text);
-    assert_eq!(s.header.timescale.factor, 100);
-    assert_eq!(s.header.timescale.unit, TimeUnit::Us);
+    let ts = s.header.timescale.unwrap();
+    assert_eq!(ts.factor, 100);
+    assert_eq!(ts.unit, TimeUnit::Us);
     // 100 us in femtoseconds: 100 * 1e9.
-    assert_eq!(s.header.timescale.femtoseconds(), 100_000_000_000);
+    assert_eq!(ts.femtoseconds(), 100_000_000_000);
     for (kw, fs) in [
         ("s", 1_000_000_000_000_000u64),
         ("ms", 1_000_000_000_000),
@@ -56,7 +57,8 @@ fn timescale_scales_every_time_value() {
         ("fs", 1),
     ] {
         let t = backward("").replace("1 ns", &format!("10 {kw}"));
-        assert_eq!(ok(&t).0.header.timescale.femtoseconds(), 10 * fs, "{kw}");
+        let ts = ok(&t).0.header.timescale.unwrap();
+        assert_eq!(ts.femtoseconds(), 10 * fs, "{kw}");
     }
 }
 
@@ -317,14 +319,41 @@ fn operator_precedence_is_not_and_xor_or() {
         "(INSTANCE c (LEAKAGE (COND !A * B ^ C | D (T1 1))))",
     ));
     let e = &top(&s).leakage[0].items[0].cond;
-    let expect = Expr::Or(
-        Box::new(Expr::Xor(
-            Box::new(and(Expr::Not(Box::new(port("A"))), port("B"))),
-            Box::new(port("C")),
-        )),
-        Box::new(port("D")),
-    );
+    let expect = Expr::Or(vec![
+        Expr::Xor(vec![
+            and(Expr::Not(Box::new(port("A"))), port("B")),
+            port("C"),
+        ]),
+        port("D"),
+    ]);
     assert_eq!(e, &expect);
+}
+
+#[test]
+fn a_chain_of_one_operator_is_one_node_and_a_parenthesis_is_a_node_of_its_own() {
+    let cond = |c: &str| {
+        let (s, _) = ok(&backward(&format!(
+            "(INSTANCE c (LEAKAGE (COND {c} (T1 1))))"
+        )));
+        top(&s).leakage[0].items[0].cond.clone()
+    };
+    assert_eq!(
+        cond("A * B * C"),
+        Expr::And(vec![port("A"), port("B"), port("C")])
+    );
+    assert_eq!(
+        cond("A | B | C"),
+        Expr::Or(vec![port("A"), port("B"), port("C")])
+    );
+    assert_eq!(
+        cond("A ^ B ^ C"),
+        Expr::Xor(vec![port("A"), port("B"), port("C")])
+    );
+    assert_eq!(
+        cond("(A * B) * C"),
+        Expr::And(vec![and(port("A"), port("B")), port("C")])
+    );
+    assert_eq!(cond("A"), port("A"));
 }
 
 #[test]
@@ -411,15 +440,19 @@ COND_DEFAULT)
     let d = z.default.as_ref().unwrap();
     assert!(d.rise_fall);
     assert!(d.paths.as_ref().unwrap().default);
-    // The header has no TIMESCALE and no DURATION; the default of a backward file is not used.
+    // The header has no TIMESCALE and no DURATION; the default of a backward file is not used,
+    // and the model has no time scale.
     assert!(!codes(&notes).contains(&"SAF0120"), "{notes:?}");
+    assert_eq!(s.header.timescale, None);
+    // The AND2 module is written in the list form of the example.
+    assert_eq!(codes(&notes), ["SAF0119", "SAF0130"]);
     let st = s.stats();
     assert_eq!((st.libraries, st.modules), (1, 2));
 }
 
 #[test]
 fn rtl_forward_file_with_port_and_net_mappings() {
-    let (s, _) = ok(&rtl(r#"(INSTANCE "alu_design" alu
+    let (s, notes) = ok(&rtl(r#"(INSTANCE "alu_design" alu
 (PORT (a_in a_in) (clk clk_buf "sequential"))
 (NET (acc_q acc_reg/Q) (carry c_reg\[0\]/Q))
 (INSTANCE u_add
@@ -427,6 +460,10 @@ fn rtl_forward_file_with_port_and_net_mappings() {
 )
 )"#));
     assert_eq!(s.kind, Kind::RtlForward);
+    // A forward file has no time scale and no duration.
+    assert_eq!((s.header.timescale, s.header.duration), (None, None));
+    // `acc_reg/Q` is a hierarchical name; every segment is an identifier.
+    assert!(notes.is_empty(), "{notes:?}");
     let Content::Rtl(top) = &s.content else {
         panic!()
     };
@@ -451,7 +488,7 @@ fn absent_items_and_defaults_are_noted_with_their_codes() {
     let (s, notes) =
         ok("(SAIFILE (SAIFVERSION \"2.0\") (DIRECTION \"backward\") (DURATION 7)\n(INSTANCE t))");
     assert_eq!(s.header.divider, '.');
-    assert_eq!(s.header.timescale, Timescale::DEFAULT);
+    assert_eq!(s.header.timescale, Some(Timescale::DEFAULT));
     let c = codes(&notes);
     assert_eq!(c, ["SAF0120", "SAF0119"]);
     assert!(
@@ -484,8 +521,8 @@ fn version_other_than_2_0_is_noted_and_read() {
 #[test]
 fn timescale_without_a_space_is_split_and_noted() {
     let (s, notes) = ok(&backward("").replace("(TIMESCALE 1 ns)", "(TIMESCALE 10ps)"));
-    assert_eq!(s.header.timescale.factor, 10);
-    assert_eq!(s.header.timescale.unit, TimeUnit::Ps);
+    let ts = s.header.timescale.unwrap();
+    assert_eq!((ts.factor, ts.unit), (10, TimeUnit::Ps));
     assert_eq!(codes(&notes), ["SAF0122"]);
 }
 
@@ -512,12 +549,54 @@ fn names_twice_in_one_list_are_a_warning_and_both_are_kept() {
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].severity(), Severity::Warning);
     assert!(
-        w[0].message.contains("2 names occur twice"),
+        w[0].message.contains("2 names occur more than once"),
         "{}",
         w[0].message
     );
     assert!(w[0].message.contains("`a` in `top`"), "{}", w[0].message);
     assert!(w[0].message.contains("`p` in `top`"), "{}", w[0].message);
+}
+
+#[test]
+fn names_are_the_same_identifier_when_their_escapes_are_removed() {
+    // `a\[3\]` and `a[3]` are one identifier (I.2.9), and so are `ab` and `a\b`.
+    let (s, notes) = ok(&backward(
+        "(INSTANCE top (NET (a\\[3\\] (T0 1)) (x (T0 1)) (a[3] (T0 2)) (ab (T0 1)) (a\\b (T0 1)) (ab (T0 3))))",
+    ));
+    assert_eq!(top(&s).nets.len(), 6);
+    let w: Vec<_> = notes
+        .iter()
+        .filter(|n| n.code().as_str() == "SAF0118")
+        .collect();
+    assert_eq!(w.len(), 1);
+    assert!(
+        w[0].message.contains("2 names occur more than once"),
+        "{}",
+        w[0].message
+    );
+    assert!(
+        w[0].message.contains("`a[3]` in `top`") || w[0].message.contains("`a\\[3\\]` in `top`"),
+        "{}",
+        w[0].message
+    );
+    // A name three times is one name, and the message does not say "twice".
+    let (_, notes) = ok(&backward(
+        "(INSTANCE top (NET (a (T0 1)) (a (T0 2)) (a (T0 3))))",
+    ));
+    let w = notes
+        .iter()
+        .find(|n| n.code().as_str() == "SAF0118")
+        .unwrap();
+    assert!(
+        w.message.contains("1 name occurs more than once"),
+        "{}",
+        w.message
+    );
+    // Different names stay different.
+    let (_, notes) = ok(&backward(
+        "(INSTANCE top (NET (a (T0 1)) (b (T0 1)) (A (T0 1))))",
+    ));
+    assert_eq!(codes(&notes).iter().filter(|c| **c == "SAF0118").count(), 0);
 }
 
 #[test]

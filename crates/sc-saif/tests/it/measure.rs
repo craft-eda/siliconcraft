@@ -1,6 +1,10 @@
-//! Cost of the reader on a generated large backward SAIF. Ignored: run with
-//! `cargo nextest run -p sc-saif --run-ignored only --no-capture measure` (or `cargo test -- --ignored --nocapture`).
-//! `SC_SAIF_NETS` sets the number of nets (default 2 000 000).
+//! Cost of the reader on a generated large backward SAIF. Ignored: run each test in its own
+//! process (the peak memory is per process), in a release build and on an idle box:
+//! `cargo nextest run --release -p sc-saif --run-ignored only --no-capture measure_large`
+//! and `... measure_flat`. `SC_SAIF_NETS` sets the number of nets (default 2 000 000).
+//!
+//! The large file has 1000 nets per instance in a tree; the flat file has all nets in one
+//! instance, the worst case for the doubling of the net list.
 
 #![allow(
     clippy::unwrap_used,
@@ -26,15 +30,14 @@ fn status_kb(field: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// A backward file with `nets` nets, 1000 per instance, in a tree 4 levels deep.
-fn generate(nets: usize) -> String {
+/// A backward file with `nets` nets, `per` per instance, in instances under one top.
+fn generate(nets: usize, per: usize) -> String {
     let mut s = String::with_capacity(nets * 90);
     s.push_str(
         "(SAIFILE (SAIFVERSION \"2.0\") (DIRECTION \"backward\") (DESIGN \"big\") (DATE \"d\") \
          (VENDOR \"v\") (PROGRAM_NAME \"p\") (PROGRAM_VERSION \"1\") (DIVIDER /) (TIMESCALE 1 ps) \
          (DURATION 1000000)\n(INSTANCE top\n",
     );
-    let per = 1000;
     let instances = nets.div_ceil(per);
     let mut made = 0usize;
     for i in 0..instances {
@@ -57,19 +60,35 @@ fn generate(nets: usize) -> String {
     s
 }
 
+fn nets_from_env() -> usize {
+    std::env::var("SC_SAIF_NETS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2_000_000)
+}
+
 #[test]
 #[ignore = "measure: wall time and peak memory on a large generated file"]
 fn measure_large_backward_file() {
-    let nets: usize = std::env::var("SC_SAIF_NETS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2_000_000);
-    let text = generate(nets);
+    let nets = nets_from_env();
+    measure(nets, 1000, "1000 nets per instance");
+}
+
+#[test]
+#[ignore = "measure: wall time and peak memory with all nets in one instance"]
+fn measure_flat_backward_file() {
+    let nets = nets_from_env();
+    measure(nets, nets, "all nets in one instance");
+}
+
+fn measure(nets: usize, per: usize, what: &str) {
+    let text = generate(nets, per);
     let before = status_kb("VmRSS:");
     let t = Instant::now();
     let (saif, notes) = read(text.as_bytes(), "big.saif").unwrap();
     let read_time = t.elapsed();
     let peak = status_kb("VmHWM:");
+    let after = status_kb("VmRSS:");
     let t = Instant::now();
     let mut entries = 0u64;
     let mut bytes = 0usize;
@@ -84,8 +103,9 @@ fn measure_large_backward_file() {
     assert_eq!(entries, nets as u64);
     assert_eq!(stats.nets, nets as u64);
     println!(
-        "nets {nets}: text {} MB; read {:.3} s ({:.1} MB/s, {:.0} ns/net); walk {:.3} s; stats {:.3} s; \
-         RSS before read {} MB, peak {} MB, model about {} bytes/net; notes {}",
+        "{what}: nets {nets}: text {} MB; read {:.3} s ({:.1} MB/s, {:.0} ns/net); walk {:.3} s; stats {:.3} s; \
+         RSS before read {} MB, after read {} MB, peak {} MB; model {} bytes/net resident, \
+         {} bytes/net at the peak; notes {}",
         text.len() / 1_000_000,
         read_time.as_secs_f64(),
         text.len() as f64 / 1e6 / read_time.as_secs_f64(),
@@ -93,7 +113,9 @@ fn measure_large_backward_file() {
         walk_time.as_secs_f64(),
         stats_time.as_secs_f64(),
         before / 1000,
+        after / 1000,
         peak / 1000,
+        (after.saturating_sub(before)) * 1000 / nets as u64,
         (peak.saturating_sub(before)) * 1000 / nets as u64,
         notes.len(),
     );

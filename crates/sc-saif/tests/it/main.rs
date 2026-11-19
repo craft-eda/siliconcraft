@@ -14,6 +14,7 @@ use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_saif::{Content, Instance, Saif, read};
 
 mod constructs;
+mod deviations;
 mod malformed;
 mod measure;
 mod names;

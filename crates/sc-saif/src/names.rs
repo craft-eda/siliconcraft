@@ -45,6 +45,16 @@ pub fn decode(raw: &str) -> String {
     out
 }
 
+/// The characters of `raw` with the escapes removed, as [`decode`] gives them, without
+/// building a string.
+pub(crate) fn decode_chars(raw: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = raw.chars();
+    std::iter::from_fn(move || {
+        let c = chars.next()?;
+        if c == '\\' { chars.next() } else { Some(c) }
+    })
+}
+
 /// The segments of `raw`: the text between dividers that no backslash escapes. A segment is
 /// returned as the file spells it.
 pub fn segments(raw: &str, divider: char) -> impl Iterator<Item = &str> {

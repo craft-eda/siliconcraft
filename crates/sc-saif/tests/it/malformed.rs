@@ -98,12 +98,6 @@ fn an_unknown_keyword_names_the_keyword_and_the_place() {
 #[test]
 fn a_keyword_of_the_annex_in_the_wrong_place_is_saf0109() {
     first_error(
-        &backward("(LIBRARY \"l\")"),
-        "SAF0109",
-        12,
-        "`LIBRARY` is not allowed in a backward file",
-    );
-    first_error(
         &backward("(INSTANCE t (NET (n (COND A (TC 1)))))"),
         "SAF0109",
         12,
@@ -121,24 +115,12 @@ fn a_keyword_of_the_annex_in_the_wrong_place_is_saf0109() {
         12,
         "`NET` is not allowed in a VIRTUAL_INSTANCE",
     );
-    first_error(
-        &library("(INSTANCE x)"),
-        "SAF0109",
-        10,
-        "`INSTANCE` is not allowed in a library forward file",
-    );
-    first_error(
-        &rtl("(LIBRARY \"l\")"),
-        "SAF0109",
-        10,
-        "`LIBRARY` is not allowed in an RTL forward file",
-    );
-    // A header item after the first instance.
+    // A header item after the first instance has its own code.
     first_error(
         &backward("(INSTANCE t) (DATE \"x\")"),
-        "SAF0109",
+        "SAF0125",
         12,
-        "`DATE` is a header item",
+        "`DATE` is a header item and cannot follow the content",
     );
     // A time scale or duration in a forward file.
     let text = rtl("").replace("(DIVIDER /)", "(DIVIDER /)\n(TIMESCALE 1 ns)");
@@ -150,6 +132,149 @@ fn a_keyword_of_the_annex_in_the_wrong_place_is_saf0109() {
     );
     let text = library("").replace("(DIVIDER /)", "(DURATION 4)");
     first_error(&text, "SAF0109", 9, "`DURATION`");
+}
+
+#[test]
+fn a_construct_of_another_kind_of_file_is_saf0124_and_names_both() {
+    let other = "belongs to another kind of file and is not allowed in";
+    first_error(
+        &backward("(LIBRARY \"l\")"),
+        "SAF0124",
+        12,
+        &format!("`LIBRARY` {other} a backward file"),
+    );
+    first_error(
+        &library("(INSTANCE x)"),
+        "SAF0124",
+        10,
+        &format!("`INSTANCE` {other} a library forward file"),
+    );
+    first_error(
+        &library("(VIRTUAL_INSTANCE \"s\" v)"),
+        "SAF0124",
+        10,
+        &format!("`VIRTUAL_INSTANCE` {other} a library forward file"),
+    );
+    // The first construct decides an RTL file, so a library after an instance is wrong.
+    first_error(
+        &rtl("(INSTANCE a) (LIBRARY \"l\")"),
+        "SAF0124",
+        10,
+        &format!("`LIBRARY` {other} an RTL forward file"),
+    );
+    first_error(
+        &rtl("(VIRTUAL_INSTANCE \"s\" v)"),
+        "SAF0124",
+        10,
+        &format!("`VIRTUAL_INSTANCE` {other} an RTL forward file"),
+    );
+    // A library marker with an instance is a header fault the message points at.
+    first_error(
+        &library("(LIBRARY \"l\") (INSTANCE x)"),
+        "SAF0124",
+        10,
+        "`INSTANCE`",
+    );
+}
+
+#[test]
+fn a_keyword_in_the_wrong_place_has_one_code_on_every_path() {
+    // Backward: a library keyword or a timing keyword in the toggle attribute of a COND.
+    for (body, word, line) in [
+        ("(INSTANCE t (PORT (p (COND A (T0 1)))))", "T0", 12),
+        ("(INSTANCE t (PORT (p (COND A (TX 1)))))", "TX", 12),
+        (
+            "(INSTANCE t (PORT (p (COND A (RISE_FALL)))))",
+            "RISE_FALL",
+            12,
+        ),
+        (
+            "(INSTANCE t (PORT (p (COND A RISE_FALL (TC 1)))))",
+            "RISE_FALL",
+            12,
+        ),
+        // A COND after the COND_DEFAULT.
+        (
+            "(INSTANCE t (PORT (p (COND A (TC 1) COND_DEFAULT (TC 2) COND B (TC 3)))))",
+            "COND",
+            12,
+        ),
+        // Leakage items take T1 and T0 only.
+        ("(INSTANCE t (LEAKAGE (COND A (T1 1) (TX 2))))", "TX", 12),
+        ("(INSTANCE t (LEAKAGE (COND A (T1 1) (TC 2))))", "TC", 12),
+        ("(INSTANCE t (LEAKAGE (COND A (T1 1) (RISE))))", "RISE", 12),
+        (
+            "(INSTANCE t (LEAKAGE (COND A (T1 1) (IOPATH B))))",
+            "IOPATH",
+            12,
+        ),
+    ] {
+        first_error(
+            &backward(body),
+            "SAF0109",
+            line,
+            &format!("`{word}` is not allowed here"),
+        );
+    }
+    // Library: a keyword where COND, COND_DEFAULT or `)` is needed.
+    for (body, word) in [
+        (
+            "(LIBRARY \"l\" (MODULE M (PORT Y (COND A RISE (IOPATH B)))))",
+            "RISE",
+        ),
+        ("(LIBRARY \"l\" (MODULE M (PORT Y (COND A FALL))))", "FALL"),
+        (
+            "(LIBRARY \"l\" (MODULE M (PORT Y (COND A COND_DEFAULT COND_DEFAULT))))",
+            "COND_DEFAULT",
+        ),
+        ("(LIBRARY \"l\" (MODULE M (LEAKAGE (COND A TX))))", "TX"),
+        (
+            "(LIBRARY \"l\" (MODULE M (PORT Y (COND A RISE_FALL (TC 1)))))",
+            "TC",
+        ),
+    ] {
+        first_error(
+            &library(body),
+            "SAF0109",
+            10,
+            &format!("`{word}` is not allowed here"),
+        );
+    }
+    // A word that is no keyword of the annex is SAF0108 on the same paths.
+    first_error(
+        &backward("(INSTANCE t (PORT (p (COND A (FROB 1)))))"),
+        "SAF0108",
+        12,
+        "`FROB` is no keyword of the annex",
+    );
+    first_error(
+        &backward("(INSTANCE t (LEAKAGE (COND A (T1 1) (FROB 2))))"),
+        "SAF0108",
+        12,
+        "`FROB` is no keyword of the annex",
+    );
+    first_error(
+        &library("(LIBRARY \"l\" (MODULE M (PORT Y (COND A FROB))))"),
+        "SAF0108",
+        10,
+        "`FROB` is no keyword of the annex",
+    );
+}
+
+#[test]
+fn the_leakage_example_of_the_annex_is_unbalanced_and_is_rejected_with_the_keyword_code() {
+    // I.3.10.4, verbatim: the parentheses do not balance, so the grammar cannot read it.
+    let example = "(INSTANCE c (LEAKAGE
+(COND (A * B) (T1 5) (T0 10))
+COND (A | B) (T1 6) (T0 9))
+(COND_DEFAULT (T1 4) (T0 11)))
+)";
+    first_error(
+        &backward(example),
+        "SAF0109",
+        14,
+        "`COND` is not allowed here, expected `(` or `)` in LEAKAGE",
+    );
 }
 
 #[test]
@@ -268,7 +393,7 @@ fn grammar_errors_are_saf0103_with_what_was_found() {
     );
     first_error(
         &backward("(INSTANCE t (PORT (p (COND A (T0 1)))))"),
-        "SAF0103",
+        "SAF0109",
         12,
         "expected TC, TG, IG or IK",
     );
@@ -307,13 +432,138 @@ fn grammar_errors_are_saf0103_with_what_was_found() {
         12,
         "needs a toggle attribute",
     );
-    // A COND after COND_DEFAULT.
+    // A token that is no word, where COND, COND_DEFAULT or `)` is needed.
     first_error(
-        &backward("(INSTANCE t (PORT (p (COND A (TC 1) COND_DEFAULT (TC 2) COND B (TC 3)))))"),
+        &backward("(INSTANCE t (PORT (p (COND A (TC 1) \"x\"))))"),
         "SAF0103",
         12,
-        "`COND`, `COND_DEFAULT` or `)`",
+        "found the string \"x\", expected `COND`, `COND_DEFAULT` or `)`",
     );
+    // A value is needed, found `)`: the same code in a leakage item.
+    first_error(
+        &backward("(INSTANCE t (LEAKAGE (COND A (T1))))"),
+        "SAF0103",
+        12,
+        "found `)`, expected the value of T1",
+    );
+    first_error(
+        &backward("(INSTANCE t (LEAKAGE (COND A (T1 1) (T0))))"),
+        "SAF0103",
+        12,
+        "expected the value of T0",
+    );
+}
+
+#[test]
+fn nothing_follows_iopath_default_in_a_path_directive() {
+    let dir = |tail: &str| {
+        library(&format!(
+            "(LIBRARY \"l\" (MODULE M (PORT Y (IOPATH A IOPATH_DEFAULT {tail}))))"
+        ))
+    };
+    // A pin, an IOPATH and a second IOPATH_DEFAULT after the default are errors.
+    for tail in ["X", "IOPATH B", "IOPATH_DEFAULT"] {
+        first_error(&dir(tail), "SAF0103", 10, "`)` after IOPATH_DEFAULT");
+    }
+    // The grammar form reads, and a default needs an item before it.
+    ok(&dir(""));
+    first_error(
+        &library("(LIBRARY \"l\" (MODULE M (PORT Y (IOPATH IOPATH_DEFAULT))))"),
+        "SAF0103",
+        10,
+        "a pin name after IOPATH",
+    );
+    // The same in the directive of an SDPD item.
+    first_error(
+        &library("(LIBRARY \"l\" (MODULE M (PORT Y (COND A (IOPATH B IOPATH_DEFAULT C)))))"),
+        "SAF0103",
+        10,
+        "`)` after IOPATH_DEFAULT",
+    );
+}
+
+#[test]
+fn a_cond_default_error_is_at_the_default_that_breaks_the_rule() {
+    // Two defaults without an edge: the second one is the fault, on its own line.
+    let text = backward(
+        "(INSTANCE t (PORT (p (COND A (TC 1)
+COND_DEFAULT (TC 1)
+COND_DEFAULT (TC 2)
+)
+)
+))",
+    );
+    first_error(&text, "SAF0114", 14, "COND_DEFAULT");
+    // Three defaults: the third.
+    let text = backward(
+        "(INSTANCE t (PORT (p (COND A (TC 1)
+COND_DEFAULT (RISE) (TC 1)
+COND_DEFAULT (FALL) (TC 2)
+COND_DEFAULT (RISE) (TC 3)
+)
+)
+))",
+    );
+    first_error(&text, "SAF0114", 15, "COND_DEFAULT");
+}
+
+#[test]
+fn a_timescale_factor_is_a_decimal_number() {
+    for (ts, factor) in [("010 ns", 10), ("01 ps", 1), ("0100 us", 100)] {
+        let (s, _) = ok(&backward("").replace("1 ns", ts));
+        assert_eq!(s.header.timescale.unwrap().factor, factor, "{ts}");
+    }
+    first_error(
+        &backward("").replace("1 ns", "000 ns"),
+        "SAF0111",
+        10,
+        "the factor `000`",
+    );
+    first_error(
+        &backward("").replace("1 ns", "0x1 ns"),
+        "SAF0111",
+        10,
+        "the factor `0x1`",
+    );
+}
+
+#[test]
+fn long_operator_chains_do_not_overflow_the_stack() {
+    use sc_saif::Expr;
+    // A test thread has a small stack. Each text has a million operators; the model of a
+    // left-deep tree would recurse once per operator when it is dropped.
+    const N: usize = 1_000_000;
+    for op in ["*", "|", "^"] {
+        let chain = vec!["A"; N + 1].join(op);
+        let text = backward(&format!("(INSTANCE t (LEAKAGE (COND {chain} (T1 1))))"));
+        let (s, _) = ok(&text);
+        let operands = match &crate::top(&s).leakage[0].items[0].cond {
+            Expr::And(v) if op == "*" => v.len(),
+            Expr::Or(v) if op == "|" => v.len(),
+            Expr::Xor(v) if op == "^" => v.len(),
+            other => panic!(
+                "{op}: not one node of its operator: {:?}",
+                std::mem::discriminant(other)
+            ),
+        };
+        assert_eq!(operands, N + 1, "{op}");
+        drop(s);
+        // The chain in a library directive.
+        let lib = library(&format!(
+            "(LIBRARY \"l\" (MODULE M (LEAKAGE (COND {chain}))))"
+        ));
+        drop(ok(&lib));
+        // The expression is dropped on an error path too.
+        let bad = backward(&format!("(INSTANCE t (LEAKAGE (COND {chain} (TX 1))))"));
+        let d = errs(&bad);
+        assert_eq!(d[0].code().as_str(), "SAF0109");
+        drop(d);
+    }
+    // Mixed chains and the lowest-precedence operator over the others.
+    let mixed = vec!["A"; N / 4].join(" * ") + " ^ B | " + &vec!["C"; N / 4].join(" ^ ");
+    drop(ok(&backward(&format!(
+        "(INSTANCE t (LEAKAGE (COND {mixed} (T1 1))))"
+    ))));
 }
 
 #[test]

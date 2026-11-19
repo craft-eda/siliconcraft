@@ -6,7 +6,7 @@
 //! IEEE double-precision numbers (I.2.4), and an integer below 2^53 is exact.
 //!
 //! Memory: an entry costs its name and a fixed-size [`Activity`]; nothing is sized by a count
-//! read from the file.
+//! read from the file. A [`Net`] is 96 bytes plus its name (the unit tests pin the size).
 
 /// The three kinds of SAIF file (IEEE Std 1801-2018, Annex I).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +108,8 @@ pub struct Header {
     pub program_version: Option<String>,
     /// The hierarchy divider: `/` or `.` (default `.`).
     pub divider: char,
-    /// The time scale (backward files; default 1 ns).
-    pub timescale: Timescale,
+    /// The time scale of a backward file (default 1 ns); `None` in a forward file, which has none.
+    pub timescale: Option<Timescale>,
     /// The duration in time-scale units (backward files).
     pub duration: Option<f64>,
 }
@@ -273,18 +273,23 @@ pub enum Edge {
 }
 
 /// A conditional expression over pin names (I.3.6). Names are as the file spells them.
+///
+/// A chain of one operator (`a * b * c`) is one node with all its operands, so the depth of a
+/// tree is the nesting of parentheses and `!` only, and the reader limits that to
+/// [`crate::MAX_EXPR_DEPTH`]. A parenthesised operand of the same operator stays a node of
+/// its own: `(a * b) * c` is `And([And([a, b]), c])`. Every node has at least two operands.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     /// A port name.
     Port(Box<str>),
     /// `!e`.
     Not(Box<Expr>),
-    /// `a * b`.
-    And(Box<Expr>, Box<Expr>),
-    /// `a ^ b`.
-    Xor(Box<Expr>, Box<Expr>),
-    /// `a | b`.
-    Or(Box<Expr>, Box<Expr>),
+    /// `a * b * ...`: two or more operands in file order.
+    And(Vec<Expr>),
+    /// `a ^ b ^ ...`: two or more operands in file order.
+    Xor(Vec<Expr>),
+    /// `a | b | ...`: two or more operands in file order.
+    Or(Vec<Expr>),
 }
 
 /// The attribute after a condition: one toggle, or path-dependent toggles (I.3.9).
@@ -403,8 +408,9 @@ pub struct Instance {
     pub virtual_type: Option<Box<str>>,
     /// The optional string of `INSTANCE`: the cell or design that is instantiated.
     pub cell: Option<Box<str>>,
-    /// The path as the file spells it. It is relative to the parent instance in practice; the
-    /// annex calls it the hierarchical name of the instance.
+    /// The path as the file spells it. The annex uses `path` without defining it; the reader
+    /// takes it as relative to the parent instance (see the format page), and
+    /// `Saif::walk_entries` joins the paths of the ancestors.
     pub path: Box<str>,
     /// The nets, in file order, over all `NET` constructs.
     pub nets: Vec<Net>,
@@ -550,4 +556,18 @@ pub struct Saif {
     pub header: Header,
     /// The instances, libraries or declarations.
     pub content: Content,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Activity, Expr, Net, Port};
+
+    /// The memory bound of the reader is stated per entry: a net is this record plus its name.
+    #[test]
+    fn a_net_is_96_bytes_and_a_port_144_without_their_names() {
+        assert_eq!(std::mem::size_of::<Activity>(), 80);
+        assert_eq!(std::mem::size_of::<Net>(), 96);
+        assert_eq!(std::mem::size_of::<Port>(), 144);
+        assert_eq!(std::mem::size_of::<Expr>(), 32);
+    }
 }

@@ -6,24 +6,36 @@
 //!   white space, a parenthesis, a quote or an operator; a backslash takes the next character
 //!   into the word (I.2.9). Names are kept as spelled; [`crate::names`] decodes them.
 //! - The parser is recursive descent with two tokens of look-ahead. Instances nest to at most
-//!   [`MAX_INSTANCE_DEPTH`] and conditional expressions to [`MAX_EXPR_DEPTH`]; that bounds the
-//!   stack.
-//! - Memory is the model: its size follows the entries the bytes hold. No vector or map is
-//!   sized by a number read from the file; the only temporary is a sorted index of the entries
-//!   of one instance for the duplicate-name check.
+//!   [`MAX_INSTANCE_DEPTH`] and the parentheses and `!` of a conditional expression to
+//!   [`MAX_EXPR_DEPTH`]; that bounds the stack. A chain of one operator is one node with all
+//!   its operands (a `Vec`), so its length costs memory and no stack, in the parse and in the
+//!   drop.
+//! - Memory is the model, and the bound is a number per entry. The caller holds the input
+//!   bytes. The model adds, for every net, `size_of::<Net>()` = 96 bytes and its name (one
+//!   allocation of the name length, rounded up by the allocator), and for every port
+//!   `size_of::<Port>()` = 144 bytes and its name; an operand of a condition is a 32-byte
+//!   `Expr` and its name. A list is a `Vec` that doubles, so while it grows the old and the new
+//!   buffer exist together, at most 3 times the used size of the largest list of one instance
+//!   (a flat instance with all nets in one list is the worst case). The only other temporary is
+//!   the index of the duplicate-name check: 16 bytes per net or port of one instance, freed at
+//!   the end of the instance. No vector or map is sized by a number read from the file.
 //! - Errors that leave the stream readable (an unknown keyword, a bad number, a repeated
 //!   attribute) are collected, at most [`MAX_ERRORS`]; the others stop the read. The result is
 //!   an error as soon as one error is recorded.
-//! - The pass is serial: the text is one stream, and the work per entry is a few tens of
-//!   nanoseconds (the ignored measure test of the crate times it). The model is identical on
-//!   every run and machine; nothing is hashed.
+//! - The pass is serial: the text is one stream, a split at instance boundaries needs a
+//!   pre-scan that costs about as much as the lexing, and the measured cost per entry is on the
+//!   design page (the ignored measure test of the crate reproduces it). The serial part is the
+//!   whole read, and it grows with the file; the walk of the model by a caller is the part that
+//!   goes in parallel, by instance. The model is identical on every run and machine; nothing is
+//!   hashed.
 
 use sc_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     SAF0101, SAF0102, SAF0103, SAF0104, SAF0105, SAF0106, SAF0107, SAF0108, SAF0109, SAF0110,
     SAF0111, SAF0112, SAF0113, SAF0114, SAF0115, SAF0116, SAF0117, SAF0118, SAF0119, SAF0120,
-    SAF0121, SAF0122, SAF0123,
+    SAF0121, SAF0122, SAF0123, SAF0124, SAF0125, SAF0126, SAF0127, SAF0128, SAF0129, SAF0130,
+    SAF0131, SAF0132,
 };
 use crate::model::{
     Activity, Attr, Body, CondDirective, CondDirectiveDefault, CondDirectiveItem, CondItem,
@@ -305,6 +317,8 @@ struct HeaderBuilder {
     divider: Option<char>,
     timescale: Option<Timescale>,
     duration: Option<f64>,
+    /// The index in [`HEADER_KEYS`] of the latest item.
+    latest: Option<usize>,
 }
 
 /// Names that occur twice among the nets (or ports) of one instance.
@@ -315,11 +329,48 @@ struct Dups {
     pos: Option<Pos>,
 }
 
-/// A note that counts its cases and keeps the first position.
+/// A form outside the grammar that the reader accepts. Each has a note with its own code.
+#[derive(Clone, Copy)]
+enum Dev {
+    Example,
+    HeaderOrder,
+    InstanceOrder,
+    VirtualPorts,
+    Empty,
+    PortList,
+    Name,
+}
+
+const DEVS: usize = 7;
+
+/// The code and the text of the note of a [`Dev`], by its index.
+fn dev_info(i: usize) -> (Code, &'static str) {
+    match i {
+        0 => (
+            SAF0123,
+            "IOPATH in the form of the annex example (pins in their own parentheses)",
+        ),
+        1 => (
+            SAF0126,
+            "a header item that is not in the order of the annex",
+        ),
+        2 => (SAF0127, "a NET, PORT or LEAKAGE after a nested instance"),
+        3 => (SAF0128, "a VIRTUAL_INSTANCE with no PORT or more than one"),
+        4 => (SAF0129, "a NET, PORT or LEAKAGE construct with no entry"),
+        5 => (
+            SAF0130,
+            "a PORT declaration of a MODULE in the form of the annex example (a list of named ports)",
+        ),
+        _ => (SAF0131, "a name that is not an identifier by I.2.9"),
+    }
+}
+
+/// A note that counts its cases and keeps the first position and, for a name, the first text.
 #[derive(Default)]
 struct Counted {
     count: u64,
     first: Option<Pos>,
+    detail: Option<String>,
 }
 
 impl Counted {
@@ -327,6 +378,35 @@ impl Counted {
         self.count += 1;
         self.first.get_or_insert(pos);
     }
+}
+
+/// True for an identifier of I.2.9, spelled with its escapes: letters, digits and `_` (a
+/// backslash takes the next character), not starting with a digit, and an optional `[digits]`
+/// at the end.
+fn is_identifier(seg: &str) -> bool {
+    let mut chars = seg.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            '[' if i > 0 => {
+                let rest = &seg[i + 1..];
+                return rest.len() > 1
+                    && rest.ends_with(']')
+                    && rest[..rest.len() - 1].bytes().all(|b| b.is_ascii_digit());
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                if i == 0 && c.is_ascii_digit() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    !seg.is_empty()
 }
 
 struct Parser<'a> {
@@ -342,17 +422,20 @@ struct Parser<'a> {
     /// The position of the token read last.
     prev: Pos,
     dups: Dups,
-    example_form: Counted,
+    devs: [Counted; DEVS],
+    /// The divider of the header, `.` until the header is read.
+    divider: char,
 }
 
 /// Reads SAIF text of any of the three kinds of file.
 ///
-/// The notes and warnings of the read (`SAF0118` to `SAF0123`) come with the result, in the
-/// order of their position.
+/// The notes and warnings of the read (`SAF0118` to `SAF0123` and `SAF0126` to `SAF0132`) come
+/// with the result, in the order of their position.
 ///
 /// # Errors
 ///
-/// The errors found, at most [`MAX_ERRORS`], in input order (`SAF0101` to `SAF0117`). Each has a
+/// The errors found, at most [`MAX_ERRORS`], in input order (`SAF0101` to `SAF0117`, `SAF0124`
+/// and `SAF0125`). Each has a
 /// span; the message starts with the line.
 pub fn read(data: &[u8], file: &str) -> Result<(Saif, Vec<Diagnostic>), Vec<Diagnostic>> {
     let text = match std::str::from_utf8(data) {
@@ -393,7 +476,8 @@ pub fn read(data: &[u8], file: &str) -> Result<(Saif, Vec<Diagnostic>), Vec<Diag
             line: 1,
         },
         dups: Dups::default(),
-        example_form: Counted::default(),
+        devs: Default::default(),
+        divider: '.',
     };
     let parsed = p.file();
     match parsed {
@@ -460,24 +544,58 @@ impl<'a> Parser<'a> {
         if self.dups.count > 0 {
             let pos = self.dups.pos.unwrap_or(self.eof_pos());
             let names = self.dups.first.join(", ");
+            let n = self.dups.count;
             let msg = format!(
-                "{} names occur twice in one NET or PORT list of an instance (first: {names})",
-                self.dups.count
+                "{n} {} more than once in the NET or PORT lists of an instance (first: {names})",
+                if n == 1 { "name occurs" } else { "names occur" },
             );
             self.note_warning(pos, &msg);
         }
-        if let Some(pos) = self.example_form.first {
-            let msg = format!(
-                "{} of IOPATH in the form of the annex example (pins in their own parentheses)",
-                sc_api::coverage::times(self.example_form.count)
-            );
-            self.note(SAF0123, pos, &msg);
+        let found: Vec<(Code, Pos, String)> = self
+            .devs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let pos = c.first?;
+                let (code, what) = dev_info(i);
+                let first = c
+                    .detail
+                    .as_ref()
+                    .map_or_else(String::new, |d| format!(" (first: `{d}`)"));
+                let msg = format!("{} of {what}{first}", sc_api::coverage::times(c.count));
+                Some((code, pos, msg))
+            })
+            .collect();
+        for (code, pos, msg) in found {
+            self.note(code, pos, &msg);
         }
         let start = |d: &Diagnostic| match d.locations.first() {
             Some(Location::Span { start, .. }) => *start,
             _ => 0,
         };
         self.notes.sort_by_key(start);
+    }
+
+    fn dev(&mut self, d: Dev, pos: Pos) {
+        self.devs[d as usize].hit(pos);
+    }
+
+    /// A name that is kept as spelled; it is noted when it is no identifier of I.2.9. A
+    /// hierarchical name is split at the divider first, and every segment must be one.
+    fn name(&mut self, t: &Tok<'a>, hierarchical: bool) -> Box<str> {
+        let ok = if hierarchical {
+            crate::names::segments(t.text, self.divider).all(is_identifier)
+        } else {
+            is_identifier(t.text)
+        };
+        if !ok {
+            self.devs[Dev::Name as usize].hit(t.pos);
+            let d = &mut self.devs[Dev::Name as usize];
+            if d.detail.is_none() {
+                d.detail = Some(clip(t.text));
+            }
+        }
+        t.text.into()
     }
 
     fn note_warning(&mut self, pos: Pos, msg: &str) {
@@ -555,6 +673,34 @@ impl<'a> Parser<'a> {
         self.fail(SAF0103, t.pos, &msg)
     }
 
+    /// A word where the grammar allows another: SAF0109 for a keyword of Table I.1, SAF0108 for
+    /// any other word.
+    fn misplaced<T>(&mut self, w: &Tok<'a>, expected: &str) -> R<T> {
+        if is_keyword(w.text) {
+            let msg = format!("`{}` is not allowed here, expected {expected}", w.text);
+            self.fail(SAF0109, w.pos, &msg)
+        } else {
+            let msg = format!(
+                "`{}` is no keyword of the annex, expected {expected}",
+                clip(w.text)
+            );
+            self.fail(SAF0108, w.pos, &msg)
+        }
+    }
+
+    /// The token `t` stands where a keyword group or `)` is needed: a word, or a group that
+    /// starts with one, is misplaced; anything else is SAF0103.
+    fn unexpected_group<T>(&mut self, t: &Tok<'a>, expected: &str) -> R<T> {
+        match t.k {
+            K::Word => self.misplaced(t, expected),
+            K::Open => match self.peek(0)? {
+                Some(w) if w.k == K::Word => self.misplaced(&w, expected),
+                _ => self.unexpected(t, expected),
+            },
+            _ => self.unexpected(t, expected),
+        }
+    }
+
     fn want_close(&mut self, ctx: &str) -> R<()> {
         let t = self.need(ctx)?;
         if t.k == K::Close {
@@ -595,6 +741,7 @@ impl<'a> Parser<'a> {
                     self.unexpected(&w, "a keyword or a name after `(`")
                 }
             }
+            K::Word if is_keyword(t.text) => self.misplaced(&t, &format!("`(` or `)` in {ctx}")),
             _ => self.unexpected(&t, &format!("`(` or `)` in {ctx}")),
         }
     }
@@ -671,10 +818,10 @@ impl<'a> Parser<'a> {
                     if let Some(i) = HEADER_KEYS.iter().position(|k| *k == kw.text) {
                         if state.is_some() {
                             self.error(
-                                SAF0109,
+                                SAF0125,
                                 kw.pos,
                                 &format!(
-                                    "`{}` is a header item and cannot follow the instances",
+                                    "`{}` is a header item and cannot follow the content",
                                     kw.text
                                 ),
                             );
@@ -689,7 +836,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     if state.is_none() {
-                        let s = self.finish_header(&hb, kw.pos)?;
+                        let s = self.finish_header(&hb, kw.pos, Some(kw.text))?;
                         content = Some(match s.1 {
                             Kind::Backward => Content::Backward(Vec::new()),
                             Kind::LibraryForward => Content::Library(Vec::new()),
@@ -708,7 +855,7 @@ impl<'a> Parser<'a> {
         }
         let (header, kind) = match state {
             Some(s) => s,
-            None => self.finish_header(&hb, close)?,
+            None => self.finish_header(&hb, close, None)?,
         };
         let content = content.unwrap_or(match kind {
             Kind::Backward => Content::Backward(Vec::new()),
@@ -743,9 +890,12 @@ impl<'a> Parser<'a> {
                     Kind::RtlForward => "an RTL forward file",
                 };
                 self.error(
-                    SAF0109,
+                    SAF0124,
                     kw.pos,
-                    &format!("`{}` is not allowed in {place}", kw.text),
+                    &format!(
+                        "`{}` belongs to another kind of file and is not allowed in {place}",
+                        kw.text
+                    ),
                 );
                 self.skip_group(place)?;
             }
@@ -761,6 +911,12 @@ impl<'a> Parser<'a> {
                 kw.pos,
                 &format!("`{key}` occurs twice in the header"),
             );
+        }
+        if hb.seen[i].is_none() {
+            if hb.latest.is_some_and(|l| i < l) {
+                self.dev(Dev::HeaderOrder, kw.pos);
+            }
+            hb.latest = Some(hb.latest.map_or(i, |l| l.max(i)));
         }
         hb.seen[i].get_or_insert(kw.pos);
         match key {
@@ -849,10 +1005,14 @@ impl<'a> Parser<'a> {
         } else {
             (a.text, None)
         };
+        // A factor is a decimal number (I.2.4), so `010` is 10.
         let factor = match factor_text {
-            "1" => Some(1),
-            "10" => Some(10),
-            "100" => Some(100),
+            f if f.bytes().all(|b| b.is_ascii_digit()) => match f.trim_start_matches('0') {
+                "1" => Some(1),
+                "10" => Some(10),
+                "100" => Some(100),
+                _ => None,
+            },
             _ => None,
         };
         if factor.is_none() {
@@ -907,7 +1067,12 @@ impl<'a> Parser<'a> {
         clippy::too_many_lines,
         reason = "one check per header item and kind of file"
     )]
-    fn finish_header(&mut self, hb: &HeaderBuilder, at: Pos) -> R<(Header, Kind)> {
+    fn finish_header(
+        &mut self,
+        hb: &HeaderBuilder,
+        at: Pos,
+        first: Option<&str>,
+    ) -> R<(Header, Kind)> {
         let Some((version, lib_marker)) = hb.version.clone() else {
             return self.fail(SAF0105, at, "the header has no `SAIFVERSION`");
         };
@@ -941,6 +1106,16 @@ impl<'a> Parser<'a> {
         let kind = match (direction.as_str(), lib) {
             ("backward", false) => Kind::Backward,
             ("forward", true) => Kind::LibraryForward,
+            // The second string of SAIFVERSION is optional (I.4.3.1), so the first construct
+            // after the header decides.
+            ("forward", false) if first == Some("LIBRARY") => {
+                self.note(
+                    SAF0132,
+                    at,
+                    "the header has no `lib` marker and the first construct is a LIBRARY: the file is read as a library forward file",
+                );
+                Kind::LibraryForward
+            }
             ("forward", false) => Kind::RtlForward,
             ("backward", true) => {
                 self.error(
@@ -1028,9 +1203,10 @@ impl<'a> Parser<'a> {
             program_name: hb.info[3].clone(),
             program_version: hb.info[4].clone(),
             divider: hb.divider.unwrap_or('.'),
-            timescale: hb.timescale.unwrap_or(Timescale::DEFAULT),
+            timescale: (kind == Kind::Backward).then(|| hb.timescale.unwrap_or(Timescale::DEFAULT)),
             duration: hb.duration,
         };
+        self.divider = header.divider;
         Ok((header, kind))
     }
 
@@ -1082,15 +1258,28 @@ impl<'a> Parser<'a> {
             }
         };
         start_pos.end = path_tok.pos.end;
-        inst.path = path_tok.text.into();
+        inst.path = self.name(&path_tok, true);
+        let mut seen_child = false;
+        let mut port_specs = 0usize;
         loop {
             match self.item(ctx)? {
                 Item::Close => break,
                 Item::Group(kw) => match kw.text {
-                    "NET" if !virtual_ => self.net_spec(&mut inst)?,
-                    "PORT" => self.port_spec(&mut inst)?,
-                    "LEAKAGE" if !virtual_ => self.leakage_spec(&mut inst)?,
+                    "NET" | "PORT" | "LEAKAGE" if !virtual_ || kw.text == "PORT" => {
+                        if seen_child {
+                            self.dev(Dev::InstanceOrder, kw.pos);
+                        }
+                        match kw.text {
+                            "NET" => self.net_spec(&mut inst, kw.pos)?,
+                            "PORT" => {
+                                port_specs += 1;
+                                self.port_spec(&mut inst, kw.pos)?;
+                            }
+                            _ => self.leakage_spec(&mut inst, kw.pos)?,
+                        }
+                    }
                     "INSTANCE" | "VIRTUAL_INSTANCE" if !virtual_ => {
+                        seen_child = true;
                         let c = self.instance(depth + 1, kw.text == "VIRTUAL_INSTANCE")?;
                         inst.children.push(c);
                     }
@@ -1105,16 +1294,32 @@ impl<'a> Parser<'a> {
                 },
             }
         }
+        if virtual_ && port_specs != 1 {
+            self.dev(Dev::VirtualPorts, start_pos);
+        }
         self.check_dups(&inst, start_pos);
         Ok(inst)
     }
 
+    /// Names that occur more than once in the nets, or in the ports, of one instance. Two
+    /// names are one identifier when they have the same escapes removed (I.2.9): `a\[3\]` and
+    /// `a[3]`. The index is 16 bytes per entry of this instance and nothing is allocated per
+    /// name.
     fn check_dups(&mut self, inst: &Instance, pos: Pos) {
+        fn cmp_names(a: &str, b: &str) -> std::cmp::Ordering {
+            if a.contains('\\') || b.contains('\\') {
+                crate::names::decode_chars(a).cmp(crate::names::decode_chars(b))
+            } else {
+                a.cmp(b)
+            }
+        }
         fn dup_names(mut names: Vec<&str>) -> Vec<&str> {
-            names.sort_unstable();
+            names.sort_unstable_by(|a, b| cmp_names(a, b));
             let mut out: Vec<&str> = Vec::new();
             for w in names.windows(2) {
-                if w[0] == w[1] && out.last() != Some(&w[0]) {
+                if cmp_names(w[0], w[1]).is_eq()
+                    && out.last().is_none_or(|l| cmp_names(l, w[0]).is_ne())
+                {
                     out.push(w[0]);
                 }
             }
@@ -1153,11 +1358,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn net_spec(&mut self, inst: &mut Instance) -> R<()> {
+    fn net_spec(&mut self, inst: &mut Instance, at: Pos) -> R<()> {
+        let mut any = false;
         loop {
             match self.item("NET")? {
-                Item::Close => return Ok(()),
+                Item::Close => {
+                    if !any {
+                        self.dev(Dev::Empty, at);
+                    }
+                    return Ok(());
+                }
                 Item::Group(name) => {
+                    any = true;
                     let mut act = Activity::default();
                     loop {
                         match self.item("a net entry")? {
@@ -1168,8 +1380,9 @@ impl<'a> Parser<'a> {
                             Item::Group(kw) => self.unknown_group(&kw, "a net entry")?,
                         }
                     }
+                    let name = self.name(&name, false);
                     inst.nets.push(Net {
-                        name: name.text.into(),
+                        name,
                         activity: act,
                     });
                 }
@@ -1177,13 +1390,20 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn port_spec(&mut self, inst: &mut Instance) -> R<()> {
+    fn port_spec(&mut self, inst: &mut Instance, at: Pos) -> R<()> {
+        let mut any = false;
         loop {
             match self.item("PORT")? {
-                Item::Close => return Ok(()),
+                Item::Close => {
+                    if !any {
+                        self.dev(Dev::Empty, at);
+                    }
+                    return Ok(());
+                }
                 Item::Group(name) => {
+                    any = true;
                     let mut port = Port {
-                        name: name.text.into(),
+                        name: self.name(&name, false),
                         activity: Activity::default(),
                         cond: Vec::new(),
                         paths: Vec::new(),
@@ -1220,34 +1440,46 @@ impl<'a> Parser<'a> {
 
     // ---- expressions ----
 
+    // The binary operators build one node per chain, never a tree that is as deep as the
+    // chain is long (a left-deep tree would overflow the stack when it is dropped).
+
     fn expr(&mut self, depth: usize) -> R<Expr> {
-        let mut l = self.xor(depth)?;
+        let first = self.xor(depth)?;
+        if !self.peek_op(b'|')? {
+            return Ok(first);
+        }
+        let mut v = vec![first];
         while self.peek_op(b'|')? {
             self.next()?;
-            let r = self.xor(depth)?;
-            l = Expr::Or(Box::new(l), Box::new(r));
+            v.push(self.xor(depth)?);
         }
-        Ok(l)
+        Ok(Expr::Or(v))
     }
 
     fn xor(&mut self, depth: usize) -> R<Expr> {
-        let mut l = self.and(depth)?;
+        let first = self.and(depth)?;
+        if !self.peek_op(b'^')? {
+            return Ok(first);
+        }
+        let mut v = vec![first];
         while self.peek_op(b'^')? {
             self.next()?;
-            let r = self.and(depth)?;
-            l = Expr::Xor(Box::new(l), Box::new(r));
+            v.push(self.and(depth)?);
         }
-        Ok(l)
+        Ok(Expr::Xor(v))
     }
 
     fn and(&mut self, depth: usize) -> R<Expr> {
-        let mut l = self.unary(depth)?;
+        let first = self.unary(depth)?;
+        if !self.peek_op(b'*')? {
+            return Ok(first);
+        }
+        let mut v = vec![first];
         while self.peek_op(b'*')? {
             self.next()?;
-            let r = self.unary(depth)?;
-            l = Expr::And(Box::new(l), Box::new(r));
+            v.push(self.unary(depth)?);
         }
-        Ok(l)
+        Ok(Expr::And(v))
     }
 
     fn peek_op(&mut self, op: u8) -> R<bool> {
@@ -1272,7 +1504,7 @@ impl<'a> Parser<'a> {
                 self.want_close("a parenthesised condition")?;
                 Ok(e)
             }
-            K::Word => Ok(Expr::Port(t.text.into())),
+            K::Word => Ok(Expr::Port(self.name(&t, false))),
             _ => self.unexpected(&t, "a pin name, `!` or `(` in a condition"),
         }
     }
@@ -1290,11 +1522,7 @@ impl<'a> Parser<'a> {
                 self.want_close("a toggle attribute")?;
                 Ok(Toggle { attr: a, value })
             }
-            _ => self.fail(
-                SAF0103,
-                kw.pos,
-                &format!("found `{}`, expected TC, TG, IG or IK", clip(kw.text)),
-            ),
+            _ => self.misplaced(kw, "TC, TG, IG or IK"),
         }
     }
 
@@ -1333,7 +1561,7 @@ impl<'a> Parser<'a> {
                 if let Some(ports) = dangling {
                     // The form of the annex example: `(IOPATH B) (TC 2)`.
                     let toggle = self.toggle_group()?;
-                    self.example_form.hit(kw.pos);
+                    self.dev(Dev::Example, kw.pos);
                     pd.items.push(PathItem { ports, toggle });
                 }
                 Ok(Body::Path(pd))
@@ -1349,6 +1577,7 @@ impl<'a> Parser<'a> {
     fn cond_group(&mut self) -> R<CondToggles> {
         let mut items = Vec::new();
         let mut defaults: Vec<DefaultItem> = Vec::new();
+        let mut default_pos: Vec<Pos> = Vec::new();
         let mut in_default = false;
         loop {
             if in_default {
@@ -1365,29 +1594,39 @@ impl<'a> Parser<'a> {
             match (t.k, t.text) {
                 (K::Close, _) => break,
                 (K::Word, "COND") if !in_default => {}
-                (K::Word, "COND_DEFAULT") => in_default = true,
-                _ => return self.unexpected(&t, "`COND`, `COND_DEFAULT` or `)`"),
+                (K::Word, "COND_DEFAULT") => {
+                    in_default = true;
+                    default_pos.push(t.pos);
+                }
+                _ => {
+                    let expected = if in_default {
+                        "`COND_DEFAULT` or `)`: a `COND` cannot follow a `COND_DEFAULT`"
+                    } else {
+                        "`COND`, `COND_DEFAULT` or `)`"
+                    };
+                    return self.unexpected_group(&t, expected);
+                }
             }
         }
-        self.check_defaults(&defaults.iter().map(|d| d.edge).collect::<Vec<_>>());
+        self.check_defaults(&defaults, &default_pos);
         Ok(CondToggles { items, defaults })
     }
 
-    fn check_defaults(&mut self, edges: &[Option<Edge>]) {
-        let ok = match edges {
-            [] | [_] => true,
-            [Some(a), Some(b)] => a != b,
-            _ => false,
+    /// The rule of I.3.7 and I.3.9, reported at the first `COND_DEFAULT` that breaks it.
+    fn check_defaults(&mut self, defaults: &[DefaultItem], at: &[Pos]) {
+        let bad = match defaults {
+            [] | [_] => None,
+            [
+                DefaultItem { edge: Some(a), .. },
+                DefaultItem { edge: Some(b), .. },
+            ] if a != b => None,
+            [_, _] => Some(1),
+            _ => Some(2),
         };
-        if !ok {
-            let pos = Pos {
-                start: self.lx.pos,
-                end: self.lx.pos,
-                line: self.lx.line,
-            };
+        if let Some(pos) = bad.and_then(|i| at.get(i)) {
             self.error(
                 SAF0114,
-                pos,
+                *pos,
                 "the COND_DEFAULT items are not one without an edge, or up to two with different edges",
             );
         }
@@ -1404,7 +1643,7 @@ impl<'a> Parser<'a> {
                 if t.k != K::Word {
                     break;
                 }
-                ports.push(t.text.into());
+                ports.push(self.name(&t, false));
                 self.next()?;
             }
             let t = self.need("IOPATH")?;
@@ -1448,6 +1687,9 @@ impl<'a> Parser<'a> {
             self.next()?;
             self.next()?;
             let v = self.need("a timing attribute")?;
+            if v.k == K::Close {
+                return self.unexpected(&v, &format!("the value of {}", b.text));
+            }
             let val = self.number(&v);
             self.want_close("a timing attribute")?;
             let slot = if b.text == "T1" { &mut t1 } else { &mut t0 };
@@ -1461,11 +1703,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn leakage_spec(&mut self, inst: &mut Instance) -> R<()> {
+    fn leakage_spec(&mut self, inst: &mut Instance, at: Pos) -> R<()> {
+        let mut any = false;
         loop {
             match self.item("LEAKAGE")? {
-                Item::Close => return Ok(()),
+                Item::Close => {
+                    if !any {
+                        self.dev(Dev::Empty, at);
+                    }
+                    return Ok(());
+                }
                 Item::Group(kw) if kw.text == "COND" => {
+                    any = true;
                     let mut items = Vec::new();
                     let mut default = None;
                     loop {
@@ -1481,7 +1730,9 @@ impl<'a> Parser<'a> {
                                 self.want_close("a COND construct")?;
                                 break;
                             }
-                            _ => return self.unexpected(&t, "`COND`, `COND_DEFAULT` or `)`"),
+                            _ => {
+                                return self.unexpected_group(&t, "`COND`, `COND_DEFAULT` or `)`");
+                            }
                         }
                     }
                     inst.leakage.push(StateTiming { items, default });
@@ -1520,14 +1771,14 @@ impl<'a> Parser<'a> {
     fn module(&mut self) -> R<Module> {
         let name = self.want_word("MODULE", "the module name")?;
         let mut m = Module {
-            name: name.text.into(),
+            name: self.name(&name, false),
             ports: Vec::new(),
             leakage: Vec::new(),
         };
         loop {
             match self.item("MODULE")? {
                 Item::Close => return Ok(m),
-                Item::Group(kw) if kw.text == "PORT" => self.port_decls(&mut m)?,
+                Item::Group(kw) if kw.text == "PORT" => self.port_decls(&mut m, kw.pos)?,
                 Item::Group(kw) if kw.text == "LEAKAGE" => loop {
                     match self.item("LEAKAGE")? {
                         Item::Close => break,
@@ -1557,7 +1808,7 @@ impl<'a> Parser<'a> {
                     self.want_close("a COND directive")?;
                     break;
                 }
-                _ => return self.unexpected(&t, "`COND`, `COND_DEFAULT` or `)`"),
+                _ => return self.unexpected_group(&t, "`COND`, `COND_DEFAULT` or `)`"),
             }
         }
         Ok(TimingDirective { conds, default })
@@ -1565,25 +1816,35 @@ impl<'a> Parser<'a> {
 
     /// After `(PORT` of a module: the single-name form of the grammar (`(PORT A (COND ...))`)
     /// or the list form of the annex example (`(PORT (A (COND ...)) (B ...))`).
-    fn port_decls(&mut self, m: &mut Module) -> R<()> {
+    fn port_decls(&mut self, m: &mut Module, at: Pos) -> R<()> {
         if let Some(t) = self.peek(0)?
             && t.k == K::Word
         {
             self.next()?;
             let directives = self.port_directives()?;
             m.ports.push(PortDecl {
-                name: t.text.into(),
+                name: self.name(&t, false),
                 directives,
             });
             return Ok(());
         }
+        let mut any = false;
         loop {
             match self.item("PORT")? {
-                Item::Close => return Ok(()),
+                Item::Close => {
+                    if !any {
+                        self.dev(Dev::Empty, at);
+                    }
+                    return Ok(());
+                }
                 Item::Group(name) => {
+                    if !any {
+                        self.dev(Dev::PortList, name.pos);
+                    }
+                    any = true;
                     let directives = self.port_directives()?;
                     m.ports.push(PortDecl {
-                        name: name.text.into(),
+                        name: self.name(&name, false),
                         directives,
                     });
                 }
@@ -1652,7 +1913,14 @@ impl<'a> Parser<'a> {
                 (K::Close, _) => break,
                 (K::Word, "COND") if !in_default => {}
                 (K::Word, "COND_DEFAULT") if !in_default => in_default = true,
-                _ => return self.unexpected(&t, "`COND`, `COND_DEFAULT` or `)`"),
+                _ => {
+                    let expected = if in_default {
+                        "`)`: nothing follows a `COND_DEFAULT` of a directive"
+                    } else {
+                        "`COND`, `COND_DEFAULT` or `)`"
+                    };
+                    return self.unexpected_group(&t, expected);
+                }
             }
         }
         Ok(CondDirective { items, default })
@@ -1662,32 +1930,36 @@ impl<'a> Parser<'a> {
     fn path_directive(&mut self) -> R<PathDirective> {
         let mut items: Vec<Vec<Box<str>>> = Vec::new();
         let mut cur: Vec<Box<str>> = Vec::new();
-        let mut default = false;
-        let mut want_pins = true;
         loop {
             let t = self.need("an IOPATH directive")?;
             match (t.k, t.text) {
                 (K::Word, "IOPATH" | "IOPATH_DEFAULT") | (K::Close, _) => {
                     if cur.is_empty() {
-                        if want_pins {
-                            return self.unexpected(&t, "a pin name after IOPATH");
-                        }
-                    } else {
-                        items.push(std::mem::take(&mut cur));
+                        return self.unexpected(&t, "a pin name after IOPATH");
                     }
+                    items.push(std::mem::take(&mut cur));
                     match t.text {
-                        "IOPATH" => want_pins = true,
+                        "IOPATH" => {}
                         "IOPATH_DEFAULT" => {
-                            default = true;
-                            want_pins = false;
+                            // Syntax 35: `[IOPATH_DEFAULT]` is last.
+                            let c = self.need("IOPATH_DEFAULT")?;
+                            if c.k != K::Close {
+                                return self.unexpected(&c, "`)` after IOPATH_DEFAULT");
+                            }
+                            return Ok(PathDirective {
+                                items,
+                                default: true,
+                            });
                         }
-                        _ => return Ok(PathDirective { items, default }),
+                        _ => {
+                            return Ok(PathDirective {
+                                items,
+                                default: false,
+                            });
+                        }
                     }
                 }
-                (K::Word, w) => {
-                    cur.push(w.into());
-                    want_pins = false;
-                }
+                (K::Word, _) => cur.push(self.name(&t, false)),
                 _ => return self.unexpected(&t, "a pin name, `IOPATH`, `IOPATH_DEFAULT` or `)`"),
             }
         }
@@ -1715,7 +1987,7 @@ impl<'a> Parser<'a> {
         };
         let mut inst = RtlInstance {
             design,
-            name: name.text.into(),
+            name: self.name(&name, true),
             ports: Vec::new(),
             nets: Vec::new(),
             children: Vec::new(),
@@ -1751,9 +2023,11 @@ impl<'a> Parser<'a> {
                         }
                         _ => return self.unexpected(&t, "`)` after the mapped name"),
                     }
+                    let rtl_name = self.name(&rtl, true);
+                    let mapped_name = self.name(&mapped, true);
                     out.push(Mapping {
-                        rtl_name: rtl.text.into(),
-                        mapped_name: mapped.text.into(),
+                        rtl_name,
+                        mapped_name,
                         virtual_type,
                     });
                 }

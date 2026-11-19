@@ -1,23 +1,23 @@
 # SAIF inventory: the constructs of Annex I of IEEE Std 1801-2018, one per line, tab separated.
 # name: a keyword or operator of the annex, or the name the construct table gives a form of the grammar.
 # context: the enclosing construct (sc_saif::CONSTRUCTS).
-# version: ieee1801-2018.
-# reference: clause, syntax box and printed page of the annex.
+# version: ieee1801-2018, or extra for a form that the grammar does not have and the reader accepts with a note.
+# reference: clause, the syntax boxes that hold the keyword and the printed page of each box (the page where the box stands); for an extra row, the reason.
 # note: empty.
 name	context	version	reference	note
 SAIFILE	file	ieee1801-2018	I.3.2, Syntax 1, p. 518; I.4.2, Syntax 23, p. 534; I.5.2.1, Syntax 39, p. 542	
-SAIFVERSION	header	ieee1801-2018	I.3.3.2, Syntax 3, p. 518; I.4.3.1, Syntax 25, p. 535	
+SAIFVERSION	header	ieee1801-2018	I.3.3.2, Syntax 3, p. 519; I.4.3.1, Syntax 25, p. 535	
 DIRECTION	header	ieee1801-2018	I.3.3.3, Syntax 4, p. 519	
 DESIGN	header	ieee1801-2018	I.3.3.4, Syntax 5, p. 519	
 DATE	header	ieee1801-2018	I.3.3.5, Syntax 6, p. 519	
-VENDOR	header	ieee1801-2018	I.3.3.6, Syntax 7, p. 519	
+VENDOR	header	ieee1801-2018	I.3.3.6, Syntax 7, p. 520	
 PROGRAM_NAME	header	ieee1801-2018	I.3.3.7, Syntax 8, p. 520	
 PROGRAM_VERSION	header	ieee1801-2018	I.3.3.8, Syntax 9, p. 520	
 DIVIDER	header	ieee1801-2018	I.3.3.9, Syntax 10, p. 520	
 TIMESCALE	header	ieee1801-2018	I.3.3.10, Syntax 11, p. 521	
 DURATION	header	ieee1801-2018	I.3.3.11, Syntax 12, p. 521	
-TIMESCALE	forward header	ieee1801-2018	I.4.3, Syntax 24, p. 534; I.5.2.2, Syntax 40, p. 542	
-DURATION	forward header	ieee1801-2018	I.4.3, Syntax 24, p. 534; I.5.2.2, Syntax 40, p. 542	
+TIMESCALE	forward header	ieee1801-2018	I.4.3, Syntax 24, p. 535; I.5.2.2, Syntax 40, p. 542	
+DURATION	forward header	ieee1801-2018	I.4.3, Syntax 24, p. 535; I.5.2.2, Syntax 40, p. 542	
 s	TIMESCALE	ieee1801-2018	I.3.3.10, Syntax 11, p. 521	
 ms	TIMESCALE	ieee1801-2018	I.3.3.10, Syntax 11, p. 521	
 us	TIMESCALE	ieee1801-2018	I.3.3.10, Syntax 11, p. 521	
@@ -29,10 +29,10 @@ VIRTUAL_INSTANCE	backward info	ieee1801-2018	I.3.11, Syntax 22, p. 533
 LIBRARY	backward info	ieee1801-2018	I.4.9, Syntax 38, p. 541	
 LIBRARY	library info	ieee1801-2018	I.4.9, Syntax 38, p. 541	
 INSTANCE	library info	ieee1801-2018	I.3.11, Syntax 22, p. 533; I.5.4, Syntax 50, p. 546	
-VIRTUAL_INSTANCE	library info	ieee1801-2018	I.3.11, Syntax 22, p. 533; I.5.4, Syntax 50, p. 546	
+VIRTUAL_INSTANCE	library info	ieee1801-2018	I.3.11, Syntax 22, p. 533	
 INSTANCE	RTL info	ieee1801-2018	I.5.4, Syntax 50, p. 546	
-LIBRARY	RTL info	ieee1801-2018	I.4.9, Syntax 38, p. 541; I.3.11, Syntax 22, p. 533	
-VIRTUAL_INSTANCE	RTL info	ieee1801-2018	I.4.9, Syntax 38, p. 541; I.3.11, Syntax 22, p. 533	
+LIBRARY	RTL info	ieee1801-2018	I.4.9, Syntax 38, p. 541	
+VIRTUAL_INSTANCE	RTL info	ieee1801-2018	I.3.11, Syntax 22, p. 533	
 NET	backward instance	ieee1801-2018	I.3.10.2, Syntax 19, p. 531	
 PORT	backward instance	ieee1801-2018	I.3.10.3, Syntax 20, p. 532	
 LEAKAGE	backward instance	ieee1801-2018	I.3.10.4, Syntax 21, p. 533	
@@ -43,49 +43,49 @@ NET	virtual instance	ieee1801-2018	I.3.11, Syntax 22, p. 533
 LEAKAGE	virtual instance	ieee1801-2018	I.3.11, Syntax 22, p. 533	
 INSTANCE	virtual instance	ieee1801-2018	I.3.11, Syntax 22, p. 533	
 VIRTUAL_INSTANCE	virtual instance	ieee1801-2018	I.3.11, Syntax 22, p. 533	
-T0	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-T1	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-TX	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-TZ	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-TB	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-TC	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-TG	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-IG	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
-IK	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.2, Syntax 19, p. 531	
+T0	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+T1	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TX	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TZ	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TB	NET	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TC	NET	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+TG	NET	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IG	NET	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IK	NET	ieee1801-2018	I.3.5, Syntax 14, p. 522	
 COND	NET	ieee1801-2018	I.3.10.2, Syntax 19, p. 531	
 IOPATH	NET	ieee1801-2018	I.3.10.2, Syntax 19, p. 531	
-T0	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-T1	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-TX	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-TZ	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-TB	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-TC	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-TG	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-IG	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
-IK	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522; I.3.5, Syntax 14, p. 522; I.3.10.3, Syntax 20, p. 532	
+T0	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+T1	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TX	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TZ	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TB	PORT	ieee1801-2018	I.3.4, Syntax 13, p. 522	
+TC	PORT	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+TG	PORT	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IG	PORT	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IK	PORT	ieee1801-2018	I.3.5, Syntax 14, p. 522	
 COND	PORT	ieee1801-2018	I.3.7, Syntax 16, p. 528; I.3.9, Syntax 18, p. 530	
-IOPATH	PORT	ieee1801-2018	I.3.8, Syntax 17, p. 529	
+IOPATH	PORT	ieee1801-2018	I.3.8, Syntax 17, p. 530	
 COND_DEFAULT	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
 RISE	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
 FALL	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
 IOPATH	COND	ieee1801-2018	I.3.9, Syntax 18, p. 530; I.3.10.3, p. 532	
-TC	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
-TG	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
-IG	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
-IK	COND	ieee1801-2018	I.3.7, Syntax 16, p. 528	
-IOPATH_DEFAULT	IOPATH	ieee1801-2018	I.3.8, Syntax 17, p. 529	
-TC	IOPATH	ieee1801-2018	I.3.8, Syntax 17, p. 529	
-TG	IOPATH	ieee1801-2018	I.3.8, Syntax 17, p. 529	
-IG	IOPATH	ieee1801-2018	I.3.8, Syntax 17, p. 529	
-IK	IOPATH	ieee1801-2018	I.3.8, Syntax 17, p. 529	
+TC	COND	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+TG	COND	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IG	COND	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IK	COND	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IOPATH_DEFAULT	IOPATH	ieee1801-2018	I.3.8, Syntax 17, p. 530	
+TC	IOPATH	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+TG	IOPATH	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IG	IOPATH	ieee1801-2018	I.3.5, Syntax 14, p. 522	
+IK	IOPATH	ieee1801-2018	I.3.5, Syntax 14, p. 522	
 !	cond_expr	ieee1801-2018	I.2.7, p. 516; I.3.6, Syntax 15, p. 526	
 *	cond_expr	ieee1801-2018	I.2.7, p. 516; I.3.6, Syntax 15, p. 526	
 ^	cond_expr	ieee1801-2018	I.2.7, p. 516; I.3.6, Syntax 15, p. 526	
 |	cond_expr	ieee1801-2018	I.2.7, p. 516; I.3.6, Syntax 15, p. 526	
 parentheses	cond_expr	ieee1801-2018	I.3.6, Syntax 15, p. 526	
 port name	cond_expr	ieee1801-2018	I.3.6, Syntax 15, p. 526	
-COND	LEAKAGE	ieee1801-2018	I.3.6, Syntax 15, p. 526; I.3.10.4, Syntax 21, p. 533	
-COND_DEFAULT	LEAKAGE	ieee1801-2018	I.3.6, Syntax 15, p. 526; I.3.10.4, Syntax 21, p. 533	
+COND	LEAKAGE	ieee1801-2018	I.3.6, Syntax 15, p. 526	
+COND_DEFAULT	LEAKAGE	ieee1801-2018	I.3.6, Syntax 15, p. 526	
 T1	LEAKAGE	ieee1801-2018	I.3.6, Syntax 15, p. 526	
 T0	LEAKAGE	ieee1801-2018	I.3.6, Syntax 15, p. 526	
 MODULE	LIBRARY	ieee1801-2018	I.4.8, Syntax 37, p. 540	
@@ -93,14 +93,14 @@ PORT	MODULE	ieee1801-2018	I.4.8, Syntax 37, p. 540
 LEAKAGE	MODULE	ieee1801-2018	I.4.8, Syntax 37, p. 540	
 single port name form	PORT declaration	ieee1801-2018	I.4.8, Syntax 37, p. 540	
 list of ports form	PORT declaration	ieee1801-2018	I.4.8, examples, p. 541	
-COND	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 539	
-IOPATH	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 539	
+COND	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 540	
+IOPATH	PORT declaration	ieee1801-2018	I.4.5, Syntax 34, p. 538; I.4.6, Syntax 35, p. 539; I.4.7, Syntax 36, p. 540	
 COND_DEFAULT	COND directive	ieee1801-2018	I.4.5, Syntax 34, p. 538	
 RISE_FALL	COND directive	ieee1801-2018	I.4.5, Syntax 34, p. 538	
-IOPATH	COND directive	ieee1801-2018	I.4.7, Syntax 36, p. 539	
+IOPATH	COND directive	ieee1801-2018	I.4.7, Syntax 36, p. 540	
 IOPATH_DEFAULT	IOPATH directive	ieee1801-2018	I.4.6, Syntax 35, p. 539	
-COND	LEAKAGE declaration	ieee1801-2018	I.4.4, Syntax 33, p. 537	
-COND_DEFAULT	LEAKAGE declaration	ieee1801-2018	I.4.4, Syntax 33, p. 537	
+COND	LEAKAGE declaration	ieee1801-2018	I.4.4, Syntax 33, p. 538	
+COND_DEFAULT	LEAKAGE declaration	ieee1801-2018	I.4.4, Syntax 33, p. 538	
 PORT	RTL instance	ieee1801-2018	I.5.3, Syntax 49, p. 545	
 NET	RTL instance	ieee1801-2018	I.5.3, Syntax 49, p. 545	
 INSTANCE	RTL instance	ieee1801-2018	I.5.4, Syntax 50, p. 546	
@@ -111,3 +111,9 @@ string	lexical	ieee1801-2018	I.2.5, p. 515
 escaped character	lexical	ieee1801-2018	I.2.9, p. 516	
 hierarchical separator	lexical	ieee1801-2018	I.2.8, p. 516	
 bus bit	lexical	ieee1801-2018	I.2.9, p. 516	
+items in another order	header	extra	reader leniency: the items of Syntaxes 2, 24 and 40 in any order, noted (SAF0126)	
+NET, PORT or LEAKAGE after an instance	backward instance	extra	reader leniency: Syntax 22 puts the specifications before the nested instances, noted (SAF0127)	
+NET, PORT or LEAKAGE without an entry	backward instance	extra	reader leniency: Syntaxes 19, 20 and 21 need an entry, noted (SAF0129)	
+no PORT or several PORT	virtual instance	extra	reader leniency: Syntax 22 has exactly one PORT, noted (SAF0128)	
+PORT without a name	PORT declaration	extra	reader leniency: Syntax 37 needs a port name, noted (SAF0129)	
+name that is no identifier	lexical	extra	reader leniency: I.2.9 defines identifiers, names are kept as spelled, noted (SAF0131)	

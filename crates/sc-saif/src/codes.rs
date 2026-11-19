@@ -48,6 +48,24 @@ pub const SAF0121: Code = Code::note("SAF0121");
 pub const SAF0122: Code = Code::note("SAF0122");
 /// SAIF IOPATH in the form of the annex example.
 pub const SAF0123: Code = Code::note("SAF0123");
+/// SAIF construct of another kind of file.
+pub const SAF0124: Code = Code::error("SAF0124");
+/// SAIF header item after the content.
+pub const SAF0125: Code = Code::error("SAF0125");
+/// SAIF header items not in the order of the annex.
+pub const SAF0126: Code = Code::note("SAF0126");
+/// SAIF instance items not in the order of the annex.
+pub const SAF0127: Code = Code::note("SAF0127");
+/// SAIF virtual instance without exactly one PORT.
+pub const SAF0128: Code = Code::note("SAF0128");
+/// SAIF construct without an entry.
+pub const SAF0129: Code = Code::note("SAF0129");
+/// SAIF port declaration in the form of the annex example.
+pub const SAF0130: Code = Code::note("SAF0130");
+/// SAIF name is not an identifier.
+pub const SAF0131: Code = Code::note("SAF0131");
+/// SAIF library forward file without the `lib` marker.
+pub const SAF0132: Code = Code::note("SAF0132");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -89,12 +107,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAF0108,
         summary: "SAIF keyword unknown",
-        explanation: "A word in the place of a keyword that is no keyword of the annex (Table I.1) or no keyword of that place. The reader skips the construct to its closing parenthesis and goes on to find more errors. Escape the first character of an identifier that looks like a keyword. Severity: error.",
+        explanation: "A word in the place of a keyword that is no keyword of the annex (Table I.1). The reader skips the construct to its closing parenthesis, where it can, and goes on to find more errors. Escape the first character of an identifier that looks like a keyword. Severity: error.",
     },
     CodeInfo {
         code: SAF0109,
         summary: "SAIF keyword not allowed here",
-        explanation: "A keyword of the annex at a place where the grammar of this kind of file does not allow it: a `LIBRARY` in a backward file, an `INSTANCE` in a library forward file, a `COND` in a `NET`, a header item after the first instance, or a `TIMESCALE` in a forward file. The message names the keyword and the place. Severity: error.",
+        explanation: "A keyword of the annex (Table I.1) at a place where the grammar does not allow it, for example a `COND` in a `NET`, a `NET` in a `VIRTUAL_INSTANCE`, a `T0` in the toggle attribute of a `COND`, or a `TIMESCALE` in a forward header. The message names the keyword and the place. A keyword that belongs to another kind of file is SAF0124, and a header item after the content is SAF0125. Severity: error.",
     },
     CodeInfo {
         code: SAF0110,
@@ -114,7 +132,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAF0113,
         summary: "SAIF attribute twice in one entry",
-        explanation: "A net or port has the same simple attribute twice, for example two `T1`. The reader does not choose between the values. Remove one. Severity: error.",
+        explanation: "One set of attributes has the same attribute twice: a net or port with two `T1`, or a leakage item with two `T1` or two `T0`. The reader does not choose between the values. Remove one. Severity: error.",
     },
     CodeInfo {
         code: SAF0114,
@@ -124,7 +142,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAF0115,
         summary: "SAIF nesting too deep",
-        explanation: "Instances, or the parentheses and `!` of a conditional expression, nest deeper than the limit of the reader (256 for instances, 128 for expressions). The limit keeps the stack bounded. The message gives the limit. Severity: error.",
+        explanation: "Instances, or the parentheses and `!` of a conditional expression, nest deeper than the limit of the reader (256 for instances, 128 for expressions). The limit keeps the stack bounded; a long chain of one operator is no nesting. The message gives the limit. Severity: error.",
     },
     CodeInfo {
         code: SAF0116,
@@ -166,6 +184,51 @@ pub const CODES: &[CodeInfo] = &[
         summary: "SAIF IOPATH in the form of the annex example",
         explanation: "An `IOPATH` group of a state- and path-dependent item has the pins in its own parentheses and the toggle attribute after it: `COND A (RISE) (IOPATH B) (TC 2)`. The annex example of I.3.10.3 writes it so; the grammar of I.3.9 puts the attribute inside: `(IOPATH B (TC 2))`. The reader reads both and gives the same model. Severity: note.",
     },
+    CodeInfo {
+        code: SAF0124,
+        summary: "SAIF construct of another kind of file",
+        explanation: "A top-level construct that belongs to another kind of file than the header says: a `LIBRARY` in a backward file or after an `INSTANCE` of a forward file, an `INSTANCE` or `VIRTUAL_INSTANCE` in a library forward file, or a `VIRTUAL_INSTANCE` in an RTL forward file. The kind comes from `SAIFVERSION` and `DIRECTION`, and for a forward file without a `lib` marker from the first construct after the header (SAF0132), so the header or the construct is the one to fix. Severity: error.",
+    },
+    CodeInfo {
+        code: SAF0125,
+        summary: "SAIF header item after the content",
+        explanation: "A header construct such as `DATE` or `DURATION` follows the first `INSTANCE`, `VIRTUAL_INSTANCE` or `LIBRARY`. The header comes first. Move the item before the content. Severity: error.",
+    },
+    CodeInfo {
+        code: SAF0126,
+        summary: "SAIF header items not in the order of the annex",
+        explanation: "Header items before the content are not in the order of Syntaxes 2, 24 and 40 (`SAIFVERSION`, `DIRECTION`, `DESIGN`, `DATE`, `VENDOR`, `PROGRAM_NAME`, `PROGRAM_VERSION`, `DIVIDER`, `TIMESCALE`, `DURATION`). The reader takes them in any order and counts the items that come early. The message gives the count and the first. Severity: note.",
+    },
+    CodeInfo {
+        code: SAF0127,
+        summary: "SAIF instance items not in the order of the annex",
+        explanation: "A `NET`, `PORT` or `LEAKAGE` of a backward instance follows a nested instance. Syntax 22 puts them before. The reader keeps all of them and counts the cases. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SAF0128,
+        summary: "SAIF virtual instance without exactly one PORT",
+        explanation: "A `VIRTUAL_INSTANCE` has no `PORT` construct or more than one. Syntax 22 has exactly one. The reader keeps the ports of all of them and counts the cases. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SAF0129,
+        summary: "SAIF construct without an entry",
+        explanation: "A `NET`, `PORT` or `LEAKAGE` construct of a backward instance, or a `PORT` of a module, has no entry. Syntaxes 19, 20, 21 and 37 need at least one. The reader takes it as an empty list and counts the cases. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SAF0130,
+        summary: "SAIF port declaration in the form of the annex example",
+        explanation: "A `PORT` of a `MODULE` is a list of named ports, `(PORT (A (COND ...)) (B ...))`, as in the example of I.4.8. The grammar of Syntax 37 is `(PORT A (COND ...))`. The reader reads both to the same model and counts the first form. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SAF0131,
+        summary: "SAIF name is not an identifier",
+        explanation: "A name is not an identifier by I.2.9: it is empty, starts with a digit, or has a character that is not a letter, a digit or `_` and has no backslash (a divider that splits a path is allowed). The reader keeps the name as spelled and counts the cases. The message gives the count and the first name. Severity: note.",
+    },
+    CodeInfo {
+        code: SAF0132,
+        summary: "SAIF library forward file without the lib marker",
+        explanation: "The header has `DIRECTION \"forward\"` and a `SAIFVERSION` without the second string, and the first construct after it is a `LIBRARY`. The annex says that the second string is optional (I.4.3.1), so the reader takes the file for a library forward file. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -188,6 +251,6 @@ mod tests {
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");
         }
-        assert_eq!(CODES.len(), 23);
+        assert_eq!(CODES.len(), 32);
     }
 }

@@ -14,6 +14,8 @@ use crate::{backward, errs, library, ok, rtl, top};
 
 enum Expect {
     Ok(fn(&Saif) -> bool),
+    /// Reads, with a note of this code, and shows its effect on the model.
+    Note(&'static str, fn(&Saif) -> bool),
     Err(&'static str),
 }
 
@@ -61,7 +63,7 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "header",
             "DATE",
             backward(""),
-            Expect::Ok(|s| s.header.date.is_some()),
+            Expect::Ok(|s| s.header.date.as_deref() == Some("Fri Jan 18 10:30:00 PDT 2002")),
         ),
         (
             "header",
@@ -93,10 +95,10 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             backward(""),
             Expect::Ok(|s| {
                 s.header.timescale
-                    == Timescale {
+                    == Some(Timescale {
                         factor: 1,
                         unit: TimeUnit::Ns,
-                    }
+                    })
             }),
         ),
         (
@@ -121,37 +123,37 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "TIMESCALE",
             "s",
             backward("").replace("1 ns", "1 s"),
-            Expect::Ok(|s| s.header.timescale.unit == TimeUnit::S),
+            Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::S)),
         ),
         (
             "TIMESCALE",
             "ms",
             backward("").replace("1 ns", "1 ms"),
-            Expect::Ok(|s| s.header.timescale.unit == TimeUnit::Ms),
+            Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::Ms)),
         ),
         (
             "TIMESCALE",
             "us",
             backward("").replace("1 ns", "1 us"),
-            Expect::Ok(|s| s.header.timescale.unit == TimeUnit::Us),
+            Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::Us)),
         ),
         (
             "TIMESCALE",
             "ns",
             backward(""),
-            Expect::Ok(|s| s.header.timescale.unit == TimeUnit::Ns),
+            Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::Ns)),
         ),
         (
             "TIMESCALE",
             "ps",
             backward("").replace("1 ns", "1 ps"),
-            Expect::Ok(|s| s.header.timescale.unit == TimeUnit::Ps),
+            Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::Ps)),
         ),
         (
             "TIMESCALE",
             "fs",
             backward("").replace("1 ns", "1 fs"),
-            Expect::Ok(|s| s.header.timescale.unit == TimeUnit::Fs),
+            Expect::Ok(|s| s.header.timescale.is_some_and(|t| t.unit == TimeUnit::Fs)),
         ),
         (
             "backward info",
@@ -169,7 +171,7 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "backward info",
             "LIBRARY",
             backward("(LIBRARY \"l\")"),
-            Expect::Err("SAF0109"),
+            Expect::Err("SAF0124"),
         ),
         (
             "library info",
@@ -181,13 +183,13 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "library info",
             "INSTANCE",
             library("(INSTANCE t)"),
-            Expect::Err("SAF0109"),
+            Expect::Err("SAF0124"),
         ),
         (
             "library info",
             "VIRTUAL_INSTANCE",
             library("(VIRTUAL_INSTANCE \"s\" v)"),
-            Expect::Err("SAF0109"),
+            Expect::Err("SAF0124"),
         ),
         (
             "RTL info",
@@ -199,13 +201,15 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "RTL info",
             "LIBRARY",
             rtl("(LIBRARY \"l\")"),
-            Expect::Err("SAF0109"),
+            Expect::Note("SAF0132", |s| {
+                s.kind == Kind::LibraryForward && s.stats().libraries == 1
+            }),
         ),
         (
             "RTL info",
             "VIRTUAL_INSTANCE",
             rtl("(VIRTUAL_INSTANCE \"s\" v)"),
-            Expect::Err("SAF0109"),
+            Expect::Err("SAF0124"),
         ),
         (
             "backward instance",
@@ -625,7 +629,7 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             "PORT declaration",
             "list of ports form",
             library("(LIBRARY \"l\" (MODULE M (PORT (A (IOPATH B)) (B (IOPATH A)))))"),
-            Expect::Ok(|s| lib_module(s).ports.len() == 2),
+            Expect::Note("SAF0130", |s| lib_module(s).ports.len() == 2),
         ),
         (
             "PORT declaration",
@@ -745,6 +749,52 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
                     .is_some_and(|b| b.index == 3 && b.escaped)
             }),
         ),
+        (
+            "header",
+            "items in another order",
+            backward("").replace(
+                "(DESIGN \"alu\")\n(DATE \"Fri Jan 18 10:30:00 PDT 2002\")",
+                "(DATE \"Fri Jan 18 10:30:00 PDT 2002\")\n(DESIGN \"alu\")",
+            ),
+            Expect::Note("SAF0126", |s| {
+                s.header.design.as_deref() == Some("alu") && s.header.date.is_some()
+            }),
+        ),
+        (
+            "backward instance",
+            "NET, PORT or LEAKAGE after an instance",
+            backward("(INSTANCE t (INSTANCE u) (NET (n (T0 1))))"),
+            Expect::Note("SAF0127", |s| {
+                top(s).nets.len() == 1 && top(s).children.len() == 1
+            }),
+        ),
+        (
+            "backward instance",
+            "NET, PORT or LEAKAGE without an entry",
+            backward("(INSTANCE t (NET) (PORT) (LEAKAGE))"),
+            Expect::Note("SAF0129", |s| {
+                let t = top(s);
+                t.nets.is_empty() && t.ports.is_empty() && t.leakage.is_empty()
+            }),
+        ),
+        (
+            "virtual instance",
+            "no PORT or several PORT",
+            backward("(VIRTUAL_INSTANCE \"s\" v (PORT (a (T0 1))) (PORT (b (T0 2))))"),
+            Expect::Note("SAF0128", |s| top(s).ports.len() == 2),
+        ),
+        (
+            "PORT declaration",
+            "PORT without a name",
+            library("(LIBRARY \"l\" (MODULE M (PORT)))"),
+            Expect::Note("SAF0129", |s| lib_module(s).ports.is_empty()),
+        ),
+        (
+            "lexical",
+            "name that is no identifier",
+            backward("(INSTANCE t (NET (1a.b-c (T0 1))))"),
+            Expect::Note("SAF0131", |s| &*top(s).nets[0].name == "1a.b-c"),
+        ),
     ]
 }
 
@@ -763,6 +813,17 @@ fn every_row_of_the_table_has_a_case_and_the_case_shows_its_class() {
         match (expect, row.support) {
             (Expect::Ok(check), Support::Supported) => {
                 let (s, _) = ok(text);
+                assert!(
+                    check(&s),
+                    "{ctx}: {name}: the model lacks its effect\n{text}"
+                );
+            }
+            (Expect::Note(code, check), Support::Supported) => {
+                let (s, notes) = ok(text);
+                assert!(
+                    notes.iter().any(|n| n.code().as_str() == *code),
+                    "{ctx}: {name}: no note {code}: {notes:#?}"
+                );
                 assert!(
                     check(&s),
                     "{ctx}: {name}: the model lacks its effect\n{text}"

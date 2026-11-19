@@ -5,7 +5,9 @@
 //! clause and printed page. `cargo xtask coverage` checks the table against it, and a test of
 //! this crate reads one small file for every row. A supported construct is read into the model;
 //! an error construct is rejected with its code. No construct is skipped: the reader has no
-//! ignored class, because every construct of the annex goes into the model.
+//! ignored class, because every construct of the annex goes into the model. A form that the
+//! grammar does not have and the reader accepts is a supported row with the version `extra` in
+//! the inventory, a note code in its text and a case that checks the note.
 //!
 //! A context is the enclosing construct: `file`, `header`, `forward header`, `TIMESCALE`,
 //! `backward info`, `library info`, `RTL info`, `backward instance`, `virtual instance`, `NET`,
@@ -22,7 +24,7 @@ pub const VERSIONS: &[&str] = &["ieee1801-2018"];
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("file", "the root of all three kinds of file; the header and the direction give the kind";
         "SAIFILE");
-    Supported("header", "the version string; a version other than 2.0 is noted (SAF0121); a second string `lib` or `LIB` marks a library forward file";
+    Supported("header", "the version string; a version other than 2.0 is noted (SAF0121); a second string `lib` or `LIB` marks a library forward file, and a forward file without it whose first construct is a `LIBRARY` is read as one (SAF0132)";
         "SAIFVERSION");
     Supported("header", "`backward` or `forward`; with the `lib` marker it gives the kind of file (SAF0112)";
         "DIRECTION");
@@ -44,20 +46,24 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "DURATION");
     Error("forward header", "the header of a forward file has no time scale and no duration (SAF0109)";
         "TIMESCALE", "DURATION");
+    Supported("header", "the items of Syntaxes 2, 24 and 40 in another order are read, with a note (SAF0126)";
+        "items in another order");
     Supported("TIMESCALE", "a time unit";
         "s", "ms", "us", "ns", "ps", "fs");
     Supported("backward info", "an instance of the top of the design";
         "INSTANCE", "VIRTUAL_INSTANCE");
-    Error("backward info", "a library belongs to a library forward file (SAF0109)";
+    Error("backward info", "a library belongs to a library forward file (SAF0124)";
         "LIBRARY");
     Supported("library info", "the library name, an optional directory and the module declarations";
         "LIBRARY");
-    Error("library info", "an instance belongs to a backward or RTL forward file (SAF0109)";
+    Error("library info", "an instance belongs to a backward or RTL forward file (SAF0124)";
         "INSTANCE", "VIRTUAL_INSTANCE");
     Supported("RTL info", "an instance declaration";
         "INSTANCE");
-    Error("RTL info", "not part of an RTL forward file (SAF0109)";
-        "LIBRARY", "VIRTUAL_INSTANCE");
+    Supported("RTL info", "a forward file without the `lib` marker whose first construct is a `LIBRARY` is a library forward file (SAF0132)";
+        "LIBRARY");
+    Error("RTL info", "a virtual instance belongs to a backward file (SAF0124)";
+        "VIRTUAL_INSTANCE");
     Supported("backward instance", "net switching specifications; the nets of all `NET` constructs of the instance are kept in file order";
         "NET");
     Supported("backward instance", "port switching specifications";
@@ -66,8 +72,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "LEAKAGE");
     Supported("backward instance", "a nested instance; at most 256 levels (SAF0115)";
         "INSTANCE", "VIRTUAL_INSTANCE");
+    Supported("backward instance", "Syntax 22 puts them before the nested instances; the reader accepts them after, with a note (SAF0127)";
+        "NET, PORT or LEAKAGE after an instance");
+    Supported("backward instance", "Syntaxes 19, 20 and 21 need an entry; an empty construct is read as an empty list, with a note (SAF0129)";
+        "NET, PORT or LEAKAGE without an entry");
     Supported("virtual instance", "the port switching specification of a virtual instance";
         "PORT");
+    Supported("virtual instance", "Syntax 22 has exactly one `PORT`; none or several are read, with a note (SAF0128)";
+        "no PORT or several PORT");
     Error("virtual instance", "a virtual instance holds a port specification only (SAF0109)";
         "NET", "LEAKAGE", "INSTANCE", "VIRTUAL_INSTANCE");
     Supported("NET", "a simple timing or toggle attribute of a net; twice in one entry is SAF0113";
@@ -108,8 +120,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PORT", "LEAKAGE");
     Supported("PORT declaration", "`(PORT name directive...)`, the grammar of Syntax 37";
         "single port name form");
-    Supported("PORT declaration", "`(PORT (name directive...) ...)`, the form of the example of I.4.8";
+    Supported("PORT declaration", "`(PORT (name directive...) ...)`, the form of the example of I.4.8, read with a note (SAF0130)";
         "list of ports form");
+    Supported("PORT declaration", "Syntax 37 needs a port name; `(PORT)` is read as no port, with a note (SAF0129)";
+        "PORT without a name");
     Supported("PORT declaration", "a state-dependent, SDPD or path-dependent toggle directive";
         "COND", "IOPATH");
     Supported("COND directive", "the default item and the edge word of an item";
@@ -134,6 +148,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "string");
     Supported("lexical", "a backslash and the character after it (SAF0117)";
         "escaped character");
+    Supported("lexical", "a name that is no identifier of I.2.9 is kept as spelled, with a note (SAF0131)";
+        "name that is no identifier");
     Supported("lexical", "`/` or `.` as the header says; an escaped divider is part of the identifier";
         "hierarchical separator");
     Supported("lexical", "a trailing `[number]` of an identifier, written plain or with escaped brackets; reported by `names::bus_bit`";
