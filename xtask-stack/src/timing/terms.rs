@@ -6,7 +6,9 @@
 //! `OpenRCX` come from runs with a changed rules file: the capacitance of a lookup is linear in
 //! the columns of the table it picks, and each lookup picks one table, so a run where only one
 //! column of one table group is not zero gives that term of every net. The runs add up to the
-//! run of the unchanged file; the sum is checked and printed.
+//! run of the unchanged file; the sum is printed and checked against [`SUM_TOLERANCE`], and the run
+//! fails beyond it. A `Metal` header the classifier does not know is an error, so a rules file of
+//! another shape cannot be counted in all nine runs.
 //!
 //! The error of a term of a net is its difference in fF as a share of the net's total
 //! capacitance in the `OpenRCX` SPEF, so the errors of the terms add up to the error of the net
@@ -22,6 +24,10 @@ use serde::Deserialize;
 use super::extracted::{Tot, Wire, totals};
 use super::stats::{median, quantile};
 use super::{Tools, run_tcl};
+
+/// The largest relative difference between the sum of the nine runs and the run of the unchanged
+/// rules (0.01 %): the runs add up exactly, up to the digits of the SPEF.
+pub(super) const SUM_TOLERANCE: f64 = 1e-4;
 
 /// The terms in the order of the columns of the `terms` file of `route.extract`.
 pub(super) const TERMS: [&str; 9] = [
@@ -59,6 +65,8 @@ enum Header {
     Group(&'static str),
     /// A header of another kind: the resistance tables and the summary headers.
     Other,
+    /// A `Metal` header of a shape the classifier does not know.
+    Unknown,
     /// No header.
     No,
 }
@@ -74,17 +82,29 @@ fn header_group(line: &str) -> Header {
         (Some("OVER"), 4) => Header::Group("overn"),
         (Some("UNDER"), 4) => Header::Group("under"),
         (Some("DIAGUNDER"), 4) => Header::Group("diag"),
-        _ => Header::Other,
+        // The summary headers of a metal and the resistance tables (`Metal m RESOVER k`).
+        (Some("OVER" | "UNDER" | "DIAGUNDER" | "OVERUNDER" | "RESOVER"), 3)
+        | (Some("RESOVER"), 4) => Header::Other,
+        _ => Header::Unknown,
     }
 }
 
 /// The rules text with the coupling and fringe columns of every table zeroed except the column
 /// `col` of the tables of `group`. The distance and the resistance stay.
-fn rules_variant(text: &str, group: &str, col: Col) -> String {
+///
+/// # Errors
+/// A `Metal` header of a shape that is not known: its rows would stay in every run.
+fn rules_variant(text: &str, group: &str, col: Col) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut current: Option<&'static str> = None;
-    for line in text.lines() {
+    for (n, line) in text.lines().enumerate() {
         let header = header_group(line);
+        if header == Header::Unknown {
+            bail!(
+                "the rules file has a header the term runs do not know (line {}): `{line}`",
+                n + 1
+            );
+        }
         if header != Header::No {
             current = match header {
                 Header::Group(g) => Some(g),
@@ -103,7 +123,7 @@ fn rules_variant(text: &str, group: &str, col: Col) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 /// The total capacitance of each net of one `OpenRCX` run: the DEF with the rules file `rules`.
@@ -162,7 +182,7 @@ fn openrcx_terms(
             Col::Fringe
         };
         let file = dir.join(format!("{term}.rules"));
-        std::fs::write(&file, rules_variant(&text, group, col))?;
+        std::fs::write(&file, rules_variant(&text, group, col)?)?;
         for (name, n) in openrcx_nets(t, &dir, term, def, &file)? {
             out.entry(name).or_insert([0.0; 9])[k] = n.c;
         }
@@ -263,6 +283,8 @@ pub(super) struct Inputs<'a> {
     pub wire: &'a BTreeMap<String, Wire>,
     pub term_limits: &'a BTreeMap<String, TermLimit>,
     pub class_limits: &'a BTreeMap<String, ClassLimit>,
+    /// The nets of ours without a match in the comparison, at most.
+    pub unmatched_max: u64,
     /// False when knobs are set: nothing is checked.
     pub check: bool,
 }
@@ -284,12 +306,12 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
     let ours_terms = ours_terms(i.terms_file)?;
     let (theirs_terms, base_sum) = openrcx_terms(i.t, i.work, i.def, i.rules)?;
     let mut rows: BTreeMap<&str, NetRow> = BTreeMap::new();
-    let mut unmatched = 0_usize;
+    let mut unmatched: Vec<&str> = Vec::new();
     for (name, o) in &ours_terms {
         let (Some(th), Some(tc), Some(oc)) =
             (theirs_terms.get(name), i.theirs.get(name), i.ours.get(name))
         else {
-            unmatched += 1;
+            unmatched.push(name);
             continue;
         };
         if tc.c <= 0.0 {
@@ -311,11 +333,18 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
     }
     let sum_terms: f64 = theirs_terms.values().flatten().sum();
     println!(
-        "  terms: {} nets compared ({unmatched} of ours without a match); OpenRCX terms add up to {sum_terms:.1} fF \
+        "  terms: {} nets compared ({} of ours without a match); OpenRCX terms add up to {sum_terms:.1} fF \
          against {base_sum:.1} fF of the run with the unchanged rules ({:+.3} %)",
         rows.len(),
+        unmatched.len(),
         100.0 * (sum_terms - base_sum) / base_sum
     );
+    if !unmatched.is_empty() {
+        println!(
+            "  without a match: {}",
+            unmatched.iter().take(5).copied().collect::<Vec<_>>().join(", ")
+        );
+    }
     let sums = |f: &dyn Fn(&NetRow) -> [f64; 9]| -> [f64; 9] {
         let mut s = [0.0; 9];
         for r in rows.values() {
@@ -392,6 +421,26 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
     if !i.check {
         return Ok(bad);
     }
+    let sum_diff = ((sum_terms - base_sum) / base_sum).abs();
+    if !(sum_diff <= SUM_TOLERANCE) {
+        bad.push(format!(
+            "the nine runs of OpenRCX add up to {sum_terms:.1} fF against {base_sum:.1} fF of the unchanged rules: {:.4} %, above {} %",
+            100.0 * sum_diff,
+            100.0 * SUM_TOLERANCE
+        ));
+    }
+    if unmatched.len() as u64 > i.unmatched_max {
+        bad.push(format!(
+            "{} nets of ours without a match in the comparison of the terms, above {}",
+            unmatched.len(),
+            i.unmatched_max
+        ));
+    }
+    for name in i.term_limits.keys() {
+        if !TERMS.contains(&name.as_str()) {
+            bad.push(format!("a limit for the unknown term `{name}`"));
+        }
+    }
     for (k, name) in TERMS.iter().enumerate() {
         let Some(l) = i.term_limits.get(*name) else {
             bad.push(format!("no term limit for {name}"));
@@ -411,6 +460,11 @@ pub(super) fn report(i: &Inputs<'_>) -> Result<Vec<String>> {
                     "term {name} {what} absolute error {v:.4} is above {max}"
                 ));
             }
+        }
+    }
+    for c in i.class_limits.keys() {
+        if !by_class.contains_key(c) {
+            bad.push(format!("a limit for the class `{c}`, which no net is in"));
         }
     }
     for (c, nets) in &by_class {
@@ -461,21 +515,43 @@ mod tests {
         assert_eq!(header_group("Metal 3 UNDER 5"), Header::Group("under"));
         assert_eq!(header_group("Metal 3 OVER 1 UNDER 5"), Header::Group("ou"));
         assert_eq!(header_group("Metal 3 DIAGUNDER 5"), Header::Group("diag"));
-        for other in ["Metal 1 OVER", "Metal 1 RESOVER 0", "Metal 2 OVERUNDER"] {
+        for other in [
+            "Metal 1 OVER",
+            "Metal 1 UNDER",
+            "Metal 1 DIAGUNDER",
+            "Metal 1 RESOVER 0",
+            "Metal 2 OVERUNDER",
+        ] {
             assert_eq!(header_group(other), Header::Other, "{other}");
+        }
+        // A shape of another rules file (a version 2 header, a longer context) is not guessed.
+        for unknown in [
+            "Metal 3 OVER 1 UNDER 5 EXTRA",
+            "Metal 3 OVER 1 OVER 5",
+            "Metal 3 DIAGOVER 5",
+            "Metal 3 UNDER 2 3",
+        ] {
+            assert_eq!(header_group(unknown), Header::Unknown, "{unknown}");
         }
         assert_eq!(header_group("0.1 0.5 0.7 0.9"), Header::No);
     }
 
     #[test]
+    fn a_header_the_classifier_does_not_know_is_an_error_naming_its_line() {
+        let text = format!("{RULES}Metal 2 OVER 1 UNDER 3 EXTRA\nDIST count 1 width 0.17\n0.1 1 2 3\n");
+        let e = rules_variant(&text, "over0", Col::Coupling).unwrap_err().to_string();
+        assert!(e.contains("line 18") && e.contains("OVER 1 UNDER 3 EXTRA"), "{e}");
+    }
+
+    #[test]
     fn a_variant_keeps_one_column_of_one_group_and_the_distance_and_resistance() {
-        let v = rules_variant(RULES, "over0", Col::Coupling);
+        let v = rules_variant(RULES, "over0", Col::Coupling).unwrap();
         assert!(v.contains("\n0.1 0.5 0 0.9\n0.2 0.6 0 1.1\n"), "{v}");
         // The other groups lose both columns, the resistance tables are not touched.
         assert!(v.contains("\n0.1 0 0 0.5\n"), "{v}");
         assert!(v.contains("\n0.1 0 0 3\n"), "{v}");
         assert!(v.contains("\n0 0.31 0 0.0681705\n"), "{v}");
-        let v = rules_variant(RULES, "ou", Col::Fringe);
+        let v = rules_variant(RULES, "ou", Col::Fringe).unwrap();
         assert!(v.contains("\n0.1 0 2 3\n"), "{v}");
         assert!(v.contains("\n0.1 0 0 0.9\n"), "{v}");
     }

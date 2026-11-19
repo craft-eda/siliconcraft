@@ -72,6 +72,9 @@ struct Limits {
     estimated_max: u64,
     /// The partially annotated drivers `OpenSTA` reports with our SPEF, at most.
     partial_ours_max: u64,
+    /// The nets of ours that the comparison of the terms cannot match with a net of `OpenRCX` or
+    /// with its terms, at most.
+    terms_unmatched_max: u64,
     /// The limits of each term of the capacitance over all nets, by term name.
     #[serde(default)]
     terms: BTreeMap<String, terms::TermLimit>,
@@ -514,6 +517,7 @@ pub(super) fn run(t: &Tools, names: &[String]) -> Result<()> {
         wire: &wire,
         term_limits: limit.map_or(&no_terms, |l| &l.terms),
         class_limits: limit.map_or(&no_classes, |l| &l.classes),
+        unmatched_max: limit.map_or(0, |l| l.terms_unmatched_max),
         check: t.set.is_empty() && limit.is_some(),
     })?;
 
