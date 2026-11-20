@@ -11,6 +11,10 @@
 //! (default 10). Each run prints one line with the wall time, the CPU time, the peak resident
 //! memory, the parallel efficiency (CPU time over wall time times threads), the share of the
 //! wall time with exactly one thread running, and the load average.
+//!
+//! `measure_gate_level_simulation` simulates a gate-level netlist with random inputs under
+//! Verilator, once with the VCD tracer and once with the FST tracer, and reads both. It is run
+//! by hand and its files are never committed; its header says what it needs.
 
 #![allow(
     clippy::disallowed_methods,
@@ -378,8 +382,9 @@ fn write_sampling_vcd(path: &PathBuf, flops: usize, cycles: u64, percent: u64) -
 /// Samples the flops of a generated trace at `SC_WAVE_THREADS` threads: `SC_WAVE_FLOPS` flops
 /// (default 2000) over `SC_WAVE_CYCLES` clock cycles (default 100000), `SC_WAVE_WORDS` words
 /// per bit (default 4), `SC_WAVE_PERCENT` percent of the flops change per cycle (default 20). An
-/// existing file (`SC_WAVE_SAMPLE_FILE`, VCD or FST) is read as it is, with the clock `clk` and
-/// the flops `q...`.
+/// existing file (`SC_WAVE_SAMPLE_FILE`, VCD or FST) is read as it is, with the clock named by
+/// `SC_WAVE_CLOCK` (default `clk`) and the variables of one bit whose name starts with
+/// `SC_WAVE_SELECT` (default `q`; empty selects every variable of one bit).
 #[test]
 #[ignore = "measurement"]
 fn measure_sampling() {
@@ -404,11 +409,13 @@ fn measure_sampling() {
     let size = std::fs::metadata(&path).map_or(0, |m| m.len());
     let w = Wave::open(&path).unwrap();
     // The clock is the variable `clk`; the flops are the one bit variables named `q...`.
+    let clock_name = std::env::var("SC_WAVE_CLOCK").unwrap_or_else(|_| "clk".to_owned());
+    let select = std::env::var("SC_WAVE_SELECT").unwrap_or_else(|_| "q".to_owned());
     let clock = (0..w.vars().len())
-        .find(|&v| w.vars()[v].name() == "clk")
-        .expect("a variable clk");
+        .find(|&v| w.vars()[v].name() == clock_name)
+        .expect("the clock variable");
     let ids: Vec<usize> = (0..w.vars().len())
-        .filter(|&v| w.vars()[v].name().starts_with('q') && w.vars()[v].width() == 1)
+        .filter(|&v| w.vars()[v].name().starts_with(&select) && w.vars()[v].width() == 1)
         .collect();
     assert_ne!(ids.len(), 0);
     let o = SampleOptions {
@@ -445,4 +452,252 @@ fn measure_sampling() {
         cpu / (wall * threads as f64),
         load()
     );
+}
+
+/// The activity of the file at `threads` threads with the cost printed.
+fn report_activity(
+    name: &str,
+    path: &std::path::Path,
+    threads: usize,
+) -> Vec<sc_wave::BitActivity> {
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    let (cpu0, _) = proc_usage();
+    let load0 = load();
+    let sampler = Sampler::start();
+    let t = Instant::now();
+    let w = Wave::open(path).unwrap();
+    let all: Vec<usize> = (0..w.vars().len()).collect();
+    let a = at(threads, || w.activity(&all, &ActivityOptions::default())).unwrap();
+    let wall = t.elapsed().as_secs_f64();
+    let (one, anon, filemem) = sampler.finish();
+    let (cpu1, hwm) = proc_usage();
+    let cpu = cpu1 - cpu0;
+    eprintln!(
+        "MEASURE {name} threads={threads} file={}MiB vars={} bits={} wall={wall:.2}s cpu={cpu:.2}s peak_rss={}MiB peak_anon={anon}MiB peak_file={filemem}MiB efficiency={:.2} one_thread_share={one:.2} load_before={load0} load_after={}",
+        size >> 20,
+        w.vars().len(),
+        a.bits.len(),
+        hwm >> 10,
+        cpu / (wall * threads as f64),
+        load()
+    );
+    a.bits
+}
+
+/// The names of the cells of the library in `netlist`, and the ports of the module `top` with
+/// their widths: `(name, input, width)`.
+fn netlist_shape(netlist: &str, top: &str) -> (Vec<String>, Vec<(String, bool, usize)>) {
+    let mut cells = std::collections::BTreeSet::new();
+    let mut rest = netlist;
+    while let Some(at) = rest.find("sky130_fd_sc_hd__") {
+        let tail = &rest[at + "sky130_fd_sc_hd__".len()..];
+        let n = tail
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+            .count();
+        cells.insert(tail[..n].to_owned());
+        rest = &tail[n..];
+    }
+    let head = netlist
+        .find(&format!("module {top} ("))
+        .expect("the top module");
+    let body = &netlist[head..];
+    let body = &body[..body.find("endmodule").expect("endmodule")];
+    let mut ports = Vec::new();
+    for line in body.lines() {
+        let line = line.trim();
+        let (input, rest) = if let Some(r) = line.strip_prefix("input ") {
+            (true, r)
+        } else if let Some(r) = line.strip_prefix("output ") {
+            (false, r)
+        } else {
+            continue;
+        };
+        let rest = rest.trim_end_matches(';').trim();
+        let (width, name) = match rest.strip_prefix('[') {
+            Some(r) => {
+                let (range, name) = r.split_once(']').expect("a range");
+                let hi: usize = range.split(':').next().unwrap().parse().unwrap();
+                (hi + 1, name.trim())
+            }
+            None => (1, rest),
+        };
+        ports.push((name.to_owned(), input, width));
+    }
+    (cells.into_iter().collect(), ports)
+}
+
+/// Builds the netlist with a random testbench and runs it, with the tracer `flag`
+/// (`--trace` or `--trace-fst`), into `dir`; returns the path of the trace.
+fn simulate(
+    dir: &std::path::Path,
+    flag: &str,
+    ext: &str,
+    netlist: &std::path::Path,
+    top: &str,
+    cycles: u64,
+) -> PathBuf {
+    let trace = dir.join(format!("sim.{ext}"));
+    if trace.exists() {
+        return trace;
+    }
+    let text = std::fs::read_to_string(netlist).expect("the netlist");
+    let (cells, ports) = netlist_shape(&text, top);
+    let models = PathBuf::from(std::env::var("SC_SKY130_MODELS").expect("SC_SKY130_MODELS"));
+    let verilator = PathBuf::from(std::env::var("SC_VERILATOR").expect("SC_VERILATOR"));
+    std::fs::create_dir_all(dir).unwrap();
+    let mut tb =
+        String::from("`timescale 1ns/1ps\nmodule tb;\n  reg clk_i = 0;\n  reg rst_ni = 0;\n");
+    let mut conn = Vec::new();
+    let mut random = Vec::new();
+    for (name, input, width) in &ports {
+        match (name.as_str(), input) {
+            ("clk_i" | "rst_ni", _) => conn.push(format!(".{name}({name})")),
+            (_, true) => {
+                tb.push_str(&format!("  reg [{}:0] {name};\n", width - 1));
+                conn.push(format!(".{name}({name})"));
+                random.push((name.clone(), *width));
+            }
+            (_, false) => conn.push(format!(".{name}()")),
+        }
+    }
+    tb.push_str(&format!(
+        "  {top} dut({});\n  always #5 clk_i = ~clk_i;\n  integer i;\n  initial begin\n",
+        conn.join(", ")
+    ));
+    tb.push_str("    $dumpfile(`DUMPFILE);\n    $dumpvars(0, tb);\n");
+    for (name, _) in &random {
+        tb.push_str(&format!("    {name} = 0;\n"));
+    }
+    tb.push_str(&format!("    repeat (4) @(posedge clk_i);\n    #1 rst_ni = 1;\n    for (i = 0; i < {cycles}; i = i + 1) begin\n      @(negedge clk_i);\n"));
+    for (name, width) in &random {
+        let words = vec!["$urandom"; width.div_ceil(32)].join(", ");
+        tb.push_str(&format!("      {name} = {{{words}}};\n"));
+    }
+    tb.push_str("    end\n    $finish;\n  end\nendmodule\n");
+    std::fs::write(dir.join("tb.v"), &tb).unwrap();
+    // The models of the cells that the netlist uses: `cells/<kind>/<cell>.functional.v`.
+    let mut files = vec![netlist.to_path_buf()];
+    let mut include = String::new();
+    for c in &cells {
+        let kind = c.rsplit_once('_').map_or(c.as_str(), |(k, n)| {
+            if n.bytes().all(|b| b.is_ascii_digit()) {
+                k
+            } else {
+                c.as_str()
+            }
+        });
+        let f = models
+            .join("cells")
+            .join(kind)
+            .join(format!("sky130_fd_sc_hd__{c}.functional.v"));
+        if f.exists() {
+            include = models.join("cells").join(kind).display().to_string();
+            files.push(f);
+        }
+    }
+    files.push(dir.join("tb.v"));
+    let list = files
+        .iter()
+        .map(|f| f.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(dir.join("files.f"), list).unwrap();
+    let obj = dir.join(format!("obj_{ext}"));
+    // `SC_WAVE_VL_FLAGS`: more arguments of Verilator (the include and library paths of lz4
+    // and zlib, which the FST tracer needs).
+    let extra: Vec<String> = std::env::var("SC_WAVE_VL_FLAGS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let status = std::process::Command::new(verilator.join("bin/verilator"))
+        .args([
+            "--binary",
+            flag,
+            "--timing",
+            "-Wno-fatal",
+            "-j",
+            "6",
+            "--top-module",
+            "tb",
+        ])
+        .args([
+            "--x-assign",
+            "fast",
+            "--x-initial",
+            "fast",
+            "-DFUNCTIONAL",
+            "-DUNIT_DELAY=",
+        ])
+        .arg(format!("-DDUMPFILE=\"sim.{ext}\""))
+        .arg(format!("-I{include}"))
+        .args(["-f".to_owned(), dir.join("files.f").display().to_string()])
+        .args([
+            "--Mdir".to_owned(),
+            obj.display().to_string(),
+            "-o".to_owned(),
+            "vl".to_owned(),
+        ])
+        .args(&extra)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("verilator");
+    assert!(status.success(), "verilator failed");
+    let status = std::process::Command::new(obj.join("vl"))
+        .current_dir(dir)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("the simulation");
+    assert!(status.success());
+    trace
+}
+
+/// Simulates the gate-level netlist `SC_WAVE_NETLIST` (module `SC_WAVE_TOP`, default
+/// `ibex_minimal_synth`) of the sky130 library with random inputs for `SC_WAVE_CYCLES` clock
+/// cycles (default 20000) under Verilator (`SC_VERILATOR`, the directory with `bin/verilator`),
+/// with the PDK functional models of `SC_SKY130_MODELS`; the FST tracer needs the lz4 and zlib
+/// headers and libraries in `SC_WAVE_VL_FLAGS` (`-CFLAGS -I... -LDFLAGS "-L... -llz4 -lz"`).
+/// The traces go to `SC_WAVE_WORK` (default in the temp directory). It reads the FST at 1 and at
+/// `SC_WAVE_THREADS` threads, and with `SC_WAVE_VCD=1` the VCD of the same run too, and requires
+/// the same numbers from all of them.
+#[test]
+#[ignore = "measurement"]
+fn measure_gate_level_simulation() {
+    let Ok(netlist) = std::env::var("SC_WAVE_NETLIST") else {
+        eprintln!("set SC_WAVE_NETLIST, SC_SKY130_MODELS and SC_VERILATOR");
+        return;
+    };
+    let top = std::env::var("SC_WAVE_TOP").unwrap_or_else(|_| "ibex_minimal_synth".to_owned());
+    let cycles = env("SC_WAVE_CYCLES", 20_000u64);
+    let threads = env("SC_WAVE_THREADS", 8usize);
+    let dir = std::env::var("SC_WAVE_WORK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("sc-wave-gate-level"));
+    let netlist = PathBuf::from(netlist);
+    let fst = simulate(
+        &dir.join("fst"),
+        "--trace-fst",
+        "fst",
+        &netlist,
+        &top,
+        cycles,
+    );
+    let one = report_activity("gate-level fst", &fst, 1);
+    let many = report_activity("gate-level fst", &fst, threads);
+    assert!(
+        one == many,
+        "the FST gives other numbers at {threads} threads"
+    );
+    if env("SC_WAVE_VCD", 1u8) == 1 {
+        let vcd = simulate(&dir.join("vcd"), "--trace", "vcd", &netlist, &top, cycles);
+        let v1 = report_activity("gate-level vcd", &vcd, 1);
+        let vn = report_activity("gate-level vcd", &vcd, threads);
+        assert!(v1 == vn, "the VCD gives other numbers at {threads} threads");
+        assert!(
+            v1 == one,
+            "the VCD and the FST of one run give other numbers"
+        );
+    }
 }

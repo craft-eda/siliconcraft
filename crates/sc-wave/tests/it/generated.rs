@@ -37,14 +37,17 @@ fn ch(v: V) -> char {
 }
 
 /// A generated trace: the VCD text and, per bit (variable after variable, each from the least
-/// significant bit), the list of `(time, value)` changes in file order.
+/// significant bit), the list of `(time, value)` changes in file order; `None` is the dump
+/// going off (no value until the next change).
 struct Generated {
     vcd: String,
-    bits: Vec<Vec<(u64, V)>>,
+    bits: Vec<Vec<(u64, Option<V>)>>,
     end: u64,
 }
 
-fn generate(vars: usize, steps: u64, seed: u64) -> Generated {
+/// With `dumps` the dump goes off now and then (every variable listed as X, as a simulator
+/// writes it) and on again with the values that the bits had; nothing changes in between.
+fn generate(vars: usize, steps: u64, seed: u64, dumps: bool) -> Generated {
     let mut rng = Lcg(seed);
     let widths: Vec<usize> = (0..vars).map(|i| i % 3 + 1).collect();
     let mut vcd = String::from("$timescale 1 ps $end\n$scope module g $end\n");
@@ -64,9 +67,36 @@ fn generate(vars: usize, steps: u64, seed: u64) -> Generated {
             Some(f)
         })
         .collect();
-    let mut bits: Vec<Vec<(u64, V)>> = vec![Vec::new(); widths.iter().sum()];
+    let mut bits: Vec<Vec<(u64, Option<V>)>> = vec![Vec::new(); widths.iter().sum()];
+    let mut shadow: Vec<V> = vec![0; bits.len()];
+    let mut off = false;
     for t in 0..steps {
         vcd.push_str(&format!("#{t}\n"));
+        if dumps && t > 0 && (off || rng.next() % 6 == 0) {
+            if !off {
+                vcd.push_str("$dumpoff\n");
+                for (i, &w) in widths.iter().enumerate() {
+                    vcd.push_str(&format!("b{} {}\n", "x".repeat(w), id(i)));
+                }
+                vcd.push_str("$end\n");
+                for b in &mut bits {
+                    b.push((t, None));
+                }
+                off = true;
+            } else if rng.next() % 3 == 0 {
+                vcd.push_str("$dumpon\n");
+                for (i, &w) in widths.iter().enumerate() {
+                    let s: String = (0..w).rev().map(|p| ch(shadow[first_bit[i] + p])).collect();
+                    vcd.push_str(&format!("b{s} {}\n", id(i)));
+                    for p in 0..w {
+                        bits[first_bit[i] + p].push((t, Some(shadow[first_bit[i] + p])));
+                    }
+                }
+                vcd.push_str("$end\n");
+                off = false;
+            }
+            continue;
+        }
         for (i, &w) in widths.iter().enumerate() {
             // Every signal has a value at 0; later about one in eight changes.
             if t > 0 && rng.next() % 8 != 0 {
@@ -80,7 +110,8 @@ fn generate(vars: usize, steps: u64, seed: u64) -> Generated {
                     1 => 3,
                     _ => u8::try_from(r & 1).unwrap(),
                 };
-                bits[first_bit[i] + p].push((t, v));
+                bits[first_bit[i] + p].push((t, Some(v)));
+                shadow[first_bit[i] + p] = v;
                 s.push(ch(v));
             }
             vcd.push_str(&format!("b{s} {}\n", id(i)));
@@ -93,10 +124,10 @@ fn generate(vars: usize, steps: u64, seed: u64) -> Generated {
 
 /// The activity of one bit by brute force over the ticks of the window, and the toggles by a
 /// walk over the list of changes that follows the definitions of the module `activity`.
-fn oracle(changes: &[(u64, V)], begin: u64, end: u64) -> BitActivity {
+fn oracle(changes: &[(u64, Option<V>)], begin: u64, end: u64) -> BitActivity {
     let mut a = BitActivity::default();
     // The value at tick t is the last change at or before t, in file order.
-    let at = |t: u64| changes.iter().rev().find(|c| c.0 <= t).map(|c| c.1);
+    let at = |t: u64| changes.iter().rev().find(|c| c.0 <= t).and_then(|c| c.1);
     for t in begin..end {
         match at(t) {
             Some(0) => a.zero += 1,
@@ -110,7 +141,10 @@ fn oracle(changes: &[(u64, V)], begin: u64, end: u64) -> BitActivity {
     let mut prev: Option<V> = None;
     let mut last_known: Option<V> = None;
     for &(t, v) in changes {
-        if t > begin && t <= end {
+        if t > begin
+            && t <= end
+            && let Some(v) = v
+        {
             if let Some(p) = prev
                 && p != v
             {
@@ -130,33 +164,48 @@ fn oracle(changes: &[(u64, V)], begin: u64, end: u64) -> BitActivity {
                 }
             }
         }
-        prev = Some(v);
-        if v < 2 {
-            last_known = Some(v);
-        }
+        prev = v;
+        // A dump off forgets the known value.
+        last_known = match v {
+            Some(v) if v < 2 => Some(v),
+            Some(_) => last_known,
+            None => None,
+        };
     }
     a
 }
 
 #[test]
 fn many_chunks_and_any_thread_count_give_the_oracle() {
+    for dumps in [false, true] {
+        many_chunks_and_any_thread_count(dumps);
+    }
+}
+
+fn many_chunks_and_any_thread_count(dumps: bool) {
     // 4500 variables of 1 to 3 bits: 9000 bits, so a pool of 8 threads makes 3 chunks.
-    let g = generate(4500, 40, 7);
+    let g = generate(4500, if dumps { 120 } else { 40 }, 7, dumps);
     let f = Temp::new("generated.vcd", g.vcd.as_bytes());
     let w = Wave::open(&f.0).unwrap();
     assert_eq!(w.end_time(), Some(g.end));
     let all: Vec<usize> = (0..w.vars().len()).collect();
-    for (begin, end) in [
+    let windows = [
         (None, None),
         (Some(11), Some(29)),
         (Some(0), Some(17)),
         (Some(33), None),
-    ] {
+        (Some(60), Some(95)),
+    ];
+    // The trace with no dump offs is 40 steps long, the other 120.
+    for (begin, end) in windows
+        .into_iter()
+        .filter(|&(_, e)| e.is_none_or(|e| e < g.end))
+    {
         let b = begin.unwrap_or(0);
         let e = end.unwrap_or(g.end);
         let mut reference: Option<Vec<BitActivity>> = None;
         // Every cut of the body into byte ranges, at every thread count, gives one result.
-        for range_bytes in [0usize, 1, 50, 777, 4096] {
+        for range_bytes in [0usize, 1, 50, 777, 4096, 60_000, 150_000] {
             for threads in [1, 2, 3, 8] {
                 let a = at(threads, || {
                     w.activity(
@@ -171,9 +220,12 @@ fn many_chunks_and_any_thread_count_give_the_oracle() {
                 .unwrap();
                 // The identifier codes of this file include `#0` to `#9` on vectors: no
                 // diagnostic, in particular no time stamps that go back.
-                assert_eq!(
-                    codes(&a.diagnostics),
-                    Vec::<String>::new(),
+                // A dump off has its notes and no other diagnostic.
+                let want: &[&str] = if dumps { &["WAV0116", "WAV0139"] } else { &[] };
+                assert!(
+                    codes(&a.diagnostics)
+                        .iter()
+                        .all(|c| want.contains(&c.as_str())),
                     "{:?}",
                     a.diagnostics
                 );
@@ -198,7 +250,7 @@ fn many_chunks_and_any_thread_count_give_the_oracle() {
 
 #[test]
 fn a_selection_of_variables_counts_only_those() {
-    let g = generate(60, 30, 3);
+    let g = generate(60, 30, 3, false);
     let f = Temp::new("selection.vcd", g.vcd.as_bytes());
     let w = Wave::open(&f.0).unwrap();
     let sel = [41usize, 7, 7, 13];

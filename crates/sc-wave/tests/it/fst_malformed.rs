@@ -69,6 +69,10 @@ struct Fst {
     hierarchy_claim: Option<u64>,
     /// The payload of a blackout block (after its length): the count and the entries.
     blackouts: Option<Vec<u8>>,
+    /// The hierarchy as an LZ4 Duo block (two levels) and the length of the first level that
+    /// the block states.
+    duo: bool,
+    duo_claim: Option<u64>,
 }
 
 impl Fst {
@@ -79,6 +83,8 @@ impl Fst {
             hierarchy,
             hierarchy_claim: None,
             blackouts: None,
+            duo: false,
+            duo_claim: None,
         }
     }
 
@@ -115,8 +121,16 @@ impl Fst {
             f.extend_from_slice(b);
         }
         // The hierarchy: an LZ4 block of literals.
-        let packed = lz4_literals(&self.hierarchy);
-        f.push(6);
+        let packed = if self.duo {
+            let level1 = lz4_literals(&self.hierarchy);
+            let mut p = Vec::new();
+            varint(self.duo_claim.unwrap_or(level1.len() as u64), &mut p);
+            p.extend(lz4_literals(&level1));
+            p
+        } else {
+            lz4_literals(&self.hierarchy)
+        };
+        f.push(if self.duo { 7 } else { 6 });
         f.extend_from_slice(&(16 + packed.len() as u64).to_be_bytes());
         f.extend_from_slice(
             &self
@@ -454,4 +468,129 @@ fn a_data_block_with_another_signal_count_than_the_geometry_is_wav0104() {
         "{}",
         e.message
     );
+}
+
+/// A variable of the type `tpe`.
+fn var_typed(tpe: u8, name: &str, len: u64, alias: u64) -> Vec<u8> {
+    let mut e = var(name, len, alias);
+    e[0] = tpe;
+    e
+}
+
+#[test]
+fn an_lz4_duo_hierarchy_is_read() {
+    let mut f = simple();
+    f.duo = true;
+    let w = Wave::from_fst_bytes(&f.bytes()).unwrap();
+    let names: Vec<String> = (0..w.vars().len()).map(|v| w.full_file_name(v)).collect();
+    assert_eq!(names, ["top.a", "top.b", "top.c"]);
+}
+
+#[test]
+fn an_lz4_block_that_states_more_than_one_gib_of_output_is_wav0148_before_it_allocates() {
+    // 9 MiB of data can hold 255 times as much, so the ratio check passes 2 GiB: the cap of
+    // 1 GiB is what refuses it, as an error, where `vec![0; 2 GiB]` could abort the process.
+    let big = vec![0u8; 9 << 20];
+    let want = "states 2147483648 bytes of output, the most read is 1073741824";
+    let mut f = Fst::new(&[1], big.clone());
+    f.hierarchy_claim = Some(1 << 31);
+    let (c, m) = open_err(&f.bytes());
+    assert_eq!(c, "WAV0148");
+    assert!(m.contains(want), "{m}");
+    // The first level of a Duo block: the same.
+    let mut f = Fst::new(&[1], big);
+    f.duo = true;
+    f.duo_claim = Some(1 << 31);
+    let (c, m) = open_err(&f.bytes());
+    assert_eq!(c, "WAV0148");
+    assert!(m.contains(want), "{m}");
+}
+
+#[test]
+fn a_port_variable_is_wav0147_and_a_time_zero_is_a_note() {
+    let mut h = scope("top");
+    h.extend(var_typed(18, "p", 11, 0));
+    h.push(UPSCOPE);
+    let (c, m) = open_err(&Fst::new(&[3], h).bytes());
+    assert_eq!(c, "WAV0147");
+    assert!(m.contains("variable `p` is of the port type"), "{m}");
+    // The time zero is the last 8 bytes of the header block.
+    let mut b = simple().bytes();
+    b[322..330].copy_from_slice(&(-5i64).to_be_bytes());
+    let w = Wave::from_fst_bytes(&b).unwrap();
+    let n: Vec<_> = w
+        .diagnostics()
+        .iter()
+        .filter(|d| d.code().as_str() == "WAV0151")
+        .collect();
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].message.contains("the time zero -5"),
+        "{}",
+        n[0].message
+    );
+    // A time zero of 0 gives no note.
+    let w = Wave::from_fst_bytes(&simple().bytes()).unwrap();
+    assert!(
+        w.diagnostics()
+            .iter()
+            .all(|d| d.code().as_str() != "WAV0151")
+    );
+}
+
+#[test]
+fn data_blocks_out_of_time_order_are_wav0103_and_a_time_table_outside_its_block_wav0104() {
+    let v = std::fs::read(data("sim.fst")).unwrap();
+    // The data block twice: the second starts at 0, before the first ends at 100000.
+    let block = v[DATA_AT..DATA_AT + 1 + DATA_LEN].to_vec();
+    let mut twice = v[..DATA_AT + 1 + DATA_LEN].to_vec();
+    twice.extend_from_slice(&block);
+    twice.extend_from_slice(&v[DATA_AT + 1 + DATA_LEN..]);
+    let (c, m) = open_err(&twice);
+    assert_eq!(c, "WAV0103");
+    assert!(
+        m.contains("starts at 0, before the block before it ends at 100000"),
+        "{m}"
+    );
+    // A block that ends before it starts.
+    let mut m = v.clone();
+    m[DATA_AT + 9..DATA_AT + 17].copy_from_slice(&50u64.to_be_bytes());
+    m[DATA_AT + 17..DATA_AT + 25].copy_from_slice(&40u64.to_be_bytes());
+    let (c, msg) = open_err(&m);
+    assert_eq!(c, "WAV0103");
+    assert!(msg.contains("ends at 40, before it starts at 50"), "{msg}");
+    // The end of the block cut to 5 ticks: its time table runs to 100000.
+    let mut m = v.clone();
+    m[DATA_AT + 17..DATA_AT + 25].copy_from_slice(&5u64.to_be_bytes());
+    let w = Wave::from_fst_bytes(&m).unwrap();
+    let e = w.activity(&[0], &ActivityOptions::default()).unwrap_err();
+    assert_eq!(e.code().as_str(), "WAV0104");
+    assert!(
+        e.message.contains("runs from 0 to 100000, outside 0 to 5"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn fst_aliases_count_toward_the_bit_limit() {
+    // One signal of 2^20 bits and 299 aliases of it: 2^28 bits are reached by the 256th
+    // variable, and the signal itself holds only 2^20.
+    let build = |aliases: usize| {
+        let mut h = scope("top");
+        h.extend(var("a", 1 << 20, 0));
+        for i in 0..aliases {
+            h.extend(var(&format!("b{i}"), 1 << 20, 1));
+        }
+        h.push(UPSCOPE);
+        Fst::new(&[1 << 20], h).bytes()
+    };
+    let (c, m) = open_err(&build(299));
+    assert_eq!(c, "WAV0148");
+    assert!(
+        m.contains("the variables have more than 268435456 bits in all, aliases included"),
+        "{m}"
+    );
+    let w = Wave::from_fst_bytes(&build(254)).unwrap();
+    assert_eq!(w.vars().len(), 255);
 }

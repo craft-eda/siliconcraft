@@ -14,10 +14,59 @@ fn pools() -> Option<&'static [rayon::ThreadPool; 4]> {
         .as_ref()
 }
 
+/// Everything a diagnostic says, for a comparison: its code, its message and the related ones.
+fn key(d: &sc_api::diag::Diagnostic) -> String {
+    format!("{d:?}")
+}
+
+/// What an activity read gives, for a comparison: the bits and the window and every diagnostic.
+fn activity_key(r: &Result<crate::Activity, sc_api::diag::Diagnostic>) -> String {
+    match r {
+        Ok(a) => format!(
+            "{:?} {:?} {:?}",
+            (a.begin, a.end),
+            a.bits,
+            a.diagnostics.iter().map(key).collect::<Vec<_>>()
+        ),
+        Err(e) => key(e),
+    }
+}
+
+/// What a sampling gives, in the order the blocks arrived, for a comparison.
+fn sample_key(w: &Wave, vars: &[usize], o: &SampleOptions) -> String {
+    let mut blocks = Vec::new();
+    let r = w.sample(vars, o, |b| {
+        blocks.push((
+            b.first_cycle,
+            b.cycles,
+            b.first_bit,
+            b.bits,
+            b.value.clone(),
+            b.unknown.clone(),
+        ));
+    });
+    match r {
+        Ok(r) => format!(
+            "{:?} {:?}",
+            (
+                r.cycles,
+                r.bits,
+                r.unknown_samples,
+                r.clock_unknown_changes,
+                r.clock_first_values
+            ),
+            (blocks, r.diagnostics.iter().map(key).collect::<Vec<_>>())
+        ),
+        Err(e) => format!("{} {blocks:?}", key(&e)),
+    }
+}
+
 /// Reads `data` as a VCD from memory. When the header reads, it takes the activity of every bit
 /// in one range and in many small ranges at several thread counts, and requires the same result
-/// or the same error code from all of them (the ranges are a cut of one read). It samples the
-/// first one bit variable at its rising edges, and walks the names of every bit.
+/// or the same error, with the same diagnostics, from all of them (the ranges are a cut of one
+/// read). It samples the first one bit variable at its rising edges at one and at four threads
+/// and requires the same blocks in the same order and the same report, and walks the names of
+/// every bit.
 ///
 /// # Panics
 ///
@@ -55,44 +104,33 @@ pub fn vcd(data: &[u8]) {
                 },
             )
         });
-        match (&one, &many) {
-            (Ok(a), Ok(b)) => {
-                assert_eq!(a.bits, b.bits, "threads {threads} range {range_bytes}");
-                assert_eq!((a.begin, a.end), (b.begin, b.end));
-            }
-            (Err(a), Err(b)) => assert_eq!(a.code().as_str(), b.code().as_str()),
-            _ => panic!(
-                "one read and a cut read disagree: {:?} against {:?}",
-                one.as_ref()
-                    .map(|a| (a.begin, a.end))
-                    .map_err(|e| (e.code().as_str().to_owned(), e.message.clone())),
-                many.as_ref()
-                    .map(|a| (a.begin, a.end))
-                    .map_err(|e| (e.code().as_str().to_owned(), e.message.clone())),
-            ),
-        }
+        assert_eq!(
+            activity_key(&one),
+            activity_key(&many),
+            "threads {threads} range {range_bytes}"
+        );
     }
     if let Some(clock) = (0..w.vars().len())
         .find(|&v| w.vars()[v].kind() == VarKind::Bits && w.vars()[v].width() == 1)
     {
-        let _ = w.sample(
-            &all,
-            &SampleOptions {
-                clock,
-                edge: Edge::Rising,
-                words: 1,
-                begin: None,
-                end: None,
-                chunk_bits: 0,
-            },
-            |_| {},
-        );
+        let o = SampleOptions {
+            clock,
+            edge: Edge::Rising,
+            words: 1,
+            begin: None,
+            end: None,
+            chunk_bits: 3,
+        };
+        let a = pools[0].install(|| sample_key(&w, &all, &o));
+        let b = pools[3].install(|| sample_key(&w, &all, &o));
+        assert_eq!(a, b, "sampling at one and at four threads");
     }
 }
 
 /// Reads `data` as an FST from memory. When the header reads, it takes the activity of every bit
 /// and samples the first one bit variable, in pools of one and of four threads, and requires
-/// the same result or the same error code from both. Nothing may panic or allocate by a
+/// the same result or the same error, with the same diagnostics, from both, and does the same
+/// for the sampling. Nothing may panic or allocate by a
 /// number of the file.
 ///
 /// # Panics
@@ -124,11 +162,11 @@ pub fn fst(data: &[u8]) {
     };
     let a = pools[0].install(|| w.activity(&all, &ActivityOptions::default()));
     let b = pools[3].install(|| w.activity(&all, &ActivityOptions::default()));
-    match (&a, &b) {
-        (Ok(x), Ok(y)) => assert_eq!(x.bits, y.bits),
-        (Err(x), Err(y)) => assert_eq!(x.code().as_str(), y.code().as_str()),
-        _ => panic!("reads at one and at four threads disagree"),
-    }
+    assert_eq!(
+        activity_key(&a),
+        activity_key(&b),
+        "reads at one and at four threads"
+    );
     if let Some(clock) = (0..w.vars().len())
         .find(|&v| w.vars()[v].kind() == VarKind::Bits && w.vars()[v].width() == 1)
     {
@@ -138,8 +176,10 @@ pub fn fst(data: &[u8]) {
             words: 1,
             begin: None,
             end: None,
-            chunk_bits: 0,
+            chunk_bits: 3,
         };
-        let _ = pools[0].install(|| w.sample(&all, &o, |_| {}));
+        let a = pools[0].install(|| sample_key(&w, &all, &o));
+        let b = pools[3].install(|| sample_key(&w, &all, &o));
+        assert_eq!(a, b, "sampling at one and at four threads");
     }
 }

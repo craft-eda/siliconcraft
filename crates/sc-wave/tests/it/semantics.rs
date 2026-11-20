@@ -38,7 +38,7 @@ fn opts(begin: Option<u64>, end: Option<u64>) -> ActivityOptions {
 /// Reads with the window and with every cut of the body into ranges, which must agree.
 fn read(w: &Wave, o: &ActivityOptions) -> sc_wave::Activity {
     let base = w.activity(&all(w), o).unwrap();
-    for range_bytes in [1usize, 3, 10, 25] {
+    for range_bytes in [1usize, 3, 10, 25, 40, 60, 90, 150] {
         for threads in [2, 5] {
             let a = at(threads, || {
                 w.activity(&all(w), &ActivityOptions { range_bytes, ..*o })
@@ -194,13 +194,14 @@ fn dump_off_periods_are_unset_time_with_a_note() {
 #[test]
 fn a_value_that_ends_a_dump_off_is_no_toggle_and_no_excursion() {
     // 1, off, 0: the change happened while nothing was dumped, so it is no toggle. 0, X, off,
-    // 0 is no excursion of the X: the X is before the off. The last known value survives the
-    // off: 1, off, X, 1 is an excursion.
+    // 0 is no excursion of the X: the X is before the off. A dump off forgets the known value:
+    // 1, off, X, 0 is no toggle (f), 1, off, 1, X, 1 is an excursion of the value after the off
+    // (e).
     let (_f, w) = open(
         "dumpoff_toggle.vcd",
         &file(
-            &[("a", "a"), ("b", "b"), ("e", "e")],
-            "#0\n1a\n0b\n1e\n#4\nxb\n#5\n$dumpoff\nxa\nxb\nxe\n$end\n#8\n$dumpon\n0a\n0b\n1e\n$end\n#10\nxe\n#11\n1e\n#12\n",
+            &[("a", "a"), ("b", "b"), ("e", "e"), ("f", "f")],
+            "#0\n1a\n0b\n1e\n1f\n#4\nxb\n#5\n$dumpoff\nxa\nxb\nxe\nxf\n$end\n#8\n$dumpon\n0a\n0b\n1e\nxf\n$end\n#9\n0f\n#10\nxe\n#11\n1e\n#12\n",
         ),
     );
     let a = read(&w, &opts(None, None));
@@ -213,6 +214,9 @@ fn a_value_that_ends_a_dump_off_is_no_toggle_and_no_excursion() {
         bits(&a, &w, "t.e"),
         [act_ig(0, 5 + 2 + 1, 1, 0, 3, 0, 1, 2)]
     );
+    // f: 1 until 5, off to 8, X to 9, 0 to 12: the value before the off is not carried over
+    // it, so there is no toggle and no excursion; the change to 0 is one with X.
+    assert_eq!(bits(&a, &w, "t.f"), [act_ig(3, 5, 1, 0, 3, 0, 0, 1)]);
 }
 
 #[test]

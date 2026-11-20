@@ -410,8 +410,8 @@ fn the_chunks_are_cut_by_bits_and_named_by_their_first_bit() {
     let w = Wave::open(&f.0).unwrap();
     let ids: Vec<usize> = (0..n).map(|i| var(&w, &format!("t.d{i}"))).collect();
     let o = opts(&w, "t.clk", Edge::Rising, 1);
-    // A VCD chunk has at least 16384 bits unless the call says how many: 200 bits are one
-    // chunk at any thread count.
+    // A chunk has 16384 bits unless the call says how many: 200 bits are one chunk at any
+    // thread count.
     for (threads, chunk_bits, firsts, sizes) in [
         (1usize, 0usize, vec![0usize], vec![200usize]),
         (8, 0, vec![0], vec![200]),
@@ -535,4 +535,182 @@ fn more_than_2_pow_32_bits_are_wav0145_and_an_unknown_variable_wav0118() {
         "{}",
         e.message
     );
+}
+
+/// The blocks in the order they were delivered, and the report.
+fn delivered(
+    w: &Wave,
+    ids: &[usize],
+    o: &SampleOptions,
+) -> (Vec<SampleBlock>, sc_wave::SampleReport) {
+    let mut out = Vec::new();
+    let r = w.sample(ids, o, |b| out.push(b.clone())).unwrap();
+    (out, r)
+}
+
+fn same_blocks(a: &[SampleBlock], b: &[SampleBlock], what: &str) {
+    assert_eq!(a.len(), b.len(), "{what}");
+    for (x, y) in a.iter().zip(b) {
+        assert_eq!(
+            (x.first_cycle, x.cycles, x.first_bit, x.bits, x.words),
+            (y.first_cycle, y.cycles, y.first_bit, y.bits, y.words),
+            "{what}"
+        );
+        assert_eq!(x.value, y.value, "{what}");
+        assert_eq!(x.unknown, y.unknown, "{what}");
+    }
+}
+
+#[test]
+fn blocks_arrive_by_cycle_block_then_first_bit_and_alike_at_any_thread_count() {
+    // 150 bits in chunks of 40 (four chunks), 200 cycles, words 1: four cycle blocks.
+    let n = 150;
+    let (text, _) = random_trace(21, n, 1500, true);
+    let f = Temp::new("order.vcd", text.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    let ids: Vec<usize> = (0..n).map(|i| var(&w, &format!("t.d{i}"))).collect();
+    let o = SampleOptions {
+        chunk_bits: 40,
+        ..opts(&w, "t.clk", Edge::Both, 1)
+    };
+    let (base, rb) = at(1, || delivered(&w, &ids, &o));
+    assert!(base.len() >= 12, "{}", base.len());
+    let key = |b: &SampleBlock| (b.first_cycle, b.first_bit);
+    let mut sorted: Vec<(u64, usize)> = base.iter().map(key).collect();
+    sorted.sort_unstable();
+    assert_eq!(base.iter().map(key).collect::<Vec<_>>(), sorted);
+    // Every cycle block has all four chunks.
+    let firsts: Vec<usize> = base.iter().take(4).map(|b| b.first_bit).collect();
+    assert_eq!(firsts, [0, 40, 80, 120]);
+    for threads in [2, 3, 8] {
+        let (got, r) = at(threads, || delivered(&w, &ids, &o));
+        same_blocks(&base, &got, &format!("threads {threads}"));
+        assert_eq!(codes(&r.diagnostics), codes(&rb.diagnostics));
+        for (x, y) in r.diagnostics.iter().zip(&rb.diagnostics) {
+            assert_eq!(x.message, y.message, "threads {threads}");
+        }
+        assert_eq!(
+            (r.cycles, r.unknown_samples, r.clock_unknown_changes),
+            (rb.cycles, rb.unknown_samples, rb.clock_unknown_changes)
+        );
+    }
+    // The same in an FST, where every variable is a chunk of its own.
+    let w = Wave::open(data("sim.fst")).unwrap();
+    let ids: Vec<usize> = (0..w.vars().len()).collect();
+    let o = SampleOptions {
+        chunk_bits: 1,
+        ..opts(&w, "tb.clk", Edge::Rising, 1)
+    };
+    let (base, rb) = at(1, || delivered(&w, &ids, &o));
+    assert!(base.len() >= w.vars().len());
+    let mut sorted: Vec<(u64, usize)> = base.iter().map(key).collect();
+    sorted.sort_unstable();
+    assert_eq!(base.iter().map(key).collect::<Vec<_>>(), sorted);
+    for threads in [2, 8] {
+        let (got, r) = at(threads, || delivered(&w, &ids, &o));
+        same_blocks(&base, &got, &format!("fst threads {threads}"));
+        assert_eq!(codes(&r.diagnostics), codes(&rb.diagnostics));
+    }
+}
+
+#[test]
+fn the_chunks_of_a_large_selection_do_not_depend_on_the_threads() {
+    let n = 40_000;
+    let (text, _) = random_trace(5, n, 30, false);
+    let f = Temp::new("large.vcd", text.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    // The clock is variable 0, then d0, d1 and so on.
+    let ids: Vec<usize> = (1..=n).collect();
+    let o = opts(&w, "t.clk", Edge::Rising, 1);
+    for threads in [1, 8] {
+        let (b, _) = at(threads, || delivered(&w, &ids, &o));
+        let shapes: Vec<(usize, usize)> = b
+            .iter()
+            .filter(|b| b.first_cycle == 0)
+            .map(|b| (b.first_bit, b.bits))
+            .collect();
+        assert_eq!(
+            shapes,
+            [(0, 16384), (16384, 16384), (32768, 7232)],
+            "threads {threads}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_window_has_a_code() {
+    let w = Wave::open(data("sim.vcd")).unwrap();
+    let ids = [var(&w, "tb.cnt")];
+    let o = SampleOptions {
+        begin: Some(60_000),
+        end: Some(10_000),
+        ..opts(&w, "tb.clk", Edge::Rising, 1)
+    };
+    let e = w.sample(&ids, &o, |_| {}).unwrap_err();
+    assert_eq!(e.code().as_str(), "WAV0113");
+    assert!(
+        e.message.contains("begin 60000 is after end 10000"),
+        "{}",
+        e.message
+    );
+    // After the end of the file (100000): no cycle, and the window is named.
+    let o = SampleOptions {
+        begin: Some(150_000),
+        end: None,
+        ..opts(&w, "tb.clk", Edge::Rising, 1)
+    };
+    let mut n = 0;
+    let r = w.sample(&ids, &o, |_| n += 1).unwrap();
+    assert_eq!((r.cycles, n), (0, 0));
+    assert_eq!(codes(&r.diagnostics), ["WAV0152"]);
+    assert!(
+        r.diagnostics[0]
+            .message
+            .contains("begins at 150000, the file ends at 100000"),
+        "{}",
+        r.diagnostics[0].message
+    );
+    // A window at the end of the file is not empty by this code.
+    let o = SampleOptions {
+        begin: Some(100_000),
+        ..o
+    };
+    let r = w.sample(&ids, &o, |_| {}).unwrap();
+    assert!(!codes(&r.diagnostics).contains(&"WAV0152".to_owned()));
+}
+
+#[test]
+fn a_first_clock_value_counts_only_inside_the_window_and_not_at_the_first_time_of_the_file() {
+    let head = "$timescale 1 ps $end\n$scope module t $end\n$var wire 1 ! c $end\n\
+                $var wire 1 \" d $end\n$upscope $end\n$enddefinitions $end\n";
+    let run = |body: &str, begin: Option<u64>, end: Option<u64>| {
+        let f = Temp::new("firstclk2.vcd", format!("{head}{body}").as_bytes());
+        let w = Wave::open(&f.0).unwrap();
+        let o = SampleOptions {
+            begin,
+            end,
+            ..opts(&w, "t.c", Edge::Rising, 1)
+        };
+        let (_, r) = blocks(&w, &["t.d"], &o);
+        (r.clock_first_values, w.start_time())
+    };
+    // A trace that starts at 1000: the clock is 1 at its first time, the initial level.
+    let (n, start) = run("#1000\n1!\n0\"\n#1005\n0!\n#1010\n1!\n#1020\n", None, None);
+    assert_eq!((n, start), (0, 1000));
+    // The clock gets its first value 1 later than the first time: counted.
+    let (n, _) = run("#1000\n0\"\n#1005\n1!\n#1010\n0!\n#1020\n", None, None);
+    assert_eq!(n, 1);
+    // The same, but the window begins after it, or ends before it: not counted.
+    let (n, _) = run(
+        "#1000\n0\"\n#1005\n1!\n#1010\n0!\n#1020\n",
+        Some(1006),
+        None,
+    );
+    assert_eq!(n, 0);
+    let (n, _) = run(
+        "#1000\n0\"\n#1005\n1!\n#1010\n0!\n#1020\n",
+        None,
+        Some(1004),
+    );
+    assert_eq!(n, 0);
 }

@@ -19,8 +19,14 @@ fn the_files_are_what_they_say() {
 }
 
 /// The VCD and the FST of each simulation: `sim_tb.v` and `dump_tb.v` (the same, with a
-/// `$dumpoff` from 30 ns to 60 ns).
-const PAIRS: [(&str, &str); 2] = [("sim.vcd", "sim.fst"), ("dump.vcd", "dump.fst")];
+/// `$dumpoff` from 30 ns to 60 ns), written by Icarus Verilog.
+/// `vl.vcd` and `vl.fst` are one simulation of `vl_tb.v` by Verilator, each written by its own
+/// tracer.
+const PAIRS: [(&str, &str); 3] = [
+    ("sim.vcd", "sim.fst"),
+    ("dump.vcd", "dump.fst"),
+    ("vl.vcd", "vl.fst"),
+];
 
 #[test]
 fn the_hierarchy_of_vcd_and_fst_is_the_same() {
@@ -199,12 +205,12 @@ fn same_cycles(vf: &str, ff: &str) {
             end: None,
             chunk_bits: 0,
         };
-        let ids = [
-            var(&w, "tb.cnt"),
-            var(&w, "tb.sh"),
-            var(&w, "tb.z"),
-            var(&w, "tb.u"),
-        ];
+        // The Verilator pair has no z (a two state simulator).
+        let ids: Vec<usize> = ["tb.cnt", "tb.sh", "tb.z", "tb.u"]
+            .iter()
+            .filter(|n| (0..w.vars().len()).any(|v| w.full_file_name(v) == **n))
+            .map(|n| var(&w, n))
+            .collect();
         let blocks = std::sync::Mutex::new(Vec::new());
         let r = w
             .sample(&ids, &o, |b| {
@@ -251,7 +257,7 @@ fn same_cycles(vf: &str, ff: &str) {
         // Rising edges at 5, 15, ..., 95 ns: 10 cycles; the counter before the edge is 0, 1, ...
         assert_eq!(cnt, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(got[0].3, 0);
-    } else {
+    } else if vf == "dump.vcd" {
         // The clock edges at 35, 45 and 55 ns are in the dump off and not in the file. The
         // counter is 0, 1, 2 before the edges at 5, 15, 25 ns, 6 before the edge at 65 ns (it
         // counted at the edges in the dump off), then 7, 8, 9. The clock is 1 from 60 ns: its
@@ -260,4 +266,36 @@ fn same_cycles(vf: &str, ff: &str) {
         assert_eq!(cnt, [0, 1, 2, 6, 7, 8, 9]);
         assert_eq!(got[0].3, 1);
     }
+}
+
+#[test]
+fn an_index_joined_to_the_name_gives_the_names_of_the_fst() {
+    // `cnt [3:0]` (two words) becomes `cnt[3:0]` (one word): some writers do it.
+    let text = std::fs::read_to_string(data("sim.vcd")).unwrap();
+    assert!(text.contains("cnt [3:0]"));
+    let joined = text
+        .replace("cnt [3:0]", "cnt[3:0]")
+        .replace("sh [7:0]", "sh[7:0]");
+    let t = crate::common::Temp::new("joined.vcd", joined.as_bytes());
+    let v = Wave::open(&t.0).unwrap();
+    let f = Wave::open(data("sim.fst")).unwrap();
+    let names = |w: &Wave| {
+        let mut out = Vec::new();
+        w.walk_bits(&all(w), |b| {
+            out.push((
+                b.file.to_owned(),
+                b.normalised.to_owned(),
+                b.base.to_owned(),
+                b.index,
+            ))
+        });
+        out
+    };
+    assert_eq!(names(&v), names(&f));
+    let cnt = var(&v, "tb.cnt");
+    assert_eq!(v.vars()[cnt].name(), "cnt");
+    assert_eq!(v.vars()[cnt].range(), Some((3, 0)));
+    // The names are the ones of the file with the index in its own word, and no note about a
+    // missing range.
+    assert_eq!(codes(v.diagnostics()), codes(f.diagnostics()));
 }

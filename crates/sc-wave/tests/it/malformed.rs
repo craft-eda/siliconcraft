@@ -524,3 +524,167 @@ fn a_stamp_that_goes_back_is_found_when_the_ranges_split_it_from_the_stamp_befor
         assert!(e.message.contains("#15 comes after #20"), "{}", e.message);
     }
 }
+
+#[test]
+fn aliases_count_toward_the_bit_limit_in_both_formats() {
+    // 300 variables of 2^20 bits with one code: one signal, but a read gives their bits for
+    // each of them: 2^28 bits is reached by the 257th.
+    let mut text = String::from("$timescale 1 ps $end\n$scope module t $end\n");
+    for i in 0..300 {
+        text.push_str(&format!("$var wire 1048576 ! a{i} $end\n"));
+    }
+    text.push_str("$upscope $end\n$enddefinitions $end\n#0\n");
+    fails(
+        "aliases.vcd",
+        text.as_bytes(),
+        "WAV0141",
+        "have more than 268435456 bits in all, aliases included",
+    );
+    // 256 of them are at the limit and are read.
+    let ok = text.replacen("$var wire 1048576 ! a256 $end\n", "", 1);
+    let ok: String = ok
+        .lines()
+        .filter(|l| {
+            !l.starts_with("$var wire 1048576 ! a")
+                || l[..]
+                    .split_whitespace()
+                    .nth(4)
+                    .is_some_and(|n| n[1..].parse::<u32>().is_ok_and(|i| i < 256))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let f = Temp::new("aliases_ok.vcd", ok.as_bytes());
+    assert_eq!(Wave::open(&f.0).unwrap().vars().len(), 256);
+}
+
+/// The peak resident memory of this process in kilobytes, or 0 where it is not known.
+fn peak_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|l| l.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn many_scopes_below_a_scope_with_a_long_name_cost_their_names_and_not_their_paths() {
+    // A parent with a name of 900 KiB and 5000 children: a path of every child would be 1.8 MB
+    // (the file and the normalised form), 9 GB in all. The scopes hold names and parents.
+    let long = "n".repeat(900 << 10);
+    let mut text = format!("$timescale 1 ps $end\n$scope module {long} $end\n");
+    for _ in 0..5000 {
+        text.push_str("$scope module c $end\n$upscope $end\n");
+    }
+    text.push_str("$var wire 1 ! a $end\n$upscope $end\n$enddefinitions $end\n#0\n1!\n#3\n");
+    let f = Temp::new("wide.vcd", text.as_bytes());
+    let before = peak_kb();
+    let w = Wave::open(&f.0).unwrap();
+    let a = w.activity(&[0], &ActivityOptions::default()).unwrap();
+    assert_eq!(a.bits[0].one, 3);
+    let used = peak_kb().saturating_sub(before);
+    assert!(used < 200_000, "{used} kB");
+    // The path of a variable is built when it is asked for.
+    assert_eq!(w.scope_file_path(0).len(), long.len());
+    assert_eq!(w.scope_name(5000), Some("c"));
+    assert_eq!(w.scope_name(5001), None);
+}
+
+#[test]
+fn deeply_nested_scopes_with_long_names_cost_their_names_and_not_their_paths() {
+    // 256 nested scopes of 100 KB names: the path of the deepest is 25 MB, and every scope
+    // holding its path would be 6 GB in all.
+    let name = "m".repeat(100 << 10);
+    let mut text = String::from("$timescale 1 ps $end\n");
+    for _ in 0..256 {
+        text.push_str(&format!("$scope module {name} $end\n"));
+    }
+    text.push_str("$var wire 1 ! a $end\n");
+    for _ in 0..256 {
+        text.push_str("$upscope $end\n");
+    }
+    text.push_str("$enddefinitions $end\n#0\n1!\n#2\n");
+    let f = Temp::new("deep.vcd", text.as_bytes());
+    let before = peak_kb();
+    let w = Wave::open(&f.0).unwrap();
+    assert_eq!(w.scope_file_path(0).len(), 256 * name.len() + 255);
+    let used = peak_kb().saturating_sub(before);
+    assert!(used < 300_000, "{used} kB");
+}
+
+#[test]
+fn a_file_that_is_shortened_while_it_is_read_is_an_error_that_names_it() {
+    let text = format!("{HEAD}#0\n1!\n#5\n0!\n#10\n1!\n#15\n");
+    let f = Temp::new("shortened.vcd", text.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    // The file loses its last bytes after it was opened.
+    let file = std::fs::OpenOptions::new().write(true).open(&f.0).unwrap();
+    file.set_len(text.len() as u64 - 10).unwrap();
+    let e = w
+        .activity(&[0], &ActivityOptions::default())
+        .expect_err("the file is shorter than its length at open");
+    assert_eq!(e.code().as_str(), "WAV0101");
+    assert!(
+        e.message.contains("shorter than when it was opened"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn the_scan_of_the_end_skips_a_start_inside_a_comment() {
+    // More than 1 MiB of comment whose lines look like time stamps and values: a scan of the
+    // tail that starts in it fails, and the end is the last stamp of the file, not a stamp of
+    // the comment.
+    let mut text = format!("{HEAD}#0\n1!\n#5\n0!\n$comment\n");
+    for _ in 0..120_000 {
+        text.push_str("#7\nnot a value\n");
+    }
+    text.push_str("$end\n#9\n1!\n");
+    let f = Temp::new("tailcomment.vcd", text.as_bytes());
+    assert!(text.len() > 1 << 20);
+    let w = Wave::open(&f.0).unwrap();
+    assert_eq!(w.end_time(), Some(9));
+    assert!(codes(w.diagnostics()).iter().all(|c| c != "WAV0119"));
+}
+
+#[test]
+fn the_end_of_a_window_stop_gives_the_same_notes_at_any_thread_count() {
+    // 200 time stamps, then 17 MiB of changes at the last one: no stamp in the last 16 MiB, so
+    // the end of the trace is not known (WAV0119) and is the last stamp the read saw. A
+    // window that ends at 20 stops at #21, whatever the ranges after it saw.
+    let mut text = String::from(HEAD);
+    for t in 0..200 {
+        text.push_str(&format!("#{t}\n{}!\n", t % 2));
+    }
+    for _ in 0..(17 << 20) / 4 {
+        text.push_str("1!\n0!\n");
+    }
+    let f = Temp::new("windowstop.vcd", text.as_bytes());
+    let w = Wave::open(&f.0).unwrap();
+    assert_eq!(w.end_time(), None);
+    let o = ActivityOptions {
+        end: Some(20),
+        range_bytes: 200,
+        ..ActivityOptions::default()
+    };
+    let one = at(1, || w.activity(&[0], &o)).unwrap();
+    let msg = |a: &sc_wave::Activity| {
+        a.diagnostics
+            .iter()
+            .map(|d| format!("{} {}", d.code().as_str(), d.message))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        msg(&one)
+            .iter()
+            .any(|m| m.contains("last time stamp at 21")),
+        "{:?}",
+        msg(&one)
+    );
+    for threads in [2, 8] {
+        let many = at(threads, || w.activity(&[0], &o)).unwrap();
+        assert_eq!(msg(&many), msg(&one), "threads {threads}");
+        assert_eq!(many.bits, one.bits);
+    }
+}

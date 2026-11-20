@@ -405,6 +405,12 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
     );
     c(
         "var command",
+        "index joined to the name",
+        f("$var wire 4 ! cnt[3:0]", "#0\nb1010 !\n"),
+        Expect::Reads(|_, w| w.vars()[0].name() == "cnt" && w.vars()[0].range() == Some((3, 0))),
+    );
+    c(
+        "var command",
         "alias",
         f("$var wire 1 ! a\n$var wire 1 ! b", "#0\n1!\n#4\n"),
         Expect::Reads(|a, _| a.bits.len() == 2 && a.bits[0] == a.bits[1]),
@@ -422,6 +428,12 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
         Expect::Err("WAV0126"),
     );
     // $scope
+    c(
+        "scope command",
+        "scope open at $enddefinitions",
+        "$scope module t $end\n$var wire 1 ! a $end\n$enddefinitions $end\n#0\n0!\n#4\n".to_owned(),
+        Expect::Reads(|a, w| w.full_file_name(0) == "t.a" && first_bit(a).zero == 4),
+    );
     for name in ["begin", "fork", "function", "module", "task"] {
         c(
             "scope command",
@@ -539,6 +551,12 @@ fn cases() -> Vec<(&'static str, &'static str, String, Expect)> {
             Expect::Err("WAV0140"),
         );
     }
+    c(
+        "extended VCD",
+        "$var port",
+        f("$var port 1 ! a", "#0\n0!\n"),
+        Expect::Err("WAV0140"),
+    );
     // lexical
     c(
         "lexical",
@@ -666,11 +684,37 @@ fn every_case_does_what_its_row_says() {
 }
 
 fn non_utf8_name() {
-    let mut text = format!("{HEAD}$var wire 1 ! a").into_bytes();
-    text.extend_from_slice(&[0xff, 0xfe]);
-    text.extend_from_slice(format!(" $end\n{TAIL}#0\n0!\n").as_bytes());
-    let t = Temp::new("nonutf8.vcd", &text);
-    let w = Wave::open(&t.0).unwrap();
-    // The name has replacement characters, the same at every read.
-    assert_eq!(w.full_file_name(0), "t.a\u{fffd}\u{fffd}");
+    let row = CONSTRUCTS
+        .iter()
+        .find(|r| r.name == "name that is not UTF-8")
+        .expect("row");
+    assert_eq!(row.support, Support::Error);
+    for (text, code, what) in [
+        (
+            [
+                format!("{HEAD}$var wire 1 ! a").into_bytes(),
+                vec![0xff, 0xfe],
+                format!(" $end\n{TAIL}#0\n0!\n").into_bytes(),
+            ]
+            .concat(),
+            "WAV0126",
+            "variable",
+        ),
+        (
+            [
+                b"$scope module t".to_vec(),
+                vec![0xff],
+                b" $end\n$var wire 1 ! a $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n"
+                    .to_vec(),
+            ]
+            .concat(),
+            "WAV0128",
+            "scope",
+        ),
+    ] {
+        let t = Temp::new("nonutf8.vcd", &text);
+        let d = Wave::open(&t.0).expect_err("a name that is not UTF-8 is an error");
+        assert_eq!(d.code().as_str(), code, "{what}");
+        assert!(d.message.contains("not UTF-8"), "{}", d.message);
+    }
 }
