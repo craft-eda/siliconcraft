@@ -5,8 +5,9 @@
 //! Synthesis writes a flop, latch or clock gate called `name` in the Bit IR as `name` with `_reg`
 //! after its base and before its trailing selectors ([`make`]): `q` is `q_reg`, `q[5]` is
 //! `q_reg[5]`, `mem[3][5]` is `mem_reg[3][5]` and `g[1].c[3]` is `g[1].c_reg[3]`. A name that
-//! clashes with another gets `_` after `_reg` and [`element`] undoes both. Instance paths are
-//! built by [`crate::hier_name`]; the last segment is the one this module reads.
+//! clashes with another gets `_` after `_reg` and [`element`] undoes both (the instance clash form
+//! `q_reg_`, `_` after `_reg`). Instance paths are built by [`crate::hier_name`]; the last segment
+//! is the one this module reads.
 //!
 //! A name read from a file has more forms, and all of them are read the same way
 //! ([`split`], [`keys`]):
@@ -17,7 +18,10 @@
 //!   (`rf_reg[5][7]`, `g_rf_flops[10].rf_reg_q_reg[0]`); an index inside a dotted scope
 //!   (`g_rf_flops[10].`) belongs to the stem.
 //! - The stem of a flop is tried as it stands, then without `_reg`, then without `_reg` and one
-//!   more `_` (the clash name).
+//!   more `_` ([`keys`]: the name of a Bit IR register `q_` that clashes, `q__reg`). The instance
+//!   clash form `q_reg_` is read by [`element`] only; [`is_instance`], [`is_flop_path`] and
+//!   [`keys`] do not read it, so such a flop is no pair (a count in the replay, a candidate
+//!   less in the equivalence pairing).
 //!
 //! The rule is a hint. Whoever pairs names with it treats a pair as a candidate and checks it:
 //! the equivalence check drops a wrong pair by simulation or induction, and a replay takes a
@@ -325,9 +329,9 @@ mod tests {
     }
 
     #[test]
-    fn constant_and_merged_bits_leave_no_flop_and_only_the_bits_that_exist_have_keys() {
-        // `mtvec` bits 7:0 are constant (no flop), 8 to 31 have one: the rule reads the names that
-        // exist and invents none.
+    fn keys_of_the_bits_that_exist_are_the_names_split_from_the_netlist() {
+        // `mtvec` bits 7:0 have no flop, 8 to 31 have one: the rule reads the names that exist
+        // and invents none.
         let have: Vec<Key> = (8..32)
             .map(|b| split(&format!("u_mtvec_csr/rdata_q_reg[{b}]")).unwrap())
             .collect();
@@ -335,5 +339,21 @@ mod tests {
         assert!(have.iter().all(|(s, _)| s == "u_mtvec_csr/rdata_q_reg"));
         assert_eq!(have[0].1, vec![8]);
         assert_eq!(key_name(&have[23]), "u_mtvec_csr/rdata_q_reg[31]");
+    }
+
+    #[test]
+    fn indices_read_the_trailing_integers_and_nothing_else() {
+        assert_eq!(indices("m_reg[2][7]"), Some(("m_reg", vec![2, 7])));
+        assert_eq!(indices("q"), Some(("q", vec![])));
+        // Negative and signed integers parse as integers.
+        assert_eq!(indices("q[-1]"), Some(("q", vec![-1])));
+        // A selector that is no integer, or an empty one.
+        assert_eq!(indices("q[x]"), None);
+        assert_eq!(indices("q[1:0]"), None);
+        assert_eq!(indices("q[]"), None);
+        // A `]` with no `[` is no selector (`bench sec` counted such a name as unpaired).
+        assert_eq!(indices("x_reg]"), None);
+        // An escaped bracket is not read: the quote stays in the text, so the selector is unread.
+        assert_eq!(indices("a\\[3\\]"), None);
     }
 }
