@@ -30,10 +30,11 @@
 //! - **Output pin.** A transition is a change of the output between cycle `t - 1` and `t`. For a
 //!   combinational cell, the **decisive** pins are the pins of the function (and the related
 //!   pins) that changed in the cycle and whose change alone changes the output at the new values
-//!   of the other pins; when none is, the pins that changed. The Liberty reference gives no rule
-//!   for inputs that change together: a cell is characterised for one input event, and
-//!   simultaneous switching is not supported (CCS Power Library Characterization Guideline v5.0,
-//!   p. 31). The rule is ours (design page): the energy of the transition is split equally over
+//!   of the other pins; when none is, the pins that changed. The Liberty reference describes
+//!   pins that switch together only through `rising_together_group`, `falling_together_group`,
+//!   `switching_together_group` and `switching_interval` (Liberty User Guide Volume 1 R-2020.09,
+//!   pp. 327 to 330), which the reader drops, and gives no rule for the groups of several related
+//!   pins that change in one cycle. The rule is ours (design page): the energy of the transition is split equally over
 //!   the decisive pins, and each decisive pin that is a related pin of a group takes its share of
 //!   that group's energy. A count of an event is in units of `1 / SPLIT` event, so the shares
 //!   are exact integers ([`SPLIT`]). The cycles where more than one pin was decisive are counted
@@ -44,9 +45,11 @@
 //!   holds, now or in the cycle before, is no clock event ([`Item::Async`]). Only a flop with
 //!   one plain rising clock pin and an integrated clock gate for rising-edge registers are
 //!   counted ([`Skip::Clock`] otherwise).
-//! - **Default group.** A group without `when` applies when no group with a `when` of the same
-//!   pin and supply pin whose related pins share one with its own (or that has none, as it has
-//!   none) holds. The power model reads the same rule.
+//! - **Default group.** A group without `when` is the default of its pin: the Liberty reference
+//!   derives it from the state-dependent groups (`default_value_selection_method`, Liberty User
+//!   Guide pp. 330 and 759) and says no more, so the rule is ours: it applies when no group with a
+//!   `when` of the same pin and supply pin whose related pins share one with its own (or that
+//!   has none, as it has none) holds. The power model reads the same rule.
 //! - **Groups without `related_pin`** on an output pin apply to every transition the condition
 //!   holds for, at the input slew 0.
 //! - **Input pin.** An edge of the pin in the cycle, with the condition at the new values. The
