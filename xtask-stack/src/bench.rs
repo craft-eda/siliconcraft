@@ -1636,7 +1636,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         } => {
             if *rtl_trace {
                 let other = *power || *simulate || *parasitics != ParasiticsKind::Estimated;
-                return crate::timing::run_rtl_trace(root, designs, corners, other);
+                return crate::timing::run_rtl_trace(root, designs, set, corners, other);
             }
             return crate::timing::run(root, designs, set, corners, *parasitics, *power, *simulate);
         }

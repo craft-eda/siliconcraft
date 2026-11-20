@@ -7,7 +7,8 @@
 //
 // The memory grants a request in the cycle it is made and answers in the next one. A store to
 // `HALT_ADDR` ends the run: the value 0 is a pass, any other value a failure of the program. An
-// `ecall` ends it through the trap handler of `crt0.S`, which does the same store.
+// `ecall` ends it through the trap handler of `crt0.S`, which does the same store. A load or a
+// store outside the memory (other than the store to `HALT_ADDR`) fails the run.
 
 module ibex_tb;
   import ibex_pkg::*;
@@ -95,14 +96,14 @@ module ibex_tb;
       end
       if (data_req) begin
         data_rvalid <= 1'b1;
-        if (data_we) begin
-          if (data_addr == HALT_ADDR) begin
-            halted    <= 1'b1;
-            halt_code <= data_wdata;
-          end else if (in_mem(data_addr)) begin
-            for (int b = 0; b < 4; b++) begin
-              if (data_be[b]) mem[(data_addr - MEM_BASE) >> 2][8*b +: 8] <= data_wdata[8*b +: 8];
-            end
+        if (data_we && data_addr == HALT_ADDR) begin
+          halted    <= 1'b1;
+          halt_code <= data_wdata;
+        end else if (!in_mem(data_addr)) begin
+          $fatal(1, "TEST FAILED: data access outside the memory at 0x%08x", data_addr);
+        end else if (data_we) begin
+          for (int b = 0; b < 4; b++) begin
+            if (data_be[b]) mem[(data_addr - MEM_BASE) >> 2][8*b +: 8] <= data_wdata[8*b +: 8];
           end
         end else begin
           data_rdata <= word_of(data_addr);

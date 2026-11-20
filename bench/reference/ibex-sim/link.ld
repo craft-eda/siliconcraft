@@ -11,9 +11,9 @@ SECTIONS
 {
   .vectors 0x00100000 : { KEEP(*(.vectors)) } > RAM
   .text 0x00100080 : { *(.text.start) *(.text .text.*) } > RAM
-  .rodata : { *(.rodata .rodata.*) } > RAM
-  .data : { *(.data .data.*) } > RAM
-  .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } > RAM
+  .rodata : { *(.rodata .rodata.*) *(.srodata .srodata.*) } > RAM
+  .data : { *(.data .data.*) *(.sdata .sdata.*) } > RAM
+  .bss (NOLOAD) : { *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) } > RAM
   _stack_top = ORIGIN(RAM) + LENGTH(RAM);
   /DISCARD/ : { *(.comment) *(.riscv.attributes) }
 }

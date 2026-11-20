@@ -65,18 +65,22 @@ use self::stats::{Matched, match_by_name, median, quantile, spearman};
 use crate::ref_designs::{Pinned, pinned_designs};
 
 /// `bench timing-correlate --rtl-trace`: the RTL simulation of `ibex.minimal` and the mapping of
-/// its trace (see `rtl_trace`). It is a run of its own: no other mode and no corners.
+/// its trace (see `rtl_trace`). It is a run of its own: no other mode, no knobs and no corners.
 ///
 /// # Errors
-/// Another mode or a corner is given, or the run fails.
+/// Another mode, a knob or a corner is given, or the run fails.
 pub fn run_rtl_trace(
     root: &Path,
     names: &[String],
+    set: &[String],
     corner_names: &[String],
     other_mode: bool,
 ) -> Result<()> {
     if other_mode {
         bail!("--rtl-trace is a run of its own: drop --power, --simulate and --parasitics");
+    }
+    if !set.is_empty() {
+        bail!("--rtl-trace has no knobs: drop --set");
     }
     if !corner_names.is_empty() {
         bail!("--rtl-trace has no corners: drop --corner");

@@ -2729,6 +2729,7 @@ mod tests {
     fn a_net_with_another_name_in_the_reference_tool_is_matched_by_its_driver_pin() {
         let regs = Registers {
             flops: Vec::new(),
+            other_seq: Vec::new(),
             outs: Vec::new(),
             nets: vec![
                 info("same", Some("u1/Y")),
