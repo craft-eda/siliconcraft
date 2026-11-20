@@ -1,0 +1,139 @@
+---
+title: Power from an RTL simulation
+description: "Replay an RTL simulation on the netlist and report the power of that workload, in a Tcl flow script."
+requires: getting-started
+sidebar:
+  order: 2
+---
+
+import GuideSection from "../../../../components/GuideSection.astro";
+
+The power of a design depends on what it does. This page takes the activity from an RTL simulation of the design under its testbench: you dump a trace, replay it on the netlist with `power.replay`, and read the power of that workload with `power.report`. A Tcl flow script runs the steps and checks the replay before it trusts the numbers. [Power analysis](/guide/power/power-analysis/) covers the library, the default activity and the other sources.
+
+## Dump the simulation
+
+<GuideSection id="dump-the-simulation" written>
+The replay needs the values of the ports and of the registers of the design. Dump the instance of the design under the testbench with `$dumpfile` and `$dumpvars` of IEEE 1364, or let the simulator write FST. A VCD file is text and large; an FST file is smaller and reads in parallel, so use it for a long run. Open source simulators such as Verilator and Icarus Verilog write both, and the reader finds the format from the content of the file.
+
+Three things in the trace matter:
+
+- The scope is the instance of the design in the testbench, for example `tb/dut`. Its subtree must hold the ports and the registers of the top module of the netlist.
+- The clock is a one-bit signal in that scope and an input port of the top module. Each rising edge is one cycle.
+- The window leaves out the reset. Give `begin` and `end` in ticks of the file, and the replay counts the cycles between them.
+
+Simulate at the clock period of the constraints. The replay takes the period from the trace, so a trace at another period makes `power.report` warn and the clock nets take the period of the trace.
+</GuideSection>
+
+## Prepare the netlist
+
+<GuideSection id="prepare-the-netlist" written>
+The replay evaluates the logic of the netlist cell by cell, so the netlist is flat and holds library cells only; flatten a hierarchical netlist first. A register of the netlist is paired with the register of the RTL by its name, with the suffix of synthesis taken off: `q_reg[3]` in the netlist is `q[3]` in the trace. Keep the RTL names through synthesis, or the flops get no pair and their nets are left to propagation.
+
+For the wire loads, replay on the netlist after place and route and its parasitics, as the committed design of the flow holds them. The same trace then gives the power with the real wires, and a netlist before layout gives it with the load of the pins.
+</GuideSection>
+
+## Run it as a Tcl flow script
+
+<GuideSection id="run-it-as-a-tcl-flow-script" written>
+The script loads the library, the netlist and the constraints, replays the trace, and stops when too few nets are simulated. Then it reports the power and prints the totals and the share of the leakage and the internal power that the replay counted. How a script reads the output of a command, and how it fails, is on [Tcl flow scripts](/guide/working/tcl-flow-scripts/).
+
+```tcl title="out/replay.tcl"
+# Load the library, the netlist and the constraints.
+lib.load -corner tt -sclib out/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+
+# Replay the trace from its first tick on.
+set replay [power.replay -waveform crates/sc-app/help/data/rtl.vcd \
+    -scope top -clock clk -begin 0 -label replay]
+
+# Stop when too few nets are simulated: the scope or the names are wrong.
+set share [dict get $replay nets simulated_share]
+puts "simulated share: [expr {round($share * 100)}] percent"
+if {$share < 0.7} {
+    error "only [expr {round($share * 100)}] percent of the nets are simulated: check -scope and the register names"
+}
+
+# Report the power of the replayed activity.
+set report [power.report -nets_out out/replay.nets -label power]
+set scenario [lindex [dict get $report scenarios] 0]
+set total [dict get $scenario total]
+puts "total: [expr {round([dict get $total total_nw])}] nW"
+puts "leakage: [expr {round([dict get $total leakage_nw] * 1000) / 1000.0}] nW"
+puts "internal: [expr {round([dict get $total internal_nw])}] nW"
+puts "switching: [expr {round([dict get $total switching_nw])}] nW"
+
+# The share of leakage and internal power that comes from counts.
+set leak 0.0
+set internal 0.0
+foreach group [dict get $scenario groups] {
+    set leak [expr {$leak + [dict get $group leakage_counted_nw]}]
+    set internal [expr {$internal + [dict get $group internal_counted_nw]}]
+}
+puts "leakage from counts: [expr {round(100.0 * $leak / [dict get $total leakage_nw])}] percent"
+puts "internal from counts: [expr {round(100.0 * $internal / [dict get $total internal_nw])}] percent"
+```
+
+Run it from the repository root with `sc run`. The library `out/hd.sclib` is the one of [Getting started](/guide/getting-started/):
+
+```sh
+sc run out/replay.tcl --run-dir out/replayrun
+```
+
+The `puts` lines are in the log of the run, next to the steps. This is what the run prints, without the notes of the timer:
+
+```text
+✓ replay
+note[APP1316]: simulated share: 73 percent
+✓ power
+note[PWR0100]: the activity of 20 nets is replayed from the trace crates/sc-app/help/data/rtl.vcd at the scope `top` (simulated); 0 of them are replaced by `activity`; the other nets take propagation from them
+warning[PWR0103]: clock clk: the replay density of its source net is 0.2 toggles per ns (a period of 10 ns in the trace), the constraints give 2 (a period of 1 ns), a ratio of 0.100; the nets of the clock network take the period of the trace, the slews and the nets with no entry use the constraints
+note[PWR0107]: the leakage states and the internal power groups of 17 instances took their counts from the replay: 0.033 nW of leakage and 14073.312 nW of internal power in the first scenario; the other parts take the probability model
+note[APP1316]: total: 18683 nW
+note[APP1316]: leakage: 0.083 nW
+note[APP1316]: internal: 16155 nW
+note[APP1316]: switching: 2528 nW
+note[APP1316]: leakage from counts: 40 percent
+note[APP1316]: internal from counts: 87 percent
+```
+
+The example trace is a small handwritten one with only the clock and the input `d`, so the simulated share is 73 percent. The trace has a period of 10 ns and the constraints one of 1 ns, so the period warning shows. A trace of a real testbench holds the registers, and the share is close to 100 percent.
+</GuideSection>
+
+## Read the result
+
+<GuideSection id="read-the-result" written>
+The replay sorts every net into a class and gives three shares: the nets that are simulated, the nets of the clock network, and the rest, which is left to propagation. A net is simulated when the trace fixes its value in every cycle. The clock network takes the rule of the clock. A net is left to propagation when it depends on a register or a port that has no bit in the trace, so `power.report` finds its activity from the simulated nets around it.
+
+A low simulated share says the scope or the names are wrong: the flops found no register, or the ports found no signal. The replay lists the first names of every class, so compare them with the names in the trace. The script above stops on a share below 0.7; use a higher bound for a real design.
+
+The replay also counts, for every cell whose pins it knows, the cycles of each leakage state and the edges of each internal power group. `power.report` takes the leakage and the internal power of those cells from the counts. The groups of the report show how much of each came from counts, as `leakage_counted_nw` and `internal_counted_nw`. A cell the replay cannot count, such as a flop with no register in the trace, keeps the probability model. The script sums the two over the groups and prints their share of the total.
+
+`nets_out` writes the activity of every net, one line each. The nets the replay fixed have the source `simulated`, and the others `propagated`:
+
+```text
+clk	0.2	0.5	simulated
+d[3]	0.02	0.4	simulated
+```
+
+The columns are the net, the density in toggles per ns, the probability of 1 and the source.
+</GuideSection>
+
+## Choose what the replay computes
+
+<GuideSection id="choose-what-the-replay-computes" written>
+- Give `cell_counts = false` (`-cell_counts false` in a script) for a replay of the nets alone. It takes less time and memory, and the leakage and internal power of all cells follow the probability model.
+- Give `memory_mb` for a large design, to bound the memory of the replay.
+- Give `min_simulated_share` to let the command fail on a low share, instead of a check in the script. A script reads the share and can say more, as above.
+- Read a SAIF file or a waveform with `io.read_saif` or `io.read_waveform` when you have the activity of a gate-level simulation. A design holds one activity annotation, so a later read replaces the earlier one, and a note says so.
+
+The [command reference](/reference/commands/power-replay/) lists every parameter, and the [design page](/design/power/power-analysis/) explains the rules.
+</GuideSection>
+
+## What the numbers are
+
+<GuideSection id="what-the-numbers-are" written>
+The replay evaluates the logic with zero delay, so it has no glitches. The switching of deep arithmetic is therefore a lower bound of what the circuit does, because a real circuit also toggles on hazards.
+
+One clock is replayed. The logic of other clocks takes the activity of the constraints or of propagation. The numbers are those of the workload you simulated, so a different testbench gives a different power.
+</GuideSection>

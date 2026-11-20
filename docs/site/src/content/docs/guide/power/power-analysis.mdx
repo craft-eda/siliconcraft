@@ -253,17 +253,7 @@ The report is the same ledger as for a SAIF file, for the bits of the signals of
 ### From an RTL trace
 
 <GuideSection id="from-an-rtl-trace" written>
-
-The activity of a workload comes from an RTL simulation of the design: `power.replay` reads its trace (VCD or FST), takes the values of the ports and registers from it, and evaluates the logic of the netlist for every cycle. `scope` is the scope of the trace whose subtree is the top module, and `clock` is the name of the one-bit clock signal in that scope, which is also the clock port of the top module. Each rising edge of the clock is a cycle. Give `begin` and `end`, in ticks of the file, to leave out the reset. `clock` must be an input port of the top module.
-
-```toml
-[[step]]
-path = "replay"
-command = "power.replay"
-params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = "clk" }
-```
-
-Ports are paired with the signals of the scope by name, flops with the registers of the RTL by the register name (`q_reg[3]` of the netlist is `q[3]`). The report counts every flop, trace bit and net in a class with its first names, and gives the shares of nets that are simulated, in the clock network and left to propagation. A low simulated share means the scope or the names are wrong: give `min_simulated_share` to fail such a replay, and `memory_mb` to bound the memory of a large design. `power.report` uses the replayed nets with the source `simulated`, and the nets the replay cannot determine take propagation from them. The replay also counts, for every cell whose pins it knows, the cycles each leakage state held and the edges each internal power group applied to. `power.report` takes the leakage and the internal power of those cells from the counts. It shows per group how much of each came from counts (`leakage_counted_nw`, `internal_counted_nw`). Registers, clock gates and the buffers of the clock tree are counted too: the replay finds which clock nets pulse in each cycle, through buffers and through clock gates whose enable it simulates. Cells it cannot count keep the probability model, such as flops with no register in the trace or a clock behind an inverter, and `power.replay` lists them by class. The clock of the trace sets the period of the clock nets. If it differs from the period of the constraints, `power.report` warns and names both. Give `cell_counts = false` for a replay of the nets alone, which uses less memory and time. A design holds one activity annotation, so a later read of a SAIF file or a waveform replaces the replay, and the note says so. See the [design page](/design/power/power-analysis/) for the rules and the check against a gate-level simulation, and the [command reference](/reference/commands/power-replay/) for the parameters.
+The activity of a workload comes from an RTL simulation of the design. `power.replay` takes the values of the ports and registers from its trace (VCD or FST) and evaluates the logic of the netlist for every cycle. The nets it determines have the measured activity of that workload, and `power.report` finds the rest by propagation. [Power from an RTL simulation](/guide/power/power-from-simulation/) shows how to dump the trace and run the replay in a Tcl flow script.
 </GuideSection>
 
 ## Uniform activity
