@@ -12,9 +12,12 @@
 //! and keeps the others.
 //!
 //! The kept edges, less the branches that end in no pin, fall into *parts*: the groups of kept
-//! `GCell`s and layers that are still joined, where all nodes in the `GCell` of one pin count
-//! as joined (the stack of vias of a pin joins them). [`crate::maze::route_net_kept`] joins the
-//! parts again, one search at a time, from the part of pin 0.
+//! `GCell`s and layers joined by kept edges. A part with no wire (the stack of vias of a pin
+//! alone) or with no node in the `GCell` of a pin goes, and the pin is searched for again. Two
+//! nodes in the `GCell` of one pin are not joined by the pin: its stack of vias reaches only the
+//! lowest layer of the route there, so the parts stay apart until a search joins them.
+//! [`crate::maze::route_net_kept`] joins the parts again, one search at a time, from the part
+//! of pin 0 (the part with the lowest node in the `GCell` of pin 0, where its stack ends).
 //!
 //! Work and memory are linear in the size of the route; nothing here reads the demand but
 //! through the closure `over`, so the result is a pure function of the route, the pins and the
@@ -91,8 +94,7 @@ fn find(parent: &mut [u32], mut v: u32) -> u32 {
 ///
 /// The `tile` of a wire edge is that of the `GCell` further along its layer, the one that holds
 /// the edge (`RouteGrid::walk`). A branch left with no pin at its end is ripped up too, and so
-/// are the parts left with no pin. Of the stack of vias of a pin, the vias below the lowest
-/// kept wire in its `GCell` go, since the new route gives the stack again.
+/// are the parts left with no pin or no wire.
 #[must_use]
 #[allow(
     clippy::too_many_lines,
@@ -270,70 +272,30 @@ pub fn split(
             stack.push(w);
         }
     }
-    // The stack of a pin: the vias below its lowest kept wire go.
-    let mut lowest = vec![u8::MAX; cells.len()];
-    for (i, e) in edges.iter().enumerate().take(n_wire) {
-        if keep[i] {
-            for end in [e.a, e.b] {
-                if let Some(p) = node_pin[end as usize] {
-                    let (_, _, l) = unkey(keys[end as usize]);
-                    lowest[p] = lowest[p].min(l);
-                }
-            }
-        }
-    }
-    for i in n_wire..edges.len() {
-        if !keep[i] {
-            continue;
-        }
-        if let Some(p) = node_pin[edges[i].a as usize] {
-            let (_, _, l) = unkey(keys[edges[i].a as usize]);
-            if l < lowest[p] {
-                keep[i] = false;
-            }
-        }
-    }
-    // The parts: kept edges join their ends, and so does the `GCell` of a pin.
-    let mut parent: Vec<u32> = (0..u32::try_from(nn + cells.len()).unwrap_or(0)).collect();
-    let mut live = vec![false; nn];
+    // The parts: kept edges join their ends and nothing else does. A part with no wire (the
+    // stack of vias of a pin alone) or with no pin goes; the pin then is searched for.
+    let mut parent: Vec<u32> = (0..u32::try_from(nn).unwrap_or(0)).collect();
     for (i, e) in edges.iter().enumerate() {
         if keep[i] {
-            live[e.a as usize] = true;
-            live[e.b as usize] = true;
             let (ra, rb) = (find(&mut parent, e.a), find(&mut parent, e.b));
             if ra != rb {
                 parent[ra.max(rb) as usize] = ra.min(rb);
             }
         }
     }
-    for v in 0..nn {
-        if live[v]
-            && let Some(p) = node_pin[v]
-        {
-            let pv = u32::try_from(nn + p).unwrap_or(0);
-            let (ra, rb) = (
-                find(&mut parent, u32::try_from(v).unwrap_or(0)),
-                find(&mut parent, pv),
-            );
-            if ra != rb {
-                parent[ra.max(rb) as usize] = ra.min(rb);
-            }
-        }
-    }
-    // A part with no pin goes.
-    let mut has_pin = vec![false; nn + cells.len()];
-    for v in 0..nn {
-        if live[v] && node_pin[v].is_some() {
-            let r = find(&mut parent, u32::try_from(v).unwrap_or(0));
-            has_pin[r as usize] = true;
+    let mut has_wire = vec![false; nn];
+    let mut has_pin = vec![false; nn];
+    for (i, e) in edges.iter().enumerate() {
+        if keep[i] {
+            let r = find(&mut parent, e.a) as usize;
+            has_wire[r] |= i < n_wire;
+            has_pin[r] |= node_pin[e.a as usize].is_some() || node_pin[e.b as usize].is_some();
         }
     }
     for (i, e) in edges.iter().enumerate() {
         if keep[i] {
-            let r = find(&mut parent, e.a);
-            if !has_pin[r as usize] {
-                keep[i] = false;
-            }
+            let r = find(&mut parent, e.a) as usize;
+            keep[i] = has_wire[r] && has_pin[r];
         }
     }
     let mut out = Kept::default();
@@ -365,47 +327,52 @@ pub fn split(
             out.vias.push(GVia { layer: l, x, y });
         }
     }
-    if out.runs.is_empty() && out.vias.is_empty() {
+    if out.runs.is_empty() {
         return None;
     }
     merge_runs(&mut out.runs);
     out.vias.sort_unstable();
     out.vias.dedup();
     // The nodes of each part, parts in the order of their first node.
-    let mut live2 = vec![false; nn];
+    let mut live = vec![false; nn];
     for (i, e) in edges.iter().enumerate() {
         if keep[i] {
-            live2[e.a as usize] = true;
-            live2[e.b as usize] = true;
+            live[e.a as usize] = true;
+            live[e.b as usize] = true;
         }
     }
-    let mut part_of_root: Vec<(u32, u32)> = Vec::new();
-    for (v, &on) in live2.iter().enumerate() {
+    let mut member: Vec<(u32, u32)> = Vec::new();
+    for (v, &on) in live.iter().enumerate() {
         if on {
-            let r = find(&mut parent, u32::try_from(v).unwrap_or(0));
-            part_of_root.push((r, u32::try_from(v).unwrap_or(0)));
+            let v = u32::try_from(v).unwrap_or(0);
+            member.push((find(&mut parent, v), v));
         }
     }
-    // Group by root, parts ordered by their first node (the roots are the least nodes, but a
-    // part may join through a pin: order by the first node of the group).
     let mut first: Vec<(u32, u32)> = Vec::new();
-    for &(r, v) in &part_of_root {
+    for &(r, v) in &member {
         if !first.iter().any(|&(rr, _)| rr == r) {
             first.push((r, v));
         }
     }
     first.sort_by_key(|&(_, v)| v);
+    // The part of pin 0 is the one with the lowest node in its `GCell`: the stack of the pin
+    // ends there.
     let root_pin = pins.first().and_then(|&(x, y)| pin_of(x, y));
-    let root_root = root_pin.map(|p| find(&mut parent, u32::try_from(nn + p).unwrap_or(0)));
+    let root_part = root_pin.and_then(|p| {
+        member
+            .iter()
+            .find(|&&(_, v)| node_pin[v as usize] == Some(p))
+            .map(|&(r, _)| r)
+    });
     for (j, &(r, _)) in first.iter().enumerate() {
-        for &(rr, v) in &part_of_root {
+        for &(rr, v) in &member {
             if rr == r {
                 out.nodes.push(unkey(keys[v as usize]));
             }
         }
         out.ends
             .push(u32::try_from(out.nodes.len()).unwrap_or(u32::MAX));
-        if Some(r) == root_root {
+        if Some(r) == root_part {
             out.root = Some(u32::try_from(j).unwrap_or(0));
         }
     }

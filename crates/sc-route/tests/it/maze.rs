@@ -612,8 +612,8 @@ fn a_connection_on_overflow_is_ripped_up_and_the_others_stay() {
     assert!(t < nt);
     let k = split(&g, &runs, &vias, &pins, |l, tile| l == 0 && tile == t).unwrap();
     assert_eq!(k.runs, vec![run(0, 2, 3, 6), run(1, 3, 2, 6)]);
-    // The via at the pin (3, 6) is its stack below the lowest wire there: the new route gives it.
-    assert_eq!(k.vias, vec![via(0, 3, 2)]);
+    // The via at the pin (3, 6) stays: it joins the branch to the pin.
+    assert_eq!(k.vias, vec![via(0, 3, 2), via(0, 3, 6)]);
     assert_eq!(k.parts(), 1);
     assert_eq!(k.root, None);
     // Nothing on overflow: nothing to rip up.
@@ -633,7 +633,7 @@ fn a_branch_left_with_no_pin_is_ripped_up_with_its_connection() {
     let t = g.tiles().index(5, 2);
     let k = split(&g, &runs, &vias, &pins, |l, tile| l == 0 && tile == t).unwrap();
     assert_eq!(k.runs, vec![run(0, 2, 0, 3), run(1, 3, 2, 6)]);
-    assert_eq!(k.vias, vec![via(0, 3, 2)]);
+    assert_eq!(k.vias, vec![via(0, 3, 2), via(0, 3, 6)]);
     assert_eq!(k.root, Some(0));
     // A route all of whose pins end up alone has nothing to keep.
     let t = g.tiles().index(2, 2);
@@ -707,19 +707,21 @@ fn a_route_with_connections_kept_connects_its_pins_whatever_is_ripped() {
     let mut rng = Rng(11);
     let mut work = MazeWork::default();
     let mut ripped_some = 0;
-    for case in 0..300 {
+    for case in 0..2000 {
         let demand = DemandMap::new(4, nt);
         let mut history = vec![0; 4 * nt];
         for l in 0..4 {
             for t in 0..nt {
                 demand.add(l, t, i64::try_from(rng.below(1200)).unwrap());
-                history[l * nt + t] = u32::try_from(rng.below(u64::from(8 * UNIT))).unwrap();
+                // Layer 0 often dear, so routes cross pin GCells on upper layers.
+                let h = if l == 0 { 16 * UNIT } else { 8 * UNIT };
+                history[l * nt + t] = u32::try_from(rng.below(u64::from(h))).unwrap();
             }
         }
         let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 5 + rng.below(40)), 3);
         let c = ctx(&g, &cost, &demand, &history);
         let u = MazeUnits::new(&g, &cost);
-        let k = 3 + usize::try_from(rng.below(7)).unwrap();
+        let k = 3 + usize::try_from(rng.below(10)).unwrap();
         let pins: Vec<(u16, u16)> = (0..k)
             .map(|_| {
                 (
@@ -780,7 +782,7 @@ fn a_route_with_connections_kept_connects_its_pins_whatever_is_ripped() {
             "case {case}: {pins:?} kept {kept:?} -> {r2:?} {v2:?}"
         );
     }
-    assert!(ripped_some > 100, "{ripped_some}");
+    assert!(ripped_some > 500, "{ripped_some}");
 }
 
 #[test]
@@ -826,4 +828,84 @@ fn a_cached_multiplier_follows_the_demand_only_once_it_is_refreshed() {
         cached.refresh(&c, 0, t);
     }
     assert_eq!(route(&cached), fresh);
+}
+
+#[test]
+fn two_parts_in_the_gcell_of_a_pin_stay_two_parts() {
+    // A stub on layer 0 from pin (0, 2) ends at the pin (3, 2), and a wire on layer 2 passes
+    // through that GCell to the pin (5, 2), with its stack of vias. The stack of the pin (3, 2)
+    // reaches layer 0 only, so the two do not touch: they are two parts, and the part of pin 0
+    // is the stub (its lowest node in the GCell of pin 0). A third piece, on overflow, is ripped.
+    let g = grid(9, 8, 4, &[]);
+    let runs = vec![run(0, 2, 0, 3), run(2, 2, 3, 5), run(0, 4, 0, 2)];
+    let vias = vec![via(0, 5, 2), via(1, 5, 2)];
+    let pins = vec![(0, 2), (3, 2), (5, 2), (0, 4), (2, 4)];
+    let t = g.tiles().index(2, 4);
+    let k = split(&g, &runs, &vias, &pins, |l, tile| l == 0 && tile == t).unwrap();
+    assert_eq!(k.parts(), 2, "{k:?}");
+    assert_eq!(k.root, Some(0));
+    assert_eq!(k.part(0).len(), 4);
+    assert_eq!(k.part(1).len(), 5);
+}
+
+#[test]
+fn parts_that_meet_in_the_gcell_of_a_pin_are_not_joined_by_the_pin() {
+    // Many pins on a small grid, so that routes cross the GCells of pins on several layers and
+    // the parts kept by a rip-up touch there: the stack of a pin reaches the lowest layer of the
+    // route in its GCell only, so two parts that meet in it stay two until a search joins them.
+    let g = grid(6, 6, 4, &[]);
+    let nt = g.tiles().len();
+    let mut rng = Rng(23);
+    let mut work = MazeWork::default();
+    let mut ripped = 0;
+    for case in 0..3000 {
+        let demand = DemandMap::new(4, nt);
+        let mut history = vec![0; 4 * nt];
+        for l in 0..4 {
+            for t in 0..nt {
+                demand.add(l, t, i64::try_from(rng.below(900)).unwrap());
+                let h = if l == 0 { 24 * UNIT } else { 4 * UNIT };
+                history[l * nt + t] = u32::try_from(rng.below(u64::from(h))).unwrap();
+            }
+        }
+        let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 5 + rng.below(40)), 3);
+        let c = ctx(&g, &cost, &demand, &history);
+        let u = MazeUnits::new(&g, &cost);
+        let k = 6 + usize::try_from(rng.below(8)).unwrap();
+        let pins: Vec<(u16, u16)> = (0..k)
+            .map(|_| {
+                (
+                    u16::try_from(rng.below(6)).unwrap(),
+                    u16::try_from(rng.below(6)).unwrap(),
+                )
+            })
+            .collect();
+        let mut cells = pins.clone();
+        cells.sort_unstable();
+        cells.dedup();
+        let bx = MazeBox::around(&pins, 1, &g);
+        let (mut runs, mut vias) = (Vec::new(), Vec::new());
+        route_net(&c, &u, (bx, 1), &pins, &mut work, &mut runs, &mut vias);
+        let bad: Vec<bool> = (0..4 * nt).map(|_| rng.below(6) == 0).collect();
+        let Some(kept) = split(&g, &runs, &vias, &pins, |l, t| bad[l * nt + t]) else {
+            continue;
+        };
+        ripped += 1;
+        let (mut r2, mut v2) = (Vec::new(), Vec::new());
+        route_net_kept(
+            &c,
+            &u,
+            (bx, 1),
+            &pins,
+            Some(&kept),
+            &mut work,
+            &mut r2,
+            &mut v2,
+        );
+        assert!(
+            connects(&g, &r2, &v2, &cells),
+            "case {case}: {pins:?} route {runs:?} {vias:?} kept {kept:?} -> {r2:?} {v2:?}"
+        );
+    }
+    assert!(ripped > 1000, "{ripped}");
 }
