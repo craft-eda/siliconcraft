@@ -238,6 +238,22 @@ params = { path = "crates/sc-app/help/data/flat.vcd", scope = "top", min_annotat
 The report is the same ledger as for a SAIF file, for the bits of the signals of the trace. A design holds one activity annotation, so a second read replaces the first, and the note says which file it replaced. `power.report` names the kind of source (`saif` or `waveform`) in its `annotation` output.
 </GuideSection>
 
+### From an RTL trace
+
+<GuideSection id="from-an-rtl-trace" written>
+
+The activity of a workload comes from an RTL simulation of the design: `power.replay` reads its trace (VCD or FST), takes the values of the ports and registers from it, and evaluates the logic of the netlist for every cycle. `scope` is the scope of the trace whose subtree is the top module, and `clock` is the name of the one-bit clock signal in that scope, which is also the clock port of the top module. Each rising edge of the clock is a cycle. Give `begin` and `end`, in ticks of the file, to leave out the reset.
+
+```toml
+[[step]]
+path = "replay"
+command = "power.replay"
+params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = "clk" }
+```
+
+Ports are paired with the signals of the scope by name, flops with the registers of the RTL by the register name (`q_reg[3]` of the netlist is `q[3]`). The report counts every flop, trace bit and net in a class with its first names, and gives the shares of nets that are simulated, in the clock network and left to propagation. A low simulated share means the scope or the names are wrong. `power.report` uses the replayed nets with the source `simulated`, and the nets the replay cannot determine take propagation from them. A design holds one activity annotation, so a later read of a SAIF file or a waveform replaces the replay, and the note says so. See the [design page](/design/power/power-analysis/) for the rules and the check against a gate-level simulation, and the [command reference](/reference/commands/power-replay/) for the parameters.
+</GuideSection>
+
 ## Uniform activity
 
 <GuideSection id="uniform-activity" written>

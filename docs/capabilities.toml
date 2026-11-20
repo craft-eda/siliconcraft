@@ -1583,6 +1583,15 @@ issues = [1439]
 note = "`io.read_waveform` matches the bits of the signals under a scope to every net of the design with the matcher of `io.read_saif`: every signal bit and every net is in one counted class with its first names and its own code, the activity of the matched nets is stored as the one annotation of the design with its source kind and file (a second read replaces it and says so), and `power.report` uses it like a SAIF annotation. The VCD and FST files of the Verilator simulation of the benchmark netlist are read back and compared with each other and with its SAIF file net by net"
 
 [[capability]]
+guide = "power/power-analysis#from-an-rtl-trace"
+name = "RTL replay activity"
+need = "Exact switching activity of a netlist from the RTL simulation of a workload"
+reference = "IEEE Std 1800-2023 (packed arrays)"
+status = "in-progress"
+issues = [1432]
+note = "`power.replay` pairs the ports and flops of the netlist with the bits of a trace by name and by the packed-array layout, evaluates the cell functions of every cycle with zero delay on the simulation kernel, and stores the toggles and the time at 1 of every net the trace determines as the activity annotation of the design (source simulated); every flop, trace bit, port bit and net is in a counted class, the clock network and the nets that read registers the trace lacks take propagation. For the benchmark netlist the toggles, the time at 1 and the flop values equal a gate-level simulation of the routed netlist with the generated cell models, net by net. The counts per output arc and per leakage state are not replayed: internal power and leakage use the state probabilities of the net values"
+
+[[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
 name = "IR drop and power grid analysis"
 need = "Static IR drop"

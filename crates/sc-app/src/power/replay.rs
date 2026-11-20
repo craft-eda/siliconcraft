@@ -326,7 +326,7 @@ impl Command<Ctx> for ReplayCmd {
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
-            &["waveform", "scope", "clock"],
+            &["waveform"],
         )
         .with_description(
             "Reads a VCD or FST file of an RTL simulation, pairs the ports and flops of the top module with the bits of the trace under `scope`, and evaluates the combinational logic of the netlist for every cycle with zero delay. The result is, for every net whose value the trace determines, the exact number of toggles and the exact time at 1; `power.report` then reports switching power from the toggles, and takes the nets the replay cannot determine (the clock network, the outputs of flops the trace has no register for, and what they reach) through the probabilistic propagation from the simulated nets.\n\n\
