@@ -211,9 +211,25 @@ pub struct Activities {
     pins: Vec<(u32, u16)>,
     pin_acts: Vec<Activity>,
     solve: SolveStats,
+    /// The counts of a replay for the cells, by instance; empty without one.
+    cells: crate::counted::CellCounts,
 }
 
 impl Activities {
+    /// The counts of the leakage states and internal power groups of the cells that a replay
+    /// made. [`crate::analyse`] takes the power of a counted part from them.
+    #[must_use]
+    pub fn with_cell_counts(mut self, cells: crate::counted::CellCounts) -> Activities {
+        self.cells = cells;
+        self
+    }
+
+    /// The counts of the cells, empty when no replay made any.
+    #[must_use]
+    pub fn cell_counts(&self) -> &crate::counted::CellCounts {
+        &self.cells
+    }
+
     /// The activity of each net of the timing graph, by its index (`Timer::graph_net`).
     #[must_use]
     pub fn flat(&self) -> &[Activity] {
@@ -1032,6 +1048,7 @@ fn propagate_inner(
         pins: slots,
         pin_acts: slot_acts,
         solve: solved.stats,
+        cells: crate::counted::CellCounts::default(),
     };
     let by = out.count();
     let total = out.flat.len().max(1);

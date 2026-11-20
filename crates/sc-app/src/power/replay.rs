@@ -214,6 +214,39 @@ pub struct UnknownOut {
     pub first: Vec<String>,
 }
 
+/// One class of parts of cells that are not counted.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PartClassOut {
+    /// The class: `state`, `pin`, `clock`, `too_large` or `inout`.
+    pub class: String,
+    /// What the class means.
+    pub about: String,
+    /// The parts, and the first instances.
+    pub parts: CountOut,
+}
+
+/// What the replay counted for the cells: the cycles each leakage state held and the edges each
+/// internal power group applied to, which `power.report` takes the leakage and internal power
+/// of those parts from.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CountedOut {
+    /// The instances with at least one counted part.
+    pub instances: u64,
+    /// The counted leakage parts (one per cell with conditional leakage groups).
+    pub leakage_parts: u64,
+    /// The counted internal power parts (one per pin with groups).
+    pub pin_parts: u64,
+    /// The parts of cells with power data, counted or not.
+    pub parts: u64,
+    /// The parts that are not counted, by class; each takes the probability model.
+    pub not_counted: Vec<PartClassOut>,
+    /// The output changes for which more than one related pin changed in the cycle, so the rule
+    /// of the cause chose (`RPL0055`).
+    pub multi_changes: CountOut,
+    /// The output changes no internal power group applies to (`RPL0056`).
+    pub unmatched_changes: CountOut,
+}
+
 /// The memory of the replay.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MemoryOut {
@@ -246,8 +279,41 @@ pub struct ReplayOut {
     pub nets: NetsOut,
     /// The samples at X or Z.
     pub unknown_samples: UnknownOut,
+    /// The counts of the cells.
+    pub counted: CountedOut,
     /// The memory.
     pub memory: MemoryOut,
+}
+
+fn counted_out(r: &Replay, nl: &Netlist<'_>) -> CountedOut {
+    let c = r.counted_report(nl);
+    let names = |first: &[u32]| first.iter().map(|&k| nl.inst_name(k as usize)).collect();
+    CountedOut {
+        instances: c.instances,
+        leakage_parts: c.leakage_parts,
+        pin_parts: c.pin_parts,
+        parts: r.plan.parts.total(),
+        not_counted: sc_replay::plan::PartClass::ALL
+            .iter()
+            .zip(&r.plan.parts.folds)
+            .map(|(k, f)| PartClassOut {
+                class: k.name().to_owned(),
+                about: k.about().to_owned(),
+                parts: CountOut {
+                    count: f.count,
+                    first: f.first.iter().map(|&i| nl.inst_name(i as usize)).collect(),
+                },
+            })
+            .collect(),
+        multi_changes: CountOut {
+            count: c.multi,
+            first: names(&c.multi_first),
+        },
+        unmatched_changes: CountOut {
+            count: c.unmatched,
+            first: names(&c.unmatched_first),
+        },
+    }
 }
 
 #[allow(
@@ -343,6 +409,7 @@ fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>, limit: u64)
             first_cycle: r.unknown.first_cycle,
             first: r.unknown.first.clone(),
         },
+        counted: counted_out(r, nl),
         memory: MemoryOut {
             bound_bytes: r.bound,
             limit_bytes: limit,
@@ -368,6 +435,21 @@ fn metrics(ctx: &mut Ctx, r: &Replay, o: &ReplayOut) {
     m("replay.other_share", o.nets.other_share);
     m("replay.memory_bound_bytes", o.memory.bound_bytes as f64);
     m("replay.unknown_samples", o.unknown_samples.samples as f64);
+    m("replay.counted.instances", o.counted.instances as f64);
+    m("replay.counted.parts", o.counted.parts as f64);
+    m(
+        "replay.counted.leakage_parts",
+        o.counted.leakage_parts as f64,
+    );
+    m("replay.counted.pin_parts", o.counted.pin_parts as f64);
+    m(
+        "replay.counted.multi_changes",
+        o.counted.multi_changes.count as f64,
+    );
+    m(
+        "replay.counted.unmatched_changes",
+        o.counted.unmatched_changes.count as f64,
+    );
 }
 
 struct ReplayCmd;
@@ -413,7 +495,7 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
         ]})
         .with_see_also(&["power.report", "io.read_waveform", "io.write_cell_models"])
         .with_diagnostics(&[
-            "RPL0001", "RPL0002", "RPL0003", "RPL0004", "RPL0005", "RPL0006", "RPL0007", "RPL0008", "RPL0009", "RPL0010", "RPL0011", "RPL0012", "RPL0013", "RPL0014", "RPL0015", "RPL0016", "RPL0017", "RPL0018", "RPL0019", "RPL0020", "RPL0021", "RPL0022", "RPL0023", "RPL0024", "RPL0025", "RPL0026", "RPL0027", "RPL0028", "RPL0029", "RPL0030", "RPL0031", "RPL0032", "RPL0033", "RPL0034", "RPL0035", "RPL0036", "RPL0037", "RPL0038", "RPL0039", "RPL0040", "RPL0041", "RPL0042", "RPL0043", "RPL0044", "RPL0045", "RPL0046", "RPL0047", "RPL0048", "RPL0049",
+            "RPL0001", "RPL0002", "RPL0003", "RPL0004", "RPL0005", "RPL0006", "RPL0007", "RPL0008", "RPL0009", "RPL0010", "RPL0011", "RPL0012", "RPL0013", "RPL0014", "RPL0015", "RPL0016", "RPL0017", "RPL0018", "RPL0019", "RPL0020", "RPL0021", "RPL0022", "RPL0023", "RPL0024", "RPL0025", "RPL0026", "RPL0027", "RPL0028", "RPL0029", "RPL0030", "RPL0031", "RPL0032", "RPL0033", "RPL0034", "RPL0035", "RPL0036", "RPL0037", "RPL0038", "RPL0039", "RPL0040", "RPL0041", "RPL0042", "RPL0043", "RPL0044", "RPL0045", "RPL0046", "RPL0047", "RPL0048", "RPL0049", "RPL0050", "RPL0051", "RPL0052", "RPL0053", "RPL0054", "RPL0055", "RPL0056",
             "WAV0117", "WAV0120", "WAV0122", "WAV0150", "WAV0152", "PWR0098", "PWR0104",
         ])
         .with_plain_strings(&[
@@ -444,6 +526,11 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
             "nets.classes[].class",
             "nets.classes[].about",
             "nets.classes[].nets.first[]",
+            "counted.not_counted[].class",
+            "counted.not_counted[].about",
+            "counted.not_counted[].parts.first[]",
+            "counted.multi_changes.first[]",
+            "counted.unmatched_changes.first[]",
         ])
         .with_undoable(true)
         .with_facts(&[Fact::Netlist], &[], &[])

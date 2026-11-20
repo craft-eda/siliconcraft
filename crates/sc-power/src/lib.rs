@@ -37,4 +37,4 @@ pub use codes::CODES;
 pub use knobs::PowerKnobs;
 pub use power::analyse;
 pub use prob::{Table, signal_prob, transition_density};
-pub use report::{Group, InstPower, PowerReport};
+pub use report::{Counted, Group, InstPower, PowerReport};

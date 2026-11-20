@@ -114,6 +114,10 @@ pub const RPL0052: Code = Code::note("RPL0052");
 pub const RPL0053: Code = Code::note("RPL0053");
 /// Counts of cells on an inout pin.
 pub const RPL0054: Code = Code::note("RPL0054");
+/// Output changes with more than one related pin changed.
+pub const RPL0055: Code = Code::note("RPL0055");
+/// Output changes no group applies to.
+pub const RPL0056: Code = Code::warning("RPL0056");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -386,5 +390,15 @@ pub const CODES: &[CodeInfo] = &[
         code: RPL0054,
         summary: "cell parts on an inout pin",
         explanation: "Internal power groups of an inout pin. The counts of an output pin and of an input pin do not apply to a pin that is both, so these parts take the probability model. The message gives the number of parts and the first instances. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0055,
+        summary: "output changes with more than one related pin changed",
+        explanation: "In some cycles an output of a combinational cell changed while more than one of its related pins changed. The Liberty reference describes a cell for one input event, so it has no rule for this; the replay takes the first related pin, in pin order, whose change alone changes the output at the new values of the others, or the first that changed when none does, and counts the change for the groups of that pin. The message gives the number of such changes and the first cells. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0056,
+        summary: "output changes no internal power group applies to",
+        explanation: "In some cycles an output of a cell changed and no internal power group applies: no group names the related pin that caused the change with a condition that holds, and the pin has no default group without a condition for it. Such a change gives no internal power, as the library says none. The message gives the number of changes and the first cells. Severity: warning.",
     },
 ];

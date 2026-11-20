@@ -217,6 +217,12 @@ pub const REPLAY_CHANGED: Code = Code::warning("PWR0102");
 pub const REPLAY_CLOCK_MISMATCH: Code = Code::warning("PWR0103");
 /// A module of more than one instance, in the annotation of a replay.
 pub const REPLAY_SHARED_MODULE: Code = Code::error("PWR0104");
+/// Counts of a replay that do not fit the library cell.
+pub const COUNTS_STALE: Code = Code::warning("PWR0105");
+/// Counts of a replay for instances the design does not have.
+pub const COUNTS_STALE_INSTS: Code = Code::warning("PWR0106");
+/// The power taken from the counts of a replay.
+pub const COUNTS_IN_USE: Code = Code::note("PWR0107");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -846,6 +852,21 @@ pub const CODES: &[CodeInfo] = &[
         summary: "A module of more than one instance, in the annotation of a replay",
         explanation: "A module of the design is instantiated more than once, so its nets have no one hierarchical name and the annotation of `power.replay`, which names nets, would give one name to several nets. Run `design.uniquify` first. The message names the module, the count and the first instance. Severity: error.",
     },
+    CodeInfo {
+        code: COUNTS_STALE,
+        summary: "Counts of a replay that do not fit the library cell",
+        explanation: "The counts of the leakage states or of the internal power of a pin, which `power.replay` stored for an instance, have another length than the library cell now describes, so they were made with other library data. They are not used and the part takes the probability model. The message gives the number of such parts and the first cell. Replay the trace again with the library of the report. Severity: warning.",
+    },
+    CodeInfo {
+        code: COUNTS_STALE_INSTS,
+        summary: "Counts of a replay for instances the design does not have",
+        explanation: "The annotation of `power.replay` holds counts for instances by name, and the design has no instance of that name in its top module any more (a netlist edit since the replay). Those counts give nothing. The change itself is `PWR0102`. The message gives the number of names and the first. Replay the trace again. Severity: warning.",
+    },
+    CodeInfo {
+        code: COUNTS_IN_USE,
+        summary: "The power taken from the counts of a replay",
+        explanation: "`power.report` took the leakage of some instances from the cycles each state held, and the internal power of some pins from the number of edges each group applied to, as a replay counted them, instead of from probabilities of independent inputs. The message gives the number of instances, the parts of each kind and the power from counts by group; the rest of the power takes the probability model. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -864,9 +885,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0104 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 103);
-        for n in (1..=104).filter(|&n| n != 20) {
+        // PWR0001 to PWR0107 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 106);
+        for n in (1..=107).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"

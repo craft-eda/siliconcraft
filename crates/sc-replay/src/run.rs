@@ -240,6 +240,39 @@ impl Replay {
         ));
         out.extend(self.mapping.diagnostics());
         out.extend(self.plan.diagnostics(nl));
+        let c = self.counted_report(nl);
+        let names = |first: &[u32]| {
+            first
+                .iter()
+                .map(|&k| nl.inst_name(k as usize))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if c.multi > 0 {
+            out.push(Diagnostic::new(
+                crate::codes::RPL0055,
+                format!(
+                    "{} output changes had more than one related pin change in the cycle, so the \
+                     rule of the cause chose one (the first related pin whose change alone \
+                     changes the output at the new values, else the first that changed); the \
+                     first cells: {}",
+                    c.multi,
+                    names(&c.multi_first)
+                ),
+            ));
+        }
+        if c.unmatched > 0 {
+            out.push(Diagnostic::new(
+                crate::codes::RPL0056,
+                format!(
+                    "{} output changes had no internal power group that applies (no group with \
+                     that related pin whose condition holds, and no default group): they give no \
+                     internal power; the first cells: {}",
+                    c.unmatched,
+                    names(&c.unmatched_first)
+                ),
+            ));
+        }
         if self.unknown.bits > 0 {
             out.push(Diagnostic::new(
                 RPL0010,

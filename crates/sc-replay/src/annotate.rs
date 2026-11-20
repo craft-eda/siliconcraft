@@ -56,6 +56,7 @@ impl Replay {
                 design_nets: nets.len() as u64,
             },
             &rows,
-        ))
+        )
+        .with_cells(self.cell_rows(nl)))
     }
 }

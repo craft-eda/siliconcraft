@@ -86,6 +86,23 @@ impl Group {
     }
 }
 
+/// The part of the power of a group that came from the counts of a replay, in nW.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Counted {
+    /// The leakage of the instances whose states were counted.
+    pub leakage_nw: f64,
+    /// The internal power of the pins whose groups were counted.
+    pub internal_nw: f64,
+}
+
+impl Counted {
+    /// Adds `o` to `self`, part by part.
+    pub fn add(&mut self, o: &Counted) {
+        self.leakage_nw += o.leakage_nw;
+        self.internal_nw += o.internal_nw;
+    }
+}
+
 /// The power of one scenario.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PowerReport {
@@ -93,6 +110,8 @@ pub struct PowerReport {
     pub scenario: String,
     /// The sum of the instances of each group, in instance order. Every group is present.
     pub groups: BTreeMap<Group, InstPower>,
+    /// The part of each group that came from counts (`Counted`), zero without a replay.
+    pub counted: BTreeMap<Group, Counted>,
     /// The power of every instance of a library cell, in instance order.
     pub per_inst: Vec<(InstId, InstPower)>,
     /// The share of nets whose activity is a default, a clock, propagated or given by the user.

@@ -18,6 +18,7 @@
 
 mod annotate;
 pub mod codes;
+pub mod counted;
 pub mod mapping;
 pub mod netlist;
 pub mod plan;
@@ -25,6 +26,7 @@ pub mod run;
 pub mod trace;
 
 pub use codes::CODES;
+pub use counted::{CellWords, CountedReport};
 pub use mapping::{Mapping, OtherSeq, TraceBit, map_names};
 pub use netlist::Netlist;
 pub use plan::{NetClass, Plan};

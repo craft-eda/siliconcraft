@@ -105,6 +105,7 @@ use sc_saif::{EntryKind, Instance, names};
 
 use crate::activity::{Activity, ActivitySource};
 use crate::codes::SAIF_SHARED_MODULE;
+use crate::counted::CellCounts;
 
 mod saif;
 mod wave;
@@ -194,6 +195,31 @@ pub static ACTIVITY: ExtensionDef = ExtensionDef {
             source, the file, the scope, the fingerprint of the netlist at the read, and for \
             each annotated net its density, probability, glitch counts and excursions.",
     sections: &[
+        sd(
+            "activity.cells.ends",
+            ElemKind::U64,
+            "The end, in `activity.cells.words`, of the words of each instance row of a replay.",
+        ),
+        sd(
+            "activity.cells.names.bytes",
+            ElemKind::U8,
+            "The text of the instance names that the counts of a replay belong to.",
+        ),
+        sd(
+            "activity.cells.names.offsets",
+            ElemKind::U64,
+            "The end of the name of each instance row of the counts of a replay.",
+        ),
+        sd(
+            "activity.cells.num",
+            ElemKind::U64,
+            "One value when the annotation holds counts of cells: the cycles of the replay (none for a SAIF file or a waveform).",
+        ),
+        sd(
+            "activity.cells.words",
+            ElemKind::U64,
+            "For each instance row and each counted part of its cell: the part, the number of counts and the counts (cycles of each leakage state, events of each internal power group), as integers.",
+        ),
         sd(
             "activity.density",
             ElemKind::U64,
@@ -296,6 +322,24 @@ pub struct Annotation {
     tg: Column<u64>,
     txz: Column<u64>,
     exc: Column<u64>,
+    cell_names: Column<Arc<str>>,
+    cell_ends: Column<u64>,
+    cell_words: Column<u64>,
+    cell_num: Column<u64>,
+}
+
+/// The counts of the cells that a replay made, by instance name: see
+/// [`crate::counted::CellCounts`] for the layout of the words.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellRows {
+    /// The cycles of the replay.
+    pub cycles: u64,
+    /// The name of each instance with counts, in design order.
+    pub names: Vec<String>,
+    /// The end of the words of each instance.
+    pub ends: Vec<u64>,
+    /// The words.
+    pub words: Vec<u64>,
 }
 
 /// What a [`Annotation`] is made from.
@@ -348,6 +392,32 @@ impl Annotation {
             s.exc.push(r.exc.to_bits());
         }
         s
+    }
+
+    /// The annotation with the counts of the cells of a replay.
+    #[must_use]
+    pub fn with_cells(mut self, cells: CellRows) -> Self {
+        self.cell_names = Column::default();
+        self.cell_ends = Column::default();
+        self.cell_words = Column::default();
+        self.cell_num = Column::default();
+        for n in &cells.names {
+            self.cell_names.push(Arc::from(n.as_str()));
+        }
+        for &e in &cells.ends {
+            self.cell_ends.push(e);
+        }
+        for &w in &cells.words {
+            self.cell_words.push(w);
+        }
+        self.cell_num.push(cells.cycles);
+        self
+    }
+
+    /// The number of instances with counts.
+    #[must_use]
+    pub fn cell_count(&self) -> u32 {
+        self.cell_names.len()
     }
 
     fn text(&self, i: usize) -> &str {
@@ -491,11 +561,74 @@ impl Annotation {
             nets_then: self.design_nets(),
             nets_now: nets.names.len() as u64,
         });
+        let (cells, cells_stale) = self.apply_cells(d);
         Applied {
             nets: out,
             stale,
             changed,
+            cells,
+            cells_stale,
         }
+    }
+
+    /// The counts of the cells as [`CellCounts`] by instance row of `d`, and the names that no
+    /// instance of the top module has.
+    fn apply_cells(&self, d: &Design) -> (CellCounts, Fold) {
+        let n = self.cell_names.len() as usize;
+        let mut stale = Fold::default();
+        if n == 0 {
+            return (CellCounts::default(), stale);
+        }
+        let top = d.top;
+        let mut by_name: Vec<(Arc<str>, u32)> = sc_kernel::compact(d.insts.len() as usize, |i| {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            *d.insts.alive.get(i) && Some(*d.insts.parent.get(i)) == top
+        })
+        .into_iter()
+        .map(|i| (Arc::clone(d.names.get(d.insts.name.get(i).raw())), i))
+        .collect();
+        sc_kernel::sort_by_key(&mut by_name, |x| x.0.clone());
+        let hit: Vec<Option<u32>> = sc_kernel::map_range(n, |i| {
+            let name = self.cell_names.get(u32::try_from(i).unwrap_or(u32::MAX));
+            let at = by_name.partition_point(|x| x.0 < *name);
+            by_name.get(at).filter(|x| x.0 == *name).map(|x| x.1)
+        });
+        for (i, h) in hit.iter().enumerate() {
+            if h.is_none() {
+                let i = u32::try_from(i).unwrap_or(u32::MAX);
+                stale.add(None, self.cell_names.get(i).to_string());
+            }
+        }
+        stale.first.clone_from(&stale.detail);
+        let mut rows: Vec<(u32, u32)> = hit
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| h.map(|r| (r, u32::try_from(i).unwrap_or(u32::MAX))))
+            .collect();
+        sc_kernel::sort_by_key(&mut rows, |x| x.0);
+        let words: Vec<u64> = self.cell_words.iter().copied().collect();
+        let end_of = |i: u32| -> usize { *self.cell_ends.get(i) as usize };
+        let range = |i: u32| -> std::ops::Range<usize> {
+            let lo = if i == 0 { 0 } else { end_of(i - 1) };
+            lo.min(words.len())..end_of(i).min(words.len())
+        };
+        let Some(csr) = sc_kernel::csr_by_rows(
+            rows.len(),
+            0u64,
+            |k| u32::try_from(range(rows[k].1).len()).unwrap_or(0),
+            |k, row| row.copy_from_slice(&words[range(rows[k].1)]),
+        ) else {
+            return (CellCounts::default(), stale);
+        };
+        let cycles = self.cell_num.iter().next().copied().unwrap_or(0);
+        let counts = CellCounts::new(
+            cycles,
+            self.duration_ns(),
+            rows.iter().map(|r| r.0).collect(),
+            csr.offsets[1..].iter().map(|&o| u64::from(o)).collect(),
+            csr.items,
+        );
+        (counts, stale)
     }
 }
 
@@ -508,6 +641,10 @@ pub struct Applied {
     pub stale: Fold,
     /// Set when the netlist is not the one of the read.
     pub changed: Option<Changed>,
+    /// The counts of the cells of a replay by instance row (empty for another source).
+    pub cells: CellCounts,
+    /// The instance names of the counts that the design does not have.
+    pub cells_stale: Fold,
 }
 
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
@@ -527,6 +664,10 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         tg: r.column("activity.tg", Some::<u64>)?,
         txz: r.column("activity.txz", Some::<u64>)?,
         exc: r.column("activity.exc", Some::<u64>)?,
+        cell_names: r.strings("activity.cells.names.offsets", "activity.cells.names.bytes")?,
+        cell_ends: r.column("activity.cells.ends", Some::<u64>)?,
+        cell_words: r.column("activity.cells.words", Some::<u64>)?,
+        cell_num: r.column("activity.cells.num", Some::<u64>)?,
     };
     if s.meta.len() != 5 {
         return Err(r.malformed("activity.meta.offsets", "not five texts"));
@@ -555,6 +696,25 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("activity.txz", s.txz.len()),
         ("activity.exc", s.exc.len()),
     ])?;
+    r.same_len(&[
+        ("activity.cells.names.offsets", s.cell_names.len()),
+        ("activity.cells.ends", s.cell_ends.len()),
+    ])?;
+    if s.cell_num.len() > 1 {
+        return Err(r.malformed("activity.cells.num", "more than one value"));
+    }
+    // Every end is inside the words and no end is below the one before.
+    let words = u64::from(s.cell_words.len());
+    let mut last = 0;
+    for &e in s.cell_ends.iter() {
+        if e < last || e > words {
+            return Err(r.malformed(
+                "activity.cells.ends",
+                "an end is below the one before or past the words",
+            ));
+        }
+        last = e;
+    }
     Ok(Arc::new(s))
 }
 
@@ -568,7 +728,17 @@ impl Extension for Annotation {
             RawSection::strings("activity.meta.offsets", "activity.meta.bytes", &self.meta)?;
         let (nets_offsets, nets_bytes) =
             RawSection::strings("activity.nets.offsets", "activity.nets.bytes", &self.nets)?;
+        let (cells_offsets, cells_bytes) = RawSection::strings(
+            "activity.cells.names.offsets",
+            "activity.cells.names.bytes",
+            &self.cell_names,
+        )?;
         Ok(vec![
+            RawSection::pod("activity.cells.ends", ElemKind::U64, &self.cell_ends),
+            cells_bytes,
+            cells_offsets,
+            RawSection::pod("activity.cells.num", ElemKind::U64, &self.cell_num),
+            RawSection::pod("activity.cells.words", ElemKind::U64, &self.cell_words),
             RawSection::pod("activity.density", ElemKind::U64, &self.density),
             RawSection::pod("activity.exc", ElemKind::U64, &self.exc),
             RawSection::pod("activity.ig", ElemKind::U64, &self.ig),
@@ -594,6 +764,10 @@ impl Extension for Annotation {
                 && self.tg.iter().eq(o.tg.iter())
                 && self.txz.iter().eq(o.txz.iter())
                 && self.exc.iter().eq(o.exc.iter())
+                && self.cell_names.iter().eq(o.cell_names.iter())
+                && self.cell_ends.iter().eq(o.cell_ends.iter())
+                && self.cell_words.iter().eq(o.cell_words.iter())
+                && self.cell_num.iter().eq(o.cell_num.iter())
         })
     }
 
@@ -2415,6 +2589,22 @@ pub fn check_share(
         ))),
         _ => Ok(None),
     }
+}
+
+/// The note for the counts of cells whose instance the design does not have (`PWR0106`).
+#[must_use]
+pub fn cells_stale_note(applied: &Applied) -> Option<Diagnostic> {
+    (applied.cells_stale.count > 0).then(|| {
+        Diagnostic::new(
+            crate::codes::COUNTS_STALE_INSTS,
+            format!(
+                "{} instances of the replay annotation are not instances of the design any more, \
+                 so their counts are not used; the first: {}",
+                applied.cells_stale.count,
+                applied.cells_stale.first.join(", ")
+            ),
+        )
+    })
 }
 
 /// The note for rows of the annotation that no net of the design has.

@@ -837,3 +837,99 @@ pub fn cell_parts(m: &Master) -> CellParts {
     }
     out
 }
+
+/// The counts of the parts of the cells of a design, by instance, as a replay made them.
+///
+/// For each instance with at least one counted part: its words are, for each counted part, the
+/// part (an index of [`CellParts::parts`]), the number of counts, and the counts in the order of
+/// the items of the part. The counts of the leakage items are cycles; the others are events.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellCounts {
+    cycles: u64,
+    duration_ns: f64,
+    insts: Vec<u32>,
+    ends: Vec<u64>,
+    words: Vec<u64>,
+}
+
+impl CellCounts {
+    /// The counts of `insts` (design rows, ascending) whose words end at `ends` in `words`, of a
+    /// run of `cycles` cycles that lasted `duration_ns`.
+    ///
+    /// # Panics
+    /// When `ends` has another length than `insts`, or an end is not below the next or past the
+    /// words.
+    #[must_use]
+    pub fn new(
+        cycles: u64,
+        duration_ns: f64,
+        insts: Vec<u32>,
+        ends: Vec<u64>,
+        words: Vec<u64>,
+    ) -> CellCounts {
+        assert_eq!(insts.len(), ends.len(), "one end for each instance");
+        assert!(
+            ends.windows(2).all(|w| w[0] <= w[1])
+                && ends.last().is_none_or(|&e| e as usize <= words.len()),
+            "the ends are ascending and inside the words"
+        );
+        CellCounts {
+            cycles,
+            duration_ns,
+            insts,
+            ends,
+            words,
+        }
+    }
+
+    /// The cycles of the run.
+    #[must_use]
+    pub fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    /// The duration of the run in ns.
+    #[must_use]
+    pub fn duration_ns(&self) -> f64 {
+        self.duration_ns
+    }
+
+    /// The instances with counts.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.insts.len()
+    }
+
+    /// Whether no instance has counts.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.insts.is_empty()
+    }
+
+    /// The instances, the ends of their words, and the words.
+    #[must_use]
+    pub fn raw(&self) -> (&[u32], &[u64], &[u64]) {
+        (&self.insts, &self.ends, &self.words)
+    }
+
+    /// The words of the instance in design row `inst`.
+    #[must_use]
+    pub fn get(&self, inst: u32) -> Option<&[u64]> {
+        let i = self.insts.binary_search(&inst).ok()?;
+        let lo = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        self.words.get(lo..self.ends[i] as usize)
+    }
+
+    /// The counted parts of the words of one instance: the part and its counts. A part that does
+    /// not fit the words ends the list.
+    pub fn parts(words: &[u64]) -> impl Iterator<Item = (usize, &[u64])> {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let part = *words.get(at)? as usize;
+            let n = *words.get(at + 1)? as usize;
+            let v = words.get(at + 2..at + 2 + n)?;
+            at += 2 + n;
+            Some((part, v))
+        })
+    }
+}

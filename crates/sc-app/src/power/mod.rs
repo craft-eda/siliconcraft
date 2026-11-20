@@ -124,6 +124,12 @@ pub struct GroupOut {
     /// The sum over the instances of the group.
     #[serde(flatten)]
     pub power: PowerOut,
+    /// The part of `leakage_nw` that came from the cycles each leakage state held, as a replay
+    /// counted them (`power.replay`); the rest took the probabilities of the states.
+    pub leakage_counted_nw: f64,
+    /// The part of `internal_nw` that came from the edges each group applied to, as a replay
+    /// counted them; the rest took the density and probabilities of the pins.
+    pub internal_counted_nw: f64,
 }
 
 /// The power of one instance.
@@ -175,6 +181,9 @@ pub struct AnnotationUsed {
     pub netlist_changed: bool,
     /// The annotated nets whose activity `activity` replaced.
     pub overridden: u64,
+    /// The instances whose leakage states or internal power groups took their counts from the
+    /// replay (`PWR0107`); 0 for a SAIF file or a waveform.
+    pub counted_instances: u64,
 }
 
 /// The power of one scenario.
@@ -248,14 +257,26 @@ fn write_nets(
 }
 
 /// The activity of the nets from the annotation of the design (SAIF or waveform), with the values of `user`
-/// replacing it. The notes name the file and what did not fit.
+/// replacing it, and the counts of the cells of a replay. The notes name the file and what did
+/// not fit.
+#[allow(
+    clippy::type_complexity,
+    reason = "the three things the annotation gives"
+)]
 fn annotated_nets(
     ctx: &mut Ctx,
     user: BTreeMap<NetId, Activity>,
-) -> Result<(BTreeMap<NetId, Activity>, Option<AnnotationUsed>), Diagnostic> {
+) -> Result<
+    (
+        BTreeMap<NetId, Activity>,
+        Option<AnnotationUsed>,
+        sc_power::counted::CellCounts,
+    ),
+    Diagnostic,
+> {
     let snap = ctx.db.snapshot();
     let Some(ann) = snap.design.ext::<Annotation>(&ACTIVITY) else {
-        return Ok((user, None));
+        return Ok((user, None, sc_power::counted::CellCounts::default()));
     };
     let nets_of_design = DesignNets::of_source(&snap.design, ann.kind())?;
     let applied = ann.apply(&snap.design, &nets_of_design);
@@ -265,6 +286,10 @@ fn annotated_nets(
     if let Some(n) = sc_power::annotation::stale_note(&applied, ann.kind()) {
         ctx.env.emit(n);
     }
+    if let Some(n) = sc_power::annotation::cells_stale_note(&applied) {
+        ctx.env.emit(n);
+    }
+    let cells = applied.cells;
     let mut all = applied.nets;
     let overridden = user.keys().filter(|k| all.contains_key(k)).count() as u64;
     let nets = all.len() as u64 - overridden;
@@ -277,6 +302,7 @@ fn annotated_nets(
         stale: applied.stale.count,
         netlist_changed: applied.changed.is_some(),
         overridden,
+        counted_instances: cells.len() as u64,
     };
     let (from, how) = match ann.kind() {
         sc_power::annotation::SourceKind::Replay => ("replayed from the trace", "simulated"),
@@ -295,7 +321,7 @@ fn annotated_nets(
         ),
     ));
 
-    Ok((all, Some(saif_used)))
+    Ok((all, Some(saif_used), cells))
 }
 
 /// The nets of the top module by the names in `user`, as the propagation takes them.
@@ -389,7 +415,7 @@ params = { per_instance = false }
         ]})
         .with_see_also(&["timing.report", "timing.scenarios"])
         .with_diagnostics(&[
-            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "PWR0058", "PWR0061", "PWR0062", "PWR0063", "PWR0065", "PWR0091", "PWR0094", "PWR0095", "PWR0096", "PWR0097", "APP1441", "APP1440",
+            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "PWR0058", "PWR0061", "PWR0062", "PWR0063", "PWR0065", "PWR0091", "PWR0094", "PWR0095", "PWR0096", "PWR0097", "PWR0105", "PWR0106", "PWR0107", "APP1441", "APP1440",
         ])
         .with_plain_strings(&["scenario", "nets_out", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance", "annotation.kind", "annotation.file", "annotation.scope"])
         .with_phases(&["build", "update", "power"])
@@ -403,7 +429,7 @@ params = { per_instance = false }
     fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
         let knobs = PowerKnobs::from_values(&ctx.env.knobs)?;
         let user = user_nets(ctx, &p.activity)?;
-        let (user, saif) = annotated_nets(ctx, user)?;
+        let (user, saif, cells) = annotated_nets(ctx, user)?;
         let mut t = timer_without_model(ctx)?;
         let list: Vec<(u16, String)> = {
             let all: Vec<&str> = t.scenarios().iter().map(|s| s.name.as_str()).collect();
@@ -440,6 +466,7 @@ params = { per_instance = false }
         for n in notes {
             ctx.env.emit(n);
         }
+        let act = act.with_cell_counts(cells);
         let share = act.share();
         if let Some(path) = &p.nets_out {
             write_nets(&snap, &act, path)?;
@@ -450,6 +477,22 @@ params = { per_instance = false }
                 sc_power::analyse(&mut t, sc_timing::Scenario(i), &snap, &act, &ctx.env.job)?;
             for n in notes {
                 ctx.env.emit(n);
+            }
+            if !act.cell_counts().is_empty() && scenarios.is_empty() {
+                let (l, i) = Group::ALL.iter().fold((0.0, 0.0), |(l, i), g| {
+                    let c = rep.counted.get(g).copied().unwrap_or_default();
+                    (l + c.leakage_nw, i + c.internal_nw)
+                });
+                ctx.env.emit(Diagnostic::new(
+                    sc_power::codes::COUNTS_IN_USE,
+                    format!(
+                        "the leakage states and the internal power groups of {} instances took \
+                         their counts from the replay: {l:.3} nW of leakage and {i:.3} nW of \
+                         internal power in the first scenario; the other parts take the \
+                         probability model",
+                        act.cell_counts().len()
+                    ),
+                ));
             }
             let d = &snap.design;
             let instances = if p.per_instance {
@@ -467,9 +510,14 @@ params = { per_instance = false }
                 scenario: name,
                 groups: Group::ALL
                     .iter()
-                    .map(|g| GroupOut {
-                        group: g.name().to_owned(),
-                        power: power_out(&rep.groups.get(g).copied().unwrap_or_default()),
+                    .map(|g| {
+                        let c = rep.counted.get(g).copied().unwrap_or_default();
+                        GroupOut {
+                            group: g.name().to_owned(),
+                            power: power_out(&rep.groups.get(g).copied().unwrap_or_default()),
+                            leakage_counted_nw: c.leakage_nw + 0.0,
+                            internal_counted_nw: c.internal_nw + 0.0,
+                        }
                     })
                     .collect(),
                 total: power_out(&rep.total()),

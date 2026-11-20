@@ -3,6 +3,7 @@
 mod activity;
 mod common;
 mod counted;
+mod counted_power;
 mod measure;
 mod power;
 mod saif;
