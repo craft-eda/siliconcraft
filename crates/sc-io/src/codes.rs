@@ -384,11 +384,13 @@ pub const VLG0209: Code = Code::error("VLG0209");
 pub const VLG0210: Code = Code::error("VLG0210");
 /// A function that reads a state variable in a cell that stores none.
 pub const VLG0211: Code = Code::error("VLG0211");
-/// A cell that lacks a function its model needs.
+/// A cell that lacks a function its model needs: an output with no function, or a flop or latch
+/// with no clock, enable or data.
 pub const VLG0212: Code = Code::error("VLG0212");
 /// A flop or latch with a second clock or enable.
 pub const VLG0213: Code = Code::error("VLG0213");
-/// A flop or latch with both controls and no complementary clear and preset values.
+/// A flop or latch with both controls and the clear and preset values that an output needs
+/// missing or not fitting one stored bit.
 pub const VLG0214: Code = Code::error("VLG0214");
 /// A clock gate with observability logic.
 pub const VLG0215: Code = Code::error("VLG0215");
@@ -400,6 +402,20 @@ pub const VLG0217: Code = Code::error("VLG0217");
 pub const VLG0218: Code = Code::note("VLG0218");
 /// The cell model writer got both a list of cells and `all`.
 pub const VLG0219: Code = Code::error("VLG0219");
+/// A cell model request that selects no cell.
+pub const VLG0220: Code = Code::error("VLG0220");
+/// A clock gate whose test pin tag and `clock_gating_integrated_cell` value disagree.
+pub const VLG0221: Code = Code::error("VLG0221");
+/// A clock gate whose stored latch group does not match the model of its value.
+pub const VLG0222: Code = Code::error("VLG0222");
+/// Clock gates written from the value alone, with no latch group to check the polarity.
+pub const VLG0223: Code = Code::note("VLG0223");
+/// The ports of a model are in name order.
+pub const VLG0224: Code = Code::note("VLG0224");
+/// A cell with an output and no Liberty data.
+pub const VLG0225: Code = Code::error("VLG0225");
+/// A compiled cell whose record is not consistent.
+pub const VLG0226: Code = Code::error("VLG0226");
 
 /// A design that cannot be written as a stream: not flat, or an unplaced instance.
 pub const GDS0008: Code = Code::error("GDS0008");
@@ -1636,10 +1652,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: VLG0212,
         summary: "cell lacks a function its model needs",
-        explanation: "An output pin has no function, a flop or latch has no clock or data, or a \
-                      function names a pin the cell does not have. A cell with a statetable that \
-                      is not stored as a clock gate has no function on its outputs. The message \
-                      names the cell and the pin. Severity: error.",
+        explanation: "An output pin has no function, or a flop or latch has no clock, enable or \
+                      data (or a latch reads no pin). A cell with a statetable that is not \
+                      stored as a clock gate has no function on its outputs. The message names \
+                      the cell and the pin. Severity: error.",
     },
     CodeInfo {
         code: VLG0213,
@@ -1650,10 +1666,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: VLG0214,
-        summary: "clear and preset have no complementary values",
+        summary: "clear and preset values do not fit one stored bit",
         explanation: "A flop or latch has both an asynchronous clear and a preset, and its \
-                      `clear_preset_var1` and `clear_preset_var2` are not one of the pairs (H, L), \
-                      (L, H) and (N, N) that one stored bit can have while both are active. The \
+                      `clear_preset_var1` and `clear_preset_var2` do not give the stored bit a \
+                      value while both are active. An output that reads both state variables \
+                      needs one of the pairs (H, L), (L, H) and (N, N); an output that reads \
+                      only the first needs `clear_preset_var1` to be H, L or N, and one that \
+                      reads only the second needs `clear_preset_var2` to be H, L or N. The \
                       message names the cell and the values. Severity: error.",
     },
     CodeInfo {
@@ -1689,6 +1708,65 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The cell model command got a list of cells and the choice of every cell. \
                       Give one of them, or neither for the cells that the design uses. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0220,
+        summary: "the request selects no cell",
+        explanation: "The cell model command would write no module: the design has no instance \
+                      of a library cell (no netlist is loaded, or it has only modules), `cells` \
+                      is empty, or the library set has no cell. The message names the case. Give \
+                      `cells` or `all`, or read a netlist first. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0221,
+        summary: "clock gate test tag and value disagree",
+        explanation: "A clock-gating cell has a test pin tag and a `clock_gating_integrated_cell` \
+                      value that disagree: a test control in the value and no tagged test pin, or \
+                      a tagged test pin and no test control in the value. The model would drop \
+                      the test pin or its path. The message names the cell, the value and the \
+                      tag. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0222,
+        summary: "clock gate latch group does not match its model",
+        explanation: "A clock-gating cell stores a latch group, and the group does not match the \
+                      model of its value: its enable is not high exactly while the clock is \
+                      idle, its `data_in` is not the enable pin (or the enable and test pin for \
+                      a test control before the latch), it reads another pin, it has a clear, a \
+                      preset or a second enable, or the cell is not latch based. The model reads \
+                      the enable and test pins as active high. The message names the cell and \
+                      the difference. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0223,
+        summary: "clock gates written from the value alone",
+        explanation: "Some clock-gating cells store no latch group (a kit that describes them \
+                      with a statetable), so the polarity of their enable and test pins could \
+                      not be checked and the models read both as active high. The note gives \
+                      the count and the first name. Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0224,
+        summary: "model ports are in name order",
+        explanation: "The ports of a model are in the name order of the compiled cell, not the \
+                      order of the Liberty cell. A netlist must connect the pins of a cell by \
+                      name; a positional connection can swap pins. Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0225,
+        summary: "cell with an output has no Liberty data",
+        explanation: "A cell has an output pin and no Liberty data (it is a LEF macro, for \
+                      example a memory), so it has no function to write. The message names the \
+                      cell and the pin. Write a model of this cell by hand. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0226,
+        summary: "compiled cell record is not consistent",
+        explanation: "A cell of the compiled library names a pin that it does not have, has a \
+                      function graph with a literal that no node has, is a clock gate with no \
+                      record, or is an id outside the library set. The library validation rules \
+                      these out, so the library file is damaged or was written by another \
+                      build. Build the library again. Severity: error.",
     },
     CodeInfo {
         code: GDS0008,
@@ -1750,6 +1828,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 190);
+        assert_eq!(CODES.len(), 197);
     }
 }

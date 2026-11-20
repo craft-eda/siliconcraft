@@ -6,8 +6,9 @@
 //! kit are not read.
 //!
 //! - **Pins.** The module has the signal pins of the cell in the order of the compiled master
-//!   (sorted by name), one `input` or `output` line each. Power and ground pins are left out, as
-//!   a netlist does not connect them.
+//!   (sorted by name, not the order of the Liberty cell), one `input` or `output` line each.
+//!   Power and ground pins are left out, as a netlist does not connect them. A netlist must
+//!   connect the pins by name: a positional connection depends on this order.
 //! - **Combinational outputs.** `assign Y = <expression>;`. A truth table is written as a tree
 //!   of `&`, `|`, `^`, `~` and `?:` by Shannon expansion on the first variable the function
 //!   depends on (the same text for the same table). An and-inverter graph is written as one
@@ -20,30 +21,42 @@
 //!   the clock. A flop with both controls writes the clock block with the controls as a hold
 //!   condition, and a second block sensitive to both controls (including their release), which
 //!   sets the bit by the `clear_preset_var1` and `clear_preset_var2` values while both are
-//!   active and by the control that stays active after the other ends. Only the pairs (H, L),
-//!   (L, H) and (N, N) fit one stored bit.
-//! - **Latches.** A level-sensitive `always @*` block with nonblocking assignments: clear and
-//!   preset first, then `if (<enable>) sc_q <= <data>;`.
+//!   active and by the control that stays active after the other ends. One stored bit fits the
+//!   pairs (H, L), (L, H) and (N, N) when an output reads both state variables, `clear_preset_var1`
+//!   alone (H, L or N) when only the first is read, and `clear_preset_var2` alone when only the
+//!   second is read.
+//! - **Latches.** A level-sensitive block with nonblocking assignments and an explicit
+//!   sensitivity list of every signal it reads (`always @(GATE or D)`): clear and preset first,
+//!   then `if (<enable>) sc_q <= <data>;`. An `always @*` block would let Verilator turn the
+//!   assignment into a blocking one.
 //! - **Clock gates.** Cells stored as [`SeqKind::ClockGate`] (the statetable cells of a kit) are
 //!   written from the [`ClockGate`] record: a latch `sc_lat` that is transparent while the clock
 //!   is at its idle level (low for `posedge` registers, high for `negedge`) and an `&` (`|` with
 //!   an inverted enable for `negedge`) of the clock with it. The enable and test pins are
 //!   active high. The test pin is `or`ed before the latch (`precontrol`), after it
-//!   (`postcontrol`) or into the enable of a latch-free cell (`control`).
+//!   (`postcontrol`) or into the enable of a latch-free cell (`control`). When the cell stores
+//!   its latch group, the group must say the same (`VLG0222`); a cell with no group is written
+//!   from the value alone and counted in [`Written::by_value`] (`VLG0223`). A test pin tag and
+//!   a value that disagree are `VLG0221`.
 //! - **What is refused.** A cell the writer cannot express is an error with its own code: bus
 //!   ports (`VLG0209`), bidirectional, internal or analog pins (`VLG0210`), a state variable
 //!   outside a flop or latch (`VLG0211`), a missing function (`VLG0212`), a second
-//!   clock or enable (`VLG0213`), a flop or latch with both controls and no complementary
-//!   `clear_preset_var` pair (`VLG0214`), a clock gate with observability logic (`VLG0215`).
-//!   A cell with no output pin and no sequential part is written as a module with its pins and
-//!   no behaviour, and counted in [`Written::logicless`] (`VLG0218`).
+//!   clock or enable (`VLG0213`), a flop or latch with both controls and the
+//!   `clear_preset_var` values that an output needs missing or not fitting one stored bit
+//!   (`VLG0214`), a clock gate with observability logic (`VLG0215`), a cell with an output and
+//!   no Liberty data (`VLG0225`), a record that is not consistent (`VLG0226`). A cell with no
+//!   output pin and no sequential part is written as a module with its pins and no behaviour,
+//!   and counted in [`Written::logicless`] (`VLG0218`).
 //!
 //! Every flop and latch assigns with `<=`, so the stored value changes after every process that
 //! reads the old value has run; a gated clock stays behind a continuous assignment, so the
-//! gated flops see their edge in the same region as the ungated ones. The text is
-//! deterministic: cells by name, pins in master order, no times or paths.
+//! gated flops see their edge in the same region as the ungated ones. The inputs are two-state
+//! in the checks: a flop clocks on `posedge` and `negedge` (so a change from `x` counts), and
+//! `if (~RESET_B)` with an `x` control takes the other branch, which makes the models more
+//! optimistic with `x` than a kit model. The internal names start with `sc_`, or with `sc0_`,
+//! `sc1_` and so on when a pin name starts with the prefix. The text is deterministic: cells by
+//! name, pins in master order, no times or paths.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
@@ -52,11 +65,12 @@ use sc_db::library::{
     Aig, ClearPresetValue, ClockGate, FnVar, Function, GateEdge, GateTest, Master, MasterPin,
     PinDirection, PinUse, SeqKind, Sequential,
 };
-use sc_db::{Design, LibSet, MasterRef};
+use sc_db::{Design, LibSet};
 
 use super::write::ident;
 use crate::codes::{
-    VLG0209, VLG0210, VLG0211, VLG0212, VLG0213, VLG0214, VLG0215, VLG0216, VLG0217,
+    VLG0209, VLG0210, VLG0211, VLG0212, VLG0213, VLG0214, VLG0215, VLG0216, VLG0217, VLG0220,
+    VLG0221, VLG0222, VLG0225, VLG0226,
 };
 
 type Res<T> = Result<T, Diagnostic>;
@@ -64,8 +78,11 @@ type Res<T> = Result<T, Diagnostic>;
 /// Which cells [`write_models`] writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
-    /// The library cells that the instances of the design name.
-    Used,
+    /// The library cells that the instances of the design use: the raw ids of
+    /// [`crate::gds::used_masters`], merged over the chunks of instance rows, sorted and
+    /// without repeats. The caller scans the rows (in parallel chunks); [`used_cells`] does it
+    /// in one pass.
+    Used(Vec<u32>),
     /// Every cell of the library set.
     All,
     /// The cells with these names, in any order. A name that is not in the set is `VLG0216`.
@@ -82,6 +99,9 @@ pub struct Written {
     /// The names of the cells written with no behaviour (no output pin and no sequential
     /// part), in the order of the text.
     pub logicless: Vec<String>,
+    /// The names of the clock gates written from the value of `clock_gating_integrated_cell`
+    /// alone, because the library stores no latch group for them, in the order of the text.
+    pub by_value: Vec<String>,
 }
 
 /// An expression of the models.
@@ -216,31 +236,125 @@ fn literal(f: &Function) -> Option<(u16, bool)> {
     }
 }
 
+impl Ex {
+    /// The names of the variables of the expression, each once, in order of appearance.
+    fn vars(&self, out: &mut Vec<String>) {
+        match self {
+            Ex::Const(_) => {}
+            Ex::Var(v) => {
+                if !out.contains(v) {
+                    out.push(v.clone());
+                }
+            }
+            Ex::Not(x) => x.vars(out),
+            Ex::And(a, b) | Ex::Or(a, b) | Ex::Xor(a, b) => {
+                a.vars(out);
+                b.vars(out);
+            }
+            Ex::Mux(s, a, b) => {
+                s.vars(out);
+                a.vars(out);
+                b.vars(out);
+            }
+        }
+    }
+}
+
+/// The value of `f` when `env` gives the value of each variable, or `None` when `env` has none
+/// for a variable that `f` names.
+fn eval_function(f: &Function, env: &dyn Fn(FnVar) -> Option<bool>) -> Option<bool> {
+    match f {
+        Function::TruthTable { vars, bits } => {
+            let mut row = 0u64;
+            for (i, &v) in vars.iter().enumerate() {
+                if env(v)? {
+                    row |= 1 << i;
+                }
+            }
+            Some((bits >> row) & 1 == 1)
+        }
+        Function::Aig(a) => {
+            let mut val: Vec<bool> = vec![false];
+            for &v in &a.vars {
+                val.push(env(v)?);
+            }
+            let lit = |val: &[bool], l: u32| -> Option<bool> {
+                Some(*val.get((l >> 1) as usize)? ^ (l & 1 == 1))
+            };
+            for &[x, y] in &a.ands {
+                let v = lit(&val, x)? & lit(&val, y)?;
+                val.push(v);
+            }
+            lit(&val, a.output)
+        }
+    }
+}
+
+/// Whether `f` names the state variable `k`.
+fn reads_state(f: &Function, k: u8) -> bool {
+    match f {
+        Function::TruthTable { vars, .. } => vars.contains(&FnVar::State(k)),
+        Function::Aig(a) => a.vars.contains(&FnVar::State(k)),
+    }
+}
+
+/// The prefix of the internal names: `sc_`, or `sc0_`, `sc1_` and so on, the first that no pin
+/// name of the cell starts with.
+fn prefix(cell: &Master) -> String {
+    let taken = |p: &str| {
+        cell.pins.iter().any(|x| x.name.starts_with(p))
+            || cell.buses.iter().any(|b| b.name.starts_with(p))
+    };
+    let mut p = "sc_".to_owned();
+    let mut k = 0u32;
+    while taken(&p) {
+        p = format!("sc{k}_");
+        k += 1;
+    }
+    p
+}
+
 /// The state of the module being written.
 struct Cx<'a> {
     cell: &'a Master,
+    /// The prefix of the internal names.
+    pre: String,
     /// Net and `reg` declarations, in order.
     decls: Vec<String>,
     /// The number of and-inverter graphs lowered so far, for unique node names.
     graphs: u32,
-    /// The cell has a stored bit `sc_q`.
+    /// The cell has a stored bit.
     stored: bool,
-    /// `sc_qn` is used.
+    /// The stored bit complement is used.
     qn_used: bool,
-    /// Two blocks write `sc_q` (a flop with both controls).
+    /// Two blocks write the stored bit (a flop with both controls).
     two_blocks: bool,
+    /// Whether an output function or three-state condition reads the state variable 0 and 1.
+    reads: [bool; 2],
 }
 
 impl Cx<'_> {
+    /// The internal name `<prefix><s>`.
+    fn n(&self, s: &str) -> String {
+        format!("{}{s}", self.pre)
+    }
+
+    /// A record of the cell that the library validation rules out.
+    fn invalid(&self, why: &str) -> Diagnostic {
+        Diagnostic::new(
+            VLG0226,
+            format!(
+                "cell {}: the compiled record is not consistent: {why}",
+                self.cell.name
+            ),
+        )
+    }
+
     fn pin_name(&self, i: u16, what: &str) -> Res<String> {
         let p = self.cell.pins.get(usize::from(i)).ok_or_else(|| {
-            Diagnostic::new(
-                VLG0212,
-                format!(
-                    "cell {}: {what} names the pin {i}, which the cell does not have",
-                    self.cell.name
-                ),
-            )
+            self.invalid(&format!(
+                "{what} names the pin {i}, which the cell does not have"
+            ))
         })?;
         ident(&p.name)
     }
@@ -250,10 +364,10 @@ impl Cx<'_> {
             FnVar::Pin(i) => self.pin_name(i, what),
             FnVar::State(k) if self.stored => {
                 if k == 0 {
-                    Ok("sc_q".to_owned())
+                    Ok(self.n("q"))
                 } else {
                     self.qn_used = true;
-                    Ok("sc_qn".to_owned())
+                    Ok(self.n("qn"))
                 }
             }
             FnVar::State(_) => Err(Diagnostic::new(
@@ -282,6 +396,15 @@ impl Cx<'_> {
         }
     }
 
+    fn lit(&self, names: &[Ex], l: u32, what: &str) -> Res<Ex> {
+        let n = names.get((l >> 1) as usize).cloned().ok_or_else(|| {
+            self.invalid(&format!(
+                "{what} has a graph that names the literal {l}, which no node has"
+            ))
+        })?;
+        Ok(if l & 1 == 1 { Ex::not(n) } else { n })
+    }
+
     fn lower_aig(&mut self, a: &Aig, what: &str) -> Res<Ex> {
         let tag = self.graphs;
         self.graphs += 1;
@@ -289,25 +412,31 @@ impl Cx<'_> {
         for &v in &a.vars {
             names.push(Ex::Var(self.var(v, what)?));
         }
-        let lit = |names: &[Ex], l: u32| -> Ex {
-            let n = names
-                .get((l >> 1) as usize)
-                .cloned()
-                .unwrap_or(Ex::Const(false));
-            if l & 1 == 1 { Ex::not(n) } else { n }
-        };
         for (k, [x, y]) in a.ands.iter().enumerate() {
-            let node = format!("sc_g{tag}_n{}", a.vars.len() + 1 + k);
-            let e = Ex::and(lit(&names, *x), lit(&names, *y));
+            let node = format!("{}g{tag}_n{}", self.pre, a.vars.len() + 1 + k);
+            let e = Ex::and(self.lit(&names, *x, what)?, self.lit(&names, *y, what)?);
             self.decls.push(format!("  wire {node} = {};", e.text()));
             names.push(Ex::Var(node));
         }
-        Ok(lit(&names, a.output))
+        self.lit(&names, a.output, what)
     }
 }
 
-/// The text of the module of `cell`, and whether it has no behaviour.
-fn module(cell: &Master) -> Res<(String, bool)> {
+/// One module and what the writer counts about it.
+struct Built {
+    text: String,
+    /// The cell has no output pin and no sequential part.
+    logicless: bool,
+    /// The cell is a clock gate written from the value alone.
+    by_value: bool,
+}
+
+/// The text of the module of `cell`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass: the checks of the pins, the state, the outputs, then the text"
+)]
+fn module(cell: &Master) -> Res<Built> {
     if !cell.buses.is_empty() {
         return Err(Diagnostic::new(
             VLG0209,
@@ -336,24 +465,32 @@ fn module(cell: &Master) -> Res<(String, bool)> {
         }
     }
     let seq = cell.seq.as_ref();
+    let reads = [0u8, 1].map(|k| {
+        signal.iter().any(|p| {
+            p.direction == PinDirection::Output
+                && (p.function.as_ref().is_some_and(|f| reads_state(f, k))
+                    || p.three_state.as_ref().is_some_and(|f| reads_state(f, k)))
+        })
+    });
     let mut cx = Cx {
         cell,
+        pre: prefix(cell),
         decls: Vec::new(),
         graphs: 0,
         stored: seq.is_some_and(|s| s.kind != SeqKind::ClockGate),
         qn_used: false,
         two_blocks: false,
+        reads,
     };
     let mut body: Vec<String> = Vec::new();
+    let mut by_value = false;
     let gate_out = match seq {
         Some(s) if s.kind == SeqKind::ClockGate => {
-            let g = s.clock_gate.as_ref().ok_or_else(|| {
-                Diagnostic::new(
-                    VLG0212,
-                    format!("cell {}: a clock gate without its record", cell.name),
-                )
-            })?;
-            clock_gate(&mut cx, g, &mut body)?;
+            let g = s
+                .clock_gate
+                .as_ref()
+                .ok_or_else(|| cx.invalid("a clock gate without its record"))?;
+            by_value = !clock_gate(&mut cx, s, g, &mut body)?;
             Some(usize::from(g.out))
         }
         Some(s) => {
@@ -380,15 +517,17 @@ fn module(cell: &Master) -> Res<(String, bool)> {
         };
         let _ = writeln!(out, "  {dir} {};", ident(&p.name)?);
     }
+    let q = cx.n("q");
     if cx.two_blocks {
-        out.push_str(
-            "  // verilator lint_off MULTIDRIVEN\n  reg sc_q;\n  // verilator lint_on MULTIDRIVEN\n",
+        let _ = writeln!(
+            out,
+            "  // verilator lint_off MULTIDRIVEN\n  reg {q};\n  // verilator lint_on MULTIDRIVEN"
         );
     } else if cx.stored {
-        out.push_str("  reg sc_q;\n");
+        let _ = writeln!(out, "  reg {q};");
     }
     if cx.qn_used {
-        out.push_str("  wire sc_qn = ~sc_q;\n");
+        let _ = writeln!(out, "  wire {} = ~{q};", cx.n("qn"));
     }
     for d in &cx.decls {
         out.push_str(d);
@@ -402,29 +541,64 @@ fn module(cell: &Master) -> Res<(String, bool)> {
         out.push_str("  // no logic: a cell with no output pin\n");
     }
     out.push_str("endmodule\n");
-    Ok((out, logicless))
+    Ok(Built {
+        text: out,
+        logicless,
+        by_value,
+    })
 }
 
-/// The value the stored bit takes while both controls are active, or `None` to hold it.
-fn both_value(cell: &Master, s: &Sequential) -> Res<Option<bool>> {
-    match (s.clear_preset_var1, s.clear_preset_var2) {
-        (Some(ClearPresetValue::High), Some(ClearPresetValue::Low)) => Ok(Some(true)),
-        (Some(ClearPresetValue::Low), Some(ClearPresetValue::High)) => Ok(Some(false)),
-        (Some(ClearPresetValue::NoChange), Some(ClearPresetValue::NoChange)) => Ok(None),
-        (a, b) => Err(Diagnostic::new(
+/// The value the stored bit takes while both controls are active, or `None` to hold it. The
+/// values that an output does not read are not needed: `reads` says which of the two state
+/// variables the outputs read.
+fn both_value(cell: &Master, s: &Sequential, reads: [bool; 2]) -> Res<Option<bool>> {
+    use ClearPresetValue::{High, Low, NoChange};
+    let (v1, v2) = (s.clear_preset_var1, s.clear_preset_var2);
+    let refuse = |read: &str, fit: &str| {
+        Err(Diagnostic::new(
             VLG0214,
             format!(
-                "cell {} has clear and preset, and clear_preset_var1 and clear_preset_var2 are \
-                 {a:?} and {b:?}: only (H, L), (L, H) and (N, N) fit one stored bit",
+                "cell {} has clear and preset, an output reads {read}, and clear_preset_var1 and \
+                 clear_preset_var2 are {v1:?} and {v2:?}: {fit}",
                 cell.name
             ),
-        )),
+        ))
+    };
+    match reads {
+        [false, false] => Ok(None),
+        [true, false] => match v1 {
+            Some(High) => Ok(Some(true)),
+            Some(Low) => Ok(Some(false)),
+            Some(NoChange) => Ok(None),
+            _ => refuse(
+                "the first state variable",
+                "clear_preset_var1 must be H, L or N",
+            ),
+        },
+        [false, true] => match v2 {
+            Some(High) => Ok(Some(false)),
+            Some(Low) => Ok(Some(true)),
+            Some(NoChange) => Ok(None),
+            _ => refuse(
+                "the second state variable",
+                "clear_preset_var2 must be H, L or N",
+            ),
+        },
+        [true, true] => match (v1, v2) {
+            (Some(High), Some(Low)) => Ok(Some(true)),
+            (Some(Low), Some(High)) => Ok(Some(false)),
+            (Some(NoChange), Some(NoChange)) => Ok(None),
+            _ => refuse(
+                "both state variables",
+                "only (H, L), (L, H) and (N, N) fit one stored bit",
+            ),
+        },
     }
 }
 
 /// The edge of `f` as an event (`posedge x`, `negedge x`) and the name that the event names: a
-/// pin when `f` is one pin or its inverse, otherwise a wire `sc_<tag>` that is declared with
-/// the expression.
+/// pin when `f` is one pin or its inverse, otherwise a wire `<prefix><tag>` that is declared
+/// with the expression.
 fn event(cx: &mut Cx<'_>, f: &Function, tag: &str, what: &str) -> Res<(String, String)> {
     if let Some((p, rising)) = literal(f) {
         let n = cx.pin_name(p, what)?;
@@ -432,14 +606,9 @@ fn event(cx: &mut Cx<'_>, f: &Function, tag: &str, what: &str) -> Res<(String, S
         return Ok((format!("{edge} {n}"), n));
     }
     let e = cx.lower(f, what)?;
-    let n = format!("sc_{tag}");
+    let n = cx.n(tag);
     cx.decls.push(format!("  wire {n} = {};", e.text()));
     Ok((format!("posedge {n}"), n))
-}
-
-/// The active condition of a control as an expression.
-fn active(cx: &mut Cx<'_>, f: &Function, what: &str) -> Res<String> {
-    Ok(cx.lower(f, what)?.text())
 }
 
 /// `if (c0) s0; else if (c1) s1; ...` as lines.
@@ -455,10 +624,14 @@ fn chain(arms: &[(String, String)]) -> String {
     out
 }
 
-fn assign(v: bool) -> String {
-    format!("sc_q <= {};", if v { "1'b1" } else { "1'b0" })
+fn assign(q: &str, v: bool) -> String {
+    format!("{q} <= {};", if v { "1'b1" } else { "1'b0" })
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one arm for each kind of storage, each with its controls"
+)]
 fn storage(cx: &mut Cx<'_>, s: &Sequential, body: &mut Vec<String>) -> Res<()> {
     let cell = cx.cell;
     if s.clocked_on_also.is_some() {
@@ -479,12 +652,14 @@ fn storage(cx: &mut Cx<'_>, s: &Sequential, body: &mut Vec<String>) -> Res<()> {
             ),
         ));
     };
-    let next_text = cx.lower(next, "next_state or data_in")?.text();
+    let q = cx.n("q");
+    let next_ex = cx.lower(next, "next_state or data_in")?;
+    let next_text = next_ex.text();
     match s.kind {
         SeqKind::Flop => {
             let (ev, _) = event(cx, clock, "clk", "clocked_on")?;
             match (&s.clear, &s.preset) {
-                (None, None) => body.push(format!("  always @({ev}) sc_q <= {next_text};")),
+                (None, None) => body.push(format!("  always @({ev}) {q} <= {next_text};")),
                 (Some(c), None) | (None, Some(c)) => {
                     let (what, value) = if s.clear.is_some() {
                         ("clear", false)
@@ -492,60 +667,77 @@ fn storage(cx: &mut Cx<'_>, s: &Sequential, body: &mut Vec<String>) -> Res<()> {
                         ("preset", true)
                     };
                     let (cev, _) = event(cx, c, what, what)?;
-                    let act = active(cx, c, what)?;
+                    let act = cx.lower(c, what)?.text();
                     body.push(format!(
-                        "  always @({ev} or {cev})\n    if ({act}) {}\n    else sc_q <= {next_text};",
-                        assign(value)
+                        "  always @({ev} or {cev})\n    if ({act}) {}\n    else {q} <= {next_text};",
+                        assign(&q, value)
                     ));
                 }
-                (Some(c), Some(p)) => {
-                    let v = both_value(cell, s)?;
+                (Some(clr), Some(pre)) => {
+                    let both = both_value(cell, s, cx.reads)?;
                     // The controls are wires, so that the end of either is an event too.
-                    let ce = cx.lower(c, "clear")?.text();
-                    let pe = cx.lower(p, "preset")?.text();
-                    cx.decls.push(format!("  wire sc_clear = {ce};"));
-                    cx.decls.push(format!("  wire sc_preset = {pe};"));
+                    let ce = cx.lower(clr, "clear")?.text();
+                    let pe = cx.lower(pre, "preset")?.text();
+                    let (clear, preset) = (cx.n("clear"), cx.n("preset"));
+                    cx.decls.push(format!("  wire {clear} = {ce};"));
+                    cx.decls.push(format!("  wire {preset} = {pe};"));
                     body.push(format!(
-                        "  always @({ev})\n    if (!(sc_clear | sc_preset)) sc_q <= {next_text};"
+                        "  always @({ev})\n    if (!({clear} | {preset})) {q} <= {next_text};"
                     ));
-                    let hold = v.map_or_else(|| "begin end".to_owned(), assign);
+                    let hold = both.map_or_else(|| "begin end".to_owned(), |v| assign(&q, v));
                     let arms = [
-                        ("sc_clear & sc_preset".to_owned(), hold),
-                        ("sc_clear".to_owned(), assign(false)),
-                        ("sc_preset".to_owned(), assign(true)),
+                        (format!("{clear} & {preset}"), hold),
+                        (clear.clone(), assign(&q, false)),
+                        (preset.clone(), assign(&q, true)),
                     ];
                     cx.two_blocks = true;
                     body.push(format!(
-                        "  always @(sc_clear or sc_preset)\n    {}",
+                        "  always @({clear} or {preset})\n    {}",
                         chain(&arms)
                     ));
                 }
             }
         }
         SeqKind::Latch => {
-            let mut arms: Vec<(String, String)> = Vec::new();
+            let mut arms: Vec<(Ex, String)> = Vec::new();
             match (&s.clear, &s.preset) {
-                (Some(c), Some(p)) => {
-                    let v = both_value(cell, s)?;
-                    let ce = active(cx, c, "clear")?;
-                    let pe = active(cx, p, "preset")?;
+                (Some(clr), Some(pre)) => {
+                    let both = both_value(cell, s, cx.reads)?;
+                    let ce = cx.lower(clr, "clear")?;
+                    let pe = cx.lower(pre, "preset")?;
                     arms.push((
-                        format!("({ce}) && ({pe})"),
-                        v.map_or_else(|| "begin end".to_owned(), assign),
+                        Ex::and(ce.clone(), pe.clone()),
+                        both.map_or_else(|| "begin end".to_owned(), |v| assign(&q, v)),
                     ));
-                    arms.push((ce, assign(false)));
-                    arms.push((pe, assign(true)));
+                    arms.push((ce, assign(&q, false)));
+                    arms.push((pe, assign(&q, true)));
                 }
-                (Some(c), None) => arms.push((active(cx, c, "clear")?, assign(false))),
-                (None, Some(p)) => arms.push((active(cx, p, "preset")?, assign(true))),
+                (Some(c), None) => arms.push((cx.lower(c, "clear")?, assign(&q, false))),
+                (None, Some(p)) => arms.push((cx.lower(p, "preset")?, assign(&q, true))),
                 (None, None) => {}
             }
-            arms.push((
-                active(cx, clock, "enable")?,
-                format!("sc_q <= {next_text};"),
-            ));
+            arms.push((cx.lower(clock, "enable")?, format!("{q} <= {next_text};")));
+            // Every signal the block reads is in its sensitivity list, so that it is an
+            // event-driven process with nonblocking assignments in any simulator.
+            let mut sens: Vec<String> = Vec::new();
+            for (c, _) in &arms {
+                c.vars(&mut sens);
+            }
+            next_ex.vars(&mut sens);
+            if sens.is_empty() {
+                return Err(Diagnostic::new(
+                    VLG0212,
+                    format!(
+                        "cell {}: the enable, data and controls of the latch read no pin",
+                        cell.name
+                    ),
+                ));
+            }
+            let arms: Vec<(String, String)> =
+                arms.into_iter().map(|(c, st)| (c.text(), st)).collect();
             body.push(format!(
-                "  // verilator lint_off COMBDLY\n  // verilator lint_off LATCH\n  always @*\n    {}\n  // verilator lint_on LATCH\n  // verilator lint_on COMBDLY",
+                "  always @({})\n    {}",
+                sens.join(" or "),
                 chain(&arms)
             ));
         }
@@ -569,16 +761,27 @@ fn output_assigns(cx: &mut Cx<'_>, gate_out: Option<usize>, body: &mut Vec<Strin
         }
         let name = ident(&p.name)?;
         let what = format!("the function of pin {}", p.name);
-        let f = p.function.as_ref().ok_or_else(|| {
-            Diagnostic::new(
-                VLG0212,
-                format!(
-                    "cell {}: output pin {} has no function (a cell with a statetable that is \
-                     no clock gate has none)",
-                    cell.name, p.name
-                ),
-            )
-        })?;
+        let Some(f) = p.function.as_ref() else {
+            return Err(if cell.has_liberty {
+                Diagnostic::new(
+                    VLG0212,
+                    format!(
+                        "cell {}: output pin {} has no function (a cell with a statetable that \
+                         is no clock gate has none)",
+                        cell.name, p.name
+                    ),
+                )
+            } else {
+                Diagnostic::new(
+                    VLG0225,
+                    format!(
+                        "cell {}: output pin {} has no function, because the cell has no Liberty \
+                         data (it is a LEF macro)",
+                        cell.name, p.name
+                    ),
+                )
+            });
+        };
         let e = cx.lower(f, &what)?;
         match &p.three_state {
             Some(t) => {
@@ -595,7 +798,80 @@ fn output_assigns(cx: &mut Cx<'_>, gate_out: Option<usize>, body: &mut Vec<Strin
     Ok(outputs)
 }
 
-fn clock_gate(cx: &mut Cx<'_>, g: &ClockGate, body: &mut Vec<String>) -> Res<()> {
+/// Checks the latch group that a clock gate stores against the model: the enable of the group is
+/// the idle level of the clock, its data is the enable (or the enable and the test pin before the
+/// latch), and it has no clear, preset or second clock. Returns whether the cell stores a group.
+fn check_group(cx: &Cx<'_>, s: &Sequential, g: &ClockGate) -> Res<bool> {
+    let cell = cx.cell;
+    let has_group = s.clocked_on.is_some()
+        || s.next_state.is_some()
+        || s.clear.is_some()
+        || s.preset.is_some()
+        || s.clocked_on_also.is_some();
+    if !has_group {
+        return Ok(false);
+    }
+    let bad = |why: &str| {
+        Err(Diagnostic::new(
+            VLG0222,
+            format!(
+                "cell {}: the latch group of the clock gate does not match the model: {why}",
+                cell.name
+            ),
+        ))
+    };
+    if !g.latch_based {
+        return bad("the cell is not latch based and still has a latch group");
+    }
+    if s.clear.is_some() || s.preset.is_some() || s.clocked_on_also.is_some() {
+        return bad(
+            "the group has a clear, a preset or a second enable, which the model does not write",
+        );
+    }
+    let (Some(enable), Some(data)) = (&s.clocked_on, &s.next_state) else {
+        return bad("the group has no enable or no data_in");
+    };
+    let rising = g.edge == GateEdge::Rising;
+    let before = g.test == GateTest::BeforeLatch && g.test_pin.is_some();
+    for bits in 0u8..8 {
+        let (clk, en, te) = (bits & 1 == 1, bits & 2 == 2, bits & 4 == 4);
+        if g.test_pin.is_none() && te {
+            continue;
+        }
+        let env = |v: FnVar| match v {
+            FnVar::Pin(i) if i == g.clock => Some(clk),
+            FnVar::Pin(i) if i == g.enable => Some(en),
+            FnVar::Pin(i) if Some(i) == g.test_pin => Some(te),
+            _ => None,
+        };
+        let want_enable = clk != rising;
+        let want_data = en || (before && te);
+        match (eval_function(enable, &env), eval_function(data, &env)) {
+            (Some(e), _) if e != want_enable => {
+                return bad(&format!(
+                    "the enable of the group is not high exactly while the clock is {}",
+                    if rising { "low" } else { "high" }
+                ));
+            }
+            (Some(_), Some(d)) if d != want_data => {
+                return bad(&format!(
+                    "the data_in of the group is not the enable pin{}",
+                    if before { " or the test pin" } else { "" }
+                ));
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                return bad("the group reads a pin other than the clock, enable and test pins");
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Writes a clock gate. Returns whether the library stores its latch group (so that the
+/// polarity of the enable and test pins was checked) or the gate is written from the value of
+/// `clock_gating_integrated_cell` alone.
+fn clock_gate(cx: &mut Cx<'_>, s: &Sequential, g: &ClockGate, body: &mut Vec<String>) -> Res<bool> {
     let cell = cx.cell;
     if g.observability {
         return Err(Diagnostic::new(
@@ -603,6 +879,22 @@ fn clock_gate(cx: &mut Cx<'_>, g: &ClockGate, body: &mut Vec<String>) -> Res<()>
             format!(
                 "cell {} is a clock gate with observability logic, which a model does not write",
                 cell.name
+            ),
+        ));
+    }
+    if g.test_pin.is_some() != (g.test != GateTest::Absent) {
+        return Err(Diagnostic::new(
+            VLG0221,
+            format!(
+                "cell {}: clock_gating_integrated_cell says the test control is {:?}, and the \
+                 test pin is {}",
+                cell.name,
+                g.test,
+                if g.test_pin.is_some() {
+                    "tagged"
+                } else {
+                    "not tagged"
+                }
             ),
         ));
     }
@@ -614,6 +906,7 @@ fn clock_gate(cx: &mut Cx<'_>, g: &ClockGate, body: &mut Vec<String>) -> Res<()>
         .test_pin
         .map(|t| name(t, "the test pin of a clock gate"))
         .transpose()?;
+    let stored = check_group(cx, s, g)?;
     let rising = g.edge == GateEdge::Rising;
     let effective = if g.latch_based {
         let into = match (&test, g.test) {
@@ -625,13 +918,20 @@ fn clock_gate(cx: &mut Cx<'_>, g: &ClockGate, body: &mut Vec<String>) -> Res<()>
         } else {
             clk.clone()
         };
-        cx.decls.push("  reg sc_lat;".to_owned());
+        let lat = cx.n("lat");
+        // The latch reads the clock, the enable and the test pin: all are in its list.
+        let mut sens = vec![clk.clone(), en.clone()];
+        if let (Some(t), GateTest::BeforeLatch) = (&test, g.test) {
+            sens.push(t.clone());
+        }
+        cx.decls.push(format!("  reg {lat};"));
         body.push(format!(
-            "  // verilator lint_off COMBDLY\n  // verilator lint_off LATCH\n  always @* if ({idle}) sc_lat <= {into};\n  // verilator lint_on LATCH\n  // verilator lint_on COMBDLY"
+            "  always @({}) if ({idle}) {lat} <= {into};",
+            sens.join(" or ")
         ));
         match (&test, g.test) {
-            (Some(t), GateTest::AfterLatch) => format!("(sc_lat | {t})"),
-            _ => "sc_lat".to_owned(),
+            (Some(t), GateTest::AfterLatch) => format!("({lat} | {t})"),
+            _ => lat,
         }
     } else {
         match &test {
@@ -644,7 +944,7 @@ fn clock_gate(cx: &mut Cx<'_>, g: &ClockGate, body: &mut Vec<String>) -> Res<()>
     } else {
         body.push(format!("  assign {out} = {clk} | ~{effective};"));
     }
-    Ok(())
+    Ok(stored)
 }
 
 const HEADER: &str = "// Race-free cell models written from the compiled library: flops and latches\n// assign with <=, combinational outputs are continuous assignments.\n";
@@ -653,23 +953,28 @@ const HEADER: &str = "// Race-free cell models written from the compiled library
 ///
 /// # Errors
 ///
-/// The first cell the writer cannot express: `VLG0209` to `VLG0215`, or `VLG0202` for a name
-/// that is no identifier.
+/// The first cell the writer cannot express: `VLG0209` to `VLG0215`, `VLG0221`, `VLG0222`,
+/// `VLG0225` or `VLG0226`, or `VLG0202` for a name that is no identifier.
 pub fn write_masters(masters: &[&Master]) -> Res<Written> {
     let mut text = String::from(HEADER);
     let mut logicless = Vec::new();
+    let mut by_value = Vec::new();
     for m in masters {
-        let (t, none) = module(m)?;
+        let b = module(m)?;
         text.push('\n');
-        text.push_str(&t);
-        if none {
+        text.push_str(&b.text);
+        if b.logicless {
             logicless.push(m.name.clone());
+        }
+        if b.by_value {
+            by_value.push(m.name.clone());
         }
     }
     Ok(Written {
         modules: u32::try_from(masters.len()).unwrap_or(u32::MAX),
         text,
         logicless,
+        by_value,
     })
 }
 
@@ -677,24 +982,41 @@ pub fn write_masters(masters: &[&Master]) -> Res<Written> {
 ///
 /// # Errors
 ///
-/// The errors of [`write_masters`]. An id outside the set is left out.
+/// The errors of [`write_masters`], and `VLG0226` for an id that is not a cell of the set.
 pub fn write_cells(libs: &LibSet, cells: &[LibCellId]) -> Res<Written> {
-    let mut ms: Vec<&Master> = cells
-        .iter()
-        .filter(|c| c.raw() < libs.cell_count())
-        .map(|&c| libs.master(c))
-        .collect();
+    let mut ms: Vec<&Master> = Vec::with_capacity(cells.len());
+    for &c in cells {
+        if c.raw() >= libs.cell_count() {
+            return Err(Diagnostic::new(
+                VLG0226,
+                format!(
+                    "the library cell {} is not in the set, which has {} cells",
+                    c.raw(),
+                    libs.cell_count()
+                ),
+            ));
+        }
+        ms.push(libs.master(c));
+    }
     ms.sort_by(|a, b| a.name.cmp(&b.name));
     ms.dedup_by(|a, b| a.name == b.name);
     write_masters(&ms)
+}
+
+/// The library cells that the instances of `d` use, sorted and without repeats, in one pass.
+/// The command scans the rows in parallel chunks instead.
+#[must_use]
+pub fn used_cells(d: &Design) -> Vec<u32> {
+    crate::gds::used_masters(d, 0..d.insts.len())
 }
 
 /// Writes the models of the cells `sel` selects.
 ///
 /// # Errors
 ///
-/// `VLG0217` when the design has no library set, `VLG0216` for a requested name that no cell of
-/// the set has, and the errors of [`write_masters`].
+/// `VLG0217` when the design has no library set, `VLG0220` when the selection is empty,
+/// `VLG0216` for a requested name that no cell of the set has, and the errors of
+/// [`write_masters`] and [`write_cells`].
 pub fn write_models(d: &Design, sel: &Selection) -> Res<Written> {
     let Some(libs) = &d.libs else {
         return Err(Diagnostic::new(
@@ -702,17 +1024,10 @@ pub fn write_models(d: &Design, sel: &Selection) -> Res<Written> {
             "the design has no library set, so there are no cells to write models of",
         ));
     };
+    let empty = |why: &str| Err(Diagnostic::new(VLG0220, why.to_owned()));
     let ids: Vec<LibCellId> = match sel {
         Selection::All => (0..libs.cell_count()).map(LibCellId::new).collect(),
-        Selection::Used => {
-            let mut set: BTreeSet<u32> = BTreeSet::new();
-            for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
-                if let MasterRef::LibCell(c) = d.insts.master.get(i) {
-                    set.insert(c.raw());
-                }
-            }
-            set.into_iter().map(LibCellId::new).collect()
-        }
+        Selection::Used(used) => used.iter().map(|&c| LibCellId::new(c)).collect(),
         Selection::Named(names) => {
             let mut v = Vec::new();
             for n in names {
@@ -729,6 +1044,16 @@ pub fn write_models(d: &Design, sel: &Selection) -> Res<Written> {
             v
         }
     };
+    if ids.is_empty() {
+        return match sel {
+            Selection::All => empty("the library set has no cell"),
+            Selection::Used(_) => empty(
+                "the design has no instance of a library cell (is a netlist loaded?): give \
+                 `cells` or `all`",
+            ),
+            Selection::Named(_) => empty("`cells` is empty"),
+        };
+    }
     write_cells(libs, &ids)
 }
 
@@ -1116,18 +1441,21 @@ mod tests {
             Some(s),
         );
         let t = body(&m);
-        assert!(t.contains("  always @*\n    if (GATE) sc_q <= D;\n"), "{t}");
-        assert!(t.contains("  assign Q = sc_q;\n"), "{t}");
         assert!(
-            !t.contains(" = D;") && !t.contains("<= D;\n  assign"),
+            t.contains("  always @(GATE or D)\n    if (GATE) sc_q <= D;\n"),
             "{t}"
         );
+        assert!(!t.contains("always @*") && !t.contains("lint_off"), "{t}");
+        assert!(t.contains("  assign Q = sc_q;\n"), "{t}");
+        assert!(!t.contains("sc_q = "), "{t}");
         // With a clear in front of the enable.
         let mut m = m;
         m.seq.as_mut().unwrap().clear = Some(tt(&[p(0)], 0b01));
         let t = body(&m);
         assert!(
-            t.contains("    if (~D) sc_q <= 1'b0;\n    else if (GATE) sc_q <= D;\n"),
+            t.contains(
+                "  always @(D or GATE)\n    if (~D) sc_q <= 1'b0;\n    else if (GATE) sc_q <= D;\n"
+            ),
             "{t}"
         );
     }
@@ -1136,24 +1464,36 @@ mod tests {
     fn a_clock_gate_is_a_latch_and_an_and() {
         let t = body(&gate(gate_rec(GateEdge::Rising, GateTest::Absent, true)));
         assert!(t.contains("  reg sc_lat;\n"), "{t}");
-        assert!(t.contains("  always @* if (!CLK) sc_lat <= GATE;\n"), "{t}");
+        assert!(
+            t.contains("  always @(CLK or GATE) if (!CLK) sc_lat <= GATE;\n"),
+            "{t}"
+        );
         assert!(t.contains("  assign GCLK = CLK & sc_lat;\n"), "{t}");
         let t = body(&gate(gate_rec(
             GateEdge::Rising,
             GateTest::BeforeLatch,
             true,
         )));
-        assert!(t.contains("sc_lat <= GATE | SCE;\n"), "{t}");
+        assert!(
+            t.contains("  always @(CLK or GATE or SCE) if (!CLK) sc_lat <= GATE | SCE;\n"),
+            "{t}"
+        );
         assert!(t.contains("  assign GCLK = CLK & sc_lat;\n"), "{t}");
         let t = body(&gate(gate_rec(
             GateEdge::Rising,
             GateTest::AfterLatch,
             true,
         )));
-        assert!(t.contains("sc_lat <= GATE;\n"), "{t}");
+        assert!(
+            t.contains("  always @(CLK or GATE) if (!CLK) sc_lat <= GATE;\n"),
+            "{t}"
+        );
         assert!(t.contains("  assign GCLK = CLK & (sc_lat | SCE);\n"), "{t}");
         let t = body(&gate(gate_rec(GateEdge::Falling, GateTest::Absent, true)));
-        assert!(t.contains("  always @* if (CLK) sc_lat <= GATE;\n"), "{t}");
+        assert!(
+            t.contains("  always @(CLK or GATE) if (CLK) sc_lat <= GATE;\n"),
+            "{t}"
+        );
         assert!(t.contains("  assign GCLK = CLK | ~sc_lat;\n"), "{t}");
         let t = body(&gate(gate_rec(GateEdge::Rising, GateTest::Control, false)));
         assert!(!t.contains("sc_lat"), "{t}");
@@ -1188,7 +1528,15 @@ mod tests {
             vec![pin("Y", Output, Some(tt(&[FnVar::State(0)], 0b10)))],
             None,
         );
-        assert_eq!(err(&m).code().as_str(), "VLG0211");
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0211");
+        assert!(
+            e.message.contains("cell S")
+                && e.message
+                    .contains("the function of pin Y reads a state variable"),
+            "{}",
+            e.message
+        );
         // An output with no function: a statetable cell that is no clock gate.
         let m = master("ST", vec![pin("Y", Output, None)], None);
         let e = err(&m);
@@ -1201,7 +1549,13 @@ mod tests {
         // A second clock.
         let mut m = flop(false, false);
         m.seq.as_mut().unwrap().clocked_on_also = Some(tt(&[p(0)], 0b01));
-        assert_eq!(err(&m).code().as_str(), "VLG0213");
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0213");
+        assert!(
+            e.message.contains("cell DFF") && e.message.contains("clocked_on_also"),
+            "{}",
+            e.message
+        );
         // A clock gate with observability.
         let mut g = gate_rec(GateEdge::Rising, GateTest::BeforeLatch, true);
         g.observability = true;
@@ -1280,7 +1634,7 @@ mod tests {
     fn the_used_cells_are_written_once_in_name_order() {
         let db = db_of(vec![inv("INVA"), inv("INVB"), inv("INVC")], SRC);
         let d = db.snapshot().design;
-        let w = write_models(&d, &Selection::Used).unwrap();
+        let w = write_models(&d, &Selection::Used(used_cells(&d))).unwrap();
         assert_eq!(w.modules, 1);
         assert_eq!(w.text.matches("module ").count(), 1, "{}", w.text);
         assert!(w.text.contains("module INVB (A, Y);"), "{}", w.text);
@@ -1318,9 +1672,405 @@ mod tests {
         let db = db_of(vec![bad, inv("INVB")], SRC);
         let d = db.snapshot().design;
         // `INVB` is the only cell used: the bad cell is not looked at.
-        assert!(write_models(&d, &Selection::Used).is_ok());
+        assert!(write_models(&d, &Selection::Used(used_cells(&d))).is_ok());
         let e = write_models(&d, &Selection::All).unwrap_err();
         assert_eq!(e.code().as_str(), "VLG0212");
         assert!(e.message.contains("cell BAD"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_selection_of_no_cell_is_an_error_for_each_case() {
+        let db = db_of(vec![inv("INVB")], SRC);
+        let d = db.snapshot().design;
+        let e = write_models(&d, &Selection::Used(Vec::new())).unwrap_err();
+        assert_eq!(e.code().as_str(), "VLG0220");
+        assert!(
+            e.message.contains("no instance of a library cell")
+                && e.message.contains("`cells` or `all`"),
+            "{}",
+            e.message
+        );
+        let e = write_models(&d, &Selection::Named(Vec::new())).unwrap_err();
+        assert_eq!(e.code().as_str(), "VLG0220");
+        assert_eq!(e.message, "`cells` is empty");
+        // A design with a netlist that has no cell instance gives the same as no netlist.
+        assert_eq!(used_cells(&Db::new().snapshot().design), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_test_tag_and_a_test_value_that_disagree_are_refused() {
+        // A test control in the value and no tagged pin.
+        let mut g = gate_rec(GateEdge::Rising, GateTest::BeforeLatch, true);
+        g.test_pin = None;
+        let e = err(&gate(g));
+        assert_eq!(e.code().as_str(), "VLG0221");
+        assert!(
+            e.message.contains("cell ICG")
+                && e.message.contains("BeforeLatch")
+                && e.message.contains("not tagged"),
+            "{}",
+            e.message
+        );
+        // A tagged pin and no test control in the value.
+        let mut g = gate_rec(GateEdge::Rising, GateTest::Absent, true);
+        g.test_pin = Some(3);
+        let e = err(&gate(g));
+        assert_eq!(e.code().as_str(), "VLG0221");
+        assert!(
+            e.message.contains("Absent") && e.message.contains("is tagged"),
+            "{}",
+            e.message
+        );
+    }
+
+    /// An `ICG` whose latch group has `enable` and `data_in` (over the pins CLK = 0, GATE = 1,
+    /// SCE = 3).
+    fn gate_with_group(g: ClockGate, enable: Function, data: Function) -> Master {
+        let mut m = gate(g);
+        let s = m.seq.as_mut().unwrap();
+        s.clocked_on = Some(enable);
+        s.next_state = Some(data);
+        m
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "each case of the group that does not match, with its message"
+    )]
+    fn the_latch_group_of_a_clock_gate_is_checked_against_the_model() {
+        let low_clk = tt(&[p(0)], 0b01);
+        let high_clk = tt(&[p(0)], 0b10);
+        let gate_pin = tt(&[p(1)], 0b10);
+        let not_gate = tt(&[p(1)], 0b01);
+        // GATE | SCE over the variables (GATE, SCE).
+        let or = tt(&[p(1), p(3)], 0b1110);
+        // GATE | ~SCE.
+        let or_not = tt(&[p(1), p(3)], 0b1011);
+        let rec = |edge, test| gate_rec(edge, test, true);
+        // The groups that match: no finding, and the gate is not written by value.
+        for m in [
+            gate_with_group(
+                rec(GateEdge::Rising, GateTest::Absent),
+                low_clk.clone(),
+                gate_pin.clone(),
+            ),
+            gate_with_group(
+                rec(GateEdge::Rising, GateTest::BeforeLatch),
+                low_clk.clone(),
+                or.clone(),
+            ),
+            gate_with_group(
+                rec(GateEdge::Rising, GateTest::AfterLatch),
+                low_clk.clone(),
+                gate_pin.clone(),
+            ),
+            gate_with_group(
+                rec(GateEdge::Falling, GateTest::Absent),
+                high_clk.clone(),
+                gate_pin.clone(),
+            ),
+        ] {
+            let w = write_masters(&[&m]).unwrap();
+            assert!(w.by_value.is_empty(), "{:?}", w.by_value);
+        }
+        // The groups that do not.
+        let cases = [
+            (
+                "enable is the wrong level",
+                gate_with_group(
+                    rec(GateEdge::Rising, GateTest::Absent),
+                    high_clk.clone(),
+                    gate_pin.clone(),
+                ),
+                "the enable of the group is not high exactly while the clock is low",
+            ),
+            (
+                "falling edge with a low enable",
+                gate_with_group(
+                    rec(GateEdge::Falling, GateTest::Absent),
+                    low_clk.clone(),
+                    gate_pin.clone(),
+                ),
+                "while the clock is high",
+            ),
+            (
+                "active-low enable pin",
+                gate_with_group(
+                    rec(GateEdge::Rising, GateTest::Absent),
+                    low_clk.clone(),
+                    not_gate,
+                ),
+                "the data_in of the group is not the enable pin",
+            ),
+            (
+                "test pin with the wrong polarity",
+                gate_with_group(
+                    rec(GateEdge::Rising, GateTest::BeforeLatch),
+                    low_clk.clone(),
+                    or_not,
+                ),
+                "the enable pin or the test pin",
+            ),
+            (
+                "test missing from data_in",
+                gate_with_group(
+                    rec(GateEdge::Rising, GateTest::BeforeLatch),
+                    low_clk.clone(),
+                    gate_pin.clone(),
+                ),
+                "the enable pin or the test pin",
+            ),
+            (
+                "another pin",
+                gate_with_group(
+                    rec(GateEdge::Rising, GateTest::Absent),
+                    low_clk.clone(),
+                    tt(&[p(2)], 0b10),
+                ),
+                "reads a pin other than",
+            ),
+        ];
+        for (name, m, text) in cases {
+            let e = err(&m);
+            assert_eq!(e.code().as_str(), "VLG0222", "{name}");
+            assert!(
+                e.message.contains("cell ICG") && e.message.contains(text),
+                "{name}: {}",
+                e.message
+            );
+        }
+        // A group with a clear, or on a cell that is not latch based.
+        let mut m = gate_with_group(
+            rec(GateEdge::Rising, GateTest::Absent),
+            low_clk.clone(),
+            gate_pin.clone(),
+        );
+        m.seq.as_mut().unwrap().clear = Some(tt(&[p(3)], 0b01));
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0222");
+        assert!(e.message.contains("a clear, a preset"), "{}", e.message);
+        let m = gate_with_group(
+            gate_rec(GateEdge::Rising, GateTest::Absent, false),
+            low_clk,
+            gate_pin,
+        );
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0222");
+        assert!(e.message.contains("not latch based"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_clock_gate_with_no_group_is_counted_as_written_by_value() {
+        let a = gate(gate_rec(GateEdge::Rising, GateTest::Absent, true));
+        let mut b = gate(gate_rec(GateEdge::Falling, GateTest::Absent, true));
+        b.name = "ICG2".to_owned();
+        let w = write_masters(&[&a, &b, &inv("INV")]).unwrap();
+        assert_eq!(w.by_value, ["ICG", "ICG2"]);
+    }
+
+    #[test]
+    fn the_values_an_output_needs_decide_what_both_controls_accept() {
+        use ClearPresetValue::{High, Low, NoChange, Toggle, Unknown};
+        // A flop with both controls whose outputs read only the first state variable.
+        let first_only = |a, b| {
+            let mut m = flop(true, true);
+            m.pins.remove(3);
+            // CLK, D, Q, RESET_B, SET_B: the controls now are pins 3 and 4.
+            let s = m.seq.as_mut().unwrap();
+            s.clear = Some(tt(&[p(3)], 0b01));
+            s.preset = Some(tt(&[p(4)], 0b01));
+            s.clear_preset_var1 = a;
+            s.clear_preset_var2 = b;
+            m
+        };
+        // Any second value is accepted; the first decides the stored bit.
+        for (a, b, want) in [
+            (Some(High), Some(High), "sc_q <= 1'b1;"),
+            (Some(Low), None, "sc_q <= 1'b0;"),
+            (Some(NoChange), Some(Toggle), "begin end"),
+        ] {
+            let t = body(&first_only(a, b));
+            assert!(
+                t.contains(&format!("if (sc_clear & sc_preset) {want}")),
+                "{t}"
+            );
+        }
+        for a in [None, Some(Toggle), Some(Unknown)] {
+            let e = err(&first_only(a, Some(Low)));
+            assert_eq!(e.code().as_str(), "VLG0214", "{a:?}");
+            assert!(
+                e.message.contains("reads the first state variable")
+                    && e.message.contains("clear_preset_var1 must be H, L or N"),
+                "{}",
+                e.message
+            );
+        }
+        // Only the second: the stored bit is its complement.
+        let second_only = |a, b| {
+            let mut m = first_only(None, None);
+            m.pins[2].function = Some(tt(&[FnVar::State(1)], 0b10));
+            let s = m.seq.as_mut().unwrap();
+            s.clear_preset_var1 = a;
+            s.clear_preset_var2 = b;
+            m
+        };
+        let t = body(&second_only(Some(Toggle), Some(High)));
+        assert!(t.contains("if (sc_clear & sc_preset) sc_q <= 1'b0;"), "{t}");
+        let t = body(&second_only(None, Some(Low)));
+        assert!(t.contains("if (sc_clear & sc_preset) sc_q <= 1'b1;"), "{t}");
+        let e = err(&second_only(Some(High), None));
+        assert_eq!(e.code().as_str(), "VLG0214");
+        assert!(
+            e.message.contains("clear_preset_var2 must be H, L or N"),
+            "{}",
+            e.message
+        );
+        // No output reads a state variable: nothing is needed.
+        let mut none = first_only(None, None);
+        none.pins[2].function = Some(tt(&[p(0)], 0b10));
+        assert!(body(&none).contains("if (sc_clear & sc_preset) begin end"));
+        // Both read: the pair must fit (the test of `both_controls_need_a_complementary_pair`).
+        let mut m = flop(true, true);
+        m.seq.as_mut().unwrap().clear_preset_var1 = Some(Low);
+        m.seq.as_mut().unwrap().clear_preset_var2 = Some(Low);
+        assert_eq!(err(&m).code().as_str(), "VLG0214");
+    }
+
+    #[test]
+    fn internal_names_do_not_collide_with_pin_names() {
+        // A pin named like an internal name moves the prefix: sc0_.
+        let mut m = flop(false, false);
+        m.pins[2].name = "sc_q".to_owned();
+        let t = body(&m);
+        assert!(t.contains("  reg sc0_q;\n"), "{t}");
+        assert!(t.contains("always @(posedge CLK) sc0_q <= D;"), "{t}");
+        assert!(t.contains("assign sc_q = sc0_q;"), "{t}");
+        assert!(
+            t.contains("wire sc0_qn = ~sc0_q;") && t.contains("assign Q_N = sc0_qn;"),
+            "{t}"
+        );
+        // And again when that one is taken.
+        m.pins[1].name = "sc0_x".to_owned();
+        let t = body(&m);
+        assert!(t.contains("  reg sc1_q;\n"), "{t}");
+        // A graph and a gate use the prefix too.
+        let a = Aig {
+            vars: vec![p(0), p(1)],
+            ands: vec![[2, 4]],
+            output: 6,
+        };
+        let m = master(
+            "G",
+            vec![
+                pin("sc_g0_n3", Input, None),
+                pin("B", Input, None),
+                pin("Y", Output, Some(Function::Aig(a))),
+            ],
+            None,
+        );
+        let t = body(&m);
+        assert!(t.contains("wire sc0_g0_n3 = sc_g0_n3 & B;"), "{t}");
+        let mut g = gate(gate_rec(GateEdge::Rising, GateTest::Absent, true));
+        g.pins[1].name = "sc_lat".to_owned();
+        let t = body(&g);
+        assert!(
+            t.contains("reg sc0_lat;") && t.contains("sc0_lat <= sc_lat;"),
+            "{t}"
+        );
+        // A pin that does not start with the prefix keeps it.
+        assert!(body(&flop(false, false)).contains("reg sc_q;"));
+    }
+
+    #[test]
+    fn a_cell_with_no_liberty_data_is_refused_by_what_an_output_needs() {
+        // A LEF macro with an output (a memory): its own code, not the statetable message.
+        let mut sram = master(
+            "SRAM",
+            vec![pin("A", Input, None), pin("Q", Output, None)],
+            None,
+        );
+        sram.has_liberty = false;
+        let e = err(&sram);
+        assert_eq!(e.code().as_str(), "VLG0225");
+        assert!(
+            e.message.contains("cell SRAM")
+                && e.message.contains("pin Q")
+                && e.message.contains("no Liberty data")
+                && !e.message.contains("statetable"),
+            "{}",
+            e.message
+        );
+        // A LEF macro with no output has nothing to write: no behaviour, counted.
+        let mut cap = master("CAP", vec![pin("A", Input, None)], None);
+        cap.has_liberty = false;
+        assert_eq!(write_masters(&[&cap]).unwrap().logicless, ["CAP"]);
+    }
+
+    #[test]
+    fn a_record_that_is_not_consistent_is_an_internal_error() {
+        // A function that names a pin the cell does not have.
+        let m = master("BAD", vec![pin("Y", Output, Some(tt(&[p(7)], 0b10)))], None);
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0226");
+        assert!(
+            e.message.contains("cell BAD") && e.message.contains("names the pin 7"),
+            "{}",
+            e.message
+        );
+        // A graph with a literal that no node has: the node 5 of two variables.
+        let a = Aig {
+            vars: vec![p(0)],
+            ands: vec![[2, 4]],
+            output: 4,
+        };
+        let m = master(
+            "BADG",
+            vec![
+                pin("A", Input, None),
+                pin("Y", Output, Some(Function::Aig(a))),
+            ],
+            None,
+        );
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0226");
+        assert!(e.message.contains("the literal 4"), "{}", e.message);
+        // A clock gate with no record.
+        let m = master(
+            "NOREC",
+            vec![pin("CLK", Input, None)],
+            Some(seq(SeqKind::ClockGate)),
+        );
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0226");
+        assert!(e.message.contains("without its record"), "{}", e.message);
+        // An id that is not in the set.
+        let db = db_of(vec![inv("INVB")], SRC);
+        let d = db.snapshot().design;
+        let e = write_cells(d.libs.as_ref().unwrap(), &[LibCellId::new(99)]).unwrap_err();
+        assert_eq!(e.code().as_str(), "VLG0226");
+        assert!(e.message.contains("cell 99"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_latch_that_reads_no_pin_is_refused() {
+        let mut s = seq(SeqKind::Latch);
+        s.clocked_on = Some(tt(&[], 1));
+        s.next_state = Some(tt(&[], 1));
+        let m = master(
+            "LC",
+            vec![pin("Q", Output, Some(tt(&[FnVar::State(0)], 0b10)))],
+            Some(s),
+        );
+        let e = err(&m);
+        assert_eq!(e.code().as_str(), "VLG0212");
+        assert!(e.message.contains("read no pin"), "{}", e.message);
+    }
+
+    #[test]
+    fn the_used_cells_are_the_cells_of_the_instances() {
+        let db = db_of(vec![inv("INVA"), inv("INVB")], SRC);
+        let d = db.snapshot().design;
+        assert_eq!(used_cells(&d), [1]);
     }
 }
