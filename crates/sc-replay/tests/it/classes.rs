@@ -381,11 +381,12 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
         e.message
     );
     // A limit that holds 4 words per net but not 8 lowers W to 4 instead of failing: 3 nets,
-    // 3 nodes, 2 trace bits, 1 sampled bit.
+    // the nodes of the graph (the nets and the counts of the cell), 2 trace bits, 1 sampled bit.
+    let nodes = run_with(&snap, &text, |_| {}).unwrap().plan.graph.len() as u64;
     let four = run_with(&snap, &text, |p| {
         p.memory = usize::try_from(sc_replay::memory_bound(
             3,
-            3,
+            nodes,
             2,
             1,
             4,
@@ -397,7 +398,7 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
     assert_eq!(four.words, 4);
     assert_eq!(
         four.bound,
-        sc_replay::memory_bound(3, 3, 2, 1, 4, sc_kernel::threads() as u64)
+        sc_replay::memory_bound(3, nodes, 2, 1, 4, sc_kernel::threads() as u64)
     );
     // An explicit number of words over the limit is the same error.
     let e = run_with(&snap, &text, |p| {

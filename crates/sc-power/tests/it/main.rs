@@ -2,6 +2,7 @@
 
 mod activity;
 mod common;
+mod counted;
 mod measure;
 mod power;
 mod saif;

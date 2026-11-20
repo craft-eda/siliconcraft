@@ -104,6 +104,16 @@ pub const RPL0047: Code = Code::note("RPL0047");
 pub const RPL0048: Code = Code::warning("RPL0048");
 /// Nets with more than one driver.
 pub const RPL0049: Code = Code::warning("RPL0049");
+/// Counts of cells that read the state of a flop with no register.
+pub const RPL0050: Code = Code::note("RPL0050");
+/// Counts of cells that read a pin that is not simulated.
+pub const RPL0051: Code = Code::note("RPL0051");
+/// Counts of cells that read a clock pin that is gated or inverted.
+pub const RPL0052: Code = Code::note("RPL0052");
+/// Counts of cells with a condition that is too large.
+pub const RPL0053: Code = Code::note("RPL0053");
+/// Counts of cells on an inout pin.
+pub const RPL0054: Code = Code::note("RPL0054");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -351,5 +361,30 @@ pub const CODES: &[CodeInfo] = &[
         code: RPL0049,
         summary: "nets with more than one driver",
         explanation: "Nets driven by more than one output pin, or by an output pin and an input port. They are not simulated. The message gives the number and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: RPL0050,
+        summary: "cell parts that read the state of a flop with no register",
+        explanation: "Parts of cells (the leakage states, or the internal power of one pin) that read the state of a flop that no register of the trace is paired with, or of a cell that is no flop. The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0051,
+        summary: "cell parts that read a pin that is not simulated",
+        explanation: "Parts of cells that read a pin on no net or on a net that is not simulated (the clock network, the output of a cell that reads such a net, an unpaired port). The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0052,
+        summary: "cell parts that read a gated or inverted clock pin",
+        explanation: "Parts of cells that read a clock pin whose net does not change in every cycle: it is not the sampling clock or a buffered copy of it (a gated clock, an inverted clock, another clock). The replay counts one rising and one falling edge for a clock pin of the sampling clock only, so these parts take the probability model. The message gives the number of parts and the first instances. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0053,
+        summary: "cell parts with a condition that is too large",
+        explanation: "Parts of cells with a `when` condition or function over more than 12 variables, which the counts do not read, as the probability model does not either. They take the probability model. The message gives the number of parts and the first instances. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0054,
+        summary: "cell parts on an inout pin",
+        explanation: "Internal power groups of an inout pin. The counts of an output pin and of an input pin do not apply to a pin that is both, so these parts take the probability model. The message gives the number of parts and the first instances. Severity: note.",
     },
 ];

@@ -11,6 +11,8 @@
 //!   [`annotate_wave`](annotation::annotate_wave) match the entries of a SAIF file or the signals
 //!   of a VCD or FST file to nets with one matcher, and [`Annotation`] stores the activity in
 //!   the design.
+//! - `counted`: what a replay counts for a library cell (the graph of the leakage states and of
+//!   the internal power groups over the values of its pins in the cycle and the cycle before).
 //! - `knobs`: [`PowerKnobs`].
 //! - `codes`: the `PWR` diagnostic codes.
 //!
@@ -19,6 +21,7 @@
 pub mod activity;
 pub mod annotation;
 pub mod codes;
+pub mod counted;
 pub mod knobs;
 pub mod power;
 pub mod prob;

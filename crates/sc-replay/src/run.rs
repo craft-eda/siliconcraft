@@ -385,8 +385,15 @@ impl Run<'_> {
         if self.first_cycle.is_none() {
             return;
         }
+        // The row of the clock changes: 1 in every cycle but the first of the run.
+        let tick = self.values.row_mut(self.plan.tick as usize);
+        tick.fill(u64::MAX);
+        if self.first_cycle == Some(0) {
+            tick[0] &= !1;
+        }
         self.plan.graph.evaluate(&mut self.values);
         self.counts.add(&self.values, self.cycles);
+        self.values.finish_block(self.cycles);
         self.first_cycle = None;
     }
 

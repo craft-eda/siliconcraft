@@ -11,25 +11,42 @@
 //! pin of a flop, a latch or a clock gate and are not driven from the sampling clock (the tree of
 //! another clock, class `other_clock`).
 //!
-//! Work: the tables (drivers, readers, arcs) are built by rows in parallel, the clock sets are a
-//! parallel search by frontier (`sc_kernel::reach`), the order is the levels of the arcs by
-//! waves in parallel (`sc_kernel::levels`), the readiness of the nets of a level is decided in
-//! parallel, and the classes are made and counted in parallel. What stays serial is the emission
-//! of the nodes into the kernel's `Builder` (one pass over the simulated nets and the matched
-//! flops, integer work per node): the one serial part that grows with the design, with its
-//! measured share on the design page.
+//! # Counts of the cells
 //!
-//! Memory: about 100 bytes per net for the tables of the plan ([`NET_BYTES`]) and 80 bytes per
-//! node for the graph and the counts ([`NODE_BYTES`]), besides the values of a block.
+//! Besides the nets the graph holds, for each instance of a cell with power data, the counts of
+//! [`sc_power::counted`]: the nodes that say in which cycles each leakage state held and each
+//! internal power group applied. A part of an instance is **counted** when every value it reads
+//! is known: a simulated net, the state of a matched flop, or a clock pin that changes in every
+//! cycle (a net the sampling clock reaches through buffers only). Every other part is in a class
+//! ([`PartClass`]) and takes the probability model of `sc_power`.
+//!
+//! # Work
+//!
+//! Everything is built by rows in parallel, with the kernel's parallel placed build
+//! (`sc_sim::Graph::placed`): the tables (drivers, readers, arcs), the clock sets (a parallel
+//! search by frontier, `sc_kernel::reach`), the levels of the nets by waves (`sc_kernel::levels`),
+//! the readiness of the nets of a wave, the numbers of the nodes (an exclusive scan over the
+//! sizes of the functions), the level of every node (by waves for the nets, then one pass for
+//! the counts), the order of the nodes by level (the parallel stable sort), their slots, the
+//! nodes of the graph and the classes. What stays serial is the loop over waves (two passes, one
+//! small task per wave), which is the depth of the logic and not its size, and the merge of the
+//! parts of the folds in order (a few additions per task).
+//!
+//! Memory: about 100 bytes per net for the tables of the plan ([`NET_BYTES`]) and 96 bytes per
+//! node for the graph, the counts, the level, the order and the slot ([`NODE_BYTES`]), besides
+//! the values of a block.
+
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
-use sc_db::library::{Aig, FnVar, Function, PinDirection};
+use sc_db::library::{FnVar, Function, PinDirection};
 use sc_kernel::{
     GRAIN, Levels, compact, csr_by_rows, csr_from_pairs, levels, map_range, min_into, reach,
-    sort_by_key,
+    row_offsets, scatter, sort_by_key,
 };
-use sc_sim::{BuildError, Builder, Edge, Graph, Id};
+use sc_power::counted::{CellParts, Dag, Node, Op, Ref, Skip, Var, cell_parts, function_dag};
+use sc_sim::{BuildError, Edge, Graph, Id, Spec};
 
 use crate::codes::{
     RPL0005, RPL0011, RPL0012, RPL0014, RPL0015, RPL0039, RPL0040, RPL0041, RPL0042, RPL0043,
@@ -41,8 +58,8 @@ use crate::netlist::{NONE, Netlist};
 /// The bytes of the tables of the plan per net (an estimate, checked by the measure test).
 pub const NET_BYTES: u64 = 100;
 
-/// The bytes of the graph, the counts and the sources per node.
-pub const NODE_BYTES: u64 = 80;
+/// The bytes of the graph, the counts, the level, the order and the slot per node.
+pub const NODE_BYTES: u64 = 96;
 
 /// Why a net is or is not in the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,21 +190,78 @@ pub struct Fold {
     pub first: Vec<u32>,
 }
 
-/// How an output pin is computed.
-#[derive(Clone, Debug)]
-pub(crate) enum Calc {
-    /// A truth table over the variables, in order.
-    Table(u64),
-    /// An and-inverter graph over the variables.
-    Aig(Aig),
+/// Why a part of a cell is not counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PartClass {
+    /// The part reads the state of a flop that no register of the trace is paired with, or of a
+    /// cell that is no flop.
+    State,
+    /// The part reads a pin that is on no net, or on a net that is not simulated.
+    Pin,
+    /// The part reads a clock pin whose net does not change in every cycle (a gated or inverted
+    /// clock).
+    Clock,
+    /// A condition or function the counts do not read (more than 12 variables).
+    TooLarge,
+    /// An inout pin.
+    Inout,
 }
 
-/// One output pin of a cell: its function and the variables it reads.
+impl PartClass {
+    /// Every class, in report order.
+    pub const ALL: [PartClass; 5] = [
+        PartClass::State,
+        PartClass::Pin,
+        PartClass::Clock,
+        PartClass::TooLarge,
+        PartClass::Inout,
+    ];
+
+    /// The name in a report.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            PartClass::State => "state",
+            PartClass::Pin => "pin",
+            PartClass::Clock => "clock",
+            PartClass::TooLarge => "too_large",
+            PartClass::Inout => "inout",
+        }
+    }
+
+    /// What the class means, one line.
+    #[must_use]
+    pub fn about(self) -> &'static str {
+        match self {
+            PartClass::State => "reads the state of a flop with no register in the trace",
+            PartClass::Pin => "reads a pin on no net or on a net that is not simulated",
+            PartClass::Clock => "reads a clock pin that is gated or inverted",
+            PartClass::TooLarge => "has a condition of more than 12 variables",
+            PartClass::Inout => "is an inout pin",
+        }
+    }
+
+    /// The diagnostic code of the class.
+    #[must_use]
+    pub fn code(self) -> sc_api::diag::Code {
+        match self {
+            PartClass::State => crate::codes::RPL0050,
+            PartClass::Pin => crate::codes::RPL0051,
+            PartClass::Clock => crate::codes::RPL0052,
+            PartClass::TooLarge => crate::codes::RPL0053,
+            PartClass::Inout => crate::codes::RPL0054,
+        }
+    }
+}
+
+/// One output pin of a cell: its function as a graph and the pins it reads.
 #[derive(Clone, Debug)]
 pub(crate) struct OutFn {
     pub pin: u16,
-    pub vars: Vec<FnVar>,
-    pub calc: Calc,
+    /// The pins the function reads.
+    pub pins: Vec<u16>,
+    /// The graph of the function, `None` when it is not well formed or too large for it.
+    pub dag: Option<Dag>,
     pub three_state: bool,
 }
 
@@ -209,6 +283,10 @@ pub(crate) struct CellFn {
     pub gate_clock: Option<u16>,
     /// The pins of the clock (a flop), the enable (a latch) or the clock (a gate).
     pub clk: Vec<u16>,
+    /// The input pin of a buffer: a combinational cell with one output that is its input.
+    pub buffer: Option<u16>,
+    /// What the replay counts for the cell.
+    pub parts: CellParts,
 }
 
 fn pin_vars(f: &Function) -> impl Iterator<Item = u16> + '_ {
@@ -243,9 +321,9 @@ fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId) -> CellFn {
         let Some(f) = &p.function else {
             continue;
         };
-        let (vars, calc) = match f {
-            Function::TruthTable { vars, bits } => (vars.clone(), Calc::Table(*bits)),
-            Function::Aig(a) => (a.vars.clone(), Calc::Aig(a.clone())),
+        let vars: &[FnVar] = match f {
+            Function::TruthTable { vars, .. } => vars,
+            Function::Aig(a) => &a.vars,
         };
         // A combinational output reads pins; a flop output reads the state.
         let ok = match kind {
@@ -256,10 +334,19 @@ fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId) -> CellFn {
         if kind == Kind::OtherSeq || !ok {
             continue;
         }
+        let dag = function_dag(m, f);
+        let pins = dag
+            .iter()
+            .flat_map(|d| d.vars.iter())
+            .filter_map(|v| match v {
+                Var::Pin(p) => Some(*p),
+                Var::State | Var::Tick(_) => None,
+            })
+            .collect();
         outs.push(OutFn {
             pin,
-            vars,
-            calc,
+            pins,
+            dag,
             three_state: p.three_state.is_some(),
         });
     }
@@ -279,11 +366,29 @@ fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId) -> CellFn {
         clk.sort_unstable();
         clk.dedup();
     }
+    let buffer = match (kind, outs.as_slice()) {
+        (Kind::Comb, [o]) => {
+            o.dag
+                .as_ref()
+                .and_then(|d| match (d.ops.is_empty(), d.outs.as_slice()) {
+                    (true, [out]) if out.node() == Node::Var(0) && !out.inv() => {
+                        match d.vars.as_slice() {
+                            [Var::Pin(p)] => Some(*p),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+        }
+        _ => None,
+    };
     CellFn {
         kind,
         outs,
         gate_clock,
         clk,
+        buffer,
+        parts: cell_parts(m),
     }
 }
 
@@ -296,9 +401,34 @@ pub struct Matches {
     pub ports: Vec<(u32, u32)>,
 }
 
+/// The counted parts of the cells: where their counts are in the graph, and the parts that are
+/// not counted.
+#[derive(Debug, Default)]
+pub struct PartPlan {
+    /// The instance (position in [`Netlist::insts`]) of each counted part, ascending.
+    pub inst: Vec<u32>,
+    /// The part of the cell of each counted part (an index of `CellParts::parts`).
+    pub part: Vec<u16>,
+    /// The first entry of each counted part in `slots`, and the length at the end.
+    pub off: Vec<u32>,
+    /// The slot of each count, in the order of the items of the part.
+    pub slots: Vec<u32>,
+    /// The parts that are not counted, by class in [`PartClass::ALL`] order: the count and the
+    /// first instances as positions in [`Netlist::insts`].
+    pub folds: Vec<Fold>,
+}
+
+impl PartPlan {
+    /// The parts of cells with power data, counted or not.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.inst.len() as u64 + self.folds.iter().map(|f| f.count).sum::<u64>()
+    }
+}
+
 /// The graph, and the class of every net.
 pub struct Plan {
-    /// The graph of the simulated nets.
+    /// The graph of the simulated nets and the counts.
     pub graph: Graph,
     /// The slot of each net by position, [`NONE`] for a net that is not simulated.
     pub slot: Vec<u32>,
@@ -313,11 +443,13 @@ pub struct Plan {
     /// The matched flops whose clock pin the sampling clock does not reach: the count and the
     /// first as positions in [`Netlist::insts`].
     pub flop_clock_miss: Fold,
-}
-
-pub(crate) struct Build {
-    pub b: Builder,
-    pub zero: Option<Id>,
+    /// The counts of the cells.
+    pub parts: PartPlan,
+    /// What the replay counts for each library cell, by library cell.
+    pub cells: Vec<CellParts>,
+    /// The slot of the row that is 1 in every cycle but the first of the run: the change of a
+    /// clock pin.
+    pub tick: u32,
 }
 
 fn err(e: BuildError) -> Diagnostic {
@@ -327,71 +459,8 @@ fn err(e: BuildError) -> Diagnostic {
 fn bad_function(what: &str) -> Diagnostic {
     Diagnostic::new(
         RPL0011,
-        format!("a function of the library is an AIG whose {what}"),
+        format!("a function of the library cannot be read as a graph: {what}"),
     )
-}
-
-impl Build {
-    /// The edge of a literal of an AIG whose nodes are `nodes`.
-    fn lit(nodes: &[Edge], l: u32) -> Edge {
-        let e = nodes[(l >> 1) as usize];
-        Edge::new(e.id(), e.inv() != (l & 1 == 1))
-    }
-
-    fn zero(&mut self) -> Result<Id, Diagnostic> {
-        if let Some(z) = self.zero {
-            return Ok(z);
-        }
-        let z = self.b.zero().map_err(err)?;
-        self.zero = Some(z);
-        Ok(z)
-    }
-
-    /// The node that holds the value of `out` over the edges of its variables.
-    pub(crate) fn emit(&mut self, calc: &Calc, edges: &[Edge]) -> Result<Id, Diagnostic> {
-        match calc {
-            Calc::Table(bits) => self.b.table(*bits, edges).map_err(err),
-            Calc::Aig(a) => {
-                let z = self.zero()?;
-                let mut nodes: Vec<Edge> = Vec::with_capacity(1 + a.vars.len() + a.ands.len());
-                nodes.push(Edge::new(z, false));
-                nodes.extend_from_slice(edges);
-                for &[x, y] in &a.ands {
-                    if (x >> 1) as usize >= nodes.len() || (y >> 1) as usize >= nodes.len() {
-                        return Err(bad_function(
-                            "and-node reads a node that does not exist yet",
-                        ));
-                    }
-                    let id = self
-                        .b
-                        .and(Self::lit(&nodes, x), Self::lit(&nodes, y))
-                        .map_err(err)?;
-                    nodes.push(Edge::new(id, false));
-                }
-                if (a.output >> 1) as usize >= nodes.len() {
-                    return Err(bad_function("output names no node"));
-                }
-                let out = Self::lit(&nodes, a.output);
-                // The net needs a row of its own: a copy or the complement of the edge.
-                self.b
-                    .table(
-                        if out.inv() { 0b01 } else { 0b10 },
-                        &[Edge::new(out.id(), false)],
-                    )
-                    .map_err(err)
-            }
-        }
-    }
-}
-
-/// The input node of `net` for an emitted function, `RPL0012` when it has none.
-fn node_of(node: &[Option<Id>], net: u32) -> Result<Id, Diagnostic> {
-    node.get(net as usize).copied().flatten().ok_or_else(|| {
-        Diagnostic::new(
-            RPL0012,
-            format!("an input of a ready cell (net {net}) has no node"),
-        )
-    })
 }
 
 /// Whether bit `i` of a bitset of words is set.
@@ -402,22 +471,32 @@ fn bit(words: &[u64], i: usize) -> bool {
 /// The classes counted in parallel: chunks of [`GRAIN`] nets each count and keep their first
 /// names, merged in chunk order (so the first names are the lowest positions).
 fn fold(class: &[NetClass]) -> Vec<Fold> {
-    let n = NetClass::ALL.len();
-    let parts: Vec<Vec<Fold>> = map_range(class.len().div_ceil(GRAIN), |c| {
-        let mut f = vec![Fold::default(); n];
-        for (i, k) in class[c * GRAIN..((c + 1) * GRAIN).min(class.len())]
-            .iter()
-            .enumerate()
-        {
-            let e = &mut f[k.index()];
-            e.count += 1;
-            if e.first.len() < FIRST {
-                e.first.push(u32::try_from(c * GRAIN + i).unwrap_or(NONE));
-            }
+    fold_rows(class.len(), NetClass::ALL.len(), |i, emit| {
+        emit(class[i].index(), u32::try_from(i).unwrap_or(NONE));
+    })
+}
+
+/// The classes of `n` rows counted in parallel: `f(row, emit)` calls `emit(class, name)` for each
+/// thing of the row; chunks of [`GRAIN`] rows count and keep the first names, merged in order.
+fn fold_rows(
+    n: usize,
+    classes: usize,
+    f: impl Fn(usize, &mut dyn FnMut(usize, u32)) + Sync,
+) -> Vec<Fold> {
+    let parts: Vec<Vec<Fold>> = map_range(n.div_ceil(GRAIN), |c| {
+        let mut out = vec![Fold::default(); classes];
+        for i in c * GRAIN..((c + 1) * GRAIN).min(n) {
+            f(i, &mut |k, name| {
+                let e = &mut out[k];
+                e.count += 1;
+                if e.first.len() < FIRST {
+                    e.first.push(name);
+                }
+            });
         }
-        f
+        out
     });
-    let mut out = vec![Fold::default(); n];
+    let mut out = vec![Fold::default(); classes];
     for p in parts {
         for (o, f) in out.iter_mut().zip(p) {
             o.count += f.count;
@@ -428,16 +507,62 @@ fn fold(class: &[NetClass]) -> Vec<Fold> {
     out
 }
 
+/// The kernel level of every operation of `dag`, written at `base` of `lvl`, and the id of the
+/// node of each variable by `var`.
+fn levels_of(dag: &Dag, base: usize, lvl: &[AtomicU32], var: &dyn Fn(Var) -> u32) {
+    let at = |r: Ref| -> u32 {
+        match r.node() {
+            Node::Zero => 0,
+            Node::Var(i) => lvl
+                .get(var(dag.vars[i]) as usize)
+                .map_or(0, |l| l.load(Ordering::Relaxed)),
+            Node::Op(j) => lvl[base + j].load(Ordering::Relaxed),
+        }
+    };
+    for (j, op) in dag.ops.iter().enumerate() {
+        let l = match *op {
+            Op::And(a, b) | Op::Xor(a, b) => at(a).max(at(b)),
+            Op::Mux(s, a, b) => at(s).max(at(a)).max(at(b)),
+            Op::Prev(a) => at(a),
+        };
+        lvl[base + j].store(l + 1, Ordering::Relaxed);
+    }
+}
+
+/// The id of the node of `r`: 0 for the zero row, the id of its variable, or `base + operation`.
+fn node_id(r: Ref, dag: &Dag, base: usize, var: &dyn Fn(Var) -> u32) -> u32 {
+    match r.node() {
+        Node::Zero => 0,
+        Node::Var(i) => var(dag.vars[i]),
+        Node::Op(j) => u32::try_from(base + j).unwrap_or(NONE),
+    }
+}
+
+/// The kernel node of operation `op` of a graph: its fanins are edges to the slots of the nodes
+/// `id` gives.
+fn spec_of(op: Op, id: &dyn Fn(Ref) -> u32, slot: &[u32]) -> Spec {
+    let e = |r: Ref| {
+        let s = slot.get(id(r) as usize).copied().unwrap_or(0);
+        Edge::new(Id::of_slot(s as usize), r.inv())
+    };
+    match op {
+        Op::And(a, b) => Spec::And(e(a), e(b)),
+        Op::Xor(a, b) => Spec::Xor(e(a), e(b)),
+        Op::Mux(s, a, b) => Spec::Mux(e(s), e(a), e(b)),
+        Op::Prev(a) => Spec::Prev(e(a)),
+    }
+}
+
 impl Plan {
     /// Builds the graph.
     ///
     /// # Errors
-    /// `RPL0014` for a clock that is no input port of the top module, `RPL0005` for a function
-    /// of the library that the kernel refuses, `RPL0011` for a function that is not well formed,
-    /// `RPL0012` for a broken internal rule.
+    /// `RPL0014` for a clock that is no input port of the top module, `RPL0005` for a graph the
+    /// kernel refuses, `RPL0011` for a function that is not well formed, `RPL0012` for a broken
+    /// internal rule.
     #[allow(
         clippy::too_many_lines,
-        reason = "the tables, the clock sets, the order and the classes of one graph, in order"
+        reason = "the tables, the clock sets, the order, the numbers and the classes of one graph, in order"
     )]
     pub fn new(nl: &Netlist<'_>, clock: &str, matches: &Matches) -> Result<Plan, Diagnostic> {
         let n_nets = nl.nets.len();
@@ -499,6 +624,21 @@ impl Plan {
             });
             map_range(n_nets, |n| m[n] == 0)
         };
+
+        // The nets that change in every cycle: the clock port and what buffers carry it.
+        let ticking = reach(n_nets, clock_nets.clone(), |n, visit| {
+            for &(k, p) in reads.row(n as usize) {
+                let c = cell(k as usize);
+                if c.kind == Kind::Comb && c.buffer == Some(p) {
+                    for o in nl.outputs(k as usize) {
+                        let m = nl.pins(k as usize)[o];
+                        if m != NONE {
+                            visit(m);
+                        }
+                    }
+                }
+            }
+        });
 
         // The clock network from the sampling clock, and the nets that reach a clock pin.
         let fwd = reach(n_nets, clock_nets, |n, visit| {
@@ -605,84 +745,88 @@ impl Plan {
                 .collect(),
         };
 
-        // The sources: input ports and matched flops (serial: the builder).
-        let mut bd = Build {
-            b: Builder::with_capacity(n_nets),
-            zero: None,
-        };
-        let mut node: Vec<Option<Id>> = vec![None; n_nets];
-        // The zero row first, then the inputs in the order of their trace bits, so that the rows
-        // of the inputs are consecutive in that order (the parallel copy of a block).
-        bd.zero()?;
-        let mut inputs: Vec<(Id, u32)> = Vec::new();
-        let mut order: Vec<(u32, u8, u32)> =
-            Vec::with_capacity(matches.ports.len() + matches.flops.len());
-        order.extend(
-            matches
-                .ports
-                .iter()
-                .enumerate()
-                .map(|(i, &(_, bit))| (bit, 0, k32(i))),
-        );
-        order.extend(
-            matches
-                .flops
-                .iter()
-                .enumerate()
-                .map(|(i, &(_, bit))| (bit, 1, k32(i))),
-        );
+        // The sources: the zero row (id 0), the row of the clock changes (id 1), then the input
+        // ports and the states of matched flops in the order of their trace bits, so that the
+        // rows of the inputs are consecutive in that order (the parallel copy of a block).
+        let (np, nf) = (matches.ports.len(), matches.flops.len());
+        let mut order: Vec<(u32, u8, u32)> = map_range(np + nf, |i| {
+            if i < np {
+                (matches.ports[i].1, 0, k32(i))
+            } else {
+                (matches.flops[i - np].1, 1, k32(i - np))
+            }
+        });
         sort_by_key(&mut order, |&x| x);
-        let mut flop_outputs = 0u64;
-        for &(bit, kind, i) in &order {
+        let port_net = |idx: u32| -> Option<u32> {
+            let p = &nl.ports[matches.ports[idx as usize].0 as usize];
+            (p.input && p.net != NONE && !blocked[p.net as usize]).then_some(p.net)
+        };
+        // The first entry of a net owns it.
+        let owner = min_into(n_nets, NONE, order.len(), |i| {
+            let (_, kind, idx) = order[i];
             if kind == 0 {
-                let p = &nl.ports[matches.ports[i as usize].0 as usize];
-                if !p.input || p.net == NONE {
-                    continue;
-                }
-                let n = p.net as usize;
-                if blocked[n] || node[n].is_some() {
-                    continue;
-                }
-                let id = bd.b.input().map_err(err)?;
-                node[n] = Some(id);
-                inputs.push((id, bit));
-                continue;
+                port_net(idx).map(|n| (n, k32(i)))
+            } else {
+                None
             }
-            let k = nl.flops[matches.flops[i as usize].0 as usize] as usize;
-            let state = bd.b.input().map_err(err)?;
-            inputs.push((state, bit));
-            let pins = nl.pins(k);
-            for o in &cell(k).outs {
-                let n = pins[usize::from(o.pin)];
-                if n == NONE || blocked[n as usize] || node[n as usize].is_some() || o.three_state {
-                    continue;
+        });
+        let is_input = |i: usize| {
+            let (_, kind, idx) = order[i];
+            kind == 1 || port_net(idx).is_some_and(|n| owner[n as usize] == k32(i))
+        };
+        let inpos = compact(order.len(), is_input);
+        let n_in = inpos.len();
+        let inputs_id: Vec<(u32, u32)> =
+            map_range(n_in, |j| (k32(2 + j), order[inpos[j] as usize].0));
+        let net_id: Vec<AtomicU32> = map_range(n_nets, |_| AtomicU32::new(NONE));
+        let state_of: Vec<AtomicU32> = map_range(n_inst, |_| AtomicU32::new(NONE));
+        let _: Vec<()> = map_range(n_in, |j| {
+            let (_, kind, idx) = order[inpos[j] as usize];
+            let id = k32(2 + j);
+            if kind == 0 {
+                if let Some(n) = port_net(idx) {
+                    net_id[n as usize].store(id, Ordering::Relaxed);
                 }
-                // `IQN` is the complement of `IQ`; a cell whose `clear_preset_var` makes the two
-                // equal while clear and preset are both active is replayed as the complement
-                // (the page names the limit).
-                let edges: Vec<Edge> = o
-                    .vars
-                    .iter()
-                    .map(|v| Edge::new(state, matches!(v, FnVar::State(1))))
-                    .collect();
-                let id = bd.emit(&o.calc, &edges)?;
-                node[n as usize] = Some(id);
-                flop_outputs += 1;
+            } else {
+                let k = nl.flops[matches.flops[idx as usize].0 as usize];
+                state_of[k as usize].store(id, Ordering::Relaxed);
             }
-        }
+        });
+        drop(order);
+        let state = |k: usize| state_of[k].load(Ordering::Relaxed);
 
-        // The order: the levels of the arcs from an input net of a combinational output to the
-        // net it drives.
-        let comb_fn = |n: usize| -> Option<(u32, &OutFn)> {
+        // How each net is known: 1 an input port, 2 the output of a matched flop, 3 the output of
+        // a combinational cell, 0 not simulated.
+        let func = |n: usize| -> Option<(usize, &OutFn)> {
             let (k, pin) = driver(n)?;
-            if ndriv(n) != 1 || cell(k as usize).kind != Kind::Comb {
+            if ndriv(n) != 1 {
                 return None;
             }
             cell(k as usize)
                 .outs
                 .iter()
                 .find(|o| o.pin == pin)
-                .map(|o| (k, o))
+                .map(|o| (k as usize, o))
+        };
+        let how: Vec<AtomicU8> = map_range(n_nets, |n| {
+            let flop_out = !blocked[n]
+                && func(n).is_some_and(|(k, o)| {
+                    cell(k).kind == Kind::Flop && state(k) != NONE && !o.three_state
+                });
+            AtomicU8::new(if owner[n] != NONE {
+                1
+            } else if flop_out {
+                2
+            } else {
+                0
+            })
+        });
+        drop(owner);
+
+        // The levels of the arcs from an input net of a combinational output to the net it
+        // drives.
+        let comb_fn = |n: usize| -> Option<(usize, &OutFn)> {
+            func(n).filter(|&(k, _)| cell(k).kind == Kind::Comb)
         };
         let arcs_of = |k: usize| {
             let c = cell(k);
@@ -694,12 +838,10 @@ impl Plan {
                 .filter(|o| pins[usize::from(o.pin)] != NONE)
                 .flat_map(move |o| {
                     let out = pins[usize::from(o.pin)];
-                    o.vars.iter().filter_map(move |v| match v {
-                        FnVar::Pin(p) if pins[usize::from(*p)] != NONE => {
-                            Some((pins[usize::from(*p)], out))
-                        }
-                        _ => None,
-                    })
+                    o.pins
+                        .iter()
+                        .filter(move |&&p| pins[usize::from(p)] != NONE)
+                        .map(move |&p| (pins[usize::from(p)], out))
                 })
         };
         let arcs = csr_by_rows(
@@ -725,48 +867,260 @@ impl Plan {
             }),
         )?;
         drop(on_levels);
+        // First pass over the waves: which nets are ready (not blocked, every pin the function
+        // reads on a simulated net).
+        let known = |n: u32| n != NONE && how[n as usize].load(Ordering::Relaxed) != 0;
         for l in 0..waves.len() {
             let row = by_level.row(l);
-            // Ready: not blocked, every input pin on a net that is simulated.
-            let ready: Vec<bool> = map_range(row.len(), |i| {
+            let _: Vec<()> = map_range(row.len(), |i| {
                 let m = row[i] as usize;
                 if blocked[m] {
-                    return false;
+                    return;
                 }
                 let Some((k, o)) = comb_fn(m) else {
-                    return false;
+                    return;
                 };
-                let pins = nl.pins(k as usize);
-                !o.three_state
-                    && o.vars.iter().all(|v| match v {
-                        FnVar::Pin(p) => {
-                            let n = pins[usize::from(*p)];
-                            n != NONE && node[n as usize].is_some()
-                        }
-                        FnVar::State(_) => false,
-                    })
-            });
-            for (i, &m) in row.iter().enumerate() {
-                if !ready[i] {
-                    continue;
+                let pins = nl.pins(k);
+                if !o.three_state && o.pins.iter().all(|&p| known(pins[usize::from(p)])) {
+                    how[m].store(3, Ordering::Relaxed);
                 }
-                let Some((k, o)) = comb_fn(m as usize) else {
-                    continue;
-                };
-                let pins = nl.pins(k as usize);
-                let mut edges: Vec<Edge> = Vec::with_capacity(o.vars.len());
-                for v in &o.vars {
-                    if let FnVar::Pin(p) = v {
-                        edges.push(Edge::new(node_of(&node, pins[usize::from(*p)])?, false));
+            });
+        }
+        let how: Vec<u8> = map_range(n_nets, |n| how[n].load(Ordering::Relaxed));
+
+        // The functions: one item for each net a cell computes, then the numbers of the nodes.
+        let fnets = compact(n_nets, |n| how[n] >= 2);
+        let bad = compact(fnets.len(), |i| {
+            func(fnets[i] as usize).is_some_and(|(_, o)| o.dag.is_none())
+        });
+        if let Some(&i) = bad.first() {
+            return Err(bad_function(&format!(
+                "the function of the pin that drives `{}` has more than 6 table variables, or an \
+                 and-node or output that names a node that does not exist yet",
+                nl.net_name(fnets[i as usize] as usize)
+            )));
+        }
+        let dag_of = |n: usize| func(n).and_then(|(k, o)| o.dag.as_ref().map(|d| (k, d)));
+        let fbase = row_offsets(fnets.len(), |i| {
+            dag_of(fnets[i] as usize).map_or(0, |(_, d)| u32::try_from(d.ops.len()).unwrap_or(0))
+        })
+        .ok_or_else(too_many)?;
+        let fpos = scatter(n_nets, NONE, fnets.len(), |i| Some((fnets[i], k32(i))));
+        // The counts: a part is counted when everything it reads is known.
+        let part_status = |k: usize, d: &Dag| -> u8 {
+            let pins = nl.pins(k);
+            for v in &d.vars {
+                match *v {
+                    Var::Pin(p) => {
+                        if !known(pins[usize::from(p)]) {
+                            return 2;
+                        }
+                    }
+                    Var::State => {
+                        if state(k) == NONE {
+                            return 1;
+                        }
+                    }
+                    Var::Tick(p) => {
+                        let n = pins[usize::from(p)];
+                        if n == NONE || !bit(&ticking, n as usize) {
+                            return 3;
+                        }
                     }
                 }
-                node[m as usize] = Some(bd.emit(&o.calc, &edges)?);
             }
+            0
+        };
+        let pstat = csr_by_rows(
+            n_inst,
+            0u8,
+            |k| u32::try_from(cell(k).parts.parts.len()).unwrap_or(u32::MAX),
+            |k, row| {
+                for (r, part) in row.iter_mut().zip(&cell(k).parts.parts) {
+                    *r = part_status(k, &part.dag);
+                }
+            },
+        )
+        .ok_or_else(too_many)?;
+        let counted = compact(pstat.items.len(), |i| pstat.items[i] == 0);
+        let n_parts = counted.len();
+        let part_at = |j: usize| -> (usize, usize) {
+            let i = counted[j] as usize;
+            let k = pstat.offsets.partition_point(|&o| o as usize <= i) - 1;
+            (k, i - pstat.offsets[k] as usize)
+        };
+        let part_dag = |j: usize| {
+            let (k, p) = part_at(j);
+            (k, &cell(k).parts.parts[p].dag)
+        };
+        let pbase = row_offsets(n_parts, |j| {
+            u32::try_from(part_dag(j).1.ops.len()).unwrap_or(0)
+        })
+        .ok_or_else(too_many)?;
+        let off_f = 2 + n_in;
+        let off_p = off_f + fbase[fnets.len()] as usize;
+        let total = off_p + pbase[n_parts] as usize;
+        if total >= 1 << 30 {
+            return Err(err(BuildError::TooManyNodes));
         }
+        let lvl: Vec<AtomicU32> = map_range(total, |_| AtomicU32::new(0));
+
+        // The level and the node of every function, the flop outputs first, then the waves.
+        let var_id = |k: usize, v: Var| -> u32 {
+            match v {
+                Var::Pin(p) => {
+                    let n = nl.pins(k)[usize::from(p)];
+                    if n == NONE {
+                        NONE
+                    } else {
+                        net_id[n as usize].load(Ordering::Relaxed)
+                    }
+                }
+                Var::State => state(k),
+                Var::Tick(_) => 1,
+            }
+        };
+        let do_net = |n: usize| {
+            let (Some((k, d)), i) = (dag_of(n), fpos[n]) else {
+                return;
+            };
+            let base = off_f + fbase[i as usize] as usize;
+            let var = |v: Var| var_id(k, v);
+            levels_of(d, base, &lvl, &var);
+            net_id[n].store(node_id(d.outs[0], d, base, &var), Ordering::Relaxed);
+        };
+        let _: Vec<()> = map_range(fnets.len(), |i| {
+            let n = fnets[i] as usize;
+            if how[n] == 2 {
+                do_net(n);
+            }
+        });
+        for l in 0..waves.len() {
+            let row = by_level.row(l);
+            let _: Vec<()> = map_range(row.len(), |i| {
+                let m = row[i] as usize;
+                if how[m] == 3 {
+                    do_net(m);
+                }
+            });
+        }
+        drop(by_level);
+        // Every simulated net has a node now: a function that reads a net with none is a fault.
+        let broken = compact(n_nets, |n| {
+            how[n] != 0 && net_id[n].load(Ordering::Relaxed) == NONE
+        });
+        if let Some(&n) = broken.first() {
+            return Err(Diagnostic::new(
+                RPL0012,
+                format!(
+                    "the net `{}` is simulated and has no node, so a cell that reads it has no \
+                     input to read",
+                    nl.net_name(n as usize)
+                ),
+            ));
+        }
+        let _: Vec<()> = map_range(n_parts, |j| {
+            let (k, d) = part_dag(j);
+            levels_of(d, off_p + pbase[j] as usize, &lvl, &|v| var_id(k, v));
+        });
+
+        // The order of the nodes by level (stable, so by number inside a level), and their slots.
+        let lv: Vec<u32> = map_range(total, |i| lvl[i].load(Ordering::Relaxed));
+        drop(lvl);
+        let depth = sc_kernel::tree_reduce(
+            &lv,
+            GRAIN,
+            |c| c.iter().copied().max().unwrap_or(0),
+            u32::max,
+        )
+        .unwrap_or(0) as usize
+            + 1;
+        let mut by_slot: Vec<u32> = map_range(total, k32);
+        sort_by_key(&mut by_slot, |&c| lv[c as usize]);
+        let cuts: Vec<usize> = map_range(depth + 1, |l| {
+            by_slot.partition_point(|&c| (lv[c as usize] as usize) < l)
+        });
+        let counts: Vec<u32> = (0..depth).map(|l| k32(cuts[l + 1] - cuts[l])).collect();
+        drop(lv);
+        let slot_of = scatter(total, NONE, total, |s| Some((by_slot[s], k32(s))));
+        let node = |c: usize| -> Spec {
+            let c = by_slot[c] as usize;
+            if c == 0 {
+                return Spec::Zero;
+            }
+            if c < off_f {
+                return Spec::Input;
+            }
+            if c < off_p {
+                let i = fbase[..fnets.len()].partition_point(|&b| b as usize <= c - off_f) - 1;
+                let n = fnets[i] as usize;
+                let Some((k, d)) = dag_of(n) else {
+                    return Spec::Zero;
+                };
+                let base = off_f + fbase[i] as usize;
+                let var = |v: Var| var_id(k, v);
+                return spec_of(d.ops[c - base], &|r| node_id(r, d, base, &var), &slot_of);
+            }
+            let j = pbase[..n_parts].partition_point(|&b| b as usize <= c - off_p) - 1;
+            let (k, d) = part_dag(j);
+            let base = off_p + pbase[j] as usize;
+            let var = |v: Var| var_id(k, v);
+            spec_of(d.ops[c - base], &|r| node_id(r, d, base, &var), &slot_of)
+        };
+        let graph = Graph::placed(&counts, node).map_err(err)?;
+
+        let slot: Vec<u32> = map_range(n_nets, |n| {
+            let id = net_id[n].load(Ordering::Relaxed);
+            if how[n] == 0 || id == NONE {
+                NONE
+            } else {
+                slot_of[id as usize]
+            }
+        });
+        let inputs: Vec<(u32, u32)> =
+            map_range(n_in, |j| (slot_of[inputs_id[j].0 as usize], inputs_id[j].1));
+        // The slots of the counts of the counted parts.
+        let outs = csr_by_rows(
+            n_parts,
+            0u32,
+            |j| u32::try_from(part_dag(j).1.outs.len()).unwrap_or(0),
+            |j, row| {
+                let (k, d) = part_dag(j);
+                let base = off_p + pbase[j] as usize;
+                let var = |v: Var| var_id(k, v);
+                for (r, &o) in row.iter_mut().zip(&d.outs) {
+                    *r = slot_of[node_id(o, d, base, &var) as usize];
+                }
+            },
+        )
+        .ok_or_else(too_many)?;
+        let part_folds = fold_rows(n_inst, PartClass::ALL.len(), |k, emit| {
+            for &st in pstat.row(k) {
+                if st != 0 {
+                    emit(usize::from(st) - 1, k32(k));
+                }
+            }
+            for (_, s) in &cell(k).parts.skipped {
+                emit(
+                    match s {
+                        Skip::TooLarge => 3,
+                        Skip::Inout => 4,
+                    },
+                    k32(k),
+                );
+            }
+        });
+        let parts = PartPlan {
+            inst: map_range(n_parts, |j| k32(part_at(j).0)),
+            part: map_range(n_parts, |j| u16::try_from(part_at(j).1).unwrap_or(u16::MAX)),
+            off: outs.offsets,
+            slots: outs.items,
+            folds: part_folds,
+        };
 
         // The classes: the cause for a net that is not simulated.
         let class: Vec<NetClass> = map_range(n_nets, |n| {
-            if node[n].is_some() {
+            if how[n] != 0 {
                 return NetClass::Simulated;
             }
             if is_clock(n) {
@@ -793,10 +1147,7 @@ impl Plan {
                     Some(o) if o.three_state => NetClass::ThreeState,
                     Some(o) => {
                         let pins = nl.pins(k as usize);
-                        let open = o.vars.iter().any(|v| match v {
-                            FnVar::Pin(p) => pins[usize::from(*p)] == NONE,
-                            FnVar::State(_) => false,
-                        });
+                        let open = o.pins.iter().any(|&p| pins[usize::from(p)] == NONE);
                         if open {
                             NetClass::OpenInput
                         } else if level[n] == u32::MAX {
@@ -815,16 +1166,8 @@ impl Plan {
             }
         });
         let folds = fold(&class);
-
-        let Build { b, .. } = bd;
-        let graph = b.build();
-        let slot: Vec<u32> = map_range(n_nets, |n| {
-            node[n].map_or(NONE, |id| u32::try_from(graph.slot(id)).unwrap_or(NONE))
-        });
-        let inputs: Vec<(u32, u32)> = inputs
-            .iter()
-            .map(|&(id, bit)| (u32::try_from(graph.slot(id)).unwrap_or(NONE), bit))
-            .collect();
+        let flop_outputs = fnets.iter().filter(|&&n| how[n as usize] == 2).count() as u64;
+        let cells: Vec<CellParts> = cells.into_iter().map(|c| c.parts).collect();
         Ok(Plan {
             graph,
             slot,
@@ -833,6 +1176,9 @@ impl Plan {
             folds,
             flop_outputs,
             flop_clock_miss,
+            parts,
+            cells,
+            tick: slot_of[1],
         })
     }
 
@@ -881,6 +1227,32 @@ impl Plan {
                 ),
             ));
         }
+        for (c, f) in PartClass::ALL.iter().zip(&self.parts.folds) {
+            if f.count == 0 {
+                continue;
+            }
+            out.push((
+                c.code().as_str().to_owned(),
+                Diagnostic::new(
+                    c.code(),
+                    format!(
+                        "{} parts of cells (the leakage states or the internal power of a pin) \
+                         are not counted: each {} ({}); they take the probability model; the \
+                         first instances: {}",
+                        f.count,
+                        match c {
+                            PartClass::State | PartClass::Pin | PartClass::Clock =>
+                                "reads what \
+                                the replay does not know",
+                            PartClass::TooLarge => "has a condition the counts do not read",
+                            PartClass::Inout => "is on an inout pin",
+                        },
+                        c.about(),
+                        names(f, &|k| nl.inst_name(k as usize))
+                    ),
+                ),
+            ));
+        }
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out.into_iter().map(|(_, d)| d).collect()
     }
@@ -909,37 +1281,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_input_with_no_node_is_the_error_of_a_broken_rule() {
-        let e = node_of(&[None, None], 1).unwrap_err();
-        assert_eq!(e.code().as_str(), "RPL0012");
-        assert!(e.message.contains("net 1"), "{}", e.message);
-        let e = node_of(&[], 5).unwrap_err();
-        assert_eq!(e.code().as_str(), "RPL0012");
-    }
-
-    #[test]
-    fn an_and_node_that_reads_a_missing_node_is_not_well_formed() {
-        let mut bd = Build {
-            b: Builder::new(),
-            zero: None,
-        };
-        let a = bd.b.input().unwrap();
-        let aig = |ands: Vec<[u32; 2]>, output: u32| {
-            Calc::Aig(Aig {
-                vars: vec![FnVar::Pin(0)],
-                ands,
-                output,
-            })
-        };
-        let e = bd
-            .emit(&aig(vec![[2, 8]], 4), &[Edge::new(a, false)])
-            .unwrap_err();
-        assert_eq!(e.code().as_str(), "RPL0011");
-        assert!(e.message.contains("does not exist yet"), "{}", e.message);
-        let e = bd
-            .emit(&aig(vec![], 40), &[Edge::new(a, false)])
-            .unwrap_err();
-        assert_eq!(e.code().as_str(), "RPL0011");
-        assert!(e.message.contains("output names no node"), "{}", e.message);
+    fn a_node_that_is_none_has_the_zero_slot_in_a_spec() {
+        // A reference to a node with no slot is the zero row, never an index out of range.
+        let e = spec_of(Op::And(Ref::FALSE, Ref::TRUE), &|_| NONE, &[7, 8]);
+        assert!(matches!(e, Spec::And(..)));
     }
 }
