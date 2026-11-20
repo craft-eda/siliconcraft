@@ -378,6 +378,28 @@ pub const VLG0206: Code = Code::error("VLG0206");
 pub const VLG0207: Code = Code::error("VLG0207");
 /// A connection to a net that is not a live net of the module.
 pub const VLG0208: Code = Code::error("VLG0208");
+/// A cell with a bus port, which a cell model does not declare.
+pub const VLG0209: Code = Code::error("VLG0209");
+/// A cell with a bidirectional, internal or analog pin, which a cell model does not write.
+pub const VLG0210: Code = Code::error("VLG0210");
+/// A function that reads a state variable in a cell that stores none.
+pub const VLG0211: Code = Code::error("VLG0211");
+/// A cell that lacks a function its model needs.
+pub const VLG0212: Code = Code::error("VLG0212");
+/// A flop or latch with a second clock or enable.
+pub const VLG0213: Code = Code::error("VLG0213");
+/// A flop or latch with both controls and no complementary clear and preset values.
+pub const VLG0214: Code = Code::error("VLG0214");
+/// A clock gate with observability logic.
+pub const VLG0215: Code = Code::error("VLG0215");
+/// A requested cell name that the library set does not have.
+pub const VLG0216: Code = Code::error("VLG0216");
+/// Cell models of a design with no library set.
+pub const VLG0217: Code = Code::error("VLG0217");
+/// Cells written as models with no behaviour.
+pub const VLG0218: Code = Code::note("VLG0218");
+/// The cell model writer got both a list of cells and `all`.
+pub const VLG0219: Code = Code::error("VLG0219");
 
 /// A design that cannot be written as a stream: not flat, or an unplaced instance.
 pub const GDS0008: Code = Code::error("GDS0008");
@@ -1589,6 +1611,86 @@ pub const CODES: &[CodeInfo] = &[
                       module. Severity: error.",
     },
     CodeInfo {
+        code: VLG0209,
+        summary: "cell has a bus port",
+        explanation: "A cell has a Liberty bus port, and the writer of cell models declares only \
+                      scalar pins, so a netlist connection to the whole bus would not match. The \
+                      message names the cell and the bus. Write a model of this cell by hand. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0210,
+        summary: "cell has a bidirectional, internal or analog pin",
+        explanation: "A cell has a signal pin that is bidirectional, internal or analog. A model \
+                      of such a pin needs a resolved net or an analog value, which the writer of \
+                      cell models does not write. The message names the cell and the pin. Write \
+                      a model of this cell by hand. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0211,
+        summary: "state variable in a cell with no flop or latch",
+        explanation: "A function of a cell reads a state variable (`IQ` or `IQN`), and the cell \
+                      has no flop or latch that stores it. The message names the cell and the \
+                      function. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0212,
+        summary: "cell lacks a function its model needs",
+        explanation: "An output pin has no function, a flop or latch has no clock or data, or a \
+                      function names a pin the cell does not have. A cell with a statetable that \
+                      is not stored as a clock gate has no function on its outputs. The message \
+                      names the cell and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0213,
+        summary: "flop or latch has a second clock or enable",
+        explanation: "A flop has `clocked_on_also` or a latch has `enable_also`: a master and \
+                      slave pair with two clocks. The writer has no checked reading of it, so it \
+                      writes no model. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0214,
+        summary: "clear and preset have no complementary values",
+        explanation: "A flop or latch has both an asynchronous clear and a preset, and its \
+                      `clear_preset_var1` and `clear_preset_var2` are not one of the pairs (H, L), \
+                      (L, H) and (N, N) that one stored bit can have while both are active. The \
+                      message names the cell and the values. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0215,
+        summary: "clock gate with observability logic",
+        explanation: "A clock-gating cell has observability logic (`obs`). The writer of cell \
+                      models writes the gate from its clock, enable, test and output pins and has \
+                      no reading of the observability output. The message names the cell. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0216,
+        summary: "requested cell is not in the library set",
+        explanation: "A name in the `cells` list of the cell model writer is not a cell of the \
+                      loaded library set. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0217,
+        summary: "cell models need a library set",
+        explanation: "The design has no library set, so there are no cells to write models of. \
+                      Load a library first. Severity: error.",
+    },
+    CodeInfo {
+        code: VLG0218,
+        summary: "cells written with no behaviour",
+        explanation: "Some cells have no output pin and no flop, latch or clock gate (fill, tap \
+                      and decoupling cells), so their model is a module with the pins and no \
+                      behaviour. The note gives the count and the first name. Severity: note.",
+    },
+    CodeInfo {
+        code: VLG0219,
+        summary: "cells and all are both given",
+        explanation: "The cell model command got a list of cells and the choice of every cell. \
+                      Give one of them, or neither for the cells that the design uses. \
+                      Severity: error.",
+    },
+    CodeInfo {
         code: GDS0008,
         summary: "design cannot be written as a stream",
         explanation: "The design has no library set, no top module, a module besides the top \
@@ -1648,6 +1750,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 179);
+        assert_eq!(CODES.len(), 190);
     }
 }

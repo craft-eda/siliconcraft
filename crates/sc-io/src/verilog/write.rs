@@ -85,7 +85,7 @@ fn is_simple(name: &str) -> bool {
 /// name of an instance is one escaped identifier (`\r/b `): the separator of the flat form is
 /// defined by `sc_core::hier_name` and is not written or split here (design page "Names and
 /// buses", `design/platform/names-and-buses.mdx`).
-fn ident(name: &str) -> Res<String> {
+pub(super) fn ident(name: &str) -> Res<String> {
     if name.is_empty() || name.bytes().any(ends_escaped) {
         return Err(Diagnostic::new(
             VLG0202,
