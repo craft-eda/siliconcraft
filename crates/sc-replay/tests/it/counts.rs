@@ -321,8 +321,8 @@ fn the_plan_gives_the_memory_check_the_exact_sizes_before_it_builds_the_graph() 
     let plan = sc_replay::Plan::new(&nl, "clk", &matches, &|_| Ok(())).unwrap();
     assert_eq!(sizes, plan.sizes);
     assert_eq!(sizes.nodes, plan.graph.len() as u64);
-    // The bytes of the counts, by hand: 3 parts (leakage, A, Y) of the one NAND2, whose program
-    // reads its variables and counts its items.
+    // The bytes of the counts, by hand: the parts of the one NAND2 (the leakage states and its pins
+    // with groups), whose program reads its variables and counts its items.
     let lc = nl.insts[0].lc.index();
     let (vars, items): (u64, u64) = (
         plan.programs[lc].dag.vars.len() as u64,
@@ -332,10 +332,15 @@ fn the_plan_gives_the_memory_check_the_exact_sizes_before_it_builds_the_graph() 
             .map(|p| p.items.len() as u64)
             .sum(),
     );
-    assert_eq!(plan.counted.counted(), 3);
+    let parts = plan.cell_parts[lc].parts.len() as u64;
+    assert_eq!(
+        plan.counted.counted(),
+        parts,
+        "every part of the NAND2 is counted"
+    );
     assert_eq!(
         sizes.count_bytes,
-        PART_BYTES * 3 + INST_BYTES + 4 * vars + 8 * items
+        PART_BYTES * parts + INST_BYTES + 4 * vars + 8 * items
     );
     assert_eq!(sizes.max_ops, plan.programs[lc].dag.ops.len() as u64);
 }
