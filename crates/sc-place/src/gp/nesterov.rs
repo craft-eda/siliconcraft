@@ -82,7 +82,7 @@ use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
 use crate::gp::routability::RouteMap;
 use crate::gp::rows::{Figures, RowPlan, RowTrack};
-use crate::gp::schedule::{buffered_mu, gamma, lambda0, scaled_change};
+use crate::gp::schedule::{buffered_mu, gamma_scaled, lambda0, scaled_change};
 use crate::gp::{GpState, filler, wa};
 use crate::hpwl::hpwl_f64;
 use crate::knobs::GlobalKnobs;
@@ -283,6 +283,11 @@ fn inner_tracked(
             mixed: None,
             work: 0,
         });
+    }
+    if knobs.pin_density {
+        env.emit(super::pin_density::note(&super::pin_density::adjust(
+            m, knobs,
+        )));
     }
     let (mut s, _) = setup(m, init, knobs, env)?;
     let per_iter = work_per_iter(m, s.st.x.len(), s.density.bins());
@@ -515,9 +520,11 @@ pub(crate) fn descend_with(
         }
         weights = s.weights(weigher, 0, &v, &job)?;
         tau = s.charge(&v)?;
-        gam = gamma(tau, w_b);
+        gam = gamma_scaled(tau, w_b, knobs.gamma_scale);
         s.wire(gam, weights.as_deref())?;
-        lambda = phase.lambda.unwrap_or_else(|| lambda0(&s.gw, &s.gn));
+        lambda = phase
+            .lambda
+            .unwrap_or_else(|| lambda0(&s.gw, &s.gn) * knobs.lambda0_scale);
         finite(lambda, 0, "the penalty factor")?;
         g_v = s.precondition(lambda);
         s.check_gradient(&g_v, 0)?;
@@ -605,7 +612,7 @@ pub(crate) fn descend_with(
         hpwl_prev = hpwl;
         lambda *= buffered_mu(p, k, phase.buffer, knobs);
         finite(lambda, iters, "the penalty factor")?;
-        gam = gamma(tau, w_b);
+        gam = gamma_scaled(tau, w_b, knobs.gamma_scale);
         out.step = alpha;
         let it = u32::try_from(phase.iter_base + iters).unwrap_or(u32::MAX);
         env.events.metric(Some(it), &names[0], hpwl);
@@ -784,7 +791,12 @@ impl<'a> Solver<'a> {
             lo.push(l);
             hi.push(u);
             deg.push(if i < first_filler { nets[i] } else { 0.0 });
-            q.push(w * h);
+            let (qw, qh) = if i < first_filler {
+                density.size(i)
+            } else {
+                (w, h)
+            };
+            q.push(qw * qh);
         }
         let total = st.x.len();
         let count = u32::try_from(live.len()).unwrap_or(u32::MAX);

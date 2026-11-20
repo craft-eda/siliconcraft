@@ -138,6 +138,10 @@ pub const RUDY_SCALE_NOTE: Code = Code::note("PLC0411");
 pub const ROUTABILITY_ROUNDS: Code = Code::note("PLC0412");
 /// Routability-driven placement was asked for and the design has no library.
 pub const ROUTABILITY_NO_LIBRARY: Code = Code::error("PLC0413");
+/// What the pin density area adjustment did to the cells of a global placement.
+pub const PIN_DENSITY_ADJUST: Code = Code::note("PLC0414");
+/// The pin density area adjustment was asked for and left out: the grown area is over capacity.
+pub const PIN_DENSITY_SKIPPED: Code = Code::note("PLC0415");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -516,6 +520,16 @@ pub const CODES: &[CodeInfo] = &[
         code: ROUTABILITY_NO_LIBRARY,
         summary: "routability-driven placement needs a library",
         explanation: "`place.routability.enabled` is on, `place.global.overflow_stop` is below `place.routability.check_overflow` (so rounds would run), and no library is loaded, so the design has no routing layers to take the free track length from. The message names the cause. Nothing is placed. Load a library or turn the knob off. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_DENSITY_ADJUST,
+        summary: "pin density area adjustment",
+        explanation: "`place.global.pin_density` is on: the cells with more than two signal pins grew or shrank to the area their pins ask for at the mean pin density of the movable cells (linear scale from `pin_scale_min` to `pin_scale_max`). The message gives the number of cells changed and the area added as a share of the movable area. The grown size counts in the density model and the fillers only. Severity: note.",
+    },
+    CodeInfo {
+        code: PIN_DENSITY_SKIPPED,
+        summary: "pin density area adjustment left out",
+        explanation: "`place.global.pin_density` is on and the movable area with the adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Lower the target density to fit it or turn the knob off. Severity: note.",
     },
     CodeInfo {
         code: NO_DBU_PER_UM,

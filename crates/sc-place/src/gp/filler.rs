@@ -70,12 +70,6 @@ pub struct FillerPlan {
     pub whitespace: f64,
 }
 
-/// The size of the movable object `i` in its snapshot orientation.
-fn size(m: &PlaceModel, i: usize) -> (i64, i64) {
-    let (w, h) = m.objs.size(i, m.objs.orient[i]);
-    (i64::from(w), i64::from(h))
-}
-
 /// Plans the fillers of a model.
 ///
 /// # Errors
@@ -89,6 +83,10 @@ fn size(m: &PlaceModel, i: usize) -> (i64, i64) {
 )]
 pub fn plan(m: &PlaceModel, k: &GlobalKnobs) -> Result<FillerPlan, Diagnostic> {
     k.check_density()?;
+    // The size the density model gives each object: the true size, or the one grown by the pin
+    // density adjustment (whole database units).
+    let sz = crate::gp::pin_density::sizes(m, k);
+    let size = |i: usize| (sz[i].0 as i64, sz[i].1 as i64);
     let ws: i128 = m
         .rows
         .segments
@@ -99,7 +97,7 @@ pub fn plan(m: &PlaceModel, k: &GlobalKnobs) -> Result<FillerPlan, Diagnostic> {
     let area_m: i128 = movable
         .iter()
         .map(|&i| {
-            let (w, h) = size(m, i);
+            let (w, h) = size(i);
             i128::from(w * h)
         })
         .sum();
@@ -107,7 +105,7 @@ pub fn plan(m: &PlaceModel, k: &GlobalKnobs) -> Result<FillerPlan, Diagnostic> {
         .iter()
         .filter(|&&i| m.objs.multi_row[i])
         .map(|&i| {
-            let (w, h) = size(m, i);
+            let (w, h) = size(i);
             i128::from(w * h)
         })
         .sum();
@@ -132,7 +130,7 @@ pub fn plan(m: &PlaceModel, k: &GlobalKnobs) -> Result<FillerPlan, Diagnostic> {
         cells.clone_from(&movable);
     }
     cells.sort_unstable_by_key(|&i| {
-        let (w, h) = size(m, i);
+        let (w, h) = size(i);
         (w * h, i)
     });
     let n = cells.len();
@@ -141,7 +139,7 @@ pub fn plan(m: &PlaceModel, k: &GlobalKnobs) -> Result<FillerPlan, Diagnostic> {
     let kept = &cells[trim..n - trim];
     let (mut sw, mut sh) = (0_i128, 0_i128);
     for &i in kept {
-        let (w, h) = size(m, i);
+        let (w, h) = size(i);
         sw += i128::from(w);
         sh += i128::from(h);
     }

@@ -20,7 +20,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LibCellId, PinId, PortId};
 use sc_db::hier::{join_nets, module_prefixes};
-use sc_db::library::model::MasterClass;
+use sc_db::library::model::{MasterClass, PinUse};
 use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionKind, Snapshot};
 use sc_kernel::Job;
 
@@ -83,6 +83,9 @@ pub struct ObjTable {
     pub movable: Vec<bool>,
     /// True for a movable object taller than a row in its snapshot orientation.
     pub multi_row: Vec<bool>,
+    /// The signal and clock pins of the master (every pin that is not power or ground),
+    /// connected or not; 0 for a port. Input of the pin density area adjustment.
+    pub signal_pins: Vec<u32>,
     /// The lower-left corner in the snapshot. For a fixed object this is the reference that the
     /// checker compares against. An unplaced object is at (0, 0).
     pub at: Vec<Point>,
@@ -572,6 +575,12 @@ impl PlaceModel {
             objs.h.push(h);
             objs.movable.push(movable);
             objs.multi_row.push(movable && height > rows.height);
+            objs.signal_pins.push(to_u32(
+                m.pins
+                    .iter()
+                    .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
+                    .count(),
+            ));
             objs.at.push(at);
             objs.orient.push(o);
         }
@@ -647,6 +656,7 @@ impl PlaceModel {
             objs.h.push(0);
             objs.movable.push(false);
             objs.multi_row.push(false);
+            objs.signal_pins.push(0);
             objs.at.push(io.at);
             objs.orient.push(io.orient);
         }

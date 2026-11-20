@@ -284,7 +284,10 @@ pub struct Density {
     /// a row, ePlace15 p. A:9), else 1.
     gain: Vec<f64>,
     movable_area: f64,
-    /// The area of the movable objects at their true sizes, `A_m`, and the whitespace `A_ws`
+    /// The size of every object before any routability inflation: the true size, or the one
+    /// grown by the pin density area adjustment ([`crate::gp::pin_density`]).
+    base: Vec<(f64, f64)>,
+    /// The area of the movable objects at their base sizes, `A_m`, and the whitespace `A_ws`
     /// of the plan, which bound the inflation of [`Density::room`].
     base_area: f64,
     whitespace: f64,
@@ -365,10 +368,15 @@ impl Density {
         let mut h = vec![0.0; n + plan.count];
         let mut gain = vec![1.0; n + plan.count];
         let mut movable_area = 0.0;
+        let base = crate::gp::pin_density::sizes(m, knobs);
+        let mut half = vec![[0.0; 2]; n];
+        let mut grown = false;
         for i in 0..n {
             if m.objs.movable[i] {
                 let (ow, oh) = m.objs.size(i, m.objs.orient[i]);
-                (w[i], h[i]) = (f64::from(ow), f64::from(oh));
+                (w[i], h[i]) = base[i];
+                half[i] = [(w[i] - f64::from(ow)) / 2.0, (h[i] - f64::from(oh)) / 2.0];
+                grown |= half[i][0] != 0.0 || half[i][1] != 0.0;
                 if m.objs.multi_row[i] {
                     gain[i] = knobs.target_density;
                 }
@@ -392,11 +400,12 @@ impl Density {
             h,
             gain,
             movable_area,
+            base,
             base_area: movable_area,
             whitespace: plan.whitespace,
             objects: n,
             filler_size: (plan.w, plan.h),
-            grow: None,
+            grow: grown.then_some(half),
             fixed: Vec::new(),
             mov: vec![0; cells],
             raw: vec![0; cells],
@@ -478,6 +487,13 @@ impl Density {
         (self.w[i], self.h[i])
     }
 
+    /// The size of object `i` before any routability inflation (the pin density adjustment
+    /// included), which the ratios of [`Density::inflate`] are relative to.
+    #[must_use]
+    pub fn base_size(&self, i: usize) -> (f64, f64) {
+        self.base[i]
+    }
+
     /// The whitespace `A_ws` of the plan.
     #[must_use]
     pub fn whitespace(&self) -> f64 {
@@ -516,15 +532,16 @@ impl Density {
                 if !m.objs.movable[i] {
                     continue;
                 }
-                let (ow, oh) = m.objs.size(i, m.objs.orient[i]);
-                let (ow, oh) = (f64::from(ow), f64::from(oh));
+                let (tw, th) = m.objs.size(i, m.objs.orient[i]);
+                let (tw, th) = (f64::from(tw), f64::from(th));
+                let (ow, oh) = self.base[i];
                 let r = ratio[i].max(1.0);
                 let s = libm::sqrt(r);
                 *o = [
                     ow * s,
                     oh * s,
-                    (ow * s - ow) / 2.0,
-                    (oh * s - oh) / 2.0,
+                    (ow * s - tw) / 2.0,
+                    (oh * s - th) / 2.0,
                     ow * oh * (r - 1.0),
                 ];
             }

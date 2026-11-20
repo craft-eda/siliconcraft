@@ -307,6 +307,18 @@ const TIMED_STEPS: [&str; 16] = [
 /// placement (measured on the pin assignment design page).
 const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 0.5)];
 
+/// The engine knobs of both global placements of a variant: the pin density area adjustment of
+/// `gpl` (the ISPD 2005 gate keeps it off: it costs 6 to 12 percent there) and a first penalty
+/// factor 0.01 times that of ePlace15 Eq. 35 (the corpus placements of 150000 cells end 4.5
+/// percent shorter; `bigblue1` of ISPD 2005 ends 10 percent longer, so the registry default is
+/// 1). Both measured on `cvfpu.full` (design page `global-placement`).
+fn placement_engine_knobs() -> [(&'static str, toml::Value); 2] {
+    [
+        ("place.global.pin_density", toml::Value::Boolean(true)),
+        ("place.global.lambda0_scale", toml::Value::Float(0.01)),
+    ]
+}
+
 /// The further step knob of the first global placement of a variant with memory macros. A
 /// mixed-size `place.global` runs a second phase after the macro legalisation, with its own stop.
 /// Left at its default, that phase takes away the saving and leaves the second placement nothing
@@ -1978,6 +1990,11 @@ fn back_steps_with(
                 .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
                 .collect();
             let mut knobs = toml::Value::try_from(knobs)?;
+            if let Some(t) = knobs.as_table_mut() {
+                for (k, v) in placement_engine_knobs() {
+                    t.insert(k.to_owned(), v);
+                }
+            }
             if path == "global"
                 && route.is_some()
                 && routability(fp)

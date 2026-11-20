@@ -1318,6 +1318,12 @@ title = "Yosys: command help of dfflibmap, opt_dff and dfflegalize, and the inte
 url = "https://github.com/YosysHQ/yosys"
 note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/techmap/dfflibmap.cc (enable flops found from the next_state function), passes/opt/opt_dff.cc (merging and removing enables and synchronous resets), passes/techmap/dfflegalize.cc (-mince, -minsrst) and the cell library reference ($sdffe: reset over enable, $sdffce: enable over reset)."
 
+[openroad-gpl-pin-density]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: global placement, pin density area adjustment in the construction of the placer instances"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/gpl/src/placerBase.cpp"
+note = "src/gpl/src/placerBase.cpp at commit 6556255d82c707820dd400e9b8cf331b378b735e: the mean signal pin density of the movable instances, the linear scale sqrt(pins per density over area) of every movable instance with more than two signal pins clamped to 0.95 and 1.2, the box grown about its centre (Instance::extendSizeByScale), the option -disable_pin_density_adjust. No publication describes it."
+
 [orfs-sky130hd-pdn]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD-flow-scripts: power grid script of the sky130hd platform"

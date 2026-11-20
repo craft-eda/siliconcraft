@@ -12,6 +12,7 @@ mod lg;
 mod mixed;
 mod model;
 mod overlay;
+mod pin_density;
 mod routability;
 mod rudy;
 mod wa;

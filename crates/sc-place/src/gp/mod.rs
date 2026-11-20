@@ -15,6 +15,7 @@ pub mod density;
 pub mod filler;
 pub mod init;
 pub mod nesterov;
+pub mod pin_density;
 pub mod routability;
 pub(crate) mod rows;
 pub mod schedule;

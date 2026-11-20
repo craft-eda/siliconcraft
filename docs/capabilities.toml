@@ -830,6 +830,15 @@ issues = [188, 1020]
 note = "Target density from 0 to 1; the overflow is the larger of the bins at capacity 1 and blocks of ten rows at the target."
 
 [[capability]]
+guide = "placement/global-placement#density-model"
+name = "Pin density area adjustment"
+need = "Cells with many pins take more area in the density model, so dense pin regions spread"
+reference = "gpl pin density area adjustment"
+status = "done"
+issues = []
+note = "`place.global.pin_density`: a movable cell with more than two signal pins grows about its centre to the area its pins ask for at the mean pin density, linear scale from 0.95 to 1.2; the grown size is in the density model, the overflow and the fillers, never in the wire model or the legaliser. A movable macro is not adjusted."
+
+[[capability]]
 guide = "placement/global-placement#the-solver"
 name = "Nesterov global placement solver"
 need = "Analytic global placement"

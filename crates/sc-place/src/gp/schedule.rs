@@ -98,5 +98,11 @@ pub fn scaled_change(delta_dbu: f64, dbu_per_um: u32, knobs: &GlobalKnobs) -> f6
 /// bins are square; taking the larger is ours).
 #[must_use]
 pub fn gamma(tau: f64, w_b: f64) -> f64 {
-    GAMMA_SCALE * w_b * libm::pow(10.0, GAMMA_K * tau + GAMMA_B)
+    gamma_scaled(tau, w_b, GAMMA_SCALE)
+}
+
+/// [`gamma`] with the factor `scale` in place of the 8 of Eq. 38.
+#[must_use]
+pub fn gamma_scaled(tau: f64, w_b: f64, scale: f64) -> f64 {
+    scale * w_b * libm::pow(10.0, GAMMA_K * tau + GAMMA_B)
 }

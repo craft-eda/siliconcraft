@@ -1,0 +1,4 @@
+subject = "feat(place): pin density area adjustment of gpl, and the corpus flow sets it with a lower first penalty factor"
+date = "2026-11-20"
+text = "The corpus flow sets place.global.pin_density (cells with more than two signal pins take the area their pins ask for in the density model, as OpenROAD gpl does) and place.global.lambda0_scale 0.01 on both global placements. The placement of every corpus design changes: more even cells, slightly more global placement iterations; on cvfpu.full the HPWL after detailed placement is 12 percent lower, the global route overflow 74 percent lower and the violations of the first detailed route row 44 percent fewer, on ibex.minimal the HPWL is 10 percent lower. Placement and route rows of earlier runs are not comparable."
+stages = ["placement", "routing"]

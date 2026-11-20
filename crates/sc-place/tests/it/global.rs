@@ -198,6 +198,59 @@ fn loose_design_converges_below_target_one() {
 }
 
 #[test]
+fn pin_density_run_reports_a_note() {
+    use sc_place::codes::PIN_DENSITY_ADJUST;
+    let m = synth(600);
+    let off = GlobalKnobs {
+        target_density: 0.8,
+        ..GlobalKnobs::default()
+    };
+    let on = GlobalKnobs {
+        pin_density: true,
+        ..off
+    };
+    let (r0, d0, _, _) = run(&m, Init::Center, &off, None);
+    let (r1, d1, _, _) = run(&m, Init::Center, &on, None);
+    r0.unwrap();
+    r1.unwrap();
+    assert!(!d0.iter().any(|d| d.code() == PIN_DENSITY_ADJUST), "{d0:?}");
+    assert!(d1.iter().any(|d| d.code() == PIN_DENSITY_ADJUST), "{d1:?}");
+}
+
+#[test]
+fn lambda0_scale_scales_the_first_penalty_factor() {
+    let m = synth(600);
+    let lam = |scale: f64| {
+        let k = GlobalKnobs {
+            lambda0_scale: scale,
+            max_iters: 1,
+            ..GlobalKnobs::default()
+        };
+        let (_, _, met, _) = run(&m, Init::Center, &k, None);
+        met.iter()
+            .find(|x| x.name == "place.global.lambda")
+            .unwrap()
+            .value
+    };
+    // One iteration: lambda_1 = lambda_0 mu, with the same mu in both runs.
+    let ratio = lam(1.0) / lam(0.01);
+    assert!((ratio - 100.0).abs() < 1.0, "{ratio}");
+}
+
+#[test]
+fn gamma_scale_changes_the_run() {
+    let m = synth(600);
+    let iters = |scale: f64| {
+        let k = GlobalKnobs {
+            gamma_scale: scale,
+            ..GlobalKnobs::default()
+        };
+        run(&m, Init::Center, &k, None).0.unwrap().x
+    };
+    assert_ne!(iters(8.0), iters(4.0));
+}
+
+#[test]
 fn metrics_have_every_iteration() {
     let m = synth(300);
     let (r, _, met, _) = run(&m, Init::Center, &GlobalKnobs::default(), None);

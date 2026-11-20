@@ -82,6 +82,7 @@ use sc_grid::tiles::TileGrid;
 use sc_kernel::{Env, GRAIN, for_chunks_mut, tree_reduce};
 
 use crate::codes::{ROUTABILITY_ROUNDS, RUDY_SCALE_NOTE};
+use crate::gp::density::Density;
 use crate::gp::nesterov::{Descent, Phase, Solver, descend, descend_with};
 use crate::gp::rows::Figures;
 use crate::knobs::{GlobalKnobs, RoutabilityKnobs};
@@ -239,8 +240,9 @@ impl Measured {
         prev: &[f64],
         k: &RoutabilityKnobs,
         room: f64,
+        base: Option<&Density>,
     ) -> (Vec<f64>, Rationed) {
-        next_ratios(m, (&self.x, &self.y), &self.util, map, prev, k, room)
+        next_ratios_sized(m, (&self.x, &self.y), &self.util, map, prev, k, room, base)
     }
 }
 
@@ -262,12 +264,29 @@ pub struct Rationed {
 #[must_use]
 pub fn next_ratios(
     m: &PlaceModel,
+    xy: (&[f64], &[f64]),
+    util: &[f64],
+    map: &RouteMap,
+    prev: &[f64],
+    k: &RoutabilityKnobs,
+    room: f64,
+) -> (Vec<f64>, Rationed) {
+    next_ratios_sized(m, xy, util, map, prev, k, room, None)
+}
+
+/// [`next_ratios`] with the area a ratio is relative to taken from the base sizes of `base`
+/// (the pin density adjustment included) instead of the true sizes.
+#[must_use]
+#[allow(clippy::too_many_arguments, reason = "next_ratios and the base sizes")]
+pub fn next_ratios_sized(
+    m: &PlaceModel,
     (x, y): (&[f64], &[f64]),
     util: &[f64],
     map: &RouteMap,
     prev: &[f64],
     k: &RoutabilityKnobs,
     room: f64,
+    base: Option<&Density>,
 ) -> (Vec<f64>, Rationed) {
     let n = m.objs.len();
     let [ax, ay] = map.grid.axis();
@@ -302,8 +321,13 @@ pub fn next_ratios(
         for (j, e) in chunk.iter_mut().enumerate() {
             let i = start + j;
             if m.objs.movable[i] {
-                let (w, h) = m.objs.size(i, m.objs.orient[i]);
-                *e = f64::from(w) * f64::from(h) * (ratio[i] - 1.0);
+                let (w, h) = if let Some(d) = base {
+                    d.base_size(i)
+                } else {
+                    let (w, h) = m.objs.size(i, m.objs.orient[i]);
+                    (f64::from(w), f64::from(h))
+                };
+                *e = w * h * (ratio[i] - 1.0);
             }
         }
     });
@@ -534,7 +558,7 @@ pub(crate) fn run(
                     summary.stop = Stop::NoRoom;
                     break;
                 }
-                let (ratio, r) = measured.ratios(m, map, &prev, k, room);
+                let (ratio, r) = measured.ratios(m, map, &prev, k, room, Some(&s.density));
                 if r.added <= 0.0 {
                     summary.stop = Stop::Nothing;
                     break;

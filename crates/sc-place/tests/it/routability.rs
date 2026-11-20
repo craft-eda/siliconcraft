@@ -739,7 +739,7 @@ fn the_ratios_are_looked_up_where_the_map_was_measured() {
     let map = RouteMap::new(grid, cap, FRAC);
     let measured = Measured::take(&m, &x, &y, &map, 1.0).unwrap();
     let prev = vec![1.0; n];
-    let (r, s) = measured.ratios(&m, &map, &prev, &knobs(), 1e18);
+    let (r, s) = measured.ratios(&m, &map, &prev, &knobs(), 1e18, None);
     assert_eq!(r[first], 3.0, "{s:?}");
     // The cells of the other tiles are not inflated.
     let other = (0..n).find(|&i| m.objs.movable[i] && i != first).unwrap();
