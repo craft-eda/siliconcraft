@@ -707,7 +707,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("activity.cells.names.offsets", s.cell_names.len()),
         ("activity.cells.ends", s.cell_ends.len()),
     ])?;
-    if s.cell_num.len() > 1 || (s.cell_num.is_empty() && s.cell_names.len() > 0) {
+    if s.cell_num.len() > 1 || (s.cell_num.is_empty() && !s.cell_names.is_empty()) {
         return Err(r.malformed(
             "activity.cells.num",
             "not one value (the cycles) for the counts of the cells",

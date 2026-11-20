@@ -558,7 +558,11 @@ fn a_cell_function_of_up_to_six_inputs_is_one_node() {
         "module top(input clk, input a, input b, input c, output y);\n\
          sky130_fd_sc_hd__a21o_1 u (.A1(a), .A2(b), .B1(c), .X(y));\nendmodule\n",
     );
-    let r = run(&snap, &vcd(&[("a", &[0, 1, 1]), ("b", &[0, 1, 0]), ("c", &[1, 0, 0])]), None);
+    let r = run(
+        &snap,
+        &vcd(&[("a", &[0, 1, 1]), ("b", &[0, 1, 0]), ("c", &[1, 0, 0])]),
+        None,
+    );
     assert_eq!(r.plan.graph.len(), 2 + 3 + 1);
     let y = net(&snap, &r, "y").unwrap();
     // (a and b) or c: 1 1 0 over the cycles.
@@ -631,7 +635,8 @@ fn an_output_change_no_group_applies_to_is_counted_and_warned() {
     let cell = "sky130_fd_sc_hd__nand2_1";
     let libs = edited_lib(|l| {
         let m = l.masters.iter_mut().find(|m| m.name == cell).unwrap();
-        let pin = |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        let pin =
+            |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
         let (a, b, y) = (pin("A"), pin("B"), pin("Y"));
         m.leakage_states.clear();
         for p in &mut m.pins {
@@ -657,7 +662,11 @@ fn an_output_change_no_group_applies_to_is_counted_and_warned() {
         |_| {},
     )
     .unwrap();
-    assert_eq!(r.counted_report(&Netlist::new(&snap.design).unwrap()).unmatched, 2);
+    assert_eq!(
+        r.counted_report(&Netlist::new(&snap.design).unwrap())
+            .unmatched,
+        2
+    );
     let m = message(&diags(&snap, &r), "RPL0056");
     assert_eq!(
         m,

@@ -6,6 +6,7 @@
     clippy::unwrap_used,
     clippy::many_single_char_names,
     clippy::too_many_lines,
+    clippy::cast_possible_truncation,
     reason = "test code"
 )]
 
@@ -105,7 +106,12 @@ fn counts_of(
         .map(|(k, v)| {
             (
                 parts.parts[k].kind,
-                parts.parts[k].items.iter().copied().zip(v.iter().copied()).collect(),
+                parts.parts[k]
+                    .items
+                    .iter()
+                    .copied()
+                    .zip(v.iter().copied())
+                    .collect(),
             )
         })
         .collect()
@@ -132,8 +138,14 @@ fn ev(group: u16, related: Option<u16>, rise: bool) -> Item {
 /// rises and the falls that the clock caused, all changes, and the changes with no pulse.
 fn flop(r: &[u8], p: &[bool]) -> (u64, u64, u64, u64) {
     let t = 1..r.len();
-    let rise = t.clone().filter(|&t| p[t] && r[t] == 1 && r[t - 1] == 0).count() as u64;
-    let fall = t.clone().filter(|&t| p[t] && r[t] == 0 && r[t - 1] == 1).count() as u64;
+    let rise = t
+        .clone()
+        .filter(|&t| p[t] && r[t] == 1 && r[t - 1] == 0)
+        .count() as u64;
+    let fall = t
+        .clone()
+        .filter(|&t| p[t] && r[t] == 0 && r[t - 1] == 1)
+        .count() as u64;
     let changes = t.clone().filter(|&t| r[t] != r[t - 1]).count() as u64;
     let unmatched = t.filter(|&t| r[t] != r[t - 1] && !p[t]).count() as u64;
     (rise, fall, changes, unmatched)
@@ -176,7 +188,11 @@ fn registers_and_clock_cells_behind_buffers_and_clock_gates_are_counted_by_their
         let gated: Vec<bool> = (0..8).map(|t| t > 0 && EN[t - 1] == 1).collect();
         assert_eq!(gated.iter().filter(|&&b| b).count(), 4);
         // The nets that carry a pulse: the clock port, the buffer output and the gated clock.
-        let net_of = |name: &str| (0..nl.nets.len()).find(|&n| nl.net_name(n) == name).unwrap();
+        let net_of = |name: &str| {
+            (0..nl.nets.len())
+                .find(|&n| nl.net_name(n) == name)
+                .unwrap()
+        };
         for (name, carries) in [("clk", true), ("cb", true), ("cg", true), ("ci", false)] {
             assert_eq!(
                 r.plan.pulse_slot[net_of(name)] != sc_replay::netlist::NONE,
@@ -187,7 +203,9 @@ fn registers_and_clock_cells_behind_buffers_and_clock_gates_are_counted_by_their
         assert_eq!(r.plan.pulse_nets, 3);
         assert_eq!(r.plan.gates, 1);
         let m = |cell: &str, inst: &str| {
-            let k = (0..nl.insts.len()).find(|&k| nl.inst_name(k) == inst).unwrap();
+            let k = (0..nl.insts.len())
+                .find(|&k| nl.inst_name(k) == inst)
+                .unwrap();
             let master = nl.master(k);
             assert_eq!(master.name, cell);
             master
@@ -196,18 +214,30 @@ fn registers_and_clock_cells_behind_buffers_and_clock_gates_are_counted_by_their
         // its output as the register changes.
         let q = pin(m("sky130_fd_sc_hd__dfxtp_1", "a_reg"), "Q");
         let clk_pin = pin(m("sky130_fd_sc_hd__dfxtp_1", "a_reg"), "CLK");
-        for (inst, series, p) in [
-            ("a_reg", A, &clk),
-            ("b_reg", B, &clk),
-            ("c_reg", C, &gated),
-        ] {
+        for (inst, series, p) in [("a_reg", A, &clk), ("b_reg", B, &clk), ("c_reg", C, &gated)] {
             let c = counts_of(&r, &nl, inst);
             let pulses = p.iter().filter(|&&b| b).count() as u64;
-            assert_eq!(get(&c, clk_pin, ev(0, None, true)), pulses * SPLIT, "{inst}");
-            assert_eq!(get(&c, clk_pin, ev(0, None, false)), pulses * SPLIT, "{inst}");
+            assert_eq!(
+                get(&c, clk_pin, ev(0, None, true)),
+                pulses * SPLIT,
+                "{inst}"
+            );
+            assert_eq!(
+                get(&c, clk_pin, ev(0, None, false)),
+                pulses * SPLIT,
+                "{inst}"
+            );
             let (rise, fall, changes, unmatched) = flop(&series, p);
-            assert_eq!(get(&c, q, ev(0, Some(clk_pin), true)), rise * SPLIT, "{inst} rise");
-            assert_eq!(get(&c, q, ev(0, Some(clk_pin), false)), fall * SPLIT, "{inst} fall");
+            assert_eq!(
+                get(&c, q, ev(0, Some(clk_pin), true)),
+                rise * SPLIT,
+                "{inst} rise"
+            );
+            assert_eq!(
+                get(&c, q, ev(0, Some(clk_pin), false)),
+                fall * SPLIT,
+                "{inst} fall"
+            );
             assert_eq!(get(&c, q, Item::Changes), changes, "{inst}");
             assert_eq!(get(&c, q, Item::Unmatched), unmatched, "{inst}");
         }
@@ -227,10 +257,16 @@ fn registers_and_clock_cells_behind_buffers_and_clock_gates_are_counted_by_their
         assert_eq!(get(&c, gclk, Item::Changes), 4);
         // A buffer and an inverter on the clock: their pulse parts, an edge pair per pulse at the
         // input and at the output.
-        for (inst, cell, o) in [("bc", "sky130_fd_sc_hd__buf_1", "X"), ("ic", "sky130_fd_sc_hd__inv_1", "Y")] {
+        for (inst, cell, o) in [
+            ("bc", "sky130_fd_sc_hd__buf_1", "X"),
+            ("ic", "sky130_fd_sc_hd__inv_1", "Y"),
+        ] {
             let (a, y) = (pin(m(cell, inst), "A"), pin(m(cell, inst), o));
             let c = counts_of(&r, &nl, inst);
-            assert!(c.iter().all(|(k, _)| matches!(k, PartKind::Pulse(_))), "{inst}: {c:?}");
+            assert!(
+                c.iter().all(|(k, _)| matches!(k, PartKind::Pulse(_))),
+                "{inst}: {c:?}"
+            );
             assert_eq!(get(&c, a, ev(0, None, true)), 7 * SPLIT, "{inst}");
             assert_eq!(get(&c, y, ev(0, Some(a), false)), 7 * SPLIT, "{inst}");
             assert_eq!(get(&c, y, Item::Changes), 7, "{inst}");
@@ -243,7 +279,10 @@ fn registers_and_clock_cells_behind_buffers_and_clock_gates_are_counted_by_their
             "e_reg is counted"
         );
     }
-    assert!(seen.windows(2).all(|w| w[0] == w[1]), "counters at any threads and W");
+    assert!(
+        seen.windows(2).all(|w| w[0] == w[1]),
+        "counters at any threads and W"
+    );
 }
 
 #[test]
@@ -270,8 +309,15 @@ fn every_class_of_part_that_is_not_counted_has_its_code_with_the_count_and_the_f
     );
     // The partition: every part of an instance with power data is counted or in one class.
     let c = &r.plan.counted;
-    assert_eq!(c.total(), c.counted() + c.folds.iter().map(|f| f.count).sum::<u64>());
-    assert_eq!(c.folds[0].first, vec![7], "u_reg, as a position of the instances");
+    assert_eq!(
+        c.total(),
+        c.counted() + c.folds.iter().map(|f| f.count).sum::<u64>()
+    );
+    assert_eq!(
+        c.folds[0].first,
+        vec![7],
+        "u_reg, as a position of the instances"
+    );
 }
 
 #[test]
@@ -319,8 +365,12 @@ fn a_clock_pin_on_no_net_a_gate_that_is_not_followed_and_an_unpaired_input_have_
          sky130_fd_sc_hd__dfxtp_1 a_reg (.CLK(cg), .D(d), .Q(q));\nendmodule\n",
         &libs,
     );
-    let r = run_with(&snap, &vcd(&[("en", &[1, 0, 1]), ("a", &[0, 1, 1]), ("n", &[0, 1, 0])]), |_| {})
-        .unwrap();
+    let r = run_with(
+        &snap,
+        &vcd(&[("en", &[1, 0, 1]), ("a", &[0, 1, 1]), ("n", &[0, 1, 0])]),
+        |_| {},
+    )
+    .unwrap();
     let d = diags(&snap, &r);
     // The gate's enable `unk` is no signal of the trace, so the gate is not followed: its gated
     // clock has no pulse and the part that reads its state is a latch part; the flop behind it
@@ -401,12 +451,19 @@ fn a_buffer_of_the_library_on_the_clock_counts_the_pulse_of_its_output_pin() {
          sky130_fd_sc_hd__clkbuf_4 bc (.A(clk), .X(cb));\n\
          sky130_fd_sc_hd__dfxtp_1 a_reg (.CLK(cb), .D(d), .Q(q));\nendmodule\n",
     );
-    let r = run_with(&snap, &vcd(&[("d", &[0, 1, 0, 1, 1]), ("a", &[0, 1, 1, 0, 1])]), |_| {})
-        .unwrap();
+    let r = run_with(
+        &snap,
+        &vcd(&[("d", &[0, 1, 0, 1, 1]), ("a", &[0, 1, 1, 0, 1])]),
+        |_| {},
+    )
+    .unwrap();
     let nl = Netlist::new(&snap.design).unwrap();
     let c = counts_of(&r, &nl, "bc");
     let x = pin(nl.master(0), "X");
     // Four pulsing cycles of five: an edge pair at the output, caused by A, in each.
     assert_eq!(get(&c, x, Item::Changes), 4);
-    assert!(c.iter().all(|(k, _)| matches!(k, PartKind::Pulse(_))), "{c:?}");
+    assert!(
+        c.iter().all(|(k, _)| matches!(k, PartKind::Pulse(_))),
+        "{c:?}"
+    );
 }

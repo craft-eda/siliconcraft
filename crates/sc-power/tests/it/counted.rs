@@ -116,7 +116,11 @@ fn an_output_change_is_shared_over_the_decisive_pins_and_counted_for_the_groups_
         .filter(|x| matches!(x.0, Item::Event { .. }))
         .map(|x| x.1)
         .sum();
-    assert_eq!(total, 3 * SPLIT, "three transitions of one event each: {c:?}");
+    assert_eq!(
+        total,
+        3 * SPLIT,
+        "three transitions of one event each: {c:?}"
+    );
     assert_eq!(count(&c, Item::Unmatched), 0);
     // The energy was shared in cycles 1 and 2, of the three output changes.
     assert_eq!(count(&c, Item::Multi), 2);
@@ -189,7 +193,11 @@ fn a_group_without_condition_applies_when_no_conditional_group_of_the_pin_does()
     assert_eq!(count(&c, ev(1, Some(a), true)), 0);
     assert_eq!(count(&c, ev(1, Some(a), false)), SPLIT / 2);
     assert_eq!(count(&c, ev(0, Some(a), false)), 0);
-    assert_eq!(count(&c, Item::Unmatched), 1, "the rise of cycle 3, whose decisive pin is B");
+    assert_eq!(
+        count(&c, Item::Unmatched),
+        1,
+        "the rise of cycle 3, whose decisive pin is B"
+    );
 }
 
 #[test]
@@ -395,17 +403,33 @@ fn a_decisive_pin_with_no_group_takes_its_share_and_the_change_is_unmatched_when
     // 1: B1 0 -> 1 with A1 = 0: X rises, B1 is the only changed pin: decisive, no group.
     let c = counts(
         p,
-        &[(a1, &[false, false]), (a2, &[true, true]), (b1, &[false, true])],
+        &[
+            (a1, &[false, false]),
+            (a2, &[true, true]),
+            (b1, &[false, true]),
+        ],
         2,
     );
-    assert_eq!(count(&c, Item::Unmatched), 1, "the decisive pin has no group: {c:?}");
-    assert_eq!(count(&c, ev(0, Some(a1), true)), 0, "A1 did not change and gets no share");
+    assert_eq!(
+        count(&c, Item::Unmatched),
+        1,
+        "the decisive pin has no group: {c:?}"
+    );
+    assert_eq!(
+        count(&c, ev(0, Some(a1), true)),
+        0,
+        "A1 did not change and gets no share"
+    );
     // A1 falls and B1 falls together while A2 is 1: X falls (1 -> 0); each alone changes nothing
     // at the new values? A1 alone: B1 is 0 now, so flipping A1 changes X: A1 is decisive; B1 alone
     // with A1 = 0 does too: both decisive, A1 takes half, B1 has no group.
     let c = counts(
         p,
-        &[(a1, &[true, false]), (a2, &[true, true]), (b1, &[true, false])],
+        &[
+            (a1, &[true, false]),
+            (a2, &[true, true]),
+            (b1, &[true, false]),
+        ],
         2,
     );
     assert_eq!(count(&c, ev(0, Some(a1), false)), SPLIT / 2);
@@ -414,7 +438,8 @@ fn a_decisive_pin_with_no_group_takes_its_share_and_the_change_is_unmatched_when
 }
 
 #[test]
-fn an_output_change_shared_over_more_than_twelve_pins_of_the_function_and_the_related_pins_is_skipped_as_too_large() {
+fn an_output_change_shared_over_more_than_twelve_pins_of_the_function_and_the_related_pins_is_skipped_as_too_large()
+ {
     let mut m = master("sky130_fd_sc_hd__nand2_1");
     let y = pin(&m, "Y");
     let template = m.pins[usize::from(pin(&m, "A"))].clone();
@@ -436,7 +461,12 @@ fn an_output_change_shared_over_more_than_twelve_pins_of_the_function_and_the_re
     // The two pins of the function and ten related pins are twelve pins, shared exactly: the
     // part exists.
     m.pins[usize::from(y)].internal = vec![group(&related[..10], None)];
-    assert!(cell_parts(&m).parts.iter().any(|p| p.kind == PartKind::Pin(y)));
+    assert!(
+        cell_parts(&m)
+            .parts
+            .iter()
+            .any(|p| p.kind == PartKind::Pin(y))
+    );
 }
 
 #[test]
@@ -481,7 +511,9 @@ fn hashed(seed: u64, v: Var, t: usize) -> bool {
         Var::State => 1000,
         Var::Tick(i) => 2000 + u64::from(i),
     };
-    let mut z = seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let mut z = seed
+        ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
     (z ^ (z >> 31)) & 4 != 0
 }
@@ -501,7 +533,10 @@ fn prev_is_pushed_down_to_the_variables_and_the_merged_program_equals_its_parts(
         for d in cp.parts.iter().map(|p| &p.dag).chain([&prog.dag]) {
             for op in &d.ops {
                 if let Op::Prev(r) = op {
-                    assert!(matches!(r.node(), Node::Var(_)) && !r.inv(), "{cell}: {op:?}");
+                    assert!(
+                        matches!(r.node(), Node::Var(_)) && !r.inv(),
+                        "{cell}: {op:?}"
+                    );
                 }
             }
         }
@@ -529,8 +564,7 @@ fn prev_is_pushed_down_to_the_variables_and_the_merged_program_equals_its_parts(
             }
         }
         assert!(
-            prog.dag.ops.len()
-                <= cp.parts.iter().map(|p| p.dag.ops.len()).sum::<usize>(),
+            prog.dag.ops.len() <= cp.parts.iter().map(|p| p.dag.ops.len()).sum::<usize>(),
             "{cell}: the merge shares what the parts share"
         );
     }
@@ -549,10 +583,11 @@ fn the_cycle_before_a_gate_of_variables_is_the_gate_of_the_cycles_before() {
     let d = b.finish(&[p]);
     let prevs = d.ops.iter().filter(|o| matches!(o, Op::Prev(_))).count();
     assert_eq!(prevs, 2, "one for each variable, none for the and");
-    assert!(d
-        .ops
-        .iter()
-        .all(|o| !matches!(o, Op::Prev(r) if !matches!(r.node(), Node::Var(_)))));
+    assert!(
+        d.ops
+            .iter()
+            .all(|o| !matches!(o, Op::Prev(r) if !matches!(r.node(), Node::Var(_))))
+    );
     // The values: cycle `t` of the output is the and of the variables in cycle `t - 1`.
     let a = [true, true, false, true, false];
     let c = [false, true, true, true, false];
@@ -592,14 +627,22 @@ fn a_flop_clocked_on_the_falling_edge_or_with_a_second_clock_is_skipped_with_the
         cp.parts.iter().map(|p| p.kind).collect::<Vec<_>>()
     );
     for p in [clk, q] {
-        assert!(cp.skipped.contains(&(PartKind::Pin(p), Skip::Clock)), "{:?}", cp.skipped);
+        assert!(
+            cp.skipped.contains(&(PartKind::Pin(p), Skip::Clock)),
+            "{:?}",
+            cp.skipped
+        );
     }
     // A second clock (the slave clock of a two-stage flop).
     let mut m2 = master("sky130_fd_sc_hd__dfxtp_1");
     m2.pins[usize::from(q)].internal = vec![group(&[clk], None)];
     m2.seq.as_mut().unwrap().clocked_on_also = Some(lit(clk, false));
     assert!(!sc_power::counted::plain_rising_clock(&m2));
-    assert!(cell_parts(&m2).skipped.contains(&(PartKind::Pin(q), Skip::Clock)));
+    assert!(
+        cell_parts(&m2)
+            .skipped
+            .contains(&(PartKind::Pin(q), Skip::Clock))
+    );
 }
 
 #[test]
@@ -626,12 +669,23 @@ fn the_key_names_the_cell_and_the_layout_of_its_parts() {
     let mut long = all.clone();
     long.push(0);
     assert!(cp.split(mask, &long).is_none(), "one count too many");
-    assert!(cp.split(mask | 1 << 40, &all).is_none(), "a part the cell has not");
+    assert!(
+        cp.split(mask | 1 << 40, &all).is_none(),
+        "a part the cell has not"
+    );
 }
 
 #[test]
 fn the_buffers_and_inverters_of_the_library_have_pulse_parts_for_their_output_pins() {
-    for cell in ["buf_1", "buf_4", "clkbuf_4", "clkbuf_16", "inv_1", "clkinv_4", "clkdlybuf4s50_1"] {
+    for cell in [
+        "buf_1",
+        "buf_4",
+        "clkbuf_4",
+        "clkbuf_16",
+        "inv_1",
+        "clkinv_4",
+        "clkdlybuf4s50_1",
+    ] {
         let m = master(&format!("sky130_fd_sc_hd__{cell}"));
         let a = pin(&m, "A");
         assert_eq!(sc_power::counted::pulse_input(&m), Some(a), "{cell}");

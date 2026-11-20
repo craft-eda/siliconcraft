@@ -521,6 +521,7 @@ fn bit_at(row: &[u64], t: usize) -> bool {
     clippy::too_many_lines,
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
     reason = "one comparison in order: the layout, the pulses, the parts, the classes, the stored form and the power"
 )]
 fn counts_check(
@@ -547,7 +548,9 @@ fn counts_check(
     let mut layouts: HashMap<usize, Layout> = HashMap::new();
     let mut list_diff = Diff::default();
     for &lc in &lcs {
-        let m = nl.libs.master(LibCellId::new(u32::try_from(lc).unwrap_or(0)));
+        let m = nl
+            .libs
+            .master(LibCellId::new(u32::try_from(lc).unwrap_or(0)));
         let mine = layout(m);
         let theirs = &rep.plan.cell_parts[lc];
         let same = mine.parts.len() == theirs.parts.len()
@@ -557,18 +560,14 @@ fn counts_check(
                 .zip(&theirs.parts)
                 .all(|(a, b)| a.0 == b.kind && a.1 == b.items)
             && mine.skipped.len() == theirs.skipped.len()
-            && mine
-                .skipped
-                .iter()
-                .zip(&theirs.skipped)
-                .all(|(a, b)| {
-                    a.0 == b.0
-                        && matches!(
-                            (a.1, b.1),
-                            (Why::Inout, sc_power::counted::Skip::Inout)
-                                | (Why::Clock, sc_power::counted::Skip::Clock)
-                        )
-                });
+            && mine.skipped.iter().zip(&theirs.skipped).all(|(a, b)| {
+                a.0 == b.0
+                    && matches!(
+                        (a.1, b.1),
+                        (Why::Inout, sc_power::counted::Skip::Inout)
+                            | (Why::Clock, sc_power::counted::Skip::Clock)
+                    )
+            });
         if !same {
             list_diff.add(m.name.clone());
         }
@@ -696,9 +695,8 @@ fn counts_check(
             simulated: &simulated,
             pulse: &pulse_of,
             matched_flop: flop_matched.contains(&k),
-            gate_followed: gate_enable(m).is_some_and(|(o, _)| {
-                net[usize::from(o)].is_some_and(&pulse_of)
-            }),
+            gate_followed: gate_enable(m)
+                .is_some_and(|(o, _)| net[usize::from(o)].is_some_and(pulse_of)),
         };
         let mask = by_inst.get(&k).map_or(0, |&j| cp.mask[j]);
         let mut cell: Option<Cell<'_>> = None;
@@ -709,14 +707,20 @@ fn counts_check(
             match st {
                 0 => {
                     if !counted {
-                        class_diff.add(format!("{} part {kind:?}: counted by the check, not by the replay", nl.inst_name(ku)));
+                        class_diff.add(format!(
+                            "{} part {kind:?}: counted by the check, not by the replay",
+                            nl.inst_name(ku)
+                        ));
                         continue;
                     }
                 }
                 u8::MAX => {
                     scalar_other += 1;
                     if counted {
-                        class_diff.add(format!("{} part {kind:?}: of the other kind, counted by the replay", nl.inst_name(ku)));
+                        class_diff.add(format!(
+                            "{} part {kind:?}: of the other kind, counted by the replay",
+                            nl.inst_name(ku)
+                        ));
                     }
                     continue;
                 }
@@ -731,13 +735,21 @@ fn counts_check(
             let c = cell.get_or_insert_with(|| {
                 let pins: Vec<Option<Vec<bool>>> = nl.pins(ku).iter().map(|&x| values(x)).collect();
                 let state = state_pin(m).and_then(|(pi, inv)| {
-                    pins[pi].as_ref().map(|v| v.iter().map(|&b| b != inv).collect())
+                    pins[pi]
+                        .as_ref()
+                        .map(|v| v.iter().map(|&b| b != inv).collect())
                 });
                 let tk: Vec<Option<Vec<bool>>> = net
                     .iter()
                     .map(|x| x.and_then(|x| ticks.get(&x)).map(|t| (**t).clone()))
                     .collect();
-                let mut c = Cell { m, pins, state, ticks: tk, n };
+                let mut c = Cell {
+                    m,
+                    pins,
+                    state,
+                    ticks: tk,
+                    n,
+                };
                 if gate_enable(m).is_some() {
                     c.state = c.gate_state();
                 }
@@ -870,9 +882,18 @@ fn counts_check(
         ("counts differ", &differ),
         ("counted part with no gate-level value", &missing),
         ("pin with no gate-level net", &no_gate),
-        ("net whose pulse differs from the gate-level trace", &tick_bad),
-        ("net whose pulse row of the replay has other cycles than the check's", &tick_count),
-        ("net that carries a pulse in only one of the two searches", &pulse_set),
+        (
+            "net whose pulse differs from the gate-level trace",
+            &tick_bad,
+        ),
+        (
+            "net whose pulse row of the replay has other cycles than the check's",
+            &tick_count,
+        ),
+        (
+            "net that carries a pulse in only one of the two searches",
+            &pulse_set,
+        ),
         ("part whose class differs", &class_diff),
     ] {
         if d.n > 0 {

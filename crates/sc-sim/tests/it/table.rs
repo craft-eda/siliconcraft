@@ -23,7 +23,7 @@ fn shape(rng: &mut Rng, width: usize, layers: usize) -> Shape {
             let tt = (rng.below(5) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xdead_beef;
             let base = l * width;
             let fan = (0..k)
-                .map(|_| (base + rng.below(width) as usize, rng.below(2) == 1))
+                .map(|_| (base + rng.below(width), rng.below(2) == 1))
                 .collect();
             tables.push((tt, fan));
         }
@@ -90,7 +90,11 @@ fn same_values(width: usize, layers: usize, seed: u64) {
     p.evaluate(&mut vp);
     b.evaluate(&mut vb);
     for i in 0..n {
-        assert_eq!(vp.row(i), vb.row(b.slot(ids[i])), "node {i} of {width}x{layers}");
+        assert_eq!(
+            vp.row(i),
+            vb.row(b.slot(ids[i])),
+            "node {i} of {width}x{layers}"
+        );
     }
 }
 
@@ -120,7 +124,14 @@ fn equal_tables_share_one_program() {
         .iter()
         .map(|(tt, f)| {
             let k = f.len();
-            (if k == 6 { *tt } else { *tt & ((1u64 << (1 << k)) - 1) }, k)
+            (
+                if k == 6 {
+                    *tt
+                } else {
+                    *tt & ((1u64 << (1 << k)) - 1)
+                },
+                k,
+            )
         })
         .collect();
     keys.sort_unstable();

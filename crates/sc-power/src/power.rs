@@ -453,6 +453,27 @@ fn leak_of(m: &Master, rw: &Rewrite) -> Leak {
     }
 }
 
+/// A group without a condition applies when none of its peers holds (the rule of the counts,
+/// `crate::counted::default_peers`): its rows are those where no peer's condition holds. A group
+/// with no peer keeps no rows (it applies in every state).
+fn default_group_rows(arcs: &[InternalPowerArc], vars: usize, whens: &mut [Option<Rows>]) {
+    let peers = default_peers(arcs);
+    for (g, ps) in peers.iter().enumerate() {
+        if ps.is_empty() || whens[g].is_some() {
+            continue;
+        }
+        let rows: Rows = (0..1_usize << vars)
+            .map(|row| {
+                u8::from(
+                    ps.iter()
+                        .all(|&h| whens[h].as_ref().is_none_or(|w| w[row] == 0)),
+                )
+            })
+            .collect();
+        whens[g] = Some(rows);
+    }
+}
+
 fn pin_rec(m: &Master, pin: usize, rw: &Rewrite) -> PinRec {
     let arcs: &[InternalPowerArc] = &m.pins[pin].internal;
     let mut rec = PinRec {
@@ -503,25 +524,8 @@ fn pin_rec(m: &Master, pin: usize, rw: &Rewrite) -> PinRec {
             .map(|t| t.as_ref().map(|t| rw.rows(t, &vars)))
             .collect();
     }
-    // A group without a condition applies when none of its peers holds (the rule of the counts,
-    // `crate::counted::default_peers`).
     if !rec.big {
-        let peers = default_peers(arcs);
-        for (g, ps) in peers.iter().enumerate() {
-            if ps.is_empty() || rec.whens[g].is_some() {
-                continue;
-            }
-            let n = 1_usize << vars.len();
-            let rows: Rows = (0..n)
-                .map(|row| {
-                    u8::from(
-                        ps.iter()
-                            .all(|&h| rec.whens[h].as_ref().is_none_or(|w| w[row] == 0)),
-                    )
-                })
-                .collect();
-            rec.whens[g] = Some(rows);
-        }
+        default_group_rows(arcs, vars.len(), &mut rec.whens);
     }
     for a in arcs {
         for &r in &a.related {
@@ -898,7 +902,7 @@ impl Shared<'_> {
         let mut uncovered = false;
         // A supply pin with no holding group takes its share of the value of the uncovered
         // states.
-        let share = l.rest.unwrap_or(0.0) / l.rails.max(1) as f64;
+        let share = l.rest.unwrap_or(0.0) / f64::from(u32::try_from(l.rails.max(1)).unwrap_or(1));
         for ((&x, &v), &u) in w.iter().zip(&l.value).zip(&l.unc) {
             uncovered |= u > 0;
             total += x * (v + f64::from(u) * share);
@@ -1304,7 +1308,10 @@ impl Shared<'_> {
                     total += n as f64 * value;
                 }
                 CountItem::Uncovered(_) if n > 0 => match rec.leak.rest {
-                    Some(r) => total += n as f64 * r / rec.leak.rails.max(1) as f64,
+                    Some(r) => {
+                        total += n as f64 * r
+                            / f64::from(u32::try_from(rec.leak.rails.max(1)).unwrap_or(1));
+                    }
                     None => bump(&mut counts.no_leakage),
                 },
                 _ => {}

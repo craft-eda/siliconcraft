@@ -131,7 +131,10 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
     };
     // The clock has a period of 10 ns in the trace: 2 toggles per period.
     let clk = line("clk");
-    assert!((clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12, "{clk:?}");
+    assert!(
+        (clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12,
+        "{clk:?}"
+    );
     for (n, ones) in [("a", 3.0), ("n1", 3.0), ("n2", 3.0)] {
         let l = line(n);
         assert!(
@@ -289,7 +292,10 @@ fn a_trace_at_another_period_than_the_constraints_warns_with_both_periods_and_th
         .unwrap()
         .split('\t')
         .collect();
-    assert!((clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12, "{clk:?}");
+    assert!(
+        (clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12,
+        "{clk:?}"
+    );
 }
 
 /// The counts of an instance the design does not have are a warning with the name, and the
@@ -312,7 +318,10 @@ fn counts_of_a_replay_for_a_vanished_instance_are_a_warning_and_the_used_counts_
             && used.ends_with("the other parts take the probability model"),
         "{used}"
     );
-    assert!(note(&mut ctx, "PWR0106").is_none(), "no instance is missing");
+    assert!(
+        note(&mut ctx, "PWR0106").is_none(),
+        "no instance is missing"
+    );
     // The same annotation with counts for an instance the design does not have.
     let snap = ctx.db.snapshot();
     let nets = DesignNets::of_source(&snap.design, SourceKind::Replay).unwrap();

@@ -177,7 +177,8 @@ pub fn pulse_input(m: &Master) -> Option<u16> {
         if p.direction == PinDirection::Output {
             match &p.function {
                 Some(Function::TruthTable { vars, bits })
-                    if vars.as_slice() == [FnVar::Pin(a)] && matches!(bits & 0b11, 0b01 | 0b10) => {}
+                    if vars.as_slice() == [FnVar::Pin(a)] && matches!(bits & 0b11, 0b01 | 0b10) => {
+                }
                 _ => return None,
             }
             outs += 1;
@@ -248,6 +249,10 @@ fn conditional(m: &Master, g: usize) -> bool {
 
 /// The list of the parts of `m` and of the counts of each, from the groups of the cell.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the leakage part, the pin parts and the pulse parts of one cell, in order"
+)]
 pub fn layout(m: &Master) -> Layout {
     let mut out = Layout {
         parts: Vec::new(),
@@ -469,9 +474,7 @@ pub struct Known<'a> {
 #[must_use]
 pub fn status(m: &Master, kind: PartKind, k: &Known<'_>) -> u8 {
     let pulse = pulse_input(m);
-    let on_pulse = pulse.is_some_and(|a| {
-        k.net[usize::from(a)].is_some_and(|n| (k.pulse)(n))
-    });
+    let on_pulse = pulse.is_some_and(|a| k.net[usize::from(a)].is_some_and(|n| (k.pulse)(n)));
     match kind {
         PartKind::Pulse(_) if !on_pulse => return u8::MAX,
         PartKind::Pin(_) if on_pulse => return u8::MAX,
@@ -528,10 +531,7 @@ impl Cell<'_> {
     }
 
     fn tick(&self, i: u16, t: usize) -> bool {
-        t > 0
-            && self.ticks[usize::from(i)]
-                .as_ref()
-                .is_some_and(|v| v[t])
+        t > 0 && self.ticks[usize::from(i)].as_ref().is_some_and(|v| v[t])
     }
 
     /// The value of the variable `v` in cycle `t`, with the pin `flip` complemented.
@@ -637,7 +637,11 @@ impl Cell<'_> {
                     .is_some_and(|f| self.eval(f, t, Some(r)) != now)
             })
             .collect();
-        if sensitive.is_empty() { changed } else { sensitive }
+        if sensitive.is_empty() {
+            changed
+        } else {
+            sensitive
+        }
     }
 
     /// Whether an asynchronous clear or preset holds in cycle `t` or in the cycle before.
@@ -716,7 +720,11 @@ impl Cell<'_> {
             };
         };
         if pulse_part {
-            return if Some(r) == pulse_in && holds { SPLIT } else { 0 };
+            return if Some(r) == pulse_in && holds {
+                SPLIT
+            } else {
+                0
+            };
         }
         if gate_out == Some(idx) {
             let clock = self
@@ -745,11 +753,7 @@ impl Cell<'_> {
 
     /// Whether some group applies to the change of output `p` in cycle `t`.
     fn covered(&self, p: usize, pulse_part: bool, t: usize) -> bool {
-        let rise = if pulse_part {
-            true
-        } else {
-            self.out(p, t)
-        };
+        let rise = if pulse_part { true } else { self.out(p, t) };
         let any = |rise: bool| {
             self.m.pins[p].internal.iter().enumerate().any(|(g, a)| {
                 if a.related.is_empty() {
@@ -859,7 +863,8 @@ impl Cell<'_> {
 
 /// Whether the related pins of two groups share a pin, or both have none.
 fn peer_related(a: &InternalPowerArc, o: &InternalPowerArc) -> bool {
-    (a.related.is_empty() && o.related.is_empty()) || a.related.iter().any(|r| o.related.contains(r))
+    (a.related.is_empty() && o.related.is_empty())
+        || a.related.iter().any(|r| o.related.contains(r))
 }
 
 /// The first related clock pin of output `p` (in pin order) that pulses in cycle `t`.
@@ -914,13 +919,13 @@ pub fn pulses(
                     continue;
                 };
                 for (i, p) in m.pins.iter().enumerate() {
-                    if p.direction == PinDirection::Output && !supply(m, i) {
-                        if let Some(o) = pins[i]
-                            && !tick.contains_key(&o)
-                        {
-                            tick.insert(o, t.clone());
-                            grew = true;
-                        }
+                    if p.direction == PinDirection::Output
+                        && !supply(m, i)
+                        && let Some(o) = pins[i]
+                        && !tick.contains_key(&o)
+                    {
+                        tick.insert(o, t.clone());
+                        grew = true;
                     }
                 }
             } else if let Some((out, en)) = gate_enable(m).as_ref().map(|(o, e)| (*o, e)) {
@@ -1002,12 +1007,21 @@ mod tests {
                     .zip(&theirs.parts)
                     .all(|(a, b)| a.0 == b.kind && a.1 == b.items)
                 && mine.skipped.len() == theirs.skipped.len()
-                && mine.skipped.iter().zip(&theirs.skipped).all(|(a, b)| a.0 == b.0);
+                && mine
+                    .skipped
+                    .iter()
+                    .zip(&theirs.skipped)
+                    .all(|(a, b)| a.0 == b.0);
             if !same {
                 bad.push(name);
             }
         }
-        assert!(bad.is_empty(), "{} cells differ: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+        assert!(
+            bad.is_empty(),
+            "{} cells differ: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(8)]
+        );
     }
 
     /// A deterministic bit for (what, pin, cycle).
@@ -1028,8 +1042,33 @@ mod tests {
         let mut checked = 0usize;
         for (name, m) in masters() {
             let short = name.trim_start_matches("sky130_fd_sc_hd__");
-            if !["nand2_1", "nand3_1", "a21o_1", "a22oi_1", "mux2_1", "xor2_1", "xnor2_1", "or4_1", "maj3_1", "buf_1", "clkbuf_4", "inv_1", "clkinv_2", "dfxtp_1", "dfrtp_1", "dfxbp_1", "sdfxtp_1", "dfbbp_1", "dlclkp_1", "sdlclkp_1", "ha_1", "fa_1", "mux4_1", "a2111o_1"]
-                .contains(&short)
+            if ![
+                "nand2_1",
+                "nand3_1",
+                "a21o_1",
+                "a22oi_1",
+                "mux2_1",
+                "xor2_1",
+                "xnor2_1",
+                "or4_1",
+                "maj3_1",
+                "buf_1",
+                "clkbuf_4",
+                "inv_1",
+                "clkinv_2",
+                "dfxtp_1",
+                "dfrtp_1",
+                "dfxbp_1",
+                "sdfxtp_1",
+                "dfbbp_1",
+                "dlclkp_1",
+                "sdlclkp_1",
+                "ha_1",
+                "fa_1",
+                "mux4_1",
+                "a2111o_1",
+            ]
+            .contains(&short)
             {
                 continue;
             }

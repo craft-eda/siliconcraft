@@ -140,9 +140,10 @@ pub fn memory_bound(s: &Sizing, words: u64) -> u64 {
             s.sampled
                 .saturating_mul(SAMPLER_BIT_BYTES + SAMPLER_WORD_BYTES * words),
         )
-        .saturating_add(s.threads.saturating_mul(
-            SAMPLER_THREAD_BYTES + 8 * words * (s.max_ops + 1),
-        ))
+        .saturating_add(
+            s.threads
+                .saturating_mul(SAMPLER_THREAD_BYTES + 8 * words * (s.max_ops + 1)),
+        )
 }
 
 /// The samples at X, Z or with no value, and what they took.
@@ -289,7 +290,7 @@ impl Replay {
                      decisive pins; the first cells: {}",
                     c.multi,
                     c.changes,
-                    100.0 * c.multi as f64 / c.changes.max(1) as f64,
+                    100.0 * share(c.multi, c.changes),
                     names(&c.multi_first)
                 ),
             ));
@@ -371,6 +372,15 @@ impl Replay {
             _ => Ok(None),
         }
     }
+}
+
+/// `part` over `whole` as a number from 0 to 1 (0 when there is no whole).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts of changes are far below 2^52"
+)]
+fn share(part: u64, whole: u64) -> f64 {
+    part as f64 / whole.max(1) as f64
 }
 
 /// The check of `min_simulated_share` itself.

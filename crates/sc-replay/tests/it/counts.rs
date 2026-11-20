@@ -5,6 +5,8 @@
     clippy::unwrap_used,
     clippy::needless_range_loop,
     clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
     reason = "test code"
 )]
 
@@ -212,7 +214,11 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
         let c = r.cell_counts(&nl).unwrap();
         let (_, _, words_all) = c.raw();
         let ic = InstCounts::of(words_all).unwrap();
-        assert_eq!(ic.key, parts.key(CELL), "the key of the cell and its layout");
+        assert_eq!(
+            ic.key,
+            parts.key(CELL),
+            "the key of the cell and its layout"
+        );
         assert_eq!(ic.mask, 0b111, "all three parts are counted");
         let mut got = Vec::new();
         for (pi, v) in parts.split(ic.mask, ic.counts).unwrap() {
@@ -242,7 +248,10 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
         .find(|p| p.kind == PartKind::Pin(yi))
         .unwrap();
     let hand = |item| expected(item, ypart.kind, yi, ai, &a, &b);
-    assert_eq!((rep.multi, rep.changes), (hand(Item::Multi), hand(Item::Changes)));
+    assert_eq!(
+        (rep.multi, rep.changes),
+        (hand(Item::Multi), hand(Item::Changes))
+    );
     assert!(rep.multi > 5, "{}", rep.multi);
     assert_eq!(rep.unmatched, 0);
     let m = crate::common::message(&crate::common::diags(&snap, &r), "RPL0055");
@@ -260,5 +269,5 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
     // The counts are no nodes of the graph: the same graph with and without them.
     let nocounts = run_with(&snap, &text, |p| p.counts = false).unwrap();
     assert_eq!(nocounts.plan.graph.len(), r.plan.graph.len());
-    assert!(nocounts.plan.counted.inst.is_empty());
+    assert_eq!(nocounts.plan.counted.inst.len(), 0);
 }

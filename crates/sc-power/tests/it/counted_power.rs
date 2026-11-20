@@ -296,14 +296,11 @@ fn counts_made_for_another_cell_or_layout_are_stale_and_the_instance_takes_the_p
     };
     let good = [3 * SPLIT, 2 * SPLIT, 0, 5, 0];
     // Another number of counts than the part has items.
-    let m = note(counts(
-        &libs,
-        INV_CELL,
-        &snap,
-        (10, 50.0, 1),
-        &good[..4],
-    ));
-    assert!(m.starts_with("1 instances have counts made for another library cell"), "{m}");
+    let m = note(counts(&libs, INV_CELL, &snap, (10, 50.0, 1), &good[..4]));
+    assert!(
+        m.starts_with("1 instances have counts made for another library cell"),
+        "{m}"
+    );
     // The mask names a part the cell does not have.
     note(counts(&libs, INV_CELL, &snap, (10, 50.0, 0b11), &good));
     // The key of another cell with the same number of counts: a buffer's key, same words.
@@ -398,7 +395,13 @@ fn the_model_and_the_counts_read_the_default_group_alike() {
         &snap,
         &[("a", 2.0, 0.5), ("b", 0.0, 0.5)],
         // Items: the rise and fall of group 0, then of group 1, unmatched, changes, multi.
-        counts(&libs, cell, &snap, (8, 8.0, 1), &[each, each, each, each, 0, 16, 0]),
+        counts(
+            &libs,
+            cell,
+            &snap,
+            (8, 8.0, 1),
+            &[each, each, each, each, 0, 16, 0],
+        ),
     );
     let (pm, pc) = (
         of(&model.0, inst(&snap, "u")).internal_nw,
@@ -412,7 +415,10 @@ fn the_model_and_the_counts_read_the_default_group_alike() {
     let (e0, e1) = (4.0_f64, 1.0_f64);
     let both = (0.5 * e0 + 1.0 * e1) / 1.5;
     let one = 0.5 * e0 + 0.5 * e1;
-    assert!((both - one).abs() > 0.1, "the two readings differ in this library");
+    assert!(
+        (both - one).abs() > 0.1,
+        "the two readings differ in this library"
+    );
 }
 
 /// A supply pin with no holding group takes its share of the value of the states no group covers
@@ -423,20 +429,23 @@ fn an_uncovered_supply_pin_takes_its_share_of_the_cell_value_in_both_paths() {
     let cell = "sky130_fd_sc_hd__inv_1";
     let libs = lib_with(&|lib| {
         let a = FnVar::Pin(pin_ix(lib, cell, "A"));
-        let (vpwr, vgnd) = (
-            pin_ix(lib, cell, "VPWR"),
-            pin_ix(lib, cell, "VGND"),
-        );
+        let (vpwr, vgnd) = (pin_ix(lib, cell, "VPWR"), pin_ix(lib, cell, "VGND"));
         let m = master(lib, cell);
         m.leakage_nw = Some(8.0);
         m.leakage_states = vec![
             LeakageState {
-                when: Function::TruthTable { vars: vec![a], bits: 0b10 },
+                when: Function::TruthTable {
+                    vars: vec![a],
+                    bits: 0b10,
+                },
                 value_nw: 10.0,
                 pg_pin: Some(vpwr),
             },
             LeakageState {
-                when: Function::TruthTable { vars: vec![a], bits: 0b01 },
+                when: Function::TruthTable {
+                    vars: vec![a],
+                    bits: 0b01,
+                },
                 value_nw: 20.0,
                 pg_pin: Some(vgnd),
             },
@@ -496,7 +505,10 @@ fn a_sequential_arc_takes_the_slew_of_the_rising_clock_edge_for_both_output_edge
         &[("d", 1.0, 0.5)],
         counts(&libs, cell, &snap, (10, 50.0, 1), &words),
     );
-    let load = t.driven_load(SC, t.vertex("u/Q").unwrap()).unwrap().unwrap();
+    let load = t
+        .driven_load(SC, t.vertex("u/Q").unwrap())
+        .unwrap()
+        .unwrap();
     let u = of(&rep, inst(&snap, "u"));
     // With the slew of the rising edge (200 ps) for all five events, not 400 ps for the falls.
     let energy = |slew: f64| 10.0 + 0.02 * slew + 1.5 * load;

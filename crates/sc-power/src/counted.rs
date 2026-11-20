@@ -646,8 +646,7 @@ impl Part {
         let outs = self.dag.simulate(cycles, var);
         let mut n = vec![0_u64; self.items.len()];
         for (o, t) in outs.iter().zip(&self.terms) {
-            n[usize::from(t.item)] +=
-                u64::from(t.weight) * o.iter().filter(|&&b| b).count() as u64;
+            n[usize::from(t.item)] += u64::from(t.weight) * o.iter().filter(|&&b| b).count() as u64;
         }
         n
     }
@@ -1098,8 +1097,16 @@ fn output_part(
     } else if gate {
         let t = b.var(Var::Tick(idx));
         (rise, fall, toggle) = (t, t, t);
-        let clock = m.seq.as_ref().and_then(|s| s.clock_gate.as_ref()).map(|g| g.clock);
-        cause.extend(rel.iter().filter(|&&r| Some(r) == clock).map(|&r| (r, Ref::TRUE)));
+        let clock = m
+            .seq
+            .as_ref()
+            .and_then(|s| s.clock_gate.as_ref())
+            .map(|g| g.clock);
+        cause.extend(
+            rel.iter()
+                .filter(|&&r| Some(r) == clock)
+                .map(|&r| (r, Ref::TRUE)),
+        );
     } else {
         let before = b.prev(out);
         rise = b.and(out, before.not());

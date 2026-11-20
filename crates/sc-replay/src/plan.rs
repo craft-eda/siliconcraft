@@ -82,6 +82,14 @@ pub const NET_BYTES: u64 = 100;
 /// order, the slot and the scatter of the slots per node, with the sources of the nodes.
 pub const NODE_BYTES: u64 = 96;
 
+/// The marker of a gated clock net in the node of its tick row: `GATE | instance`, numbered once
+/// the gates are listed.
+const GATE: u32 = 1 << 31;
+
+/// The status of a part of the other kind of an instance (a pulse part off a pulse net, a pin
+/// part of a buffer on one): it is no part of the instance.
+const OTHER: u8 = u8::MAX;
+
 /// The bytes the plan holds per part of every instance of a cell with power data: its status.
 pub const PART_BYTES: u64 = 5;
 
@@ -282,7 +290,9 @@ impl PartClass {
                 "reads the state of a latch or of a clock gate whose enable is not followed"
             }
             PartClass::Pin => "reads a pin on no net or on a net that is not simulated",
-            PartClass::Clock => "reads a clock pin whose net carries no pulse, or has no plain rising clock",
+            PartClass::Clock => {
+                "reads a clock pin whose net carries no pulse, or has no plain rising clock"
+            }
             PartClass::NoClock => "reads a clock pin that is on no net",
             PartClass::TooLarge => "is larger than the counts read",
             PartClass::Inout => "is an inout pin",
@@ -1100,7 +1110,6 @@ impl Plan {
         // whose enable is simulated, found by rounds of one hop (a net has one driver, so it is
         // found once). `pulse[n]` is the round, `pulse_id[n]` the node of its tick row (for the
         // output of a clock gate `GATE | instance`, numbered below).
-        const GATE: u32 = 1 << 31;
         let gate_ok = |k: usize| -> bool {
             let c = cell(k);
             let Some((_, d)) = c.gate.as_ref() else {
@@ -1179,7 +1188,6 @@ impl Plan {
 
         // The counts: a part is counted when everything it reads is known. A buffer or inverter
         // on a pulse net has its pulse parts, any other instance its pin parts.
-        const OTHER: u8 = u8::MAX;
         let pulse_inst = |k: usize| {
             cell(k)
                 .parts
@@ -1250,9 +1258,11 @@ impl Plan {
         let n_c = counted.len();
         let programs: Vec<Program> = map_range(cells.len(), |i| cells[i].parts.program());
         let keys: Vec<u64> = map_range(cells.len(), |i| {
-            cells[i]
-                .parts
-                .key(&nl.libs.master(LibCellId::new(u32::try_from(i).unwrap_or(0))).name)
+            cells[i].parts.key(
+                &nl.libs
+                    .master(LibCellId::new(u32::try_from(i).unwrap_or(0)))
+                    .name,
+            )
         });
         let prog_of = |k: usize| &programs[nl.insts[k].lc.index()];
         let items_of = |k: usize, mask: u64| -> usize {
@@ -1296,8 +1306,7 @@ impl Plan {
                 nl.net_name(fnets[i as usize] as usize)
             )));
         }
-        let calc_of_net =
-            |n: usize| func(n).and_then(|(k, o)| o.calc.as_ref().map(|c| (k, c)));
+        let calc_of_net = |n: usize| func(n).and_then(|(k, o)| o.calc.as_ref().map(|c| (k, c)));
         let fbase = row_offsets(fnets.len(), |i| {
             calc_of_net(fnets[i] as usize).map_or(0, |(_, c)| u32::try_from(c.size()).unwrap_or(0))
         })
@@ -1367,7 +1376,10 @@ impl Plan {
                 }
             }
         };
-        let level_of = |id: u32| lvl.get(id as usize).map_or(0, |l| l.load(Ordering::Relaxed));
+        let level_of = |id: u32| {
+            lvl.get(id as usize)
+                .map_or(0, |l| l.load(Ordering::Relaxed))
+        };
         let do_net = |n: usize| {
             let (Some((k, calc)), i) = (calc_of_net(n), fpos[n]) else {
                 return;
@@ -1497,9 +1509,12 @@ impl Plan {
                         let edges: Vec<Edge> = vs.iter().map(|&v| slot_edge(var(v))).collect();
                         Spec::table(*tt, &edges)
                     }
-                    Calc::Ops(d) => {
-                        spec_of(d.ops[c - base], &|r| node_id(r, d, base, &var), &slot_of, &missing)
-                    }
+                    Calc::Ops(d) => spec_of(
+                        d.ops[c - base],
+                        &|r| node_id(r, d, base, &var),
+                        &slot_of,
+                        &missing,
+                    ),
                 };
             }
             let j = tbase[..gates.len()].partition_point(|&b| b as usize <= c - off_t) - 1;
@@ -1513,7 +1528,12 @@ impl Plan {
             };
             let local = c - base;
             if local < d.ops.len() {
-                return spec_of(d.ops[local], &|r| node_id(r, d, base, &var), &slot_of, &missing);
+                return spec_of(
+                    d.ops[local],
+                    &|r| node_id(r, d, base, &var),
+                    &slot_of,
+                    &missing,
+                );
             }
             let en = d.outs[0];
             if local == d.ops.len() {
@@ -1562,7 +1582,11 @@ impl Plan {
                 let k = counted[j] as usize;
                 for (r, &v) in row.iter_mut().zip(&prog_of(k).dag.vars) {
                     let id = var_id(k, v);
-                    *r = if id == NONE { zero } else { slot_of[id as usize] };
+                    *r = if id == NONE {
+                        zero
+                    } else {
+                        slot_of[id as usize]
+                    };
                 }
             },
         )
@@ -1595,7 +1619,11 @@ impl Plan {
             n
         });
         let other_kind = par_count(n_inst, |k| {
-            pstat.row(k).iter().filter(|&&st| st == OTHER).count() as u64
+            pstat
+                .row(k)
+                .iter()
+                .map(|&st| u64::from(st == OTHER))
+                .sum::<u64>()
         });
         let counted_plan = CellPlan {
             mask: map_range(n_c, |j| mask_of(counted[j] as usize)),
@@ -1784,7 +1812,10 @@ mod tests {
             three_state: false,
         };
         assert!(f.ready(&|_| true));
-        assert!(!f.ready(&|p| p != 1), "pin 1 is on a net that is not simulated");
+        assert!(
+            !f.ready(&|p| p != 1),
+            "pin 1 is on a net that is not simulated"
+        );
         assert!(!f.ready(&|_| false));
         let t = OutFn {
             three_state: true,
@@ -1798,11 +1829,24 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         let missing = AtomicBool::new(false);
         // A node that is none, and a node past the slots: both are no slot.
-        let e = spec_of(Op::And(Ref::FALSE, Ref::TRUE), &|r| if r == Ref::FALSE { 0 } else { NONE }, &[7, 8], &missing);
+        let e = spec_of(
+            Op::And(Ref::FALSE, Ref::TRUE),
+            &|r| if r == Ref::FALSE { 0 } else { NONE },
+            &[7, 8],
+            &missing,
+        );
         assert!(matches!(e, Spec::And(..)));
-        assert!(missing.load(Ordering::Relaxed), "the missing slot is recorded");
+        assert!(
+            missing.load(Ordering::Relaxed),
+            "the missing slot is recorded"
+        );
         let ok = AtomicBool::new(false);
-        let _ = spec_of(Op::And(Ref::FALSE, Ref::TRUE), &|r| u32::from(r == Ref::TRUE), &[7, 8], &ok);
+        let _ = spec_of(
+            Op::And(Ref::FALSE, Ref::TRUE),
+            &|r| u32::from(r == Ref::TRUE),
+            &[7, 8],
+            &ok,
+        );
         assert!(!ok.load(Ordering::Relaxed), "slots that exist are no fault");
     }
 }

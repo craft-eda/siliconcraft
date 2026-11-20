@@ -18,6 +18,11 @@
 //! threads times the largest program times `W` words. Work: the operations of the programs once
 //! per block, in cache; nothing grows with the number of cycles.
 
+#![allow(
+    clippy::needless_range_loop,
+    reason = "the words of two or three rows are combined by index, as in the kernel"
+)]
+
 use sc_kernel::{TASK_COST, cost_ranges_by, csr_by_rows, for_ranges_mut, map_range};
 use sc_power::annotation::CellRows;
 use sc_power::counted::{CellCounts, Item, Node, Op, Program, Ref};
@@ -101,7 +106,10 @@ impl Counters {
             let base = cp.cnt_off[ranges[t].start] as usize;
             for j in ranges[t].clone() {
                 let lc = cp.lc[j] as usize;
-                let (from, to) = (cp.cnt_off[j] as usize - base, cp.cnt_off[j + 1] as usize - base);
+                let (from, to) = (
+                    cp.cnt_off[j] as usize - base,
+                    cp.cnt_off[j + 1] as usize - base,
+                );
                 let slots = &cp.slots[cp.slot_off[j] as usize..cp.slot_off[j + 1] as usize];
                 run(
                     &plan.programs[lc],
