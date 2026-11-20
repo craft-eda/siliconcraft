@@ -1,0 +1,4 @@
+subject = "fix(bench): the corpus flow keeps the placement engine defaults"
+date = "2026-11-21"
+text = "The corpus flow no longer sets place.global.pin_density and place.global.lambda0_scale 0.01: both global placements run with the registry defaults again. The placement of every corpus design changes back; with the two settings ibex.minimal and cv32e40p.default ran over their detailed-route budgets."
+stages = ["placement", "routing"]

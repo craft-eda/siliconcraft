@@ -315,6 +315,8 @@ Tests: `crates/sc-place/tests/it/routability.rs` (the ratio rule and its per-pas
 
   The whole corpus flow (`bench corpus pnr`, sky130, 8 threads, the earlier routability rule on, `route.detailed.iterations = 0`), both knobs off and `lambda0_scale` 1 against both set: `cvfpu.full` HPWL after detailed placement 6885 to 6026 mm, routed wire 9456e6 to 8453e6 DBU, global route overflow 167997 to 43140 um (45384 to 4909 GCell-layers), GCells at 0.8 or more 0.607 to 0.472 and at 1 or more 0.158 to 0.021, cv of the cells per tile 0.65 to 0.58, violations at row 0 816948 to 460441; `ibex.minimal` HPWL 504.2e6 to 451.9e6 DBU, wire 742e6 to 698e6, global route overflow 0 in both, violations at row 0 9888 and 10278.
 
+  The corpus flow does not set either knob: with both set, the detailed route of `ibex.minimal` and `cv32e40p.default` (the repair at its defaults, 8 threads) ran over the route budgets measured on the placement without them (4658 s CPU against 4657 s, and 13932 s against 13931 s), and `cvfpu.full` is not routable with or without them.
+
   Tests: `crates/sc-place/tests/it/pin_density.rs` (the rule written out independently and compared, off keeps the true size, the cap and the floor, the fillers and the charge take the grown area, the routability ratios are relative to the grown size (fails if `inflate` reads the true size), the over-capacity note) and `pin_density_run_reports_a_note`, `lambda0_scale_scales_the_first_penalty_factor` and `gamma_scale_changes_the_run` in `global.rs`.
 
 ## Revisit when
