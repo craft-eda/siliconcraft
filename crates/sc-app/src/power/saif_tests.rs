@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::timing::tests::{events, run, session_of, standard};
 
-const NETLIST: &str = "module top (clk, a, d, q, y);
+pub(super) const NETLIST: &str = "module top (clk, a, d, q, y);
   input clk;
   input a;
   input [1:0] d;
@@ -84,13 +84,13 @@ fn full_saif() -> String {
     s
 }
 
-fn write(dir: &std::path::Path, name: &str, text: &str) -> String {
+pub(super) fn write(dir: &std::path::Path, name: &str, text: &str) -> String {
     let p = dir.join(name);
     std::fs::write(&p, text).unwrap();
     p.display().to_string()
 }
 
-fn start(dir: &std::path::Path) -> (crate::registry::Registry, sc_kernel::Ctx) {
+pub(super) fn start(dir: &std::path::Path) -> (crate::registry::Registry, sc_kernel::Ctx) {
     let reg = standard();
     let v = write(dir, "top.v", NETLIST);
     let sdc = write(dir, "top.sdc", SDC);
@@ -98,11 +98,11 @@ fn start(dir: &std::path::Path) -> (crate::registry::Registry, sc_kernel::Ctx) {
     (reg, ctx)
 }
 
-fn count(v: &Value) -> u64 {
+pub(super) fn count(v: &Value) -> u64 {
     v["count"].as_u64().unwrap()
 }
 
-fn names(v: &Value) -> Vec<&str> {
+pub(super) fn names(v: &Value) -> Vec<&str> {
     v["first"]
         .as_array()
         .unwrap()
@@ -229,6 +229,13 @@ fn every_entry_and_every_net_ends_in_one_class() {
     assert_eq!(metric("saif.matched.escape"), 2.0);
     assert_eq!(metric("saif.no_net"), 1.0);
     assert_eq!(metric("saif.nets.annotated"), 8.0);
+    // A SAIF file has no signal of an uncounted kind and no time with no value: no metric for
+    // them.
+    assert!(
+        metrics
+            .iter()
+            .all(|(m, _)| m != "saif.uncounted_kind" && m != "saif.unobserved")
+    );
     // The list has a line for each of the 19 entries and 13 nets.
     let text = std::fs::read_to_string(&list).unwrap();
     let lines: Vec<&str> = text.lines().collect();
@@ -286,11 +293,11 @@ fn the_minimum_share_passes_or_fails_the_step() {
     );
     // The failed step stores nothing: power.report has no annotation.
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert!(out["saif"].is_null());
+    assert!(out["annotation"].is_null());
     assert_eq!(out["activity_share"]["annotated"], 0.0);
     run(&reg, "io.read_saif", &mut ctx, p(0.6)).unwrap();
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(out["saif"]["nets"], 8);
+    assert_eq!(out["annotation"]["nets"], 8);
     let e = run(&reg, "io.read_saif", &mut ctx, p(1.5)).unwrap_err();
     assert_eq!(e.code().as_str(), "PWR0052");
 }
@@ -404,9 +411,14 @@ fn annotated_nets_have_their_hand_values_and_the_others_propagate() {
     assert_eq!(row("n3")[3], "propagated");
     assert_eq!(row("d[0]")[3], "annotated");
     assert!((out["activity_share"]["annotated"].as_f64().unwrap() - 8.0 / 13.0).abs() < 1e-15);
-    assert!(out["saif"]["file"].as_str().unwrap().ends_with("full.saif"));
-    assert_eq!(out["saif"]["scope"], "tb/top");
-    assert_eq!(out["saif"]["nets"], 8);
+    assert!(
+        out["annotation"]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("full.saif")
+    );
+    assert_eq!(out["annotation"]["scope"], "tb/top");
+    assert_eq!(out["annotation"]["nets"], 8);
 }
 
 fn switching(out: &Value, inst: &str) -> f64 {
@@ -477,8 +489,8 @@ fn a_user_value_replaces_an_annotated_one_and_a_netlist_edit_is_counted() {
         dir.path(),
         &json!({"activity": [{"net": "n1", "density": 0.5, "prob": 0.5}]}),
     );
-    assert_eq!(out["saif"]["overridden"], 1);
-    assert_eq!(out["saif"]["nets"], 7);
+    assert_eq!(out["annotation"]["overridden"], 1);
+    assert_eq!(out["annotation"]["nets"], 7);
     assert!(nets.lines().any(|l| l == "n1\t0.5\t0.5\tuser"));
 }
 
@@ -505,7 +517,7 @@ fn whole_run(threads: usize) -> (Value, String, Value, String, Vec<String>) {
             json!({"per_instance": true, "nets_out": nets.display().to_string()}),
         )
         .unwrap();
-        pw["saif"].as_object_mut().unwrap().remove("file");
+        pw["annotation"].as_object_mut().unwrap().remove("file");
         let here = dir.path().display().to_string();
         let (diags, _) = events(&mut ctx);
         let notes = diags
@@ -563,7 +575,7 @@ fn the_annotation_survives_a_checkpoint() {
         let snap = db.snapshot();
         let a = snap
             .design
-            .ext::<sc_power::SaifAnnotation>(&sc_power::SAIF)
+            .ext::<sc_power::Annotation>(&sc_power::ACTIVITY)
             .unwrap();
         (
             a.file().to_owned(),
@@ -583,10 +595,10 @@ fn the_annotation_survives_a_checkpoint() {
 
 // ---- more netlists and helpers ----
 
-type Ctx = sc_kernel::Ctx;
-type Reg = crate::registry::Registry;
+pub(super) type Ctx = sc_kernel::Ctx;
+pub(super) type Reg = crate::registry::Registry;
 
-fn start_with(dir: &std::path::Path, verilog: &str, sdc: &str) -> (Reg, Ctx) {
+pub(super) fn start_with(dir: &std::path::Path, verilog: &str, sdc: &str) -> (Reg, Ctx) {
     let reg = standard();
     let v = write(dir, "n.v", verilog);
     let c = write(dir, "n.sdc", sdc);
@@ -611,14 +623,19 @@ fn read_saif(
 }
 
 /// The match of a file without the command, to look at its counts.
-fn match_of(ctx: &Ctx, dir: &std::path::Path, text: &str, scope: &str) -> sc_power::saif::Matched {
+fn match_of(
+    ctx: &Ctx,
+    dir: &std::path::Path,
+    text: &str,
+    scope: &str,
+) -> sc_power::annotation::Matched {
     let f = write(dir, "d.saif", text);
     let (saif, _) = sc_saif::read(text.as_bytes(), &f).unwrap();
-    sc_power::saif::annotate(&saif, scope, &f, &ctx.db.snapshot().design, true).unwrap()
+    sc_power::annotation::annotate_saif(&saif, scope, &f, &ctx.db.snapshot().design, true).unwrap()
 }
 
 /// The first diagnostic with `code`, as text.
-fn note(ctx: &mut Ctx, code: &str) -> Option<String> {
+pub(super) fn note(ctx: &mut Ctx, code: &str) -> Option<String> {
     let (d, _) = events(ctx);
     d.into_iter()
         .find(|d| d.code().as_str() == code)
@@ -626,7 +643,7 @@ fn note(ctx: &mut Ctx, code: &str) -> Option<String> {
 }
 
 /// A netlist with a module `blk` inside the top, a flop with an output pin that drives no net.
-const HIER: &str = "module blk (i, o);
+pub(super) const HIER: &str = "module blk (i, o);
   input i;
   output o;
   wire m;
@@ -644,7 +661,7 @@ module top (clk, a, q);
 endmodule
 ";
 
-const SIMPLE_SDC: &str = "set_units -time ns -capacitance pF
+pub(super) const SIMPLE_SDC: &str = "set_units -time ns -capacitance pF
 create_clock -name clk -period 1 -waveform {0 0.5} [get_ports clk]
 set_input_delay 0.2 -clock clk [get_ports a]
 set_output_delay 0.2 -clock clk [get_ports q]
@@ -829,7 +846,7 @@ fn two_annotated_nets_of_one_flat_net_with_different_values_are_a_warning() {
 fn higher_id(ctx: &Ctx, a: &str, b: &str) -> bool {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    let nets = sc_power::saif::DesignNets::of(d).unwrap();
+    let nets = sc_power::annotation::DesignNets::of(d).unwrap();
     let id = |name: &str| {
         let k = nets.names.iter().position(|n| n == name).unwrap();
         nets.nets[k].raw()
@@ -937,7 +954,7 @@ fn pins_of_cells_give_the_activity_of_the_net_they_drive() {
     );
     // The power of the annotated nets is the same as the same values on the nets.
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(pw["saif"]["nets"], 2);
+    assert_eq!(pw["annotation"]["nets"], 2);
 }
 
 #[test]
@@ -964,7 +981,7 @@ fn a_read_that_annotates_no_net_is_an_error_and_stores_nothing() {
         );
     }
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert!(out["saif"].is_null(), "nothing is stored");
+    assert!(out["annotation"].is_null(), "nothing is stored");
 }
 
 #[test]
@@ -1013,7 +1030,7 @@ fn the_first_usable_entry_wins_and_duplicates_with_equal_values_are_notes() {
         json!({"nets_out": dir.path().join("n.tsv").display().to_string()}),
     )
     .unwrap();
-    assert_eq!(pw["saif"]["nets"], 3);
+    assert_eq!(pw["annotation"]["nets"], 3);
     let t = std::fs::read_to_string(dir.path().join("n.tsv")).unwrap();
     assert!(t.lines().any(|l| l == "a\t0.06\t0.5\tannotated"), "{t}");
 }
@@ -1033,7 +1050,7 @@ const ESC_NETLIST: &str = "module esc (clk, a, y);
 endmodule
 ";
 
-const ESC_SDC: &str = "set_units -time ns -capacitance pF
+pub(super) const ESC_SDC: &str = "set_units -time ns -capacitance pF
 create_clock -name clk -period 1 -waveform {0 0.5} [get_ports clk]
 set_input_delay 0.2 -clock clk [get_ports a]
 set_output_delay 0.2 -clock clk [get_ports y]
@@ -1201,8 +1218,8 @@ fn a_netlist_edit_is_reported_and_the_vanished_nets_are_counted() {
     .unwrap();
     // Before an edit: the netlist is the one of the read.
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(pw["saif"]["stale"], 0);
-    assert_eq!(pw["saif"]["netlist_changed"], false);
+    assert_eq!(pw["annotation"]["stale"], 0);
+    assert_eq!(pw["annotation"]["netlist_changed"], false);
     let (d, _) = events(&mut ctx);
     assert!(
         d.iter()
@@ -1211,8 +1228,8 @@ fn a_netlist_edit_is_reported_and_the_vanished_nets_are_counted() {
     // An edit that keeps every name: the instance `u3` goes, the nets `n2` and `n3` stay.
     edit(&mut ctx, &["u3"], &[]);
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(pw["saif"]["stale"], 0);
-    assert_eq!(pw["saif"]["netlist_changed"], true);
+    assert_eq!(pw["annotation"]["stale"], 0);
+    assert_eq!(pw["annotation"]["netlist_changed"], true);
     let m = note(&mut ctx, "PWR0061").unwrap();
     assert!(
         m.contains(
@@ -1223,9 +1240,9 @@ fn a_netlist_edit_is_reported_and_the_vanished_nets_are_counted() {
     // An edit that removes a net with an annotation: `x[1]` (matched by the bus bit rule).
     edit(&mut ctx, &["ux1"], &["x[1]"]);
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(pw["saif"]["stale"], 1);
-    assert_eq!(pw["saif"]["netlist_changed"], true);
-    assert_eq!(pw["saif"]["nets"], 7);
+    assert_eq!(pw["annotation"]["stale"], 1);
+    assert_eq!(pw["annotation"]["netlist_changed"], true);
+    assert_eq!(pw["annotation"]["nets"], 7);
     let (d, _) = events(&mut ctx);
     let by = |c: &str| {
         d.iter()
@@ -1247,7 +1264,7 @@ fn a_netlist_edit_is_reported_and_the_vanished_nets_are_counted() {
 }
 
 /// Deletes the instances and then the nets of these names from the top module.
-fn edit(ctx: &mut Ctx, insts: &[&str], nets: &[&str]) {
+pub(super) fn edit(ctx: &mut Ctx, insts: &[&str], nets: &[&str]) {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let inst_ids: Vec<sc_core::id::InstId> = (0..d.insts.len())
@@ -1258,7 +1275,9 @@ fn edit(ctx: &mut Ctx, insts: &[&str], nets: &[&str]) {
         .map(sc_core::id::InstId::new)
         .collect();
     let net_ids: Vec<sc_core::id::NetId> = (0..d.nets.len())
-        .filter(|&i| sc_power::saif::net_name(d, i).is_some_and(|n| nets.contains(&n.as_str())))
+        .filter(|&i| {
+            sc_power::annotation::net_name(d, i).is_some_and(|n| nets.contains(&n.as_str()))
+        })
         .map(sc_core::id::NetId::new)
         .collect();
     assert_eq!((inst_ids.len(), net_ids.len()), (insts.len(), nets.len()));
@@ -1444,7 +1463,7 @@ fn a_name_that_an_assign_dropped_is_a_counted_entry_with_no_net() {
 }
 
 /// A flat netlist with a supply net `VDD` and a ground net `VSS` that only supply pins are on.
-const SUPPLY: &str = "module top (clk, a, q);
+pub(super) const SUPPLY: &str = "module top (clk, a, q);
   input clk;
   input a;
   output q;
@@ -1560,13 +1579,13 @@ fn pin_of(d: &sc_db::Design, inst: &str, port: &str) -> sc_core::id::PinId {
 
 fn net_of(d: &sc_db::Design, name: &str) -> sc_core::id::NetId {
     let i = (0..d.nets.len())
-        .find(|&i| sc_power::saif::net_name(d, i).as_deref() == Some(name))
+        .find(|&i| sc_power::annotation::net_name(d, i).as_deref() == Some(name))
         .unwrap();
     sc_core::id::NetId::new(i)
 }
 
 fn fingerprint_of(d: &sc_db::Design) -> String {
-    sc_power::saif::fingerprint(d, &sc_power::saif::DesignNets::of(d).unwrap())
+    sc_power::annotation::fingerprint(d, &sc_power::annotation::DesignNets::of(d).unwrap())
 }
 
 #[test]
@@ -1588,7 +1607,7 @@ fn the_fingerprint_does_not_depend_on_threads_and_survives_a_checkpoint() {
     let pw = sc_kernel::run_at(8, || run(&reg, "power.report", &mut ctx, json!({})))
         .unwrap()
         .unwrap();
-    assert_eq!(pw["saif"]["netlist_changed"], false);
+    assert_eq!(pw["annotation"]["netlist_changed"], false);
     let d = ctx.db.snapshot().design;
     let one = sc_kernel::run_at(1, || fingerprint_of(&d)).unwrap();
     let eight = sc_kernel::run_at(8, || fingerprint_of(&d)).unwrap();
@@ -1610,10 +1629,10 @@ fn the_fingerprint_does_not_depend_on_threads_and_survives_a_checkpoint() {
     let loaded = db.snapshot().design;
     assert_eq!(fingerprint_of(&loaded), one);
     let ann = loaded
-        .ext::<sc_power::SaifAnnotation>(&sc_power::SAIF)
+        .ext::<sc_power::Annotation>(&sc_power::ACTIVITY)
         .unwrap();
     assert_eq!(ann.fingerprint(), one);
-    let nets = sc_power::saif::DesignNets::of(&loaded).unwrap();
+    let nets = sc_power::annotation::DesignNets::of(&loaded).unwrap();
     assert!(ann.apply(&loaded, &nets).changed.is_none());
 }
 
@@ -1648,8 +1667,8 @@ fn a_moved_pin_and_a_swapped_master_change_the_fingerprint_with_every_count_the_
     assert_ne!(moved, before);
     drop(snap);
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(pw["saif"]["netlist_changed"], true);
-    assert_eq!(pw["saif"]["stale"], 0);
+    assert_eq!(pw["annotation"]["netlist_changed"], true);
+    assert_eq!(pw["annotation"]["stale"], 0);
     let m = note(&mut ctx, "PWR0061").unwrap();
     assert!(
         m.contains(
@@ -1686,7 +1705,7 @@ fn a_moved_pin_and_a_swapped_master_change_the_fingerprint_with_every_count_the_
     let _ = t.commit("swap");
     assert_ne!(fingerprint_of(&ctx.db.snapshot().design), before);
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert_eq!(pw["saif"]["netlist_changed"], true);
+    assert_eq!(pw["annotation"]["netlist_changed"], true);
 }
 
 #[test]

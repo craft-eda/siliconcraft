@@ -11,7 +11,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
 use sc_core::id::NetId;
 use sc_kernel::Ctx;
-use sc_power::{Activity, ActivitySource, Group, InstPower, PowerKnobs, SAIF, SaifAnnotation};
+use sc_power::{ACTIVITY, Activity, ActivitySource, Annotation, Group, InstPower, PowerKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,10 @@ const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta", "power"];
 mod saif_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wave_code_tests;
+#[cfg(test)]
+mod wave_tests;
 
 pub(crate) fn add_all(reg: &mut Registry) {
     reg.add(Box::new(ReportCmd));
@@ -143,22 +147,25 @@ pub struct SharesOut {
     pub uniform: f64,
     /// Nets that are constants (tie cells, case analysis, logic of them).
     pub constant: f64,
-    /// Nets whose activity a SAIF file gave (`io.read_saif`).
+    /// Nets whose activity a SAIF file or a waveform gave (`io.read_saif`, `io.read_waveform`).
     pub annotated: f64,
 }
 
-/// The SAIF annotation `power.report` used.
+/// The activity annotation `power.report` used.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SaifUsed {
-    /// The SAIF file the activity was read from.
+pub struct AnnotationUsed {
+    /// The kind of source: `saif` or `waveform`.
+    pub kind: String,
+    /// The file the activity was read from.
     pub file: String,
-    /// The instance path of the file that is the top of the netlist.
+    /// The scope of the file that is the top of the netlist.
     pub scope: String,
     /// The nets that took their activity from the file.
     pub nets: u64,
     /// The names of the annotation that are not nets of the design any more.
     pub stale: u64,
-    /// True when the netlist is not the one `io.read_saif` read the file against (`PWR0061`).
+    /// True when the netlist is not the one the read matched the file against (`PWR0061`,
+    /// `PWR0095`).
     pub netlist_changed: bool,
     /// The annotated nets whose activity `activity` replaced.
     pub overridden: u64,
@@ -182,13 +189,13 @@ pub struct ScenarioOut {
 pub struct ReportOut {
     /// The share of nets by the source of their activity. It does not depend on the scenario.
     pub activity_share: SharesOut,
-    /// The SAIF annotation used, when `io.read_saif` stored one.
-    pub saif: Option<SaifUsed>,
+    /// The activity annotation used, when `io.read_saif` or `io.read_waveform` stored one.
+    pub annotation: Option<AnnotationUsed>,
     /// One entry per scenario reported, in scenario order.
     pub scenarios: Vec<ScenarioOut>,
 }
 
-use sc_power::saif::{DesignNets, net_name};
+use sc_power::annotation::{DesignNets, net_name};
 
 /// Writes the activity of every net of the top module to `path`.
 ///
@@ -233,29 +240,30 @@ fn write_nets(
     })
 }
 
-/// The activity of the nets from the SAIF annotation of the design, with the values of `user`
+/// The activity of the nets from the annotation of the design (SAIF or waveform), with the values of `user`
 /// replacing it. The notes name the file and what did not fit.
 fn annotated_nets(
     ctx: &mut Ctx,
     user: BTreeMap<NetId, Activity>,
-) -> Result<(BTreeMap<NetId, Activity>, Option<SaifUsed>), Diagnostic> {
+) -> Result<(BTreeMap<NetId, Activity>, Option<AnnotationUsed>), Diagnostic> {
     let snap = ctx.db.snapshot();
-    let Some(ann) = snap.design.ext::<SaifAnnotation>(&SAIF) else {
+    let Some(ann) = snap.design.ext::<Annotation>(&ACTIVITY) else {
         return Ok((user, None));
     };
-    let nets_of_design = DesignNets::of(&snap.design)?;
+    let nets_of_design = DesignNets::of_source(&snap.design, ann.kind())?;
     let applied = ann.apply(&snap.design, &nets_of_design);
-    if let Some(n) = sc_power::saif::changed_note(&applied, ann) {
+    if let Some(n) = sc_power::annotation::changed_note(&applied, ann) {
         ctx.env.emit(n);
     }
-    if let Some(n) = sc_power::saif::stale_note(&applied) {
+    if let Some(n) = sc_power::annotation::stale_note(&applied, ann.kind()) {
         ctx.env.emit(n);
     }
     let mut all = applied.nets;
     let overridden = user.keys().filter(|k| all.contains_key(k)).count() as u64;
     let nets = all.len() as u64 - overridden;
     all.extend(user);
-    let saif_used = SaifUsed {
+    let saif_used = AnnotationUsed {
+        kind: ann.kind().name().to_owned(),
         file: ann.file().to_owned(),
         scope: ann.scope().to_owned(),
         nets,
@@ -264,10 +272,14 @@ fn annotated_nets(
         overridden,
     };
     ctx.env.emit(Diagnostic::new(
-        sc_power::codes::SAIF_IN_USE,
+        sc_power::annotation::codes(ann.kind()).in_use.clone(),
         format!(
-            "the activity of {} nets is read from the SAIF file {} at the scope `{}` (annotated); {} of them are replaced by `activity`; the other nets take propagation from them",
-            saif_used.nets, saif_used.file, saif_used.scope, saif_used.overridden
+            "the activity of {} nets is read from the {} file {} at the scope `{}` (annotated); {} of them are replaced by `activity`; the other nets take propagation from them",
+            saif_used.nets,
+            ann.kind().label(),
+            saif_used.file,
+            saif_used.scope,
+            saif_used.overridden
         ),
     ));
     Ok((all, Some(saif_used)))
@@ -329,8 +341,8 @@ impl Command<Ctx> for ReportCmd {
         .with_description(
             "Computes the power of the committed design for each scenario (`timing.scenarios`) or for the one `scenario` names (an unknown name is `APP1441`). The result is the leakage, internal and switching power in nW of five groups (`clock network`, `registers`, `combinational`, `macros`, `I/O`) and their sum, and with `per_instance` the same for every instance of a library cell.\n\n\
             The activity of every net comes from the input defaults (`power.input_activity`, `power.input_duty`), the clocks of the constraints, the propagation through the cell functions under independent inputs, and the values in `activity`, which replace what the propagation gives (a net the design does not have is `PWR0010`, a net given twice `PWR0028`, a value out of range `PWR0009`). `uniform` gives every net the same density and probability and propagates nothing (`PWR0029`; a bad value is `PWR0030`). `nets_out` writes the activity of every net to a file. `activity_share` gives the share of nets of each source: default, clock, propagated, user, uniform, constant and annotated. The notes of the activity and of the power name what was assumed, with counts (`PWR0001` to `PWR0029`). The metrics `power.<group>.<part>_nw` and `power.total.<part>_nw` (`clock_network`, `registers`, `combinational`, `macros`, `io`; `leakage`, `internal`, `switching`, `total`) are those of the first scenario reported.\n\n\
-            When `io.read_saif` stored an annotation, the nets it matched take their measured activity (source `annotated`; the output `saif` names the file and the scope, `PWR0050`) and the other nets take propagation from them. An annotated net keeps its measured values also when it is a net of a clock: the annotation is a measurement and takes the place of the rule of the clock; a clock source whose measured density differs from `2 / period` of its clock by more than 10 percent is `PWR0062`. Two annotated nets that are one flat net and have different values are `PWR0063`. Values in `activity` replace annotated ones. Names of the annotation that are not nets of the design any more are `PWR0049`, and a netlist that is not the one of the read (a name, a connection or the master of an instance changed) is `PWR0061`.\n\n\
-            A supply net (a supply pin of a library cell on it and no signal pin, such as the `VDD` and `VSS` that a flow adds) is a constant with density 0 and no switching power, source `constant` (`PWR0065`); a value of `activity` or of a SAIF file on it wins.\n\n\
+            When `io.read_saif` or `io.read_waveform` stored an annotation, the nets it matched take their measured activity (source `annotated`; the output `annotation` names the kind, the file and the scope, `PWR0050` for a SAIF file and `PWR0096` for a waveform) and the other nets take propagation from them. An annotated net keeps its measured values also when it is a net of a clock: the annotation is a measurement and takes the place of the rule of the clock; a clock source whose measured density differs from `2 / period` of its clock by more than 10 percent is `PWR0062` (`PWR0097` for a waveform). Two annotated nets that are one flat net and have different values are `PWR0063`. Values in `activity` replace annotated ones. Names of the annotation that are not nets of the design any more are `PWR0049` (`PWR0094`), and a netlist that is not the one of the read (a name, a connection or the master of an instance changed) is `PWR0061` (`PWR0095`).\n\n\
+            A supply net (a supply pin of a library cell on it and no signal pin, such as the `VDD` and `VSS` that a flow adds) is a constant with density 0 and no switching power, source `constant` (`PWR0065`); a value of `activity` or of an annotation on it wins.\n\n\
             The supply voltage is `nom_voltage` of the library; a library without it is `PWR0017`. The command builds the timer from the committed design, ignores `timing.buffered`, and changes nothing.",
         )
         .with_examples(const { &[
@@ -364,9 +376,9 @@ params = { per_instance = false }
         ]})
         .with_see_also(&["timing.report", "timing.scenarios"])
         .with_diagnostics(&[
-            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "PWR0058", "PWR0061", "PWR0062", "PWR0063", "PWR0065", "APP1441", "APP1440",
+            "PWR0001", "PWR0009", "PWR0010", "PWR0017", "PWR0018", "PWR0025", "PWR0028", "PWR0029", "PWR0049", "PWR0050", "PWR0058", "PWR0061", "PWR0062", "PWR0063", "PWR0065", "PWR0091", "PWR0094", "PWR0095", "PWR0096", "PWR0097", "APP1441", "APP1440",
         ])
-        .with_plain_strings(&["scenario", "nets_out", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance", "saif.file", "saif.scope"])
+        .with_plain_strings(&["scenario", "nets_out", "activity[].net", "scenarios[].groups[].group", "scenarios[].scenario", "scenarios[].instances[].instance", "annotation.kind", "annotation.file", "annotation.scope"])
         .with_phases(&["build", "update", "power"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
@@ -482,7 +494,7 @@ params = { per_instance = false }
                 constant: share[5],
                 annotated: share[6],
             },
-            saif,
+            annotation: saif,
             scenarios,
         })
     }

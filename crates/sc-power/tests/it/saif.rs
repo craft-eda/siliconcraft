@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use sc_core::id::InstId;
-use sc_power::saif::{DesignNets, fingerprint};
+use sc_power::annotation::{DesignNets, fingerprint};
 
 use crate::common;
 

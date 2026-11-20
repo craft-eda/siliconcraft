@@ -24,6 +24,14 @@ pub const WAV0108: Code = Code::warning("WAV0108");
 pub const WAV0109: Code = Code::warning("WAV0109");
 /// Event variables not counted.
 pub const WAV0110: Code = Code::warning("WAV0110");
+/// True for the codes that count the variables of a kind the activity does not count
+/// ([`WAV0108`], [`WAV0109`], [`WAV0110`]).
+#[must_use]
+pub fn is_uncounted_kind(code: &Code) -> bool {
+    [&WAV0108, &WAV0109, &WAV0110]
+        .iter()
+        .any(|c| c.as_str() == code.as_str())
+}
 /// Value outside 0, 1, X and Z counted as X.
 pub const WAV0111: Code = Code::warning("WAV0111");
 /// Vector range missing or not matching its width.

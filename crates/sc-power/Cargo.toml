@@ -17,6 +17,7 @@ sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
 sc-saif = { path = "../sc-saif" }
 sc-timing = { path = "../sc-timing" }
+sc-wave = { path = "../sc-wave" }
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }

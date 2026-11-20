@@ -5409,6 +5409,7 @@ dependencies = [
  "sc-testdata",
  "sc-timing",
  "sc-verilog",
+ "sc-wave",
 ]
 
 [[package]]

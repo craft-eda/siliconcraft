@@ -75,7 +75,7 @@
 //!   design only. It runs over the pins of module instances, not over every pin: 8 to 12 ms for
 //!   2000 module instances in a design of 204001 nets, and one `find` for each net costs less
 //!   than 1 ms.
-//! - [`SaifAnnotation::apply`], run by `power.report`: the copy of the row names, 4 to 7 ms; the
+//! - [`Annotation::apply`], run by `power.report`: the copy of the row names, 4 to 7 ms; the
 //!   flags of the rows that a net took, 1 ms; the bulk build of the map from the sorted pairs,
 //!   14 to 16 ms; the list of the names that no net has, below 1 ms; and the loop that
 //!   collects the nets in [`DesignNets::of`], 9 to 25 ms. About 30 to 50 ms of 0.21 to 0.23 s
@@ -91,18 +91,77 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::{DpRegionId, InstId, NetId, PinId};
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::library::PinDirection;
 use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef, MasterRef};
-use sc_saif::{Activity as SaifActivity, Content, EntryKind, Instance, Kind, Saif, names};
+use sc_saif::{EntryKind, Instance, names};
 
 use crate::activity::{Activity, ActivitySource};
-use crate::codes::{
-    SAIF_CHANGED, SAIF_LOW_SHARE, SAIF_NO_DURATION, SAIF_NONE_ANNOTATED, SAIF_NOT_BACKWARD,
-    SAIF_SCOPE_EMPTY, SAIF_SHARE_LOW, SAIF_SHARED_MODULE, SAIF_STALE,
-};
+use crate::codes::SAIF_SHARED_MODULE;
+
+mod saif;
+mod wave;
+
+pub use saif::annotate_saif;
+pub use wave::{WaveMatched, Window, annotate_wave};
+
+/// Where the activity of a design comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    /// A backward SAIF file (`io.read_saif`).
+    Saif,
+    /// A VCD or FST file of a simulation (`io.read_waveform`).
+    Waveform,
+}
+
+impl SourceKind {
+    /// The name as the annotation stores it and the commands print it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            SourceKind::Saif => "saif",
+            SourceKind::Waveform => "waveform",
+        }
+    }
+
+    /// The name of the source in a message.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceKind::Saif => "SAIF",
+            SourceKind::Waveform => "waveform",
+        }
+    }
+
+    /// The command that reads this source.
+    #[must_use]
+    pub fn command(self) -> &'static str {
+        match self {
+            SourceKind::Saif => "io.read_saif",
+            SourceKind::Waveform => "io.read_waveform",
+        }
+    }
+
+    /// What one record of the source is, singular.
+    #[must_use]
+    pub fn entry(self) -> &'static str {
+        match self {
+            SourceKind::Saif => "entry",
+            SourceKind::Waveform => "signal bit",
+        }
+    }
+
+    /// What one record of the source is, plural.
+    #[must_use]
+    pub fn entries(self) -> &'static str {
+        match self {
+            SourceKind::Saif => "entries",
+            SourceKind::Waveform => "signal bits",
+        }
+    }
+}
 
 /// How many names a class keeps.
 pub const FIRST: usize = 5;
@@ -116,62 +175,67 @@ const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc
     SectionDoc { name, kind, doc }
 }
 
-/// The extension definition of [`SaifAnnotation`].
-pub static SAIF: ExtensionDef = ExtensionDef {
-    name: "saif",
-    about: "The activity of the nets read by `io.read_saif`: the file, the scope, the \
-            fingerprint of the netlist at the read, and for each annotated net its density, \
-            probability and glitch counts.",
+/// The extension definition of [`Annotation`].
+pub static ACTIVITY: ExtensionDef = ExtensionDef {
+    name: "activity",
+    about: "The activity of the nets read by `io.read_saif` or `io.read_waveform`: the kind of \
+            source, the file, the scope, the fingerprint of the netlist at the read, and for \
+            each annotated net its density, probability, glitch counts and excursions.",
     sections: &[
         sd(
-            "saif.density",
+            "activity.density",
             ElemKind::U64,
             "The transition density of each net row in toggles per ns, as the bits of an f64.",
         ),
         sd(
-            "saif.ig",
+            "activity.exc",
+            ElemKind::U64,
+            "The excursions through X or Z of each net row (0 when the source has none), as the bits of an f64.",
+        ),
+        sd(
+            "activity.ig",
             ElemKind::U64,
             "The inertial glitch count `IG` of each net row (0 when the entry has none), as the bits of an f64.",
         ),
         sd(
-            "saif.meta.bytes",
+            "activity.meta.bytes",
             ElemKind::U8,
-            "The text of the file name, the scope, the design name and the fingerprint of the netlist.",
+            "The text of the file name, the scope, the design name, the fingerprint of the netlist and the kind of source (`saif` or `waveform`).",
         ),
         sd(
-            "saif.meta.offsets",
+            "activity.meta.offsets",
             ElemKind::U64,
-            "The end of each of the four texts: the file, the scope, the design name, the fingerprint.",
+            "The end of each of the five texts: the file, the scope, the design name, the fingerprint, the kind of source.",
         ),
         sd(
-            "saif.meta_num",
+            "activity.meta_num",
             ElemKind::U64,
             "Three values: the duration in time units as the bits of an f64, the time unit in femtoseconds, and the number of nets of the design at the read.",
         ),
         sd(
-            "saif.nets.bytes",
+            "activity.nets.bytes",
             ElemKind::U8,
             "The text of the net names, the hierarchical `name` or `name[bit]`.",
         ),
         sd(
-            "saif.nets.offsets",
+            "activity.nets.offsets",
             ElemKind::U64,
             "The end of the name of each net row.",
         ),
         sd(
-            "saif.prob",
+            "activity.prob",
             ElemKind::U64,
             "The probability of 1 of each net row, as the bits of an f64.",
         ),
         sd(
-            "saif.tg",
+            "activity.tg",
             ElemKind::U64,
             "The transport glitch count `TG` of each net row (0 when the entry has none), as the bits of an f64.",
         ),
         sd(
-            "saif.txz",
+            "activity.txz",
             ElemKind::U64,
-            "The time at X or Z of each net row (0 when none), as the bits of an f64.",
+            "The time at X or Z of each net row (0 when none), as the bits of an f64. A waveform row also holds the time with no value (before the first value, or with the dump off).",
         ),
     ],
     load,
@@ -190,8 +254,10 @@ pub struct Row {
     pub ig: f64,
     /// `TG`, 0 when the entry has none.
     pub tg: f64,
-    /// `TX` plus `TZ`, in time units of the file.
+    /// `TX` plus `TZ` (and the time before the first value or with the dump off, for a waveform), in time units of the file.
     pub txz: f64,
+    /// The excursions through X or Z that return to the value they left, 0 for a SAIF file.
+    pub exc: f64,
 }
 
 /// What a netlist edit left of the annotation.
@@ -203,12 +269,12 @@ pub struct Changed {
     pub nets_now: u64,
 }
 
-/// The activity of the nets read from a SAIF file, stored in the design under the extension
-/// `saif`. It names nets and keeps a fingerprint of the netlist at the read: a netlist edit
-/// does not touch it, [`SaifAnnotation::apply`] says that the netlist changed (`PWR0061`) and
+/// The activity of the nets read from a SAIF file or a waveform, stored in the design under the
+/// extension `activity`; a design holds one. It names nets and keeps a fingerprint of the netlist at the read: a netlist edit
+/// does not touch it, [`Annotation::apply`] says that the netlist changed (`PWR0061`) and
 /// counts the names that no net has any more (`PWR0049`).
 #[derive(Clone, Debug, Default)]
-pub struct SaifAnnotation {
+pub struct Annotation {
     meta: Column<Arc<str>>,
     num: Column<u64>,
     nets: Column<Arc<str>>,
@@ -217,13 +283,16 @@ pub struct SaifAnnotation {
     ig: Column<u64>,
     tg: Column<u64>,
     txz: Column<u64>,
+    exc: Column<u64>,
 }
 
-/// What a [`SaifAnnotation`] is made from.
+/// What a [`Annotation`] is made from.
 pub struct AnnotationSource<'a> {
+    /// The kind of source.
+    pub kind: SourceKind,
     /// The file the activity was read from.
     pub file: &'a str,
-    /// The instance path of the file that is the top of the netlist.
+    /// The scope of the file that is the top of the netlist.
     pub scope: &'a str,
     /// The design name of the header, empty when it has none.
     pub design: &'a str,
@@ -237,12 +306,18 @@ pub struct AnnotationSource<'a> {
     pub design_nets: u64,
 }
 
-impl SaifAnnotation {
+impl Annotation {
     /// The annotation of `rows` read from a file.
     #[must_use]
     pub fn new(src: &AnnotationSource<'_>, rows: &[Row]) -> Self {
         let mut s = Self::default();
-        for t in [src.file, src.scope, src.design, src.fingerprint] {
+        for t in [
+            src.file,
+            src.scope,
+            src.design,
+            src.fingerprint,
+            src.kind.name(),
+        ] {
             s.meta.push(Arc::from(t));
         }
         s.num.push(src.duration.to_bits());
@@ -258,6 +333,7 @@ impl SaifAnnotation {
             s.ig.push(r.ig.to_bits());
             s.tg.push(r.tg.to_bits());
             s.txz.push(r.txz.to_bits());
+            s.exc.push(r.exc.to_bits());
         }
         s
     }
@@ -290,6 +366,17 @@ impl SaifAnnotation {
         self.text(3)
     }
 
+    /// The kind of source the activity was read from.
+    #[must_use]
+    pub fn kind(&self) -> SourceKind {
+        if self.text(4) == SourceKind::Waveform.name() {
+            SourceKind::Waveform
+        } else {
+            // `load` refuses every other text, so this is the text `saif`.
+            SourceKind::Saif
+        }
+    }
+
     /// The number of nets of the design at the read.
     #[must_use]
     pub fn design_nets(&self) -> u64 {
@@ -319,7 +406,7 @@ impl SaifAnnotation {
     /// The row `i`.
     ///
     /// # Panics
-    /// When `i` is not below [`SaifAnnotation::len`].
+    /// When `i` is not below [`Annotation::len`].
     #[must_use]
     pub fn row(&self, i: u32) -> Row {
         let f = |c: &Column<u64>| f64::from_bits(*c.get(i));
@@ -330,6 +417,7 @@ impl SaifAnnotation {
             ig: f(&self.ig),
             tg: f(&self.tg),
             txz: f(&self.txz),
+            exc: f(&self.exc),
         }
     }
 
@@ -405,65 +493,74 @@ pub struct Applied {
 }
 
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
-    let s = SaifAnnotation {
-        meta: r.strings("saif.meta.offsets", "saif.meta.bytes")?,
-        num: r.column("saif.meta_num", Some::<u64>)?,
-        nets: r.strings("saif.nets.offsets", "saif.nets.bytes")?,
-        density: r.column("saif.density", |v: u64| {
+    let s = Annotation {
+        meta: r.strings("activity.meta.offsets", "activity.meta.bytes")?,
+        num: r.column("activity.meta_num", Some::<u64>)?,
+        nets: r.strings("activity.nets.offsets", "activity.nets.bytes")?,
+        density: r.column("activity.density", |v: u64| {
             let f = f64::from_bits(v);
             (f.is_finite() && f >= 0.0).then_some(v)
         })?,
-        prob: r.column("saif.prob", |v: u64| {
+        prob: r.column("activity.prob", |v: u64| {
             let f = f64::from_bits(v);
             (0.0..=1.0).contains(&f).then_some(v)
         })?,
-        ig: r.column("saif.ig", Some::<u64>)?,
-        tg: r.column("saif.tg", Some::<u64>)?,
-        txz: r.column("saif.txz", Some::<u64>)?,
+        ig: r.column("activity.ig", Some::<u64>)?,
+        tg: r.column("activity.tg", Some::<u64>)?,
+        txz: r.column("activity.txz", Some::<u64>)?,
+        exc: r.column("activity.exc", Some::<u64>)?,
     };
-    if s.meta.len() != 4 {
-        return Err(r.malformed("saif.meta.offsets", "not four texts"));
+    if s.meta.len() != 5 {
+        return Err(r.malformed("activity.meta.offsets", "not five texts"));
+    }
+    if ![SourceKind::Saif.name(), SourceKind::Waveform.name()].contains(&s.text(4)) {
+        return Err(r.malformed(
+            "activity.meta.offsets",
+            "the source kind is neither `saif` nor `waveform`",
+        ));
     }
     if s.num.len() != 3 {
-        return Err(r.malformed("saif.meta_num", "not three values"));
+        return Err(r.malformed("activity.meta_num", "not three values"));
     }
     r.same_len(&[
-        ("saif.nets.offsets", s.nets.len()),
-        ("saif.density", s.density.len()),
-        ("saif.prob", s.prob.len()),
-        ("saif.ig", s.ig.len()),
-        ("saif.tg", s.tg.len()),
-        ("saif.txz", s.txz.len()),
+        ("activity.nets.offsets", s.nets.len()),
+        ("activity.density", s.density.len()),
+        ("activity.prob", s.prob.len()),
+        ("activity.ig", s.ig.len()),
+        ("activity.tg", s.tg.len()),
+        ("activity.txz", s.txz.len()),
+        ("activity.exc", s.exc.len()),
     ])?;
     Ok(Arc::new(s))
 }
 
-impl Extension for SaifAnnotation {
+impl Extension for Annotation {
     fn def(&self) -> &'static ExtensionDef {
-        &SAIF
+        &ACTIVITY
     }
 
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let (meta_offsets, meta_bytes) =
-            RawSection::strings("saif.meta.offsets", "saif.meta.bytes", &self.meta)?;
+            RawSection::strings("activity.meta.offsets", "activity.meta.bytes", &self.meta)?;
         let (nets_offsets, nets_bytes) =
-            RawSection::strings("saif.nets.offsets", "saif.nets.bytes", &self.nets)?;
+            RawSection::strings("activity.nets.offsets", "activity.nets.bytes", &self.nets)?;
         Ok(vec![
-            RawSection::pod("saif.density", ElemKind::U64, &self.density),
-            RawSection::pod("saif.ig", ElemKind::U64, &self.ig),
+            RawSection::pod("activity.density", ElemKind::U64, &self.density),
+            RawSection::pod("activity.exc", ElemKind::U64, &self.exc),
+            RawSection::pod("activity.ig", ElemKind::U64, &self.ig),
             meta_bytes,
             meta_offsets,
-            RawSection::pod("saif.meta_num", ElemKind::U64, &self.num),
+            RawSection::pod("activity.meta_num", ElemKind::U64, &self.num),
             nets_bytes,
             nets_offsets,
-            RawSection::pod("saif.prob", ElemKind::U64, &self.prob),
-            RawSection::pod("saif.tg", ElemKind::U64, &self.tg),
-            RawSection::pod("saif.txz", ElemKind::U64, &self.txz),
+            RawSection::pod("activity.prob", ElemKind::U64, &self.prob),
+            RawSection::pod("activity.tg", ElemKind::U64, &self.tg),
+            RawSection::pod("activity.txz", ElemKind::U64, &self.txz),
         ])
     }
 
     fn content_eq(&self, other: &dyn Extension) -> bool {
-        other.downcast_ref::<SaifAnnotation>().is_some_and(|o| {
+        other.downcast_ref::<Annotation>().is_some_and(|o| {
             self.meta.iter().eq(o.meta.iter())
                 && self.num.iter().eq(o.num.iter())
                 && self.nets.iter().eq(o.nets.iter())
@@ -472,6 +569,7 @@ impl Extension for SaifAnnotation {
                 && self.ig.iter().eq(o.ig.iter())
                 && self.tg.iter().eq(o.tg.iter())
                 && self.txz.iter().eq(o.txz.iter())
+                && self.exc.iter().eq(o.exc.iter())
         })
     }
 
@@ -536,9 +634,21 @@ impl DesignNets {
     /// # Errors
     /// `PWR0058` when a module has more than one instance.
     pub fn of(d: &Design) -> Result<Self, Diagnostic> {
+        Self::of_source(d, SourceKind::Saif)
+    }
+
+    /// [`DesignNets::of`] for the match of a source of `kind`: the error has the code of that
+    /// source.
+    ///
+    /// # Errors
+    /// `PWR0058` (`PWR0091` for a waveform) when a module has more than one instance.
+    pub fn of_source(d: &Design, kind: SourceKind) -> Result<Self, Diagnostic> {
         let prefix = sc_db::hier::module_prefixes(d).map_err(|s| {
             Diagnostic::new(
-                SAIF_SHARED_MODULE,
+                match kind {
+                    SourceKind::Saif => SAIF_SHARED_MODULE,
+                    SourceKind::Waveform => crate::codes::WAVE_SHARED_MODULE,
+                },
                 format!(
                     "the module `{}` is instantiated more than once ({} instances beyond the \
                      first; the first of them is `{}`), so its nets have no one hierarchical \
@@ -871,11 +981,15 @@ pub enum Class {
     AllUnknown,
     /// Not used: a negative or not finite value.
     BadValue,
+    /// Not counted: a signal of a kind the activity does not count (real, string, event).
+    Uncounted,
+    /// Not used: the trace gives the bit no value in the window.
+    Unobserved,
 }
 
 impl Class {
     /// Every class in report order.
-    pub const ALL: [Class; 19] = [
+    pub const ALL: [Class; 21] = [
         Class::Name,
         Class::Divider,
         Class::Flat,
@@ -895,6 +1009,8 @@ impl Class {
         Class::Mismatch,
         Class::AllUnknown,
         Class::BadValue,
+        Class::Uncounted,
+        Class::Unobserved,
     ];
 
     /// The name of the class as the list file writes it.
@@ -920,6 +1036,32 @@ impl Class {
             Class::Mismatch => "duration_mismatch",
             Class::AllUnknown => "all_unknown",
             Class::BadValue => "bad_value",
+            Class::Uncounted => "uncounted_kind",
+            Class::Unobserved => "unobserved",
+        }
+    }
+
+    /// True when an entry of a source of this kind can end in the class. A class that a source
+    /// cannot reach has no code and no output field for it; an entry in one is a fault of the
+    /// program (`PWR0099`), never a silent skip.
+    ///
+    /// A SAIF file has no signal of an uncounted kind and no time with no value. A waveform has
+    /// no ports and no divider (its names are read in the normalised form), and the reader gives
+    /// every bit one value at every tick of the window, so a bit has no `TC` to lose, no value
+    /// that is not finite and no times that do not add up.
+    #[must_use]
+    pub fn reachable(self, kind: SourceKind) -> bool {
+        match kind {
+            SourceKind::Saif => !matches!(self, Class::Uncounted | Class::Unobserved),
+            SourceKind::Waveform => !matches!(
+                self,
+                Class::Divider
+                    | Class::Port
+                    | Class::TcNoTimes
+                    | Class::NoTc
+                    | Class::Mismatch
+                    | Class::BadValue
+            ),
         }
     }
 
@@ -952,16 +1094,27 @@ pub enum Flag {
     StateToggles,
     /// Path-dependent toggle attributes of a port: not used.
     PathToggles,
+    /// A waveform signal with excursions through X or Z that return to the value they left:
+    /// counted per net, not toggles.
+    Excursions,
+    /// A waveform signal that shares its trace identifier with other names: each name keeps
+    /// its own net.
+    Alias,
+    /// A bit of a vector signal of a waveform, matched to a bit of a bus of the netlist.
+    MultiBit,
 }
 
 impl Flag {
     /// Every flag in report order.
-    pub const ALL: [Flag; 5] = [
+    pub const ALL: [Flag; 8] = [
         Flag::UnknownTime,
         Flag::Tb,
         Flag::Ik,
         Flag::StateToggles,
         Flag::PathToggles,
+        Flag::Excursions,
+        Flag::Alias,
+        Flag::MultiBit,
     ];
 }
 
@@ -1026,7 +1179,10 @@ pub enum NetClassKind {
 /// What [`annotate`] found.
 #[derive(Debug)]
 pub struct Report {
-    /// The entries of the file, in and out of the scope.
+    /// The kind of source.
+    pub kind: SourceKind,
+    /// The entries of the file, in and out of the scope (for a waveform, the bits of its
+    /// signals; a signal that is not a bit vector is one entry).
     pub entries: u64,
     classes: Vec<Fold>,
     flags: Vec<Fold>,
@@ -1052,6 +1208,8 @@ pub struct Report {
     pub ig_total: f64,
     /// The sum of `TG` over the annotated nets.
     pub tg_total: f64,
+    /// The sum of the excursions over the annotated nets (a waveform only).
+    pub exc_total: f64,
     /// The sum of `TX` and `TZ` time over the annotated nets, in ns.
     pub txz_total_ns: f64,
     /// The duration of the file in ns.
@@ -1127,11 +1285,11 @@ fn share(part: u64, total: u64) -> f64 {
     }
 }
 
-/// The result of [`annotate`].
+/// The result of [`annotate_saif`] and [`annotate_wave`].
 #[derive(Debug)]
 pub struct Matched {
     /// The activity to store.
-    pub annotation: SaifAnnotation,
+    pub annotation: Annotation,
     /// The counts and names.
     pub report: Report,
     /// One line for each entry and net, when asked: the entry or net, its class, its detail.
@@ -1146,41 +1304,55 @@ struct Measured {
     ig: f64,
     tg: f64,
     txz: f64,
+    exc: f64,
 }
 
 /// The values of an entry, or the class that says why it has none.
-fn measure(a: &SaifActivity, duration: f64, dur_ns: f64) -> Result<Measured, Class> {
-    let all = [a.t0(), a.t1(), a.tx(), a.tz(), a.tc(), a.ig(), a.tg()];
+fn measure(a: &Values, duration: f64, dur_ns: f64) -> Result<Measured, Class> {
+    let all = [a.t0, a.t1, a.tx, a.tz, a.tc, a.ig, a.tg];
     if all.iter().flatten().any(|v| !v.is_finite() || *v < 0.0) {
         return Err(Class::BadValue);
     }
-    let Some(tc) = a.tc() else {
+    let Some(tc) = a.tc else {
         return Err(Class::NoTc);
     };
-    let (Some(t0), Some(t1)) = (a.t0(), a.t1()) else {
+    let (Some(t0), Some(t1)) = (a.t0, a.t1) else {
         return Err(Class::TcNoTimes);
     };
-    let txz = a.tx().unwrap_or(0.0) + a.tz().unwrap_or(0.0);
+    let txz = a.tx.unwrap_or(0.0) + a.tz.unwrap_or(0.0) + a.unset;
     let sum = t0 + t1 + txz;
     if (sum - duration).abs() > 1e-6 * duration.max(1.0) {
         return Err(Class::Mismatch);
     }
     let known = t0 + t1;
     if known <= 0.0 {
-        return Err(Class::AllUnknown);
+        return Err(if a.unset >= duration {
+            Class::Unobserved
+        } else {
+            Class::AllUnknown
+        });
     }
     Ok(Measured {
         density: tc / dur_ns,
         prob: t1 / known,
-        ig: a.ig().unwrap_or(0.0),
-        tg: a.tg().unwrap_or(0.0),
+        ig: a.ig.unwrap_or(0.0),
+        tg: a.tg.unwrap_or(0.0),
         txz,
+        exc: a.exc,
     })
+}
+
+/// What the entries of an instance are read from.
+enum Body<'a> {
+    /// The nets and ports of an instance of a SAIF file.
+    Saif(&'a Instance),
+    /// The bits of the signals of one scope of a waveform.
+    Wave(wave::Run<'a>),
 }
 
 /// An instance of the file, with what its entries need.
 struct Inst<'a> {
-    tree: &'a Instance,
+    body: Body<'a>,
     /// The path from the top as the file spells it.
     scope: String,
     /// The instance is the scope or below it.
@@ -1193,108 +1365,161 @@ struct Inst<'a> {
     seq0: usize,
 }
 
+/// The name of an entry inside its instance.
+enum Local<'a> {
+    /// As a SAIF file spells it.
+    Saif(&'a str),
+    /// A waveform name, already in the normalised form, and whether the file spells it as an
+    /// escaped identifier.
+    Wave { norm: String, escaped: bool },
+}
+
+impl Local<'_> {
+    /// The text the key of the entry is made from: the normalised form with `/` between names,
+    /// borrowed when the file spelled it so already.
+    fn key_text(&self, divider: char) -> Cow<'_, str> {
+        match self {
+            Local::Saif(l) if divider == '/' && !l.contains('\\') => Cow::Borrowed(l),
+            Local::Saif(l) => Cow::Owned(names::normalised(l, divider)),
+            Local::Wave { norm, .. } => Cow::Borrowed(norm),
+        }
+    }
+
+    /// The normalised form, always.
+    fn normalised(&self, divider: char) -> Cow<'_, str> {
+        match self {
+            Local::Saif(l) => Cow::Owned(names::normalised(l, divider)),
+            Local::Wave { norm, .. } => Cow::Borrowed(norm),
+        }
+    }
+
+    /// True when the file wrote an escape (a backslash) in the name.
+    fn escaped(&self) -> bool {
+        match self {
+            Local::Saif(l) => l.contains('\\'),
+            Local::Wave { norm, escaped } => *escaped || norm.contains('\\'),
+        }
+    }
+
+    /// True when the name has more than one segment with the divider of the file.
+    fn split(&self, divider: char) -> bool {
+        match self {
+            Local::Saif(l) => names::segments(l, divider).nth(1).is_some(),
+            Local::Wave { .. } => false,
+        }
+    }
+}
+
+/// The values of an entry, whatever the source: a SAIF entry has them as it gives them, a
+/// waveform bit has all of them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Values {
+    t0: Option<f64>,
+    t1: Option<f64>,
+    tx: Option<f64>,
+    tz: Option<f64>,
+    tc: Option<f64>,
+    ig: Option<f64>,
+    tg: Option<f64>,
+    /// Time with no value: before the first value, or with the dump off (a waveform only).
+    unset: f64,
+    /// Excursions through X or Z that return to the value they left (a waveform only).
+    exc: f64,
+}
+
+/// One entry of the source: a net or port of a SAIF instance, a bit of a signal of a waveform.
+struct Entry<'a> {
+    kind: EntryKind,
+    local: Local<'a>,
+    values: Values,
+    /// `TB` (1), `IK` (2), state toggles (4), path toggles (8), alias (16), multi-bit (32).
+    flags: u8,
+}
+
+const FLAG_ALIAS: u8 = 16;
+const FLAG_MULTI_BIT: u8 = 32;
+
 impl Inst<'_> {
     fn len(&self) -> usize {
-        self.tree.nets.len() + self.tree.ports.len()
+        match &self.body {
+            Body::Saif(t) => t.nets.len() + t.ports.len(),
+            Body::Wave(r) => r.len(),
+        }
+    }
+
+    fn entry(&self, i: usize) -> Entry<'_> {
+        match &self.body {
+            Body::Saif(t) => {
+                let nn = t.nets.len();
+                let (kind, local, act, toggles) = if i < nn {
+                    let n = &t.nets[i];
+                    (EntryKind::Net, &*n.name, n.activity, 0)
+                } else {
+                    let p = &t.ports[i - nn];
+                    let t = u8::from(!p.cond.is_empty()) | (u8::from(!p.paths.is_empty()) << 1);
+                    (EntryKind::Port, &*p.name, p.activity, t)
+                };
+                Entry {
+                    kind,
+                    local: Local::Saif(local),
+                    values: saif::values(&act),
+                    flags: u8::from(act.tb().is_some())
+                        | (u8::from(act.ik().is_some()) << 1)
+                        | (toggles << 2),
+                }
+            }
+            Body::Wave(r) => r.entry(i),
+        }
+    }
+
+    /// The name of entry `i` as the file spells it, with its instance path.
+    fn file_name(&self, i: usize, divider: char) -> String {
+        match &self.body {
+            Body::Saif(t) => {
+                let nn = t.nets.len();
+                let local = if i < nn {
+                    &*t.nets[i].name
+                } else {
+                    &*t.ports[i - nn].name
+                };
+                format!("{}{divider}{local}", self.scope)
+            }
+            Body::Wave(r) => r.file_name(&self.scope, i),
+        }
     }
 }
 
-/// Appends the instance to `out`, with `scope` and `norm` its path in the file and normalised
-/// forms.
-fn push_inst<'a>(
-    out: &mut Vec<Inst<'a>>,
-    inst: &'a Instance,
-    scope: &str,
-    norm: &str,
-    seq: &mut usize,
-    at: (&str, usize, char),
-) {
-    let (scope_norm, scope_segments, divider) = at;
-    let under = scope_norm.is_empty()
-        || norm == scope_norm
-        || (norm.starts_with(scope_norm) && norm.as_bytes().get(scope_norm.len()) == Some(&b'/'));
-    let rel = if scope_norm.is_empty() {
-        norm
-    } else {
-        norm.get(scope_norm.len() + 1..).unwrap_or("")
-    };
-    let (rel_path, esc) = if under {
-        (
-            names::decode(rel),
-            names::segments(scope, divider)
-                .skip(scope_segments)
-                .any(|s| s.contains('\\')),
-        )
-    } else {
-        (String::new(), false)
-    };
-    let seq0 = *seq;
-    *seq += inst.nets.len() + inst.ports.len();
-    out.push(Inst {
-        tree: inst,
-        scope: scope.to_owned(),
-        under,
-        rel_path,
-        esc,
-        seq0,
-    });
+/// The name of entry `seq` of the file as the file spells it.
+fn file_name(insts: &[Inst<'_>], seq: usize, divider: char) -> String {
+    let k = insts.partition_point(|i| i.seq0 <= seq).saturating_sub(1);
+    let i = &insts[k];
+    i.file_name(seq - i.seq0, divider)
 }
 
-/// The instances of the file in the order of the walk of the reader, with the position of
-/// their first entry. The walk is iterative, so a deep tree cannot overflow the stack.
-fn instances<'a>(
-    saif: &'a Saif,
+/// What a source gives the match besides the entries of its instances: the entries that need no
+/// values to be classed (a signal outside the scope, a signal of a kind the activity does not
+/// count), as a class with its count and first names.
+struct Pre {
+    class: Class,
+    count: u64,
+    first: Vec<String>,
+    /// One line for each of them, when the list is asked for.
+    lines: Vec<String>,
+}
+
+/// What the match is made from: the instances of the source with their entries, and the
+/// constants of the file.
+struct Input<'a> {
+    kind: SourceKind,
+    insts: Vec<Inst<'a>>,
+    pre: Vec<Pre>,
     divider: char,
-    scope_norm: &str,
-    scope_segments: usize,
-) -> Vec<Inst<'a>> {
-    let Content::Backward(top) = &saif.content else {
-        return Vec::new();
-    };
-    let at = (scope_norm, scope_segments, divider);
-    let mut out: Vec<Inst<'a>> = Vec::new();
-    let mut seq = 0_usize;
-    let mut scope = String::new();
-    let mut norm = String::new();
-    // (instance, next child, scope length, normalised scope length) of the path above it.
-    let mut stack: Vec<(&Instance, usize, usize, usize)> = Vec::new();
-    let enter = |inst: &Instance, scope: &mut String, norm: &mut String| {
-        if !scope.is_empty() {
-            scope.push(divider);
-        }
-        scope.push_str(&inst.path);
-        names::push_normalised(norm, &inst.path, divider);
-    };
-    let mut top_next = 0;
-    loop {
-        let Some(&(inst, next, ..)) = stack.last() else {
-            let Some(inst) = top.get(top_next) else {
-                return out;
-            };
-            top_next += 1;
-            scope.clear();
-            norm.clear();
-            enter(inst, &mut scope, &mut norm);
-            push_inst(&mut out, inst, &scope, &norm, &mut seq, at);
-            stack.push((inst, 0, 0, 0));
-            continue;
-        };
-        if let Some(child) = inst.children.get(next) {
-            if let Some(f) = stack.last_mut() {
-                f.1 += 1;
-            }
-            let (sl, nl) = (scope.len(), norm.len());
-            enter(child, &mut scope, &mut norm);
-            push_inst(&mut out, child, &scope, &norm, &mut seq, at);
-            stack.push((child, 0, sl, nl));
-        } else {
-            let (_, _, sl, nl) = stack.pop().unwrap_or((inst, 0, 0, 0));
-            if !stack.is_empty() {
-                scope.truncate(sl);
-                norm.truncate(nl);
-            }
-        }
-    }
+    /// The duration in time units of the file, and the time unit in femtoseconds.
+    duration: f64,
+    unit_fs: u64,
+    file: &'a str,
+    scope: &'a str,
+    design: &'a str,
 }
 
 /// What the match of one entry found.
@@ -1313,7 +1538,7 @@ struct Out {
     net: u32,
     /// The values, when the entry is usable.
     m: Option<Measured>,
-    /// `TB` (1), `IK` (2), state toggles (4), path toggles (8).
+    /// `TB` (1), `IK` (2), state toggles (4), path toggles (8), alias (16), multi-bit (32).
     flags: u8,
 }
 
@@ -1343,11 +1568,12 @@ struct Matcher<'a> {
 impl Matcher<'_> {
     /// The name as the design writes it (`names::decode` of the normalised form), and the
     /// canonical `base[index]` form of a bus bit, with the instance path in front.
-    fn key(inst: &Inst<'_>, local: &str, divider: char) -> String {
-        let ld: Cow<'_, str> = if divider == '/' && !local.contains('\\') {
-            Cow::Borrowed(local)
+    fn key(inst: &Inst<'_>, local: &Local<'_>, divider: char) -> String {
+        let text = local.key_text(divider);
+        let ld: Cow<'_, str> = if text.contains('\\') {
+            Cow::Owned(names::decode(&text))
         } else {
-            Cow::Owned(names::decode(&names::normalised(local, divider)))
+            text
         };
         if inst.rel_path.is_empty() {
             ld.into_owned()
@@ -1358,8 +1584,8 @@ impl Matcher<'_> {
 
     /// `base[index]` of a name that ends in a bus bit, in the form of the design: the instance
     /// path, the other segments of the name, the decoded base and the index without zeros.
-    fn bus_key(inst: &Inst<'_>, local: &str, divider: char) -> Option<String> {
-        let ln = names::normalised(local, divider);
+    fn bus_key(inst: &Inst<'_>, local: &Local<'_>, divider: char) -> Option<String> {
+        let ln = local.normalised(divider);
         let bb = names::bus_bit(&ln, '/')?;
         let last = names::segments(&ln, '/').last()?;
         let head = names::decode(&ln[..ln.len() - last.len()]);
@@ -1371,10 +1597,9 @@ impl Matcher<'_> {
     }
 
     /// The class of the rule that matched a `NET` entry by its name.
-    fn name_label(&self, inst: &Inst<'_>, local: &str, net: u32) -> Class {
-        let escape = inst.esc || local.contains('\\');
-        let split = self.divider != '/'
-            && (!inst.rel_path.is_empty() || names::segments(local, self.divider).nth(1).is_some());
+    fn name_label(&self, inst: &Inst<'_>, local: &Local<'_>, net: u32) -> Class {
+        let escape = inst.esc || local.escaped();
+        let split = self.divider != '/' && (!inst.rel_path.is_empty() || local.split(self.divider));
         if escape {
             Class::Escape
         } else if split {
@@ -1398,7 +1623,7 @@ impl Matcher<'_> {
 
     /// A name in or below a library cell of the netlist: an output pin of the cell gives its
     /// net; any other name inside the cell is a cell internal.
-    fn pin(&self, inst: &Inst<'_>, local: &str) -> Found {
+    fn pin(&self, inst: &Inst<'_>, local: &Local<'_>) -> Found {
         let Some(row) = self
             .insts
             .get(&inst.rel_path)
@@ -1410,7 +1635,7 @@ impl Matcher<'_> {
                 Class::NoNet
             });
         };
-        let ld = names::decode(&names::normalised(local, self.divider));
+        let ld = names::decode(&local.normalised(self.divider));
         let MasterRef::LibCell(lc) = *self.d.insts.master.get(row) else {
             return Found::No(Class::NoNet);
         };
@@ -1441,7 +1666,7 @@ impl Matcher<'_> {
         }
     }
 
-    fn find(&self, kind: EntryKind, inst: &Inst<'_>, local: &str) -> Found {
+    fn find(&self, kind: EntryKind, inst: &Inst<'_>, local: &Local<'_>) -> Found {
         let key = Self::key(inst, local, self.divider);
         let bus = || Self::bus_key(inst, local, self.divider);
         match kind {
@@ -1476,7 +1701,6 @@ impl Matcher<'_> {
     /// The results of the entries of one task.
     fn task(&self, insts: &[Inst<'_>], t: &Task) -> Vec<Out> {
         let inst = &insts[t.inst];
-        let nn = inst.tree.nets.len();
         (t.start..t.end)
             .map(|i| {
                 let plain = |class| Out {
@@ -1488,24 +1712,15 @@ impl Matcher<'_> {
                 if !inst.under {
                     return plain(Class::Outside);
                 }
-                let (kind, local, act, toggles) = if i < nn {
-                    let n = &inst.tree.nets[i];
-                    (EntryKind::Net, &*n.name, n.activity, 0)
-                } else {
-                    let p = &inst.tree.ports[i - nn];
-                    let t = u8::from(!p.cond.is_empty()) | (u8::from(!p.paths.is_empty()) << 1);
-                    (EntryKind::Port, &*p.name, p.activity, t)
-                };
-                match self.find(kind, inst, local) {
+                let e = inst.entry(i);
+                match self.find(e.kind, inst, &e.local) {
                     Found::No(class) => plain(class),
-                    Found::Net(net, rule) => match measure(&act, self.duration, self.dur_ns) {
+                    Found::Net(net, rule) => match measure(&e.values, self.duration, self.dur_ns) {
                         Ok(m) => Out {
                             class: rule,
                             net,
                             m: Some(m),
-                            flags: u8::from(act.tb().is_some())
-                                | (u8::from(act.ik().is_some()) << 1)
-                                | (toggles << 2),
+                            flags: e.flags,
                         },
                         Err(why) => Out {
                             class: why,
@@ -1520,99 +1735,33 @@ impl Matcher<'_> {
     }
 }
 
-/// The name of entry `seq` of the file as the file spells it.
-fn file_name(insts: &[Inst<'_>], seq: usize, divider: char) -> String {
-    let k = insts.partition_point(|i| i.seq0 <= seq).saturating_sub(1);
-    let i = &insts[k];
-    let at = seq - i.seq0;
-    let nn = i.tree.nets.len();
-    let local = if at < nn {
-        &*i.tree.nets[at].name
-    } else {
-        &*i.tree.ports[at - nn].name
-    };
-    format!("{}{divider}{local}", i.scope)
-}
-
-/// Matches the entries of `saif` under `scope` to the nets of the design `d`.
-///
-/// `file` is the name of the file, kept in the annotation. `want_list` asks for the lines of
-/// every entry and net in [`Matched::list`].
+/// Matches the entries of a source to the nets of the design `d`: the one matcher of both
+/// sources.
 ///
 /// # Errors
-/// `PWR0047` for a file that is not a backward file, `PWR0046` for a header without a positive
-/// `DURATION`, `PWR0048` when no entry is under the scope, `PWR0058` for a design with a module
-/// of two instances.
+/// `PWR0058` for a design with a module of two instances.
 #[allow(
     clippy::too_many_lines,
     reason = "the tables, the tasks, the owners, the folds and the names, in the order they happen"
 )]
-pub fn annotate(
-    saif: &Saif,
-    scope: &str,
-    file: &str,
-    d: &Design,
-    want_list: bool,
-) -> Result<Matched, Diagnostic> {
-    if saif.kind != Kind::Backward || !matches!(saif.content, Content::Backward(_)) {
-        return Err(Diagnostic::new(
-            SAIF_NOT_BACKWARD,
-            format!(
-                "{file} is not a backward SAIF file, so it holds no activity (the header's \
-                 direction is `{}`)",
-                saif.header.direction
-            ),
-        ));
-    }
-    let duration = match saif.header.duration {
-        Some(v) if v.is_finite() && v > 0.0 => v,
-        other => {
-            return Err(Diagnostic::new(
-                SAIF_NO_DURATION,
-                format!(
-                    "{file} has a DURATION of {}, which is not above 0, so no toggle count can \
-                     become a density",
-                    other.map_or_else(|| "none".to_owned(), |v| v.to_string())
-                ),
-            ));
-        }
-    };
-    let divider = saif.header.divider;
-    let unit_fs = timescale_fs(&saif.header);
+fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnostic> {
+    let Input {
+        kind,
+        insts,
+        pre,
+        divider,
+        duration,
+        unit_fs,
+        file,
+        scope,
+        design,
+    } = src;
     let dur_ns = duration_ns(duration, unit_fs);
-    let scope_norm = names::normalised(scope, divider);
-    let scope_segments = if scope.is_empty() {
-        0
-    } else {
-        names::segments(scope, divider).count()
-    };
-
-    // The instances of the file: one serial walk, one step per instance.
-    let insts = instances(saif, divider, &scope_norm, scope_segments);
     let entries: usize = insts.iter().map(Inst::len).sum();
-    if !insts.iter().any(|i| i.under && i.len() > 0) {
-        let mut tops: Vec<&str> = Vec::new();
-        for i in insts.iter().filter(|i| i.len() > 0) {
-            if tops.len() < FIRST && !tops.contains(&i.scope.as_str()) {
-                tops.push(&i.scope);
-            }
-        }
-        let seen = if tops.is_empty() {
-            "the file has no net or port entry".to_owned()
-        } else {
-            format!("the instances of the file include: {}", tops.join(", "))
-        };
-        return Err(Diagnostic::new(
-            SAIF_SCOPE_EMPTY,
-            format!(
-                "no entry of {file} is under the scope `{scope}`; {seen}. Give the instance \
-                 path of the file that is the top of the netlist, in the divider of the file"
-            ),
-        ));
-    }
+    let pre_entries: u64 = pre.iter().map(|p| p.count).sum();
 
     // The nets and the lookups over them, built in parallel.
-    let nets = DesignNets::of(d)?;
+    let nets = DesignNets::of_source(d, kind)?;
     let (port_keys, port_net): (Vec<String>, Vec<u32>) =
         sc_kernel::map_range(d.ports.len() as usize, |p| {
             let p = u32::try_from(p).unwrap_or(u32::MAX);
@@ -1684,7 +1833,7 @@ pub fn annotate(
     let mut rows: Vec<(u32, Measured)> = Vec::new();
     let mut classes: Vec<Fold> = vec![Fold::default(); Class::ALL.len()];
     let mut flags: Vec<Fold> = vec![Fold::default(); Flag::ALL.len()];
-    let (mut ig_total, mut tg_total, mut txz_total) = (0.0, 0.0, 0.0);
+    let (mut ig_total, mut tg_total, mut exc_total, mut txz_total) = (0.0, 0.0, 0.0, 0.0);
     for (seq, o) in outs.iter_mut().enumerate() {
         let mut detail = String::new();
         if o.net != NONE {
@@ -1728,6 +1877,7 @@ pub fn annotate(
         if let (true, Some(m)) = (o.class.is_matched(), o.m) {
             ig_total += m.ig;
             tg_total += m.tg;
+            exc_total += m.exc;
             txz_total += duration_ns(m.txz, unit_fs);
             let on = [
                 (m.txz > 0.0, Flag::UnknownTime),
@@ -1735,6 +1885,9 @@ pub fn annotate(
                 (o.flags & 2 != 0, Flag::Ik),
                 (o.flags & 4 != 0, Flag::StateToggles),
                 (o.flags & 8 != 0, Flag::PathToggles),
+                (m.exc > 0.0, Flag::Excursions),
+                (o.flags & FLAG_ALIAS != 0, Flag::Alias),
+                (o.flags & FLAG_MULTI_BIT != 0, Flag::MultiBit),
             ];
             for (is, flag) in on {
                 if is {
@@ -1868,6 +2021,37 @@ pub fn annotate(
             })
             .collect();
     }
+    // The entries a source classed before the match (a waveform: outside the scope, of a kind
+    // the activity does not count): their count and first names.
+    for p in &pre {
+        let f = &mut classes[p.class as usize];
+        f.count += p.count;
+        f.first.extend(
+            p.first
+                .iter()
+                .take(FIRST.saturating_sub(f.first.len()))
+                .cloned(),
+        );
+    }
+    // A class the source cannot reach holds no entry: it has no code, so an entry in it would
+    // be left out of the notes. The step fails instead.
+    for c in Class::ALL {
+        let f = &classes[c as usize];
+        if f.count > 0 && !c.reachable(kind) {
+            return Err(Diagnostic::new(
+                crate::codes::CLASS_UNREACHABLE,
+                format!(
+                    "{} {} of {} are in the class `{}`, which a {} source cannot reach; the first: {}",
+                    f.count,
+                    kind.entries(),
+                    file,
+                    c.name(),
+                    kind.label(),
+                    f.first.join(", ")
+                ),
+            ));
+        }
+    }
     for f in [
         &mut joined,
         &mut unusable,
@@ -1881,6 +2065,9 @@ pub fn annotate(
     // The list of every entry and net, in parallel by task and by chunk of nets.
     let mut list: Vec<String> = Vec::new();
     if want_list {
+        for p in &pre {
+            list.extend(p.lines.iter().cloned());
+        }
         let lines = sc_kernel::map_range(tasks.len(), |t| {
             let t = &tasks[t];
             let i = &insts[t.inst];
@@ -1909,13 +2096,19 @@ pub fn annotate(
                     match tag[n] {
                         NetClassKind::Annotated => {
                             let m = &rows[ann_row[n] as usize].1;
+                            // The excursions are a waveform field: a SAIF list has none.
+                            let exc = if kind == SourceKind::Waveform {
+                                format!("\t{}", m.exc)
+                            } else {
+                                String::new()
+                            };
                             format!(
-                                "net\t{name}\tannotated\t{}\t{}\t{}\t{}\t{}",
+                                "net\t{name}\tannotated\t{}\t{}\t{}\t{}\t{}{exc}",
                                 m.density,
                                 m.prob,
                                 m.ig,
                                 m.tg,
-                                duration_ns(m.txz, unit_fs)
+                                duration_ns(m.txz, unit_fs),
                             )
                         }
                         NetClassKind::Joined => format!("net\t{name}\tjoined"),
@@ -1939,13 +2132,15 @@ pub fn annotate(
             ig: m.ig,
             tg: m.tg,
             txz: m.txz,
+            exc: m.exc,
         }
     });
-    let annotation = SaifAnnotation::new(
+    let annotation = Annotation::new(
         &AnnotationSource {
+            kind,
             file,
             scope,
-            design: saif.header.design.as_deref().unwrap_or(""),
+            design,
             fingerprint: &fingerprint(d, &nets),
             duration,
             unit_fs,
@@ -1954,7 +2149,8 @@ pub fn annotate(
         &row_list,
     );
     let report = Report {
-        entries: entries as u64,
+        kind,
+        entries: entries as u64 + pre_entries,
         classes,
         flags,
         nets: n_nets as u64,
@@ -1968,10 +2164,11 @@ pub fn annotate(
         annotated_pins,
         ig_total,
         tg_total,
+        exc_total,
         txz_total_ns: txz_total,
         duration_ns: dur_ns,
     };
-    debug_assert!(report.adds_up(), "the counts of the SAIF match add up");
+    debug_assert!(report.adds_up(), "the counts of the match add up");
     Ok(Matched {
         annotation,
         report,
@@ -1979,24 +2176,148 @@ pub fn annotate(
     })
 }
 
+/// The codes of the report of one source. The explanation of a code names its source, so each
+/// source has codes of its own; a code that only one source can raise is `None` for the other.
+pub struct Codes {
+    pub(crate) matched: Code,
+    pub(crate) outside: Code,
+    pub(crate) no_net: Code,
+    pub(crate) cell_internal: Code,
+    pub(crate) input_pin: Code,
+    pub(crate) pin_no_net: Code,
+    pub(crate) duplicate: Code,
+    pub(crate) duplicate_same: Code,
+    pub(crate) all_unknown: Code,
+    pub(crate) net_no_entry: Code,
+    pub(crate) shared_name: Code,
+    pub(crate) joined: Code,
+    pub(crate) supply: Code,
+    pub(crate) unknown_time: Code,
+    pub(crate) none_annotated: Code,
+    pub(crate) share_low: Code,
+    pub(crate) low_share: Code,
+    pub(crate) stale: Code,
+    pub(crate) changed: Code,
+    /// `power.report` uses the annotation.
+    pub in_use: Code,
+    /// An annotated clock net runs at another rate than its clock.
+    pub clock_mismatch: Code,
+    // Only a SAIF file has these.
+    tc_no_times: Option<Code>,
+    no_tc: Option<Code>,
+    duration: Option<Code>,
+    bad_value: Option<Code>,
+    glitches: Option<Code>,
+    unused: Option<Code>,
+    // Only a waveform has these.
+    unobserved: Option<Code>,
+    uncounted: Option<Code>,
+    excursions: Option<Code>,
+    alias: Option<Code>,
+    multi_bit: Option<Code>,
+}
+
+static SAIF_CODES: Codes = Codes {
+    matched: crate::codes::SAIF_MATCHED,
+    outside: crate::codes::SAIF_OUTSIDE,
+    no_net: crate::codes::SAIF_NO_NET,
+    cell_internal: crate::codes::SAIF_CELL_INTERNAL,
+    input_pin: crate::codes::SAIF_INPUT_PIN,
+    pin_no_net: crate::codes::SAIF_PIN_NO_NET,
+    duplicate: crate::codes::SAIF_DUPLICATE,
+    duplicate_same: crate::codes::SAIF_DUPLICATE_SAME,
+    all_unknown: crate::codes::SAIF_ALL_UNKNOWN,
+    net_no_entry: crate::codes::SAIF_NET_NOT_IN_FILE,
+    shared_name: crate::codes::SAIF_SHARED_NAME,
+    joined: crate::codes::SAIF_JOINED,
+    supply: crate::codes::SAIF_SUPPLY,
+    unknown_time: crate::codes::SAIF_UNKNOWN_TIME,
+    none_annotated: crate::codes::SAIF_NONE_ANNOTATED,
+    share_low: crate::codes::SAIF_SHARE_LOW,
+    low_share: crate::codes::SAIF_LOW_SHARE,
+    stale: crate::codes::SAIF_STALE,
+    changed: crate::codes::SAIF_CHANGED,
+    in_use: crate::codes::SAIF_IN_USE,
+    clock_mismatch: crate::codes::SAIF_CLOCK_MISMATCH,
+    tc_no_times: Some(crate::codes::SAIF_TC_NO_TIMES),
+    no_tc: Some(crate::codes::SAIF_NO_TC),
+    duration: Some(crate::codes::SAIF_DURATION),
+    bad_value: Some(crate::codes::SAIF_BAD_VALUE),
+    glitches: Some(crate::codes::SAIF_GLITCHES),
+    unused: Some(crate::codes::SAIF_UNUSED),
+    unobserved: None,
+    uncounted: None,
+    excursions: None,
+    alias: None,
+    multi_bit: None,
+};
+
+static WAVE_CODES: Codes = Codes {
+    matched: crate::codes::WAVE_MATCHED,
+    outside: crate::codes::WAVE_OUTSIDE,
+    no_net: crate::codes::WAVE_NO_NET,
+    cell_internal: crate::codes::WAVE_CELL_INTERNAL,
+    input_pin: crate::codes::WAVE_INPUT_PIN,
+    pin_no_net: crate::codes::WAVE_PIN_NO_NET,
+    duplicate: crate::codes::WAVE_DUPLICATE,
+    duplicate_same: crate::codes::WAVE_DUPLICATE_SAME,
+    all_unknown: crate::codes::WAVE_ALL_UNKNOWN,
+    net_no_entry: crate::codes::WAVE_NET_NO_SIGNAL,
+    shared_name: crate::codes::WAVE_SHARED_NAME,
+    joined: crate::codes::WAVE_JOINED,
+    supply: crate::codes::WAVE_SUPPLY,
+    unknown_time: crate::codes::WAVE_UNKNOWN_TIME,
+    none_annotated: crate::codes::WAVE_NONE_ANNOTATED,
+    share_low: crate::codes::WAVE_SHARE_LOW,
+    low_share: crate::codes::WAVE_LOW_SHARE,
+    stale: crate::codes::WAVE_STALE,
+    changed: crate::codes::WAVE_CHANGED,
+    in_use: crate::codes::WAVE_IN_USE,
+    clock_mismatch: crate::codes::WAVE_CLOCK_MISMATCH,
+    tc_no_times: None,
+    no_tc: None,
+    duration: None,
+    bad_value: None,
+    glitches: None,
+    unused: None,
+    unobserved: Some(crate::codes::WAVE_UNOBSERVED),
+    uncounted: Some(crate::codes::WAVE_UNCOUNTED),
+    excursions: Some(crate::codes::WAVE_EXCURSIONS),
+    alias: Some(crate::codes::WAVE_ALIAS),
+    multi_bit: Some(crate::codes::WAVE_MULTI_BIT),
+};
+
+/// The codes of the reports of `kind`.
+#[must_use]
+pub fn codes(kind: SourceKind) -> &'static Codes {
+    match kind {
+        SourceKind::Saif => &SAIF_CODES,
+        SourceKind::Waveform => &WAVE_CODES,
+    }
+}
+
 /// The refusal of a read that gives activity to no net or whose annotated share of the nets is
 /// below `min`, and the warning for a low share when there is no minimum.
 ///
 /// # Errors
-/// `PWR0056` when no net is annotated, `PWR0045` when the share is below `min`.
+/// `PWR0056` (`PWR0085` for a waveform) when no net is annotated, `PWR0045` (`PWR0086`) when
+/// the share is below `min`.
 pub fn check_share(
     report: &Report,
     file: &str,
     scope: &str,
     min: Option<f64>,
 ) -> Result<Option<Diagnostic>, Diagnostic> {
+    let c = codes(report.kind);
+    let noun = report.kind.entries();
     if report.annotated == 0 {
         let under = report.entries - report.class(Class::Outside).count;
         return Err(Diagnostic::new(
-            SAIF_NONE_ANNOTATED,
+            c.none_annotated.clone(),
             format!(
-                "no entry of {file} gives activity to a net of the design at the scope \
-                 `{scope}`; the {under} entries under the scope by class: {}",
+                "no {} of {file} gives activity to a net of the design at the scope \
+                 `{scope}`; the {under} {noun} under the scope by class: {}",
+                report.kind.entry(),
                 report.summary()
             ),
         ));
@@ -2009,11 +2330,11 @@ pub fn check_share(
     );
     match min {
         Some(min) if report.net_share() < min => Err(Diagnostic::new(
-            SAIF_SHARE_LOW,
+            c.share_low.clone(),
             format!("{text}, below the minimum of {:.1} percent", 100.0 * min),
         )),
         None if report.net_share() < 0.5 => Ok(Some(Diagnostic::new(
-            SAIF_LOW_SHARE,
+            c.low_share.clone(),
             format!(
                 "{text}, and no `min_annotated_share` was given; the other nets take \
                  propagation from them"
@@ -2025,13 +2346,14 @@ pub fn check_share(
 
 /// The note for rows of the annotation that no net of the design has.
 #[must_use]
-pub fn stale_note(applied: &Applied) -> Option<Diagnostic> {
+pub fn stale_note(applied: &Applied, kind: SourceKind) -> Option<Diagnostic> {
     (applied.stale.count > 0).then(|| {
         Diagnostic::new(
-            SAIF_STALE,
+            codes(kind).stale.clone(),
             format!(
-                "{} nets of the SAIF annotation are not nets of the design any more; the first: {}",
+                "{} nets of the {} annotation are not nets of the design any more; the first: {}",
                 applied.stale.count,
+                kind.label(),
                 applied.stale.first.join(", ")
             ),
         )
@@ -2040,15 +2362,16 @@ pub fn stale_note(applied: &Applied) -> Option<Diagnostic> {
 
 /// The warning for a netlist that is not the one of the read.
 #[must_use]
-pub fn changed_note(applied: &Applied, ann: &SaifAnnotation) -> Option<Diagnostic> {
+pub fn changed_note(applied: &Applied, ann: &Annotation) -> Option<Diagnostic> {
     applied.changed.as_ref().map(|c| {
         Diagnostic::new(
-            SAIF_CHANGED,
+            codes(ann.kind()).changed.clone(),
             format!(
-                "the netlist changed since io.read_saif read {} at the scope `{}`: it had {} \
+                "the netlist changed since {} read {} at the scope `{}`: it had {} \
                  nets and has {}, and {} names of the annotation are not nets any more; the \
                  annotation names nets, so it may give activity to a net that is driven \
                  differently now, and nets made since take propagation. Read the file again",
+                ann.kind().command(),
                 ann.file(),
                 ann.scope(),
                 c.nets_then,
@@ -2068,13 +2391,8 @@ impl Report {
         reason = "one table of the codes and their texts, read top to bottom"
     )]
     pub fn notes(&self) -> Vec<Diagnostic> {
-        use crate::codes::{
-            SAIF_ALL_UNKNOWN, SAIF_BAD_VALUE, SAIF_CELL_INTERNAL, SAIF_DUPLICATE,
-            SAIF_DUPLICATE_SAME, SAIF_DURATION, SAIF_GLITCHES, SAIF_INPUT_PIN, SAIF_JOINED,
-            SAIF_MATCHED, SAIF_NET_NOT_IN_FILE, SAIF_NO_NET, SAIF_NO_TC, SAIF_OUTSIDE,
-            SAIF_PIN_NO_NET, SAIF_SHARED_NAME, SAIF_SUPPLY, SAIF_TC_NO_TIMES, SAIF_UNKNOWN_TIME,
-            SAIF_UNUSED,
-        };
+        let c = codes(self.kind);
+        let noun = self.kind.entries();
         let mut out = Vec::new();
         let matched_classes = [
             Class::Name,
@@ -2099,21 +2417,35 @@ impl Report {
         let matched: u64 = matched_classes.iter().map(|c| self.class(*c).count).sum();
         if !rules.is_empty() {
             out.push(Diagnostic::new(
-                SAIF_MATCHED,
+                c.matched.clone(),
                 format!(
-                    "{} entries are matched to nets, by rule: {}",
+                    "{} {noun} are matched to nets, by rule: {}",
                     matched,
                     rules.join("; ")
                 ),
             ));
         }
-        let mut line = |code, c: Class, what: &str| {
-            let f = self.class(c);
+        // A class only the other source can reach has no code here and no entries: a count
+        // without a code would be a silent skip, so it is a test failure.
+        let mut line = |code: Option<&Code>, class: Class, what: &str| {
+            let f = self.class(class);
             if f.count > 0 {
+                let Some(code) = code else {
+                    out.push(Diagnostic::new(
+                        crate::codes::CLASS_UNREACHABLE,
+                        format!(
+                            "{} {noun} are in the class `{}`, which has no code for a {} source",
+                            f.count,
+                            class.name(),
+                            self.kind.label()
+                        ),
+                    ));
+                    return;
+                };
                 out.push(Diagnostic::new(
-                    code,
+                    code.clone(),
                     format!(
-                        "{} entries {what}; the first: {}",
+                        "{} {noun} {what}; the first: {}",
                         f.count,
                         f.first.join(", ")
                     ),
@@ -2121,65 +2453,75 @@ impl Report {
             }
         };
         line(
-            SAIF_OUTSIDE,
+            Some(&c.outside),
             Class::Outside,
             "are not under the scope and are left out",
         );
         line(
-            SAIF_NO_NET,
+            c.uncounted.as_ref(),
+            Class::Uncounted,
+            "are signals of a kind the activity does not count (real, string, event) and are left out",
+        );
+        line(
+            Some(&c.no_net),
             Class::NoNet,
             "have no net of the netlist and are left out",
         );
         line(
-            SAIF_CELL_INTERNAL,
+            Some(&c.cell_internal),
             Class::CellInternal,
             "are inside a cell of the netlist, at any depth, give no net and are left out",
         );
         line(
-            SAIF_INPUT_PIN,
+            Some(&c.input_pin),
             Class::InputPin,
             "name an input pin of a cell of the netlist and are left out",
         );
         line(
-            SAIF_PIN_NO_NET,
+            Some(&c.pin_no_net),
             Class::PinNoNet,
             "name an output pin of a cell of the netlist that drives no net and are left out",
         );
         line(
-            SAIF_DUPLICATE,
+            Some(&c.duplicate),
             Class::DuplicateDiff,
             "reach a net that an earlier usable entry owns (the first usable entry of the walk wins) with other values and are left out",
         );
         line(
-            SAIF_DUPLICATE_SAME,
+            Some(&c.duplicate_same),
             Class::DuplicateSame,
             "reach a net that an earlier usable entry owns with the same values and are left out",
         );
         line(
-            SAIF_TC_NO_TIMES,
+            c.tc_no_times.as_ref(),
             Class::TcNoTimes,
             "have TC without T0 or T1 and are not used",
         );
-        line(SAIF_NO_TC, Class::NoTc, "have no TC and are not used");
+        line(c.no_tc.as_ref(), Class::NoTc, "have no TC and are not used");
         line(
-            SAIF_DURATION,
+            c.duration.as_ref(),
             Class::Mismatch,
             "have times that do not add up to the duration and are not used",
         );
         line(
-            SAIF_ALL_UNKNOWN,
+            Some(&c.all_unknown),
             Class::AllUnknown,
             "have no time at a known value and are not used",
         );
         line(
-            SAIF_BAD_VALUE,
+            c.unobserved.as_ref(),
+            Class::Unobserved,
+            "have no value in the window (the trace has none, or the dump is off) and are not used",
+        );
+        line(
+            c.bad_value.as_ref(),
             Class::BadValue,
             "have a negative or not finite value and are not used",
         );
-        let nets = |code, f: &Fold, what: &str| {
+        let nets = |code: &Code, f: &Fold, what: &str| {
             (f.count > 0).then(|| {
                 Diagnostic::new(
-                    code,
+                    code.clone(),
                     format!(
                         "{} of {} nets {what}; the first: {}",
                         f.count,
@@ -2189,46 +2531,95 @@ impl Report {
                 )
             })
         };
+        let no_entry = match self.kind {
+            SourceKind::Saif => {
+                "have no entry in the file and take propagation from the annotated nets"
+            }
+            SourceKind::Waveform => {
+                "have no signal in the trace and take propagation from the annotated nets"
+            }
+        };
+        out.extend(nets(&c.net_no_entry, &self.no_entry, no_entry));
         out.extend(nets(
-            SAIF_NET_NOT_IN_FILE,
-            &self.no_entry,
-            "have no entry in the file and take propagation from the annotated nets",
-        ));
-        out.extend(nets(
-            SAIF_SHARED_NAME,
+            &c.shared_name,
             &self.shared_name,
             "have the name of an earlier net, so no entry can be given to them",
         ));
         out.extend(nets(
-            SAIF_JOINED,
+            &c.joined,
             &self.joined,
             "have no usable entry of their own and take the activity of the annotated net a module boundary joins them to",
         ));
         out.extend(nets(
-            SAIF_SUPPLY,
+            &c.supply,
             &self.supply,
             "are supply nets (a supply pin of a cell, no signal pin): they need no entry and are left out of the share",
         ));
         let unknown = self.flag(Flag::UnknownTime);
         if unknown.count > 0 {
             out.push(Diagnostic::new(
-                SAIF_UNKNOWN_TIME,
+                c.unknown_time.clone(),
                 format!(
-                    "{} used entries have time at X or Z, which the probability leaves out \
+                    "{} used {noun} have time at X or Z{}, which the probability leaves out \
                      ({:.6} ns in all); the first: {}",
                     unknown.count,
+                    if self.kind == SourceKind::Waveform {
+                        " or with no value (before the first value, or with the dump off)"
+                    } else {
+                        ""
+                    },
                     self.txz_total_ns,
                     unknown.first.join(", ")
                 ),
             ));
         }
-        if self.ig_total > 0.0 || self.tg_total > 0.0 {
+        if let Some(code) = &c.glitches
+            && (self.ig_total > 0.0 || self.tg_total > 0.0)
+        {
             out.push(Diagnostic::new(
-                SAIF_GLITCHES,
+                code.clone(),
                 format!(
                     "glitch edges of the annotated nets: IG {} and TG {} in total, kept per net \
                      and not added to the density",
                     self.ig_total, self.tg_total
+                ),
+            ));
+        }
+        let exc = self.flag(Flag::Excursions);
+        if let (Some(code), true) = (&c.excursions, exc.count > 0) {
+            out.push(Diagnostic::new(
+                code.clone(),
+                format!(
+                    "{} used signal bits have excursions through X or Z that return to the value \
+                     they left ({} in all); they are kept per net, are no toggles and are not \
+                     glitches; the first: {}",
+                    exc.count,
+                    self.exc_total,
+                    exc.first.join(", ")
+                ),
+            ));
+        }
+        let alias = self.flag(Flag::Alias);
+        if let (Some(code), true) = (&c.alias, alias.count > 0) {
+            out.push(Diagnostic::new(
+                code.clone(),
+                format!(
+                    "{} used signal bits are names of a signal that has other names (one trace \
+                     identifier); each name keeps its own net; the first: {}",
+                    alias.count,
+                    alias.first.join(", ")
+                ),
+            ));
+        }
+        let multi = self.flag(Flag::MultiBit);
+        if let (Some(code), true) = (&c.multi_bit, multi.count > 0) {
+            out.push(Diagnostic::new(
+                code.clone(),
+                format!(
+                    "{} used signal bits are bits of a vector signal, each matched to its own \
+                     net; the first: {}",
+                    multi.count,
+                    multi.first.join(", ")
                 ),
             ));
         }
@@ -2242,9 +2633,9 @@ impl Report {
         .filter(|(f, _)| self.flag(*f).count > 0)
         .map(|(f, n)| format!("{n} {}", self.flag(*f).shown()))
         .collect();
-        if !unused.is_empty() {
+        if let (Some(code), false) = (&c.unused, unused.is_empty()) {
             out.push(Diagnostic::new(
-                SAIF_UNUSED,
+                code.clone(),
                 format!(
                     "used entries have attributes that are not used: {}",
                     unused.join("; ")
@@ -2260,12 +2651,12 @@ mod tests {
     use super::*;
     use sc_saif::Attr;
 
-    fn act(v: &[(Attr, f64)]) -> SaifActivity {
-        let mut a = SaifActivity::default();
+    fn act(v: &[(Attr, f64)]) -> Values {
+        let mut a = sc_saif::Activity::default();
         for (k, x) in v {
             assert!(a.set(*k, *x));
         }
-        a
+        saif::values(&a)
     }
 
     #[test]
@@ -2332,9 +2723,11 @@ mod tests {
             ig: 1.0,
             tg: 2.0,
             txz: 3.0,
+            exc: 4.0,
         }];
-        let a = SaifAnnotation::new(
+        let a = Annotation::new(
             &AnnotationSource {
+                kind: SourceKind::Waveform,
                 file: "f.saif",
                 scope: "tb/top",
                 design: "top",
@@ -2351,6 +2744,7 @@ mod tests {
         );
         assert_eq!(a.duration_ns(), 10.0);
         assert_eq!(a.design_nets(), 7);
+        assert_eq!(a.kind(), SourceKind::Waveform);
         assert_eq!(a.row(0), rows[0]);
     }
 
@@ -2366,5 +2760,342 @@ mod tests {
             k.repeats(names.len()),
             [false, false, true, false, true, true]
         );
+    }
+
+    /// Every code of a source, by an exhaustive destructuring: a new field is a compile error
+    /// here, so it cannot escape the check below.
+    fn all(c: &Codes) -> Vec<&Code> {
+        let Codes {
+            matched,
+            outside,
+            no_net,
+            cell_internal,
+            input_pin,
+            pin_no_net,
+            duplicate,
+            duplicate_same,
+            all_unknown,
+            net_no_entry,
+            shared_name,
+            joined,
+            supply,
+            unknown_time,
+            none_annotated,
+            share_low,
+            low_share,
+            stale,
+            changed,
+            in_use,
+            clock_mismatch,
+            tc_no_times,
+            no_tc,
+            duration,
+            bad_value,
+            glitches,
+            unused,
+            unobserved,
+            uncounted,
+            excursions,
+            alias,
+            multi_bit,
+        } = c;
+        let mut v = vec![
+            matched,
+            outside,
+            no_net,
+            cell_internal,
+            input_pin,
+            pin_no_net,
+            duplicate,
+            duplicate_same,
+            all_unknown,
+            net_no_entry,
+            shared_name,
+            joined,
+            supply,
+            unknown_time,
+            none_annotated,
+            share_low,
+            low_share,
+            stale,
+            changed,
+            in_use,
+            clock_mismatch,
+        ];
+        v.extend(
+            [
+                tc_no_times,
+                no_tc,
+                duration,
+                bad_value,
+                glitches,
+                unused,
+                unobserved,
+                uncounted,
+                excursions,
+                alias,
+                multi_bit,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        v
+    }
+
+    #[test]
+    fn no_code_is_shared_by_the_two_sources_and_every_one_is_its_own() {
+        let saif = all(codes(SourceKind::Saif));
+        let wave = all(codes(SourceKind::Waveform));
+        for w in &wave {
+            assert!(
+                saif.iter().all(|s| s.as_str() != w.as_str()),
+                "{} is the code of both sources",
+                w.as_str()
+            );
+        }
+        // Within a source every table entry is a code of its own (one meaning per code).
+        for set in [&saif, &wave] {
+            let mut seen = std::collections::BTreeSet::new();
+            for c in set {
+                assert!(seen.insert(c.as_str()), "{} twice in a table", c.as_str());
+            }
+        }
+        // The waveform table holds the codes of the waveform, in their range.
+        for w in &wave {
+            let n: u32 = w.as_str()[3..].parse().unwrap();
+            assert!((66..=97).contains(&n), "{}", w.as_str());
+        }
+        // Each source also has its own code for a module of two instances.
+        assert_ne!(
+            crate::codes::SAIF_SHARED_MODULE.as_str(),
+            crate::codes::WAVE_SHARED_MODULE.as_str()
+        );
+    }
+
+    #[test]
+    fn a_class_is_reachable_exactly_when_its_source_has_a_code_for_it() {
+        for kind in [SourceKind::Saif, SourceKind::Waveform] {
+            let c = codes(kind);
+            for (class, code) in [
+                (Class::TcNoTimes, &c.tc_no_times),
+                (Class::NoTc, &c.no_tc),
+                (Class::Mismatch, &c.duration),
+                (Class::BadValue, &c.bad_value),
+                (Class::Uncounted, &c.uncounted),
+                (Class::Unobserved, &c.unobserved),
+            ] {
+                assert_eq!(
+                    class.reachable(kind),
+                    code.is_some(),
+                    "{} for {}",
+                    class.name(),
+                    kind.label()
+                );
+            }
+        }
+        let unreachable = |kind| -> Vec<&'static str> {
+            Class::ALL
+                .iter()
+                .filter(|c| !c.reachable(kind))
+                .map(|c| c.name())
+                .collect()
+        };
+        assert_eq!(
+            unreachable(SourceKind::Saif),
+            ["uncounted_kind", "unobserved"]
+        );
+        assert_eq!(
+            unreachable(SourceKind::Waveform),
+            [
+                "matched:divider",
+                "matched:port",
+                "tc_without_times",
+                "no_tc",
+                "duration_mismatch",
+                "bad_value"
+            ]
+        );
+    }
+
+    /// The `sky130_fd_sc_hd` library set (needs `SC_SKY130_HD`, like the integration tests).
+    fn sky130() -> sc_db::LibSet {
+        let file = |p: &std::path::Path| sc_libbuild::SourceFile {
+            bytes: std::fs::read(p).unwrap(),
+            path: p.display().to_string(),
+        };
+        let dir = sc_testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = sc_libbuild::LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = sc_libbuild::build(&inputs, "test").unwrap();
+        sc_db::LibSet::from_libraries(
+            "tt",
+            vec![sc_db::LoadedLib {
+                path: "sky130".to_owned(),
+                digest: [0; 32],
+                library: Arc::new(built.library),
+            }],
+        )
+        .unwrap()
+    }
+
+    /// A design of one module with a wire, to run the match on.
+    fn tiny_design() -> sc_db::Design {
+        let (netlist, _) = sc_verilog::read::read(
+            b"module top (input a, output y);\n  wire n1;\nendmodule\n",
+            "t.v",
+        )
+        .unwrap();
+        let mut db = sc_db::Db::new();
+        let mut t = db.begin();
+        t.set_libs(sky130()).unwrap();
+        sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
+        let _ = t.commit("load");
+        db.snapshot().design.clone()
+    }
+
+    fn pre(class: Class, count: u64, first: &str) -> Pre {
+        Pre {
+            class,
+            count,
+            first: vec![first.to_owned()],
+            lines: Vec::new(),
+        }
+    }
+
+    fn input(kind: SourceKind, pre: Vec<Pre>) -> Input<'static> {
+        Input {
+            kind,
+            insts: Vec::new(),
+            pre,
+            divider: '/',
+            duration: 10.0,
+            unit_fs: 1_000_000,
+            file: "f.vcd",
+            scope: "top",
+            design: "",
+        }
+    }
+
+    #[test]
+    fn entries_in_a_class_the_source_cannot_reach_fail_the_match() {
+        let d = tiny_design();
+        // A class a trace never gives (the reader gives every bit one value at every tick):
+        // the match fails with its own code and names the class, never drops the count.
+        let e = run(
+            input(
+                SourceKind::Waveform,
+                vec![pre(Class::Mismatch, 3, "top.bad")],
+            ),
+            &d,
+            false,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(e.code().as_str(), "PWR0099");
+        assert_eq!(
+            e.message,
+            "3 signal bits of f.vcd are in the class `duration_mismatch`, which a waveform \
+             source cannot reach; the first: top.bad"
+        );
+        // The same for a SAIF file with a class only a trace has.
+        let e = run(
+            input(SourceKind::Saif, vec![pre(Class::Uncounted, 1, "x")]),
+            &d,
+            false,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(e.code().as_str(), "PWR0099");
+        assert!(
+            e.message
+                .starts_with("1 entries of f.vcd are in the class `uncounted_kind`, which a SAIF source cannot reach"),
+            "{}",
+            e.message
+        );
+        // A class the source can reach is no fault.
+        let ok = run(
+            input(
+                SourceKind::Waveform,
+                vec![
+                    pre(Class::Outside, 2, "tb.x"),
+                    pre(Class::Uncounted, 1, "tb.r"),
+                ],
+            ),
+            &d,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok.report.entries, 3);
+        assert!(ok.report.adds_up());
+    }
+
+    #[test]
+    fn a_checkpoint_with_an_unknown_source_kind_is_refused() {
+        let dir = std::env::temp_dir().join(format!("sc-power-kind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = sc_db::SectionRegistry::core();
+        reg.register(&ACTIVITY).unwrap();
+        let src = |kind| AnnotationSource {
+            kind,
+            file: "f.vcd",
+            scope: "top",
+            design: "",
+            fingerprint: "ab",
+            duration: 10.0,
+            unit_fs: 1_000_000,
+            design_nets: 1,
+        };
+        let go = |a: Annotation, name: &str| {
+            let mut db = sc_db::Db::new();
+            let mut t = db.begin();
+            t.set_extension(Arc::new(a)).unwrap();
+            let _ = t.commit("x");
+            let cp = dir.join(name);
+            sc_db::checkpoint::write(
+                &db,
+                sc_db::checkpoint::CheckpointHash::root(b"t"),
+                "test",
+                sc_api::fact::FactSet::new(),
+                &cp,
+            )
+            .unwrap();
+            sc_db::checkpoint::read(&cp, &dir, &reg).map(|(db, _)| {
+                db.snapshot()
+                    .design
+                    .ext::<Annotation>(&ACTIVITY)
+                    .map(Annotation::kind)
+            })
+        };
+        // Both kinds come back as they went in.
+        assert_eq!(
+            go(Annotation::new(&src(SourceKind::Saif), &[]), "a.sccp").unwrap(),
+            Some(SourceKind::Saif)
+        );
+        assert_eq!(
+            go(Annotation::new(&src(SourceKind::Waveform), &[]), "b.sccp").unwrap(),
+            Some(SourceKind::Waveform)
+        );
+        // A text that is neither: refused, not read as a SAIF annotation.
+        let mut bad = Annotation::new(&src(SourceKind::Saif), &[]);
+        bad.meta = Column::default();
+        for t in ["f.vcd", "top", "", "ab", "vcd"] {
+            bad.meta.push(Arc::from(t));
+        }
+        let e = go(bad, "c.sccp").unwrap_err();
+        let text = e.to_string();
+        assert!(
+            text.contains("the source kind is neither `saif` nor `waveform`"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,29 +7,31 @@
 //!   components with register feedback.
 //! - `power` and `report`: [`analyse`] gives the leakage, internal and switching power of every
 //!   instance and the totals by [`Group`].
-//! - `saif`: [`annotate`](saif::annotate) matches the entries of a SAIF file to nets and
-//!   [`SaifAnnotation`] stores the activity in the design.
+//! - `annotation`: [`annotate_saif`](annotation::annotate_saif) and
+//!   [`annotate_wave`](annotation::annotate_wave) match the entries of a SAIF file or the signals
+//!   of a VCD or FST file to nets with one matcher, and [`Annotation`] stores the activity in
+//!   the design.
 //! - `knobs`: [`PowerKnobs`].
 //! - `codes`: the `PWR` diagnostic codes.
 //!
 //! Results are bit-identical at any thread count.
 
 pub mod activity;
+pub mod annotation;
 pub mod codes;
 pub mod knobs;
 pub mod power;
 pub mod prob;
 pub mod report;
 mod rules;
-pub mod saif;
 mod solve;
 
 pub use activity::{
     Activities, Activity, ActivitySource, SolveStats, propagate, propagate_uniform, propagate_with,
 };
+pub use annotation::{ACTIVITY, Annotation};
 pub use codes::CODES;
 pub use knobs::PowerKnobs;
 pub use power::analyse;
 pub use prob::{Table, signal_prob, transition_density};
 pub use report::{Group, InstPower, PowerReport};
-pub use saif::{SAIF, SaifAnnotation};

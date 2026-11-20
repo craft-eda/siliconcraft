@@ -141,6 +141,13 @@ impl Var {
     pub fn signal(&self) -> u32 {
         self.sref
     }
+
+    /// The index of the scope of the variable, `None` for a variable outside any scope. Two
+    /// variables with the same index are in the same scope.
+    #[must_use]
+    pub fn scope(&self) -> Option<usize> {
+        (self.scope != ROOT).then_some(self.scope as usize)
+    }
 }
 
 /// One bit of a variable, with its names (see the module `names`).
@@ -439,6 +446,25 @@ impl Wave {
         let (mut file, mut norm) = (String::new(), String::new());
         self.scope_paths(self.vars[v].scope, &mut file, &mut norm);
         file
+    }
+
+    /// True when a scope of the path of variable `v`, after the first `skip` scopes, is a Verilog
+    /// escaped identifier (its name starts with `\`).
+    #[must_use]
+    pub fn scope_escaped_below(&self, v: usize, skip: usize) -> bool {
+        let mut chain = [0u32; crate::vcd::header::MAX_SCOPE_DEPTH];
+        let mut depth = 0;
+        let mut at = self.vars[v].scope;
+        while at != ROOT && depth < chain.len() {
+            chain[depth] = at;
+            depth += 1;
+            at = self.scopes[at as usize].parent;
+        }
+        chain[..depth]
+            .iter()
+            .rev()
+            .skip(skip)
+            .any(|&i| self.scopes[i as usize].name.starts_with('\\'))
     }
 
     /// The scope path of variable `v` in normalised form (`a/b`).

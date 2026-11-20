@@ -1278,6 +1278,7 @@ fn section_registry_has_rtl() {
     assert_eq!(
         names,
         [
+            "activity",
             "bit",
             "ctree",
             "groute",
@@ -1287,7 +1288,6 @@ fn section_registry_has_rtl() {
             "pdn",
             "pin_rules",
             "rtl",
-            "saif",
             "seq_relations",
             "slang.bundle",
             "tap",

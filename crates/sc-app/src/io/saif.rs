@@ -1,10 +1,10 @@
 //! `io.read_saif`: the switching activity of a simulation, read from a SAIF file and matched to
 //! the nets of the netlist.
 //!
-//! The reader is `sc_saif`, the matching and the stored annotation are `sc_power::saif` (the
+//! The reader is `sc_saif`, the matching and the stored annotation are `sc_power::annotation` (the
 //! rules and their order are in its module comment). This module is the command: it reads the
 //! file, runs the match, reports every class with its count and first names, checks the share,
-//! and stores the annotation in the design under the extension `saif`, where `power.report`
+//! and stores the annotation in the design under the extension `activity`, where `power.report`
 //! finds it. It stores nothing when it fails.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_format::IO0002;
 use sc_kernel::Ctx;
-use sc_power::saif::{Class, Flag, Report};
+use sc_power::annotation::{Class, Flag, Report, SourceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -42,8 +42,8 @@ pub struct ReadSaifParams {
     pub min_annotated_share: Option<f64>,
     /// A file to write the class of every entry and every net to, one line each, separated by
     /// tabs: `entry`, the name in the file, the class, the net; and `net`, the hierarchical
-    /// name, the class, and for an annotated net the density, probability, `IG`, `TG` and the
-    /// time at X or Z in ns. The file grows with the file read. Without it nothing is written.
+    /// name, the class, and for an annotated net the density, probability, `IG`, `TG`, the
+    /// time at X or Z in ns (a waveform list adds the excursions). The file grows with the file read. Without it nothing is written.
     #[serde(default)]
     pub list_out: Option<String>,
 }
@@ -58,7 +58,7 @@ pub struct ClassOut {
     pub first: Vec<String>,
 }
 
-fn class_out(r: &Report, c: Class) -> ClassOut {
+pub(super) fn class_out(r: &Report, c: Class) -> ClassOut {
     let f = r.class(c);
     ClassOut {
         count: f.count,
@@ -66,14 +66,14 @@ fn class_out(r: &Report, c: Class) -> ClassOut {
     }
 }
 
-fn fold_out(f: &sc_power::saif::Fold) -> ClassOut {
+pub(super) fn fold_out(f: &sc_power::annotation::Fold) -> ClassOut {
     ClassOut {
         count: f.count,
         first: f.first.clone(),
     }
 }
 
-fn flag_out(r: &Report, c: Flag) -> ClassOut {
+pub(super) fn flag_out(r: &Report, c: Flag) -> ClassOut {
     let f = r.flag(c);
     ClassOut {
         count: f.count,
@@ -247,7 +247,10 @@ fn metrics(ctx: &mut Ctx, r: &Report) {
     )]
     let n = |v: u64| v as f64;
     m("saif.entries", n(r.entries));
-    for c in Class::ALL {
+    for c in Class::ALL
+        .into_iter()
+        .filter(|c| c.reachable(SourceKind::Saif))
+    {
         let key = c.name().replace(':', ".");
         m(&format!("saif.{key}"), n(r.class(c).count));
     }
@@ -294,7 +297,7 @@ impl Command<Ctx> for ReadSaifCmd {
             `scope` is the instance path of the file whose subtree is the top of the netlist. The nets are every net of every module below the top, with the hierarchical name (the instances, then the net). Every entry of the file ends in exactly one class, and every net of the design in exactly one class; each is counted and keeps its first names, and none is left out without a count.\n\n\
             Entries under the scope are matched to nets by the first of these rules. A `NET` entry is matched by its name once the escapes are removed, so `a\\/b` is the net `a/b`; its label is `escape` when the file wrote a backslash, else `divider` (the file separates instances with another divider), else `flat` (an entry in an instance, to a net whose name the netlist keeps flat), else `name`. The other rules are `bus_bit` (`base[index]` is bit `index` of the bus `base`), `port` (a `PORT` entry of the scope instance or of a module instance names a port of that module; its net) and `driver_pin` (an entry that names an output pin of a cell of the netlist; the net the pin drives). The matched entries are `PWR0031`. Entries not under the scope are `PWR0032`, entries with no net `PWR0033` (a name that the netlist reader dropped when an `assign` joined two nets is one), entries inside a cell at any depth that give no net `PWR0034`, input pins of cells `PWR0054`, output pins that drive no net `PWR0055`. The first usable entry of the walk (the nets of an instance, then its ports, then the instances below it) owns a net; later usable entries are duplicates, with other values `PWR0036` and with the same values `PWR0053`. An entry is not used with `TC` and no `T0` or `T1` (`PWR0037`), with no `TC` (`PWR0038`), with times that do not add up to the duration (`PWR0039`), with no time at a known value (`PWR0040`) or with a negative or not finite value (`PWR0041`); an unusable entry never owns a net, and its net takes propagation. Nets with no entry take propagation from the annotated nets (`PWR0035`), nets with no entry that a module boundary joins to an annotated net take its activity (`PWR0060`), and nets that share a name with an earlier net cannot take an entry (`PWR0059`). Supply nets (a supply pin of a cell on them and no signal pin, the `VDD` and `VSS` a flow adds) need no entry, carry no activity and are left out of the share (`PWR0064`).\n\n\
             The density of a net is `TC` over the duration in ns, the probability `T1 / (T0 + T1)`. `TX` and `TZ` time is counted per net and in total (`PWR0042`) and left out of the probability. `IG` and `TG` are kept per net and as totals (`PWR0043`) and are not added to the density. `TB`, `IK` and the state- and path-dependent toggle attributes are counted and not used (`PWR0044`).\n\n\
-            The output gives the counts, the share of the nets and of the instance pins that are annotated, the totals, and the first names of each class; `list_out` writes every entry and net to a file. The counts are metrics `saif.*`. A file that gives activity to no net is an error (`PWR0056`). `min_annotated_share` fails the step below that share (`PWR0045`); without it a share below one half is a warning (`PWR0057`). A file that is not a backward file (`PWR0047`), has a duration of 0 (`PWR0046`) or has no entry under the scope (`PWR0048`), and a design with a module of two instances (`PWR0058`), are errors. A failed read stores nothing; a read replaces the annotation stored before.\n\n\
+            The output gives the counts, the share of the nets and of the instance pins that are annotated, the totals, and the first names of each class; `list_out` writes every entry and net to a file. The counts are metrics `saif.*`. A file that gives activity to no net is an error (`PWR0056`). `min_annotated_share` fails the step below that share (`PWR0045`); without it a share below one half is a warning (`PWR0057`). A file that is not a backward file (`PWR0047`), has a duration of 0 (`PWR0046`) or has no entry under the scope (`PWR0048`), and a design with a module of two instances (`PWR0058`), are errors. A failed read stores nothing; a read replaces the annotation stored before, of either source, and says so (`PWR0098`). Entries in a class the source cannot reach are a fault of the program and fail the step (`PWR0099`).\n\n\
             The annotation names nets and keeps a fingerprint of the netlist, so a netlist edit leaves it as it is, and `power.report` says that the netlist changed (`PWR0061`) and counts the names that are not nets any more (`PWR0049`).",
         )
         .with_examples(const { &[
@@ -327,7 +330,7 @@ params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annota
             "PWR0034", "PWR0035", "PWR0036", "PWR0037", "PWR0038", "PWR0039", "PWR0040",
             "PWR0041", "PWR0042", "PWR0043", "PWR0044", "PWR0045", "PWR0046", "PWR0047",
             "PWR0048", "PWR0051", "PWR0052", "PWR0053", "PWR0054", "PWR0055", "PWR0056",
-            "PWR0057", "PWR0058", "PWR0059", "PWR0060", "PWR0064", "IO0002",
+            "PWR0057", "PWR0058", "PWR0059", "PWR0060", "PWR0064", "PWR0098", "PWR0099", "IO0002",
         ])
         .with_plain_strings(&[
             "path",
@@ -383,8 +386,13 @@ params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annota
             ctx.env.emit(n);
         }
         let snap = ctx.db.snapshot();
-        let m =
-            sc_power::saif::annotate(&saif, &p.scope, &p.path, &snap.design, p.list_out.is_some())?;
+        let m = sc_power::annotation::annotate_saif(
+            &saif,
+            &p.scope,
+            &p.path,
+            &snap.design,
+            p.list_out.is_some(),
+        )?;
         let report = &m.report;
         for n in report.notes() {
             ctx.env.emit(n);
@@ -404,15 +412,20 @@ params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annota
             })?;
         }
         if let Some(w) =
-            sc_power::saif::check_share(report, &p.path, &p.scope, p.min_annotated_share)?
+            sc_power::annotation::check_share(report, &p.path, &p.scope, p.min_annotated_share)?
         {
             ctx.env.emit(w);
         }
         let result = out(&p, report);
+        let replaced = super::replaced_note(&snap.design, report.kind, &p.path);
         let mut t = ctx.db.begin();
         match t.set_extension(Arc::new(m.annotation)) {
             Ok(()) => {
                 let _ = t.commit("io.read_saif");
+                // The note comes after the commit: a read that did not replace says nothing.
+                if let Some(n) = replaced {
+                    ctx.env.emit(n);
+                }
                 Ok(result)
             }
             Err(e) => {

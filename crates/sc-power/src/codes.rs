@@ -139,6 +139,75 @@ pub const SAIF_SUPPLY: Code = Code::note("PWR0064");
 /// Supply nets in the activity of `power.report`.
 pub const SUPPLY_CONSTANT: Code = Code::note("PWR0065");
 
+/// Signal bits of a waveform matched to nets.
+pub const WAVE_MATCHED: Code = Code::note("PWR0066");
+/// Signals of a waveform outside the scope.
+pub const WAVE_OUTSIDE: Code = Code::note("PWR0067");
+/// Signal bits of a waveform with no net in the netlist.
+pub const WAVE_NO_NET: Code = Code::warning("PWR0068");
+/// Signal bits of a waveform inside a library cell.
+pub const WAVE_CELL_INTERNAL: Code = Code::note("PWR0069");
+/// Signal bits of a waveform for an input pin of a cell.
+pub const WAVE_INPUT_PIN: Code = Code::note("PWR0070");
+/// Signal bits of a waveform for an output pin that drives no net.
+pub const WAVE_PIN_NO_NET: Code = Code::note("PWR0071");
+/// Signal bits of a waveform for a net that another signal owns.
+pub const WAVE_DUPLICATE: Code = Code::warning("PWR0072");
+/// Signal bits of a waveform that repeat the values of the owner of a net.
+pub const WAVE_DUPLICATE_SAME: Code = Code::note("PWR0073");
+/// Signal bits of a waveform with no time at a known value.
+pub const WAVE_ALL_UNKNOWN: Code = Code::warning("PWR0074");
+/// Signal bits of a waveform with no value in the window.
+pub const WAVE_UNOBSERVED: Code = Code::warning("PWR0075");
+/// Signals of a waveform of a kind the activity does not count.
+pub const WAVE_UNCOUNTED: Code = Code::note("PWR0076");
+/// Nets without a signal in the waveform.
+pub const WAVE_NET_NO_SIGNAL: Code = Code::note("PWR0077");
+/// Nets of the design that share a name, in the match of a waveform.
+pub const WAVE_SHARED_NAME: Code = Code::note("PWR0078");
+/// Nets with no signal joined to an annotated net, in the match of a waveform.
+pub const WAVE_JOINED: Code = Code::note("PWR0079");
+/// Supply nets in the match of a waveform.
+pub const WAVE_SUPPLY: Code = Code::note("PWR0080");
+/// Signal bits of a waveform with time at X or Z or with no value.
+pub const WAVE_UNKNOWN_TIME: Code = Code::note("PWR0081");
+/// Signal bits of a waveform with excursions through X or Z.
+pub const WAVE_EXCURSIONS: Code = Code::note("PWR0082");
+/// Signal bits of a waveform that are names of an aliased signal.
+pub const WAVE_ALIAS: Code = Code::note("PWR0083");
+/// Signal bits of a waveform that are bits of a vector signal.
+pub const WAVE_MULTI_BIT: Code = Code::note("PWR0084");
+/// Waveform that gives activity to no net.
+pub const WAVE_NONE_ANNOTATED: Code = Code::error("PWR0085");
+/// Annotated share of nets below the minimum, for a waveform.
+pub const WAVE_SHARE_LOW: Code = Code::error("PWR0086");
+/// Waveform that annotates less than half of the nets.
+pub const WAVE_LOW_SHARE: Code = Code::warning("PWR0087");
+/// No countable signal under the scope of a waveform.
+pub const WAVE_SCOPE_EMPTY: Code = Code::error("PWR0088");
+/// Window of a waveform of no length.
+pub const WAVE_NO_WINDOW: Code = Code::error("PWR0089");
+/// Waveform without a usable time scale.
+pub const WAVE_NO_TIMESCALE: Code = Code::error("PWR0090");
+/// A module of the design is reached more than once, in the match of a waveform.
+pub const WAVE_SHARED_MODULE: Code = Code::error("PWR0091");
+/// io.read_waveform cannot write its list file.
+pub const WAVE_LIST_OUT: Code = Code::error("PWR0092");
+/// Minimum annotated share of a waveform read not valid.
+pub const WAVE_BAD_SHARE: Code = Code::error("PWR0093");
+/// Waveform annotation names nets the design does not have.
+pub const WAVE_STALE: Code = Code::warning("PWR0094");
+/// The netlist changed since the waveform was read.
+pub const WAVE_CHANGED: Code = Code::warning("PWR0095");
+/// Power uses a waveform annotation.
+pub const WAVE_IN_USE: Code = Code::note("PWR0096");
+/// Annotated clock net with a density other than its clock, from a waveform.
+pub const WAVE_CLOCK_MISMATCH: Code = Code::warning("PWR0097");
+/// A read of activity replaced the annotation of an earlier read.
+pub const ANNOTATION_REPLACED: Code = Code::note("PWR0098");
+/// Entries of an activity source in a class that the source cannot reach.
+pub const CLASS_UNREACHABLE: Code = Code::error("PWR0099");
+
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -570,7 +639,177 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SUPPLY_CONSTANT,
         summary: "Supply nets in the activity",
-        explanation: "Nets of the design are supply nets: a library cell has a supply pin on them and no signal pin of a library cell is on them. `power.report` gives them density 0 and the probability 1 for a power pin (0 for a ground pin), with the source `constant`, so they do not count as nets that took the default input activity and they carry no switching power. A value of `activity` or of a SAIF file on such a net wins. The message gives the number of nets and the first names. Severity: note.",
+        explanation: "Nets of the design are supply nets: a library cell has a supply pin on them and no signal pin of a library cell is on them. `power.report` gives them density 0 and the probability 1 for a power pin (0 for a ground pin), with the source `constant`, so they do not count as nets that took the default input activity and they carry no switching power. A value of `activity` or of an activity annotation (a SAIF file or a waveform) on such a net wins. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_MATCHED,
+        summary: "Signal bits of a waveform matched to nets",
+        explanation: "`io.read_waveform` matched the bits of the signals of the trace under the scope to nets of the netlist, each by the first rule that found its net, tried in this order: the name (`name`, `flat` for a net whose name the netlist keeps as one name with a `/`, `escape` for a name the file spells as an escaped identifier), `bus_bit` (`base[index]` as bit `index` of the bus `base`) and `driver_pin` (a signal in the scope of a cell of the netlist that names an output pin of the cell, to the net the pin drives). The message gives the number of signal bits of each label and the first names with the net each gave activity to. Bits that are matched but not used have their own codes (`PWR0072`, `PWR0073`, `PWR0074`, `PWR0075`). Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_OUTSIDE,
+        summary: "Signals of a waveform outside the scope",
+        explanation: "Signals of the trace are in scopes that are not the scope of `io.read_waveform` or below it, so they belong to something other than the netlist (a testbench, another module). They are left out and never read. The count is in bits (a signal that is not a bit vector counts as one). The message gives the number and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_NO_NET,
+        summary: "Signal bits of a waveform with no net in the netlist",
+        explanation: "Bits of signals of the trace are under the scope, but no net of the design has their name by any rule and they are not inside a library cell of the netlist (`PWR0069`). Their activity is not used. A name that the netlist reader dropped is such a bit: when an `assign` joins two nets, the reader keeps one name (`VLG0113`) and the other name is no net of the design, though a simulator writes both. The message gives the number of signal bits and the first names. A long list usually means a wrong scope. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_CELL_INTERNAL,
+        summary: "Signal bits of a waveform inside a library cell",
+        explanation: "Bits of signals of the trace are inside a scope that is a library cell of the netlist, and they are no pin of it that gives a net: the name is no pin of the cell, or it is an internal pin, or the signal is in a scope of the simulation model of the cell, at any depth below the cell instance. The netlist has no net of this kind. Signals for the pins of a cell have their own codes (`PWR0066` for an output pin, `PWR0070` for an input pin, `PWR0071` for an output pin with no net). The message gives the number of signal bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_INPUT_PIN,
+        summary: "Signal bits of a waveform for an input pin of a cell",
+        explanation: "Bits of signals of the trace name an input pin of a library cell of the netlist, as a trace does that dumps the pins of every cell. They are left out: the net of an input pin is the net its driver drives, and the signal of the driver pin (or of the net) gives its activity. The message gives the number of signal bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_PIN_NO_NET,
+        summary: "Signal bits of a waveform for an output pin that drives no net",
+        explanation: "Bits of signals of the trace name an output pin of a library cell of the netlist that is connected to no net, so the activity has no net to go to. They are left out. The message gives the number of signal bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_DUPLICATE,
+        summary: "Signal bits of a waveform for a net that another signal owns",
+        explanation: "More than one usable signal bit of the trace reaches the same net (by name or by another rule) and they give different values. The first usable bit in the order of the trace (the scopes and their signals in the order of the file, each vector from its least significant bit) owns the net; the later bits are left out. A bit that is not usable never owns a net. The message gives the number of signal bits and the first names with the net and the two densities. Duplicates with the same values are `PWR0073`. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_DUPLICATE_SAME,
+        summary: "Signal bits of a waveform that repeat the values of the owner of a net",
+        explanation: "More than one usable signal bit of the trace reaches the same net and they give the same density and probability, as a simulator does that dumps a net in the scope of its module and in the scope of a cell that it drives. The first usable bit owns the net; the later bits are left out and change nothing. Different values are `PWR0072`. The message gives the number of signal bits and the first names with the net. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_ALL_UNKNOWN,
+        summary: "Signal bits of a waveform with no time at a known value",
+        explanation: "For a bit of a signal of the trace, the time at 0 and the time at 1 in the window are both 0 though the trace has values for it: the bit is at X or Z for the whole window, so the probability is undefined. The bit is not used and its net takes propagation. A bit with no value at all in the window is `PWR0075`. The message gives the number of signal bits and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_UNOBSERVED,
+        summary: "Signal bits of a waveform with no value in the window",
+        explanation: "A bit of a signal of the trace has no value in the window: its first value is after the end of the window, or the dump is off for the whole window, or the trace does not cover the window. Unobserved time is not X time, and the bit is not used; its net takes propagation. The message gives the number of signal bits and the first names. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_UNCOUNTED,
+        summary: "Signals of a waveform of a kind the activity does not count",
+        explanation: "Signals of the trace under the scope are real numbers, strings or events, which have no value at 0 or 1 and no toggle of a bit, so the activity does not count them (`WAV0108` to `WAV0110` count them in the whole file). They are left out and each is one entry. The message gives the number and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_NET_NO_SIGNAL,
+        summary: "Nets without a signal in the waveform",
+        explanation: "Nets of the design have no signal in the trace under the scope, so they take their activity from the propagation, seeded with the annotated nets, and their source is `propagated` (or `default` for an input port or `clock` for a clock net). The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_SHARED_NAME,
+        summary: "Nets of the design that share a name, in the match of a waveform",
+        explanation: "Two or more nets of the design have the same hierarchical name (an escaped scalar `x[1]` and the bit 1 of the bus `x`, or a net of a module and a net with the same flat name). A trace names them alike, so only the first net in design order can take a signal; the others are not matched. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_JOINED,
+        summary: "Nets with no signal joined to an annotated net, in the match of a waveform",
+        explanation: "Nets of the design have no usable signal of their own in the trace, but a module boundary joins them to a net that is annotated (a pin of a module instance and the port of its module are one net). They take the activity of that net. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_SUPPLY,
+        summary: "Supply nets in the match of a waveform",
+        explanation: "Nets of the design are supply nets: a library cell has a supply pin on them and no signal pin of a library cell is on them (the nets `VDD` and `VSS` that a flow adds). A supply net carries no activity and no switching power, so it needs no signal: it is left out of the share of annotated nets and of the pins counted for it. A usable signal that names it still annotates it, and then it is no supply net of this class. The message gives the number of nets and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_UNKNOWN_TIME,
+        summary: "Signal bits of a waveform with time at X or Z or with no value",
+        explanation: "Signal bits of the trace that are used have time at X, at Z, or with no value (before their first value, or while the dump is off). The probability is `T1 / (T0 + T1)`, the share of the observed time with a known value, so this time is left out of it, and it is not hidden: the count and the first names are reported, and the time is kept for each net. Unobserved time is counted with the unknown time and is not X. The density is the toggles over the length of the window. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_EXCURSIONS,
+        summary: "Signal bits of a waveform with excursions through X or Z",
+        explanation: "Signal bits of the trace that are used went to X or Z and came back to the value they left (0, X, 0). This is no toggle: a change from 0 to 1 across X or Z counts as one toggle, a return to the same value counts as none. The excursions are kept per net and added up, are not glitches (a trace of values cannot show glitch edges) and are not added to the density. The message gives the number of signal bits, the total and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_ALIAS,
+        summary: "Signal bits of a waveform that are names of an aliased signal",
+        explanation: "Signals of the trace share one identifier with other bit vector signals, under the scope or not (a net dumped in several scopes: the port of a module and the net of its parent). The simulator writes the values once. Each name is matched on its own and keeps its own net, so aliased names of different nets give both nets the same values; names of the same net are duplicates (`PWR0073`). The message gives the number of used signal bits whose signal has another name and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_MULTI_BIT,
+        summary: "Signal bits of a waveform that are bits of a vector signal",
+        explanation: "Signals of the trace under the scope are vectors, and their bits are matched to nets as the bits `name[index]` of a bus of the netlist, each on its own (a vector that is no bus of the netlist has a bit with no net, `PWR0068`). The message gives the number of used signal bits of vectors and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_NONE_ANNOTATED,
+        summary: "Waveform that gives activity to no net",
+        explanation: "No signal bit of the trace under the scope gives usable activity to a net of the netlist, so the step fails and stores nothing. The message gives the signal bits under the scope by class, with the first names of each. A wrong scope, a window the trace does not cover, or names the rules do not match are the usual causes. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_SHARE_LOW,
+        summary: "Annotated share of nets below the minimum, for a waveform",
+        explanation: "The share of the nets of the design (every net of every module below the top, with its hierarchical name) that the trace annotates is below `min_annotated_share` of `io.read_waveform`, so the step fails and stores nothing. A net that a module boundary joins to an annotated net counts as annotated. The message gives the counts. Check the scope and the names, or lower the minimum. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_LOW_SHARE,
+        summary: "Waveform that annotates less than half of the nets",
+        explanation: "Less than half of the nets of the design are annotated by the trace (a net that a module boundary joins to an annotated net counts as annotated) and `min_annotated_share` was not given, so the step succeeds and the report says so. The rest takes propagation. Give `min_annotated_share` to make a low share an error. The message gives the counts. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_SCOPE_EMPTY,
+        summary: "No countable signal under the scope of a waveform",
+        explanation: "The scope of `io.read_waveform` exists in the trace, but no signal under it is a bit vector, so there is nothing to count. The message gives the number of signals of other kinds. Give the scope of the netlist in the trace, with `/` between the names. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_NO_WINDOW,
+        summary: "Window of a waveform of no length",
+        explanation: "The window of `io.read_waveform` starts and ends at the same time (`begin` equals `end`, or the trace ends where the window starts), so no toggle count can become a density. Give a `begin` below the `end`. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_NO_TIMESCALE,
+        summary: "Waveform without a usable time scale",
+        explanation: "The trace has no time scale (`WAV0106`), or its tick is not a whole number of femtoseconds that fits in 64 bits, so no count of toggles can become a density per ns and no default is taken. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_SHARED_MODULE,
+        summary: "A module of the design is reached more than once, in the match of a waveform",
+        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the trace cannot be matched to them. Run `design.uniquify` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_LIST_OUT,
+        summary: "io.read_waveform cannot write its list file",
+        explanation: "The file that `list_out` of `io.read_waveform` names cannot be created or written. The message gives the path and the reason of the system. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_BAD_SHARE,
+        summary: "Minimum annotated share of a waveform read not valid",
+        explanation: "`min_annotated_share` of `io.read_waveform` is not a number from 0 to 1. The message gives the value. Nothing is stored. Severity: error.",
+    },
+    CodeInfo {
+        code: WAVE_STALE,
+        summary: "Waveform annotation names nets the design does not have",
+        explanation: "The annotation stored by `io.read_waveform` names nets by their names. The netlist changed since the read and some of the names are not nets of the design any more, so those entries give nothing. The message gives the number of names and the first. The change itself is `PWR0095`. Read the trace again. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_CHANGED,
+        summary: "The netlist changed since the waveform was read",
+        explanation: "The fingerprint of the netlist (the names of the nets, and for every pin its instance, the master of the instance, its name and its net) that `io.read_waveform` stored differs from the one of the netlist now, so the annotation, which names nets, may give activity to a net that is driven differently, and nets created since have no signal. The message gives the number of nets then and now and the number of names that are no nets any more (`PWR0094`). Read the trace again. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAVE_IN_USE,
+        summary: "Power uses a waveform annotation",
+        explanation: "`power.report` takes the activity of the nets from the annotation stored by `io.read_waveform`. The message gives the file, the scope, the number of nets annotated, and the nets whose `activity` values of the call replace the annotation (a user value wins). The other nets take propagation from the annotated nets. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_CLOCK_MISMATCH,
+        summary: "Annotated clock net with a density other than its clock, from a waveform",
+        explanation: "A net that is the source of a clock of the constraints is annotated by a trace, and its density differs from `2 / period` of that clock by more than 10 percent. The annotated value is used, as for every net, but the simulation then ran at another clock than the constraints, and the nets with no signal, the input defaults and the slews use the constraints. The message gives the clock, the measured and the constraint density and their ratio. Severity: warning.",
+    },
+    CodeInfo {
+        code: ANNOTATION_REPLACED,
+        summary: "A read of activity replaced the annotation of an earlier read",
+        explanation: "A design holds one activity annotation. `io.read_saif` or `io.read_waveform` stored a new one and replaced the one an earlier read stored. The message names the replaced file and its kind (SAIF or waveform) and the new file. Severity: note.",
+    },
+    CodeInfo {
+        code: CLASS_UNREACHABLE,
+        summary: "Entries of an activity source in a class it cannot reach",
+        explanation: "The match of an activity source counted entries in a class that the source cannot give: a SAIF file has no signal of an uncounted kind and no time with no value, and a waveform has no ports, no divider and no times that do not add up. The cause is a fault of the program, not of the file. The step fails and stores nothing, so that no entry is left out of the report. The message gives the number of entries, the class and the first names. Severity: error.",
     },
 ];
 
@@ -590,9 +829,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0065 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 64);
-        for n in (1..=65).filter(|&n| n != 20) {
+        // PWR0001 to PWR0099 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 98);
+        for n in (1..=99).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"

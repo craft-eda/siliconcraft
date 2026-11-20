@@ -137,7 +137,7 @@ pub enum ActivitySource {
     Uniform,
     /// A net that is a constant (a tie cell, a case analysis, logic of them): density 0.
     Constant,
-    /// Measured by a simulation and read from a SAIF file (`io.read_saif`).
+    /// Measured by a simulation and read from a SAIF file or a waveform.
     Annotated,
 }
 
@@ -478,7 +478,7 @@ fn propagate_inner(
             fixed.insert(
                 f,
                 Activity {
-                    // A value read from a SAIF file keeps its source; every other value is the
+                    // A value read from a SAIF file or a waveform keeps its source; every other value is the
                     // user's.
                     source: if annotated_pass {
                         ActivitySource::Annotated
@@ -508,9 +508,9 @@ fn propagate_inner(
     }
 
     // The supply nets (a supply pin of a cell on them, no signal pin): constants, with no
-    // switching. A value of the user or of a SAIF file on one wins. By flat net, sorted.
+    // switching. A value of the user or of an activity annotation on one wins. By flat net, sorted.
     let supply: Vec<(u32, bool)> = {
-        let mut v: Vec<(u32, bool)> = crate::saif::supply_nets(design)
+        let mut v: Vec<(u32, bool)> = crate::annotation::supply_nets(design)
             .into_iter()
             .filter_map(|(n, power)| timer.graph_net(n).map(|f| (f, power)))
             .filter(|(f, _)| !fixed.contains_key(f))
@@ -591,6 +591,10 @@ fn propagate_inner(
     }
     // An annotated clock source keeps the measured density; a simulation at another clock than
     // the constraints is a mix of two time bases, so it is a warning.
+    let source_kind = snap
+        .design
+        .ext::<crate::Annotation>(&crate::ACTIVITY)
+        .map_or(crate::annotation::SourceKind::Saif, |a| a.kind());
     for (n, (clock, name)) in &clock_src {
         let Some(a) = fixed
             .get(n)
@@ -602,11 +606,12 @@ fn propagate_inner(
             && (a.density - clock.density).abs() > CLOCK_TOLERANCE * clock.density
         {
             diags.push(Diagnostic::new(
-                crate::codes::SAIF_CLOCK_MISMATCH,
+                crate::annotation::codes(source_kind).clock_mismatch.clone(),
                 format!(
-                    "clock {name}: the SAIF density of its source net is {} toggles per ns, the \
+                    "clock {name}: the {} density of its source net is {} toggles per ns, the \
                      constraints give {} (2 over the period), a ratio of {:.3}; the nets with no \
                      entry, the input defaults and the slews use the constraints",
+                    source_kind.label(),
                     a.density,
                     clock.density,
                     a.density / clock.density

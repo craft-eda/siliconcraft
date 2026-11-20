@@ -389,7 +389,7 @@ fn write_tree(t: &Tree, s: &mut String) {
 fn saif_of_every_net(d: &sc_db::Design) -> String {
     let mut root = Tree::default();
     for i in 0..d.nets.len() {
-        let Some(name) = sc_power::saif::net_name(d, i) else {
+        let Some(name) = sc_power::annotation::net_name(d, i) else {
             continue;
         };
         let (path, local) = name.rsplit_once('/').unwrap_or(("", &name));
@@ -448,14 +448,15 @@ fn measure_saif(threads: usize, wide: bool) {
             let (saif, _) = sc_saif::read(text.as_bytes(), "all.saif").unwrap();
             let t_read = start.elapsed().as_secs_f64();
             let m =
-                sc_power::saif::annotate(&saif, "top", "all.saif", &snap.design, false).unwrap();
+                sc_power::annotation::annotate_saif(&saif, "top", "all.saif", &snap.design, false)
+                    .unwrap();
             let t_ann = start.elapsed().as_secs_f64();
             if round == 0 {
                 for d in m.report.notes() {
                     println!("{} {}", d.code().as_str(), d.message);
                 }
             }
-            let dn = sc_power::saif::DesignNets::of(&snap.design).unwrap();
+            let dn = sc_power::annotation::DesignNets::of(&snap.design).unwrap();
             let a = m.annotation.apply(&snap.design, &dn);
             (
                 (m.report.annotated, m.report.nets, a.nets.len()),
@@ -603,7 +604,8 @@ fn measure_hier(threads: usize) {
             }
             let t_find = t2.elapsed().as_secs_f64();
             let t3 = std::time::Instant::now();
-            let r = sc_power::saif::annotate(&saif, "top", "one.saif", d, false).unwrap();
+            let r =
+                sc_power::annotation::annotate_saif(&saif, "top", "one.saif", d, false).unwrap();
             let t_all = t3.elapsed().as_secs_f64();
             ((t_prefix, t_join, t_find, t_all, roots, r.report.nets), ())
         })
@@ -629,7 +631,8 @@ fn measure_hier(threads: usize) {
             for r in 0..3 {
                 let (res, _) = run_at(threads, || {
                     let t = std::time::Instant::now();
-                    let m = sc_power::saif::annotate(&cs, "top", "cells.saif", d, false).unwrap();
+                    let m = sc_power::annotation::annotate_saif(&cs, "top", "cells.saif", d, false)
+                        .unwrap();
                     ((t.elapsed().as_secs_f64(), m.report.entries), ())
                 })
                 .unwrap();

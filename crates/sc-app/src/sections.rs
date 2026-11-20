@@ -26,7 +26,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_floorplan::TAP,
         &crate::route::groute::GROUTE,
         &sc_pins::PIN_RULES,
-        &sc_power::SAIF,
+        &sc_power::ACTIVITY,
         &sc_frontend::elab_bundle::ELAB_BUNDLE,
         &sc_frontend::rtl::RTL,
         &sc_word::WORD,
@@ -60,6 +60,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "activity",
                 "bit",
                 "ctree",
                 "groute",
@@ -69,7 +70,6 @@ mod tests {
                 "pdn",
                 "pin_rules",
                 "rtl",
-                "saif",
                 "seq_relations",
                 "slang.bundle",
                 "tap",

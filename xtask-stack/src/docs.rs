@@ -1783,6 +1783,7 @@ mod tests {
         let core = page.find("| `insts.dp_region` |").unwrap();
         let mut at = core;
         for (name, about) in [
+            ("activity", "The activity of the nets read by"),
             ("bit", "The Bit IR"),
             ("ctree", "The clock tree record"),
             ("groute", "The global route of `route.global`"),
@@ -1795,7 +1796,6 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),
-            ("saif", "The activity of the nets read by"),
             (
                 "seq_relations",
                 "The relations that the register correspondence applied",
