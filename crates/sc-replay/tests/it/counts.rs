@@ -271,3 +271,71 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
     assert_eq!(nocounts.plan.graph.len(), r.plan.graph.len());
     assert_eq!(nocounts.plan.counted.inst.len(), 0);
 }
+
+/// The plan hands the memory check the exact sizes of what it is about to allocate, before it
+/// allocates the graph: the nodes, the bytes of the counts of the cells and the largest program
+/// are those of the plan it builds when the check passes, and an error of the check stops the plan.
+#[test]
+fn the_plan_gives_the_memory_check_the_exact_sizes_before_it_builds_the_graph() {
+    use sc_api::diag::Diagnostic;
+    use sc_replay::plan::{INST_BYTES, Matches, PART_BYTES, Sizes};
+
+    let snap = design_on(
+        "module top(input clk, input a, input b, output y);\n\
+         sky130_fd_sc_hd__nand2_1 u (.A(a), .B(b), .Y(y));\nendmodule\n",
+        crate::common::sky130(),
+    );
+    let text = vcd(&[("a", &[0, 1, 0]), ("b", &[1, 1, 0])]);
+    let nl = Netlist::new(&snap.design).unwrap();
+    let wave = sc_wave::Wave::from_vcd_bytes(text.as_bytes()).unwrap();
+    let trace = sc_replay::read_trace(&wave, "tb/dut").unwrap();
+    let m = sc_replay::map_names(
+        &nl.flop_names(),
+        &nl.other_seq(),
+        &nl.port_names(),
+        &trace.bits,
+    );
+    let to = |v: usize| u32::try_from(v).unwrap();
+    let matches = Matches {
+        flops: m.pairs.iter().map(|&(f, b)| (to(f), to(b))).collect(),
+        ports: m.port_pairs.iter().map(|&(f, b)| (to(f), to(b))).collect(),
+        no_counts: false,
+    };
+    let seen = std::cell::RefCell::new(None::<Sizes>);
+    let stop = |s: Sizes| -> Result<(), Diagnostic> {
+        *seen.borrow_mut() = Some(s);
+        Err(Diagnostic::new(
+            sc_replay::codes::RPL0009,
+            "stop".to_owned(),
+        ))
+    };
+    let e = sc_replay::Plan::new(&nl, "clk", &matches, &stop)
+        .err()
+        .unwrap();
+    assert_eq!(
+        e.code().as_str(),
+        "RPL0009",
+        "the error of the check is the error of the plan"
+    );
+    let sizes = seen.take().unwrap();
+    let plan = sc_replay::Plan::new(&nl, "clk", &matches, &|_| Ok(())).unwrap();
+    assert_eq!(sizes, plan.sizes);
+    assert_eq!(sizes.nodes, plan.graph.len() as u64);
+    // The bytes of the counts, by hand: 3 parts (leakage, A, Y) of the one NAND2, whose program
+    // reads its variables and counts its items.
+    let lc = nl.insts[0].lc.index();
+    let (vars, items): (u64, u64) = (
+        plan.programs[lc].dag.vars.len() as u64,
+        plan.cell_parts[lc]
+            .parts
+            .iter()
+            .map(|p| p.items.len() as u64)
+            .sum(),
+    );
+    assert_eq!(plan.counted.counted(), 3);
+    assert_eq!(
+        sizes.count_bytes,
+        PART_BYTES * 3 + INST_BYTES + 4 * vars + 8 * items
+    );
+    assert_eq!(sizes.max_ops, plan.programs[lc].dag.ops.len() as u64);
+}

@@ -122,11 +122,6 @@ title = "Liberty User Guide Volume 1"
 edition = "Version R-2020.09"
 year = 2020
 
-[ccs-power-guide]
-title = "CCS Power Library Characterization Guideline for Synopsys Libraries"
-edition = "Version 5.0"
-year = 2016
-
 [lefdef60]
 title = "LEF/DEF 6.0 Language Reference"
 edition = "Product Version 6.0, April 2023"
