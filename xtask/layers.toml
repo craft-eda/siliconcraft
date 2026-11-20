@@ -251,6 +251,10 @@ why = "the frontend is the code under check"
 allow = []
 why = "the Bit IR is reached through sc-check inside the search only"
 
+[isolated.equiv.paths.sc-sim]
+allow = []
+why = "the simulation kernel is reached through sc-check only; the search keeps its own sequential AIG simulation, whose registers, resets and free values have the semantics of the model"
+
 [isolated.equiv.paths.sc-db]
 allow = []
 why = "no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word"
