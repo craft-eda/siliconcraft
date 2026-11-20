@@ -3146,6 +3146,10 @@ mod tests {
             go(Annotation::new(&src(SourceKind::Waveform), &[]), "b.sccp").unwrap(),
             Some(SourceKind::Waveform)
         );
+        assert_eq!(
+            go(Annotation::new(&src(SourceKind::Replay), &[]), "d.sccp").unwrap(),
+            Some(SourceKind::Replay)
+        );
         // A text that is neither: refused, not read as a SAIF annotation.
         let mut bad = Annotation::new(&src(SourceKind::Saif), &[]);
         bad.meta = Column::default();
@@ -3155,7 +3159,7 @@ mod tests {
         let e = go(bad, "c.sccp").unwrap_err();
         let text = e.to_string();
         assert!(
-            text.contains("the source kind is neither `saif` nor `waveform`"),
+            text.contains("the source kind is none of `saif`, `waveform` and `replay`"),
             "{text}"
         );
         let _ = std::fs::remove_dir_all(&dir);

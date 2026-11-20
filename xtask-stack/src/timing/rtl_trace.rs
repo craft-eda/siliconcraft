@@ -19,7 +19,7 @@
 //! - **Mapping.** The trace of each program is read with `sc-wave` and paired with the
 //!   flops and ports of the routed reference netlist by the register name rule
 //!   (`sc_core::reg_name`) and by the packed-array layout; every class is counted and named in
-//!   `<program>/mapping.txt` ([`Mapping`]). The flops come from the compiled library (`power_regs`), every
+//!   `<program>/mapping.txt` ([`sc_replay::Mapping`]). The flops come from the compiled library (`power_regs`), every
 //!   other sequential cell is a class of its own. Toggles are counted from the release of the
 //!   reset.
 //!

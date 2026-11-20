@@ -8,6 +8,7 @@
     clippy::unwrap_used,
     clippy::too_many_lines,
     clippy::similar_names,
+    clippy::format_push_string,
     reason = "test code"
 )]
 

@@ -27,9 +27,6 @@ use sc_wave::Wave;
 
 use crate::common;
 
-
-
-
 /// The user and system CPU seconds of this process, and its peak resident memory in MiB.
 fn usage() -> (f64, f64) {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
@@ -123,14 +120,15 @@ fn load() -> String {
         .join(" ")
 }
 
-
 #[test]
 #[ignore = "needs the netlist and the trace of the rtl trace step"]
 fn measure_replay_ibex() {
     let netlist = std::env::var("SC_REPLAY_NETLIST").expect("SC_REPLAY_NETLIST");
     let trace = std::env::var("SC_REPLAY_TRACE").expect("SC_REPLAY_TRACE");
     let threads: usize = std::env::var("SC_REPLAY_THREADS").map_or(8, |v| v.parse().unwrap());
-    let words: Option<usize> = std::env::var("SC_REPLAY_WORDS").ok().map(|v| v.parse().unwrap());
+    let words: Option<usize> = std::env::var("SC_REPLAY_WORDS")
+        .ok()
+        .map(|v| v.parse().unwrap());
     let text = std::fs::read(&netlist).unwrap();
     let (parsed, _) = sc_verilog::read::read(&text, "netlist.v").unwrap();
     let mut db = Db::new();
