@@ -665,13 +665,15 @@ impl DesignNets {
     /// source.
     ///
     /// # Errors
-    /// `PWR0058` (`PWR0091` for a waveform) when a module has more than one instance.
+    /// `PWR0058` (`PWR0091` for a waveform, `PWR0104` for a replay) when a module has more than one
+    /// instance.
     pub fn of_source(d: &Design, kind: SourceKind) -> Result<Self, Diagnostic> {
         let prefix = sc_db::hier::module_prefixes(d).map_err(|s| {
             Diagnostic::new(
                 match kind {
                     SourceKind::Saif => SAIF_SHARED_MODULE,
-                    SourceKind::Waveform | SourceKind::Replay => crate::codes::WAVE_SHARED_MODULE,
+                    SourceKind::Waveform => crate::codes::WAVE_SHARED_MODULE,
+                    SourceKind::Replay => crate::codes::REPLAY_SHARED_MODULE,
                 },
                 format!(
                     "the module `{}` is instantiated more than once ({} instances beyond the \
@@ -2203,23 +2205,23 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
 /// The codes of the report of one source. The explanation of a code names its source, so each
 /// source has codes of its own; a code that only one source can raise is `None` for the other.
 pub struct Codes {
-    pub(crate) matched: Code,
-    pub(crate) outside: Code,
-    pub(crate) no_net: Code,
-    pub(crate) cell_internal: Code,
-    pub(crate) input_pin: Code,
-    pub(crate) pin_no_net: Code,
-    pub(crate) duplicate: Code,
-    pub(crate) duplicate_same: Code,
-    pub(crate) all_unknown: Code,
-    pub(crate) net_no_entry: Code,
-    pub(crate) shared_name: Code,
-    pub(crate) joined: Code,
-    pub(crate) supply: Code,
-    pub(crate) unknown_time: Code,
-    pub(crate) none_annotated: Code,
-    pub(crate) share_low: Code,
-    pub(crate) low_share: Code,
+    pub(crate) matched: Option<Code>,
+    pub(crate) outside: Option<Code>,
+    pub(crate) no_net: Option<Code>,
+    pub(crate) cell_internal: Option<Code>,
+    pub(crate) input_pin: Option<Code>,
+    pub(crate) pin_no_net: Option<Code>,
+    pub(crate) duplicate: Option<Code>,
+    pub(crate) duplicate_same: Option<Code>,
+    pub(crate) all_unknown: Option<Code>,
+    pub(crate) net_no_entry: Option<Code>,
+    pub(crate) shared_name: Option<Code>,
+    pub(crate) joined: Option<Code>,
+    pub(crate) supply: Option<Code>,
+    pub(crate) unknown_time: Option<Code>,
+    pub(crate) none_annotated: Option<Code>,
+    pub(crate) share_low: Option<Code>,
+    pub(crate) low_share: Option<Code>,
     pub(crate) stale: Code,
     pub(crate) changed: Code,
     /// `power.report` uses the annotation.
@@ -2242,23 +2244,23 @@ pub struct Codes {
 }
 
 static SAIF_CODES: Codes = Codes {
-    matched: crate::codes::SAIF_MATCHED,
-    outside: crate::codes::SAIF_OUTSIDE,
-    no_net: crate::codes::SAIF_NO_NET,
-    cell_internal: crate::codes::SAIF_CELL_INTERNAL,
-    input_pin: crate::codes::SAIF_INPUT_PIN,
-    pin_no_net: crate::codes::SAIF_PIN_NO_NET,
-    duplicate: crate::codes::SAIF_DUPLICATE,
-    duplicate_same: crate::codes::SAIF_DUPLICATE_SAME,
-    all_unknown: crate::codes::SAIF_ALL_UNKNOWN,
-    net_no_entry: crate::codes::SAIF_NET_NOT_IN_FILE,
-    shared_name: crate::codes::SAIF_SHARED_NAME,
-    joined: crate::codes::SAIF_JOINED,
-    supply: crate::codes::SAIF_SUPPLY,
-    unknown_time: crate::codes::SAIF_UNKNOWN_TIME,
-    none_annotated: crate::codes::SAIF_NONE_ANNOTATED,
-    share_low: crate::codes::SAIF_SHARE_LOW,
-    low_share: crate::codes::SAIF_LOW_SHARE,
+    matched: Some(crate::codes::SAIF_MATCHED),
+    outside: Some(crate::codes::SAIF_OUTSIDE),
+    no_net: Some(crate::codes::SAIF_NO_NET),
+    cell_internal: Some(crate::codes::SAIF_CELL_INTERNAL),
+    input_pin: Some(crate::codes::SAIF_INPUT_PIN),
+    pin_no_net: Some(crate::codes::SAIF_PIN_NO_NET),
+    duplicate: Some(crate::codes::SAIF_DUPLICATE),
+    duplicate_same: Some(crate::codes::SAIF_DUPLICATE_SAME),
+    all_unknown: Some(crate::codes::SAIF_ALL_UNKNOWN),
+    net_no_entry: Some(crate::codes::SAIF_NET_NOT_IN_FILE),
+    shared_name: Some(crate::codes::SAIF_SHARED_NAME),
+    joined: Some(crate::codes::SAIF_JOINED),
+    supply: Some(crate::codes::SAIF_SUPPLY),
+    unknown_time: Some(crate::codes::SAIF_UNKNOWN_TIME),
+    none_annotated: Some(crate::codes::SAIF_NONE_ANNOTATED),
+    share_low: Some(crate::codes::SAIF_SHARE_LOW),
+    low_share: Some(crate::codes::SAIF_LOW_SHARE),
     stale: crate::codes::SAIF_STALE,
     changed: crate::codes::SAIF_CHANGED,
     in_use: crate::codes::SAIF_IN_USE,
@@ -2277,23 +2279,23 @@ static SAIF_CODES: Codes = Codes {
 };
 
 static WAVE_CODES: Codes = Codes {
-    matched: crate::codes::WAVE_MATCHED,
-    outside: crate::codes::WAVE_OUTSIDE,
-    no_net: crate::codes::WAVE_NO_NET,
-    cell_internal: crate::codes::WAVE_CELL_INTERNAL,
-    input_pin: crate::codes::WAVE_INPUT_PIN,
-    pin_no_net: crate::codes::WAVE_PIN_NO_NET,
-    duplicate: crate::codes::WAVE_DUPLICATE,
-    duplicate_same: crate::codes::WAVE_DUPLICATE_SAME,
-    all_unknown: crate::codes::WAVE_ALL_UNKNOWN,
-    net_no_entry: crate::codes::WAVE_NET_NO_SIGNAL,
-    shared_name: crate::codes::WAVE_SHARED_NAME,
-    joined: crate::codes::WAVE_JOINED,
-    supply: crate::codes::WAVE_SUPPLY,
-    unknown_time: crate::codes::WAVE_UNKNOWN_TIME,
-    none_annotated: crate::codes::WAVE_NONE_ANNOTATED,
-    share_low: crate::codes::WAVE_SHARE_LOW,
-    low_share: crate::codes::WAVE_LOW_SHARE,
+    matched: Some(crate::codes::WAVE_MATCHED),
+    outside: Some(crate::codes::WAVE_OUTSIDE),
+    no_net: Some(crate::codes::WAVE_NO_NET),
+    cell_internal: Some(crate::codes::WAVE_CELL_INTERNAL),
+    input_pin: Some(crate::codes::WAVE_INPUT_PIN),
+    pin_no_net: Some(crate::codes::WAVE_PIN_NO_NET),
+    duplicate: Some(crate::codes::WAVE_DUPLICATE),
+    duplicate_same: Some(crate::codes::WAVE_DUPLICATE_SAME),
+    all_unknown: Some(crate::codes::WAVE_ALL_UNKNOWN),
+    net_no_entry: Some(crate::codes::WAVE_NET_NO_SIGNAL),
+    shared_name: Some(crate::codes::WAVE_SHARED_NAME),
+    joined: Some(crate::codes::WAVE_JOINED),
+    supply: Some(crate::codes::WAVE_SUPPLY),
+    unknown_time: Some(crate::codes::WAVE_UNKNOWN_TIME),
+    none_annotated: Some(crate::codes::WAVE_NONE_ANNOTATED),
+    share_low: Some(crate::codes::WAVE_SHARE_LOW),
+    low_share: Some(crate::codes::WAVE_LOW_SHARE),
     stale: crate::codes::WAVE_STALE,
     changed: crate::codes::WAVE_CHANGED,
     in_use: crate::codes::WAVE_IN_USE,
@@ -2311,42 +2313,51 @@ static WAVE_CODES: Codes = Codes {
     multi_bit: Some(crate::codes::WAVE_MULTI_BIT),
 };
 
-/// The codes of a replay: the codes of the match are those of a waveform, which a replay never
-/// raises (it builds its annotation without a match); the three it does raise are its own.
+/// The codes of a replay. A replay builds its annotation from the replayed nets and makes no
+/// match of entries, so every code of the match is `None`; the codes it raises are its own.
 static REPLAY_CODES: Codes = Codes {
-    matched: crate::codes::WAVE_MATCHED,
-    outside: crate::codes::WAVE_OUTSIDE,
-    no_net: crate::codes::WAVE_NO_NET,
-    cell_internal: crate::codes::WAVE_CELL_INTERNAL,
-    input_pin: crate::codes::WAVE_INPUT_PIN,
-    pin_no_net: crate::codes::WAVE_PIN_NO_NET,
-    duplicate: crate::codes::WAVE_DUPLICATE,
-    duplicate_same: crate::codes::WAVE_DUPLICATE_SAME,
-    all_unknown: crate::codes::WAVE_ALL_UNKNOWN,
-    net_no_entry: crate::codes::WAVE_NET_NO_SIGNAL,
-    shared_name: crate::codes::WAVE_SHARED_NAME,
-    joined: crate::codes::WAVE_JOINED,
-    supply: crate::codes::WAVE_SUPPLY,
-    unknown_time: crate::codes::WAVE_UNKNOWN_TIME,
-    none_annotated: crate::codes::WAVE_NONE_ANNOTATED,
-    share_low: crate::codes::WAVE_SHARE_LOW,
-    low_share: crate::codes::WAVE_LOW_SHARE,
+    matched: None,
+    outside: None,
+    no_net: None,
+    cell_internal: None,
+    input_pin: None,
+    pin_no_net: None,
+    duplicate: None,
+    duplicate_same: None,
+    all_unknown: None,
+    net_no_entry: None,
+    shared_name: None,
+    joined: None,
+    supply: None,
+    unknown_time: None,
+    none_annotated: None,
+    share_low: None,
+    low_share: None,
     stale: crate::codes::REPLAY_STALE,
     changed: crate::codes::REPLAY_CHANGED,
     in_use: crate::codes::REPLAY_IN_USE,
-    clock_mismatch: crate::codes::WAVE_CLOCK_MISMATCH,
+    clock_mismatch: crate::codes::REPLAY_CLOCK_MISMATCH,
     tc_no_times: None,
     no_tc: None,
     duration: None,
     bad_value: None,
     glitches: None,
     unused: None,
-    unobserved: Some(crate::codes::WAVE_UNOBSERVED),
-    uncounted: Some(crate::codes::WAVE_UNCOUNTED),
-    excursions: Some(crate::codes::WAVE_EXCURSIONS),
-    alias: Some(crate::codes::WAVE_ALIAS),
-    multi_bit: Some(crate::codes::WAVE_MULTI_BIT),
+    unobserved: None,
+    uncounted: None,
+    excursions: None,
+    alias: None,
+    multi_bit: None,
 };
+
+impl Codes {
+    /// A code of the match, for a source that has it. A source without it never gets a report of
+    /// a match (a replay makes none), so the stand-in is the error for a class a source cannot
+    /// reach, never a panic.
+    fn of(code: &Option<Code>) -> Code {
+        code.clone().unwrap_or(crate::codes::CLASS_UNREACHABLE)
+    }
+}
 
 /// The codes of the reports of `kind`.
 #[must_use]
@@ -2375,7 +2386,7 @@ pub fn check_share(
     if report.annotated == 0 {
         let under = report.entries - report.class(Class::Outside).count;
         return Err(Diagnostic::new(
-            c.none_annotated.clone(),
+            Codes::of(&c.none_annotated),
             format!(
                 "no {} of {file} gives activity to a net of the design at the scope \
                  `{scope}`; the {under} {noun} under the scope by class: {}",
@@ -2392,11 +2403,11 @@ pub fn check_share(
     );
     match min {
         Some(min) if report.net_share() < min => Err(Diagnostic::new(
-            c.share_low.clone(),
+            Codes::of(&c.share_low),
             format!("{text}, below the minimum of {:.1} percent", 100.0 * min),
         )),
         None if report.net_share() < 0.5 => Ok(Some(Diagnostic::new(
-            c.low_share.clone(),
+            Codes::of(&c.low_share),
             format!(
                 "{text}, and no `min_annotated_share` was given; the other nets take \
                  propagation from them"
@@ -2432,13 +2443,18 @@ pub fn changed_note(applied: &Applied, ann: &Annotation) -> Option<Diagnostic> {
                 "the netlist changed since {} read {} at the scope `{}`: it had {} \
                  nets and has {}, and {} names of the annotation are not nets any more; the \
                  annotation names nets, so it may give activity to a net that is driven \
-                 differently now, and nets made since take propagation. Read the file again",
+                 differently now, and nets made since take propagation. {}",
                 ann.kind().command(),
                 ann.file(),
                 ann.scope(),
                 c.nets_then,
                 c.nets_now,
-                applied.stale.count
+                applied.stale.count,
+                if ann.kind() == SourceKind::Replay {
+                    "Replay the trace again"
+                } else {
+                    "Read the file again"
+                }
             ),
         )
     })
@@ -2479,7 +2495,7 @@ impl Report {
         let matched: u64 = matched_classes.iter().map(|c| self.class(*c).count).sum();
         if !rules.is_empty() {
             out.push(Diagnostic::new(
-                c.matched.clone(),
+                Codes::of(&c.matched),
                 format!(
                     "{} {noun} are matched to nets, by rule: {}",
                     matched,
@@ -2515,7 +2531,7 @@ impl Report {
             }
         };
         line(
-            Some(&c.outside),
+            c.outside.as_ref(),
             Class::Outside,
             "are not under the scope and are left out",
         );
@@ -2525,32 +2541,32 @@ impl Report {
             "are signals of a kind the activity does not count (real, string, event) and are left out",
         );
         line(
-            Some(&c.no_net),
+            c.no_net.as_ref(),
             Class::NoNet,
             "have no net of the netlist and are left out",
         );
         line(
-            Some(&c.cell_internal),
+            c.cell_internal.as_ref(),
             Class::CellInternal,
             "are inside a cell of the netlist, at any depth, give no net and are left out",
         );
         line(
-            Some(&c.input_pin),
+            c.input_pin.as_ref(),
             Class::InputPin,
             "name an input pin of a cell of the netlist and are left out",
         );
         line(
-            Some(&c.pin_no_net),
+            c.pin_no_net.as_ref(),
             Class::PinNoNet,
             "name an output pin of a cell of the netlist that drives no net and are left out",
         );
         line(
-            Some(&c.duplicate),
+            c.duplicate.as_ref(),
             Class::DuplicateDiff,
             "reach a net that an earlier usable entry owns (the first usable entry of the walk wins) with other values and are left out",
         );
         line(
-            Some(&c.duplicate_same),
+            c.duplicate_same.as_ref(),
             Class::DuplicateSame,
             "reach a net that an earlier usable entry owns with the same values and are left out",
         );
@@ -2566,7 +2582,7 @@ impl Report {
             "have times that do not add up to the duration and are not used",
         );
         line(
-            Some(&c.all_unknown),
+            c.all_unknown.as_ref(),
             Class::AllUnknown,
             "have no time at a known value and are not used",
         );
@@ -2580,10 +2596,10 @@ impl Report {
             Class::BadValue,
             "have a negative or not finite value and are not used",
         );
-        let nets = |code: &Code, f: &Fold, what: &str| {
+        let nets = |code: Option<&Code>, f: &Fold, what: &str| {
             (f.count > 0).then(|| {
                 Diagnostic::new(
-                    code.clone(),
+                    code.cloned().unwrap_or(crate::codes::CLASS_UNREACHABLE),
                     format!(
                         "{} of {} nets {what}; the first: {}",
                         f.count,
@@ -2601,26 +2617,26 @@ impl Report {
                 "have no signal in the trace and take propagation from the annotated nets"
             }
         };
-        out.extend(nets(&c.net_no_entry, &self.no_entry, no_entry));
+        out.extend(nets(c.net_no_entry.as_ref(), &self.no_entry, no_entry));
         out.extend(nets(
-            &c.shared_name,
+            c.shared_name.as_ref(),
             &self.shared_name,
             "have the name of an earlier net, so no entry can be given to them",
         ));
         out.extend(nets(
-            &c.joined,
+            c.joined.as_ref(),
             &self.joined,
             "have no usable entry of their own and take the activity of the annotated net a module boundary joins them to",
         ));
         out.extend(nets(
-            &c.supply,
+            c.supply.as_ref(),
             &self.supply,
             "are supply nets (a supply pin of a cell, no signal pin): they need no entry and are left out of the share",
         ));
         let unknown = self.flag(Flag::UnknownTime);
         if unknown.count > 0 {
             out.push(Diagnostic::new(
-                c.unknown_time.clone(),
+                Codes::of(&c.unknown_time),
                 format!(
                     "{} used {noun} have time at X or Z{}, which the probability leaves out \
                      ({:.6} ns in all); the first: {}",
@@ -2861,31 +2877,26 @@ mod tests {
             alias,
             multi_bit,
         } = c;
-        let mut v = vec![
-            matched,
-            outside,
-            no_net,
-            cell_internal,
-            input_pin,
-            pin_no_net,
-            duplicate,
-            duplicate_same,
-            all_unknown,
-            net_no_entry,
-            shared_name,
-            joined,
-            supply,
-            unknown_time,
-            none_annotated,
-            share_low,
-            low_share,
-            stale,
-            changed,
-            in_use,
-            clock_mismatch,
-        ];
+        let mut v = vec![stale, changed, in_use, clock_mismatch];
         v.extend(
             [
+                matched,
+                outside,
+                no_net,
+                cell_internal,
+                input_pin,
+                pin_no_net,
+                duplicate,
+                duplicate_same,
+                all_unknown,
+                net_no_entry,
+                shared_name,
+                joined,
+                supply,
+                unknown_time,
+                none_annotated,
+                share_low,
+                low_share,
                 tc_no_times,
                 no_tc,
                 duration,
@@ -2905,18 +2916,30 @@ mod tests {
     }
 
     #[test]
-    fn no_code_is_shared_by_the_two_sources_and_every_one_is_its_own() {
+    fn no_code_is_shared_by_the_sources_and_every_one_is_its_own() {
         let saif = all(codes(SourceKind::Saif));
         let wave = all(codes(SourceKind::Waveform));
-        for w in &wave {
-            assert!(
-                saif.iter().all(|s| s.as_str() != w.as_str()),
-                "{} is the code of both sources",
-                w.as_str()
-            );
+        let replay = all(codes(SourceKind::Replay));
+        for (a, b, names) in [
+            (&saif, &wave, "SAIF and waveform"),
+            (&saif, &replay, "SAIF and replay"),
+            (&wave, &replay, "waveform and replay"),
+        ] {
+            for w in b {
+                assert!(
+                    a.iter().all(|s| s.as_str() != w.as_str()),
+                    "{} is the code of {names}",
+                    w.as_str()
+                );
+            }
         }
+        // The codes of a replay are its own: four, none of them one of the match.
+        assert_eq!(
+            replay.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+            ["PWR0101", "PWR0102", "PWR0100", "PWR0103"]
+        );
         // Within a source every table entry is a code of its own (one meaning per code).
-        for set in [&saif, &wave] {
+        for set in [&saif, &wave, &replay] {
             let mut seen = std::collections::BTreeSet::new();
             for c in set {
                 assert!(seen.insert(c.as_str()), "{} twice in a table", c.as_str());
@@ -2936,6 +2959,21 @@ mod tests {
 
     #[test]
     fn a_class_is_reachable_exactly_when_its_source_has_a_code_for_it() {
+        // A replay makes no match: it has no code of a class at all.
+        let replay = codes(SourceKind::Replay);
+        for code in [
+            &replay.tc_no_times,
+            &replay.no_tc,
+            &replay.duration,
+            &replay.bad_value,
+            &replay.uncounted,
+            &replay.unobserved,
+            &replay.matched,
+            &replay.none_annotated,
+            &replay.share_low,
+        ] {
+            assert!(code.is_none());
+        }
         for kind in [SourceKind::Saif, SourceKind::Waveform] {
             let c = codes(kind);
             for (class, code) in [

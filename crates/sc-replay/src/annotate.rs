@@ -14,7 +14,7 @@ impl Replay {
     /// and are in net order.
     ///
     /// # Errors
-    /// `PWR0058` (`PWR0091`) for a design with a module of more than one instance, as the names
+    /// `PWR0104` for a design with a module of more than one instance, as the names
     /// of its nets are ambiguous.
     #[allow(
         clippy::cast_precision_loss,

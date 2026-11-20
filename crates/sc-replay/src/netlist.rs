@@ -1,16 +1,16 @@
 //! The flat netlist as the replay reads it: the nets of the top module, the instances of library
 //! cells with the net of each pin, the ports, and the sequential cells.
 //!
-//! Serial parts: one pass over the instance rows and one over the pin rows of the design, in
-//! row order. They are the size of the design and run once per replay, before any block.
+//! Every pass over the rows of the design runs in parallel (see [`Netlist::new`]).
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::library::{PinDirection, SeqKind};
 use sc_db::{Design, LibSet, MasterRef, PortDir};
+use sc_kernel::{compact, map_range, min_into, row_offsets, scatter};
 
 use crate::codes::{RPL0002, RPL0004};
-use crate::mapping::OtherSeq;
+use crate::mapping::{Class, FIRST, OtherSeq};
 
 /// No net, no instance.
 pub const NONE: u32 = u32::MAX;
@@ -59,10 +59,16 @@ pub struct Netlist<'a> {
     pub flops: Vec<u32>,
     /// The other sequential cells, by position in `insts`, with what the library says they are.
     pub other: Vec<(u32, &'static str)>,
+    /// The pins of instances whose name is no pin of the library cell (`RPL0024`): their nets are
+    /// not read.
+    pub unknown_pins: Class,
 }
 
-/// What a library cell is, for the pairing.
-fn seq_class(m: &sc_db::library::Master) -> Option<Result<(), &'static str>> {
+/// What the library says a sequential cell is, for the pairing: `Ok` for a flop, `Err(kind)` for
+/// the other kinds. `None` for a combinational cell. The one rule of what a flop is: an
+/// edge-triggered cell with a next-state function that is no clock gate.
+#[must_use]
+pub fn seq_class(m: &sc_db::library::Master) -> Option<Result<(), &'static str>> {
     let seq = m.seq.as_ref()?;
     Some(if seq.kind == SeqKind::Latch {
         Err("latch")
@@ -75,16 +81,27 @@ fn seq_class(m: &sc_db::library::Master) -> Option<Result<(), &'static str>> {
     })
 }
 
+/// Whether the library cell is a flop ([`seq_class`]).
+#[must_use]
+pub fn is_flop(m: &sc_db::library::Master) -> bool {
+    matches!(seq_class(m), Some(Ok(())))
+}
+
+/// The most the target of a pin may be: a pin that is on no instance of the top module.
+const NOT_OURS: u32 = u32::MAX;
+/// A pin of an instance whose name is no pin of the library cell.
+const UNKNOWN: u32 = u32::MAX - 1;
+
 impl<'a> Netlist<'a> {
     /// Reads the top module of `design`.
+    ///
+    /// Work: every pass over the net, instance, pin and port rows runs in parallel by rows (the
+    /// kernel's `compact`, `row_offsets`, `scatter` and `min_into`), and the result is the same
+    /// at any thread count. Memory: the tables above, about 40 bytes per net and 16 per pin.
     ///
     /// # Errors
     /// `RPL0002` for a design with no top module or no library set, `RPL0004` for a top module
     /// that instantiates a module (the replay reads a flat netlist).
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the nets, the instances, the pins, the ports and the sequential cells, in order"
-    )]
     pub fn new(design: &'a Design) -> Result<Netlist<'a>, Diagnostic> {
         let top = design
             .top
@@ -95,80 +112,103 @@ impl<'a> Netlist<'a> {
                 "the design has no library set, so the cell functions are unknown".to_owned(),
             )
         })?;
-        let n_rows = design.nets.len();
-        let mut nets: Vec<u32> = Vec::new();
-        let mut pos = vec![NONE; n_rows as usize];
-        for i in 0..n_rows {
-            if *design.nets.alive.get(i) && *design.nets.parent.get(i) == top {
-                pos[i as usize] = u32::try_from(nets.len()).unwrap_or(NONE);
-                nets.push(i);
-            }
-        }
-        let mut insts: Vec<InstRec> = Vec::new();
-        let mut inst_of_row = vec![NONE; design.insts.len() as usize];
-        let mut pin_len = 0usize;
-        let mut modules: (usize, Option<String>) = (0, None);
-        for i in 0..design.insts.len() {
-            if !*design.insts.alive.get(i) || *design.insts.parent.get(i) != top {
-                continue;
-            }
-            match *design.insts.master.get(i) {
-                MasterRef::LibCell(lc) => {
-                    let off = u32::try_from(pin_len).unwrap_or(NONE);
-                    pin_len += libs.master(lc).pins.len();
-                    inst_of_row[i as usize] = u32::try_from(insts.len()).unwrap_or(NONE);
-                    insts.push(InstRec { row: i, lc, off });
-                }
-                MasterRef::Module(_) => {
-                    modules.0 += 1;
-                    modules.1.get_or_insert_with(|| {
-                        design.names.get(design.insts.name.get(i).raw()).to_string()
-                    });
-                }
-            }
-        }
-        if modules.0 > 0 {
+        let n_rows = design.nets.len() as usize;
+        let nets = compact(n_rows, |i| {
+            let i = i as u32;
+            *design.nets.alive.get(i) && *design.nets.parent.get(i) == top
+        });
+        let pos = scatter(n_rows, NONE, nets.len(), |k| Some((nets[k], k as u32)));
+        let n_inst_rows = design.insts.len() as usize;
+        let of_top = |i: u32| *design.insts.alive.get(i) && *design.insts.parent.get(i) == top;
+        let modules = compact(n_inst_rows, |i| {
+            of_top(i as u32) && matches!(*design.insts.master.get(i as u32), MasterRef::Module(_))
+        });
+        if let Some(&first) = modules.first() {
             return Err(Diagnostic::new(
                 RPL0004,
                 format!(
                     "the top module instantiates {} modules (the first is `{}`): the replay reads a \
                      flat netlist, flatten the design first",
-                    modules.0,
-                    modules.1.unwrap_or_default()
+                    modules.len(),
+                    design.names.get(design.insts.name.get(first).raw())
                 ),
             ));
         }
-        let mut pin_net = vec![NONE; pin_len];
-        for p in 0..design.pins.len() {
+        let inst_rows = compact(n_inst_rows, |i| {
+            of_top(i as u32) && matches!(*design.insts.master.get(i as u32), MasterRef::LibCell(_))
+        });
+        let lib_of = |k: usize| match *design.insts.master.get(inst_rows[k]) {
+            MasterRef::LibCell(lc) => lc,
+            MasterRef::Module(_) => unreachable!("a module instance was refused above"),
+        };
+        let offs = row_offsets(inst_rows.len(), |k| libs.master(lib_of(k)).pins.len() as u32)
+            .ok_or_else(|| {
+                Diagnostic::new(RPL0002, "the pins of the netlist do not fit 32 bits".to_owned())
+            })?;
+        let pin_len = offs.last().copied().unwrap_or(0) as usize;
+        let insts: Vec<InstRec> = map_range(inst_rows.len(), |k| InstRec {
+            row: inst_rows[k],
+            lc: lib_of(k),
+            off: offs[k],
+        });
+        let inst_of_row = scatter(n_inst_rows, NONE, inst_rows.len(), |k| {
+            Some((inst_rows[k], k as u32))
+        });
+        // The target of every pin row: the slot of its pin in `pin_net`, [`NOT_OURS`] or
+        // [`UNKNOWN`].
+        let n_pins = design.pins.len() as usize;
+        let target: Vec<u32> = map_range(n_pins, |p| {
+            let p = p as u32;
             if !*design.pins.alive.get(p) {
-                continue;
+                return NOT_OURS;
             }
             let k = inst_of_row[design.pins.inst.get(p).index()];
             if k == NONE {
-                continue;
+                return NOT_OURS;
             }
             let rec = insts[k as usize];
-            let m = libs.master(rec.lc);
             let name = design.names.get(design.pins.port.get(p).raw());
-            let Ok(pi) = m.pins.binary_search_by(|x| x.name.as_str().cmp(name)) else {
-                continue;
-            };
-            if let Some(n) = design.pins.net.get(p) {
-                pin_net[rec.off as usize + pi] = pos[n.index()];
+            match libs
+                .master(rec.lc)
+                .pins
+                .binary_search_by(|x| x.name.as_str().cmp(name))
+            {
+                Ok(pi) => rec.off + pi as u32,
+                Err(_) => UNKNOWN,
             }
+        });
+        let pin_net = min_into(pin_len, NONE, n_pins, |p| {
+            let t = target[p];
+            if t >= UNKNOWN {
+                return None;
+            }
+            let n = (*design.pins.net.get(p as u32))?;
+            Some((t, pos[n.index()]))
+        });
+        let mut unknown_pins = Class::default();
+        let unknown = compact(n_pins, |p| target[p] == UNKNOWN);
+        unknown_pins.n = unknown.len();
+        for &p in unknown.iter().take(FIRST) {
+            let inst = inst_of_row[design.pins.inst.get(p).index()] as usize;
+            unknown_pins.first.push(format!(
+                "{}/{}",
+                design.names.get(design.insts.name.get(insts[inst].row).raw()),
+                design.names.get(design.pins.port.get(p).raw())
+            ));
         }
-        let mut ports = Vec::new();
-        for i in 0..design.ports.len() {
-            if !*design.ports.alive.get(i) || *design.ports.module.get(i) != top {
-                continue;
-            }
+        drop(target);
+        let port_rows = compact(design.ports.len() as usize, |i| {
+            *design.ports.alive.get(i as u32) && *design.ports.module.get(i as u32) == top
+        });
+        let ports: Vec<PortRec> = map_range(port_rows.len(), |k| {
+            let i = port_rows[k];
             let name = design.names.get(design.ports.name.get(i).raw()).to_string();
             let bit = *design.ports.bit.get(i);
             let net = design
                 .ports
                 .net_of(sc_core::id::PortId::new(i))
                 .map_or(NONE, |n| pos[n.index()]);
-            ports.push(PortRec {
+            PortRec {
                 name: if bit == i32::MIN {
                     name
                 } else {
@@ -176,17 +216,16 @@ impl<'a> Netlist<'a> {
                 },
                 input: *design.ports.dir.get(i) == PortDir::Input,
                 net,
-            });
-        }
-        let (mut flops, mut other) = (Vec::new(), Vec::new());
-        for (k, rec) in insts.iter().enumerate() {
-            let k = u32::try_from(k).unwrap_or(NONE);
-            match seq_class(libs.master(rec.lc)) {
-                None => {}
-                Some(Ok(())) => flops.push(k),
-                Some(Err(kind)) => other.push((k, kind)),
             }
-        }
+        });
+        let kinds: Vec<Option<Result<(), &'static str>>> =
+            map_range(insts.len(), |k| seq_class(libs.master(insts[k].lc)));
+        let flops = compact(insts.len(), |k| matches!(kinds[k], Some(Ok(()))));
+        let other_at = compact(insts.len(), |k| matches!(kinds[k], Some(Err(_))));
+        let other = other_at
+            .iter()
+            .map(|&k| (k, kinds[k as usize].and_then(Result::err).unwrap_or("")))
+            .collect();
         Ok(Netlist {
             design,
             libs,
@@ -197,7 +236,25 @@ impl<'a> Netlist<'a> {
             ports,
             flops,
             other,
+            unknown_pins,
         })
+    }
+
+    /// The nets of the input ports named `clock`.
+    ///
+    /// # Errors
+    /// `RPL0014` when the top module has no input port of that name on a net.
+    pub fn clock_nets(&self, clock: &str) -> Result<Vec<u32>, Diagnostic> {
+        let nets: Vec<u32> = self
+            .ports
+            .iter()
+            .filter(|p| p.input && p.net != NONE && p.name == clock)
+            .map(|p| p.net)
+            .collect();
+        if nets.is_empty() {
+            return Err(crate::plan::no_clock_port(clock));
+        }
+        Ok(nets)
     }
 
     /// The library cell master of instance `k`.

@@ -61,8 +61,9 @@ pub fn build_gate(
     let models = sc_io::verilog::write_cells(&libs, &ids)
         .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
     // The netlist leaves the output pins of cells that drive nothing unconnected, which Verilator
-    // warns about (`PINMISSING`). That warning is turned off for this build only, after the
-    // check that no input pin is open: an open output changes no value.
+    // warns about (`PINMISSING`). That warning is turned off for the file of the netlist only (a
+    // control file), after the check that no input pin is open: an open output changes no value.
+    // The testbench and the packages keep the check.
     let (mut open_in, mut open_out) = (Vec::new(), 0usize);
     for k in 0..nl.insts.len() {
         for (pi, &n) in nl.pins(k).iter().enumerate() {
@@ -91,16 +92,23 @@ pub fn build_gate(
                 .join(", ")
         );
     }
-    println!("gate-level netlist: {open_out} output pins connected to no net (PINMISSING is off)");
+    println!(
+        "gate-level netlist: {open_out} output pins connected to no net (PINMISSING is off for the netlist file)"
+    );
     let dir = work.join("gate");
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("models.v"), &models.text)?;
     std::fs::write(dir.join("netlist.v"), netlist_text)?;
+    std::fs::write(
+        dir.join("lint.vlt"),
+        "`verilator_config\nlint_off -rule PINMISSING -file \"*/gate/netlist.v\"\n",
+    )?;
     // The RTL of the top module is the netlist: leave out the file that defines it.
     let mut sources: Vec<&PathBuf> = Vec::new();
     for s in &list.sources {
-        let text = std::fs::read_to_string(s).unwrap_or_default();
-        if text.contains(&format!("module {TOP}")) {
+        let text = std::fs::read_to_string(s)
+            .with_context(|| format!("cannot read the RTL source {}", s.display()))?;
+        if defines_module(&text, TOP) {
             continue;
         }
         sources.push(s);
@@ -112,7 +120,7 @@ pub fn build_gate(
     }
     let mut cmd = Command::new(verilator);
     cmd.current_dir(work)
-        .arg("-Wno-PINMISSING")
+        .arg(dir.join("lint.vlt"))
         .args(FLAGS)
         .args(["ibex_tb", "--Mdir", "obj_gate", "-o", "sim"])
         .args(["-j", &JOBS.to_string()])
@@ -135,6 +143,20 @@ pub fn build_gate(
     }
     println!("gate-level verilator build: {:.0} s", wall.as_secs_f64());
     Ok(obj.join("sim"))
+}
+
+/// Whether `text` defines the module `name`: the word `module`, then exactly that name (a module
+/// whose name only starts with it does not count).
+fn defines_module(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    text.match_indices("module").any(|(at, _)| {
+        let before_ok = text[..at].chars().next_back().is_none_or(|c| !word(c));
+        let rest = &text[at + "module".len()..];
+        let after = rest.trim_start();
+        before_ok
+            && rest.len() != after.len()
+            && after.strip_prefix(name).is_some_and(|r| r.chars().next().is_none_or(|c| !word(c)))
+    })
 }
 
 /// Runs the gate-level simulator on the program of the RTL run `name`; the run must pass with
@@ -217,6 +239,43 @@ fn clock_var(w: &Wave, name: &str) -> Result<usize> {
         .with_context(|| format!("no signal {want}"))
 }
 
+/// Fails unless the `n` rising edges of the clock `clock` from `t0` are at `t0 + k p`: the
+/// cycles are cut into windows, and in each the edges are as many as the cycles, the first at
+/// its time and the last at its time (a window of at most 8 cycles, so an edge that is off its
+/// time shows as a window with the wrong first edge, last edge or count).
+fn regular_clock(w: &Wave, clock: usize, t0: u64, p: u64, n: u64) -> Result<()> {
+    const WINDOW: u64 = 8;
+    let mut a = 0;
+    while a < n {
+        let b = (a + WINDOW).min(n);
+        let (begin, end) = (t0 + a * p, t0 + (b - 1) * p);
+        let opts = SampleOptions {
+            clock,
+            edge: Edge::Rising,
+            words: 1,
+            begin: Some(begin),
+            end: Some(end),
+            chunk_bits: 0,
+        };
+        let rep = w
+            .sample(&[clock], &opts, |_| {})
+            .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        if rep.cycles != b - a || rep.first_edge != Some(begin) || rep.last_edge != end {
+            bail!(
+                "the clock is not regular in the cycles {a} to {}: {} edges, the first at {:?} and \
+                 the last at {} where {} edges from {begin} to {end} are expected",
+                b - 1,
+                rep.cycles,
+                rep.first_edge,
+                rep.last_edge,
+                b - a
+            );
+        }
+        a = b;
+    }
+    Ok(())
+}
+
 /// A difference and its first names.
 #[derive(Default)]
 struct Diff {
@@ -252,9 +311,9 @@ pub fn exact_check(snap: &sc_db::Snapshot, rtl: &Path, gate: &Path) -> Result<St
     let begin = reset_release(&rtl_w)?;
     let mut params = Params::new(SCOPE, CLOCK);
     params.begin = Some(begin);
-    let rep = sc_replay::replay(&snap.design, &rtl_w, &params)
-        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let nl = Netlist::new(&snap.design).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let rep = sc_replay::replay(&nl, &rtl_w, &params)
+        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let (n, t0, tl) = (rep.cycles, rep.first_edge, rep.last_edge);
     if n < 3 || (tl - t0) % (n - 1) != 0 {
         bail!("the clock is not regular: {n} edges from {t0} to {tl}");
@@ -263,6 +322,10 @@ pub fn exact_check(snap: &sc_db::Snapshot, rtl: &Path, gate: &Path) -> Result<St
     if t0 < p {
         bail!("the first edge {t0} is before one period {p}");
     }
+    // Every edge, not only the mean: the edges of each of the windows are where a regular clock
+    // puts them (the window arithmetic below needs it).
+    regular_clock(&rtl_w, clock_var(&rtl_w, CLOCK)?, t0, p, n).context("the RTL trace")?;
+    regular_clock(&gate_w, clock_var(&gate_w, CLOCK)?, t0, p, n).context("the gate-level trace")?;
     let (wb, we) = (t0 - p, tl - 1);
     let m = sc_power::annotation::annotate_wave(
         &gate_w,

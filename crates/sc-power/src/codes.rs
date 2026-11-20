@@ -213,6 +213,10 @@ pub const REPLAY_IN_USE: Code = Code::note("PWR0100");
 pub const REPLAY_STALE: Code = Code::warning("PWR0101");
 /// The netlist changed since the replay.
 pub const REPLAY_CHANGED: Code = Code::warning("PWR0102");
+/// Annotated clock net with a density other than its clock, from a replay.
+pub const REPLAY_CLOCK_MISMATCH: Code = Code::warning("PWR0103");
+/// A module of more than one instance, in the annotation of a replay.
+pub const REPLAY_SHARED_MODULE: Code = Code::error("PWR0104");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -832,6 +836,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "The netlist changed since the replay",
         explanation: "The fingerprint of the netlist that `power.replay` stored differs from the one of the netlist now, so the annotation, which names nets, may give activity to a net that is driven differently, and nets created since take propagation. The message gives the number of nets then and now and the number of names that are no nets any more (`PWR0101`). Replay the trace again. Severity: warning.",
     },
+    CodeInfo {
+        code: REPLAY_CLOCK_MISMATCH,
+        summary: "Annotated clock net with a density other than its clock, from a replay",
+        explanation: "A net that is the source of a clock of the constraints has an entry in the annotation stored by `power.replay`, and its density differs from `2 / period` of that clock by more than 10 percent. The entry is used, as for every net, but the replay ran at another clock than the constraints, and the nets with no entry, the input defaults and the slews use the constraints. The message gives the clock, the density of the replay and the constraints and their ratio. Severity: warning.",
+    },
+    CodeInfo {
+        code: REPLAY_SHARED_MODULE,
+        summary: "A module of more than one instance, in the annotation of a replay",
+        explanation: "A module of the design is instantiated more than once, so its nets have no one hierarchical name and the annotation of `power.replay`, which names nets, would give one name to several nets. Run `design.uniquify` first. The message names the module, the count and the first instance. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -850,9 +864,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0102 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 101);
-        for n in (1..=102).filter(|&n| n != 20) {
+        // PWR0001 to PWR0104 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 103);
+        for n in (1..=104).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"

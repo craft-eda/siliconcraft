@@ -278,17 +278,23 @@ fn annotated_nets(
         netlist_changed: applied.changed.is_some(),
         overridden,
     };
+    let (from, how) = match ann.kind() {
+        sc_power::annotation::SourceKind::Replay => ("replayed from the trace", "simulated"),
+        _ => ("read from the", "annotated"),
+    };
+    let kind = if ann.kind() == sc_power::annotation::SourceKind::Replay {
+        String::new()
+    } else {
+        format!(" {} file", ann.kind().label())
+    };
     ctx.env.emit(Diagnostic::new(
         sc_power::annotation::codes(ann.kind()).in_use.clone(),
         format!(
-            "the activity of {} nets is read from the {} file {} at the scope `{}` (annotated); {} of them are replaced by `activity`; the other nets take propagation from them",
-            saif_used.nets,
-            ann.kind().label(),
-            saif_used.file,
-            saif_used.scope,
-            saif_used.overridden
+            "the activity of {} nets is {from}{kind} {} at the scope `{}` ({how}); {} of them are replaced by `activity`; the other nets take propagation from them",
+            saif_used.nets, saif_used.file, saif_used.scope, saif_used.overridden
         ),
     ));
+
     Ok((all, Some(saif_used)))
 }
 

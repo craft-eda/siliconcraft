@@ -19,9 +19,9 @@
 //! - **Mapping.** The trace of each program is read with `sc-wave` and paired with the
 //!   flops and ports of the routed reference netlist by the register name rule
 //!   (`sc_core::reg_name`) and by the packed-array layout; every class is counted and named in
-//!   `<program>/mapping.txt` ([`sc_replay::Mapping`]). The flops come from the compiled library (`power_regs`), every
-//!   other sequential cell is a class of its own. Toggles are counted from the release of the
-//!   reset.
+//!   `<program>/mapping.txt` ([`sc_replay::Mapping`]). The flops come from the compiled library
+//!   (`sc_replay::Netlist`), every other sequential cell is a class of its own. The toggles of
+//!   the unpaired bits of a register with flops are counted from the release of the reset.
 //!
 //! Work folder: `out/timing/ibex.minimal/rtl-trace/`. Not part of CI.
 
@@ -482,11 +482,13 @@ fn map_report(snap: &sc_db::Snapshot, fst: &Path) -> Result<String> {
     let nl = sc_replay::Netlist::new(&snap.design).map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let wave = Wave::open(fst).map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let begin = reset_release(&wave)?;
-    let t = sc_replay::read_trace(&wave, SCOPE, Some(begin), None)
+    let t = sc_replay::read_trace(&wave, SCOPE).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let mut m = sc_replay::map_names(&nl.flop_names(), &nl.other_seq(), &nl.port_names(), &t.bits);
+    let toggles = sc_replay::bit_toggles(&wave, &t.bits, &m.pending, Some(begin), None)
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let m = sc_replay::map_names(&nl.flop_names(), &nl.other_seq(), &nl.port_names(), &t.bits);
+    m.split_unpaired(&t.bits, &toggles);
     let mut out = m.render();
-    for n in m.notes() {
+    for n in m.diagnostics() {
         let _ = writeln!(out, "note {}: {}", n.code().as_str(), n.message);
     }
     let _ = writeln!(

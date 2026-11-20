@@ -7,8 +7,13 @@
 //! of a packed array of IEEE 1800: element `e`, bit `b` of elements of `W` bits is bit
 //! `e * W + b`, the outer range descending (`[E-1:0]`). The netlist alone does not say that the
 //! range of the RTL array descended; the pairing by the layout is counted in [`Mapping::packed`]
-//! and a note names that assumption ([`Mapping::notes`]). Every flop, sequential cell, trace bit
-//! and port bit ends in one class with a count and its first names; nothing is left out.
+//! and a note names that assumption ([`Mapping::diagnostics`]). Every flop, sequential cell,
+//! trace bit and port bit ends in one class with a count and its first names; nothing is left
+//! out. Each class has its own code.
+//!
+//! Assumptions of the name rule, stated on the design page: a flop holds the register's
+//! polarity (a flop that synthesis inverted is replayed with the wrong value, and only the exact
+//! check of the bench would see it); flops that share one register bit all take its value.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -16,7 +21,10 @@ use std::fmt::Write as _;
 use sc_api::diag::Diagnostic;
 use sc_core::reg_name::{self, Key};
 
-use crate::codes::RPL0001;
+use crate::codes::{
+    RPL0001, RPL0025, RPL0026, RPL0027, RPL0028, RPL0029, RPL0030, RPL0031, RPL0032, RPL0033,
+    RPL0034, RPL0035, RPL0036, RPL0037, RPL0038,
+};
 
 /// How many names a class keeps.
 pub const FIRST: usize = 5;
@@ -32,13 +40,11 @@ pub struct OtherSeq {
 }
 
 /// A bit of the trace below the design scope: its name without the scope, with the bit index
-/// appended, its toggles from the begin of the window and the variable it is a bit of.
+/// appended, and the variable it is a bit of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceBit {
     /// `i_ibex.i_ibex_top.u_ibex_core.id_stage_i.id_fsm_q[1]`.
     pub name: String,
-    /// The changes between 0 and 1 from the release of the reset to the end of the trace.
-    pub toggles: u64,
     /// The width of the variable.
     pub width: u32,
     /// Whether the range of the variable is `[width-1:0]`, so a bit index is its position.
@@ -62,8 +68,11 @@ pub struct Mapping {
     pub packed: Class,
     /// Every pair: the index of the flop and the index of the trace bit, flops in input order.
     pub pairs: Vec<(usize, usize)>,
-    /// Flops whose register name is claimed by more than one flop or one trace bit: no pair.
+    /// Flops whose register name more than one trace bit holds: no pair.
     pub ambiguous: Class,
+    /// Flops that share a trace bit with another flop (a duplicated register): every one of them
+    /// is paired and takes the value of the register. Counted in `matched` or `packed` too.
+    pub duplicated: Class,
     /// Flops whose register is in the trace (another bit of the same stem is) but this bit is not.
     pub bit_absent: Class,
     /// Flops of an array register whose stem is in the trace as one vector, but the vector does
@@ -80,13 +89,15 @@ pub struct Mapping {
     pub trace_bits: usize,
     /// Trace bits paired with a flop (by name or by the layout).
     pub trace_matched: usize,
-    /// Unpaired bits that more than one trace bit or more than one flop claims by name.
+    /// Unpaired bits whose name more than one trace bit holds.
     pub trace_ambiguous: Class,
-    /// Unpaired bits of a register that has other bits with a flop, constant from the release
-    /// of the reset to the end of the trace.
+    /// Unpaired bits of a register that has other bits with a flop, constant in the window.
     pub bit_constant: Class,
-    /// The same, with a toggle after the release of the reset.
+    /// The same, with a toggle in the window.
     pub bit_toggles: Class,
+    /// Unpaired bits of a register with flops, not yet split into constant and toggling by
+    /// [`Mapping::split_unpaired`]: the indices into the trace bits.
+    pub pending: Vec<usize>,
     /// Unpaired bits of a name ending in `_q` whose stem has no flop at all.
     pub register_named: Class,
     /// Every other unpaired trace bit: a wire, a port, a signal of a generate scope.
@@ -97,8 +108,10 @@ pub struct Mapping {
     pub ports_matched: usize,
     /// Every matched port bit: the index into `ports` and the index of the trace bit.
     pub port_pairs: Vec<(usize, usize)>,
-    /// The first port bits that are not.
-    pub ports_unmatched: Vec<String>,
+    /// Port bits with no bit of that name in the scope.
+    pub ports_unmatched: Class,
+    /// Port bits whose name more than one bit directly in the scope holds: no pair.
+    pub ports_ambiguous: Class,
 }
 
 /// A count and its first names.
@@ -111,7 +124,7 @@ pub struct Class {
 }
 
 impl Class {
-    fn add(&mut self, name: &str) {
+    pub(crate) fn add(&mut self, name: &str) {
         self.n += 1;
         if self.first.len() < FIRST {
             self.first.push(name.to_owned());
@@ -285,15 +298,15 @@ pub fn map_names(
         &trace_key,
         &by_key,
         &paired,
-        &claims,
         &flop_stems,
     );
     match_ports(&mut m, ports, bits);
     m
 }
 
-/// Counts the flops whose trace bit is claimed by that flop alone as matched (by name or by the
-/// layout), and the flops of a shared bit as ambiguous. Returns which trace bits are paired.
+/// Pairs every flop with the trace bit it picked. Flops that picked one bit (a register that
+/// synthesis duplicated) are all paired with it and counted in `duplicated`. Returns which trace
+/// bits are paired.
 fn pair_flops(
     m: &mut Mapping,
     flops: &[String],
@@ -305,30 +318,29 @@ fn pair_flops(
     let mut paired = vec![false; n_bits];
     for (fi, p) in picked.iter().enumerate() {
         let Some(ti) = *p else { continue };
-        if claims[&ti].len() == 1 {
-            if by_layout[fi] {
-                m.packed.add(&flops[fi]);
-            } else {
-                m.matched += 1;
-            }
-            m.pairs.push((fi, ti));
-            paired[ti] = true;
+        if by_layout[fi] {
+            m.packed.add(&flops[fi]);
         } else {
-            m.ambiguous.add(&flops[fi]);
+            m.matched += 1;
         }
+        if claims[&ti].len() > 1 {
+            m.duplicated.add(&flops[fi]);
+        }
+        m.pairs.push((fi, ti));
+        paired[ti] = true;
     }
     m.trace_matched = paired.iter().filter(|p| **p).count();
     paired
 }
 
-/// Puts every unpaired bit of the trace in one class.
+/// Puts every unpaired bit of the trace in one class. The bits of a register with flops wait in
+/// `pending` for their toggles.
 fn classify_trace(
     m: &mut Mapping,
     bits: &[TraceBit],
     trace_key: &[Option<Key>],
     by_key: &HashMap<Key, Vec<usize>>,
     paired: &[bool],
-    claims: &HashMap<usize, Vec<usize>>,
     flop_stems: &HashSet<String>,
 ) {
     for (i, b) in bits.iter().enumerate() {
@@ -341,16 +353,11 @@ fn classify_trace(
         let leaf_q = stem
             .and_then(|s| s.rsplit('.').next())
             .is_some_and(|l| l.ends_with("_q"));
-        let shared =
-            key.is_some_and(|k| by_key[k].len() > 1) || claims.get(&i).is_some_and(|c| c.len() > 1);
+        let shared = key.is_some_and(|k| by_key[k].len() > 1);
         if shared {
             m.trace_ambiguous.add(&b.name);
         } else if has_flop_stem {
-            if b.toggles == 0 {
-                m.bit_constant.add(&b.name);
-            } else {
-                m.bit_toggles.add(&b.name);
-            }
+            m.pending.push(i);
         } else if leaf_q {
             m.register_named.add(&b.name);
         } else {
@@ -359,23 +366,54 @@ fn classify_trace(
     }
 }
 
-/// Pairs the port bits with the bit of the same name directly in the scope of the design, and
-/// counts the others with their first names.
-fn match_ports(m: &mut Mapping, ports: &[String], bits: &[TraceBit]) {
-    let direct: HashMap<&str, usize> = bits
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.name.as_str(), i))
-        .filter(|(n, _)| !n.contains('.'))
-        .collect();
-    for (pi, p) in ports.iter().enumerate() {
-        if let Some(&ti) = direct.get(p.as_str()) {
-            m.ports_matched += 1;
-            m.port_pairs.push((pi, ti));
-        } else if m.ports_unmatched.len() < FIRST {
-            m.ports_unmatched.push(p.clone());
+impl Mapping {
+    /// Splits the bits in `pending` into constant and toggling, by their `toggles` (in the order
+    /// of `pending`, from [`crate::trace::bit_toggles`]).
+    pub fn split_unpaired(&mut self, bits: &[TraceBit], toggles: &[u64]) {
+        debug_assert_eq!(self.pending.len(), toggles.len(), "one toggle count per pending bit");
+        for (&i, &t) in std::mem::take(&mut self.pending).iter().zip(toggles) {
+            if t == 0 {
+                self.bit_constant.add(&bits[i].name);
+            } else {
+                self.bit_toggles.add(&bits[i].name);
+            }
         }
     }
+}
+
+/// Pairs the port bits with the bit of the same name directly in the scope of the design, and
+/// counts the others with their first names. A name that more than one bit holds pairs none.
+fn match_ports(m: &mut Mapping, ports: &[String], bits: &[TraceBit]) {
+    let mut direct: HashMap<&str, Option<usize>> = HashMap::new();
+    for (i, b) in bits.iter().enumerate() {
+        if b.name.contains('.') {
+            continue;
+        }
+        direct
+            .entry(b.name.as_str())
+            .and_modify(|e| *e = None)
+            .or_insert(Some(i));
+    }
+    for (pi, p) in ports.iter().enumerate() {
+        match direct.get(p.as_str()) {
+            Some(Some(ti)) => {
+                m.ports_matched += 1;
+                m.port_pairs.push((pi, *ti));
+            }
+            Some(None) => m.ports_ambiguous.add(p),
+            None => m.ports_unmatched.add(p),
+        }
+    }
+}
+
+/// A diagnostic of a class: the count and the first names, `None` for an empty class.
+fn class_diag(code: sc_api::diag::Code, c: &Class, what: &str) -> Option<Diagnostic> {
+    (c.n > 0).then(|| {
+        Diagnostic::new(
+            code,
+            format!("{} {what}; the first: {}", c.n, c.first.join(", ")),
+        )
+    })
 }
 
 impl Mapping {
@@ -395,6 +433,11 @@ impl Mapping {
             &mut s,
             "paired by the packed-array layout (element * width + bit)",
             &self.packed,
+        );
+        class(
+            &mut s,
+            "sharing a trace bit with another flop (all paired)",
+            &self.duplicated,
         );
         class(&mut s, "ambiguous name (no pair)", &self.ambiguous);
         class(
@@ -421,17 +464,17 @@ impl Mapping {
         let _ = writeln!(s, "  matched to a flop: {}", self.trace_matched);
         class(
             &mut s,
-            "name held by more than one bit or claimed by more than one flop (no pair)",
+            "name held by more than one bit (no pair)",
             &self.trace_ambiguous,
         );
         class(
             &mut s,
-            "bit of a register with flops, no flop, constant after the reset in this run",
+            "bit of a register with flops, no flop, constant in the window",
             &self.bit_constant,
         );
         class(
             &mut s,
-            "bit of a register with flops, no flop, toggles after the reset in this run",
+            "bit of a register with flops, no flop, toggles in the window",
             &self.bit_toggles,
         );
         class(
@@ -446,16 +489,18 @@ impl Mapping {
         );
         let _ = writeln!(s, "ports of the top module: {} bits", self.ports);
         let _ = writeln!(s, "  matched to a trace bit: {}", self.ports_matched);
-        let _ = writeln!(s, "  not matched: {}", self.ports - self.ports_matched);
-        if !self.ports_unmatched.is_empty() {
-            let _ = writeln!(s, "    first: {}", self.ports_unmatched.join(", "));
-        }
+        class(&mut s, "no bit of that name", &self.ports_unmatched);
+        class(
+            &mut s,
+            "name held by more than one bit (no pair)",
+            &self.ports_ambiguous,
+        );
         s
     }
 
-    /// The notes of the pairing: the layout assumption, with the flops paired by it.
+    /// The diagnostics of the pairing, one per non-empty class, in the order of the codes.
     #[must_use]
-    pub fn notes(&self) -> Vec<Diagnostic> {
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if self.packed.n > 0 {
             out.push(Diagnostic::new(
@@ -470,6 +515,86 @@ impl Mapping {
                 ),
             ));
         }
+        out.extend(class_diag(
+            RPL0025,
+            &self.duplicated,
+            "flops share a register bit with another flop and take its value",
+        ));
+        out.extend(class_diag(
+            RPL0026,
+            &self.ambiguous,
+            "flops have a register name that more than one trace bit holds and get no pair",
+        ));
+        out.extend(class_diag(
+            RPL0027,
+            &self.bit_absent,
+            "flops are of a register that is in the trace without this bit and get no pair",
+        ));
+        out.extend(class_diag(
+            RPL0028,
+            &self.array_unfit,
+            "flops are of an array register whose trace vector does not fit the packed-array layout and get no pair",
+        ));
+        out.extend(class_diag(
+            RPL0029,
+            &self.register_absent,
+            "flops are of a register that is not in the trace and get no pair",
+        ));
+        out.extend(class_diag(
+            RPL0030,
+            &self.unreadable,
+            "flops have no register name and get no pair",
+        ));
+        let other: usize = self.other_seq.values().map(|c| c.n).sum();
+        if other > 0 {
+            let kinds: Vec<String> = self
+                .other_seq
+                .iter()
+                .map(|(k, c)| format!("{} {k} ({})", c.n, c.first.join(", ")))
+                .collect();
+            out.push(Diagnostic::new(
+                RPL0031,
+                format!(
+                    "{other} sequential cells are no flop and are not paired: {}",
+                    kinds.join("; ")
+                ),
+            ));
+        }
+        out.extend(class_diag(
+            RPL0032,
+            &self.trace_ambiguous,
+            "trace bits have a name that more than one bit holds and are paired with no flop",
+        ));
+        out.extend(class_diag(
+            RPL0033,
+            &self.bit_constant,
+            "trace bits are of a register with flops, have no flop and do not change in the window",
+        ));
+        out.extend(class_diag(
+            RPL0034,
+            &self.bit_toggles,
+            "trace bits are of a register with flops, have no flop and change in the window",
+        ));
+        out.extend(class_diag(
+            RPL0035,
+            &self.register_named,
+            "trace bits are named `*_q` and have no flop of that register",
+        ));
+        out.extend(class_diag(
+            RPL0036,
+            &self.not_register,
+            "trace bits are no register (wires, ports, generate signals)",
+        ));
+        out.extend(class_diag(
+            RPL0037,
+            &self.ports_unmatched,
+            "port bits have no bit of that name in the scope of the trace",
+        ));
+        out.extend(class_diag(
+            RPL0038,
+            &self.ports_ambiguous,
+            "port bits have a name that more than one bit of the trace holds and get no pair",
+        ));
         out
     }
 }

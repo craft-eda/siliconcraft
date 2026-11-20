@@ -31,7 +31,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use sc_core::id::LibCellId;
 use sc_db::PortDir;
-use sc_db::library::{FnVar, Function, PinDirection, SeqKind};
+use sc_db::library::{FnVar, Function, PinDirection};
 use sc_db::{Db, LibSet, MasterRef};
 
 /// The levels of combinational cells looked through on a data input, as `sc-power` does.
@@ -481,13 +481,7 @@ impl Netlist<'_> {
         for (&net, &(i, p)) in &self.driver {
             kind[net as usize] = if self.is_comb(i, p) {
                 Driver::Comb
-            } else if self
-                .libs
-                .master(self.insts[i].lc)
-                .seq
-                .as_ref()
-                .is_some_and(|s| s.kind == SeqKind::Flop && s.clock_gate.is_none())
-            {
+            } else if sc_replay::netlist::is_flop(self.libs.master(self.insts[i].lc)) {
                 Driver::Flop
             } else {
                 Driver::Other
@@ -694,13 +688,8 @@ impl Netlist<'_> {
             let Some(seq) = m.seq.as_ref() else {
                 continue;
             };
-            // Latches, clock gates and cells with no next state are no flops (the pairing of
-            // `sc-replay` counts them).
-            if seq.kind == SeqKind::Latch
-                || seq.kind == SeqKind::ClockGate
-                || seq.clock_gate.is_some()
-                || seq.next_state.is_none()
-            {
+            // The one rule of what a flop is (the pairing of `sc-replay` counts the rest).
+            if !sc_replay::netlist::is_flop(m) {
                 continue;
             }
             let Some(next) = seq.next_state.as_ref() else {

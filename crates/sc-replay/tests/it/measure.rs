@@ -145,7 +145,7 @@ fn measure_replay_ibex() {
         let load0 = load();
         let sampler = Sampler::start();
         let start = std::time::Instant::now();
-        let r = run_at(threads, || replay(&snap.design, &wave, &p).unwrap()).unwrap();
+        let r = run_at(threads, || { let nl = sc_replay::Netlist::new(&snap.design).unwrap(); replay(&nl, &wave, &p).unwrap() }).unwrap();
         let wall = start.elapsed().as_secs_f64();
         let one_busy = sampler.finish();
         let (cpu1, hwm) = usage();

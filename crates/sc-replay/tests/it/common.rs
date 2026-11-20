@@ -83,10 +83,38 @@ pub fn vcd(signals: &[(&str, &[u8])]) -> String {
 }
 
 pub fn run(snap: &Snapshot, vcd: &str, words: Option<usize>) -> Replay {
+    run_with(snap, vcd, |p| p.words = words).unwrap()
+}
+
+/// A replay with the parameters set by `set`, the error when it fails.
+pub fn run_with(
+    snap: &Snapshot,
+    vcd: &str,
+    set: impl FnOnce(&mut Params<'_>),
+) -> Result<Replay, sc_api::diag::Diagnostic> {
     let wave = Wave::from_vcd_bytes(vcd.as_bytes()).unwrap();
     let mut p = Params::new("tb/dut", "clk");
-    p.words = words;
-    replay(&snap.design, &wave, &p).unwrap()
+    set(&mut p);
+    let nl = Netlist::new(&snap.design)?;
+    replay(&nl, &wave, &p)
+}
+
+/// The diagnostics of a replay, as `(code, message)`.
+pub fn diags(snap: &Snapshot, r: &Replay) -> Vec<(String, String)> {
+    let nl = Netlist::new(&snap.design).unwrap();
+    r.diagnostics(&nl)
+        .into_iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message))
+        .collect()
+}
+
+/// The message of the diagnostic with `code`.
+pub fn message(d: &[(String, String)], code: &str) -> String {
+    d.iter()
+        .find(|(c, _)| c == code)
+        .unwrap_or_else(|| panic!("no {code} in {:?}", d.iter().map(|x| &x.0).collect::<Vec<_>>()))
+        .1
+        .clone()
 }
 
 /// The counts of the net called `name`, `None` when it is not simulated.

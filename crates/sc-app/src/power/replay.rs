@@ -43,6 +43,15 @@ pub struct ReplayParams {
     /// The last time of an edge to replay, in ticks of the file. Default the end of the file.
     #[serde(default)]
     pub end: Option<u64>,
+    /// The share of the nets of the top module that must be simulated, from 0 to 1. A replay
+    /// below it fails and stores nothing. Without it, a share below one half is a warning.
+    #[serde(default)]
+    pub min_simulated_share: Option<f64>,
+    /// The memory the replay may take, in MB (the tables of the nets, the graph, the names of the
+    /// trace bits and the values of one block). The words per net of a block are lowered to fit;
+    /// a replay that does not fit at one word fails. Default 1024.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
 }
 
 /// A class with its count and first names.
@@ -89,7 +98,9 @@ pub struct FlopsOut {
     pub matched: u64,
     /// Flops of an array register paired by the packed-array layout (`RPL0001`).
     pub packed: CountOut,
-    /// Flops whose register name is claimed by more than one flop or trace bit.
+    /// Flops that share a register bit with another flop; all of them take its value.
+    pub duplicated: CountOut,
+    /// Flops whose register name more than one trace bit holds.
     pub ambiguous: CountOut,
     /// Flops whose register is in the trace but this bit is not.
     pub bit_absent: CountOut,
@@ -129,6 +140,10 @@ pub struct TraceOut {
     pub register_named: CountOut,
     /// Every other unpaired bit.
     pub not_register: CountOut,
+    /// Bits whose name does not start with the scope, left out.
+    pub unnamed: CountOut,
+    /// Bits of the elements of an unpacked array, read as `name[element][bit]`.
+    pub unpacked_array: CountOut,
     /// The bits of variables outside the scope.
     pub outside_scope: u64,
     /// The variables under the scope that are no bit vectors, by kind.
@@ -151,14 +166,16 @@ pub struct PortsOut {
     pub total: u64,
     /// The port bits with a bit of the same name in the scope.
     pub matched: u64,
-    /// The first port bits that have none.
-    pub unmatched_first: Vec<String>,
+    /// The port bits with no bit of that name in the scope.
+    pub unmatched: CountOut,
+    /// The port bits whose name more than one bit of the scope holds.
+    pub ambiguous: CountOut,
 }
 
 /// One class of nets.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NetClassOut {
-    /// The class: `simulated`, `clock`, `unmatched_port`, `unmatched_register`,
+    /// The class: `simulated`, `clock`, `other_clock`, `unmatched_port`, `unmatched_register`,
     /// `other_sequential`, `open_input`, `propagated`, `loop`, `no_function`, `three_state`,
     /// `undriven` or `multi_driver`.
     pub class: String,
@@ -179,8 +196,31 @@ pub struct NetsOut {
     pub simulated_share: f64,
     /// The share of nets of the clock network.
     pub clock_share: f64,
-    /// The share of the other nets, which take probabilistic propagation from the simulated ones.
-    pub propagated_share: f64,
+    /// The share of the nets that are neither simulated nor of the clock: they take probabilistic
+    /// propagation from the simulated ones (or the clock constraints, for another clock).
+    pub other_share: f64,
+}
+
+/// The samples at X, Z or with no value.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnknownOut {
+    /// The trace bits with such samples.
+    pub bits: u64,
+    /// The samples (bit and cycle); each took the value of the cycle before.
+    pub samples: u64,
+    /// The samples in the first cycle, which has none before and took 0.
+    pub first_cycle: u64,
+    /// The first bits.
+    pub first: Vec<String>,
+}
+
+/// The memory of the replay.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MemoryOut {
+    /// The bound on the memory at the words per net used, in bytes.
+    pub bound_bytes: u64,
+    /// The limit, in bytes.
+    pub limit_bytes: u64,
 }
 
 /// The output of `power.replay`.
@@ -204,19 +244,20 @@ pub struct ReplayOut {
     pub ports: PortsOut,
     /// The nets.
     pub nets: NetsOut,
+    /// The samples at X or Z.
+    pub unknown_samples: UnknownOut,
+    /// The memory.
+    pub memory: MemoryOut,
 }
 
 #[allow(
     clippy::cast_precision_loss,
     reason = "counts of nets are far below 2^52"
 )]
-fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>) -> ReplayOut {
+fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>, limit: u64) -> ReplayOut {
     let m = &r.mapping;
     let total = nl.nets.len() as u64;
-    let share = |c: NetClass| {
-        let i = NetClass::ALL.iter().position(|x| *x == c).unwrap_or(0);
-        r.plan.folds[i].count as f64 / total.max(1) as f64
-    };
+    let share = |c: NetClass| r.plan.folds[c.index()].count as f64 / total.max(1) as f64;
     let (sim, clock) = (share(NetClass::Simulated), share(NetClass::Clock));
     ReplayOut {
         waveform: p.waveform.clone(),
@@ -236,6 +277,7 @@ fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>) -> ReplayOu
             total: m.flops as u64,
             matched: m.matched as u64,
             packed: count_out(&m.packed),
+            duplicated: count_out(&m.duplicated),
             ambiguous: count_out(&m.ambiguous),
             bit_absent: count_out(&m.bit_absent),
             array_unfit: count_out(&m.array_unfit),
@@ -258,6 +300,8 @@ fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>) -> ReplayOu
             toggling: count_out(&m.bit_toggles),
             register_named: count_out(&m.register_named),
             not_register: count_out(&m.not_register),
+            unnamed: count_out(&r.trace.unnamed),
+            unpacked_array: count_out(&r.trace.unpacked),
             outside_scope: r.trace.outside as u64,
             not_bits: r
                 .trace
@@ -272,7 +316,8 @@ fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>) -> ReplayOu
         ports: PortsOut {
             total: m.ports as u64,
             matched: m.ports_matched as u64,
-            unmatched_first: m.ports_unmatched.clone(),
+            unmatched: count_out(&m.ports_unmatched),
+            ambiguous: count_out(&m.ports_ambiguous),
         },
         nets: NetsOut {
             total,
@@ -290,7 +335,17 @@ fn out(p: &ReplayParams, format: &str, r: &Replay, nl: &Netlist<'_>) -> ReplayOu
                 .collect(),
             simulated_share: sim,
             clock_share: clock,
-            propagated_share: 1.0 - sim - clock,
+            other_share: 1.0 - sim - clock,
+        },
+        unknown_samples: UnknownOut {
+            bits: r.unknown.bits as u64,
+            samples: r.unknown.samples,
+            first_cycle: r.unknown.first_cycle,
+            first: r.unknown.first.clone(),
+        },
+        memory: MemoryOut {
+            bound_bytes: r.bound,
+            limit_bytes: limit,
         },
     }
 }
@@ -310,7 +365,9 @@ fn metrics(ctx: &mut Ctx, r: &Replay, o: &ReplayOut) {
     }
     m("replay.simulated_share", o.nets.simulated_share);
     m("replay.clock_share", o.nets.clock_share);
-    m("replay.propagated_share", o.nets.propagated_share);
+    m("replay.other_share", o.nets.other_share);
+    m("replay.memory_bound_bytes", o.memory.bound_bytes as f64);
+    m("replay.unknown_samples", o.unknown_samples.samples as f64);
 }
 
 struct ReplayCmd;
@@ -331,8 +388,8 @@ impl Command<Ctx> for ReplayCmd {
         .with_description(
             "Reads a VCD or FST file of an RTL simulation, pairs the ports and flops of the top module with the bits of the trace under `scope`, and evaluates the combinational logic of the netlist for every cycle with zero delay. The result is, for every net whose value the trace determines, the exact number of toggles and the exact time at 1; `power.report` then reports switching power from the toggles, and takes the nets the replay cannot determine (the clock network, the outputs of flops the trace has no register for, and what they reach) through the probabilistic propagation from the simulated nets.\n\n\
             `clock` is a one-bit signal directly in `scope` and the name of the clock port of the top module. A cycle is a rising edge of the clock in the window `[begin, end]` (ticks of the file); the value of a port or register in a cycle is the value it had just before the edge. A net toggles when its value in a cycle differs from the value in the cycle before; the first cycle is no toggle, a hazard inside a cycle is none (zero delay). The duration is the cycles times the mean period of the clock.\n\n\
-            Ports are paired by name and bit with the signals of the scope. Flops are paired by the register name rule (`<register>_reg[bit]` of the netlist against the RTL register `register[bit]`) and, for an array register that the trace holds as one packed vector, by the layout of a packed array (element `e`, bit `b` of elements of `W` bits is bit `e * W + b`; the outer range is assumed to descend, `RPL0001`). Every flop, other sequential cell, trace bit, port bit and net ends in exactly one class with a count and its first names. A net is simulated when its value is known in every cycle: a port or a matched flop of the trace, a combinational cell whose inputs are all simulated, a constant. Other nets are classes: `clock` (the nets the clock port reaches through combinational cells and clock gates), `unmatched_port`, `unmatched_register`, `other_sequential`, `open_input`, `propagated` (reads a net that is not simulated), `loop`, `no_function`, `three_state`, `undriven` and `multi_driver`. The shares of simulated, clock and other nets are in the output.\n\n\
-            The result is stored as the activity annotation of the design with the kind `replay`; a design holds one annotation, so a later `io.read_saif`, `io.read_waveform` or `power.replay` replaces it and says so (`PWR0098`). A failed run stores nothing. The netlist must be flat (`RPL0004`). X, Z and unknown samples are taken as 0 (`RPL0010`).",
+            Ports are paired by name and bit with the signals of the scope. Flops are paired by the register name rule (`<register>_reg[bit]` of the netlist against the RTL register `register[bit]`) and, for an array register that the trace holds as one packed vector, by the layout of a packed array (element `e`, bit `b` of elements of `W` bits is bit `e * W + b`; the outer range is assumed to descend, `RPL0001`). Every flop, other sequential cell, trace bit, port bit and net ends in exactly one class with a count and its first names. A net is simulated when its value is known in every cycle: a port or a matched flop of the trace, a combinational cell whose inputs are all simulated, a constant. Other nets are classes: `clock` (the nets the clock port reaches through combinational cells and clock gates), `other_clock` (nets that reach a clock pin and are not driven from the sampling clock), `unmatched_port`, `unmatched_register`, `other_sequential`, `open_input`, `propagated` (reads a net that is not simulated), `loop`, `no_function`, `three_state`, `undriven` and `multi_driver`. The shares of simulated, clock and other nets are in the output.\n\n\
+            The result is stored as the activity annotation of the design with the kind `replay`; a design holds one annotation, so a later `io.read_saif`, `io.read_waveform` or `power.replay` replaces it and says so (`PWR0098`). A failed run stores nothing. The netlist must be flat (`RPL0004`). X, Z and unknown samples take the value of the cycle before (`RPL0010`). `clock` must be an input port of the top module (`RPL0014`). Every non-empty class has its own code with the count and the first names. `min_simulated_share` fails a replay that simulates a smaller share of the nets (`RPL0019`); `memory_mb` bounds the memory and lowers the words per net of a block (`RPL0009` when one word does not fit).",
         )
         .with_examples(const { &[
             Example::flow(
@@ -356,9 +413,8 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
         ]})
         .with_see_also(&["power.report", "io.read_waveform", "io.write_cell_models"])
         .with_diagnostics(&[
-            "RPL0001", "RPL0002", "RPL0003", "RPL0004", "RPL0005", "RPL0006", "RPL0007",
-            "RPL0008", "RPL0009", "RPL0010", "WAV0117", "WAV0120", "WAV0122", "WAV0150",
-            "WAV0152", "PWR0098", "PWR0058",
+            "RPL0001", "RPL0002", "RPL0003", "RPL0004", "RPL0005", "RPL0006", "RPL0007", "RPL0008", "RPL0009", "RPL0010", "RPL0011", "RPL0012", "RPL0013", "RPL0014", "RPL0015", "RPL0016", "RPL0017", "RPL0018", "RPL0019", "RPL0020", "RPL0021", "RPL0022", "RPL0023", "RPL0024", "RPL0025", "RPL0026", "RPL0027", "RPL0028", "RPL0029", "RPL0030", "RPL0031", "RPL0032", "RPL0033", "RPL0034", "RPL0035", "RPL0036", "RPL0037", "RPL0038", "RPL0039", "RPL0040", "RPL0041", "RPL0042", "RPL0043", "RPL0044", "RPL0045", "RPL0046", "RPL0047", "RPL0048", "RPL0049",
+            "WAV0117", "WAV0120", "WAV0122", "WAV0150", "WAV0152", "PWR0098", "PWR0104",
         ])
         .with_plain_strings(&[
             "waveform",
@@ -366,6 +422,7 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
             "scope",
             "clock",
             "flops.packed.first[]",
+            "flops.duplicated.first[]",
             "flops.ambiguous.first[]",
             "flops.bit_absent.first[]",
             "flops.array_unfit.first[]",
@@ -379,7 +436,11 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
             "trace.register_named.first[]",
             "trace.not_register.first[]",
             "trace.not_bits[].kind",
-            "ports.unmatched_first[]",
+            "trace.unnamed.first[]",
+            "trace.unpacked_array.first[]",
+            "unknown_samples.first[]",
+            "ports.unmatched.first[]",
+            "ports.ambiguous.first[]",
             "nets.classes[].class",
             "nets.classes[].about",
             "nets.classes[].nets.first[]",
@@ -394,20 +455,30 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
             sc_wave::Format::Vcd => "vcd",
             sc_wave::Format::Fst => "fst",
         };
+        sc_replay::check_min_share(p.min_simulated_share)?;
         let snap = ctx.db.snapshot();
         let nl = Netlist::new(&snap.design)?;
         let mut params = Params::new(&p.scope, &p.clock);
         params.begin = p.begin;
         params.end = p.end;
-        let r = sc_replay::replay(&snap.design, &wave, &params)?;
+        let limit = p
+            .memory_mb
+            .map_or(sc_replay::run::DEFAULT_MEMORY as u64, |mb| {
+                mb.saturating_mul(1 << 20)
+            });
+        params.memory = usize::try_from(limit).unwrap_or(usize::MAX);
+        let r = sc_replay::replay(&nl, &wave, &params)?;
         for n in wave.diagnostics() {
             ctx.env.emit(n.clone());
         }
-        for n in &r.notes {
-            ctx.env.emit(n.clone());
+        for n in r.diagnostics(&nl) {
+            ctx.env.emit(n);
+        }
+        if let Some(n) = r.check_share(p.min_simulated_share)? {
+            ctx.env.emit(n);
         }
         let annotation = r.annotation(&nl, &p.waveform, &p.scope)?;
-        let result = out(&p, format, &r, &nl);
+        let result = out(&p, format, &r, &nl, limit);
         metrics(ctx, &r, &result);
         let replaced = crate::io::replaced_note(&snap.design, SourceKind::Replay, &p.waveform);
         let mut t = ctx.db.begin();

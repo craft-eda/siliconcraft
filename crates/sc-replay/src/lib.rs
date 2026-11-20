@@ -11,6 +11,10 @@
     clippy::similar_names,
     reason = "nets, cells, pins and words are named by one letter or by a short pair, as in the rules they follow"
 )]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "rows, nets, pins and nodes are u32 ids of the design and the graph, so their counts and positions fit"
+)]
 
 mod annotate;
 pub mod codes;
@@ -24,5 +28,5 @@ pub use codes::CODES;
 pub use mapping::{Mapping, OtherSeq, TraceBit, map_names};
 pub use netlist::Netlist;
 pub use plan::{NetClass, Plan};
-pub use run::{NetCount, Params, Replay, replay};
-pub use trace::{Trace, read_trace};
+pub use run::{NetCount, Params, Replay, Unknown, check_min_share, memory_bound, replay};
+pub use trace::{Trace, bit_toggles, read_trace};

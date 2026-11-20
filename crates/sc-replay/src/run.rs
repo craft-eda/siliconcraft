@@ -12,35 +12,55 @@
 //! counted with the last cycle of the block before as the carry (`sc_sim::Counts`). A toggle is a
 //! change of the value of a net from one cycle to the next; the first cycle is none. There is no
 //! glitch: a net that changes twice inside a cycle (a hazard) counts none, as a net that settles
-//! to the same value counts none.
+//! to the same value counts none. A sample at X, Z or with no value takes the value of the cycle
+//! before (a signal that did not change), and 0 in the first cycle; the bits and the counts are
+//! reported (`RPL0010`).
 //!
 //! # Memory and parallelism
 //!
-//! One block in flight: `nets x W x 8` bytes of values and 24 bytes per node of counts, plus the
-//! sampler's own bound (`sc_wave::sample`). `W` is [`DEFAULT_WORDS`] and is halved while the
-//! values exceed [`Params::memory`], down to 1. The sampler delivers the bits of a block in
-//! chunks, in order; the replay copies the inputs of each chunk into their rows and evaluates
-//! when the next block starts. The copy of the inputs is serial (`bits x W` words per block, a
-//! fraction of the evaluation, which is `nodes x W` words); the evaluation and the counting are
-//! parallel and equal at any thread count and any `W`.
+//! The bound, in bytes ([`memory_bound`]): per net [`NET_BYTES`] (the tables of the plan), per node
+//! [`NODE_BYTES`] (graph, counts, sources) and `8 x W` (the values of one block), per trace bit
+//! under the scope [`BIT_BYTES`] (names and keys), per sampled bit `21 + 32 x W` (the sampler's
+//! state and its two planes, `sc_wave::sample`) and 16 MiB per thread (the sampler's groups).
+//! `W` is [`DEFAULT_WORDS`], lowered while the bound is above [`Params::memory`] down to 1; a bound
+//! above the limit at `W` = 1 is `RPL0009`. The sampler delivers the bits of a block in chunks,
+//! in order; the inputs of a chunk are copied into their rows in parallel (the rows of the
+//! inputs are the first rows of the graph, in the order of the sample bits) and the graph is
+//! evaluated when the next block starts. The evaluation and the counting are parallel and equal
+//! at any thread count and any `W`.
+
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
-use sc_db::Design;
+use sc_kernel::for_chunks_mut;
 use sc_sim::{Counts, Values};
 use sc_wave::{Edge, SampleOptions, SampleReport, Wave};
 
-use crate::codes::{RPL0006, RPL0007, RPL0008, RPL0009, RPL0010};
+use crate::codes::{
+    RPL0006, RPL0007, RPL0008, RPL0009, RPL0010, RPL0012, RPL0013, RPL0017, RPL0018, RPL0019,
+    RPL0020, RPL0021, RPL0022, RPL0023, RPL0024,
+};
 use crate::mapping::{Mapping, map_names};
 use crate::netlist::{NONE, Netlist};
-use crate::plan::{Matches, Plan};
-use crate::trace::{Trace, read_trace};
+use crate::plan::{Matches, NET_BYTES, NODE_BYTES, Plan};
+use crate::trace::{BIT_BYTES, Trace, bit_toggles, read_trace};
 
 /// The words per net of a block when the memory allows: the measured default of the kernel (the
 /// page `design/frontend-and-synthesis/simulation-kernel`).
 pub const DEFAULT_WORDS: usize = 16;
 
-/// The memory of the values of one block, in bytes, above which `W` is lowered.
+/// The memory of a replay, in bytes, above which `W` is lowered (`memory_mb` of the command).
 pub const DEFAULT_MEMORY: usize = 1 << 30;
+
+/// The state of the sampler per sampled bit, in bytes, and per word of a block (`sc_wave::sample`).
+const SAMPLER_BIT_BYTES: u64 = 21;
+const SAMPLER_WORD_BYTES: u64 = 32;
+
+/// The groups of runs the sampler holds per thread, in bytes.
+const SAMPLER_THREAD_BYTES: u64 = 16 << 20;
+
+/// The rows of the inputs one task copies.
+const COPY_ROWS: usize = 256;
 
 /// What a replay is asked to do.
 #[derive(Clone, Debug)]
@@ -56,8 +76,11 @@ pub struct Params<'a> {
     pub end: Option<u64>,
     /// The words per net of a block; `None` is [`DEFAULT_WORDS`] lowered to fit `memory`.
     pub words: Option<usize>,
-    /// The bytes the values of one block may take.
+    /// The bytes the whole replay may take ([`memory_bound`]).
     pub memory: usize,
+    /// The bits of a sampler chunk; 0 is the sampler's default. A small value cuts a small trace
+    /// into several chunks, for tests.
+    pub chunk_bits: usize,
 }
 
 impl<'a> Params<'a> {
@@ -71,8 +94,40 @@ impl<'a> Params<'a> {
             end: None,
             words: None,
             memory: DEFAULT_MEMORY,
+            chunk_bits: 0,
         }
     }
+}
+
+/// The bound on the memory of a replay, in bytes, for `words` words per net (see the module
+/// documentation). `sampled` are the bits the sampler reads, `threads` the pool.
+#[must_use]
+pub fn memory_bound(
+    nets: u64,
+    nodes: u64,
+    trace_bits: u64,
+    sampled: u64,
+    words: u64,
+    threads: u64,
+) -> u64 {
+    nets.saturating_mul(NET_BYTES)
+        .saturating_add(nodes.saturating_mul(NODE_BYTES + 8 * words))
+        .saturating_add(trace_bits.saturating_mul(BIT_BYTES))
+        .saturating_add(sampled.saturating_mul(SAMPLER_BIT_BYTES + SAMPLER_WORD_BYTES * words))
+        .saturating_add(threads.saturating_mul(SAMPLER_THREAD_BYTES))
+}
+
+/// The samples at X, Z or with no value, and what they took.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unknown {
+    /// The trace bits with at least one such sample.
+    pub bits: usize,
+    /// The samples (bit and cycle).
+    pub samples: u64,
+    /// The samples in the first cycle of the run, which have no cycle before and are 0.
+    pub first_cycle: u64,
+    /// The first of the bits, by trace name.
+    pub first: Vec<String>,
 }
 
 /// The result of a replay.
@@ -89,9 +144,13 @@ pub struct Replay {
     pub cycles: u64,
     /// The words per net of a block.
     pub words: usize,
-    /// The sampling report of the trace (edges, unknown samples).
+    /// The bound on the memory of the replay at those words, in bytes.
+    pub bound: u64,
+    /// The sampling report of the trace (edges).
     pub report: SampleReport,
-    /// The time of the first and the last edge, in ticks.
+    /// The samples at X or Z.
+    pub unknown: Unknown,
+    /// The time of the first edge, in ticks.
     pub first_edge: u64,
     /// The time of the last edge, in ticks.
     pub last_edge: u64,
@@ -99,8 +158,6 @@ pub struct Replay {
     pub period_ticks: f64,
     /// The tick of the trace in femtoseconds.
     pub tick_fs: u64,
-    /// The notes of the run.
-    pub notes: Vec<Diagnostic>,
 }
 
 /// The toggles and the cycles at 1 of a net.
@@ -137,6 +194,113 @@ impl Replay {
         let c = self.cycles as f64;
         c * self.period_ticks
     }
+
+    /// The share of the nets of the top module that are simulated, from 0 to 1.
+    #[must_use]
+    pub fn simulated_share(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss, reason = "counts of nets are far below 2^52")]
+        let (s, n) = (self.plan.folds[0].count as f64, self.plan.class.len() as f64);
+        s / n.max(1.0)
+    }
+
+    /// The diagnostics of the run, in the order of the report: the trace, the netlist, the
+    /// pairing of flops and ports, the classes of the nets, the samples at X or Z and the
+    /// sampler's. Every non-empty class has its code with the count and the first names.
+    #[must_use]
+    pub fn diagnostics(&self, nl: &Netlist<'_>) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let class = |code, c: &crate::mapping::Class, what: &str| {
+            (c.n > 0).then(|| {
+                Diagnostic::new(
+                    code,
+                    format!("{} {what}; the first: {}", c.n, c.first.join(", ")),
+                )
+            })
+        };
+        out.extend(class(
+            RPL0022,
+            &self.trace.unnamed,
+            "bits of the trace have a name that does not start with the scope and are left out",
+        ));
+        out.extend(class(
+            RPL0023,
+            &self.trace.unpacked,
+            "bits are elements of an unpacked array, read as `name[element][bit]`",
+        ));
+        out.extend(class(
+            RPL0024,
+            &nl.unknown_pins,
+            "pins of instances are no pin of their library cell and are not read",
+        ));
+        out.extend(self.mapping.diagnostics());
+        out.extend(self.plan.diagnostics(nl));
+        if self.unknown.bits > 0 {
+            out.push(Diagnostic::new(
+                RPL0010,
+                format!(
+                    "{} sampled bits had {} samples at X, Z or with no value; each took the value \
+                     of the cycle before, and {} in the first cycle, which has none, took 0; the \
+                     first bits: {}",
+                    self.unknown.bits,
+                    self.unknown.samples,
+                    self.unknown.first_cycle,
+                    self.unknown.first.join(", ")
+                ),
+            ));
+        }
+        out.extend(self.report.diagnostics.iter().cloned());
+        out
+    }
+
+    /// The check of the share of simulated nets: the error when it is below `min`, the warning
+    /// when it is below one half and there is no minimum.
+    ///
+    /// # Errors
+    /// `RPL0019` for a share below `min`.
+    pub fn check_share(&self, min: Option<f64>) -> Result<Option<Diagnostic>, Diagnostic> {
+        let share = self.simulated_share();
+        let by_class: Vec<String> = crate::plan::NetClass::ALL
+            .iter()
+            .zip(&self.plan.folds)
+            .filter(|(_, f)| f.count > 0)
+            .map(|(c, f)| format!("{} {}", f.count, c.name()))
+            .collect();
+        let text = format!(
+            "{} of {} nets ({:.1} percent) are simulated; by class: {}",
+            self.plan.folds[0].count,
+            self.plan.class.len(),
+            100.0 * share,
+            by_class.join(", ")
+        );
+        match min {
+            Some(m) if share < m => Err(Diagnostic::new(
+                RPL0019,
+                format!("{text}, below the minimum of {:.1} percent", 100.0 * m),
+            )),
+            None if share < 0.5 => Ok(Some(Diagnostic::new(
+                RPL0020,
+                format!(
+                    "{text}, and no `min_simulated_share` was given; the other nets take \
+                     propagation from the simulated ones"
+                ),
+            ))),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// The check of `min_simulated_share` itself.
+///
+/// # Errors
+/// `RPL0021` for a number outside 0 to 1.
+pub fn check_min_share(min: Option<f64>) -> Result<(), Diagnostic> {
+    match min {
+        Some(m) if !(0.0..=1.0).contains(&m) => Err(Diagnostic::new(
+            RPL0021,
+            format!("`min_simulated_share` is {m}, which is no number from 0 to 1"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// One tick in femtoseconds, `None` for a file without a time scale or one that is no whole
@@ -150,6 +314,47 @@ fn tick_fs(wave: &Wave) -> Option<u64> {
         .filter(|v| *v > 0)
 }
 
+/// The values of one row after the samples at X or Z took the value of the cycle before: `val`
+/// holds the sampled values, `unk` the unknown plane, `prev` the value of the cycle before the
+/// block (`None` at the start of the run, where an unknown sample is 0). Returns the unknown
+/// samples, how many of them are in the first cycle with no value before, and the value of
+/// the last of the `cycles` cycles.
+fn fill_row(
+    row: &mut [u64],
+    val: &[u64],
+    unk: &[u64],
+    prev: Option<bool>,
+    cycles: usize,
+) -> (u64, u64, bool) {
+    let (mut n, mut first) = (0u64, 0u64);
+    let mut carry = prev;
+    for (w, (r, (&v, &u))) in row.iter_mut().zip(val.iter().zip(unk)).enumerate() {
+        let mut x = v & !u;
+        let mut m = u;
+        n += u64::from(m.count_ones());
+        while m != 0 {
+            let c = m.trailing_zeros();
+            m &= m - 1;
+            let before = if c == 0 {
+                carry
+            } else {
+                Some(x >> (c - 1) & 1 == 1)
+            };
+            match before {
+                Some(true) => x |= 1 << c,
+                Some(false) => {}
+                None => first += 1,
+            }
+        }
+        *r = x;
+        // Words past the last cycle hold no cycle: the carry stays.
+        if let Some(rest) = cycles.checked_sub(w * 64).filter(|r| *r > 0) {
+            carry = Some(x >> (rest.min(64) - 1) & 1 == 1);
+        }
+    }
+    (n, first, carry.unwrap_or(false))
+}
+
 /// The state of the evaluation of the blocks.
 struct Run<'p> {
     plan: &'p Plan,
@@ -157,9 +362,16 @@ struct Run<'p> {
     counts: Counts,
     /// The inputs as (slot, sample bit), sorted by sample bit.
     inputs: Vec<(u32, u32)>,
+    /// The inputs are in consecutive rows in the order of `inputs` (the parallel copy).
+    contiguous: bool,
     words: usize,
     first_cycle: Option<u64>,
     cycles: usize,
+    /// Per input: the value of the cycle before the block, the unknown samples, and the ones in
+    /// the first cycle.
+    prev: Vec<AtomicU8>,
+    unknown: Vec<AtomicU64>,
+    first_unknown: Vec<AtomicU64>,
 }
 
 impl Run<'_> {
@@ -185,29 +397,70 @@ impl Run<'_> {
         );
         let a = self.inputs.partition_point(|&(_, s)| s < lo);
         let z = self.inputs.partition_point(|&(_, s)| s < hi);
-        for &(slot, s) in &self.inputs[a..z] {
+        if a == z {
+            return;
+        }
+        let first = b.first_cycle == 0;
+        let one = |idx: usize, row: &mut [u64], s: u32, cycles: usize| {
             let k = (s - lo) as usize * w;
-            self.values
-                .row_mut(slot as usize)
-                .copy_from_slice(&b.value[k..k + w]);
+            let prev = if first {
+                None
+            } else {
+                Some(self.prev[idx].load(Ordering::Relaxed) == 1)
+            };
+            let (n, f, last) = fill_row(row, &b.value[k..k + w], &b.unknown[k..k + w], prev, cycles);
+            self.prev[idx].store(u8::from(last), Ordering::Relaxed);
+            if n > 0 {
+                self.unknown[idx].fetch_add(n, Ordering::Relaxed);
+                self.first_unknown[idx].fetch_add(f, Ordering::Relaxed);
+            }
+        };
+        let cycles = b.cycles;
+        if self.contiguous {
+            let from = self.inputs[a].0 as usize;
+            let to = self.inputs[z - 1].0 as usize + 1;
+            let inputs = &self.inputs;
+            let rows = &mut self.values.as_mut_slice()[from * w..to * w];
+            for_chunks_mut(rows, COPY_ROWS * w, |start, chunk| {
+                let r0 = start / w;
+                for (r, row) in chunk.chunks_mut(w).enumerate() {
+                    let idx = a + r0 + r;
+                    one(idx, row, inputs[idx].1, cycles);
+                }
+            });
+        } else {
+            for idx in a..z {
+                let slot = self.inputs[idx].0 as usize;
+                let s = self.inputs[idx].1;
+                one(idx, self.values.row_mut(slot), s, cycles);
+            }
         }
     }
 }
 
-/// Replays `wave` on the netlist of `design`: reads the trace below the scope, pairs the ports
-/// and flops, builds the graph, evaluates every block of cycles and counts.
+/// The allocation error of the values or the counts.
+fn no_memory(what: &str, bytes: u64, e: &std::collections::TryReserveError) -> Diagnostic {
+    Diagnostic::new(
+        RPL0013,
+        format!("the allocator refused {bytes} bytes for the {what} of the replay: {e}"),
+    )
+}
+
+/// Replays `wave` on the netlist `nl`: reads the trace below the scope, pairs the ports and
+/// flops, builds the graph, evaluates every block of cycles and counts.
 ///
 /// # Errors
-/// The errors of the reader (`WAV01xx`), `RPL0002` and `RPL0004` for a design the replay cannot
-/// read, `RPL0006` for a clock that is not in the trace, `RPL0007` for a trace with no cycle in
-/// the window, `RPL0008` for a trace without a usable time scale, `RPL0005` for a function the
-/// kernel refuses, and `RPL0009` for values that do not fit the memory.
+/// The errors of the reader (`WAV01xx`), `RPL0014` for a clock that is no input port of the top
+/// module, `RPL0006` for a clock that is not in the trace, `RPL0008` for a trace without a usable
+/// time scale, `RPL0017` for a trace that gives no input, `RPL0007` and `RPL0018` for a window with
+/// fewer than two cycles, `RPL0005`, `RPL0011` and `RPL0012` for a graph the kernel refuses or a
+/// broken rule, and `RPL0009` and `RPL0013` for a replay that does not fit the memory.
 #[allow(
     clippy::too_many_lines,
     reason = "the steps of one replay in the order they happen"
 )]
-pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Diagnostic> {
-    let nl = Netlist::new(design)?;
+pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, Diagnostic> {
+    nl.clock_nets(p.clock)?;
     let tick = tick_fs(wave).ok_or_else(|| {
         Diagnostic::new(
             RPL0008,
@@ -238,13 +491,23 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
                 ),
             )
         })?;
-    let trace = read_trace(wave, p.scope, p.begin, p.end)?;
-    let mapping = map_names(
+    let trace = read_trace(wave, p.scope)?;
+    let nets = nl.nets.len() as u64;
+    let threads = sc_kernel::threads() as u64;
+    let limit = p.memory as u64;
+    // Refuse early what cannot fit even if every net were a node and W were 1.
+    let floor = memory_bound(nets, nets, trace.bits.len() as u64, 0, 1, threads);
+    if floor > limit {
+        return Err(over_limit(nets, nets, floor, limit));
+    }
+    let mut mapping = map_names(
         &nl.flop_names(),
         &nl.other_seq(),
         &nl.port_names(),
         &trace.bits,
     );
+    let toggles = bit_toggles(wave, &trace.bits, &mapping.pending, p.begin, p.end)?;
+    mapping.split_unpaired(&trace.bits, &toggles);
 
     let to_u32 = |v: usize| u32::try_from(v).unwrap_or(NONE);
     let matches = Matches {
@@ -259,7 +522,19 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
             .map(|&(f, b)| (to_u32(f), to_u32(b)))
             .collect(),
     };
-    let plan = Plan::new(&nl, p.clock, &matches)?;
+    let plan = Plan::new(nl, p.clock, &matches)?;
+    if plan.inputs.is_empty() {
+        return Err(Diagnostic::new(
+            RPL0017,
+            format!(
+                "no port and no flop of the netlist is paired with a bit of the trace ({} bits \
+                 under the scope `{}`, {} port bits): nothing is replayed",
+                trace.bits.len(),
+                p.scope,
+                nl.ports.len()
+            ),
+        ));
+    }
 
     // The variables to sample, and the sample bit of every trace bit that is an input.
     let mut vars: Vec<usize> = plan
@@ -275,7 +550,7 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
         start_of.push((v, total_bits));
         total_bits = total_bits.saturating_add(wave.vars()[v].width());
     }
-    let mut inputs: Vec<(u32, u32)> = plan
+    let mut inputs: Vec<(u32, u32, u32)> = plan
         .inputs
         .iter()
         .map(|&(slot, bit)| {
@@ -283,33 +558,53 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
             let at = start_of
                 .binary_search_by_key(&b.var, |x| x.0)
                 .map_or(0, |i| start_of[i].1);
-            (slot, at + b.position)
+            (slot, at + b.position, bit)
         })
         .collect();
-    inputs.sort_by_key(|&(_, s)| s);
+    inputs.sort_by_key(|&(_, s, _)| s);
 
-    // W, lowered until the values of a block fit.
-    let nodes = plan.graph.len().max(1);
+    // W, lowered until the bound fits the limit; a bound over the limit at W = 1 is an error.
+    let nodes = plan.graph.len().max(1) as u64;
+    let trace_bits = trace.bits.len() as u64;
+    let bound = |w: usize| {
+        memory_bound(
+            nets,
+            nodes,
+            trace_bits,
+            u64::from(total_bits),
+            w as u64,
+            threads,
+        )
+    };
     let mut words = p.words.unwrap_or(DEFAULT_WORDS).max(1);
     if p.words.is_none() {
-        while words > 1 && nodes.saturating_mul(words).saturating_mul(8) > p.memory {
+        while words > 1 && bound(words) > limit {
             words /= 2;
         }
     }
-    let values = Values::new(&plan.graph, words).ok_or_else(|| {
-        Diagnostic::new(
-            RPL0009,
-            format!("the values of {nodes} nodes of {words} words do not fit in memory"),
-        )
-    })?;
+    if bound(words) > limit {
+        return Err(over_limit(nets, nodes, bound(words), limit));
+    }
+    let values = Values::try_new(&plan.graph, words)
+        .map_err(|e| no_memory("values", nodes.saturating_mul(8 * words as u64), &e))?;
+    let counts = Counts::try_new(plan.graph.len())
+        .map_err(|e| no_memory("counts", nodes.saturating_mul(24), &e))?;
+    let contiguous = inputs.windows(2).all(|w| w[1].0 == w[0].0 + 1)
+        && inputs.first().is_some_and(|f| (f.0 as usize) < plan.graph.len());
+    let in_bit: Vec<u32> = inputs.iter().map(|i| i.2).collect();
+    let n_in = inputs.len();
     let mut run = Run {
         plan: &plan,
-        counts: Counts::new(plan.graph.len()),
+        counts,
         values,
-        inputs,
+        inputs: inputs.iter().map(|&(slot, s, _)| (slot, s)).collect(),
+        contiguous,
         words,
         first_cycle: None,
         cycles: 0,
+        prev: (0..n_in).map(|_| AtomicU8::new(0)).collect(),
+        unknown: (0..n_in).map(|_| AtomicU64::new(0)).collect(),
+        first_unknown: (0..n_in).map(|_| AtomicU64::new(0)).collect(),
     };
     let opts = SampleOptions {
         clock,
@@ -317,7 +612,7 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
         words,
         begin: p.begin,
         end: p.end,
-        chunk_bits: 0,
+        chunk_bits: p.chunk_bits,
     };
     let report = wave.sample(&vars, &opts, |b| run.block(b))?;
     run.flush();
@@ -327,28 +622,28 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
             format!("the window has no rising edge of `{want}`, so there is no cycle to replay"),
         ));
     }
-    let counts = run.counts;
-    let (first_edge, last_edge) = (report.first_edge.unwrap_or(0), report.last_edge);
+    if report.cycles < 2 {
+        return Err(Diagnostic::new(
+            RPL0018,
+            format!(
+                "the window has one rising edge of `{want}`, so the period of the clock and the \
+                 duration of the replay are unknown"
+            ),
+        ));
+    }
+    let unknown = unknown_report(&run, &in_bit, &trace);
+    let Run { counts, .. } = run;
+    let (first_edge, last_edge) = (
+        report.first_edge.ok_or_else(|| {
+            Diagnostic::new(RPL0012, "a sampling with cycles has no first edge".to_owned())
+        })?,
+        report.last_edge,
+    );
     #[allow(
         clippy::cast_precision_loss,
         reason = "ticks and cycles are far below 2^52"
     )]
-    let period_ticks = if report.cycles > 1 {
-        (last_edge - first_edge) as f64 / (report.cycles - 1) as f64
-    } else {
-        1.0
-    };
-    let mut notes = mapping.notes();
-    notes.extend(report.diagnostics.iter().cloned());
-    if report.unknown_samples > 0 {
-        notes.push(Diagnostic::new(
-            RPL0010,
-            format!(
-                "{} sampled bits of {} cycles were X, Z or without a value and are taken as 0",
-                report.unknown_samples, report.cycles
-            ),
-        ));
-    }
+    let period_ticks = (last_edge - first_edge) as f64 / (report.cycles - 1) as f64;
     Ok(Replay {
         mapping,
         trace,
@@ -356,11 +651,100 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
         counts,
         cycles: report.cycles,
         words,
+        bound: bound(words),
         first_edge,
         last_edge,
         period_ticks,
         tick_fs: tick,
+        unknown,
         report,
-        notes,
     })
+}
+
+/// The bits whose samples were X or Z, by trace bit (flops that share a bit count once).
+fn unknown_report(run: &Run<'_>, in_bit: &[u32], trace: &Trace) -> Unknown {
+    let mut bits: Vec<u32> = Vec::new();
+    let (mut samples, mut first_cycle) = (0u64, 0u64);
+    for (idx, &bit) in in_bit.iter().enumerate() {
+        let n = run.unknown[idx].load(Ordering::Relaxed);
+        if n > 0 {
+            bits.push(bit);
+            samples += n;
+            first_cycle += run.first_unknown[idx].load(Ordering::Relaxed);
+        }
+    }
+    bits.sort_unstable();
+    bits.dedup();
+    Unknown {
+        bits: bits.len(),
+        samples,
+        first_cycle,
+        first: bits
+            .iter()
+            .take(crate::mapping::FIRST)
+            .map(|&b| trace.bits[b as usize].name.clone())
+            .collect(),
+    }
+}
+
+fn over_limit(nets: u64, nodes: u64, bound: u64, limit: u64) -> Diagnostic {
+    Diagnostic::new(
+        RPL0009,
+        format!(
+            "the replay of {nets} nets and {nodes} nodes needs {bound} bytes even for one word per \
+             net, above the limit of {limit} bytes (`memory_mb`)"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_min_share, fill_row, memory_bound};
+
+    #[test]
+    fn an_unknown_sample_takes_the_value_of_the_cycle_before() {
+        // Cycles 0..8: 1 1 x 0 x x 1 x with x at 2, 4, 5, 7.
+        let val = [0b0100_0011u64];
+        let unk = [0b1011_0100u64];
+        let mut row = [0u64];
+        let (n, first, last) = fill_row(&mut row, &val, &unk, Some(false), 8);
+        assert_eq!((n, first, last), (4, 0, true));
+        // 1 1 [1] 0 [0] [0] 1 [1], from cycle 0 up
+        assert_eq!(row[0], 0b1100_0111);
+        // With no value before, an unknown first cycle is 0 and counted.
+        let (n, first, _) = fill_row(&mut row, &[0], &[1], None, 4);
+        assert_eq!((n, first), (1, 1));
+        assert_eq!(row[0], 0);
+        // The carry crosses the word: the last cycle of word 0 is 1, so the unknown first
+        // cycle of word 1 is 1.
+        let mut row = [0u64; 2];
+        let (_, _, last) = fill_row(&mut row, &[1 << 63, 0], &[0, 1], Some(false), 65);
+        assert!(last);
+        assert_eq!(row, [1 << 63, 1]);
+    }
+
+    #[test]
+    fn the_bound_adds_the_tables_the_values_and_the_sampler() {
+        // 10 nets, 4 nodes, 3 trace bits, 2 sampled bits, W = 2, 1 thread.
+        let b = memory_bound(10, 4, 3, 2, 2, 1);
+        assert_eq!(
+            b,
+            10 * super::NET_BYTES
+                + 4 * (super::NODE_BYTES + 16)
+                + 3 * super::BIT_BYTES
+                + 2 * (21 + 64)
+                + (16 << 20)
+        );
+    }
+
+    #[test]
+    fn a_share_outside_0_to_1_is_refused() {
+        assert!(check_min_share(Some(0.0)).is_ok());
+        assert!(check_min_share(Some(1.0)).is_ok());
+        assert!(check_min_share(None).is_ok());
+        let e = check_min_share(Some(1.5)).unwrap_err();
+        assert_eq!(e.code().as_str(), "RPL0021");
+        assert!(e.message.contains("1.5"), "{}", e.message);
+        assert!(check_min_share(Some(f64::NAN)).is_err());
+    }
 }
