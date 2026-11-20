@@ -1,6 +1,6 @@
 //! Evaluation of a levelled graph over rows of words.
 
-use sc_kernel::for_ranges_mut;
+use sc_kernel::{for_chunks_mut, for_ranges_mut};
 
 use crate::graph::{Graph, Kind, Node};
 use crate::prog::{AND, ANDN, NOT, REGS, XOR, ZERO};
@@ -14,7 +14,13 @@ pub struct Values {
     words: usize,
     rows: usize,
     data: Vec<u64>,
+    /// Per row, the value of its last cycle of the block before: 0 or 1, or [`NO_CARRY`] before
+    /// the first block. Read by the `prev` nodes.
+    carry: Vec<u8>,
 }
+
+/// The carry of a row that has no block before it.
+const NO_CARRY: u8 = 2;
 
 impl Values {
     /// Zeros for every node of `graph`. `None` when the size does not fit. With 0 words the
@@ -26,6 +32,7 @@ impl Values {
             words,
             rows: graph.len(),
             data: vec![0; size],
+            carry: vec![NO_CARRY; graph.len()],
         })
     }
 
@@ -46,10 +53,14 @@ impl Values {
             }
             None => data.try_reserve_exact(usize::MAX)?,
         }
+        let mut carry: Vec<u8> = Vec::new();
+        carry.try_reserve_exact(graph.len())?;
+        carry.resize(graph.len(), NO_CARRY);
         Ok(Values {
             words,
             rows: graph.len(),
             data,
+            carry,
         })
     }
 
@@ -91,6 +102,26 @@ impl Values {
     /// All rows, slot after slot, to fill many inputs at once (in parallel by rows).
     pub fn as_mut_slice(&mut self) -> &mut [u64] {
         &mut self.data
+    }
+
+    /// Ends a block of `valid` cycles: the last of them becomes the cycle before the first of
+    /// the next block for the `prev` nodes. Call it after every evaluation of a run of blocks
+    /// that follow each other; lanes above `valid` are ignored. In parallel over rows.
+    ///
+    /// # Panics
+    /// When `valid` is more than the lanes of a row.
+    pub fn finish_block(&mut self, valid: usize) {
+        assert!(valid <= self.words * 64, "more lanes than a row has");
+        if valid == 0 {
+            return;
+        }
+        let (w, j, b) = (self.words, (valid - 1) / 64, (valid - 1) % 64);
+        let data = &self.data;
+        for_chunks_mut(&mut self.carry, 4096, |start, chunk| {
+            for (i, c) in chunk.iter_mut().enumerate() {
+                *c = u8::from(data[(start + i) * w + j] >> b & 1 == 1);
+            }
+        });
     }
 
     #[cfg(test)]
@@ -158,7 +189,15 @@ fn table_chunk<const N: usize>(
 }
 
 #[inline(always)]
-fn eval_node(node: &Node, fan: &[u32], progs: &[u32], done: &[u64], out: &mut [u64], w: usize) {
+fn eval_node(
+    node: &Node,
+    g: (&[u32], &[u32]),
+    done: &[u64],
+    carry: &[u8],
+    out: &mut [u64],
+    w: usize,
+) {
+    let (fan, progs) = g;
     let f: &[u32] = if node.kind == Kind::Table {
         &fan[node.fan[0] as usize..node.fan[0] as usize + node.k as usize]
     } else {
@@ -190,6 +229,21 @@ fn eval_node(node: &Node, fan: &[u32], progs: &[u32], done: &[u64], out: &mut [u
                 *o = (c & (x ^ ma)) | (!c & (y ^ mb));
             }
         }
+        Kind::Prev => {
+            let (a, m) = fanin(done, f[0], w);
+            let at = (f[0] >> 1) as usize;
+            let c = carry.get(at).copied().unwrap_or(NO_CARRY);
+            // The raw value of the lane before the block; the first block reads its own lane 0.
+            let mut before = if c == NO_CARRY {
+                a[0] & 1
+            } else {
+                u64::from(c)
+            };
+            for (o, &x) in out.iter_mut().zip(a) {
+                *o = ((x << 1) | before) ^ m;
+                before = x >> 63;
+            }
+        }
         Kind::Table => {
             let k = node.k as usize;
             let mut ins: [(&[u64], u64); 6] = [(&[], 0); 6];
@@ -219,27 +273,40 @@ fn eval_node(node: &Node, fan: &[u32], progs: &[u32], done: &[u64], out: &mut [u
 #[inline(always)]
 pub(crate) fn task_body(
     nodes: &[Node],
-    fan: &[u32],
-    progs: &[u32],
+    g: (&[u32], &[u32]),
     done: &[u64],
+    carry: &[u8],
     out: &mut [u64],
     w: usize,
 ) {
     for (node, row) in nodes.iter().zip(out.chunks_exact_mut(w)) {
-        eval_node(node, fan, progs, done, row, w);
+        eval_node(node, g, done, carry, row, w);
     }
 }
 
-fn task(nodes: &[Node], g: (&[u32], &[u32]), done: &[u64], out: &mut [u64], w: usize) {
-    crate::simd::task(nodes, g.0, g.1, done, out, w);
+fn task(
+    nodes: &[Node],
+    g: (&[u32], &[u32]),
+    done: &[u64],
+    carry: &[u8],
+    out: &mut [u64],
+    w: usize,
+) {
+    crate::simd::task(nodes, g, done, carry, out, w);
 }
 
 /// The nodes of an ordered graph: node `i` reads rows before `i` and writes row `i`.
 #[inline(always)]
-pub(crate) fn ordered_body(nodes: &[Node], fan: &[u32], progs: &[u32], data: &mut [u64], w: usize) {
+pub(crate) fn ordered_body(
+    nodes: &[Node],
+    g: (&[u32], &[u32]),
+    carry: &[u8],
+    data: &mut [u64],
+    w: usize,
+) {
     for (i, node) in nodes.iter().enumerate() {
         let (done, rest) = data.split_at_mut(i * w);
-        eval_node(node, fan, progs, done, &mut rest[..w], w);
+        eval_node(node, g, done, carry, &mut rest[..w], w);
     }
 }
 
@@ -262,8 +329,15 @@ impl Graph {
         if w == 0 {
             return;
         }
+        let carry: &[u8] = &values.carry;
         if self.ordered {
-            crate::simd::ordered(&self.nodes, &self.fan, &self.progs, &mut values.data, w);
+            crate::simd::ordered(
+                &self.nodes,
+                (&self.fan, &self.progs),
+                carry,
+                &mut values.data,
+                w,
+            );
             return;
         }
         let plan = self.plan(w);
@@ -274,7 +348,7 @@ impl Graph {
             let (done, rest) = values.data.split_at_mut(s * w);
             let out = &mut rest[..(e - s) * w];
             let Some((_, ranges, bounds)) = wide.next_if(|x| x.0 == l) else {
-                task(nodes, (&self.fan, &self.progs), done, out, w);
+                task(nodes, (&self.fan, &self.progs), done, carry, out, w);
                 continue;
             };
             let done: &[u64] = done;
@@ -283,6 +357,7 @@ impl Graph {
                     &nodes[ranges[t].clone()],
                     (&self.fan, &self.progs),
                     done,
+                    carry,
                     slice,
                     w,
                 );

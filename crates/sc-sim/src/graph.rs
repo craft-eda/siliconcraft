@@ -98,6 +98,8 @@ pub(crate) enum Kind {
     Xor,
     /// `fan0 ? fan1 : fan2`.
     Mux,
+    /// The value of `fan0` in the lane before; see [`Builder::prev`].
+    Prev,
     /// A truth table of `k` inputs.
     Table,
 }
@@ -121,7 +123,7 @@ pub(crate) struct Node {
 fn cost(node: &Node) -> u32 {
     match node.kind {
         Kind::Input | Kind::Zero => 1,
-        Kind::And | Kind::Xor => 2,
+        Kind::And | Kind::Xor | Kind::Prev => 2,
         Kind::Mux => 4,
         Kind::Table => 2 + u32::from(node.k) + u32::from(node.plen),
     }
@@ -251,6 +253,17 @@ impl Builder {
         self.push(Kind::Mux, (0, 0, 0), &[s, a, b])
     }
 
+    /// The value of `a` in the cycle before: lane `l` of the row is lane `l - 1` of `a`, and lane 0
+    /// of a block is the last cycle of the block before (carried by [`Values::finish_block`]). The
+    /// first cycle of a run has no cycle before it and reads its own value, so a toggle
+    /// `x ^ prev(x)` is 0 there.
+    ///
+    /// # Errors
+    /// [`BuildError::UnknownFanin`], [`BuildError::TooManyNodes`].
+    pub fn prev(&mut self, a: Edge) -> Result<Id, BuildError> {
+        self.push(Kind::Prev, (0, 0, 0), &[a])
+    }
+
     /// A truth table: bit `m` of `tt` is the output when input `i` has the value of bit `i` of
     /// `m`. Bits of `tt` above `2^inputs` are ignored. No inputs gives the constant of bit 0.
     ///
@@ -338,6 +351,8 @@ pub enum Spec {
     Xor(Edge, Edge),
     /// `s ? a : b`.
     Mux(Edge, Edge, Edge),
+    /// The value of `a` in the cycle before ([`Builder::prev`]).
+    Prev(Edge),
 }
 
 impl Spec {
@@ -348,6 +363,7 @@ impl Spec {
             Spec::And(a, b) => (Kind::And, [a.0, b.0, 0], 2),
             Spec::Xor(a, b) => (Kind::Xor, [a.0, b.0, 0], 2),
             Spec::Mux(s, a, b) => (Kind::Mux, [s.0, a.0, b.0], 3),
+            Spec::Prev(a) => (Kind::Prev, [a.0, 0, 0], 1),
         };
         Node {
             fan,

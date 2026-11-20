@@ -16,13 +16,13 @@ use crate::graph::Node;
 ))]
 pub(crate) fn task(
     nodes: &[Node],
-    fan: &[u32],
-    progs: &[u32],
+    g: (&[u32], &[u32]),
     done: &[u64],
+    carry: &[u8],
     out: &mut [u64],
     w: usize,
 ) {
-    crate::eval::task_body(nodes, fan, progs, done, out, w);
+    crate::eval::task_body(nodes, g, done, carry, out, w);
 }
 
 #[multiversion::multiversion(targets(
@@ -30,8 +30,14 @@ pub(crate) fn task(
     "x86_64+avx2+bmi1+bmi2+popcnt+lzcnt+fma",
     "x86_64+sse4.2+popcnt",
 ))]
-pub(crate) fn ordered(nodes: &[Node], fan: &[u32], progs: &[u32], data: &mut [u64], w: usize) {
-    crate::eval::ordered_body(nodes, fan, progs, data, w);
+pub(crate) fn ordered(
+    nodes: &[Node],
+    g: (&[u32], &[u32]),
+    carry: &[u8],
+    data: &mut [u64],
+    w: usize,
+) {
+    crate::eval::ordered_body(nodes, g, carry, data, w);
 }
 
 #[multiversion::multiversion(targets(
@@ -109,7 +115,7 @@ mod tests {
     fn the_dispatched_task_equals_the_plain_loop() {
         for (seed, w) in [(1, 1), (2, 4), (3, 5), (4, 8), (5, 13), (6, 16)] {
             let g = graph(seed);
-            let run = |f: &dyn Fn(&[Node], &[u32], &[u32], &[u64], &mut [u64], usize)| {
+            let run = |f: &dyn Fn(&[Node], (&[u32], &[u32]), &[u64], &[u8], &mut [u64], usize)| {
                 let mut v = filled(&g, w, seed);
                 let data = v.data_mut();
                 for l in 1..g.depth() {
@@ -117,9 +123,9 @@ mod tests {
                     let (done, rest) = data.split_at_mut(s * w);
                     f(
                         &g.nodes[s..e],
-                        &g.fan,
-                        &g.progs,
+                        (&g.fan, &g.progs),
                         done,
+                        &[],
                         &mut rest[..(e - s) * w],
                         w,
                     );
@@ -146,9 +152,9 @@ mod tests {
         };
         for w in [1, 3, 8, 13] {
             let g = Graph::ordered(500, spec).unwrap();
-            let run = |f: &dyn Fn(&[Node], &[u32], &[u32], &mut [u64], usize)| {
+            let run = |f: &dyn Fn(&[Node], (&[u32], &[u32]), &[u8], &mut [u64], usize)| {
                 let mut v = filled(&g, w, 9);
-                f(&g.nodes, &g.fan, &g.progs, v.data_mut(), w);
+                f(&g.nodes, (&g.fan, &g.progs), &[], v.data_mut(), w);
                 v
             };
             assert_eq!(run(&ordered), run(&ordered_body), "w {w}");
