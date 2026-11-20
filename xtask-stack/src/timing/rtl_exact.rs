@@ -32,7 +32,10 @@ use sc_replay::{Netlist, Params};
 use sc_wave::{Edge, SampleOptions, Wave};
 
 use super::power_saif::run_measured_for;
-use super::rtl_counts::{Cell, state_pin};
+use super::rtl_counts::{
+    Cell, Known, Layout, Read, Why, buffer_input, gate_enable, layout, pulses, reads, state_pin,
+    status,
+};
 use super::rtl_trace::{
     JOBS, LIMIT, SCOPE, TOP, build_problems, flags, passed_cycles, reset_release, run_problems,
 };
@@ -508,15 +511,17 @@ fn bit_at(row: &[u64], t: usize) -> bool {
     row[t / 64] >> (t % 64) & 1 == 1
 }
 
-/// The check of the counts of the cells (module comment of `rtl_counts`): the counts the replay
-/// made for every counted part against the scalar count from the gate-level trace, the stored
-/// form of the counts, and the power of both. Returns the failures, empty when all equal; the
-/// report lines are appended to `out`.
+/// The check of the counts of the cells (module comment of `rtl_counts`): the list of the parts
+/// of every library cell against the check's own list from the Liberty data, the pulses of the
+/// nets against the gate-level trace, the counts of every counted part against the scalar count
+/// from the gate-level trace, the class of every part that is not counted against the check's
+/// own, the stored form of the counts, and the power of both. Returns the failures, empty when
+/// all equal; the report lines are appended to `out`.
 #[allow(
     clippy::too_many_lines,
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    reason = "one comparison in order: the values, the parts, the stored form and the power"
+    reason = "one comparison in order: the layout, the pulses, the parts, the classes, the stored form and the power"
 )]
 fn counts_check(
     snap: &sc_db::Snapshot,
@@ -527,13 +532,63 @@ fn counts_check(
     begin: u64,
     out: &mut String,
 ) -> Result<String> {
-    use sc_power::counted::{CellCounts, Var};
-    let parts = &rep.plan.parts;
+    use sc_power::counted::{CellCounts, PartKind};
+    use std::sync::Arc;
+    let cp = &rep.plan.counted;
     let n = rep.cycles as usize;
     let clock = clock_var(gate_w, CLOCK)?;
-    // The nets of the instances with counted parts, and their gate-level values per cycle.
-    let mut insts: Vec<u32> = parts.inst.clone();
-    insts.dedup();
+    let mut fail = String::new();
+
+    // The list of the parts of every library cell the design uses: the check's own, from the
+    // Liberty groups, against the replay's.
+    let mut lcs: Vec<usize> = nl.insts.iter().map(|i| i.lc.index()).collect();
+    lcs.sort_unstable();
+    lcs.dedup();
+    let mut layouts: HashMap<usize, Layout> = HashMap::new();
+    let mut list_diff = Diff::default();
+    for &lc in &lcs {
+        let m = nl.libs.master(LibCellId::new(u32::try_from(lc).unwrap_or(0)));
+        let mine = layout(m);
+        let theirs = &rep.plan.cell_parts[lc];
+        let same = mine.parts.len() == theirs.parts.len()
+            && mine
+                .parts
+                .iter()
+                .zip(&theirs.parts)
+                .all(|(a, b)| a.0 == b.kind && a.1 == b.items)
+            && mine.skipped.len() == theirs.skipped.len()
+            && mine
+                .skipped
+                .iter()
+                .zip(&theirs.skipped)
+                .all(|(a, b)| {
+                    a.0 == b.0
+                        && matches!(
+                            (a.1, b.1),
+                            (Why::Inout, sc_power::counted::Skip::Inout)
+                                | (Why::Clock, sc_power::counted::Skip::Clock)
+                        )
+                });
+        if !same {
+            list_diff.add(m.name.clone());
+        }
+        layouts.insert(lc, mine);
+    }
+    if list_diff.n > 0 {
+        let _ = writeln!(
+            fail,
+            "the parts of a library cell differ from the list made from the Liberty groups: {} cells (first: {})",
+            list_diff.n,
+            list_diff.first.join(", ")
+        );
+    }
+    // The instances with at least one part, and the nets of their pins.
+    let insts: Vec<u32> = (0..nl.insts.len() as u32)
+        .filter(|&k| {
+            let l = &layouts[&nl.insts[k as usize].lc.index()];
+            !l.parts.is_empty() || !l.skipped.is_empty()
+        })
+        .collect();
     let mut nets: Vec<u32> = insts
         .iter()
         .flat_map(|&k| nl.pins(k as usize).iter().copied())
@@ -561,157 +616,274 @@ fn counts_check(
         let r = &rows[*pick_of.get(&x)?];
         Some((0..n).map(|t| bit_at(r, t)).collect())
     };
-    // The nets read as a clock that changes in every cycle: 0 before each rising edge and 1
-    // before each falling edge.
-    let mut tick_nets: Vec<u32> = Vec::new();
-    for j in 0..parts.inst.len() {
-        let k = parts.inst[j] as usize;
-        let part = &rep.plan.cells[nl.insts[k].lc.index()].parts[usize::from(parts.part[j])];
-        for v in &part.dag.vars {
-            if let Var::Tick(p) = v {
-                tick_nets.push(nl.pins(k)[usize::from(*p)]);
-            }
-        }
-    }
-    tick_nets.sort_unstable();
-    tick_nets.dedup();
-    let mut tick_bad = Diff::default();
-    let tick_picks: Vec<(usize, u32)> = tick_nets
-        .iter()
-        .filter_map(|x| pick_of.get(x).map(|&i| picks[i]))
+    let net_of = |k: usize| -> Vec<Option<u32>> {
+        nl.pins(k)
+            .iter()
+            .map(|&x| (x != sc_replay::netlist::NONE).then_some(x))
+            .collect()
+    };
+
+    // The pulses by the check's own search from the clock port, against the gate-level trace:
+    // a pulse net is 0 before each rising edge and, before the falling edge that follows the
+    // rising edge of cycle t - 1, 1 exactly when the net pulses in cycle t.
+    let clock_nets = nl
+        .clock_nets(CLOCK)
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let seq_insts: Vec<(&sc_db::library::Master, Vec<Option<u32>>)> = (0..nl.insts.len())
+        .filter(|&k| buffer_input(nl.master(k)).is_some() || gate_enable(nl.master(k)).is_some())
+        .map(|k| (nl.master(k), net_of(k)))
         .collect();
-    let (fall_rows, _) = sample_rows_at(gate_w, &tick_picks, clock, begin, Edge::Falling)?;
-    for (x, f) in tick_nets
-        .iter()
+    let ticks: HashMap<u32, Arc<Vec<bool>>> = pulses(&seq_insts, &clock_nets, &values, n)
+        .into_iter()
+        .map(|(x, v)| (x, Arc::new(v)))
+        .collect();
+    let mut tick_nets: Vec<u32> = ticks
+        .keys()
+        .copied()
         .filter(|x| pick_of.contains_key(x))
-        .zip(&fall_rows)
-    {
+        .collect();
+    tick_nets.sort_unstable();
+    let tick_picks: Vec<(usize, u32)> = tick_nets.iter().map(|x| picks[pick_of[x]]).collect();
+    let (fall_rows, _) = sample_rows_at(gate_w, &tick_picks, clock, begin, Edge::Falling)?;
+    let (mut tick_bad, mut tick_count) = (Diff::default(), Diff::default());
+    for (x, f) in tick_nets.iter().zip(&fall_rows) {
         let rise = values(*x).unwrap_or_default();
-        // The falling edges after the first rising edge: one per cycle but possibly the last.
-        let ones = (0..n).filter(|&t| bit_at(f, t)).count();
-        if rise.iter().any(|&b| b) || ones + 1 < n {
+        let t = &ticks[x];
+        let ok = !rise.iter().any(|&b| b) && (1..n).all(|c| t[c] == bit_at(f, c - 1));
+        if !ok {
             tick_bad.add(nl.net_name(*x as usize));
         }
+        // The replay's tick row of the net has the same number of pulsing cycles.
+        let s = rep.plan.pulse_slot[*x as usize];
+        let want = t.iter().filter(|&&b| b).count() as u64;
+        if s == sc_replay::netlist::NONE || rep.counts.row(s as usize).ones != want {
+            tick_count.add(nl.net_name(*x as usize));
+        }
     }
-    // The scalar counts against the replay's.
+    // The nets that carry a pulse are the same set.
+    let mut pulse_set = Diff::default();
+    for p in 0..nl.nets.len() {
+        let mine = ticks.contains_key(&(p as u32));
+        if mine != (rep.plan.pulse_slot[p] != sc_replay::netlist::NONE) {
+            pulse_set.add(nl.net_name(p));
+        }
+    }
+
+    // The scalar counts against the replay's, and the class of every part.
+    let flop_matched: std::collections::HashSet<u32> = rep
+        .mapping
+        .pairs
+        .iter()
+        .map(|&(fi, _)| nl.flops[fi])
+        .collect();
+    let simulated = |x: u32| rep.net(x as usize).is_some();
+    let pulse_of = |x: u32| ticks.contains_key(&x);
     let (mut items, mut equal_items, mut equal_parts) = (0usize, 0usize, 0usize);
-    let mut differ = Diff::default();
-    let mut missing = Diff::default();
-    let mut scalar: Vec<Vec<u64>> = Vec::with_capacity(parts.inst.len());
-    let mut cell_of: HashMap<u32, Option<Cell<'_>>> = HashMap::new();
-    for j in 0..parts.inst.len() {
-        let k = parts.inst[j] as usize;
-        let m = nl.master(k);
-        cell_of.entry(parts.inst[j]).or_insert_with(|| {
-            let pins: Vec<Option<Vec<bool>>> = nl.pins(k).iter().map(|&x| values(x)).collect();
-            let state = state_pin(m).and_then(|(pi, inv)| {
-                pins[pi]
-                    .as_ref()
-                    .map(|v| v.iter().map(|&b| b != inv).collect())
-            });
-            Some(Cell { m, pins, state, n })
-        });
-        let Some(cell) = cell_of.get(&parts.inst[j]).and_then(Option::as_ref) else {
-            continue;
+    let (mut differ, mut missing) = (Diff::default(), Diff::default());
+    let mut class_diff = Diff::default();
+    let mut scalar_classes = [0u64; 7];
+    let mut scalar_other = 0u64;
+    let mut scalar_counted = [0u64; 3];
+    let mut scalar_words: HashMap<u32, Vec<(usize, Vec<u64>)>> = HashMap::new();
+    let by_inst: HashMap<u32, usize> = cp.inst.iter().enumerate().map(|(j, &k)| (k, j)).collect();
+    for &k in &insts {
+        let ku = k as usize;
+        let m = nl.master(ku);
+        let l = &layouts[&nl.insts[ku].lc.index()];
+        let net = net_of(ku);
+        let known = Known {
+            net: &net,
+            simulated: &simulated,
+            pulse: &pulse_of,
+            matched_flop: flop_matched.contains(&k),
+            gate_followed: gate_enable(m).is_some_and(|(o, _)| {
+                net[usize::from(o)].is_some_and(&pulse_of)
+            }),
         };
-        let part = &rep.plan.cells[nl.insts[k].lc.index()].parts[usize::from(parts.part[j])];
-        // A part with a pin the gate-level trace has no values for is not compared.
-        let usable = part.dag.vars.iter().all(|v| match v {
-            Var::Pin(p) => cell.pins[usize::from(*p)].is_some(),
-            Var::State => cell.state.is_some(),
-            Var::Tick(_) => true,
-        });
-        if !usable {
-            missing.add(nl.inst_name(k));
-            scalar.push(Vec::new());
-            continue;
+        let mask = by_inst.get(&k).map_or(0, |&j| cp.mask[j]);
+        let mut cell: Option<Cell<'_>> = None;
+        let mut mine: Vec<(usize, Vec<u64>)> = Vec::new();
+        for (i, (kind, its)) in l.parts.iter().enumerate() {
+            let st = status(m, *kind, &known);
+            let counted = mask >> i & 1 == 1;
+            match st {
+                0 => {
+                    if !counted {
+                        class_diff.add(format!("{} part {kind:?}: counted by the check, not by the replay", nl.inst_name(ku)));
+                        continue;
+                    }
+                }
+                u8::MAX => {
+                    scalar_other += 1;
+                    if counted {
+                        class_diff.add(format!("{} part {kind:?}: of the other kind, counted by the replay", nl.inst_name(ku)));
+                    }
+                    continue;
+                }
+                c => {
+                    scalar_classes[usize::from(c) - 1] += 1;
+                    if counted {
+                        class_diff.add(format!("{} part {kind:?}: not counted by the check (class {c}), counted by the replay", nl.inst_name(ku)));
+                    }
+                    continue;
+                }
+            }
+            let c = cell.get_or_insert_with(|| {
+                let pins: Vec<Option<Vec<bool>>> = nl.pins(ku).iter().map(|&x| values(x)).collect();
+                let state = state_pin(m).and_then(|(pi, inv)| {
+                    pins[pi].as_ref().map(|v| v.iter().map(|&b| b != inv).collect())
+                });
+                let tk: Vec<Option<Vec<bool>>> = net
+                    .iter()
+                    .map(|x| x.and_then(|x| ticks.get(&x)).map(|t| (**t).clone()))
+                    .collect();
+                let mut c = Cell { m, pins, state, ticks: tk, n };
+                if gate_enable(m).is_some() {
+                    c.state = c.gate_state();
+                }
+                c
+            });
+            // A part with a pin the gate-level trace has no values for is not compared.
+            let usable = reads(m, *kind).iter().all(|r| match r {
+                Read::Pin(p) => c.pins[usize::from(*p)].is_some(),
+                Read::State => c.state.is_some(),
+                Read::Tick(p) => c.ticks[usize::from(*p)].is_some(),
+            });
+            scalar_counted[match kind {
+                PartKind::Leakage => 0,
+                PartKind::Pin(_) => 1,
+                PartKind::Pulse(_) => 2,
+            }] += 1;
+            if !usable {
+                missing.add(nl.inst_name(ku));
+                mine.push((its.len(), Vec::new()));
+                continue;
+            }
+            let want: Vec<u64> = its.iter().map(|&it| c.count(*kind, it)).collect();
+            let j = by_inst[&k];
+            let at: usize = (0..i)
+                .filter(|&q| mask >> q & 1 == 1)
+                .map(|q| l.parts[q].1.len())
+                .sum();
+            let from = cp.cnt_off[j] as usize + at;
+            let got = &rep.counters.values()[from..from + its.len()];
+            let eq = want.iter().zip(got).filter(|(a, b)| a == b).count();
+            items += want.len();
+            equal_items += eq;
+            if eq == want.len() {
+                equal_parts += 1;
+            } else {
+                let at = want.iter().zip(got).position(|(a, b)| a != b).unwrap_or(0);
+                differ.add(format!(
+                    "{} part {kind:?} item {:?}: replay {} scalar {}",
+                    nl.inst_name(ku),
+                    its[at],
+                    got[at],
+                    want[at]
+                ));
+            }
+            mine.push((its.len(), want));
         }
-        let want: Vec<u64> = part
-            .items
-            .iter()
-            .map(|&i| cell.count(part.kind, i))
-            .collect();
-        let got: Vec<u64> = parts.slots[parts.off[j] as usize..parts.off[j + 1] as usize]
-            .iter()
-            .map(|&s| rep.counts.row(s as usize).ones)
-            .collect();
-        let eq = want.iter().zip(&got).filter(|(a, b)| a == b).count();
-        items += want.len();
-        equal_items += eq;
-        if eq == want.len() {
-            equal_parts += 1;
-        } else {
-            let at = want.iter().zip(&got).position(|(a, b)| a != b).unwrap_or(0);
-            differ.add(format!(
-                "{} part {:?} item {:?}: replay {} scalar {}",
-                nl.inst_name(k),
-                part.kind,
-                part.items[at],
-                got[at],
-                want[at]
-            ));
+        for (_, why) in &l.skipped {
+            scalar_classes[match why {
+                Why::Inout => 6,
+                Why::Clock => 3,
+            }] += 1;
         }
-        scalar.push(want);
+        if !mine.is_empty() {
+            scalar_words.insert(k, mine);
+        }
+    }
+    // The class counts and the total of the parts are the check's own.
+    let mut classes_ok = true;
+    for (c, f) in sc_replay::plan::PartClass::ALL.iter().zip(&cp.folds) {
+        let mine = scalar_classes[c.index()];
+        if mine != f.count {
+            classes_ok = false;
+            let _ = writeln!(
+                fail,
+                "parts in the class `{}`: the replay {}, the check {mine}",
+                c.name(),
+                f.count
+            );
+        }
+    }
+    let scalar_total: u64 = scalar_counted.iter().sum::<u64>() + scalar_classes.iter().sum::<u64>();
+    if scalar_total != cp.total() {
+        let _ = writeln!(
+            fail,
+            "the parts of all instances: the check counts {scalar_total}, the replay {} (counted and classes)",
+            cp.total()
+        );
+    }
+    if scalar_other != cp.other_kind {
+        let _ = writeln!(
+            fail,
+            "parts of the other kind (pulse parts off a pulse net, pin parts on one): the replay {}, the check {scalar_other}",
+            cp.other_kind
+        );
     }
     let _ = writeln!(
         out,
-        "counts of the cells: {} instances, {} counted parts ({} leakage, {} pin), {items} counts compared",
+        "counts of the cells: {} instances with parts, {} counted parts ({} leakage, {} pin, {} pulse), {items} counts compared",
         insts.len(),
-        parts.inst.len(),
-        parts
-            .part
-            .iter()
-            .zip(&parts.inst)
-            .filter(
-                |(p, i)| rep.plan.cells[nl.insts[**i as usize].lc.index()].parts[usize::from(**p)]
-                    .kind
-                    == sc_power::counted::PartKind::Leakage
-            )
-            .count(),
-        parts
-            .part
-            .iter()
-            .zip(&parts.inst)
-            .filter(
-                |(p, i)| rep.plan.cells[nl.insts[**i as usize].lc.index()].parts[usize::from(**p)]
-                    .kind
-                    != sc_power::counted::PartKind::Leakage
-            )
-            .count()
+        cp.counted(),
+        scalar_counted[0],
+        scalar_counted[1],
+        scalar_counted[2],
     );
     let _ = writeln!(
         out,
         "  parts equal in every count: {equal_parts}, counts equal: {equal_items}, parts differ: {}, parts not compared (no gate-level value): {}",
         differ.n, missing.n
     );
-    for (k, f) in sc_replay::plan::PartClass::ALL.iter().zip(&parts.folds) {
+    let _ = writeln!(
+        out,
+        "  parts of all instances: {scalar_total} by the check, {} by the replay; of the other kind: {scalar_other}",
+        cp.total()
+    );
+    for (k, f) in sc_replay::plan::PartClass::ALL.iter().zip(&cp.folds) {
         let _ = writeln!(
             out,
-            "  not counted, {}: {} parts ({})",
+            "  not counted, {}: {} parts by the replay, {} by the check ({})",
             k.name(),
             f.count,
+            scalar_classes[k.index()],
             k.about()
         );
     }
+    let _ = writeln!(
+        out,
+        "  nets that carry a pulse: {} (the check's own search), {} by the replay; gated clock nets and clock-tree buffers are among them; pulse rows equal to the gate-level trace: {} nets, differ: {}",
+        ticks.len(),
+        rep.plan.pulse_nets,
+        tick_nets.len() - tick_bad.n,
+        tick_bad.n
+    );
     let c = rep.counted_report(nl);
     let _ = writeln!(
         out,
-        "  output changes where the rule of the cause chose: {}, no group applies: {}",
-        c.multi, c.unmatched
+        "  output changes: {}, the energy shared over more than one decisive pin: {}, no group applies: {}, with an asynchronous clear or preset: {}",
+        c.changes, c.multi, c.unmatched, c.asynchronous
     );
-    let mut fail = String::new();
     for (what, d) in [
         ("counts differ", &differ),
         ("counted part with no gate-level value", &missing),
         ("pin with no gate-level net", &no_gate),
-        ("clock pin that does not change every cycle", &tick_bad),
+        ("net whose pulse differs from the gate-level trace", &tick_bad),
+        ("net whose pulse row of the replay has other cycles than the check's", &tick_count),
+        ("net that carries a pulse in only one of the two searches", &pulse_set),
+        ("part whose class differs", &class_diff),
     ] {
         if d.n > 0 {
             let _ = writeln!(fail, "{what}: {} (first: {})", d.n, d.first.join("; "));
         }
     }
+    let _ = classes_ok;
     // The stored form: the annotation of the replay, applied to the design, gives the counts.
-    let a = rep.cell_counts(nl);
+    let a = rep
+        .cell_counts(nl)
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let ann = rep
         .annotation(nl, "rtl", SCOPE)
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
@@ -730,13 +902,20 @@ fn counts_check(
     // The counts as the scalar code made them, in the layout of the replay's.
     let (rows_a, ends_a, words_a) = a.raw();
     let mut words_b = words_a.to_vec();
-    let mut at = 0usize;
-    for (j, w) in scalar.iter().enumerate() {
-        let len = (parts.off[j + 1] - parts.off[j]) as usize;
-        if !w.is_empty() {
-            words_b[at + 2..at + 2 + len].copy_from_slice(w);
+    let mut start = 0usize;
+    for (j, &row) in rows_a.iter().enumerate() {
+        let k = cp.inst[j];
+        let _ = row;
+        if let Some(parts) = scalar_words.get(&k) {
+            let mut at = start + 2;
+            for (len, w) in parts {
+                if !w.is_empty() {
+                    words_b[at..at + len].copy_from_slice(w);
+                }
+                at += len;
+            }
         }
-        at += 2 + len;
+        start = ends_a[j] as usize;
     }
     let b = CellCounts::new(
         a.cycles(),

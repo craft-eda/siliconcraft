@@ -39,6 +39,13 @@ pub struct Counters {
 }
 
 impl Counters {
+    /// The counters of every counted instance, one after the other (`CellPlan::cnt_off` gives
+    /// where each starts).
+    #[must_use]
+    pub fn values(&self) -> &[u64] {
+        &self.cnt
+    }
+
     /// Zero counters for the counted instances of `plan`, cut into tasks for `words` words per
     /// row.
     ///
