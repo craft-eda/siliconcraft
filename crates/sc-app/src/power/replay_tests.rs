@@ -292,6 +292,62 @@ fn a_trace_at_another_period_than_the_constraints_warns_with_both_periods_and_th
     assert!((clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12, "{clk:?}");
 }
 
+/// The counts of an instance the design does not have are a warning with the name, and the
+/// counts of the instances it has are used and said so (`PWR0106`, `PWR0107`).
+#[test]
+fn counts_of_a_replay_for_a_vanished_instance_are_a_warning_and_the_used_counts_are_a_note() {
+    use sc_power::annotation::{
+        Annotation, AnnotationSource, CellRows, DesignNets, SourceKind, fingerprint,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    replay(&reg, &mut ctx, &file).unwrap();
+    let _ = events(&mut ctx);
+    run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    let used = note(&mut ctx, "PWR0107").expect("the counts took part");
+    assert!(
+        used.starts_with("the leakage states and the internal power groups of ")
+            && used.contains(" instances took their counts from the replay: ")
+            && used.ends_with("the other parts take the probability model"),
+        "{used}"
+    );
+    assert!(note(&mut ctx, "PWR0106").is_none(), "no instance is missing");
+    // The same annotation with counts for an instance the design does not have.
+    let snap = ctx.db.snapshot();
+    let nets = DesignNets::of_source(&snap.design, SourceKind::Replay).unwrap();
+    let fp = fingerprint(&snap.design, &nets);
+    let ann = Annotation::new(
+        &AnnotationSource {
+            kind: SourceKind::Replay,
+            file: "r.vcd",
+            scope: "tb/top",
+            design: "",
+            fingerprint: &fp,
+            duration: 60.0,
+            unit_fs: 1_000_000,
+            design_nets: nets.len() as u64,
+        },
+        &[],
+    )
+    .with_cells(&CellRows {
+        cycles: 6,
+        names: vec!["ghost".to_owned()],
+        ends: vec![3],
+        words: vec![1, 1, 7],
+    });
+    let mut t = ctx.db.begin();
+    t.set_extension(std::sync::Arc::new(ann)).unwrap();
+    let _ = t.commit("t");
+    let _ = events(&mut ctx);
+    run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(
+        note(&mut ctx, "PWR0106").unwrap(),
+        "1 instances of the replay annotation are not instances of the design any more, so \
+         their counts are not used; the first: ghost"
+    );
+}
+
 #[test]
 fn a_replay_and_a_read_replace_each_other_and_say_so() {
     let dir = tempfile::tempdir().unwrap();

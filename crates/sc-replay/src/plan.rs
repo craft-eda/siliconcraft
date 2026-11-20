@@ -321,6 +321,14 @@ pub(crate) enum Calc {
     Ops(Dag),
 }
 
+impl OutFn {
+    /// Whether the output can be computed: it is no three-state pin and every pin its function
+    /// names is on a simulated net (`known` says so for a pin of the cell).
+    fn ready(&self, known: &dyn Fn(u16) -> bool) -> bool {
+        !self.three_state && self.pins.iter().all(|&p| known(p))
+    }
+}
+
 impl Calc {
     /// The nodes the function takes.
     fn size(&self) -> usize {
@@ -724,11 +732,28 @@ fn node_id(r: Ref, dag: &Dag, base: usize, var: &dyn Fn(Var) -> u32) -> u32 {
     }
 }
 
+/// The slot of a node, `0` (the zero row) for one that has none, which sets `missing`: a fanin
+/// with no slot is a fault of the replay (`RPL0012`), never a silent zero row.
+fn slot_or_zero(slot: &[u32], id: u32, missing: &std::sync::atomic::AtomicBool) -> u32 {
+    match slot.get(id as usize).copied() {
+        Some(s) if s != NONE => s,
+        _ => {
+            missing.store(true, Ordering::Relaxed);
+            0
+        }
+    }
+}
+
 /// The kernel node of operation `op` of a graph: its fanins are edges to the slots of the nodes
 /// `id` gives.
-fn spec_of(op: Op, id: &dyn Fn(Ref) -> u32, slot: &[u32]) -> Spec {
+fn spec_of(
+    op: Op,
+    id: &dyn Fn(Ref) -> u32,
+    slot: &[u32],
+    missing: &std::sync::atomic::AtomicBool,
+) -> Spec {
     let e = |r: Ref| {
-        let s = slot.get(id(r) as usize).copied().unwrap_or(0);
+        let s = slot_or_zero(slot, id(r), missing);
         Edge::new(Id::of_slot(s as usize), r.inv())
     };
     match op {
@@ -1064,7 +1089,7 @@ impl Plan {
                     return;
                 };
                 let pins = nl.pins(k);
-                if !o.three_state && o.pins.iter().all(|&p| known(pins[usize::from(p)])) {
+                if o.ready(&|p| known(pins[usize::from(p)])) {
                     how[m].store(3, Ordering::Relaxed);
                 }
             });
@@ -1443,9 +1468,10 @@ impl Plan {
         let counts: Vec<u32> = (0..depth).map(|l| k32(cuts[l + 1] - cuts[l])).collect();
         drop(lv);
         let slot_of = scatter(total, NONE, total, |s| Some((by_slot[s], k32(s))));
+        let missing = std::sync::atomic::AtomicBool::new(false);
         let slot_edge = |id: u32| {
             Edge::new(
-                Id::of_slot(slot_of.get(id as usize).copied().unwrap_or(0) as usize),
+                Id::of_slot(slot_or_zero(&slot_of, id, &missing) as usize),
                 false,
             )
         };
@@ -1472,7 +1498,7 @@ impl Plan {
                         Spec::table(*tt, &edges)
                     }
                     Calc::Ops(d) => {
-                        spec_of(d.ops[c - base], &|r| node_id(r, d, base, &var), &slot_of)
+                        spec_of(d.ops[c - base], &|r| node_id(r, d, base, &var), &slot_of, &missing)
                     }
                 };
             }
@@ -1487,20 +1513,25 @@ impl Plan {
             };
             let local = c - base;
             if local < d.ops.len() {
-                return spec_of(d.ops[local], &|r| node_id(r, d, base, &var), &slot_of);
+                return spec_of(d.ops[local], &|r| node_id(r, d, base, &var), &slot_of, &missing);
             }
             let en = d.outs[0];
             if local == d.ops.len() {
-                let s = slot_of
-                    .get(node_id(en, d, base, &var) as usize)
-                    .copied()
-                    .unwrap_or(0);
+                let s = slot_or_zero(&slot_of, node_id(en, d, base, &var), &missing);
                 return Spec::Prev(Edge::new(Id::of_slot(s as usize), en.inv()));
             }
             let clock = pins[usize::from(cell(k).gate_clock.unwrap_or(0))];
             Spec::And(slot_edge(tick_node(clock)), slot_edge(k32(c - 1)))
         };
         let graph = Graph::placed(&counts, node).map_err(err)?;
+        if missing.load(Ordering::Relaxed) {
+            return Err(Diagnostic::new(
+                RPL0012,
+                "a node of the graph reads a node that has no slot, so the graph would read a \
+                 zero row for it"
+                    .to_owned(),
+            ));
+        }
 
         let slot: Vec<u32> = map_range(n_nets, |n| {
             let id = net_id[n].load(Ordering::Relaxed);
@@ -1741,10 +1772,37 @@ pub(crate) fn no_clock_port(clock: &str) -> Diagnostic {
 mod tests {
     use super::*;
 
+    /// A net is ready when every pin its function names is on a simulated net: also for a
+    /// function the replay cannot read, so such a function is an error only for a net the replay
+    /// would simulate, and a class for one that reads a net it does not simulate.
     #[test]
-    fn a_node_that_is_none_has_the_zero_slot_in_a_spec() {
-        // A reference to a node with no slot is the zero row, never an index out of range.
-        let e = spec_of(Op::And(Ref::FALSE, Ref::TRUE), &|_| NONE, &[7, 8]);
+    fn an_unreadable_function_is_ready_when_the_pins_it_names_are_known() {
+        let f = OutFn {
+            pin: 7,
+            pins: vec![3, 1],
+            calc: None,
+            three_state: false,
+        };
+        assert!(f.ready(&|_| true));
+        assert!(!f.ready(&|p| p != 1), "pin 1 is on a net that is not simulated");
+        assert!(!f.ready(&|_| false));
+        let t = OutFn {
+            three_state: true,
+            ..f
+        };
+        assert!(!t.ready(&|_| true), "a three-state output is never ready");
+    }
+
+    #[test]
+    fn a_fanin_with_no_slot_is_marked_so_that_the_plan_stops_with_a_fault() {
+        use std::sync::atomic::AtomicBool;
+        let missing = AtomicBool::new(false);
+        // A node that is none, and a node past the slots: both are no slot.
+        let e = spec_of(Op::And(Ref::FALSE, Ref::TRUE), &|r| if r == Ref::FALSE { 0 } else { NONE }, &[7, 8], &missing);
         assert!(matches!(e, Spec::And(..)));
+        assert!(missing.load(Ordering::Relaxed), "the missing slot is recorded");
+        let ok = AtomicBool::new(false);
+        let _ = spec_of(Op::And(Ref::FALSE, Ref::TRUE), &|r| u32::from(r == Ref::TRUE), &[7, 8], &ok);
+        assert!(!ok.load(Ordering::Relaxed), "slots that exist are no fault");
     }
 }

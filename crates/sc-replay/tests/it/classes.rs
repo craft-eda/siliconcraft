@@ -549,3 +549,120 @@ fn the_share_of_simulated_nets_is_checked_against_the_minimum() {
     );
     assert!(r.check_share(Some(0.01)).unwrap().is_none());
 }
+
+/// A cell function is one table node: the graph of `a21o` has the zero row, the clock tick row,
+/// the three inputs and one node.
+#[test]
+fn a_cell_function_of_up_to_six_inputs_is_one_node() {
+    let snap = design(
+        "module top(input clk, input a, input b, input c, output y);\n\
+         sky130_fd_sc_hd__a21o_1 u (.A1(a), .A2(b), .B1(c), .X(y));\nendmodule\n",
+    );
+    let r = run(&snap, &vcd(&[("a", &[0, 1, 1]), ("b", &[0, 1, 0]), ("c", &[1, 0, 0])]), None);
+    assert_eq!(r.plan.graph.len(), 2 + 3 + 1);
+    let y = net(&snap, &r, "y").unwrap();
+    // (a and b) or c: 1 1 0 over the cycles.
+    assert_eq!((y.toggles, y.ones), (1, 2));
+}
+
+fn one_group() -> sc_db::library::InternalPowerArc {
+    sc_db::library::InternalPowerArc {
+        related: vec![],
+        when: None,
+        pg_pin: None,
+        rise: Some(sc_db::library::Table {
+            var_1: None,
+            index_1: vec![],
+            var_2: None,
+            index_2: vec![],
+            values: vec![1.0],
+        }),
+        fall: None,
+    }
+}
+
+const NAND_ONLY: &str = "module top(input clk, input a, input b, output y);\n\
+    sky130_fd_sc_hd__nand2_1 u (.A(a), .B(b), .Y(y));\nendmodule\n";
+
+#[test]
+fn a_part_larger_than_the_counts_read_and_an_inout_pin_have_their_codes() {
+    use sc_db::library::{Aig, FnVar, Function, LeakageState, PinDirection};
+    let cell = "sky130_fd_sc_hd__nand2_1";
+    let libs = edited_lib(|l| {
+        let m = l.masters.iter_mut().find(|m| m.name == cell).unwrap();
+        let a = u16::try_from(m.pins.iter().position(|p| p.name == "A").unwrap()).unwrap();
+        // A leakage condition over 13 variables: more than the counts read.
+        m.leakage_states = vec![LeakageState {
+            when: Function::Aig(Aig {
+                vars: (0..13).map(|_| FnVar::Pin(a)).collect(),
+                ands: vec![],
+                output: 2,
+            }),
+            value_nw: 1.0,
+            pg_pin: None,
+        }];
+        // And the input pin B is an inout pin with a group.
+        let b = m.pins.iter().position(|p| p.name == "B").unwrap();
+        m.pins[b].direction = PinDirection::Inout;
+        m.pins[b].internal = vec![one_group()];
+        for p in m.pins.iter_mut().filter(|p| p.name != "B") {
+            p.internal.clear();
+        }
+    });
+    let snap = design_on(NAND_ONLY, &libs);
+    let r = run_with(&snap, &vcd(&[("a", &[0, 1, 0]), ("b", &[1, 1, 0])]), |_| {}).unwrap();
+    let d = diags(&snap, &r);
+    assert_eq!(
+        message(&d, "RPL0053"),
+        "1 parts of cells (the leakage states or the internal power of a pin) are not counted: \
+         each is larger than the counts read; they take the probability model; the first \
+         instances: u"
+    );
+    assert_eq!(
+        message(&d, "RPL0054"),
+        "1 parts of cells (the leakage states or the internal power of a pin) are not counted: \
+         each is an inout pin; they take the probability model; the first instances: u"
+    );
+}
+
+#[test]
+fn an_output_change_no_group_applies_to_is_counted_and_warned() {
+    use sc_db::library::{FnVar, Function};
+    let cell = "sky130_fd_sc_hd__nand2_1";
+    let libs = edited_lib(|l| {
+        let m = l.masters.iter_mut().find(|m| m.name == cell).unwrap();
+        let pin = |n: &str| u16::try_from(m.pins.iter().position(|p| p.name == n).unwrap()).unwrap();
+        let (a, b, y) = (pin("A"), pin("B"), pin("Y"));
+        m.leakage_states.clear();
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+        // The only group: A as the related pin, when B is 0.
+        m.pins[usize::from(y)].internal = vec![sc_db::library::InternalPowerArc {
+            related: vec![a],
+            when: Some(Function::TruthTable {
+                vars: vec![FnVar::Pin(b)],
+                bits: 0b01,
+            }),
+            ..one_group()
+        }];
+    });
+    let snap = design_on(NAND_ONLY, &libs);
+    // Y: 0 1 0 1 1. Cycle 1 rises with A and B both falling (A's group holds, B at 0); cycle 2
+    // falls with both rising (B is 1: A's group does not hold); cycle 3 rises with B alone
+    // decisive (B has no group).
+    let r = run_with(
+        &snap,
+        &vcd(&[("a", &[1, 0, 1, 1, 0]), ("b", &[1, 0, 1, 0, 1])]),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(r.counted_report(&Netlist::new(&snap.design).unwrap()).unmatched, 2);
+    let m = message(&diags(&snap, &r), "RPL0056");
+    assert_eq!(
+        m,
+        "2 output changes had no internal power group that applies (no group with a decisive pin \
+         as related pin whose condition holds, and no default group): they give no internal \
+         power; the first cells: u"
+    );
+}

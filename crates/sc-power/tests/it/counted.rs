@@ -381,6 +381,65 @@ fn an_inout_pin_and_a_condition_that_is_too_large_are_skipped_with_a_reason() {
 }
 
 #[test]
+fn a_decisive_pin_with_no_group_takes_its_share_and_the_change_is_unmatched_when_it_is_alone() {
+    // X = (A1 and A2) or B1 with a group for A1 only. A1 falls (A2 is 1, B1 is 0, so A1's change
+    // alone changes X) while B1 rises (A1's old value no longer matters: B1 alone changes X too
+    // when A1 is 0 at the new values... here A1 is 0 now, so B1's change is decisive as well):
+    // both are decisive, A1 takes half and B1, which has no group, the other half.
+    let mut m = master("sky130_fd_sc_hd__a21o_1");
+    let (a1, a2, b1, x) = (pin(&m, "A1"), pin(&m, "A2"), pin(&m, "B1"), pin(&m, "X"));
+    m.pins[usize::from(x)].internal = vec![group(&[a1], None)];
+    let cp = cell_parts(&m);
+    let p = part(&cp, PartKind::Pin(x));
+    // Cycle 1: A1 1 -> 0, B1 0 -> 1, A2 = 1: X stays 1 (no change). Use B1 alone instead: cycle
+    // 1: B1 0 -> 1 with A1 = 0: X rises, B1 is the only changed pin: decisive, no group.
+    let c = counts(
+        p,
+        &[(a1, &[false, false]), (a2, &[true, true]), (b1, &[false, true])],
+        2,
+    );
+    assert_eq!(count(&c, Item::Unmatched), 1, "the decisive pin has no group: {c:?}");
+    assert_eq!(count(&c, ev(0, Some(a1), true)), 0, "A1 did not change and gets no share");
+    // A1 falls and B1 falls together while A2 is 1: X falls (1 -> 0); each alone changes nothing
+    // at the new values? A1 alone: B1 is 0 now, so flipping A1 changes X: A1 is decisive; B1 alone
+    // with A1 = 0 does too: both decisive, A1 takes half, B1 has no group.
+    let c = counts(
+        p,
+        &[(a1, &[true, false]), (a2, &[true, true]), (b1, &[true, false])],
+        2,
+    );
+    assert_eq!(count(&c, ev(0, Some(a1), false)), SPLIT / 2);
+    assert_eq!(count(&c, Item::Multi), 1);
+    assert_eq!(count(&c, Item::Unmatched), 0, "A1's half is a group's");
+}
+
+#[test]
+fn an_output_change_shared_over_more_than_twelve_pins_of_the_function_and_the_related_pins_is_skipped_as_too_large() {
+    let mut m = master("sky130_fd_sc_hd__nand2_1");
+    let y = pin(&m, "Y");
+    let template = m.pins[usize::from(pin(&m, "A"))].clone();
+    let mut related = Vec::new();
+    for k in 0..11 {
+        let mut p = template.clone();
+        p.name = format!("EXTRA{k}");
+        p.internal.clear();
+        m.pins.push(p);
+        related.push(u16::try_from(m.pins.len() - 1).unwrap());
+    }
+    m.pins[usize::from(y)].internal = vec![group(&related, None)];
+    let cp = cell_parts(&m);
+    assert!(
+        cp.skipped.contains(&(PartKind::Pin(y), Skip::TooLarge)),
+        "{:?}",
+        cp.skipped
+    );
+    // The two pins of the function and ten related pins are twelve pins, shared exactly: the
+    // part exists.
+    m.pins[usize::from(y)].internal = vec![group(&related[..10], None)];
+    assert!(cell_parts(&m).parts.iter().any(|p| p.kind == PartKind::Pin(y)));
+}
+
+#[test]
 fn the_decisive_pins_are_the_changed_pins_whose_change_alone_changes_the_output() {
     // X = (A1 and A2) or B1. A1 falls and B1 rises together while A2 is 0: A1's change alone
     // changes nothing (A2 is 0), B1's does, so B1 alone is decisive and takes the whole event.

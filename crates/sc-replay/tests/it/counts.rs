@@ -232,8 +232,33 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
         seen.push(got);
     }
     assert!(seen.windows(2).all(|w| w[0] == w[1]));
-    // The cycles where the rule chose are many in this trace.
-    let rep = at(1, || run_with(&snap, &text, |_| {}).unwrap()).counted_report(&nl);
+    // The cycles where the energy was shared are many in this trace, and the note says how many
+    // of all the output changes.
+    let r = at(1, || run_with(&snap, &text, |_| {}).unwrap());
+    let rep = r.counted_report(&nl);
+    let ypart = parts
+        .parts
+        .iter()
+        .find(|p| p.kind == PartKind::Pin(yi))
+        .unwrap();
+    let hand = |item| expected(item, ypart.kind, yi, ai, &a, &b);
+    assert_eq!((rep.multi, rep.changes), (hand(Item::Multi), hand(Item::Changes)));
     assert!(rep.multi > 5, "{}", rep.multi);
     assert_eq!(rep.unmatched, 0);
+    let m = crate::common::message(&crate::common::diags(&snap, &r), "RPL0055");
+    assert_eq!(
+        m,
+        format!(
+            "{} of {} output changes of counted cells had more than one decisive pin in the cycle \
+             ({:.2} percent), so their energy was shared equally over the decisive pins; the first \
+             cells: u",
+            rep.multi,
+            rep.changes,
+            100.0 * rep.multi as f64 / rep.changes as f64
+        )
+    );
+    // The counts are no nodes of the graph: the same graph with and without them.
+    let nocounts = run_with(&snap, &text, |p| p.counts = false).unwrap();
+    assert_eq!(nocounts.plan.graph.len(), r.plan.graph.len());
+    assert!(nocounts.plan.counted.inst.is_empty());
 }

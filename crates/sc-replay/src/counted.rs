@@ -217,6 +217,32 @@ fn run(
     }
 }
 
+/// The error for counts that do not fit 32 bit offsets.
+fn too_many_words(instances: usize) -> sc_api::diag::Diagnostic {
+    sc_api::diag::Diagnostic::new(
+        crate::codes::RPL0060,
+        format!(
+            "the counts of {instances} instances need more than {} words, which 32 bit offsets \
+             cannot address",
+            u32::MAX
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_that_do_not_fit_32_bit_offsets_are_an_error_with_the_number_of_instances() {
+        let e = super::too_many_words(5_000_000_000);
+        assert_eq!(e.code().as_str(), "RPL0060");
+        assert_eq!(
+            e.message,
+            "the counts of 5000000000 instances need more than 4294967295 words, which 32 bit \
+             offsets cannot address"
+        );
+    }
+}
+
 /// The counted parts summed over the design, for the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CountedReport {
@@ -274,16 +300,7 @@ impl Replay {
                 row[2..].copy_from_slice(&self.counters.cnt[a..b]);
             },
         )
-        .ok_or_else(|| {
-            sc_api::diag::Diagnostic::new(
-                crate::codes::RPL0060,
-                format!(
-                    "the counts of {n} instances need more than {} words, which 32 bit offsets \
-                     cannot address",
-                    u32::MAX
-                ),
-            )
-        })?;
+        .ok_or_else(|| too_many_words(n))?;
         Ok(CellWords {
             inst: cp.inst.clone(),
             ends: csr.offsets.iter().skip(1).map(|&o| u64::from(o)).collect(),
