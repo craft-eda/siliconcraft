@@ -392,11 +392,10 @@ pub struct RoutabilityKnobs {
     /// The largest area ratio of a cell over all rounds, at least 1. Default 3, `gpl`; `RePlAce`
     /// Eq. 12 bounds one round by 2.5.
     pub max_ratio: f64,
-    /// The most area added, as a share of the whitespace, above 0 and at most 1. Default 0.035,
-    /// measured: `RePlAce` p. 9 allows 0.1 of a whitespace that its target density fills to
-    /// 0.9 or more; the corpus flow places at a utilisation of 0.5 and a target density of 0.7,
-    /// and on ibex.full 0.035 holds the HPWL cost to 6.2 percent (design page
-    /// `global-placement`).
+    /// The most area added, as a share of the whitespace, above 0 and at most 1. Default 0.1,
+    /// `RePlAce` p. 9. The room is also bounded by the area of the fillers, the gap between the
+    /// movable area and `rho_t` times the whitespace, so the rounds close at most those gaps
+    /// (design page `global-placement`).
     pub budget: f64,
     /// The most the movable area plus the added area may be of the whitespace, above 0 and at
     /// most 1. Default 0.99, `gpl` `-routability_max_density`.
@@ -426,7 +425,7 @@ impl Default for RoutabilityKnobs {
             min_congestion: 0.95,
             coef: 2.0,
             max_ratio: 3.0,
-            budget: 0.035,
+            budget: 0.1,
             max_density: 0.99,
             max_rounds: 3,
             stall_rounds: 3,
@@ -546,7 +545,7 @@ sc_api::knobs! {
         /// The largest area ratio of a cell over all rounds.
         max_ratio: f64 = 3.0, range(1.0, 1.0e6), literature("OpenROAD gpl, routability inflation rule; RePlAce TCAD 2019 Eq. 12 p. 8 bounds a round by 2.5"), experimental, semantic;
         /// The most area added, as a share of the whitespace.
-        budget: f64 = 0.035, range(0.0, 1.0), measured("ibex.full sky130, design page global-placement; RePlAce TCAD 2019 p. 9 allows 0.1"), experimental, semantic;
+        budget: f64 = 0.1, range(0.0, 1.0), literature("RePlAce TCAD 2019 p. 9"), experimental, semantic;
         /// The most the movable plus the added area may be of the whitespace.
         max_density: f64 = 0.99, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_max_density"), experimental, semantic;
         /// The most inflation rounds.

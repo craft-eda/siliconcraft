@@ -1,0 +1,4 @@
+subject = "fix(place): routability rounds use the budget of RePlAce so they can close the filler gaps"
+date = "2026-11-20"
+text = "place.routability.budget is 0.1 of the whitespace (RePlAce) instead of 0.035, so on a design whose congestion measure stays above the target the rounds inflate up to the room of the fillers instead of stopping at 7 percent of the movable area. The placement of every corpus design whose first round was rationed by the budget changes (cvfpu.full, ibex.minimal on sky130); a design with no round is unchanged to the bit. HPWL after global placement is higher on those designs and the global routing overflow is lower, so placement and route rows of earlier runs are not comparable."
+stages = ["placement", "routing"]

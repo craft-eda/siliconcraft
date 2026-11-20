@@ -436,19 +436,12 @@ fn a_run_that_needs_no_rounds_is_the_plain_run_bit_for_bit() {
     assert!(bits == plain.0);
 }
 
-#[test]
-fn the_budget_bounds_the_area_the_rounds_add() {
-    let m = synth(3000);
-    let map = calibrated(&m, 12, 1.6);
-    let mut k = rounds_knobs();
-    k.routability.budget = 0.02;
-    let (_, _, diags) = run_rounds(&m, &map, &k, 2);
+fn added_percent(diags: &[Diagnostic]) -> f64 {
     let d = diags
         .iter()
         .find(|d| d.code().as_str() == "PLC0412")
         .unwrap();
-    let pct: f64 = d
-        .message
+    d.message
         .split("added area ")
         .nth(1)
         .unwrap()
@@ -456,9 +449,41 @@ fn the_budget_bounds_the_area_the_rounds_add() {
         .next()
         .unwrap()
         .parse()
-        .unwrap();
-    assert!(pct <= 2.0 + 1e-9, "{}", d.message);
-    assert!(pct > 0.5, "{}", d.message);
+        .unwrap()
+}
+
+#[test]
+fn the_budget_bounds_the_area_the_rounds_add() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 1.6);
+    let mut k = rounds_knobs();
+    k.routability.budget = 0.02;
+    let (_, _, diags) = run_rounds(&m, &map, &k, 2);
+    let pct = added_percent(&diags);
+    assert!(pct <= 2.0 + 1e-9, "{pct}");
+    assert!(pct > 0.5, "{pct}");
+}
+
+/// The default budget is that of `RePlAce` (p. 9, 0.1 of the whitespace), not the thin share an
+/// earlier calibration on one design allowed: where the fillers leave the room, the rounds may
+/// add 0.1 of the whitespace, so they can close the gaps that a target density above the
+/// utilisation leaves between the cells.
+#[test]
+fn the_default_budget_gives_the_rounds_a_tenth_of_the_whitespace() {
+    let m = synth(500);
+    let gk = GlobalKnobs {
+        target_density: 1.0,
+        ..GlobalKnobs::default()
+    };
+    let plan = filler::plan(&m, &gk).unwrap();
+    let d = Density::new(&m, &plan, &gk).unwrap();
+    let ws = plan.whitespace;
+    let fill = plan.w * plan.h * plan.count as f64;
+    assert!(fill > 0.1 * ws, "the fixture leaves room for the budget");
+    let k = RoutabilityKnobs::default();
+    assert!((k.budget - 0.1).abs() < 1e-12, "{}", k.budget);
+    assert_eq!(d.room(k.budget, k.max_density), 0.1 * ws);
+    assert!(d.room(k.budget, k.max_density) > d.room(0.035, k.max_density));
 }
 
 #[test]
