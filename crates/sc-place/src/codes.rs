@@ -499,7 +499,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_ROUTABILITY_KNOB,
         summary: "routability knob out of range",
-        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `target_rc`, `min_congestion`, `rudy_scale` and `coef` above 0, `max_ratio` at least 1, `budget` and `max_density` above 0 and at most 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
+        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `snapshot_overflow` from `check_overflow` to 1, `target_rc`, `min_congestion`, `rudy_scale` and `coef` above 0, `max_ratio` at least 1, `budget` and `max_density` above 0 and at most 1, `budget_passes` and `stall_rounds` at least 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
     },
     CodeInfo {
         code: ROUTABILITY_UNSUPPORTED,
@@ -513,8 +513,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: ROUTABILITY_ROUNDS,
-        summary: "routability-driven placement rounds",
-        explanation: "The summary of the inflation rounds of one global placement: the rounds run, the round kept, the congestion measure RC before and after, the area added as a share of the whitespace, the largest area ratio, and why the rounds ended (`target`, `max_rounds`, `stall`, `no room`, `nothing to inflate` or `max_iters`). A run that ended before the check overflow has no rounds; the message says so and gives the overflow it ended at. A round counts as the kept one only when it reached the stop overflow. Severity: note.",
+        summary: "routability-driven placement passes",
+        explanation: "The summary of the inflation passes of one global placement: the passes run, the pass kept (the one with the lowest RC measured, whose sizes the last run uses), the congestion measure RC of the first pass and of the kept one, the area added as a share of the movable area, the target density, why the passes ended (`target`, `max_rounds`, `stall`, `budget`, `max_density`, `nothing to inflate` or `max_iters`) and the RC of every pass. A run that ended before the check overflow has no passes; the message says so and gives the overflow it ended at. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_NO_LIBRARY,

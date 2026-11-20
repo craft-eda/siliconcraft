@@ -157,16 +157,4 @@ impl RowPlan<'_> {
         self.track.last.set(Some((it, limit, target)));
         send(live, (it, limit, target), dbu_per_um, f);
     }
-
-    /// One more row with the figures `f` at the iteration, limit and target of the last row
-    /// sent: the figures of the placement the run keeps when it is not that of its last
-    /// iteration. The view keeps the later of two rows of one iteration.
-    pub(crate) fn repeat(&self, live: &Live, dbu_per_um: u32, f: &Figures) {
-        if !self.track.on {
-            return;
-        }
-        if let Some(at) = self.track.last.get() {
-            send(live, at, dbu_per_um, f);
-        }
-    }
 }

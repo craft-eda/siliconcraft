@@ -1,5 +1,5 @@
 //! Routability-driven placement: the inflation rule, the rationing, the density model under
-//! inflation and the rounds of `global_routable`.
+//! inflation and the passes of `global_routable`.
 
 #![allow(
     clippy::unwrap_used,
@@ -71,17 +71,17 @@ fn the_ratio_is_the_utilisation_over_the_floor_to_the_exponent_and_capped() {
     let k = knobs();
     // 1.2 / 0.95 squared.
     util[t] = 1.2;
-    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18);
+    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
     let want = (1.2_f64 / 0.95).powf(2.0);
     assert!((r[first] - want).abs() < 1e-12, "{} {want}", r[first]);
     // Below the floor: no change. Fixed objects never change.
     util[t] = 0.9;
-    let (r, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18);
+    let (r, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
     assert!(r.iter().all(|&v| v == 1.0));
     assert_eq!(s.added, 0.0);
     // 1.9 / 0.95 squared is 4: capped at max_ratio 3.
     util[t] = 1.9;
-    let (r, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18);
+    let (r, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
     assert_eq!(r[first], 3.0);
     assert_eq!(s.max, 3.0);
     let fixed = (0..m.objs.len()).find(|&i| !m.objs.movable[i]).unwrap();
@@ -89,7 +89,7 @@ fn the_ratio_is_the_utilisation_over_the_floor_to_the_exponent_and_capped() {
 }
 
 #[test]
-fn ratios_accumulate_over_rounds_up_to_the_cap() {
+fn ratios_accumulate_over_passes_and_the_cap_is_per_pass() {
     let m = synth(200);
     let map = flat(grid_of(&m, 16), 1000);
     let (x, y) = cells_at_origin(&m);
@@ -99,7 +99,7 @@ fn ratios_accumulate_over_rounds_up_to_the_cap() {
     let k = knobs();
     let mut prev = vec![1.0; m.objs.len()];
     prev[first] = 1.5;
-    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18);
+    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
     let dr = (1.2_f64 / 0.95).powf(2.0);
     assert!((r[first] - 1.5 * dr).abs() < 1e-12, "{}", r[first]);
     // A cell out of the hot tiles keeps its earlier ratio.
@@ -109,12 +109,13 @@ fn ratios_accumulate_over_rounds_up_to_the_cap() {
     let mut prev = vec![1.0; m.objs.len()];
     prev[other] = 1.7;
     let none = vec![0.0; map.grid().len()];
-    let (r, _) = next_ratios(&m, (&x, &y), &none, &map, &prev, &k, 1e18);
+    let (r, _) = next_ratios(&m, (&x, &y), &none, &map, &prev, &k, 1e18, None);
     assert_eq!(r[other], 1.7);
-    // Accumulation stops at max_ratio.
-    prev[first] = 2.9;
-    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18);
-    assert_eq!(r[first], 3.0);
+    // The cap is on the ratio of one pass, not on the accumulated one.
+    util[t] = 1.9;
+    prev[first] = 2.0;
+    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
+    assert_eq!(r[first], 6.0);
 }
 
 #[test]
@@ -127,11 +128,11 @@ fn the_added_area_is_rationed_by_one_factor() {
     let (_, t) = tile_of_first_cell(&m, &map, &x, &y);
     util[t] = 1.9;
     let k = knobs();
-    let (full, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18);
+    let (full, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
     assert_eq!(s.scale, 1.0);
     let total = s.added;
     assert!(total > 0.0);
-    let (half, s2) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, total / 2.0);
+    let (half, s2) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, total / 2.0, None);
     assert!((s2.scale - 0.5).abs() < 1e-12, "{}", s2.scale);
     assert!((s2.added - total / 2.0).abs() < total * 1e-9);
     // The excess of every ratio is halved, not the ratios.
@@ -193,7 +194,7 @@ fn utilisation_is_rudy_over_capacity_times_the_scale() {
 }
 
 #[test]
-fn inflation_keeps_the_total_charge_and_the_centre() {
+fn inflation_changes_the_cells_and_leaves_the_fillers() {
     let m = synth(500);
     let gk = GlobalKnobs {
         target_density: 0.7,
@@ -219,36 +220,43 @@ fn inflation_keeps_the_total_charge_and_the_centre() {
     assert!((added - 3.0 * w0 * h0).abs() < 1e-6, "{added}");
     let (w, h) = d.size(first);
     assert!((w - 2.0 * w0).abs() < 1e-9 && (h - 2.0 * h0).abs() < 1e-9);
-    // The fillers gave up exactly the added area.
-    assert!((fill(&d) - (before - added)).abs() < 1e-6 * before);
-    // A second call replaces the first: the ratios are relative to the true sizes.
+    assert_eq!(d.movable_area(), d.base_area() + added);
+    // The fillers are the caller's: inflation does not touch them.
+    assert_eq!(fill(&d), before);
+    // A second call replaces the first: the ratios are relative to the base sizes.
     let again = d.inflate(&m, &ratio);
     assert_eq!(again, added);
     d.inflate(&m, &vec![1.0; n]);
     assert_eq!(d.size(first), (w0, h0));
-    assert!((fill(&d) - before).abs() < 1e-6 * before);
 }
 
 #[test]
-fn the_room_is_the_least_of_budget_density_and_fillers() {
+fn removed_fillers_carry_no_area_and_the_target_density_can_rise() {
     let m = synth(500);
     let gk = GlobalKnobs {
         target_density: 0.7,
         ..GlobalKnobs::default()
     };
     let plan = filler::plan(&m, &gk).unwrap();
-    let d = Density::new(&m, &plan, &gk).unwrap();
-    let ws = plan.whitespace;
-    let fill = plan.w * plan.h * plan.count as f64;
-    // 0.1 of the whitespace, when the fillers and the density cap leave that much.
-    assert_eq!(d.room(0.01, 0.99), 0.01 * ws);
-    // The fillers hold 0.7 ws less the cells: that bounds a large budget.
-    assert!((d.room(1.0, 1.0) - fill).abs() < 1e-6 * fill);
-    // The density cap: the cap times ws less the movable area.
-    let cap = plan.movable_area / ws + 0.001;
-    assert_eq!(d.room(1.0, cap), (cap * ws - plan.movable_area).max(0.0));
-    // Nothing when the movable area is already over the cap.
-    assert_eq!(d.room(1.0, 0.1), 0.0);
+    let mut d = Density::new(&m, &plan, &gk).unwrap();
+    let n = m.objs.len();
+    assert_eq!(d.fillers(), (plan.count, plan.count));
+    assert!(plan.count >= 4, "{}", plan.count);
+    let cut = plan.count / 2;
+    // The last fillers go first.
+    d.set_fillers(plan.count - cut);
+    assert_eq!(d.fillers(), (plan.count, plan.count - cut));
+    assert_eq!(d.size(n + plan.count - cut - 1), (plan.w, plan.h));
+    for f in n + plan.count - cut..n + plan.count {
+        assert_eq!(d.size(f), (0.0, 0.0), "filler {f}");
+    }
+    // They come back at their size, and more than the plan is the plan.
+    d.set_fillers(plan.count + 5);
+    assert_eq!(d.fillers(), (plan.count, plan.count));
+    assert_eq!(d.size(n + plan.count - 1), (plan.w, plan.h));
+    assert_eq!(d.target(), 0.7);
+    d.set_target(&m, 0.8);
+    assert_eq!(d.target(), 0.8);
 }
 
 /// A map whose capacity makes the RUDY utilisation of the placed design about `level`.
@@ -315,7 +323,7 @@ fn run_rounds(
     .unwrap()
 }
 
-fn rounds_of(diags: &[Diagnostic]) -> usize {
+fn passes_of(diags: &[Diagnostic]) -> usize {
     let d = diags
         .iter()
         .find(|d| d.code().as_str() == "PLC0412")
@@ -324,7 +332,7 @@ fn rounds_of(diags: &[Diagnostic]) -> usize {
 }
 
 #[test]
-fn rounds_inflate_notes_and_end_with_the_summary() {
+fn passes_inflate_note_and_end_with_the_summary() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 0.8);
     let k = rounds_knobs();
@@ -338,8 +346,8 @@ fn rounds_inflate_notes_and_end_with_the_summary() {
         1,
         "the calibration note comes once per run: {diags:?}"
     );
-    assert!(rounds_of(&diags) >= 1, "{diags:?}");
-    // The run is longer than one without rounds: each round runs again from the check overflow to the stop.
+    assert!(passes_of(&diags) >= 2, "{diags:?}");
+    // The run is longer than one without passes: each pass runs again from the snapshot overflow.
     let mut env = Env::default();
     let plain = global(
         &m,
@@ -356,12 +364,12 @@ fn rounds_inflate_notes_and_end_with_the_summary() {
 }
 
 #[test]
-fn rounds_do_not_depend_on_the_thread_count() {
+fn passes_do_not_depend_on_the_thread_count() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 0.8);
     let k = rounds_knobs();
     let one = run_rounds(&m, &map, &k, 1);
-    assert!(rounds_of(&one.2) >= 1);
+    assert!(passes_of(&one.2) >= 2);
     assert!(one.0 == run_rounds(&m, &map, &k, 8).0, "8 threads");
     assert!(one.0 == run_rounds(&m, &map, &k, 16).0, "16 threads");
 }
@@ -401,8 +409,8 @@ fn off_is_the_plain_solver_bit_for_bit() {
 
 #[test]
 fn a_run_that_needs_no_rounds_is_the_plain_run_bit_for_bit() {
-    // The run pauses at the check overflow, finds RC at the target and resumes from the same
-    // iteration: positions, iteration count and every metric equal the plain run's.
+    // The run pauses at the snapshot and at the check overflow, finds RC at the target and goes
+    // on from the same iteration: positions, iteration count and every metric equal the plain run's.
     let m = synth(3000);
     let map = calibrated(&m, 12, 0.8);
     let mut k = rounds_knobs();
@@ -431,7 +439,12 @@ fn a_run_that_needs_no_rounds_is_the_plain_run_bit_for_bit() {
     })
     .unwrap();
     let (bits, iters, diags) = run_rounds(&m, &map, &k, 2);
-    assert_eq!(rounds_of(&diags), 0);
+    assert_eq!(passes_of(&diags), 1);
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PLC0412")
+        .unwrap();
+    assert!(note.message.contains("ended at target"), "{}", note.message);
     assert_eq!(iters, plain.1);
     assert!(bits == plain.0);
 }
@@ -453,7 +466,7 @@ fn added_percent(diags: &[Diagnostic]) -> f64 {
 }
 
 #[test]
-fn the_budget_bounds_the_area_the_rounds_add() {
+fn the_budget_bounds_the_area_the_passes_add() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 1.6);
     let mut k = rounds_knobs();
@@ -461,29 +474,26 @@ fn the_budget_bounds_the_area_the_rounds_add() {
     let (_, _, diags) = run_rounds(&m, &map, &k, 2);
     let pct = added_percent(&diags);
     assert!(pct <= 2.0 + 1e-9, "{pct}");
-    assert!(pct > 0.5, "{pct}");
+    let mut k = rounds_knobs();
+    k.routability.budget = 0.3;
+    let (_, _, diags) = run_rounds(&m, &map, &k, 2);
+    let pct = added_percent(&diags);
+    assert!(pct <= 30.0 + 1e-9, "{pct}");
 }
 
-/// The default budget is that of `RePlAce` (p. 9, 0.1 of the whitespace), not the thin share an
-/// earlier calibration on one design allowed: where the fillers leave the room, the rounds may
-/// add 0.1 of the whitespace, so they can close the gaps that a target density above the
-/// utilisation leaves between the cells.
+/// The defaults are those of `gpl`: 0.3 of the movable area in 6 passes, 50 passes at most, the
+/// snapshot at 0.6 and the check at 0.3.
 #[test]
-fn the_default_budget_gives_the_rounds_a_tenth_of_the_whitespace() {
-    let m = synth(500);
-    let gk = GlobalKnobs {
-        target_density: 1.0,
-        ..GlobalKnobs::default()
-    };
-    let plan = filler::plan(&m, &gk).unwrap();
-    let d = Density::new(&m, &plan, &gk).unwrap();
-    let ws = plan.whitespace;
-    let fill = plan.w * plan.h * plan.count as f64;
-    assert!(fill > 0.1 * ws, "the fixture leaves room for the budget");
+fn the_defaults_are_those_of_gpl() {
     let k = RoutabilityKnobs::default();
-    assert!((k.budget - 0.1).abs() < 1e-12, "{}", k.budget);
-    assert_eq!(d.room(k.budget, k.max_density), 0.1 * ws);
-    assert!(d.room(k.budget, k.max_density) > d.room(0.035, k.max_density));
+    assert_eq!(k.budget, 0.3);
+    assert_eq!(k.budget_passes, 6);
+    assert_eq!(k.max_rounds, 50);
+    assert_eq!(k.snapshot_overflow, 0.6);
+    assert_eq!(k.check_overflow, 0.3);
+    assert_eq!(k.max_density, 0.99);
+    assert_eq!((k.min_congestion, k.coef, k.max_ratio), (0.95, 2.0, 3.0));
+    assert_eq!((k.stall_rounds, k.stall_gain), (3, 0.005));
 }
 
 #[test]
@@ -499,6 +509,8 @@ fn a_knob_out_of_range_is_plc0409() {
         ("max_ratio", |k| k.max_ratio = 0.5),
         ("rudy_scale", |k| k.rudy_scale = f64::NAN),
         ("stall_rounds", |k| k.stall_rounds = 0),
+        ("budget_passes", |k| k.budget_passes = 0),
+        ("snapshot_overflow", |k| k.snapshot_overflow = 0.2),
     ] {
         let mut k = rounds_knobs();
         f(&mut k.routability);
@@ -583,8 +595,8 @@ fn a_weigher_runs_with_the_rounds() {
     let map = calibrated(&m, 12, 0.8);
     let k = rounds_knobs();
     let (bits, calls, phases) = weighted_bits(&m, &map, &k);
-    // The first descent and every round start a phase, and each reaches an update.
-    assert!(phases >= 2, "{phases} phases");
+    // One phase: the passes go on from snapshots that keep the weigher's state.
+    assert_eq!(phases, 1);
     assert!(calls >= 2, "{calls} updates");
     // The weights change the placement.
     let mut env = Env {
@@ -600,72 +612,6 @@ fn a_weigher_runs_with_the_rounds() {
         .map(|v| v.to_bits())
         .collect();
     assert!(bits[..plain.len()] != plain[..]);
-}
-
-#[test]
-fn rounds_that_reach_no_stop_leave_the_plain_weighted_run_bit_for_bit() {
-    // The run pauses at the check overflow, the rounds run and none reaches the stop (the
-    // iteration limit is a few iterations past the pause), so the paused run resumes as the
-    // plain run: the weights and the weigher come back as they were at the pause.
-    let m = synth(3000);
-    let map = calibrated(&m, 12, 0.8);
-    let k = rounds_knobs();
-    let plain_knobs = GlobalKnobs {
-        routability: RoutabilityKnobs::default(),
-        ..k
-    };
-    let mut env = Env {
-        step: "gp".into(),
-        seed: 3,
-        ..Env::default()
-    };
-    let mut w0 = Steps::default();
-    let _ = global(&m, Init::Center, &plain_knobs, Some(&mut w0), &mut env).unwrap();
-    let (_, met) = env.events.take_sorted();
-    let pause = met
-        .iter()
-        .filter(|x| x.name == "place.global.overflow")
-        .find(|x| x.value <= k.routability.check_overflow)
-        .and_then(|x| x.iter)
-        .unwrap() as usize;
-    let limit = GlobalKnobs {
-        max_iters: pause + 3,
-        ..k
-    };
-    let off = GlobalKnobs {
-        routability: RoutabilityKnobs::default(),
-        ..limit
-    };
-    let mut env = Env {
-        step: "gp".into(),
-        seed: 3,
-        ..Env::default()
-    };
-    let mut w = Steps::default();
-    let r = global(&m, Init::Center, &off, Some(&mut w), &mut env).unwrap();
-    let mut plain: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
-    plain.push(r.tau.to_bits());
-    let mut env = Env {
-        step: "gp".into(),
-        seed: 3,
-        ..Env::default()
-    };
-    let mut w2 = Steps::default();
-    let r = global_routable(&m, Init::Center, &limit, Some(&mut w2), &map, &mut env).unwrap();
-    let (diags, _) = env.events.take_sorted();
-    let d = diags
-        .iter()
-        .find(|(_, _, d)| d.code().as_str() == "PLC0412")
-        .unwrap();
-    assert!(
-        d.2.message.starts_with(|c: char| c != '0'),
-        "{}",
-        d.2.message
-    );
-    let mut bits: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
-    bits.push(r.tau.to_bits());
-    assert_eq!(w2.calls, w.calls);
-    assert!(bits == plain);
 }
 
 #[test]
@@ -754,19 +700,12 @@ fn the_ratios_are_looked_up_where_the_map_was_measured() {
         }
     }
     let util = utilisation(&m, &x, &y, &map, 1.0).unwrap();
-    let (stale, _) = next_ratios(&m, (&sx, &sy), &util, &map, &prev, &knobs(), 1e18);
+    let (stale, _) = next_ratios(&m, (&sx, &sy), &util, &map, &prev, &knobs(), 1e18, None);
     assert_eq!(stale[first], 1.0);
 }
 
-/// Bits of the positions and the overflow of a run.
-fn bits_of(r: &sc_place::GpResult) -> Vec<u64> {
-    let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
-    out.push(r.tau.to_bits());
-    out
-}
-
 #[test]
-fn a_round_cut_off_by_the_iteration_limit_is_not_kept() {
+fn a_pass_cut_off_by_the_iteration_limit_ends_the_run() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 0.8);
     let k = rounds_knobs();
@@ -784,18 +723,11 @@ fn a_round_cut_off_by_the_iteration_limit_is_not_kept() {
     )
     .unwrap()
     .iters;
-    // The limit falls inside the first round: it cannot reach the stop.
+    // The limit falls inside the first pass: it cannot reach the check overflow again.
     let limited = GlobalKnobs {
         max_iters: to_check + 5,
         ..k
     };
-    let off = GlobalKnobs {
-        routability: RoutabilityKnobs::default(),
-        ..limited
-    };
-    let mut env = Env::default();
-    let plain = global(&m, Init::Center, &off, None, &mut env).unwrap();
-    assert!(plain.tau > limited.overflow_stop);
     let mut env = Env::default();
     let r = global_routable(&m, Init::Center, &limited, None, &map, &mut env).unwrap();
     let (diags, _) = env.events.take_sorted();
@@ -804,16 +736,14 @@ fn a_round_cut_off_by_the_iteration_limit_is_not_kept() {
         .map(|(_, _, d)| d)
         .find(|d| d.code().as_str() == "PLC0412")
         .unwrap();
-    assert!(
-        d.message.starts_with("1 inflation rounds, round 0 kept"),
-        "{}",
-        d.message
-    );
+    assert!(d.message.starts_with("1 inflation passes"), "{}", d.message);
     assert!(d.message.contains("ended at max_iters"), "{}", d.message);
-    // No round is a candidate: the plain sizes and the paused run come back, so the result is
-    // the plain run's, bit for bit.
-    assert_eq!(r.iters, plain.iters);
-    assert!(bits_of(&r) == bits_of(&plain));
+    assert_eq!(r.iters, limited.max_iters);
+    assert!(r.tau > limited.overflow_stop);
+    assert!(
+        diags.iter().any(|(_, _, d)| d.code().as_str() == "PLC0401"),
+        "the limit is the usual warning"
+    );
 }
 
 #[test]
@@ -835,7 +765,7 @@ fn a_run_that_ends_before_the_check_overflow_says_so() {
         .unwrap();
     assert!(
         d.message
-            .starts_with("no inflation rounds: the run ended at overflow"),
+            .starts_with("no inflation passes: the run ended at overflow"),
         "{}",
         d.message
     );
@@ -843,30 +773,94 @@ fn a_run_that_ends_before_the_check_overflow_says_so() {
     assert!(diags.iter().all(|(_, _, d)| d.code().as_str() != "PLC0411"));
 }
 
+/// The RC of every pass and the pass kept, from the note of the run.
+fn kept_and_rcs(diags: &[Diagnostic]) -> (usize, f64, Vec<f64>) {
+    let d = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PLC0412")
+        .unwrap();
+    let kept = d
+        .message
+        .split("pass ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rc_kept = d
+        .message
+        .split("RC ")
+        .nth(1)
+        .unwrap()
+        .split(" to ")
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rcs = d
+        .message
+        .split("RC by pass ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    (kept, rc_kept, rcs)
+}
+
 #[test]
-fn the_result_is_the_round_with_the_lowest_rc() {
+fn the_sizes_kept_are_those_of_the_pass_with_the_lowest_rc() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 1.6);
     let mut k = rounds_knobs();
-    k.routability.max_rounds = 4;
-    k.routability.stall_rounds = 4;
-    let mut env = Env {
-        step: "gp".into(),
-        seed: 3,
-        ..Env::default()
-    };
-    let r = global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
-    let (_, met) = env.events.take_sorted();
-    let rcs: Vec<f64> = met
-        .iter()
-        .filter(|x| x.name == "place.routability.rc")
-        .map(|x| x.value)
-        .collect();
+    k.routability.max_rounds = 5;
+    k.routability.stall_rounds = 5;
+    let (_, _, diags) = run_rounds(&m, &map, &k, 2);
+    let (kept, rc_kept, rcs) = kept_and_rcs(&diags);
     assert!(rcs.len() >= 3, "{rcs:?}");
-    let best = rcs[1..].iter().copied().fold(f64::INFINITY, f64::min);
-    let at = Measured::take(&m, &r.x, &r.y, &map, k.routability.rudy_scale).unwrap();
-    assert_eq!(at.rc(&map), best, "{rcs:?}");
-    let _ = congestion;
+    let best = rcs.iter().copied().fold(f64::INFINITY, f64::min);
+    // The first lowest, to three decimals as the note writes it.
+    assert!((rc_kept - best).abs() < 1e-3, "{rc_kept} {best} {rcs:?}");
+    assert_eq!(
+        kept,
+        1 + rcs.iter().position(|&v| (v - best).abs() < 1e-9).unwrap()
+    );
+    let _ = (congestion, Measured::take);
+}
+
+#[test]
+fn a_pass_starts_from_the_snapshot_not_from_the_check() {
+    // Every pass runs from the snapshot at 0.6 to the check at 0.3 again, so the iteration
+    // numbers of the metrics of the passes repeat the iterations of the first one in length:
+    // the run is as many iterations longer than the plain run as its passes ran.
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 1.6);
+    let mut k = rounds_knobs();
+    k.routability.max_rounds = 3;
+    k.routability.stall_rounds = 5;
+    let (_, iters, diags) = run_rounds(&m, &map, &k, 2);
+    let passes = passes_of(&diags);
+    assert!(passes >= 2, "{diags:?}");
+    let plain = global(
+        &m,
+        Init::Center,
+        &GlobalKnobs {
+            routability: RoutabilityKnobs::default(),
+            ..k
+        },
+        None,
+        &mut Env::default(),
+    )
+    .unwrap()
+    .iters;
+    // A pass is at least the iterations from 0.6 to 0.3 (never zero, never a whole run).
+    assert!(iters > plain + (passes - 1), "{iters} {plain} {passes}");
+    assert!(iters < plain * passes, "{iters} {plain} {passes}");
 }
 
 /// The rows and the stops of `global_routable` on `m`: the log items and the result.
@@ -921,7 +915,7 @@ fn split(items: &[sc_api::live::testing::Logged]) -> (Vec<(u64, f64, f64)>, Vec<
 }
 
 #[test]
-fn rows_after_rounds_that_reach_no_stop_keep_counting_up() {
+fn rows_after_a_cut_off_pass_keep_counting_up() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 0.8);
     let k = rounds_knobs();
@@ -938,7 +932,7 @@ fn rows_after_rounds_that_reach_no_stop_keep_counting_up() {
     )
     .unwrap()
     .iters;
-    // The limit falls inside the first round, so the paused run resumes after it.
+    // The limit falls inside the first pass.
     let limited = GlobalKnobs {
         max_iters: to_check + 5,
         ..k
@@ -956,7 +950,7 @@ fn rows_after_rounds_that_reach_no_stop_keep_counting_up() {
 }
 
 #[test]
-fn the_last_row_is_the_kept_round_when_a_later_round_is_worse() {
+fn the_last_row_is_the_result_of_the_final_run() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 1.6);
     let mut k = rounds_knobs();

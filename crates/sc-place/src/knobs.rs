@@ -420,11 +420,14 @@ impl PlaceGlobalKnobs {
 pub struct RoutabilityKnobs {
     /// Whether `place.global` inflates cells in congested tiles. Default off.
     pub enabled: bool,
-    /// The density overflow at which the congestion is measured and the cells are inflated,
+    /// The overflow at which the whole state of the loop is saved once; every pass goes back to
+    /// it. Default 0.6, `gpl` `-routability_snapshot_overflow`. At least `check_overflow`.
+    pub snapshot_overflow: f64,
+    /// The density overflow at which the congestion is measured and the cells are inflated.
     /// Default 0.3, `gpl` `-routability_check_overflow` (`RePlAce` p. 8 starts at 0.2).
     pub check_overflow: f64,
-    /// The congestion measure RC (scaled by `rudy_scale`) at or below which no cell is inflated
-    /// and the rounds end. Default 1.7, measured: `RePlAce` p. 9 stops at an RC of 1.01 of its
+    /// The congestion measure RC (scaled by `rudy_scale`) below which no cell is inflated and
+    /// the passes end. Default 1.7, measured: `RePlAce` p. 9 stops at an RC of 1.01 of its
     /// router, which is a routing overflow of less than 1 percent; RC here is the RUDY
     /// utilisation, 1.7 scaled being 1.06 unscaled, the point where the demand of the busiest
     /// tiles is over their free tracks. ibex.minimal (sky130), whose global routing has no
@@ -437,25 +440,24 @@ pub struct RoutabilityKnobs {
     /// The exponent of the inflation ratio. Default 2, `gpl`; `RePlAce` Eq. 12 uses 2.33 on the
     /// utilisation of its router.
     pub coef: f64,
-    /// The largest area ratio of a cell over all rounds, at least 1. Default 3, `gpl`; `RePlAce`
-    /// Eq. 12 bounds one round by 2.5.
+    /// The largest area ratio of a cell in one pass, at least 1. Default 3, `gpl`; `RePlAce`
+    /// Eq. 12 bounds one round by 2.5. The ratios of the passes multiply.
     pub max_ratio: f64,
-    /// The most area added, as a share of the whitespace, above 0 and at most 1. Default 0.1,
-    /// `RePlAce` p. 9. The room is also bounded by the area of the fillers, the gap between the
-    /// movable area and `rho_t` times the whitespace, so the rounds close at most those gaps
-    /// (design page `global-placement`).
+    /// The most area all passes add together, as a share of the movable area before the first
+    /// pass, above 0 and at most 1. Default 0.3, `gpl` `-routability_max_inflation_total`; one
+    /// pass adds at most `budget / budget_passes` of it.
     pub budget: f64,
-    /// The most the movable area plus the added area may be of the whitespace, above 0 and at
-    /// most 1. Default 0.99, `gpl` `-routability_max_density`.
+    /// The passes that share the budget, at least 1. Default 6, `gpl`.
+    pub budget_passes: usize,
+    /// The most the target density may rise to (after the fillers are used up it takes the
+    /// inflated area), above 0 and at most 1. Default 0.99, `gpl` `-routability_max_density`.
     pub max_density: f64,
-    /// The most rounds. Default 3, proposed: `RePlAce` p. 9 runs at most 10; a round here runs
-    /// from the check overflow to the stop, about half a plain run, so 3 keeps the placement
-    /// within twice the time of a plain run.
+    /// The most passes. Default 50, `gpl`.
     pub max_rounds: usize,
-    /// The rounds without a relative gain of `stall_gain` in RC after which the rounds stop, at
-    /// least 1. Default 3, `gpl`; `RePlAce` stops after four rounds without 0.008.
+    /// The passes without a relative gain of `stall_gain` in RC after which the passes stop, at
+    /// least 1. Default 3, `gpl`.
     pub stall_rounds: usize,
-    /// The relative gain of RC that resets the stall count, from 0 to 1. Default 0.005, `gpl`.
+    /// The relative gain of RC that counts as a gain, from 0 to 1. Default 0.005, `gpl`.
     pub stall_gain: f64,
     /// The factor on the RUDY utilisation (demand over the free tracks of all layers) before
     /// the rule above is applied, above 0. Default 1.6, a calibration of ours: RUDY reads low
@@ -468,14 +470,16 @@ impl Default for RoutabilityKnobs {
     fn default() -> Self {
         Self {
             enabled: false,
+            snapshot_overflow: 0.6,
             check_overflow: 0.3,
             target_rc: 1.7,
             min_congestion: 0.95,
             coef: 2.0,
             max_ratio: 3.0,
-            budget: 0.1,
+            budget: 0.3,
+            budget_passes: 6,
             max_density: 0.99,
-            max_rounds: 3,
+            max_rounds: 50,
             stall_rounds: 3,
             stall_gain: 0.005,
             rudy_scale: 1.6,
@@ -508,12 +512,19 @@ impl RoutabilityKnobs {
     /// `PLC0409` naming the first knob out of range (NaN included).
     pub fn check(&self) -> Result<(), Diagnostic> {
         let pos = |v: f64| v > 0.0 && v.is_finite();
-        let checks: [(&str, f64, bool, &str); 9] = [
+        let checks: [(&str, f64, bool, &str); 10] = [
             (
                 "check_overflow",
                 self.check_overflow,
                 (0.0..=1.0).contains(&self.check_overflow),
                 "from 0 to 1",
+            ),
+            (
+                "snapshot_overflow",
+                self.snapshot_overflow,
+                (0.0..=1.0).contains(&self.snapshot_overflow)
+                    && self.snapshot_overflow >= self.check_overflow,
+                "from check_overflow to 1",
             ),
             (
                 "target_rc",
@@ -571,6 +582,12 @@ impl RoutabilityKnobs {
                 "stall_rounds 0 is not at least 1".to_owned(),
             ));
         }
+        if self.budget_passes == 0 {
+            return Err(Diagnostic::new(
+                BAD_ROUTABILITY_KNOB,
+                "budget_passes 0 is not at least 1".to_owned(),
+            ));
+        }
         Ok(())
     }
 }
@@ -582,6 +599,8 @@ sc_api::knobs! {
     pub struct PlaceRoutabilityKnobs in "place.routability" {
         /// Whether `place.global` inflates the cells of congested tiles and places again. Off by default.
         enabled: bool = false, any, proposed, experimental, semantic;
+        /// The overflow at which the whole loop state is saved once, to which every pass goes back.
+        snapshot_overflow: f64 = 0.6, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_snapshot_overflow"), experimental, semantic;
         /// The density overflow at which the congestion is measured and the cells are inflated.
         check_overflow: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_check_overflow; RePlAce TCAD 2019 p. 8 uses 0.2"), experimental, semantic;
         /// The congestion measure RC at or below which no cell is inflated.
@@ -590,14 +609,16 @@ sc_api::knobs! {
         min_congestion: f64 = 0.95, range(0.0, 1.0e6), literature("OpenROAD gpl, routability inflation rule"), experimental, semantic;
         /// The exponent of the inflation ratio.
         coef: f64 = 2.0, range(0.0, 100.0), literature("OpenROAD gpl, routability inflation rule; RePlAce TCAD 2019 Eq. 12 p. 8 uses 2.33"), experimental, semantic;
-        /// The largest area ratio of a cell over all rounds.
+        /// The largest area ratio of a cell in one pass.
         max_ratio: f64 = 3.0, range(1.0, 1.0e6), literature("OpenROAD gpl, routability inflation rule; RePlAce TCAD 2019 Eq. 12 p. 8 bounds a round by 2.5"), experimental, semantic;
-        /// The most area added, as a share of the whitespace.
-        budget: f64 = 0.1, range(0.0, 1.0), literature("RePlAce TCAD 2019 p. 9"), experimental, semantic;
-        /// The most the movable plus the added area may be of the whitespace.
+        /// The most area all passes add, as a share of the movable area before the first pass.
+        budget: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_max_inflation_total"), experimental, semantic;
+        /// The passes that share the budget.
+        budget_passes: i64 = 6, range(1, 1000), literature("OpenROAD gpl, routability inflation budget"), experimental, semantic;
+        /// The most the target density may rise to.
         max_density: f64 = 0.99, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_max_density"), experimental, semantic;
-        /// The most inflation rounds.
-        max_rounds: i64 = 3, range(0, 1000), proposed, experimental, semantic;
+        /// The most inflation passes.
+        max_rounds: i64 = 50, range(0, 1000), literature("OpenROAD gpl, routability pass limit"), experimental, semantic;
         /// The rounds without a relative gain of stall_gain in RC after which the rounds stop.
         stall_rounds: i64 = 3, range(1, 1000), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
         /// The relative gain of RC that resets the stall count.
@@ -615,12 +636,14 @@ impl PlaceRoutabilityKnobs {
         let count = |v: i64| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX });
         RoutabilityKnobs {
             enabled: self.enabled,
+            snapshot_overflow: self.snapshot_overflow,
             check_overflow: self.check_overflow,
             target_rc: self.target_rc,
             min_congestion: self.min_congestion,
             coef: self.coef,
             max_ratio: self.max_ratio,
             budget: self.budget,
+            budget_passes: count(self.budget_passes),
             max_density: self.max_density,
             max_rounds: count(self.max_rounds),
             stall_rounds: count(self.stall_rounds),

@@ -442,7 +442,10 @@ pub(crate) fn descend(
     descend_with(s, phase, None, None, weigher, knobs, env).map(|(d, _)| d)
 }
 
-/// The loop state of a [`descend_with`] that paused, to go on from the same iteration.
+/// The loop state of a [`descend_with`] that paused, to go on from the same iteration. It is a
+/// whole snapshot: positions, momentum, gradients, penalty factor and weights, so a run can go
+/// on from it any number of times.
+#[derive(Clone)]
 pub(crate) struct Resume {
     u: Vec<[f64; 2]>,
     v: Vec<[f64; 2]>,
@@ -458,7 +461,14 @@ pub(crate) struct Resume {
     /// The net weights in force.
     weights: Option<Vec<f64>>,
     /// The state of the weigher at the pause ([`NetWeigher::save`]).
-    weigher: Option<Box<dyn std::any::Any>>,
+    weigher: Option<std::rc::Rc<dyn std::any::Any>>,
+}
+
+impl Resume {
+    /// The iteration the run paused at (the count a resumed run goes on from).
+    pub(crate) fn iters(&self) -> usize {
+        self.iters
+    }
 }
 
 /// [`descend`] that stops early at the overflow `pause` (above `phase.stop`) and returns the
@@ -656,7 +666,10 @@ pub(crate) fn descend_with(
                 hpwl_prev,
                 iters,
                 weights: weights.clone(),
-                weigher: weigher.as_deref().and_then(NetWeigher::save),
+                weigher: weigher
+                    .as_deref()
+                    .and_then(NetWeigher::save)
+                    .map(std::rc::Rc::from),
             });
             break;
         }

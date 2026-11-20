@@ -288,13 +288,15 @@ pub struct Density {
     /// grown by the pin density area adjustment ([`crate::gp::pin_density`]).
     base: Vec<(f64, f64)>,
     /// The area of the movable objects at their base sizes, `A_m`, and the whitespace `A_ws`
-    /// of the plan, which bound the inflation of [`Density::room`].
+    /// of the plan, which the budget and the target density of the routability passes read.
     base_area: f64,
     whitespace: f64,
     /// The number of objects of the model (the fillers come after them) and the size of a
     /// filler at the plan.
     objects: usize,
     filler_size: (f64, f64),
+    /// The fillers that carry charge (the first ones of the plan; the others were removed).
+    fillers_live: usize,
     /// Half the growth of the width and height of each object under [`Density::inflate`]
     /// (the grown box keeps its centre); `None` until the first inflation.
     grow: Option<Vec<[f64; 2]>>,
@@ -405,6 +407,7 @@ impl Density {
             whitespace: plan.whitespace,
             objects: n,
             filler_size: (plan.w, plan.h),
+            fillers_live: plan.count,
             grow: grown.then_some(half),
             fixed: Vec::new(),
             mov: vec![0; cells],
@@ -500,22 +503,70 @@ impl Density {
         self.whitespace
     }
 
-    /// The most area that [`Density::inflate`] may add in total: the least of `budget` times
-    /// the whitespace, `max_density` times the whitespace less the movable area, and the area
-    /// of the fillers (the total charge stays at most `rho_t` times the whitespace).
+    /// The area of the movable objects at their base sizes (the pin density adjustment
+    /// included), before any inflation.
     #[must_use]
-    pub fn room(&self, budget: f64, max_density: f64) -> f64 {
-        let fill = self.filler_size.0 * self.filler_size.1 * (self.w.len() - self.objects) as f64;
-        (budget * self.whitespace)
-            .min(max_density * self.whitespace - self.base_area)
-            .min(fill)
-            .max(0.0)
+    pub fn base_area(&self) -> f64 {
+        self.base_area
     }
 
-    /// Sets the area of every movable object to its true area times `ratio[i]` (the sides by the
-    /// square root; `ratio` has one entry per object of the model, 1 for no change) and shrinks
-    /// the fillers by the added area, so the total charge does not change. A call replaces the
-    /// last one: the ratios are relative to the true sizes. Returns the added area.
+    /// The area of the movable objects at their current (inflated) sizes.
+    #[must_use]
+    pub fn movable_area(&self) -> f64 {
+        self.movable_area
+    }
+
+    /// The target density `rho_t` in force.
+    #[must_use]
+    pub fn target(&self) -> f64 {
+        self.target
+    }
+
+    /// The area of one filler at the plan.
+    #[must_use]
+    pub fn filler_area_one(&self) -> f64 {
+        self.filler_size.0 * self.filler_size.1
+    }
+
+    /// The number of fillers of the plan, and the number that carry charge now.
+    #[must_use]
+    pub fn fillers(&self) -> (usize, usize) {
+        (self.w.len() - self.objects, self.fillers_live)
+    }
+
+    /// Keeps the first `live` fillers and removes the others: a removed filler has size 0, so
+    /// it has no charge and no force and its position stays where it is, and the variable list
+    /// of the solver does not change. `live` above the plan is the plan.
+    pub fn set_fillers(&mut self, live: usize) {
+        let total = self.w.len() - self.objects;
+        let live = live.min(total);
+        let (fw, fh) = self.filler_size;
+        let n = self.objects;
+        for_chunks_mut(&mut self.w[n..], GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                *o = if start + k < live { fw } else { 0.0 };
+            }
+        });
+        for_chunks_mut(&mut self.h[n..], GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                *o = if start + k < live { fh } else { 0.0 };
+            }
+        });
+        self.fillers_live = live;
+    }
+
+    /// Sets the target density to `target` and takes the dark charge of the row segments of
+    /// `m` at it again (the charge of the part of the core that no row covers is `rho_t` times
+    /// its share of a bin).
+    pub fn set_target(&mut self, m: &PlaceModel, target: f64) {
+        self.target = target;
+        self.fixed = self.dark_charge(&m.rows.segments, m.rows.height);
+    }
+
+    /// Sets the area of every movable object to its base area times `ratio[i]` (the sides by the
+    /// square root; `ratio` has one entry per object of the model, 1 for no change). The fillers
+    /// are the caller's ([`Density::set_fillers`]). A call replaces the last one: the ratios are
+    /// relative to the base sizes. Returns the added area.
     ///
     /// # Panics
     ///
@@ -576,16 +627,6 @@ impl Density {
             tree_reduce(&add, GRAIN, |c| c.iter().sum::<f64>(), |a, b| a + b).unwrap_or(0.0);
         self.grow = Some(half);
         self.movable_area = self.base_area + added;
-        let (fw, fh) = self.filler_size;
-        let fill = fw * fh * (self.w.len() - n) as f64;
-        let keep = if fill > 0.0 {
-            ((fill - added) / fill).max(0.0)
-        } else {
-            0.0
-        };
-        let (sw, sh) = (fw * libm::sqrt(keep), fh * libm::sqrt(keep));
-        for_chunks_mut(&mut self.w[n..], GRAIN, |_, chunk| chunk.fill(sw));
-        for_chunks_mut(&mut self.h[n..], GRAIN, |_, chunk| chunk.fill(sh));
         added
     }
 
