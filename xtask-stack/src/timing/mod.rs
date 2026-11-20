@@ -44,7 +44,9 @@ mod power_regs;
 mod power_saif;
 mod power_sim;
 mod power_sim_report;
+mod rtl_error;
 mod rtl_exact;
+mod rtl_sta;
 mod rtl_trace;
 pub mod stages;
 pub mod stats;
@@ -91,7 +93,8 @@ pub fn run_rtl_trace(
     } else {
         names.to_vec()
     };
-    rtl_trace::run(root, &design)
+    let t = make_tools(root, set, corner_names)?;
+    rtl_trace::run(&t, &design)
 }
 
 /// The flow `sc` runs.
@@ -173,6 +176,13 @@ struct LimitsFile {
         reason = "named so the file has no unknown field; read elsewhere"
     )]
     power: Vec<toml::Value>,
+    /// The entries of `--rtl-trace`, read by `rtl_error.rs`.
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "named so the file has no unknown field; read elsewhere"
+    )]
+    replay: Vec<toml::Value>,
 }
 
 /// The tools of a run.
@@ -1293,6 +1303,30 @@ fn build_corners(root: &Path, hd: &Path, sc: &Path, names: &[String]) -> Result<
         .collect()
 }
 
+/// The tools of a run: the release build of `sc`, the library it reads, the reference tools and
+/// the corners.
+///
+/// # Errors
+/// A tool that is missing (run inside `nix develop .#ref`) or a library that cannot be built.
+fn make_tools(root: &Path, set: &[String], corner_names: &[String]) -> Result<Tools> {
+    let hd = std::env::var_os("SC_SKY130_HD")
+        .map(PathBuf::from)
+        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
+    let sc = crate::ref_designs::sc_binary(root)?;
+    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
+    let corners = build_corners(root, &hd, &sc, corner_names)?;
+    Ok(Tools {
+        corners,
+        root: root.to_path_buf(),
+        set: set.to_vec(),
+        sta: crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?,
+        openroad: crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?,
+        sc,
+        sclib,
+        hd,
+    })
+}
+
 /// Runs the correlation of `names` (all pinned designs when empty).
 ///
 /// # Errors
@@ -1306,22 +1340,7 @@ pub fn run(
     power: bool,
     simulate: bool,
 ) -> Result<()> {
-    let hd = std::env::var_os("SC_SKY130_HD")
-        .map(PathBuf::from)
-        .context("SC_SKY130_HD is not set (run inside `nix develop .#ref`)")?;
-    let sc = crate::ref_designs::sc_binary(root)?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
-    let corners = build_corners(root, &hd, &sc, corner_names)?;
-    let t = Tools {
-        corners,
-        root: root.to_path_buf(),
-        set: set.to_vec(),
-        sta: crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?,
-        openroad: crate::reference::binary("OpenROAD", "SC_OPENROAD", "bin/openroad")?,
-        sc,
-        sclib,
-        hd,
-    };
+    let t = make_tools(root, set, corner_names)?;
     if simulate && !power {
         bail!("--simulate is a part of --power: add --power");
     }

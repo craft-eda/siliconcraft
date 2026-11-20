@@ -64,6 +64,21 @@ pub(super) const FLAGS: [&str; 7] = [
     "--top-module",
 ];
 
+/// [`FLAGS`] for a build that writes a VCD (`--trace`) instead of an FST. The same testbench and
+/// RTL, so the two traces hold the same values; the VCD is the file that `OpenSTA` reads.
+pub(super) fn flags(vcd: bool) -> Vec<&'static str> {
+    FLAGS
+        .iter()
+        .map(|f| {
+            if vcd && *f == "--trace-fst" {
+                "--trace"
+            } else {
+                f
+            }
+        })
+        .collect()
+}
+
 /// The reset input of the testbench in the trace.
 const RESET: &str = "ibex_tb.rst_ni";
 
@@ -179,7 +194,8 @@ fn tool(name: &str, var: &str) -> Result<PathBuf> {
 /// # Errors
 /// A tool that fails, a program that does not pass, a missing file.
 #[allow(clippy::cast_precision_loss, reason = "a size in MB for a report")]
-pub fn run(root: &Path, names: &[String]) -> Result<()> {
+pub fn run(t: &super::Tools, names: &[String]) -> Result<()> {
+    let root = t.root.as_path();
     if names != [DESIGN.to_owned()] {
         bail!("--rtl-trace has a testbench for `{DESIGN}` only: use --design {DESIGN}");
     }
@@ -207,7 +223,7 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
         first_line_of(&verilator, "--version")?,
         first_line_of(Path::new(GCC), "--version")?
     );
-    let (build_time, peak_build) = translate_and_build(&work, &verilator, &list, &sim)?;
+    let (build_time, peak_build) = translate_and_build(&work, &verilator, &list, &sim, false)?;
     println!(
         "verilator build: {:.0} s, peak {} MB",
         build_time.as_secs_f64(),
@@ -251,16 +267,57 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
     }
     // The exact check: the routed netlist with our cell models under the same programs.
     let netlist_text = std::fs::read(work.join("netlist.v"))?;
-    let gate =
-        super::rtl_exact::build_gate(&work, &verilator, &list, &sim, &design, &netlist_text)?;
+    let gate = super::rtl_exact::build_gate(
+        &work,
+        &verilator,
+        &list,
+        &sim,
+        &design,
+        &netlist_text,
+        false,
+    )?;
     for r in &runs {
         let dir = work.join(&r.name);
-        let fst = super::rtl_exact::run_gate(&gate, &dir, &r.name, r.cycles)?;
+        let fst = super::rtl_exact::run_traced(&gate, &dir, &r.name, "trace_gate.fst", r.cycles)?;
         let report = super::rtl_exact::exact_check(&design, &r.fst, &fst)?;
         println!("exact check of {}:\n{report}", r.name);
         std::fs::write(dir.join("exact.txt"), &report)?;
     }
-    Ok(())
+    // The same two simulators built to write a VCD, the file `OpenSTA` reads. The runs must pass
+    // with the cycles of the FST runs.
+    let (vcd_time, _) = translate_and_build(&work, &verilator, &list, &sim, true)?;
+    let gate_vcd =
+        super::rtl_exact::build_gate(&work, &verilator, &list, &sim, &design, &netlist_text, true)?;
+    println!(
+        "verilator build for the VCD: {:.0} s",
+        vcd_time.as_secs_f64()
+    );
+    let mut programs = Vec::new();
+    for r in &runs {
+        let dir = work.join(&r.name);
+        programs.push(super::rtl_error::Program {
+            name: r.name.clone(),
+            cycles: r.cycles,
+            rtl_fst: r.fst.clone(),
+            gate_fst: dir.join("trace_gate.fst"),
+            rtl_vcd: super::rtl_exact::run_traced(
+                &work.join("obj_vcd/sim"),
+                &dir,
+                &r.name,
+                "trace.vcd",
+                r.cycles,
+            )?,
+            gate_vcd: super::rtl_exact::run_traced(
+                &gate_vcd,
+                &dir,
+                &r.name,
+                "trace_gate.vcd",
+                r.cycles,
+            )?,
+            dir,
+        });
+    }
+    super::rtl_error::run(t, &work, &design, &programs)
 }
 
 /// The Verilator translation and the C++ build of the testbench and the RTL of the variant, in
@@ -270,25 +327,34 @@ fn translate_and_build(
     verilator: &Path,
     list: &crate::pulp::filelist::FileList,
     sim: &Path,
+    vcd: bool,
 ) -> Result<(Duration, u64)> {
     let headers = link_headers(work, list)?;
+    let obj = if vcd { "obj_vcd" } else { "obj" };
+    if vcd && work.join(obj).exists() {
+        std::fs::remove_dir_all(work.join(obj))?;
+    }
     let mut cmd = Command::new(verilator);
     cmd.current_dir(work)
-        .args(FLAGS)
-        .args(["ibex_tb", "--Mdir", "obj", "-o", "sim"])
+        .args(flags(vcd))
+        .args(["ibex_tb", "--Mdir", obj, "-o", "sim"])
         .args(["-j", &JOBS.to_string()])
         .args(list.defines.iter().map(|d| format!("+define+{d}")))
         .arg(format!("+incdir+{}", headers.display()))
         .args(&list.sources)
         .arg(sim.join("tb.sv"));
-    let (ok, text, wall, rss) =
-        run_measured_for(cmd, &work.join("verilator.log"), "verilator", LIMIT)?;
+    let log = work.join(if vcd {
+        "verilator-vcd.log"
+    } else {
+        "verilator.log"
+    });
+    let (ok, text, wall, rss) = run_measured_for(cmd, &log, "verilator", LIMIT)?;
     let bad = build_problems(&text);
     if !ok || !bad.is_empty() {
         bail!(
             "verilator {} (see {}):\n{}",
             if ok { "printed warnings" } else { "failed" },
-            work.join("verilator.log").display(),
+            log.display(),
             bad.iter().take(10).copied().collect::<Vec<_>>().join("\n")
         );
     }

@@ -33,11 +33,11 @@ use sc_wave::{Edge, SampleOptions, Wave};
 
 use super::power_saif::run_measured_for;
 use super::rtl_trace::{
-    FLAGS, JOBS, LIMIT, SCOPE, TOP, build_problems, passed_cycles, reset_release, run_problems,
+    JOBS, LIMIT, SCOPE, TOP, build_problems, flags, passed_cycles, reset_release, run_problems,
 };
 
 /// The clock port of the top module and its signal in the scope.
-const CLOCK: &str = "clk_i";
+pub(super) const CLOCK: &str = "clk_i";
 
 /// Builds the gate-level testbench: the packages of the RTL file list (not the RTL of the top
 /// module), the testbench, the routed netlist and the cell models of the cells it uses. Returns
@@ -52,6 +52,7 @@ pub fn build_gate(
     sim: &Path,
     snap: &sc_db::Snapshot,
     netlist_text: &[u8],
+    vcd: bool,
 ) -> Result<PathBuf> {
     let libs = super::design::sky130()?;
     let nl = Netlist::new(&snap.design).map_err(|d| anyhow::anyhow!("{}", d.message))?;
@@ -114,15 +115,21 @@ pub fn build_gate(
         sources.push(s);
     }
     let headers = work.join("include");
-    let obj = work.join("obj_gate");
+    let obj = work.join(if vcd { "obj_gate_vcd" } else { "obj_gate" });
     if obj.exists() {
         std::fs::remove_dir_all(&obj)?;
     }
     let mut cmd = Command::new(verilator);
     cmd.current_dir(work)
         .arg(dir.join("lint.vlt"))
-        .args(FLAGS)
-        .args(["ibex_tb", "--Mdir", "obj_gate", "-o", "sim"])
+        .args(flags(vcd))
+        .args([
+            "ibex_tb",
+            "--Mdir",
+            if vcd { "obj_gate_vcd" } else { "obj_gate" },
+            "-o",
+            "sim",
+        ])
         .args(["-j", &JOBS.to_string()])
         .args(list.defines.iter().map(|d| format!("+define+{d}")))
         .arg(format!("+incdir+{}", headers.display()))
@@ -130,14 +137,18 @@ pub fn build_gate(
         .arg(sim.join("tb.sv"))
         .arg(dir.join("netlist.v"))
         .arg(dir.join("models.v"));
-    let (ok, text, wall, _) =
-        run_measured_for(cmd, &work.join("verilator-gate.log"), "verilator", LIMIT)?;
+    let log = work.join(if vcd {
+        "verilator-gate-vcd.log"
+    } else {
+        "verilator-gate.log"
+    });
+    let (ok, text, wall, _) = run_measured_for(cmd, &log, "verilator", LIMIT)?;
     let bad = build_problems(&text);
     if !ok || !bad.is_empty() {
         bail!(
             "verilator of the gate-level testbench {} (see {}):\n{}",
             if ok { "printed warnings" } else { "failed" },
-            work.join("verilator-gate.log").display(),
+            log.display(),
             bad.iter().take(10).copied().collect::<Vec<_>>().join("\n")
         );
     }
@@ -161,13 +172,13 @@ fn defines_module(text: &str, name: &str) -> bool {
     })
 }
 
-/// Runs the gate-level simulator on the program of the RTL run `name`; the run must pass with
-/// the cycles of the RTL run. Returns the FST.
+/// Runs the simulator `sim` on the program of the RTL run `name`, writing the trace `file` in
+/// `dir`; the run must pass with the cycles of the RTL run. Returns the trace.
 ///
 /// # Errors
 /// A failed run.
-pub fn run_gate(sim: &Path, dir: &Path, name: &str, cycles: u64) -> Result<PathBuf> {
-    let fst = dir.join("trace_gate.fst");
+pub fn run_traced(sim: &Path, dir: &Path, name: &str, file: &str, cycles: u64) -> Result<PathBuf> {
+    let fst = dir.join(file);
     let _ = std::fs::remove_file(&fst);
     let mut run = Command::new(sim);
     run.current_dir(dir)
@@ -177,18 +188,18 @@ pub fn run_gate(sim: &Path, dir: &Path, name: &str, cycles: u64) -> Result<PathB
         ))
         .arg(format!("+trace={}", fst.display()));
     let (ok, text, _, _) =
-        run_measured_for(run, &dir.join("sim-gate.log"), "the gate-level run", LIMIT)?;
+        run_measured_for(run, &dir.join(format!("sim-{file}.log")), "the run", LIMIT)?;
     let bad = run_problems(&text);
     if !ok || !bad.is_empty() {
         bail!(
-            "the gate-level run of {name} failed (see {}):\n{}",
-            dir.join("sim-gate.log").display(),
+            "the run of {name} writing {file} failed (see {}):\n{}",
+            dir.join(format!("sim-{file}.log")).display(),
             text.lines().rev().take(5).collect::<Vec<_>>().join("\n")
         );
     }
     let c = passed_cycles(&text)?;
     if c != cycles {
-        bail!("the gate-level run of {name} took {c} cycles, the RTL run {cycles}");
+        bail!("the run of {name} writing {file} took {c} cycles, the RTL run {cycles}");
     }
     Ok(fst)
 }

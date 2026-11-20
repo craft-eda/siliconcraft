@@ -355,13 +355,24 @@ pub(super) fn setup_with(
     what: &str,
     flow: impl FnOnce(&Path, &Path) -> Result<PathBuf>,
 ) -> Result<(PathBuf, PathBuf)> {
-    if names.iter().any(|n| n != DESIGN) {
-        bail!("{what} has the routed reference of {DESIGN} only");
-    }
     let work = t
         .root
         .join("out/timing")
         .join(format!("{DESIGN}-extracted"));
+    setup_in(t, work, names, what, flow)
+}
+
+/// As [`setup_with`], in the work folder `work` (made new).
+pub(super) fn setup_in(
+    t: &Tools,
+    work: PathBuf,
+    names: &[String],
+    what: &str,
+    flow: impl FnOnce(&Path, &Path) -> Result<PathBuf>,
+) -> Result<(PathBuf, PathBuf)> {
+    if names.iter().any(|n| n != DESIGN) {
+        bail!("{what} has the routed reference of {DESIGN} only");
+    }
     if work.exists() {
         std::fs::remove_dir_all(&work)?;
     }

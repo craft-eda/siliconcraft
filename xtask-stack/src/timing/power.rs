@@ -69,7 +69,7 @@ const RULE_TOLERANCE: f64 = 0.05;
 
 /// The groups: the key of the metrics of `sc` and of the limits, and the row `OpenSTA` prints,
 /// in report order.
-const GROUPS: [(&str, &str); 5] = [
+pub(super) const GROUPS: [(&str, &str); 5] = [
     ("clock_network", "Clock"),
     ("registers", "Sequential"),
     ("combinational", "Combinational"),
@@ -140,7 +140,7 @@ fn ours(work: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
 }
 
 /// The power of the `n`-th `power.report` of the run folder `run`.
-fn ours_in(run: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
+pub(super) fn ours_in(run: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
     let rows = crate::place::ispd::metrics(run)?;
     let get = |name: &str| -> Result<f64> {
         rows.iter()
@@ -164,7 +164,7 @@ fn ours_in(run: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
 }
 
 /// The relative difference of `ours` against `theirs`; 0 when both are 0.
-fn rel(ours: f64, theirs: f64) -> f64 {
+pub(super) fn rel(ours: f64, theirs: f64) -> f64 {
     if theirs == 0.0 {
         if ours == 0.0 { 0.0 } else { f64::INFINITY }
     } else {
@@ -256,7 +256,7 @@ pub(super) struct Nets {
 }
 
 /// Reads a `nets_out` file of `sc`.
-fn read_nets(path: &Path) -> Result<Nets> {
+pub(super) fn read_nets(path: &Path) -> Result<Nets> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut out = Nets::default();
@@ -406,7 +406,7 @@ const DUMP_ACTS: &str = "foreach inst [all_registers -edge_triggered -cells] {\n
     puts \"ACT [get_full_name $net] [get_full_name $pin] $dir [get_property $pin activity]\"\n  }\n}\n";
 
 /// The Tcl that dumps the activity of every output pin on a net (`ALL` lines).
-const DUMP_ALL: &str = "foreach inst [get_cells *] {\n  \
+pub(super) const DUMP_ALL: &str = "foreach inst [get_cells *] {\n  \
     foreach pin [get_pins -of_objects $inst] {\n    \
     catch {\n      \
     if {[get_property $pin direction] eq \"output\"} {\n        \
@@ -456,7 +456,7 @@ fn registers_tcl() -> String {
 }
 
 /// The activity list of `power.report`.
-fn activity_list(acts: &[(String, f64, f64)]) -> toml::Value {
+pub(super) fn activity_list(acts: &[(String, f64, f64)]) -> toml::Value {
     toml::Value::Array(
         acts.iter()
             .map(|(n, d, p)| {
@@ -508,7 +508,7 @@ const CORRECTED_LOG: &str = "sc_corrected.log";
 
 /// The knobs of the power steps: the delay calculation of the correlation and the stored
 /// networks only.
-fn power_knobs(t: &mut toml::Table) {
+pub(super) fn power_knobs(t: &mut toml::Table) {
     let mut k = toml::Table::new();
     k.insert("timing.delay_calc".into(), "correlate".into());
     k.insert("timing.wire".into(), "none".into());
@@ -660,6 +660,40 @@ fn sta_run(
     pre: &str,
     post: &str,
 ) -> Result<(ToolOut, String)> {
+    let (o, text) = sta_run_raw(t, work, plain_dir, tag, spef, pre, post)?;
+    // Warning 198 names the filler and tap cells that have no Liberty cell: `OpenSTA` makes
+    // black boxes of them, and they have no power.
+    let other: Vec<&str> = o
+        .diagnostics
+        .iter()
+        .map(String::as_str)
+        .filter(|d| !d.starts_with("Warning 198:"))
+        .collect();
+    if !other.is_empty() {
+        bail!(
+            "OpenSTA ({tag}) printed {} warnings or errors:\n{}",
+            other.len(),
+            other
+                .iter()
+                .take(10)
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+    Ok((o, text))
+}
+
+/// [`sta_run`] without the check of the warnings: the caller counts and names them.
+pub(super) fn sta_run_raw(
+    t: &Tools,
+    work: &Path,
+    plain_dir: &Path,
+    tag: &str,
+    spef: &Path,
+    pre: &str,
+    post: &str,
+) -> Result<(ToolOut, String)> {
     let liberty = t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     let text = run_tcl(
         &t.sta,
@@ -683,26 +717,6 @@ fn sta_run(
         }),
     )?;
     let o = parse_tool(&text)?;
-    // Warning 198 names the filler and tap cells that have no Liberty cell: `OpenSTA` makes
-    // black boxes of them, and they have no power.
-    let other: Vec<&str> = o
-        .diagnostics
-        .iter()
-        .map(String::as_str)
-        .filter(|d| !d.starts_with("Warning 198:"))
-        .collect();
-    if !other.is_empty() {
-        bail!(
-            "OpenSTA ({tag}) printed {} warnings or errors:\n{}",
-            other.len(),
-            other
-                .iter()
-                .take(10)
-                .copied()
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
     Ok((o, text))
 }
 

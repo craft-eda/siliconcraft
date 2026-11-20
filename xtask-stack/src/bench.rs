@@ -621,7 +621,12 @@ pub enum Suite {
         /// in `out/timing/ibex.minimal/rtl-trace/<program>/trace.fst`. A program that does not
         /// pass fails the run. The trace is read with `sc-wave` and paired with the flops and
         /// ports of the routed reference netlist by the register name rule; the classes are in
-        /// `mapping.txt` of the folder.
+        /// `mapping.txt` of the folder. The replay of each trace is compared with the exact
+        /// simulation of the routed netlist (the exact check), the propagation of `power.report`
+        /// with the ports and flop outputs given and with the ports alone is compared with the
+        /// replay per net and per group of power, and `OpenSTA` reads the gate-level and the RTL
+        /// trace as a VCD (`rtl_error`, `rtl_sta`); the values are checked against `[[replay]]`
+        /// of `bench/reference/timing.toml`.
         #[arg(long)]
         rtl_trace: bool,
     },
