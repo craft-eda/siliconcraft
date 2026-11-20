@@ -1,0 +1,4 @@
+subject = "feat(place): routability passes follow gpl"
+date = "2026-11-20"
+text = "place.routability now runs the passes of OpenROAD gpl: the whole loop state is saved once at overflow 0.6, every pass runs from it to 0.3, the added area of all passes is at most 0.3 of the movable area (one pass at most a sixth of it), the added area takes fillers away and then raises the target density, and the sizes and target density of the pass with the lowest congestion are restored before the last run from the snapshot. The placement of every design with routability passes changes (cvfpu.full: more global placement iterations, a higher HPWL after global placement and less global route overflow); a design whose congestion is below the target is unchanged to the bit. Placement and route rows of earlier runs are not comparable."
+stages = ["placement", "routing"]
