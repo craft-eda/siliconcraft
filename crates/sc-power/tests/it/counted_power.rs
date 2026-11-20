@@ -335,3 +335,174 @@ fn an_instance_without_counts_takes_the_probability_model_everywhere() {
     assert_eq!(with.groups, plain.groups);
     close(with.counted[&Group::Combinational].internal_nw, 0.0);
 }
+
+const XOR: &str = "module top(input clk, input a, input b, output y);\n\
+    sky130_fd_sc_hd__xor2_1 u (.A(a), .B(b), .X(y));\nendmodule\n";
+
+/// An XOR2 whose output has a conditional group and a default group on the same related pin.
+fn default_group_lib() -> sc_db::LibSet {
+    let cell = "sky130_fd_sc_hd__xor2_1";
+    lib_with(&|lib| {
+        let (a, b, x) = (
+            pin_ix(lib, cell, "A"),
+            pin_ix(lib, cell, "B"),
+            pin_ix(lib, cell, "X"),
+        );
+        let m = master(lib, cell);
+        m.leakage_states.clear();
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+        // The conditional group is 4 times the default one, so that the two readings differ.
+        m.pins[usize::from(x)].internal = vec![
+            InternalPowerArc {
+                related: vec![a],
+                when: Some(Function::TruthTable {
+                    vars: vec![FnVar::Pin(b)],
+                    bits: 0b01,
+                }),
+                pg_pin: None,
+                rise: Some(plane(4.0)),
+                fall: Some(plane(4.0)),
+            },
+            InternalPowerArc {
+                related: vec![a],
+                when: None,
+                pg_pin: None,
+                rise: Some(plane(1.0)),
+                fall: Some(plane(1.0)),
+            },
+        ];
+    })
+}
+
+/// One reading of the default group in the probability model and in the counts: it applies when
+/// the conditional group of its pin and related pin does not. Without that, the model would add
+/// the default group to every state, and the counts only to the states where the other does not
+/// hold, so the two paths would give two powers for the same cycles.
+#[test]
+fn the_model_and_the_counts_read_the_default_group_alike() {
+    let cell = "sky130_fd_sc_hd__xor2_1";
+    let libs = default_group_lib();
+    let snap = design_on(&libs, XOR, SDC_AB);
+    // `B` is at 1 in half of the cycles and A changes (2 per ns, in 8 ns): the output changes 16
+    // times, in the states `!B` (group 0, the conditional one) and `B` (group 1, the default
+    // group) in turn.
+    let model = run_with_counts(
+        &snap,
+        &[("a", 2.0, 0.5), ("b", 0.0, 0.5)],
+        CellCounts::default(),
+    );
+    let each = 4 * SPLIT;
+    let counted = run_with_counts(
+        &snap,
+        &[("a", 2.0, 0.5), ("b", 0.0, 0.5)],
+        // Items: the rise and fall of group 0, then of group 1, unmatched, changes, multi.
+        counts(&libs, cell, &snap, (8, 8.0, 1), &[each, each, each, each, 0, 16, 0]),
+    );
+    let (pm, pc) = (
+        of(&model.0, inst(&snap, "u")).internal_nw,
+        of(&counted.0, inst(&snap, "u")).internal_nw,
+    );
+    assert!(pm > 1.0, "{pm}");
+    assert!((pm - pc).abs() <= 1e-9 * pm, "model {pm} counts {pc}");
+    // The reading that the default group adds to every state gives another number: group 1 is a
+    // quarter of group 0 in this library, so 0.5 x 4 + 1.0 x 1 over 1.5 against 0.5 x 4 + 0.5 x 1
+    // over 1.
+    let (e0, e1) = (4.0_f64, 1.0_f64);
+    let both = (0.5 * e0 + 1.0 * e1) / 1.5;
+    let one = 0.5 * e0 + 0.5 * e1;
+    assert!((both - one).abs() > 0.1, "the two readings differ in this library");
+}
+
+/// A supply pin with no holding group takes its share of the value of the states no group covers
+/// (the cell value split over the supply pins that have conditional groups), in the model and in
+/// the counts.
+#[test]
+fn an_uncovered_supply_pin_takes_its_share_of_the_cell_value_in_both_paths() {
+    let cell = "sky130_fd_sc_hd__inv_1";
+    let libs = lib_with(&|lib| {
+        let a = FnVar::Pin(pin_ix(lib, cell, "A"));
+        let (vpwr, vgnd) = (
+            pin_ix(lib, cell, "VPWR"),
+            pin_ix(lib, cell, "VGND"),
+        );
+        let m = master(lib, cell);
+        m.leakage_nw = Some(8.0);
+        m.leakage_states = vec![
+            LeakageState {
+                when: Function::TruthTable { vars: vec![a], bits: 0b10 },
+                value_nw: 10.0,
+                pg_pin: Some(vpwr),
+            },
+            LeakageState {
+                when: Function::TruthTable { vars: vec![a], bits: 0b01 },
+                value_nw: 20.0,
+                pg_pin: Some(vgnd),
+            },
+        ];
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+    });
+    let snap = design_on(&libs, INV, SDC_INV);
+    // A is 1 in every cycle: the group of VPWR holds (10), VGND has none that holds, so it takes
+    // half the cell value of 8: 14 in all.
+    let model = run_with_counts(&snap, &[("a", 0.0, 1.0)], CellCounts::default());
+    close(of(&model.0, inst(&snap, "u")).leakage_nw, 14.0);
+    // The counts: Leak(0) 100 cycles, Leak(1) none, VPWR covered, VGND uncovered 100 cycles.
+    let counted = run_with_counts(
+        &snap,
+        &[("a", 0.0, 1.0)],
+        counts(&libs, cell, &snap, (100, 1000.0, 1), &[100, 0, 0, 100]),
+    );
+    close(of(&counted.0, inst(&snap, "u")).leakage_nw, 14.0);
+    close(counted.0.counted[&Group::Combinational].leakage_nw, 14.0);
+}
+
+/// An output change of a flop is caused by the rising edge of its clock, whichever edge the
+/// output makes: its energy is at the slew of the clock's rising edge for a rise and for a fall.
+#[test]
+fn a_sequential_arc_takes_the_slew_of_the_rising_clock_edge_for_both_output_edges() {
+    let cell = "sky130_fd_sc_hd__dfxtp_1";
+    let libs = lib_with(&|lib| {
+        let (clk, q) = (pin_ix(lib, cell, "CLK"), pin_ix(lib, cell, "Q"));
+        let m = master(lib, cell);
+        m.leakage_states.clear();
+        for p in &mut m.pins {
+            p.internal.clear();
+        }
+        m.pins[usize::from(q)].internal = vec![InternalPowerArc {
+            related: vec![clk],
+            when: None,
+            pg_pin: None,
+            rise: Some(plane(1.0)),
+            fall: Some(plane(1.0)),
+        }];
+    });
+    let v = "module top(input clk, input d, output q);\n\
+        sky130_fd_sc_hd__dfxtp_1 u (.CLK(clk), .D(d), .Q(q));\nendmodule\n";
+    let snap = design_on(
+        &libs,
+        v,
+        "create_clock -name clk -period 10 [get_ports clk]\nset_propagated_clock [get_clocks clk]\n\
+         set_input_transition -rise 0.2 [get_ports clk]\nset_input_transition -fall 0.4 [get_ports clk]\n\
+         set_input_delay 0 -clock clk [get_ports d]\nset_load 0.02 [get_ports q]\n",
+    );
+    // 3 rises and 2 falls of Q, in 50 ns: the items are the two edges, unmatched and changes.
+    let words = [3 * SPLIT, 2 * SPLIT, 0, 5];
+    let (rep, _, t) = run_with_counts(
+        &snap,
+        &[("d", 1.0, 0.5)],
+        counts(&libs, cell, &snap, (10, 50.0, 1), &words),
+    );
+    let load = t.driven_load(SC, t.vertex("u/Q").unwrap()).unwrap().unwrap();
+    let u = of(&rep, inst(&snap, "u"));
+    // With the slew of the rising edge (200 ps) for all five events, not 400 ps for the falls.
+    let energy = |slew: f64| 10.0 + 0.02 * slew + 1.5 * load;
+    let want = 5.0 * energy(200.0) / 50.0 * 1000.0;
+    let wrong = (3.0 * energy(200.0) + 2.0 * energy(400.0)) / 50.0 * 1000.0;
+    assert!((want - wrong).abs() > 1.0);
+    close(rep.counted[&Group::Registers].internal_nw, u.internal_nw);
+    close(u.internal_nw, want);
+}

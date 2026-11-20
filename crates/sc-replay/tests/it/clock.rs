@@ -391,3 +391,22 @@ fn an_output_change_of_a_flop_with_an_asynchronous_clear_holding_has_its_own_cou
          power; the first cells: r_reg"
     );
 }
+
+/// A buffer of the library on the clock net has a pulse part for its output pin, which the
+/// library gives a group and its input pin none.
+#[test]
+fn a_buffer_of_the_library_on_the_clock_counts_the_pulse_of_its_output_pin() {
+    let snap = crate::common::design(
+        "module top(input clk, input d, output q);\nwire cb;\n\
+         sky130_fd_sc_hd__clkbuf_4 bc (.A(clk), .X(cb));\n\
+         sky130_fd_sc_hd__dfxtp_1 a_reg (.CLK(cb), .D(d), .Q(q));\nendmodule\n",
+    );
+    let r = run_with(&snap, &vcd(&[("d", &[0, 1, 0, 1, 1]), ("a", &[0, 1, 1, 0, 1])]), |_| {})
+        .unwrap();
+    let nl = Netlist::new(&snap.design).unwrap();
+    let c = counts_of(&r, &nl, "bc");
+    let x = pin(nl.master(0), "X");
+    // Four pulsing cycles of five: an edge pair at the output, caused by A, in each.
+    assert_eq!(get(&c, x, Item::Changes), 4);
+    assert!(c.iter().all(|(k, _)| matches!(k, PartKind::Pulse(_))), "{c:?}");
+}

@@ -415,6 +415,192 @@ fn the_decisive_pins_are_the_changed_pins_whose_change_alone_changes_the_output(
     assert_eq!(count(&c, Item::Unmatched), 0);
 }
 
+/// A value of a variable in a cycle that is the same wherever it is asked, and looks random.
+fn hashed(seed: u64, v: Var, t: usize) -> bool {
+    let k = match v {
+        Var::Pin(i) => u64::from(i),
+        Var::State => 1000,
+        Var::Tick(i) => 2000 + u64::from(i),
+    };
+    let mut z = seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) & 4 != 0
+}
+
+#[test]
+fn prev_is_pushed_down_to_the_variables_and_the_merged_program_equals_its_parts() {
+    use sc_power::counted::{Node, Op};
+    for cell in [
+        "nand2_1", "a21o_1", "mux2_1", "xor2_1", "a22oi_1", "or4_1", "buf_1", "inv_1", "dfxtp_1",
+        "dfrtp_1", "sdfxtp_1", "dlclkp_1",
+    ] {
+        let m = master(&format!("sky130_fd_sc_hd__{cell}"));
+        let cp = cell_parts(&m);
+        assert!(!cp.parts.is_empty(), "{cell}");
+        let prog = cp.program();
+        // Every `prev` reads a variable, in the parts and in the merge.
+        for d in cp.parts.iter().map(|p| &p.dag).chain([&prog.dag]) {
+            for op in &d.ops {
+                if let Op::Prev(r) = op {
+                    assert!(matches!(r.node(), Node::Var(_)) && !r.inv(), "{cell}: {op:?}");
+                }
+            }
+        }
+        for seed in [1_u64, 2, 3] {
+            let var = |v: Var, t: usize| hashed(seed, v, t);
+            let merged = prog.dag.simulate(40, var);
+            for (k, part) in cp.parts.iter().enumerate() {
+                let alone = part.dag.simulate(40, var);
+                assert_eq!(
+                    &merged[prog.part_outs[k].clone()],
+                    &alone[..],
+                    "{cell} part {:?}",
+                    part.kind
+                );
+                // And the counts of the items, through the terms of the merge.
+                let mut n = vec![0u64; part.items.len()];
+                for (o, t) in merged[prog.part_outs[k].clone()]
+                    .iter()
+                    .zip(&prog.terms[prog.part_outs[k].clone()])
+                {
+                    n[usize::from(t.item)] +=
+                        u64::from(t.weight) * o.iter().filter(|&&b| b).count() as u64;
+                }
+                assert_eq!(n, part.counts(40, var), "{cell} part {:?}", part.kind);
+            }
+        }
+        assert!(
+            prog.dag.ops.len()
+                <= cp.parts.iter().map(|p| p.dag.ops.len()).sum::<usize>(),
+            "{cell}: the merge shares what the parts share"
+        );
+    }
+}
+
+#[test]
+fn the_cycle_before_a_gate_of_variables_is_the_gate_of_the_cycles_before() {
+    // `prev(a & !b)` is `prev(a) & !prev(b)`: no `prev` node of an and.
+    use sc_power::counted::{Builder, Node, Op};
+    let mut b = Builder::new();
+    let (x, y) = (b.var(Var::Pin(0)), b.var(Var::Pin(1)));
+    let and = b.and(x, y);
+    let p = b.prev(and);
+    let q = b.prev(and);
+    assert_eq!(p, q, "made once");
+    let d = b.finish(&[p]);
+    let prevs = d.ops.iter().filter(|o| matches!(o, Op::Prev(_))).count();
+    assert_eq!(prevs, 2, "one for each variable, none for the and");
+    assert!(d
+        .ops
+        .iter()
+        .all(|o| !matches!(o, Op::Prev(r) if !matches!(r.node(), Node::Var(_)))));
+    // The values: cycle `t` of the output is the and of the variables in cycle `t - 1`.
+    let a = [true, true, false, true, false];
+    let c = [false, true, true, true, false];
+    let out = d.simulate(5, |v, t| match v {
+        Var::Pin(0) => a[t],
+        Var::Pin(1) => c[t],
+        _ => false,
+    });
+    let want: Vec<bool> = (0..5)
+        .map(|t: usize| {
+            let u = t.saturating_sub(1);
+            a[u] && c[u]
+        })
+        .collect();
+    assert_eq!(out[0], want);
+}
+
+#[test]
+fn a_flop_clocked_on_the_falling_edge_or_with_a_second_clock_is_skipped_with_the_clock_reason() {
+    let mut m = master("sky130_fd_sc_hd__dfxtp_1");
+    let (clk, q) = (pin(&m, "CLK"), pin(&m, "Q"));
+    m.pins[usize::from(q)].internal = vec![group(&[clk], None)];
+    m.pins[usize::from(clk)].internal = vec![group(&[], None)];
+    assert!(sc_power::counted::plain_rising_clock(&m));
+    let cp = cell_parts(&m);
+    assert!(cp.parts.iter().any(|p| p.kind == PartKind::Pin(q)));
+    // Clocked on the complement of the pin: a falling-edge flop.
+    m.seq.as_mut().unwrap().clocked_on = Some(Function::TruthTable {
+        vars: vec![FnVar::Pin(clk)],
+        bits: 0b01,
+    });
+    assert!(!sc_power::counted::plain_rising_clock(&m));
+    let cp = cell_parts(&m);
+    assert!(
+        cp.parts.iter().all(|p| !matches!(p.kind, PartKind::Pin(_))),
+        "{:?}",
+        cp.parts.iter().map(|p| p.kind).collect::<Vec<_>>()
+    );
+    for p in [clk, q] {
+        assert!(cp.skipped.contains(&(PartKind::Pin(p), Skip::Clock)), "{:?}", cp.skipped);
+    }
+    // A second clock (the slave clock of a two-stage flop).
+    let mut m2 = master("sky130_fd_sc_hd__dfxtp_1");
+    m2.pins[usize::from(q)].internal = vec![group(&[clk], None)];
+    m2.seq.as_mut().unwrap().clocked_on_also = Some(lit(clk, false));
+    assert!(!sc_power::counted::plain_rising_clock(&m2));
+    assert!(cell_parts(&m2).skipped.contains(&(PartKind::Pin(q), Skip::Clock)));
+}
+
+#[test]
+fn the_key_names_the_cell_and_the_layout_of_its_parts() {
+    let (m, a, _, y) = nand2();
+    let cp = cell_parts(&m);
+    let key = cp.key("nand2_1");
+    assert_eq!(key, cell_parts(&m).key("nand2_1"), "the same on every call");
+    assert_ne!(key, cp.key("nand2_2"), "another name");
+    // Another order of the groups of the output pin is another layout.
+    let mut swapped = m.clone();
+    swapped.pins[usize::from(y)].internal.swap(0, 2);
+    assert_ne!(key, cell_parts(&swapped).key("nand2_1"));
+    // A group more is another layout.
+    let mut more = m.clone();
+    more.pins[usize::from(y)].internal.push(group(&[a], None));
+    assert_ne!(key, cell_parts(&more).key("nand2_1"));
+    // The split of counts: exactly the items of the named parts.
+    let n: usize = cp.parts.iter().map(|p| p.items.len()).sum();
+    let all = vec![0u64; n];
+    let mask = (1u64 << cp.parts.len()) - 1;
+    assert_eq!(cp.split(mask, &all).unwrap().len(), cp.parts.len());
+    assert!(cp.split(mask, &all[..n - 1]).is_none(), "one count short");
+    let mut long = all.clone();
+    long.push(0);
+    assert!(cp.split(mask, &long).is_none(), "one count too many");
+    assert!(cp.split(mask | 1 << 40, &all).is_none(), "a part the cell has not");
+}
+
+#[test]
+fn the_buffers_and_inverters_of_the_library_have_pulse_parts_for_their_output_pins() {
+    for cell in ["buf_1", "buf_4", "clkbuf_4", "clkbuf_16", "inv_1", "clkinv_4", "clkdlybuf4s50_1"] {
+        let m = master(&format!("sky130_fd_sc_hd__{cell}"));
+        let a = pin(&m, "A");
+        assert_eq!(sc_power::counted::pulse_input(&m), Some(a), "{cell}");
+        let cp = cell_parts(&m);
+        assert_eq!(cp.pulse, Some(a), "{cell}");
+        let out = m
+            .pins
+            .iter()
+            .position(|p| p.direction == sc_db::library::PinDirection::Output)
+            .unwrap();
+        assert!(
+            cp.parts
+                .iter()
+                .any(|p| p.kind == PartKind::Pulse(u16::try_from(out).unwrap())),
+            "{cell}: {:?}",
+            cp.parts.iter().map(|p| p.kind).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn the_units_of_an_event_split_exactly_over_up_to_twelve_pins() {
+    for k in 1..=12_u64 {
+        assert_eq!(SPLIT % k, 0, "{k}");
+    }
+    assert_eq!(SPLIT, 27_720);
+}
+
 #[test]
 #[ignore = "prints the size of the parts of some cells"]
 fn size_of_parts() {

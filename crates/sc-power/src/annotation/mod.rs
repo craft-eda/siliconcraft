@@ -3423,4 +3423,101 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn counts_of_cells_that_a_checkpoint_cannot_have_are_refused_not_read() {
+        let dir = std::env::temp_dir().join(format!("sc-power-cells-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = sc_db::SectionRegistry::core();
+        reg.register(&ACTIVITY).unwrap();
+        let src = AnnotationSource {
+            kind: SourceKind::Replay,
+            file: "f.vcd",
+            scope: "top",
+            design: "",
+            fingerprint: "ab",
+            duration: 10.0,
+            unit_fs: 1_000_000,
+            design_nets: 1,
+        };
+        let go = |a: Annotation, name: &str| {
+            let mut db = sc_db::Db::new();
+            let mut t = db.begin();
+            t.set_extension(Arc::new(a)).unwrap();
+            let _ = t.commit("x");
+            let cp = dir.join(name);
+            sc_db::checkpoint::write(
+                &db,
+                sc_db::checkpoint::CheckpointHash::root(b"t"),
+                "test",
+                sc_api::fact::FactSet::new(),
+                &cp,
+            )
+            .unwrap();
+            sc_db::checkpoint::read(&cp, &dir, &reg).map(|_| ())
+        };
+        let rows = |words: Vec<u64>| CellRows {
+            cycles: 4,
+            names: vec!["u".to_owned()],
+            ends: vec![words.len() as u64],
+            words,
+        };
+        // The key, the mask and a count: read.
+        go(
+            Annotation::new(&src, &[]).with_cells(&rows(vec![1, 1, 7])),
+            "ok.sccp",
+        )
+        .unwrap();
+        // An instance with fewer than the two words of its key and mask.
+        let e = go(
+            Annotation::new(&src, &[]).with_cells(&rows(vec![1])),
+            "short.sccp",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("an instance has fewer than the two words of its key and mask"),
+            "{e}"
+        );
+        // Names with no cycles.
+        let mut a = Annotation::new(&src, &[]).with_cells(&rows(vec![1, 1, 7]));
+        a.cell_num = Column::default();
+        let e = go(a, "nonum.sccp").unwrap_err().to_string();
+        assert!(
+            e.contains("not one value (the cycles) for the counts of the cells"),
+            "{e}"
+        );
+        // A word that would have overflowed the old walk is just a count the library refuses.
+        go(
+            Annotation::new(&src, &[]).with_cells(&rows(vec![1, u64::MAX, u64::MAX])),
+            "big.sccp",
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_too_many_to_read_are_a_warning_with_the_number_of_words() {
+        let applied = Applied {
+            nets: BTreeMap::new(),
+            stale: Fold::default(),
+            changed: None,
+            cells: CellCounts::default(),
+            cells_stale: Fold::default(),
+            cells_dropped: Some(5_000_000_000),
+        };
+        let n = cells_dropped_note(&applied).unwrap();
+        assert_eq!(n.code().as_str(), "PWR0108");
+        assert_eq!(
+            n.message,
+            "the counts of the cells of the replay are 5000000000 words, more than the 32 bit \
+             offsets that read them take, so none of them is used and every part takes the \
+             probability model"
+        );
+        let none = Applied {
+            cells_dropped: None,
+            ..applied
+        };
+        assert!(cells_dropped_note(&none).is_none());
+    }
 }
