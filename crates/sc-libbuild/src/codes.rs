@@ -409,6 +409,9 @@ pub const LB0125: Code = Code::warning("LB0125");
 /// Cells took the `default_cell_leakage_power` of the library (note).
 pub const LB0126: Code = Code::note("LB0126");
 
+/// A `clear_preset_var1` or `clear_preset_var2` value is not `L`, `H`, `N`, `T` or `X`.
+pub const LB0127: Code = Code::error("LB0127");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1436,6 +1439,11 @@ pub const CODES: &[CodeInfo] = &[
                       R-2020.09, p304 and p307). The message names the first such cell of the \
                       file; the count of cells is in the payload. Severity: note.",
     },
+    CodeInfo {
+        code: LB0127,
+        summary: "clear_preset_var value is not L, H, N, T or X",
+        explanation: "The `clear_preset_var1` or `clear_preset_var2` attribute of an `ff` or `latch` group has a value other than `L`, `H`, `N`, `T` or `X` (Liberty Reference Manual R-2020.09, p158, Table 10). The message names the attribute and the value. The group is not stored. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1451,9 +1459,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0126 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 125);
-        for n in (1..=126).filter(|&n| n != 111) {
+        // LB0001 to LB0127 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 126);
+        for n in (1..=127).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

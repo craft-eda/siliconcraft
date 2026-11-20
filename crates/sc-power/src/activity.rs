@@ -1344,6 +1344,8 @@ mod tests {
             clear: None,
             preset: None,
             clocked_on_also: None,
+            clear_preset_var1: None,
+            clear_preset_var2: None,
             clock_gate: None,
         }
     }

@@ -2114,6 +2114,8 @@ mod tests {
             clear: None,
             preset: None,
             clocked_on_also: None,
+            clear_preset_var1: None,
+            clear_preset_var2: None,
             clock_gate: Some(ClockGate {
                 latch_based: true,
                 edge: GateEdge::Rising,
@@ -2135,6 +2137,34 @@ mod tests {
         let bytes = encode(&l, [7; 32], &meta()).unwrap();
         let (back, _, _) = decode(&bytes).unwrap();
         assert_eq!(back.masters[0].seq, l.masters[0].seq);
+    }
+
+    /// The two clear and preset values of a flop reach the file and come back, each of the five
+    /// kinds, and a file written with other values is a different file.
+    #[test]
+    fn clear_preset_values_round_trip() {
+        use crate::library::ClearPresetValue::{High, Low, NoChange, Toggle, Unknown};
+        let mut l = gate_lib();
+        let mut digests = Vec::new();
+        for (v1, v2) in [
+            (None, None),
+            (Some(High), Some(Low)),
+            (Some(Low), Some(High)),
+            (Some(NoChange), Some(Toggle)),
+            (Some(Unknown), None),
+        ] {
+            let s = l.masters[0].seq.as_mut().unwrap();
+            s.clear_preset_var1 = v1;
+            s.clear_preset_var2 = v2;
+            let bytes = encode(&l, [7; 32], &meta()).unwrap();
+            let (back, _, _) = decode(&bytes).unwrap();
+            let s = back.masters[0].seq.as_ref().unwrap();
+            assert_eq!((s.clear_preset_var1, s.clear_preset_var2), (v1, v2));
+            digests.push(blake3::hash(&bytes));
+        }
+        for (i, a) in digests.iter().enumerate() {
+            assert!(digests[i + 1..].iter().all(|b| a != b), "{i}");
+        }
     }
 
     #[test]

@@ -550,7 +550,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// another host. Update it only after checking why the output changed. It changed with the
 /// supply pin of the power groups (the format of the library) and with the default cell
 /// leakage, which the build applies to a cell that gives none.
-const SKY130_BODY_DIGEST: &str = "ca01a18888eb49f2127c8d71e9e4480989e08eac6e22cf12db402b7b3c7bfdf4";
+const SKY130_BODY_DIGEST: &str = "0c65a3b390ebfc732a3bed25a2b3fab1bfa75351fcb4992f69f09582b2940860";
 
 #[test]
 fn sky130_body_digest_is_pinned() {
@@ -670,4 +670,49 @@ fn sky130_ss_and_ff_build() {
             "{file}"
         );
     }
+}
+
+/// The flops with both a clear and a preset carry the two `clear_preset_var` values of their
+/// Liberty `ff` group; a flop with one control, or none, stores none.
+#[test]
+fn flops_with_clear_and_preset_keep_their_clear_preset_values() {
+    use sc_db::library::ClearPresetValue::{High, Low};
+    let b = built();
+    let seq = |name: &str| {
+        b.library
+            .masters
+            .iter()
+            .find(|m| m.name == format!("sky130_fd_sc_hd__{name}"))
+            .unwrap_or_else(|| panic!("no cell {name}"))
+            .seq
+            .as_ref()
+            .unwrap()
+    };
+    for name in [
+        "dfbbp_1", "dfbbn_1", "dfbbn_2", "sdfbbp_1", "sdfbbn_1", "sdfbbn_2",
+    ] {
+        let s = seq(name);
+        assert!(s.clear.is_some() && s.preset.is_some(), "{name}");
+        assert_eq!(
+            (s.clear_preset_var1, s.clear_preset_var2),
+            (Some(High), Some(Low)),
+            "{name}"
+        );
+    }
+    for name in ["dfrtp_1", "dfstp_1", "dfxtp_1", "dlxtp_1"] {
+        let s = seq(name);
+        assert_eq!(
+            (s.clear_preset_var1, s.clear_preset_var2),
+            (None, None),
+            "{name}"
+        );
+    }
+    let with_values = b
+        .library
+        .masters
+        .iter()
+        .filter_map(|m| m.seq.as_ref())
+        .filter(|s| s.clear_preset_var1.is_some() || s.clear_preset_var2.is_some())
+        .count();
+    assert_eq!(with_values, 6);
 }

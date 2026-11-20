@@ -668,8 +668,29 @@ pub struct Sequential {
     /// or the `enable_also` condition of a latch (its second enable), if any. A cell that has
     /// it has two clock or enable conditions.
     pub clocked_on_also: Option<Function>,
+    /// The `clear_preset_var1` value of an `ff` or `latch`: the value of the first state variable
+    /// (`IQ`) while `clear` and `preset` are both active. `None` when the group gives none.
+    pub clear_preset_var1: Option<ClearPresetValue>,
+    /// The `clear_preset_var2` value: the same for the second state variable (`IQN`).
+    pub clear_preset_var2: Option<ClearPresetValue>,
     /// The clock-gating description. `Some` exactly when `kind` is [`SeqKind::ClockGate`].
     pub clock_gate: Option<ClockGate>,
+}
+
+/// The value of a state variable while `clear` and `preset` are both active: the Liberty
+/// `clear_preset_var1` and `clear_preset_var2` (Liberty RM R-2020.09 p158, Table 10).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClearPresetValue {
+    /// `L`: the variable is 0.
+    Low,
+    /// `H`: the variable is 1.
+    High,
+    /// `N`: the variable keeps its value.
+    NoChange,
+    /// `T`: the variable toggles.
+    Toggle,
+    /// `X`: the variable is unknown.
+    Unknown,
 }
 
 /// An integrated clock-gating cell: the `clock_gating_integrated_cell` value and the pin roles

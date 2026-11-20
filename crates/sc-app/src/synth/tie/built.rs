@@ -172,6 +172,8 @@ fn unusable_cells_are_not_picked() {
         clear: None,
         preset: None,
         clocked_on_also: None,
+        clear_preset_var1: None,
+        clear_preset_var2: None,
         clock_gate: None,
     });
     let mut three_state = tie("c_tri", 0.1);

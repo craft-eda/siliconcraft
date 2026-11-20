@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
-    ArcKind, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm,
-    PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar,
-    Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
+    ArcKind, ClearPresetValue, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master,
+    MasterPin, Nldm, PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole,
+    Table, TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
 };
 use sc_format::{Span, Spanned};
 use sc_liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
@@ -21,7 +21,7 @@ use sc_text::num::Num;
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087,
+    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -854,14 +854,16 @@ fn clock_gate(
             );
         }
     }
-    let (clocked_on, next_state, clear, preset, clocked_on_also) =
-        group.map_or((None, None, None, None, None), |g| {
+    let (clocked_on, next_state, clear, preset, clocked_on_also, var1, var2) =
+        group.map_or((None, None, None, None, None, None, None), |g| {
             (
                 g.clocked_on,
                 g.next_state,
                 g.clear,
                 g.preset,
                 g.clocked_on_also,
+                g.clear_preset_var1,
+                g.clear_preset_var2,
             )
         });
     m.seq = Some(Sequential {
@@ -871,6 +873,8 @@ fn clock_gate(
         clear,
         preset,
         clocked_on_also,
+        clear_preset_var1: var1,
+        clear_preset_var2: var2,
         clock_gate: Some(ClockGate {
             latch_based,
             edge,
@@ -919,6 +923,15 @@ fn sequential(
         .clocked_on_also
         .as_ref()
         .and_then(|t| lower_text(env, t, resolve, ctx));
+    let clear_preset_var1 =
+        clear_preset_value(env, "clear_preset_var1", s.clear_preset_var1.as_ref(), ctx);
+    let clear_preset_var2 =
+        clear_preset_value(env, "clear_preset_var2", s.clear_preset_var2.as_ref(), ctx);
+    if (s.clear_preset_var1.is_some() && clear_preset_var1.is_none())
+        || (s.clear_preset_var2.is_some() && clear_preset_var2.is_none())
+    {
+        return None;
+    }
     Some(Sequential {
         kind: match s.kind {
             LibSeqKind::Ff => SeqKind::Flop,
@@ -929,8 +942,38 @@ fn sequential(
         clear,
         preset,
         clocked_on_also,
+        clear_preset_var1,
+        clear_preset_var2,
         clock_gate: None,
     })
+}
+
+/// The value of a `clear_preset_var1` or `clear_preset_var2` attribute: `L`, `H`, `N`, `T` or
+/// `X` (Liberty RM R-2020.09 p158, Table 10). `None` when the group has none, or `LB0127` when
+/// the value is another word (the caller then drops the group).
+fn clear_preset_value(
+    env: &Env<'_>,
+    name: &str,
+    v: Option<&Spanned<String>>,
+    ctx: &mut Ctx,
+) -> Option<ClearPresetValue> {
+    let t = v?;
+    let value = match t.value.as_str() {
+        "L" => ClearPresetValue::Low,
+        "H" => ClearPresetValue::High,
+        "N" => ClearPresetValue::NoChange,
+        "T" => ClearPresetValue::Toggle,
+        "X" => ClearPresetValue::Unknown,
+        other => {
+            ctx.emit(
+                LB0127,
+                format!("{name} is `{other}`, not L, H, N, T or X"),
+                Some(t.span.loc(env.file)),
+            );
+            return None;
+        }
+    };
+    Some(value)
 }
 
 /// What to do with a timing group, by its `timing_type`.
@@ -1454,7 +1497,7 @@ pub(crate) mod tests {
     use std::sync::OnceLock;
 
     use sc_api::diag::{Diagnostic, Severity};
-    use sc_db::library::{Function, TableVar};
+    use sc_db::library::{ClearPresetValue, Function, TableVar};
 
     use super::*;
     use crate::physical::tests::{TECH, lef};
@@ -2550,6 +2593,56 @@ pub(crate) mod tests {
         let cell = cell.replace("clocked_on_also : \"!CLK\";", "");
         let (m, _) = run(NS_PF, &cell, lef_ff);
         assert_eq!(m[0].seq.as_ref().unwrap().clocked_on_also, None);
+    }
+
+    #[test]
+    fn clear_preset_values_of_a_flop_are_kept() {
+        let lef_ff = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN CLK\n DIRECTION INPUT ;\n USE CLOCK ;\n END CLK\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";
+        let cell = |v1: &str, v2: &str| {
+            format!(
+                "cell (inv) {{ ff (IQ, IQN) {{ clocked_on : \"CLK\"; next_state : \"A\"; clear : \"!A\"; preset : \"A\"; {v1} {v2} }} pin (A) {{ direction : input; capacitance : 1; }} pin (CLK) {{ direction : input; capacitance : 1; clock : true; }} pin (Y) {{ direction : output; function : \"IQ\"; }} }}"
+            )
+        };
+        let (m, d) = run(
+            NS_PF,
+            &cell("clear_preset_var1 : H;", "clear_preset_var2 : \"L\";"),
+            lef_ff,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        let s = m[0].seq.as_ref().unwrap();
+        assert_eq!(s.clear_preset_var1, Some(ClearPresetValue::High));
+        assert_eq!(s.clear_preset_var2, Some(ClearPresetValue::Low));
+        for (w, want) in [
+            ("N", ClearPresetValue::NoChange),
+            ("T", ClearPresetValue::Toggle),
+            ("X", ClearPresetValue::Unknown),
+        ] {
+            let (m, d) = run(
+                NS_PF,
+                &cell(&format!("clear_preset_var1 : {w};"), ""),
+                lef_ff,
+            );
+            assert!(d.is_empty(), "{d:?}");
+            let s = m[0].seq.as_ref().unwrap();
+            assert_eq!(s.clear_preset_var1, Some(want));
+            assert_eq!(s.clear_preset_var2, None);
+        }
+        // A group without them stores none: no silent default.
+        let (m, _) = run(NS_PF, &cell("", ""), lef_ff);
+        let s = m[0].seq.as_ref().unwrap();
+        assert_eq!((s.clear_preset_var1, s.clear_preset_var2), (None, None));
+        // Another word is LB0127 naming the attribute and the value; the group is not stored.
+        let (m, d) = run(NS_PF, &cell("clear_preset_var2 : Q;", ""), lef_ff);
+        let bad: Vec<_> = d.iter().filter(|x| x.code().as_str() == "LB0127").collect();
+        assert_eq!(bad.len(), 1, "{d:?}");
+        assert!(
+            bad[0]
+                .message
+                .contains("clear_preset_var2 is `Q`, not L, H, N, T or X"),
+            "{}",
+            bad[0].message
+        );
+        assert!(m[0].seq.is_none());
     }
 
     #[test]
