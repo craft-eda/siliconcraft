@@ -2,5 +2,6 @@
 
 mod common;
 mod mapping;
+mod measure;
 mod replay;
 mod trace;
