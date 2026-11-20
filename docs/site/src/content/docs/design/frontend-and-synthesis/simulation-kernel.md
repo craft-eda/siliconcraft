@@ -1,6 +1,6 @@
 ---
 title: Simulation kernel
-description: The shared bit-parallel simulation kernel: the word layout, the evaluation of a levelled graph in parallel, the counts of ones and toggles, the run-time choice of vector instructions, the number of words per row, and which crates may use it.
+description: "The shared bit-parallel simulation kernel: the word layout, the evaluation of a levelled graph in parallel, the counts of ones and toggles, the run-time choice of vector instructions, the number of words per row, and which crates may use it."
 ---
 
 ## Decision
