@@ -2022,20 +2022,11 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
 }
 
 /// The instance path `path` with dots, when its last name has the form `<register>_reg`
-/// followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an escaped `\x_reg`); `None` for
-/// any other name.
+/// followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an escaped `\x_reg`, see
+/// `sc_core::reg_name::is_instance`); `None` for any other name.
 fn reg_instance_name(path: &HierPath) -> Option<String> {
     let last = path.segments().last()?;
-    let last = last.strip_prefix('\\').unwrap_or(last);
-    let (stem, rest) = last.split_once('[').map_or((last, ""), |(a, b)| (a, b));
-    let indices_only = rest.is_empty()
-        || format!("[{rest}").split_inclusive(']').all(|s| {
-            s.starts_with('[')
-                && s.ends_with(']')
-                && s[1..s.len() - 1].bytes().all(|b| b.is_ascii_digit())
-                && s.len() > 2
-        });
-    (stem.ends_with("_reg") && stem.len() > 4 && indices_only).then(|| path.display())
+    sc_core::reg_name::is_instance(last).then(|| path.display())
 }
 
 fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {

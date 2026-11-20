@@ -248,19 +248,13 @@ fn port_aliased(
 fn flop_bits(have: &BTreeMap<String, WireShape>) -> (Vec<(String, Vec<i64>, String)>, usize) {
     let mut bits = Vec::new();
     let mut unpaired = 0;
-    'flops: for q in have.keys().filter(|n| last_part(n) == "Q") {
-        let mut stem = &q[..q.len() - 2];
-        let mut idx: Vec<i64> = Vec::new();
-        while let Some((rest, i)) = stem.strip_suffix(']').and_then(|b| b.rsplit_once('[')) {
-            let Ok(i) = i.parse::<i64>() else {
-                if stem.contains("_reg") {
-                    unpaired += 1;
-                }
-                continue 'flops;
-            };
-            idx.insert(0, i);
-            stem = rest;
-        }
+    for q in have.keys().filter(|n| last_part(n) == "Q") {
+        let Some((stem, idx)) = sc_core::reg_name::indices(&q[..q.len() - 2]) else {
+            if q.contains("_reg") {
+                unpaired += 1;
+            }
+            continue;
+        };
         // Not a register flop (a cell of a library module, a clock gate).
         let Some(elem) = stem.strip_suffix("_reg") else {
             continue;

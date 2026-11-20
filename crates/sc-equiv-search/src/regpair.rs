@@ -4,8 +4,9 @@
 //! `<register>_reg[<bit>]`, else the declared name of the net bit that its output drives (the
 //! model reads both from the netlist, see `flop_net_names` in `sc-equiv-model`), such as
 //! `u0.q[3]`; synthesis names the flop itself `<register>_reg[<bit>]` (a
-//! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule `bench sec` reads in
-//! `xtask-stack/src/sec/model.rs` (`flop_bits`, `register_wires`). Both are read: the name as it
+//! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule of `sc_core::reg_name`
+//! that synthesis, the netlist reader and `bench sec` share (the name is only a hint here, see
+//! below). Both are read: the name as it
 //! stands is tried first, then without `_reg`, then, for the clash name `foo__reg` of a
 //! register `foo_`, without the `_` too. A scalar flop name that matches no gold bit pairs with
 //! `<name>[0]` when that is the only gold bit of `<name>` (a register one bit wide, declared as
@@ -23,8 +24,8 @@
 //! `O(bits)` expected, no pass over pairs of names.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
+use sc_core::reg_name::{Key, key_name, keys as flop_keys, split, unescape};
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, LatchId, Lit, NameTable, RailMap, Side};
 
@@ -65,68 +66,6 @@ pub struct RegPairs {
     pub stats: RegPairStats,
     /// The names of the unmatched bits, by stem.
     pub unmatched: Unmatched,
-}
-
-/// A bit name split into the dotted path with the register stem, and the bit indices.
-type Key = (String, Vec<i64>);
-
-/// Removes the backslash quotes: `a\[3\]` and `a[3]` read the same on both sides.
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            match it.next() {
-                Some(n) => out.push(n),
-                None => out.push(c),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// The stem and the trailing indices of a name; `None` when a trailing selector is not one
-/// integer index or no identifier is left.
-fn split(name: &str) -> Option<Key> {
-    let mut rest = unescape(name);
-    let mut idx = Vec::new();
-    while rest.ends_with(']') {
-        let open = rest.rfind('[')?;
-        let i: i64 = rest[open + 1..rest.len() - 1].parse().ok()?;
-        idx.push(i);
-        rest.truncate(open);
-    }
-    idx.reverse();
-    if rest.is_empty() || rest.ends_with('.') {
-        return None;
-    }
-    Some((rest, idx))
-}
-
-/// The text of a key: the stem and its indices.
-fn key_name((stem, idx): &Key) -> String {
-    let mut s = stem.clone();
-    for i in idx {
-        let _ = write!(s, "[{i}]");
-    }
-    s
-}
-
-/// The keys a flop name may stand for, in the order they are tried: the name itself, without
-/// `_reg`, and without `_reg` and one more `_` (the clash name).
-fn flop_keys((stem, idx): &Key) -> impl Iterator<Item = Key> + '_ {
-    let reg = stem
-        .strip_suffix("_reg")
-        .filter(|r| !r.is_empty() && !r.ends_with('.'));
-    let clash = reg
-        .and_then(|r| r.strip_suffix('_'))
-        .filter(|r| !r.is_empty() && !r.ends_with('.'));
-    [Some(stem.as_str()), reg, clash]
-        .into_iter()
-        .flatten()
-        .map(|s| (s.to_owned(), idx.clone()))
 }
 
 /// The keys of a gold bit: its declared name, then the name of the bit in the packed vector

@@ -49,7 +49,7 @@ use sc_kernel::{Job, try_map};
 use sc_sat::BatSolver;
 
 use super::gates::expand_clock_gates;
-use super::netlist::{TriShape, split_selectors, tri_shape};
+use super::netlist::{TriShape, tri_shape};
 use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
 use super::units;
 use crate::codes::{
@@ -62,6 +62,7 @@ use crate::matchlib::{
 };
 use crate::progress::CheckProgress;
 use crate::timing::LitNets;
+use sc_core::reg_name::element as element_name;
 
 type Res<T> = Result<T, Diagnostic>;
 
@@ -201,14 +202,6 @@ fn seq_shape(cell: LibCellId, m: &Master) -> Result<SeqShape, String> {
             "it is a clock gate that is not latch based on the rising edge".to_owned()
         }),
     }
-}
-
-/// The element name of a flop, latch or clock gate instance written by the netlist writer:
-/// `_reg` and the `_` after it are cut from the name before its trailing selectors.
-fn element_name(inst: &str) -> Option<String> {
-    let (base, selectors) = split_selectors(inst);
-    let core = base.trim_end_matches('_').strip_suffix("_reg")?;
-    (!core.is_empty()).then(|| format!("{core}{selectors}"))
 }
 
 /// Whether `name` is `g<k>`, with `_` after it for a name clash.

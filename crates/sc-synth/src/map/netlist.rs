@@ -89,33 +89,7 @@ impl NetlistStats {
     }
 }
 
-/// The instance name of a flop, latch or clock gate called `name` in the Bit IR: the name with
-/// `_reg` after it with its trailing selectors cut off, then the selectors again.
-///
-/// `q` is `q_reg`, `q[5]` is `q_reg[5]`, `mem[3][5]` is `mem_reg[3][5]` and `g[1].c[3]` is
-/// `g[1].c_reg[3]`. A bracket quoted with a backslash is no selector.
-#[must_use]
-pub fn reg_name(name: &str) -> String {
-    let (base, selectors) = split_selectors(name);
-    format!("{base}_reg{selectors}")
-}
-
-/// The name without its trailing selectors, and the selectors.
-pub(super) fn split_selectors(name: &str) -> (&str, &str) {
-    let bytes = name.as_bytes();
-    let quoted = |i: usize| bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
-    let mut end = name.len();
-    loop {
-        if end == 0 || bytes[end - 1] != b']' || quoted(end - 1) {
-            break;
-        }
-        let Some(open) = (0..end - 1).rev().find(|&i| bytes[i] == b'[' && !quoted(i)) else {
-            break;
-        };
-        end = open;
-    }
-    name.split_at(end)
-}
+pub use sc_core::reg_name::make as reg_name;
 
 /// The pins of a tri-state cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
