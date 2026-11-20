@@ -82,6 +82,17 @@ impl Counts {
         }
     }
 
+    /// [`Counts::new`] that reports a size that cannot be allocated instead of aborting.
+    ///
+    /// # Errors
+    /// The allocator's refusal, or a capacity overflow.
+    pub fn try_new(rows: usize) -> Result<Counts, std::collections::TryReserveError> {
+        let mut v: Vec<RowCount> = Vec::new();
+        v.try_reserve_exact(rows)?;
+        v.resize(rows, RowCount::default());
+        Ok(Counts { rows: v })
+    }
+
     /// The count of a row.
     ///
     /// # Panics

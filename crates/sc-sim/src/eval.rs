@@ -29,6 +29,27 @@ impl Values {
         })
     }
 
+    /// [`Values::new`] that reports a size that cannot be allocated (or that overflows) instead
+    /// of aborting.
+    ///
+    /// # Errors
+    /// The allocator's refusal, or a capacity overflow.
+    pub fn try_new(graph: &Graph, words: usize) -> Result<Values, std::collections::TryReserveError> {
+        let mut data: Vec<u64> = Vec::new();
+        match graph.len().checked_mul(words) {
+            Some(size) => {
+                data.try_reserve_exact(size)?;
+                data.resize(size, 0);
+            }
+            None => data.try_reserve_exact(usize::MAX)?,
+        }
+        Ok(Values {
+            words,
+            rows: graph.len(),
+            data,
+        })
+    }
+
     /// The words per row.
     #[must_use]
     pub fn words(&self) -> usize {
@@ -62,6 +83,11 @@ impl Values {
     #[must_use]
     pub fn as_slice(&self) -> &[u64] {
         &self.data
+    }
+
+    /// All rows, slot after slot, to fill many inputs at once (in parallel by rows).
+    pub fn as_mut_slice(&mut self) -> &mut [u64] {
+        &mut self.data
     }
 
     #[cfg(test)]
