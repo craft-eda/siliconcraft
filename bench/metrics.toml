@@ -11569,23 +11569,23 @@ digits = 3
 better = "none"
 
 [[metric]]
-key = "power.saif.nets"
+key = "power.annotation.nets"
 stage = "routing"
-label = "power: nets that took their activity from the SAIF file"
+label = "power: nets that took their activity from the SAIF file or the waveform"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "power.saif.stale"
+key = "power.annotation.stale"
 stage = "routing"
-label = "power: names of the SAIF annotation that are not nets of the design any more"
+label = "power: names of the activity annotation that are not nets of the design any more"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "power.saif.overridden"
+key = "power.annotation.overridden"
 stage = "routing"
 label = "power: annotated nets whose activity the user values replaced"
 unit = ""

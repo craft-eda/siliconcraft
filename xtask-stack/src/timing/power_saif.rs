@@ -964,7 +964,10 @@ pub struct TraceCmp {
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    reason = "counts and ticks are far below 2^52"
+    clippy::too_many_arguments,
+    clippy::similar_names,
+    clippy::float_cmp,
+    reason = "counts and ticks are far below 2^52; the inputs of one comparison; the probabilities over one tick are exactly 0 or 1, and the times are whole numbers"
 )]
 pub fn compare_traces(
     nets: &[NetInfo],
@@ -1758,6 +1761,10 @@ mod tests {
 
     /// Both simulators on one small netlist: the counts of `iverilog`, the file of Verilator
     /// read back with the reader (`sc_saif`), and the comparison of the two.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one run of both simulators and its checks"
+    )]
     fn both(
         netlist: &str,
         cells: &[&str],

@@ -518,6 +518,10 @@ fn power_knobs(t: &mut toml::Table) {
 /// The steps appended to the flow: the uniform run, the registers run and, with `--simulate`,
 /// the held run (the propagation with the held inputs) and the simulated run (the activity of
 /// every net from the simulation).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of the steps of the flow, in order"
+)]
 fn extra_steps(outs: &[String], sim: Option<&SimSteps>) -> Result<String> {
     let knobs = power_knobs;
     let mut uniform = toml::Table::new();

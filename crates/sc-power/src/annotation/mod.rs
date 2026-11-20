@@ -1,10 +1,15 @@
-//! Activity from a SAIF file: the match of its entries to the nets of the design, and the
-//! annotation the design stores.
+//! Activity from a SAIF file or a waveform: the match of its entries to the nets of the design,
+//! and the annotation the design stores.
 //!
-//! [`annotate`] takes a backward file ([`Saif`]), the instance path `scope` of the file whose
-//! subtree is the top of the netlist, and the design. Every entry of the file and every net of
-//! the design ends in exactly one [`Class`] (entries) or [`NetClassKind`] (nets); each class is
-//! counted and keeps its first names (`FIRST`).
+//! [`annotate_saif`] takes a backward file ([`sc_saif::Saif`]) and [`annotate_wave`] a VCD or
+//! FST file ([`sc_wave::Wave`]), each with the path `scope` of the file whose subtree is the top
+//! of the netlist, and the design. Both turn their input into instances and entries and run the
+//! one matcher (`run`): the rules, the classes, the report, the share check, the fingerprint and
+//! the stored [`Annotation`] are the same code. Every entry of the file and every net of the
+//! design ends in exactly one [`Class`] (entries) or [`NetClassKind`] (nets); each class is
+//! counted and keeps its first names (`FIRST`). A code whose explanation names its source has
+//! one for each source ([`codes`]). The entries of a SAIF file are its `NET` and `PORT`
+//! entries; those of a waveform are the bits of its signals (`wave.rs`).
 //!
 //! # Nets and names
 //!
@@ -1176,7 +1181,7 @@ pub enum NetClassKind {
     Supply,
 }
 
-/// What [`annotate`] found.
+/// What the match found.
 #[derive(Debug)]
 pub struct Report {
     /// The kind of source.
