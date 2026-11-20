@@ -73,7 +73,17 @@ impl Windows {
                 break;
             }
             match self.r.read(&mut self.buf[self.filled..self.filled + want]) {
-                Ok(0) => self.eof = true,
+                Ok(0) => {
+                    if self.left > 0 {
+                        // The range ends after the end of the file: it was shortened after the
+                        // length was read.
+                        return Err(LexError::Io(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "the file is shorter than when it was opened: it changed while it was read",
+                        )));
+                    }
+                    self.eof = true;
+                }
                 Ok(n) => {
                     self.filled += n;
                     self.left -= n as u64;

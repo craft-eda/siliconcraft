@@ -102,6 +102,10 @@ pub const WAV0148: Code = Code::error("WAV0148");
 pub const WAV0149: Code = Code::note("WAV0149");
 /// Clock gets its first value at the level of an edge.
 pub const WAV0150: Code = Code::warning("WAV0150");
+/// FST time zero not 0.
+pub const WAV0151: Code = Code::note("WAV0151");
+/// Sampling window begins after the end of the file.
+pub const WAV0152: Code = Code::warning("WAV0152");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -153,7 +157,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0111,
         summary: "value outside 0, 1, X and Z counted as X",
-        explanation: "A value of the trace is one of the other states of a nine state signal (`h`, `u`, `w`, `l`, `-`). It is counted as X time, and a change to or from it as a transition through X. The message gives how many values and the first signal. Severity: warning.",
+        explanation: "A value of the trace is one of the other states of a nine state signal (`h`, `u`, `w`, `l`, `-`, `?`, in either case). It is counted as X time, and a change to or from it as a transition through X. The message gives how many values and the first signal. Severity: warning.",
     },
     CodeInfo {
         code: WAV0112,
@@ -193,7 +197,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0119,
         summary: "last time of the trace not found",
-        explanation: "The last time stamp of a VCD could not be found in the last 16 MiB of the file, so the end of the trace is the time of its last change, and a window without an end stops there. Time after the last change is not counted. Severity: warning.",
+        explanation: "The last time stamp of a VCD could not be found: the last 16 MiB of the file have no line that starts a time stamp, or a scan from each of the first lines that do has an error. The end of the trace is then the last time stamp the read saw, and a window without an end stops there. Time after it is not counted. The message says which. Severity: warning.",
     },
     CodeInfo {
         code: WAV0120,
@@ -223,7 +227,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0126,
         summary: "variable declaration not valid",
-        explanation: "A `$var` command of a VCD has the wrong number of fields, a size that is not a decimal number from 1, an identifier code with a character outside `!` to `~`, or a fifth field that is not an index `[i]` or `[msb:lsb]`. The message gives the byte offset and the reason. Severity: error.",
+        explanation: "A `$var` command of a VCD has the wrong number of fields, a size that is not a decimal number from 1, an identifier code with a character outside `!` to `~`, a name that is not UTF-8 text (it is never read as another name), or a fifth field that is not an index `[i]` or `[msb:lsb]`. The message gives the byte offset and the reason. Severity: error.",
     },
     CodeInfo {
         code: WAV0127,
@@ -233,7 +237,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0128,
         summary: "scope declaration not valid",
-        explanation: "A `$scope` command has no type or no name, has a type that is not known, or a `$upscope` has no open scope to close. The message gives the byte offset and the reason. Severity: error.",
+        explanation: "A `$scope` command has no type or no name, has a name that is not UTF-8 text, has a type that is not known, or a `$upscope` has no open scope to close. The message gives the byte offset and the reason. Severity: error.",
     },
     CodeInfo {
         code: WAV0129,
@@ -268,7 +272,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0135,
         summary: "value change not valid",
-        explanation: "A word of the body is not a value change of IEEE Std 1364-2005 clause 18: it does not start with 0, 1, x, X, z, Z, b, B, r, R, or has digits outside 0, 1, x, X, z, Z in a vector, or a value has no identifier code. The message gives the word and the byte offset. Severity: error.",
+        explanation: "A word of the body is not a value change of IEEE Std 1364-2005 clause 18: it does not start with 0, 1, x, X, z, Z, b, B, r, R, s, S, or has digits outside 0, 1, x, X, z, Z in a vector, or a value has no identifier code. A word that starts with s or S is a string value and is read as one. The message gives the word and the byte offset. Severity: error.",
     },
     CodeInfo {
         code: WAV0136,
@@ -288,22 +292,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0139,
         summary: "dump off periods are unset time",
-        explanation: "The file has `$dumpoff` commands (a VCD) or blackouts (an FST). While the dump is off the file says nothing about the variables: IEEE Std 1364-2005 lists them as X, which means that dumping stopped, not that their values are X. The reader does not read the values of a `$dumpoff` command (in an FST: the changes to X at the time of a blackout that turns the dump off), and the time of the period is unset, like the time before the first value of a bit; it is not X time. A value that ends the period is no toggle. The message gives the periods and their ticks in the window. Severity: note.",
+        explanation: "The file has `$dumpoff` commands (a VCD) or blackouts (an FST). While the dump is off the file says nothing about the variables: IEEE Std 1364-2005 lists them as X, which means that dumping stopped, not that their values are X. The reader does not read the values of a `$dumpoff` command (in an FST: the changes to X at the time of a blackout that turns the dump off), and the time of the period is unset, like the time before the first value of a bit; it is not X time. The dump off forgets the known value of a bit: the value before the period is not carried over it, and a value that ends the period is no toggle. The message gives the periods and their ticks in the window. Severity: note.",
     },
     CodeInfo {
         code: WAV0140,
         summary: "extended VCD not supported",
-        explanation: "The file uses extended VCD (clause 18.3 and 18.4): a `$dumpports` command, `$vcdclose` or a port value change `p`. The reader reads the four state format only. Severity: error.",
+        explanation: "The file uses extended VCD (clause 18.3 and 18.4): a `$dumpports` command, `$vcdclose`, a `$var port` or a port value change `p`. The reader reads the four state format only. Severity: error.",
     },
     CodeInfo {
         code: WAV0141,
         summary: "limit of the reader exceeded",
-        explanation: "A fixed limit of the reader is exceeded: scopes nested deeper than 256, a variable of more than 1048576 bits, variables of more than 268435456 bits in all, a word longer than the read window of 1 MiB, or a header of more than 2^32 identifier codes. The message names the limit and the byte offset. Severity: error.",
+        explanation: "A fixed limit of the reader is exceeded: scopes nested deeper than 256, a variable of more than 1048576 bits, variables of more than 268435456 bits in all (aliases count, as a read gives their bits too), a word longer than the read window of 1 MiB, or a header of more than 2^32 identifier codes. The message names the limit and the byte offset. Severity: error.",
     },
     CodeInfo {
         code: WAV0142,
         summary: "resource not available",
-        explanation: "The process could not get a resource it asked for: the memory for the bits of a read or for one block of a sampling, or the threads of the pool. The message gives the size or the reason. Ask for fewer bits or give the process more. Severity: error.",
+        explanation: "The process could not get the memory it asked for: for the bits or the cells of a read, for the blocks of a sampling, or for a block of an FST file (the size comes from the file). The message gives the size. A size that the file states is checked against the limits first, so a file that is not valid is `WAV0148`. Ask for fewer bits or give the process more. Severity: error.",
     },
     CodeInfo {
         code: WAV0143,
@@ -328,12 +332,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0147,
         summary: "FST feature not supported",
-        explanation: "The FST file uses a part of the format that the reader does not read: a file in a gzip wrapper, or a gzip header with flags. The message names it. Write the file without it. Severity: error.",
+        explanation: "The FST file uses a part of the format that the reader does not read: a file in a gzip wrapper, a gzip header with flags, or a variable of the port type (extended VCD, as `WAV0140`). The message names it. Write the file without it. Severity: error.",
     },
     CodeInfo {
         code: WAV0148,
         summary: "FST limit exceeded",
-        explanation: "A size of an FST file is more than the file can hold or more than the reader accepts: a count of signals, time steps or blackouts larger than the bytes that carry it, scopes nested deeper than 256, a variable of more than 1048576 bits, variables of more than 268435456 bits in all, or memory for a block that is not available. The reader checks every size before it allocates. The message names the limit. Severity: error.",
+        explanation: "A size of an FST file is more than the file can hold or more than the reader accepts: a count of signals, time steps or blackouts larger than the bytes that carry it, scopes nested deeper than 256, a variable of more than 1048576 bits, variables of more than 268435456 bits in all (aliases count), or an LZ4 block that states more than 1 GiB of output. The reader checks every size before it allocates. The message names the limit. Severity: error.",
     },
     CodeInfo {
         code: WAV0149,
@@ -343,6 +347,16 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0150,
         summary: "clock gets its first value at the level of an edge",
-        explanation: "The clock of a sampling gets a value from no value, at its first value or at the first one after the dump was off, and the value is the level an edge of the chosen kind goes to (1 for rising, 0 for falling, either for both). It is no edge, because the level before it is not known, so the first cycle may be missing. The message gives how many times. Severity: warning.",
+        explanation: "The clock of a sampling gets a value from no value inside the window, after the first time of the file or at the first one after the dump was off, and the value is the level an edge of the chosen kind goes to (1 for rising, 0 for falling, either for both). It is no edge, because the level before it is not known, so the first cycle may be missing. A first value at the first time of the file is the initial level and is not counted. The message gives how many times. Severity: warning.",
+    },
+    CodeInfo {
+        code: WAV0151,
+        summary: "FST time zero not 0",
+        explanation: "The header of an FST file has a time zero other than 0. The times of the file are ticks from the start of the trace, and the reader does not add the offset, so a window and the times of a result are in those ticks. The message gives the offset. Severity: note.",
+    },
+    CodeInfo {
+        code: WAV0152,
+        summary: "sampling window begins after the end of the file",
+        explanation: "The begin of the window of a sampling is after the last time of the trace, so no edge is sampled and the result has no cycles. The message gives both times. Severity: warning.",
     },
 ];

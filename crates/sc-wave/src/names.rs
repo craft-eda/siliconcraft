@@ -51,6 +51,37 @@ pub(crate) fn split_bus_bit(name: &str) -> Option<(&str, u32)> {
     Some((&head[..open], index))
 }
 
+/// A variable name without its trailing index and the index, when the index is `[i]` or
+/// `[msb:lsb]` of the width of the variable. An escaped identifier (a leading `\`) keeps its
+/// brackets as part of the name.
+pub(crate) fn split_index(name: &str, width: u32) -> (&str, Option<(i64, i64)>) {
+    if name.starts_with('\\') {
+        return (name, None);
+    }
+    let Some(head) = name.strip_suffix(']') else {
+        return (name, None);
+    };
+    let Some(open) = head.rfind('[') else {
+        return (name, None);
+    };
+    let inner = &head[open + 1..];
+    let parsed = match inner.split_once(':') {
+        Some((a, b)) => a.parse::<i64>().ok().zip(b.parse::<i64>().ok()),
+        None => inner.parse::<i64>().ok().map(|a| (a, a)),
+    };
+    match parsed {
+        Some((msb, lsb)) if u64::from(width) == msb.abs_diff(lsb).saturating_add(1) => {
+            let base = head[..open].trim_end_matches(' ');
+            if base.is_empty() {
+                (name, None)
+            } else {
+                (base, Some((msb, lsb)))
+            }
+        }
+        _ => (name, None),
+    }
+}
+
 /// The bus bit at the end of the variable name `name` as the file spells it (with the leading
 /// `\` of an escaped identifier). The base is in the spelling of the normalised form.
 #[must_use]
@@ -98,5 +129,18 @@ mod tests {
         assert_eq!(split_bus_bit("a[4294967296]"), None);
         assert_eq!(split_bus_bit("a[4294967295]"), Some(("a", u32::MAX)));
         assert_eq!(split_bus_bit("[3]"), Some(("", 3)));
+    }
+
+    #[test]
+    fn an_index_is_split_off_when_it_matches_the_width() {
+        assert_eq!(split_index("cnt[3:0]", 4), ("cnt", Some((3, 0))));
+        assert_eq!(split_index("cnt [0:3]", 4), ("cnt", Some((0, 3))));
+        assert_eq!(split_index("q[5]", 1), ("q", Some((5, 5))));
+        // The width does not match, the name is an escaped identifier, or no name is left.
+        assert_eq!(split_index("cnt[3:0]", 8), ("cnt[3:0]", None));
+        assert_eq!(split_index("\\q[5]", 1), ("\\q[5]", None));
+        assert_eq!(split_index("[5]", 1), ("[5]", None));
+        assert_eq!(split_index("mem[3][0]", 1), ("mem[3]", Some((0, 0))));
+        assert_eq!(split_index("a[x]", 1), ("a[x]", None));
     }
 }

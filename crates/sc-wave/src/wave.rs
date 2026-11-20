@@ -21,6 +21,8 @@ use crate::vcd::header::{self, Sig};
 use crate::vcd::ids::IdTable;
 use crate::vcd::lex::{LexError, Windows, is_space};
 
+/// How many lines that start a time stamp the scan of the end of a VCD tries.
+const TAIL_TRIES: usize = 8;
 /// How many names a message of a summary diagnostic lists.
 const NAMES_IN_MESSAGE: usize = 3;
 
@@ -63,15 +65,15 @@ impl Timescale {
     }
 }
 
-/// A scope of the hierarchy.
+/// A scope of the hierarchy: its name and its parent, never its path. The memory of the
+/// scopes is the bytes of their names, so it does not grow with depth times scopes; a path is
+/// built when it is asked for.
 #[derive(Clone, Debug)]
 pub(crate) struct ScopeInfo {
     /// The name as the file spells it.
     pub(crate) name: String,
-    /// The path in file form (`a.b.c`).
-    pub(crate) file: String,
-    /// The path in normalised form (`a/b/c`).
-    pub(crate) norm: String,
+    /// The index of the parent scope, or [`ROOT`].
+    pub(crate) parent: u32,
 }
 
 /// A variable of the hierarchy: one declaration of the file.
@@ -175,6 +177,8 @@ pub struct Wave {
     vars: Vec<Var>,
     timescale: Option<Timescale>,
     pub(crate) file_end: Option<u64>,
+    /// The first time of the file.
+    start: u64,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -278,6 +282,7 @@ impl Wave {
             .map_err(|e| Diagnostic::new(WAV0101, format!("cannot read {}: {e}", src.name())))?;
         let mut diagnostics = p.notes;
         let (file_end, cut) = tail_scan(&src, &p.ids, &p.sigs, p.body_offset, len)?;
+        let start = first_stamp(&src, p.body_offset, len)?;
         if file_end.is_none() {
             diagnostics.push(Diagnostic::new(
                 WAV0119,
@@ -306,6 +311,7 @@ impl Wave {
             vars: p.vars,
             timescale: p.timescale,
             file_end,
+            start,
             diagnostics,
         };
         let all: Vec<usize> = (0..wave.vars.len()).collect();
@@ -322,12 +328,13 @@ impl Wave {
             src,
             path,
             vcd: None,
-            fst: Some(o.meta),
+            fst: Some(o.meta.clone()),
             format: Format::Fst,
             scopes: o.scopes,
             vars: o.vars,
             timescale: o.timescale,
             file_end,
+            start: o.meta.header().start_time,
             diagnostics: o.notes,
         };
         let all: Vec<usize> = (0..wave.vars.len()).collect();
@@ -382,6 +389,13 @@ impl Wave {
         self.file_end
     }
 
+    /// The first time of the file in ticks: the first time stamp of a VCD (0 when it has none),
+    /// the start time of an FST. A first value of a clock there is its initial level.
+    #[must_use]
+    pub fn start_time(&self) -> u64 {
+        self.start
+    }
+
     /// The variables in the order of the file.
     #[must_use]
     pub fn vars(&self) -> &[Var] {
@@ -395,28 +409,53 @@ impl Wave {
         &self.diagnostics
     }
 
+    /// Writes the path of scope `s` (or nothing for [`ROOT`]) into `file` (`a.b.c`, the names
+    /// as the file spells them) and `norm` (`a/b/c`, normalised). Both are cleared first.
+    pub(crate) fn scope_paths(&self, s: u32, file: &mut String, norm: &mut String) {
+        file.clear();
+        norm.clear();
+        let mut chain = [0u32; crate::vcd::header::MAX_SCOPE_DEPTH];
+        let mut depth = 0;
+        let mut at = s;
+        while at != ROOT && depth < chain.len() {
+            chain[depth] = at;
+            depth += 1;
+            at = self.scopes[at as usize].parent;
+        }
+        for &i in chain[..depth].iter().rev() {
+            let name = &self.scopes[i as usize].name;
+            if !file.is_empty() {
+                file.push('.');
+            }
+            file.push_str(name);
+            push_segment(norm, name);
+        }
+    }
+
     /// The scope path of variable `v` in file form (`a.b`), empty for a variable outside any
     /// scope.
     #[must_use]
-    pub fn scope_file_path(&self, v: usize) -> &str {
-        match self.vars[v].scope {
-            ROOT => "",
-            s => &self.scopes[s as usize].file,
-        }
+    pub fn scope_file_path(&self, v: usize) -> String {
+        let (mut file, mut norm) = (String::new(), String::new());
+        self.scope_paths(self.vars[v].scope, &mut file, &mut norm);
+        file
     }
 
     /// The scope path of variable `v` in normalised form (`a/b`).
     #[must_use]
-    pub fn scope_normalised_path(&self, v: usize) -> &str {
-        match self.vars[v].scope {
-            ROOT => "",
-            s => &self.scopes[s as usize].norm,
-        }
+    pub fn scope_normalised_path(&self, v: usize) -> String {
+        let (mut file, mut norm) = (String::new(), String::new());
+        self.scope_paths(self.vars[v].scope, &mut file, &mut norm);
+        norm
     }
 
-    /// The names of all scopes in normalised form, in the order of the file.
-    pub fn scope_names(&self) -> impl Iterator<Item = &str> {
-        self.scopes.iter().map(|s| s.norm.as_str())
+    /// The paths of all scopes in normalised form, in the order of the file.
+    pub fn scope_names(&self) -> impl Iterator<Item = String> + '_ {
+        let (mut file, mut norm) = (String::new(), String::new());
+        (0..self.scopes.len()).map(move |i| {
+            self.scope_paths(u32::try_from(i).unwrap_or(ROOT), &mut file, &mut norm);
+            norm.clone()
+        })
     }
 
     /// The variables in the scope `path` (normalised form, `/` between names, empty for the
@@ -430,7 +469,18 @@ impl Wave {
             return Ok((0..self.vars.len()).collect());
         }
         let prefix = format!("{path}/");
-        if !self.scopes.iter().any(|s| s.norm == path) {
+        let (mut file, mut norm) = (String::new(), String::new());
+        let inside: Vec<bool> = (0..self.scopes.len())
+            .map(|i| {
+                self.scope_paths(u32::try_from(i).unwrap_or(ROOT), &mut file, &mut norm);
+                norm == path || norm.starts_with(&prefix)
+            })
+            .collect();
+        let found = (0..self.scopes.len()).any(|i| {
+            self.scope_paths(u32::try_from(i).unwrap_or(ROOT), &mut file, &mut norm);
+            norm == path
+        });
+        if !found {
             return Err(Diagnostic::new(
                 crate::codes::WAV0117,
                 format!("no scope `{path}` in {}", self.path.display()),
@@ -438,8 +488,8 @@ impl Wave {
         }
         Ok((0..self.vars.len())
             .filter(|&v| {
-                let s = self.scope_normalised_path(v);
-                s == path || s.starts_with(&prefix)
+                let s = self.vars[v].scope;
+                s != ROOT && inside[s as usize]
             })
             .collect())
     }
@@ -450,21 +500,22 @@ impl Wave {
     pub fn walk_bits(&self, vars: &[usize], mut f: impl FnMut(&BitEntry<'_>)) {
         let mut file = String::new();
         let mut norm = String::new();
+        let (mut scope_file, mut scope_norm) = (String::new(), String::new());
         for &v in vars {
             let var = &self.vars[v];
             if var.kind != VarKind::Bits {
                 continue;
             }
+            self.scope_paths(var.scope, &mut scope_file, &mut scope_norm);
             for position in 0..var.width {
                 file.clear();
                 norm.clear();
-                let sf = self.scope_file_path(v);
-                if !sf.is_empty() {
-                    file.push_str(sf);
+                if !scope_file.is_empty() {
+                    file.push_str(&scope_file);
                     file.push('.');
                 }
                 file.push_str(&var.name);
-                norm.push_str(self.scope_normalised_path(v));
+                norm.push_str(&scope_norm);
                 push_segment(&mut norm, &var.name);
                 let base_len = norm.len();
                 let (index, escaped, base) = if let Some(i) = var.bit_index(position) {
@@ -620,9 +671,32 @@ pub(crate) fn find_stamp_line(src: &Source, from: u64, to: u64) -> Result<Option
     }
 }
 
+/// The first time stamp of the body of a VCD: the number of the first line that starts a time
+/// stamp, or 0 when there is none.
+fn first_stamp(src: &Source, body_offset: u64, len: u64) -> Result<u64, Diagnostic> {
+    let Some(at) = find_stamp_line(src, body_offset, len)? else {
+        return Ok(0);
+    };
+    let io =
+        |e: std::io::Error| Diagnostic::new(WAV0101, format!("cannot read {}: {e}", src.name()));
+    let mut reader = src.open_at(at + 1).map_err(io)?;
+    let mut digits = Vec::new();
+    let mut byte = [0u8; 1];
+    while digits.len() < 20 && reader.read(&mut byte).map_err(io)? == 1 && byte[0].is_ascii_digit()
+    {
+        digits.push(byte[0]);
+    }
+    Ok(std::str::from_utf8(&digits)
+        .ok()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0))
+}
+
 /// The last time stamp of a VCD and whether the file ends after a value without its code. The
 /// end of the file is scanned from a line that starts a time stamp, in tails of 1 MiB and then
-/// 16 MiB; a file whose last 16 MiB hold no such line has no known end.
+/// 16 MiB; a file whose last 16 MiB hold no such line, or whose scan from every such line (the
+/// first few) has an error, has no known end. A scan that begins inside a `$comment` or at a
+/// code `#n` that is the last word of a line is an error as a rule, and the next line is tried.
 fn tail_scan(
     src: &Source,
     ids: &IdTable,
@@ -632,17 +706,26 @@ fn tail_scan(
 ) -> Result<(Option<u64>, bool), Diagnostic> {
     for size in [1u64 << 20, 16 << 20] {
         let from = len.saturating_sub(size);
-        let start = if from <= body_offset {
-            body_offset
-        } else {
-            match find_stamp_line(src, from, len)? {
-                Some(s) => s,
-                None => continue,
+        if from <= body_offset {
+            let info = body::scan(src, ids, sigs, body_offset, len, true, &mut NullSink)?;
+            return Ok((
+                info.errors.is_empty().then_some(info.max_stamp).flatten(),
+                info.cut_value,
+            ));
+        }
+        let mut at = from;
+        for _ in 0..TAIL_TRIES {
+            let Some(start) = find_stamp_line(src, at, len)? else {
+                break;
+            };
+            let info = body::scan(src, ids, sigs, start, len, true, &mut NullSink)?;
+            if info.errors.is_empty() {
+                if info.max_stamp.is_some() {
+                    return Ok((info.max_stamp, info.cut_value));
+                }
+                break;
             }
-        };
-        let info = body::scan(src, ids, sigs, start, len, true, &mut NullSink)?;
-        if info.max_stamp.is_some() || from <= body_offset {
-            return Ok((info.max_stamp, info.cut_value));
+            at = start + 1;
         }
     }
     Ok((None, false))

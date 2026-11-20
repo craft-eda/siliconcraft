@@ -107,7 +107,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "identifier");
     Supported("var command", "the index after the name; the bits are numbered from it when it has the width of the variable";
         "bit select index", "msb and lsb index");
-    Supported("var command", "two variables with one code are aliases of one signal";
+    Supported("var command", "an index in the word of the name (`cnt[3:0]`) is split off like the index field when it has the width of the variable (a note WAV0112 when the width does not match)";
+        "index joined to the name");
+    Supported("var command", "two variables with one code are aliases of one signal; their bits count against the limit of 268435456 like those of any variable (WAV0141)";
         "alias");
     Error("var command", "aliases of another size or kind are WAV0143";
         "alias of another size or kind");
@@ -123,6 +125,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "nesting above 256");
     Error("upscope command", "a `$upscope` with no open scope is WAV0128";
         "without an open scope");
+    Supported("scope command", "a scope still open at `$enddefinitions` is accepted: the variables after it stay in it";
+        "scope open at $enddefinitions");
     Supported("timescale command", "the number before the unit";
         "1", "10", "100");
     Supported("timescale command", "the unit";
@@ -138,10 +142,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("timescale command", "`10ps` in one word is read as `10 ps`";
         "number and unit in one word");
     Error("extended VCD", "extended VCD is not read (WAV0140)";
-        "$dumpports", "$dumpportsoff", "$dumpportson", "$dumpportsall", "$vcdclose", "port value");
+        "$dumpports", "$dumpportsoff", "$dumpportson", "$dumpportsall", "$vcdclose", "port value", "$var port");
     Supported("lexical", "words are separated by space, tab, line feed, carriage return, vertical tab and form feed";
         "white space");
-    Supported("lexical", "a name that is not UTF-8 is read with replacement characters";
+    Error("lexical", "a name of a `$var` (WAV0126) or a `$scope` (WAV0128) that is not UTF-8 is an error, never read as another name";
         "name that is not UTF-8");
     Error("lexical", "a word longer than the read window of 1 MiB is WAV0141";
         "word longer than the read window");

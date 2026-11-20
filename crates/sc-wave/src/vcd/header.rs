@@ -11,9 +11,8 @@ use super::ids::{Full, IdTable};
 use super::lex::{LexError, Windows, Words};
 use crate::codes::{
     WAV0101, WAV0106, WAV0107, WAV0126, WAV0127, WAV0128, WAV0129, WAV0130, WAV0131, WAV0132,
-    WAV0133, WAV0141, WAV0143, WAV0144,
+    WAV0133, WAV0140, WAV0141, WAV0143, WAV0144,
 };
-use crate::names::push_segment;
 use crate::wave::{ROOT, ScopeInfo, Timescale, Var, VarKind};
 
 /// The most errors of a file that are listed.
@@ -182,7 +181,7 @@ impl Reader<'_> {
                 }
                 _ if word.starts_with(b"$dumpports") || word == b"$vcdclose" => {
                     self.error(Diagnostic::new(
-                        crate::codes::WAV0140,
+                        WAV0140,
                         format!("extended VCD command `{w}` at byte {at}"),
                     ));
                     self.cmd = Some(cmd);
@@ -363,17 +362,14 @@ impl Reader<'_> {
             self.halted = true;
             return;
         }
-        let name = String::from_utf8_lossy(&self.args[1]).into_owned();
-        let parent = self.stack.last().copied();
-        let (mut file, mut norm) = parent.map_or((String::new(), String::new()), |p| {
-            let p = &self.scopes[p as usize];
-            (p.file.clone(), p.norm.clone())
-        });
-        if !file.is_empty() {
-            file.push('.');
-        }
-        file.push_str(&name);
-        push_segment(&mut norm, &name);
+        let Ok(name) = String::from_utf8(self.args[1].clone()) else {
+            bad(
+                self,
+                "has a name that is not UTF-8 text, which is not read as another name".to_owned(),
+            );
+            return;
+        };
+        let parent = self.stack.last().copied().unwrap_or(ROOT);
         let Ok(idx) = u32::try_from(self.scopes.len()) else {
             self.error(Diagnostic::new(
                 WAV0141,
@@ -382,7 +378,7 @@ impl Reader<'_> {
             self.halted = true;
             return;
         };
-        self.scopes.push(ScopeInfo { name, file, norm });
+        self.scopes.push(ScopeInfo { name, parent });
         self.stack.push(idx);
     }
 
@@ -409,6 +405,13 @@ impl Reader<'_> {
             return;
         }
         let ty = String::from_utf8_lossy(&self.args[0]).into_owned();
+        if ty == "port" {
+            self.error(Diagnostic::new(
+                WAV0140,
+                format!("extended VCD variable `$var port` at byte {at} of {path}"),
+            ));
+            return;
+        }
         let Some((kind, later)) = var_kind(&ty) else {
             self.error(Diagnostic::new(
                 WAV0127,
@@ -452,7 +455,13 @@ impl Reader<'_> {
             );
             return;
         }
-        let name = String::from_utf8_lossy(&self.args[3]).into_owned();
+        let Ok(name) = String::from_utf8(self.args[3].clone()) else {
+            bad(
+                self,
+                "has a name that is not UTF-8 text, which is not read as another name".to_owned(),
+            );
+            return;
+        };
         let mut range = None;
         if n == 5 {
             let idx = String::from_utf8_lossy(&self.args[4]).into_owned();
@@ -465,6 +474,19 @@ impl Reader<'_> {
             };
             range = Some(r);
         }
+        // An index joined to the name (`cnt[3:0]`) is split off like the index field and like
+        // the name of an FST.
+        let name = if n == 4 && kind == VarKind::Bits {
+            match crate::names::split_index(&name, size) {
+                (base, Some(r)) => {
+                    range = Some(r);
+                    base.to_owned()
+                }
+                _ => name,
+            }
+        } else {
+            name
+        };
         let sig = Sig { kind, size };
         let (sref, new) = match self.ids.insert(&id) {
             Ok(r) => r,
@@ -485,18 +507,19 @@ impl Reader<'_> {
                 return;
             }
         };
+        // Every variable counts, an alias too: a read gives its bits for each of them.
+        self.total_bits += u64::from(size);
+        if self.total_bits > MAX_TOTAL_BITS {
+            self.error(Diagnostic::new(
+                WAV0141,
+                format!(
+                    "the variables of {path} have more than {MAX_TOTAL_BITS} bits in all, aliases included (at byte {at})"
+                ),
+            ));
+            self.halted = true;
+            return;
+        }
         if new {
-            self.total_bits += u64::from(size);
-            if self.total_bits > MAX_TOTAL_BITS {
-                self.error(Diagnostic::new(
-                    WAV0141,
-                    format!(
-                        "the variables of {path} have more than {MAX_TOTAL_BITS} bits in all (at byte {at})"
-                    ),
-                ));
-                self.halted = true;
-                return;
-            }
             self.sigs.push(sig);
         } else if self.sigs[sref as usize] != sig {
             let other = self.sigs[sref as usize];

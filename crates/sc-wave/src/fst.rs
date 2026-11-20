@@ -12,9 +12,10 @@ use fst_reader::{FstFilter, FstHierarchyEntry, FstMeta, FstSignalValue, FstVarKi
 use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
-    WAV0101, WAV0103, WAV0104, WAV0107, WAV0123, WAV0130, WAV0146, WAV0147, WAV0148, WAV0149,
+    WAV0101, WAV0103, WAV0104, WAV0107, WAV0123, WAV0130, WAV0142, WAV0146, WAV0147, WAV0148,
+    WAV0149, WAV0151,
 };
-use crate::names::push_segment;
+use crate::names::split_index;
 use crate::stream::{Ev, Flow, PassOut};
 use crate::vcd::Source;
 use crate::vcd::header::{MAX_SCOPE_DEPTH, MAX_TOTAL_BITS, MAX_VAR_WIDTH};
@@ -41,6 +42,7 @@ pub(crate) fn error(e: &ReaderError, stage: Stage, name: &str) -> Diagnostic {
     let code: Code = match (e, stage) {
         (ReaderError::Io(_), _) => WAV0146,
         (ReaderError::Limit(_), _) => WAV0148,
+        (ReaderError::NoMemory(_), _) => WAV0142,
         (ReaderError::Unsupported(_), _) => WAV0147,
         (ReaderError::Corrupt(_), Stage::Header) => WAV0103,
         (ReaderError::Corrupt(_), Stage::Values) => WAV0104,
@@ -83,37 +85,6 @@ fn timescale(exponent: i8, notes: &mut Vec<Diagnostic>) -> Option<Timescale> {
     })
 }
 
-/// A variable name without its trailing index and the index, when the index is `[i]` or
-/// `[msb:lsb]` of the width of the variable. An escaped identifier (a leading `\`) keeps its
-/// brackets as part of the name.
-fn split_index(name: &str, width: u32) -> (&str, Option<(i64, i64)>) {
-    if name.starts_with('\\') {
-        return (name, None);
-    }
-    let Some(head) = name.strip_suffix(']') else {
-        return (name, None);
-    };
-    let Some(open) = head.rfind('[') else {
-        return (name, None);
-    };
-    let inner = &head[open + 1..];
-    let parsed = match inner.split_once(':') {
-        Some((a, b)) => a.parse::<i64>().ok().zip(b.parse::<i64>().ok()),
-        None => inner.parse::<i64>().ok().map(|a| (a, a)),
-    };
-    match parsed {
-        Some((msb, lsb)) if u64::from(width) == msb.abs_diff(lsb).saturating_add(1) => {
-            let base = head[..open].trim_end_matches(' ');
-            if base.is_empty() {
-                (name, None)
-            } else {
-                (base, Some((msb, lsb)))
-            }
-        }
-        _ => (name, None),
-    }
-}
-
 /// Opens `src` as an FST: reads the header blocks and the hierarchy.
 #[allow(clippy::too_many_lines, reason = "one walk over the hierarchy")]
 pub(crate) fn open(src: &Source) -> Result<Opened, Diagnostic> {
@@ -122,6 +93,15 @@ pub(crate) fn open(src: &Source) -> Result<Opened, Diagnostic> {
     let meta = FstMeta::read(&mut input).map_err(|e| error(&e, Stage::Header, &name))?;
     let mut notes = Vec::new();
     let timescale = timescale(meta.header().timescale_exponent, &mut notes);
+    if meta.header().time_zero != 0 {
+        notes.push(Diagnostic::new(
+            WAV0151,
+            format!(
+                "the header of {name} has the time zero {}: the times are not shifted by it",
+                meta.header().time_zero
+            ),
+        ));
+    }
     let mut scopes: Vec<ScopeInfo> = Vec::new();
     let mut vars: Vec<Var> = Vec::new();
     let mut stack: Vec<u32> = Vec::new();
@@ -135,24 +115,11 @@ pub(crate) fn open(src: &Source) -> Result<Opened, Diagnostic> {
                         "scopes nested deeper than {MAX_SCOPE_DEPTH}"
                     )));
                 }
-                let (mut file_path, mut norm) = match stack.last() {
-                    Some(&p) => {
-                        let p = &scopes[p as usize];
-                        (p.file.clone(), p.norm.clone())
-                    }
-                    None => (String::new(), String::new()),
-                };
-                if !file_path.is_empty() {
-                    file_path.push('.');
-                }
-                file_path.push_str(&name);
-                push_segment(&mut norm, &name);
                 let idx = u32::try_from(scopes.len())
                     .map_err(|_| ReaderError::Limit("more than 2^32 scopes".to_owned()))?;
                 scopes.push(ScopeInfo {
                     name,
-                    file: file_path,
-                    norm,
+                    parent: stack.last().copied().unwrap_or(ROOT),
                 });
                 stack.push(idx);
             }
@@ -168,26 +135,30 @@ pub(crate) fn open(src: &Source) -> Result<Opened, Diagnostic> {
                 name,
                 length,
                 signal,
-                is_alias,
+                ..
             } => {
                 let (vkind, width) = match kind {
                     FstVarKind::Bits => (VarKind::Bits, length),
                     FstVarKind::Real => (VarKind::Real, 0),
                     FstVarKind::Text => (VarKind::Text, 0),
                     FstVarKind::Event => (VarKind::Event, 0),
+                    FstVarKind::Port => {
+                        return Err(ReaderError::Unsupported(format!(
+                            "variable `{name}` is of the port type (extended VCD)"
+                        )));
+                    }
                 };
                 if u64::from(width) > MAX_VAR_WIDTH {
                     return Err(ReaderError::Limit(format!(
                         "variable `{name}` has {width} bits, the limit is {MAX_VAR_WIDTH}"
                     )));
                 }
-                if !is_alias {
-                    total_bits += u64::from(width);
-                    if total_bits > MAX_TOTAL_BITS {
-                        return Err(ReaderError::Limit(format!(
-                            "the variables have more than {MAX_TOTAL_BITS} bits in all"
-                        )));
-                    }
+                // Every variable counts, an alias too: a read gives its bits for each of them.
+                total_bits += u64::from(width);
+                if total_bits > MAX_TOTAL_BITS {
+                    return Err(ReaderError::Limit(format!(
+                        "the variables have more than {MAX_TOTAL_BITS} bits in all, aliases included"
+                    )));
                 }
                 if vkind == VarKind::Bits && meta.signal_bits(signal) != Some(width) {
                     return Err(ReaderError::Corrupt(format!(
@@ -391,6 +362,12 @@ mod tests {
                 "a count in t.fst",
             ),
             (
+                ReaderError::NoMemory("a block".to_owned()),
+                Stage::Values,
+                "WAV0142",
+                "a block in t.fst",
+            ),
+            (
                 ReaderError::Unsupported("a wrapper".to_owned()),
                 Stage::Header,
                 "WAV0147",
@@ -435,18 +412,5 @@ mod tests {
         assert_eq!(t(-22, &mut notes), None);
         let codes: Vec<&str> = notes.iter().map(|n| n.code().as_str()).collect();
         assert_eq!(codes, ["WAV0130", "WAV0107"]);
-    }
-
-    #[test]
-    fn an_index_is_split_off_when_it_matches_the_width() {
-        assert_eq!(split_index("cnt[3:0]", 4), ("cnt", Some((3, 0))));
-        assert_eq!(split_index("cnt [0:3]", 4), ("cnt", Some((0, 3))));
-        assert_eq!(split_index("q[5]", 1), ("q", Some((5, 5))));
-        // The width does not match, the name is an escaped identifier, or no name is left.
-        assert_eq!(split_index("cnt[3:0]", 8), ("cnt[3:0]", None));
-        assert_eq!(split_index("\\q[5]", 1), ("\\q[5]", None));
-        assert_eq!(split_index("[5]", 1), ("[5]", None));
-        assert_eq!(split_index("mem[3][0]", 1), ("mem[3]", Some((0, 0))));
-        assert_eq!(split_index("a[x]", 1), ("a[x]", None));
     }
 }

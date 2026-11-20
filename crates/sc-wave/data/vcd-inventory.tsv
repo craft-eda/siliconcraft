@@ -5,20 +5,20 @@
 # reference: the clause. The repository does not hold the text of IEEE Std 1364-2005, so every clause number is from the published structure of clause 18 and is not checked against the text, and no page is given.
 # note: empty.
 name	context	version	reference	note
-$comment	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
-$date	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
-$version	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
+$comment	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
+$date	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
+$version	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
 $enddefinitions	declaration	ieee1364-2005	cl. 18.2.1 (unverified)	
 $scope	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
 $upscope	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
 $timescale	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
 $var	declaration	ieee1364-2005	cl. 18.2.3 (unverified)	
 time stamp #t	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
-$comment	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
-$dumpvars	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
-$dumpall	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
-$dumpon	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
-$dumpoff	simulation	ieee1364-2005	cl. 18.2.1 (unverified)	
+$comment	simulation	ieee1364-2005	cl. 18.2.3 (unverified)	
+$dumpvars	simulation	ieee1364-2005	cl. 18.2.3 (unverified)	
+$dumpall	simulation	ieee1364-2005	cl. 18.2.3 (unverified)	
+$dumpon	simulation	ieee1364-2005	cl. 18.2.3 (unverified)	
+$dumpoff	simulation	ieee1364-2005	cl. 18.2.3 (unverified)	
 value change before the first time stamp	simulation	extra	a file whose first value precedes `#0`; the grammar allows the order and gives no time	
 time stamp that is no unsigned decimal integer	simulation	extra	a real number or text after `#`; clause 18 has decimal numbers only	
 time stamp below an earlier one	simulation	extra	order of the time stamps; the changes have no order without it	
@@ -32,7 +32,7 @@ x	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)
 X	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
 z	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
 Z	scalar value	ieee1364-2005	cl. 18.2.2 (unverified)	
-scalar value for a vector variable	scalar value	extra	clause 18 extends short values; read the same for a scalar	
+scalar value for a vector variable	scalar value	extra	clause 18 shows a scalar value for a one bit variable only and extends a short vector value; a scalar for a vector variable is read as a short vector value	
 word that is no value change	scalar value	extra	a word outside the grammar of the body	
 value without identifier code	scalar value	extra	a value with no code	
 b	vector value	ieee1364-2005	cl. 18.2.2 (unverified)	
@@ -81,6 +81,7 @@ identifier code with a character outside ! to ~	var command	extra	a code outside
 identifier	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
 bit select index	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
 msb and lsb index	var command	ieee1364-2005	cl. 18.2.3 (unverified)	
+index joined to the name	var command	extra	some writers put the index in the word of the name, `cnt[3:0]`	
 alias	var command	extra	clause 18 gives one code to every variable that shares a value	
 alias of another size or kind	var command	extra	one code with two meanings	
 field count	var command	extra	a declaration that does not fit the grammar	
@@ -98,6 +99,7 @@ program	scope command	extra	types that SystemVerilog dumps use and clause 18 doe
 other type word	scope command	extra	a type outside both lists	
 nesting above 256	scope command	extra	a limit of the reader	
 without an open scope	upscope command	extra	unbalanced scopes	
+scope open at $enddefinitions	scope command	extra	the grammar does not say what a scope left open means; its variables stay in it	
 1	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
 10	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
 100	timescale command	ieee1364-2005	cl. 18.2.3 (unverified)	
@@ -118,8 +120,9 @@ $dumpportson	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)
 $dumpportsall	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
 $vcdclose	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
 port value	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
+$var port	extended VCD	ieee1364-2005	cl. 18.3 and 18.4 (unverified)	
 white space	lexical	ieee1364-2005	cl. 18.2.1 (unverified)	
-name that is not UTF-8	lexical	extra	names are strings; a file that is not UTF-8 is read as it is	
+name that is not UTF-8	lexical	extra	names are text; a name that is not UTF-8 is an error and is never replaced by another name	
 word longer than the read window	lexical	extra	a limit of the reader	
 more than 16 errors	lexical	extra	a limit of the reader	
 text outside a command in the header	lexical	extra	clause 18 has commands only in the header	
