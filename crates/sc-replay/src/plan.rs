@@ -588,6 +588,9 @@ pub struct Plan {
     /// The slot of the row that is 1 in every cycle but the first of the run: the change of a
     /// clock pin.
     pub tick: u32,
+    /// The slot of the tick row of each net by position (1 in each cycle the net pulses), [`NONE`]
+    /// for a net that carries no pulse.
+    pub pulse_slot: Vec<u32>,
     /// The nets that carry a pulse (the clock port and what buffers and clock gates carry).
     pub pulse_nets: u64,
     /// The clock gates whose gated clock has a pulse row.
@@ -1166,34 +1169,37 @@ impl Plan {
             }
             let pins = nl.pins(k);
             let c = cell(k);
+            // The class of the part is the lowest class of the values it cannot read, so it
+            // does not depend on the order in which the part names them.
+            let mut worst = 0_u8;
             for v in &part.dag.vars {
-                match *v {
-                    Var::Pin(p) => {
-                        if !known(pins[usize::from(p)]) {
-                            return 3;
-                        }
-                    }
+                let st = match *v {
+                    Var::Pin(p) => u8::from(!known(pins[usize::from(p)])) * 3,
                     Var::State => {
                         let ok = match c.kind {
                             Kind::Flop => state(k) != NONE,
                             _ => gates.binary_search(&k32(k)).is_ok(),
                         };
-                        if !ok {
-                            return if c.kind == Kind::Flop { 1 } else { 2 };
+                        match (ok, c.kind == Kind::Flop) {
+                            (true, _) => 0,
+                            (false, true) => 1,
+                            (false, false) => 2,
                         }
                     }
                     Var::Tick(p) => {
                         let n = pins[usize::from(p)];
                         if n == NONE {
-                            return 5;
-                        }
-                        if !is_pulse(n) {
-                            return 4;
+                            5
+                        } else {
+                            u8::from(!is_pulse(n)) * 4
                         }
                     }
+                };
+                if st != 0 && (worst == 0 || st < worst) {
+                    worst = st;
                 }
             }
-            0
+            worst
         };
         let pstat = csr_by_rows(
             n_inst,
@@ -1508,6 +1514,14 @@ impl Plan {
             map_range(n_in, |j| (slot_of[inputs_id[j].0 as usize], inputs_id[j].1));
         // The counted instances: their parts, the rows of the variables of their programs and
         // their counters.
+        let pulse_slot: Vec<u32> = map_range(n_nets, |n| {
+            let id = tick_node(k32(n));
+            if is_pulse(k32(n)) && id != NONE {
+                slot_of[id as usize]
+            } else {
+                NONE
+            }
+        });
         let zero = slot_of[0];
         let slots = csr_by_rows(
             n_c,
@@ -1629,6 +1643,7 @@ impl Plan {
             programs,
             keys,
             tick: slot_of[1],
+            pulse_slot,
             pulse_nets,
             gates: gates.len() as u64,
             sizes,

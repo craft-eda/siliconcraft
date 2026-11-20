@@ -116,7 +116,8 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
     )
     .unwrap();
     assert_eq!(out["annotation"]["kind"], "replay");
-    assert_eq!(out["annotation"]["nets"], 11);
+    // The 11 simulated nets and the clock port net, which takes the period of the trace.
+    assert_eq!(out["annotation"]["nets"], 12);
     assert!(out["activity_share"]["simulated"].as_f64().unwrap() > 0.5);
     // `a` toggles 4 times in 60 ns and is 1 in 3 of 6 cycles; `n1` is its complement.
     let text = std::fs::read_to_string(&nets).unwrap();
@@ -128,6 +129,9 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
+    // The clock has a period of 10 ns in the trace: 2 toggles per period.
+    let clk = line("clk");
+    assert!((clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12, "{clk:?}");
     for (n, ones) in [("a", 3.0), ("n1", 3.0), ("n2", 3.0)] {
         let l = line(n);
         assert!(
@@ -140,7 +144,8 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
         );
         assert_eq!(l[3], "simulated");
     }
-    assert_eq!(line("clk")[3], "clock");
+    // Its density is the replay's, so the source says so.
+    assert_eq!(clk[3], "simulated");
     // The power of the inverter `u1` from the replay equals the power from the same densities
     // and probabilities given by hand: switching is 0.5 C V^2 D, so it is in proportion to D.
     let inst = |out: &Value, name: &str| -> Value {
@@ -248,6 +253,43 @@ fn an_annotated_clock_net_with_another_rate_is_the_warning_of_the_replay_source(
         m.starts_with("clock clk: the replay density of its source net is 0.5"),
         "{m}"
     );
+}
+
+/// A trace whose clock has another period than the constraints is a warning that names both
+/// periods, and the clock net of the replay takes the period of the trace, not the constraints'.
+#[test]
+fn a_trace_at_another_period_than_the_constraints_warns_with_both_periods_and_the_clock_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    // The trace clock has a period of 10 ns (see `trace`), the constraints give 1 ns.
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    replay(&reg, &mut ctx, &file).unwrap();
+    let _ = events(&mut ctx);
+    let nets = dir.path().join("nets.tsv");
+    run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    let m = note(&mut ctx, "PWR0103").expect("the clock mismatch of the replay source");
+    assert_eq!(
+        m,
+        "clock clk: the replay density of its source net is 0.2 toggles per ns (a period of 10 \
+         ns in the trace), the constraints give 2 (a period of 1 ns), a ratio of 0.100; the nets \
+         of the clock network take the period of the trace, the slews and the nets with no entry \
+         use the constraints"
+    );
+    // The clock net has the density of the trace, so it shares the time base of the data.
+    let text = std::fs::read_to_string(&nets).unwrap();
+    let clk: Vec<&str> = text
+        .lines()
+        .find(|l| l.split('\t').next() == Some("clk"))
+        .unwrap()
+        .split('\t')
+        .collect();
+    assert!((clk[1].parse::<f64>().unwrap() - 0.2).abs() < 1e-12, "{clk:?}");
 }
 
 #[test]

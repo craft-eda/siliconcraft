@@ -170,6 +170,8 @@ pub struct Replay {
     pub counts: Counts,
     /// The counters of the cells.
     pub counters: Counters,
+    /// The nets of the clock port, sorted (positions in [`Netlist::nets`]).
+    pub clock_nets: Vec<u32>,
     /// The cycles replayed.
     pub cycles: u64,
     /// The words per net of a block.
@@ -554,7 +556,9 @@ fn no_memory(what: &str, bytes: u64, e: &std::collections::TryReserveError) -> D
     reason = "the steps of one replay in the order they happen"
 )]
 pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, Diagnostic> {
-    nl.clock_nets(p.clock)?;
+    let mut clock_nets = nl.clock_nets(p.clock)?;
+    clock_nets.sort_unstable();
+    clock_nets.dedup();
     let tick = tick_fs(wave).ok_or_else(|| {
         Diagnostic::new(
             RPL0008,
@@ -779,6 +783,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         plan,
         counts,
         counters,
+        clock_nets,
         cycles: report.cycles,
         words,
         bound: bound(words),

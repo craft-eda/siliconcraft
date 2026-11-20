@@ -584,10 +584,22 @@ fn propagate_inner(
             continue;
         }
         let duty = duty(&c.name, &c.edges, c.period, &mut diags);
-        clock_act.entry(id.0).or_insert(Activity {
-            density: 2000.0 / c.period,
-            prob: duty,
-            source: ActivitySource::Clock,
+        // A replay measured its clock: the nets of the clock network take the period of the
+        // trace, so that the clock nets and the data densities share one time base.
+        let measured = fixed.get(&n).filter(|a| {
+            a.source == ActivitySource::Simulated && a.density.is_finite() && a.density > 0.0
+        });
+        clock_act.entry(id.0).or_insert(match measured {
+            Some(a) => Activity {
+                density: a.density,
+                prob: duty,
+                source: ActivitySource::Clock,
+            },
+            None => Activity {
+                density: 2000.0 / c.period,
+                prob: duty,
+                source: ActivitySource::Clock,
+            },
         });
         if let Some((_, first)) = clock_src.get(&n) {
             diags.push(Diagnostic::new(
@@ -633,8 +645,19 @@ fn propagate_inner(
         if clock.density > 0.0
             && (a.density - clock.density).abs() > CLOCK_TOLERANCE * clock.density
         {
-            diags.push(Diagnostic::new(
-                crate::annotation::codes(source_kind).clock_mismatch.clone(),
+            let text = if source_kind == crate::annotation::SourceKind::Replay {
+                format!(
+                    "clock {name}: the replay density of its source net is {} toggles per ns (a \
+                     period of {} ns in the trace), the constraints give {} (a period of {} ns), \
+                     a ratio of {:.3}; the nets of the clock network take the period of the \
+                     trace, the slews and the nets with no entry use the constraints",
+                    a.density,
+                    2.0 / a.density,
+                    clock.density,
+                    2.0 / clock.density,
+                    a.density / clock.density
+                )
+            } else {
                 format!(
                     "clock {name}: the {} density of its source net is {} toggles per ns, the \
                      constraints give {} (2 over the period), a ratio of {:.3}; the nets with no \
@@ -643,7 +666,11 @@ fn propagate_inner(
                     a.density,
                     clock.density,
                     a.density / clock.density
-                ),
+                )
+            };
+            diags.push(Diagnostic::new(
+                crate::annotation::codes(source_kind).clock_mismatch.clone(),
+                text,
             ));
         }
     }

@@ -31,8 +31,26 @@ impl Replay {
         let duration = self.duration_ticks();
         let ns = duration * self.tick_fs as f64 / 1e6;
         let cycles = self.cycles as f64;
+        // The clock port nets are no simulated nets: a clock changes twice in a cycle, which a
+        // sample per cycle does not see. They take the period of the trace (two toggles per
+        // period, half of the time at 1), so that the clock nets and the data densities of the
+        // activity share one time base.
+        let clock_density = 2.0 * self.cycles as f64 / ns;
         let rows: Vec<Option<Row>> = sc_kernel::map_range(nl.nets.len(), |n| {
-            let c = self.net(n)?;
+            let Some(c) = self.net(n) else {
+                return u32::try_from(n)
+                    .ok()
+                    .filter(|n| self.clock_nets.binary_search(n).is_ok())
+                    .map(|_| Row {
+                        net: nl.net_name(n),
+                        density: clock_density,
+                        prob: 0.5,
+                        ig: 0.0,
+                        tg: 0.0,
+                        txz: 0.0,
+                        exc: 0.0,
+                    });
+            };
             Some(Row {
                 net: nl.net_name(n),
                 density: c.toggles as f64 / ns,

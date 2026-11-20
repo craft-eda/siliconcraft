@@ -224,7 +224,7 @@ pub struct UnknownOut {
 /// One class of parts of cells that are not counted.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PartClassOut {
-    /// The class: `state`, `pin`, `clock`, `too_large` or `inout`.
+    /// The class: `state`, `latch`, `pin`, `clock`, `no_clock`, `too_large` or `inout`.
     pub class: String,
     /// What the class means.
     pub about: String,
@@ -247,9 +247,19 @@ pub struct CountedOut {
     pub parts: u64,
     /// The parts that are not counted, by class; each takes the probability model.
     pub not_counted: Vec<PartClassOut>,
-    /// The output changes for which more than one related pin changed in the cycle, so the rule
-    /// of the cause chose (`RPL0055`).
+    /// All output changes of the counted parts.
+    pub output_changes: u64,
+    /// The output changes for which more than one pin was decisive in the cycle, so their energy
+    /// was shared equally over those pins (`RPL0055`); `output_changes` is the total they are
+    /// a part of.
     pub multi_changes: CountOut,
+    /// The output changes of sequential cells in a cycle where an asynchronous clear or preset
+    /// held (`RPL0059`): they are no clock events and give no internal power.
+    pub async_changes: CountOut,
+    /// The nets that carry a pulse: the clock port, and what buffers and clock gates carry.
+    pub pulse_nets: u64,
+    /// The clock gates whose output has a pulse, so that the registers behind them are counted.
+    pub pulsed_gates: u64,
     /// The output changes no internal power group applies to (`RPL0056`).
     pub unmatched_changes: CountOut,
 }
@@ -299,10 +309,10 @@ fn counted_out(r: &Replay, nl: &Netlist<'_>) -> CountedOut {
         instances: c.instances,
         leakage_parts: c.leakage_parts,
         pin_parts: c.pin_parts,
-        parts: r.plan.parts.total(),
+        parts: r.plan.counted.total(),
         not_counted: sc_replay::plan::PartClass::ALL
             .iter()
-            .zip(&r.plan.parts.folds)
+            .zip(&r.plan.counted.folds)
             .map(|(k, f)| PartClassOut {
                 class: k.name().to_owned(),
                 about: k.about().to_owned(),
@@ -312,10 +322,17 @@ fn counted_out(r: &Replay, nl: &Netlist<'_>) -> CountedOut {
                 },
             })
             .collect(),
+        output_changes: c.changes,
         multi_changes: CountOut {
             count: c.multi,
             first: names(&c.multi_first),
         },
+        async_changes: CountOut {
+            count: c.asynchronous,
+            first: names(&c.asynchronous_first),
+        },
+        pulse_nets: r.plan.pulse_nets,
+        pulsed_gates: r.plan.gates,
         unmatched_changes: CountOut {
             count: c.unmatched,
             first: names(&c.unmatched_first),
@@ -450,9 +467,19 @@ fn metrics(ctx: &mut Ctx, r: &Replay, o: &ReplayOut) {
     );
     m("replay.counted.pin_parts", o.counted.pin_parts as f64);
     m(
+        "replay.counted.output_changes",
+        o.counted.output_changes as f64,
+    );
+    m(
         "replay.counted.multi_changes",
         o.counted.multi_changes.count as f64,
     );
+    m(
+        "replay.counted.async_changes",
+        o.counted.async_changes.count as f64,
+    );
+    m("replay.pulse_nets", o.counted.pulse_nets as f64);
+    m("replay.pulsed_gates", o.counted.pulsed_gates as f64);
     m(
         "replay.counted.unmatched_changes",
         o.counted.unmatched_changes.count as f64,
@@ -538,6 +565,7 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
             "counted.not_counted[].about",
             "counted.not_counted[].parts.first[]",
             "counted.multi_changes.first[]",
+            "counted.async_changes.first[]",
             "counted.unmatched_changes.first[]",
         ])
         .with_undoable(true)

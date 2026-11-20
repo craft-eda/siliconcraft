@@ -1182,8 +1182,8 @@ fn output_part(
     for (g, a) in pin.internal.iter().enumerate() {
         let gi = u16::try_from(g).unwrap_or(u16::MAX);
         let w = applies(b, when, peers, g);
-        // A sequential cell reads the condition before the edge.
-        let w = if seq && !gate { b.prev(w) } else { w };
+        // A sequential cell (a clock gate too) reads the condition before the edge.
+        let w = if seq { b.prev(w) } else { w };
         let mut targets: Vec<(Option<u16>, Ref)> = Vec::new();
         if a.related.is_empty() {
             targets.push((None, Ref::TRUE));
@@ -1201,7 +1201,7 @@ fn output_part(
         }
         for (r, c) in targets {
             let cw = b.and(c, w);
-            let cw = if seq && !gate { b.and(cw, async_hold.not()) } else { cw };
+            let cw = if seq { b.and(cw, async_hold.not()) } else { cw };
             for (is_rise, e) in [(true, rise), (false, fall)] {
                 let ev = b.and(e, cw);
                 anyev = b.or(anyev, ev);
@@ -1239,7 +1239,7 @@ fn output_part(
         let it = o.item(Item::Multi);
         o.term(multi, it, 1);
     }
-    if seq && !gate && async_hold != Ref::FALSE {
+    if seq && async_hold != Ref::FALSE {
         let a = b.and(toggle, async_hold);
         let it = o.item(Item::Async);
         o.term(a, it, 1);
