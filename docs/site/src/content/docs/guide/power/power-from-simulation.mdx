@@ -41,7 +41,7 @@ The script loads the library, the netlist and the constraints, replays the trace
 # Load the library, the netlist and the constraints.
 lib.load -corner tt -sclib out/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
-io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+io.read_sdc -files crates/sc-app/help/data/rtl.sdc -label constraints
 
 # Replay the trace from its first tick on.
 set replay [power.replay -waveform crates/sc-app/help/data/rtl.vcd \
@@ -87,7 +87,6 @@ The `puts` lines are in the log of the run, next to the steps. This is what the 
 note[APP1316]: simulated share: 73 percent
 ✓ power
 note[PWR0100]: the activity of 20 nets is replayed from the trace crates/sc-app/help/data/rtl.vcd at the scope `top` (simulated); 0 of them are replaced by `activity`; the other nets take propagation from them
-warning[PWR0103]: clock clk: the replay density of its source net is 0.2 toggles per ns (a period of 10 ns in the trace), the constraints give 2 (a period of 1 ns), a ratio of 0.100; the nets of the clock network take the period of the trace, the slews and the nets with no entry use the constraints
 note[PWR0107]: the leakage states and the internal power groups of 17 instances took their counts from the replay: 0.033 nW of leakage and 14073.312 nW of internal power in the first scenario; the other parts take the probability model
 note[APP1316]: total: 18683 nW
 note[APP1316]: leakage: 0.083 nW
@@ -97,7 +96,7 @@ note[APP1316]: leakage from counts: 40 percent
 note[APP1316]: internal from counts: 87 percent
 ```
 
-The example trace is a small handwritten one with only the clock and the input `d`, so the simulated share is 73 percent. The trace has a period of 10 ns and the constraints one of 1 ns, so the period warning shows. A trace of a real testbench holds the registers, and the share is close to 100 percent.
+The example trace is a small handwritten one with only the clock and the input `d`, so the simulated share is 73 percent. Its constraints, `rtl.sdc`, give the clock the period of the trace, 10 ns. A trace of a real testbench holds the registers, and the share is close to 100 percent.
 </GuideSection>
 
 ## Read the result
