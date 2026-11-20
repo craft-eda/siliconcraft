@@ -85,7 +85,7 @@ pub(crate) enum FloatEndian {
 /// What a variable of the hierarchy holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FstVarKind {
-    /// A bit vector of the given length (a port is counted by its signals).
+    /// A bit vector of the given length.
     Bits,
     /// A real.
     Real,
@@ -93,6 +93,9 @@ pub enum FstVarKind {
     Text,
     /// An event.
     Event,
+    /// A port of extended VCD: its length is the length written in the hierarchy, which is
+    /// not the length of its signal, and the reader does not read its values.
+    Port,
 }
 
 /// One item of the hierarchy, in file order.
@@ -138,6 +141,9 @@ pub struct FstHeader {
     pub max_handle: u64,
     /// The exponent of the timescale: one tick is 10^exponent seconds.
     pub timescale_exponent: i8,
+    /// The time offset of the header: the times of the file are relative to it. The reader
+    /// does not add it.
+    pub time_zero: i64,
 }
 
 /// A point where the dumping of the writer went off or on.
@@ -198,9 +204,9 @@ impl BitMask {
     pub(crate) fn new(size: usize) -> Result<Self, crate::error::ReaderError> {
         let n = size.div_ceil(64);
         let mut words = Vec::new();
-        words
-            .try_reserve_exact(n)
-            .map_err(|_| crate::error::ReaderError::Limit("no memory for a signal set".into()))?;
+        words.try_reserve_exact(n).map_err(|_| {
+            crate::error::ReaderError::NoMemory("no memory for a signal set".into())
+        })?;
         words.resize(n, 0);
         Ok(Self { words })
     }

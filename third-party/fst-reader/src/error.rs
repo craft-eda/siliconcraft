@@ -1,3 +1,10 @@
+// Copyright 2023 The Regents of the University of California
+// Copyright 2024-2026 Cornell University
+// released under BSD 3-Clause License
+// author: Kevin Laeufer <laeufer@cornell.edu>
+//
+// The errors of the reader.
+
 use std::fmt;
 
 /// What can go wrong while reading an FST file.
@@ -9,6 +16,8 @@ pub enum ReaderError {
     Corrupt(String),
     /// A size in the file is more than the file can hold, or more than the reader accepts.
     Limit(String),
+    /// An allocation failed. The size comes from the file, so this is not a fault of the file.
+    NoMemory(String),
     /// A part of the format that the reader does not read.
     Unsupported(String),
 }
@@ -17,9 +26,10 @@ impl fmt::Display for ReaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ReaderError::Io(e) => write!(f, "{e}"),
-            ReaderError::Corrupt(s) | ReaderError::Limit(s) | ReaderError::Unsupported(s) => {
-                f.write_str(s)
-            }
+            ReaderError::Corrupt(s)
+            | ReaderError::Limit(s)
+            | ReaderError::NoMemory(s)
+            | ReaderError::Unsupported(s) => f.write_str(s),
         }
     }
 }

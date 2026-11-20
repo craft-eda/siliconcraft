@@ -126,6 +126,19 @@ impl FstMeta {
                     }
                     let start_time = read_u64(input)?;
                     let end_time = read_u64(input)?;
+                    if end_time < start_time {
+                        return corrupt(format!(
+                            "the data block at byte {pos} ends at {end_time}, before it starts at {start_time}"
+                        ));
+                    }
+                    if let Some(prev) = sections.last() {
+                        if start_time < prev.end_time {
+                            return corrupt(format!(
+                                "the data block at byte {pos} starts at {start_time}, before the block before it ends at {}",
+                                prev.end_time
+                            ));
+                        }
+                    }
                     sections.push(DataSection {
                         offset: pos + 1,
                         start_time,
@@ -311,6 +324,15 @@ impl FstMeta {
             );
         }
         let (time_section_length, times) = read_time_table(input, section.offset, section_length)?;
+        if let (Some(&first), Some(&last)) = (times.first(), times.last()) {
+            if first < start_time || last > end_time {
+                return Err(ReaderError::Corrupt(format!(
+                    "the time table of the data block at byte {} runs from {first} to {last}, outside {start_time} to {end_time}",
+                    section.offset
+                ))
+                .into());
+            }
+        }
         // The frame holds the values at the start of the first section, for signals that have
         // no change at that time.
         if first && times.first().is_none_or(|&t| t > start_time) {
@@ -392,7 +414,7 @@ impl FstMeta {
         let mut tc_head: Vec<u32> = Vec::new();
         tc_head
             .try_reserve_exact(times.len().max(1))
-            .map_err(|_| ReaderError::Limit("no memory for a time table".into()))?;
+            .map_err(|_| ReaderError::NoMemory("no memory for a time table".into()))?;
         tc_head.resize(times.len().max(1), 0);
         for idx in mask.iter() {
             let Some(entry) = table.entry(idx)? else {
@@ -411,7 +433,7 @@ impl FstMeta {
             let head = mu.len();
             let remaining = bytes.len();
             mu.try_reserve(remaining)
-                .map_err(|_| ReaderError::Limit("no memory for the values of a block".into()))?;
+                .map_err(|_| ReaderError::NoMemory("no memory for the values of a block".into()))?;
             mu.extend_from_slice(&bytes);
             chains.push(Chain {
                 signal: idx,
@@ -431,7 +453,13 @@ impl FstMeta {
             while tc_head[time_id] != 0 {
                 let ci = (tc_head[time_id] - 1) as usize;
                 let chain = &mut chains[ci];
-                let mut at = Bytes::new(mu.get(chain.head..).unwrap_or_default());
+                // The value is read from this chain only: a corrupt length cannot reach the
+                // bytes of the next chain.
+                let end = chain.head.checked_add(chain.remaining);
+                let Some(slice) = end.and_then(|e| mu.get(chain.head..e)) else {
+                    return Err(ReaderError::Corrupt("a chain is outside its block".into()).into());
+                };
+                let mut at = Bytes::new(slice);
                 let (vli, skiplen) = at.varint_u32()?;
                 let info = self.signals[chain.signal];
                 let signal = chain.signal as u32;
@@ -477,11 +505,14 @@ impl FstMeta {
                         used
                     }
                 };
-                let total = skiplen + value_len;
-                chain.head += total as usize;
-                chain.remaining = chain.remaining.checked_sub(total as usize).ok_or_else(|| {
+                let total = skiplen
+                    .checked_add(value_len)
+                    .ok_or_else(|| ReaderError::Corrupt("a value is too long".into()))?
+                    as usize;
+                chain.remaining = chain.remaining.checked_sub(total).ok_or_else(|| {
                     ReaderError::Corrupt("a value is longer than its chain".into())
                 })?;
+                chain.head += total;
                 tc_head[time_id] = chain.scatter;
                 chain.scatter = 0;
                 if chain.remaining > 0 {
@@ -589,7 +620,7 @@ fn digital_to_chars(bytes: &[u8], len: usize, out: &mut Vec<u8>) -> Result<()> {
     }
     out.clear();
     out.try_reserve(len)
-        .map_err(|_| ReaderError::Limit("no memory for a value".into()))?;
+        .map_err(|_| ReaderError::NoMemory("no memory for a value".into()))?;
     for ii in 0..len {
         let bit = (bytes[ii / 8] >> (7 - (ii & 7))) & 1;
         out.push(bit | b'0');
@@ -624,7 +655,7 @@ fn read_header(input: &mut impl Read, section_length: u64) -> Result<(FstHeader,
     // The version and date strings are not used.
     read_bytes(input, (VERSION_LEN + DATE_LEN) as u64)?;
     let _file_type = read_u8(input)?;
-    let _time_zero = read_u64(input)?;
+    let time_zero = read_u64(input)?;
     Ok((
         FstHeader {
             start_time,
@@ -632,6 +663,7 @@ fn read_header(input: &mut impl Read, section_length: u64) -> Result<(FstHeader,
             var_count,
             max_handle,
             timescale_exponent,
+            time_zero: time_zero as i64,
         },
         endian,
     ))
@@ -653,7 +685,7 @@ fn read_geometry(input: &mut impl Read, section_length: u64) -> Result<Vec<Signa
     let mut signals: Vec<SignalInfo> = Vec::new();
     signals
         .try_reserve_exact(n)
-        .map_err(|_| ReaderError::Limit(format!("no memory for {n} signals")))?;
+        .map_err(|_| ReaderError::NoMemory(format!("no memory for {n} signals")))?;
     let mut b = Bytes::new(&bytes);
     for _ in 0..n {
         let (v, _) = b.varint_u32()?;
@@ -675,7 +707,7 @@ fn read_blackout(input: &mut impl Read, section_length: u64) -> Result<Vec<Black
     }
     let mut out: Vec<Blackout> = Vec::new();
     out.try_reserve_exact(n as usize)
-        .map_err(|_| ReaderError::Limit("no memory for the blackouts".into()))?;
+        .map_err(|_| ReaderError::NoMemory("no memory for the blackouts".into()))?;
     let mut time = 0u64;
     for _ in 0..n {
         let active = b.u8()? != 0;
@@ -713,7 +745,7 @@ fn read_time_table(
     let mut table: Vec<u64> = Vec::new();
     table
         .try_reserve_exact(n)
-        .map_err(|_| ReaderError::Limit(format!("no memory for {n} time steps")))?;
+        .map_err(|_| ReaderError::NoMemory(format!("no memory for {n} time steps")))?;
     let mut b = Bytes::new(&bytes);
     let mut t = 0u64;
     for _ in 0..n {
@@ -798,7 +830,7 @@ impl Table {
 fn locs_vec(n: usize) -> Result<Vec<Loc>> {
     let mut v: Vec<Loc> = Vec::new();
     v.try_reserve_exact(n)
-        .map_err(|_| ReaderError::Limit(format!("no memory for the table of {n} signals")))?;
+        .map_err(|_| ReaderError::NoMemory(format!("no memory for the table of {n} signals")))?;
     v.resize(n, Loc::None);
     Ok(v)
 }
@@ -932,6 +964,7 @@ const GENERIC_STRING: u8 = 21;
 fn var_kind(tpe: u8, length: u32) -> FstVarKind {
     match tpe {
         3 | 4 | 20 | 29 => FstVarKind::Real,
+        PORT => FstVarKind::Port,
         GENERIC_STRING => FstVarKind::Text,
         EVENT => FstVarKind::Event,
         _ if length == 0 => FstVarKind::Event,
@@ -962,15 +995,7 @@ fn read_hierarchy_entry(
             }
             let name = b.c_str(NAME_MAX)?;
             let (raw_length, _) = b.varint_u32()?;
-            let length = if tpe == PORT {
-                // The length of a port has delimiting spaces: 3 per signal and 2 more.
-                match raw_length.checked_sub(2) {
-                    Some(v) => v / 3,
-                    None => return corrupt("the length of a port is not valid"),
-                }
-            } else {
-                raw_length
-            };
+            let length = raw_length;
             let (alias, _) = b.varint_u32()?;
             let (signal, is_alias) = if alias == 0 {
                 *handles = handles

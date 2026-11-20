@@ -16,7 +16,7 @@ const MAX_L2_DISTANCE: usize = 8191;
 pub(crate) fn decompress(input: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut out: Vec<u8> = Vec::new();
     out.try_reserve(expected.min(1 << 16))
-        .map_err(|_| crate::error::ReaderError::Limit("no memory for a block".to_owned()))?;
+        .map_err(|_| crate::error::ReaderError::NoMemory("no memory for a block".to_owned()))?;
     let Some(&header) = input.first() else {
         return corrupt("an empty FastLZ block");
     };
@@ -101,7 +101,7 @@ fn copy_match(out: &mut Vec<u8>, back: usize, length: usize, expected: usize) ->
         return corrupt("a FastLZ block has more output than its header says");
     }
     out.try_reserve(length)
-        .map_err(|_| crate::error::ReaderError::Limit("no memory for a block".to_owned()))?;
+        .map_err(|_| crate::error::ReaderError::NoMemory("no memory for a block".to_owned()))?;
     for ii in start..start + length {
         out.push(out[ii]);
     }

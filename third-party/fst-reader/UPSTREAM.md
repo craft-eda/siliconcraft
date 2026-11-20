@@ -6,7 +6,7 @@ This directory is fst-reader 0.17.1 from the crates.io release archive:
 - Archive SHA256: `a9875223756618df05c8e7aae5e6a704fab17940337eb5b2fb962ed03853b4ce`.
 - Upstream commit: `209e9243a8de2cbfac735727d2f5eca667239ead`, as recorded in `.cargo_vcs_info.json`.
 - Upstream source: <https://github.com/ekiwi/fst-reader/tree/209e9243a8de2cbfac735727d2f5eca667239ead>.
-- License: BSD-3-Clause. The copyright lines of the source files and `LICENSE` are retained.
+- License: BSD-3-Clause. The copyright lines of the source files (the Regents of the University of California, and Cornell University) and `LICENSE` are retained; every file of `src/` carries them, `error.rs` included.
 - The archive hash identifies the original archive, not this tree. This tree is a rewrite of the
   read path of the archive; the format decoding (block layout, varints, the value change chains,
   the packing types, the hierarchy entries) follows the upstream source.
@@ -40,15 +40,19 @@ Every item is a change to the read path. No format is added.
    - `read_bytes` grows with the bytes that arrive (at most 64 KiB first) and checks the length.
    - A zlib or gzip block is decompressed with a limit and the result must be exactly the stated
      length; the output follows the data, not the claim.
-   - An LZ4 block states its output length, which the decoder allocates: it is refused when it
-     is more than 255 times the block plus 64 bytes (the most LZ4 can expand).
+   - An LZ4 block states its output length. It is refused when it is more than 255 times the
+     block plus 64 bytes (the most LZ4 can expand) and when it is more than 1 GiB (the ratio
+     alone lets a block of 255 MB state 65 GB, and a Duo block states its second level from
+     the first). The output is reserved with `try_reserve_exact` (`ReaderError::NoMemory` when
+     it fails) and decoded with `decompress_into`, so no allocation by a stated length can abort.
    - FastLZ decodes into a vector that grows with its output and stops at the stated length.
    - The geometry's signal count, a time table's step count and the blackout count must fit the
      bytes that carry them (a signal, a step and a blackout take at least one, one and two
      bytes); the number of signals is at most 2^32 - 2.
    - The data blocks must state the number of signals of the geometry; the chain tables are
      sized by that number, the offsets and aliases are checked against it.
-   - Every vector that follows a count uses `try_reserve`.
+   - Every vector that follows a count uses `try_reserve`; a failure is `ReaderError::NoMemory`,
+     which is not a fault of the file and has its own error (upstream has none).
 4. **Memory of a pass.** Upstream sizes `head_pointer`, `length_remaining` and `scatter_pointer`
    by all signals per section. Here the chains of a pass are one entry per selected signal that
    has data in the section; the time table of a section is read per section, and the whole time
@@ -66,8 +70,25 @@ Every item is a change to the read path. No format is added.
    signal that came before, and a signal must exist in the geometry.
 7. **Times.** `FstHeader::end_time` is the later of the end time of the header and of the last
    data section, as a writer that did not finish leaves the header at 0. The blackouts are
-   exposed (`FstMeta::blackouts`).
-8. **Unchanged.** The decoding of the packing types, the value change chains and the frame.
+   exposed (`FstMeta::blackouts`). The data sections must be in time order (a section may not
+   start before the one before it ends, nor end before it starts) and the times of the table of a
+   section must be inside its start and end time, so the callbacks never see time go back;
+   upstream does not check. `FstHeader::time_zero` is exposed; the reader does not add it to the
+   times.
+8. **Chains.** A value is read from its own chain only (the slice has the length that the chain
+   table gives), and the sum of the lengths of a value is checked. Upstream reads from the rest
+   of the buffer of all chains and adds unchecked.
+9. **Ports.** A variable of type 18 (port of extended VCD) has the kind `FstVarKind::Port` and
+   the length written in the hierarchy; upstream turns that length into `(length - 2) / 3`
+   and reads its values as bits. The reader of `sc-wave` refuses a port.
+10. **Other differences in decoding, none for a valid file we know of.**
+    - a zlib chain reads `len - skiplen` bytes, upstream `len`;
+    - a real is always 8 raw bytes, upstream reads one byte as a two state value when bit 0 of
+      the length number is clear (the copy follows the C reader);
+    - scope types 252 to 255 are refused, upstream accepts them;
+    - a pass has no start time, only an end time (`FstFilter::end`); upstream has both.
+11. **Unchanged.** The decoding of the packing types (zlib, FastLZ, LZ4), the dynamic alias
+    tables, the value change chains and the frame, for a valid file.
 
 ## Why a copy and not a fork
 

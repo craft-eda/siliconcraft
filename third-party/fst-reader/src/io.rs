@@ -12,6 +12,9 @@ use crate::error::{ReaderError, Result, corrupt};
 
 /// The most an LZ4 block can expand: one length byte of 255 gives 255 bytes.
 const LZ4_MAX_RATIO: u64 = 255;
+/// The most output of one LZ4 block: one block is a hierarchy or the values of one signal in one
+/// section, and the ratio check alone lets a block of 255 MB state 65 GB.
+const LZ4_MAX_OUT: u64 = 1 << 30;
 /// The first allocation for a block whose length the file states. More follows only as bytes
 /// arrive.
 const FIRST_ALLOC: u64 = 1 << 16;
@@ -152,7 +155,7 @@ pub(crate) fn to_usize(v: u64, what: &str) -> Result<usize> {
 pub(crate) fn read_bytes(input: &mut impl Read, len: u64) -> Result<Vec<u8>> {
     let mut buf: Vec<u8> = Vec::new();
     buf.try_reserve(len.min(FIRST_ALLOC) as usize)
-        .map_err(|_| ReaderError::Limit("no memory to read a block".to_owned()))?;
+        .map_err(|_| ReaderError::NoMemory("no memory to read a block".to_owned()))?;
     input.take(len).read_to_end(&mut buf)?;
     if buf.len() as u64 != len {
         return corrupt("the file ends inside a block");
@@ -231,10 +234,21 @@ pub(crate) fn lz4_bytes(packed: &[u8], uncompressed: u64) -> Result<Vec<u8>> {
     {
         return corrupt("an LZ4 block states more output than its size can hold");
     }
+    if uncompressed > LZ4_MAX_OUT {
+        return Err(ReaderError::Limit(format!(
+            "an LZ4 block states {uncompressed} bytes of output, the most read is {LZ4_MAX_OUT}"
+        )));
+    }
     let limit = to_usize(uncompressed, "a block")?;
-    let out = lz4_flex::decompress(packed, limit)
+    // The output is reserved before it is decoded, so a failure is an error and not an abort.
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact(limit).map_err(|_| {
+        ReaderError::NoMemory(format!("no memory for an LZ4 block of {limit} bytes"))
+    })?;
+    out.resize(limit, 0);
+    let n = lz4_flex::block::decompress_into(packed, &mut out)
         .map_err(|e| ReaderError::Corrupt(format!("an LZ4 block does not decompress: {e}")))?;
-    if out.len() != limit {
+    if n != limit {
         return corrupt("an LZ4 block has another length than its header says");
     }
     Ok(out)

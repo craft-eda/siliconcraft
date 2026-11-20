@@ -1,6 +1,6 @@
 # Third-party material
 
-Published sources that the code cites as a reference. No source text is copied into the repo, except the file named in `THIRD-PARTY-NOTICES`.
+Published sources that the code cites as a reference. No source text is copied into the repo, except the files named in `THIRD-PARTY-NOTICES`, the data stored byte for byte as the table below says, and the copy of `fst-reader` in `third-party/fst-reader`.
 
 | Source | License | Use |
 |---|---|---|
@@ -125,6 +125,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 BSD 3-Clause License
 
 Copyright (c) 2023, The Regents of the University of California
+Copyright (c) 2024-2026, Cornell University
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

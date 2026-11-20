@@ -20,6 +20,12 @@ Copyright (c) 2023-2025 The Ratatui Developers
 The file crates/sc-cli/src/tui/terminal.rs is derived from ratatui::Terminal
 through the Codex file custom_terminal.rs and keeps the MIT notice in its header.
 
+fst-reader (https://github.com/ekiwi/fst-reader), version 0.17.1, licensed under the BSD
+3-Clause License. The directory third-party/fst-reader is a copy of its source with a rewritten
+read path; every change is listed in third-party/fst-reader/UPSTREAM.md. The source files keep
+their copyright lines (the Regents of the University of California, Cornell University) and
+the directory keeps the LICENSE file. The notice is also in THIRD_PARTY.md.
+
 tree-sitter-systemverilog (https://github.com/gmlarumbe/tree-sitter-systemverilog),
 version 0.4.1, licensed under the MIT license. The file
 crates/sc-cli/src/highlight/highlights.scm is a copy of its queries/highlights.scm (with a
