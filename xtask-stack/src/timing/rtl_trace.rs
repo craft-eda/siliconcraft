@@ -45,16 +45,16 @@ const SIM: &str = "bench/reference/ibex-sim";
 const NETLIST: &str = "bench/reference/ibex-routed/netlist.v.zst";
 
 /// The top module of the netlist and the scope of the design in the trace.
-const TOP: &str = "ibex_minimal_synth";
-const SCOPE: &str = "ibex_tb/dut";
+pub(super) const TOP: &str = "ibex_minimal_synth";
+pub(super) const SCOPE: &str = "ibex_tb/dut";
 
 /// The wall time limit of the build and of one run.
-const LIMIT: Duration = Duration::from_mins(30);
+pub(super) const LIMIT: Duration = Duration::from_mins(30);
 
 /// The flags of the Verilator translation, before the files. `-Wno-UNOPTFLAT` leaves out the one
 /// warning that the page names (the three circular combinational paths of the RTL); every other
 /// warning fails the step.
-const FLAGS: [&str; 7] = [
+pub(super) const FLAGS: [&str; 7] = [
     "--binary",
     "--trace-fst",
     "--timing",
@@ -68,7 +68,7 @@ const FLAGS: [&str; 7] = [
 const RESET: &str = "ibex_tb.rst_ni";
 
 /// The jobs of the Verilator build.
-const JOBS: usize = 8;
+pub(super) const JOBS: usize = 8;
 
 /// The compiler of the programs and its binary utility, from the `ref` shell.
 const GCC: &str = "riscv32-none-elf-gcc";
@@ -248,6 +248,17 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
         let report = map_report(&design, &r.fst)?;
         println!("mapping of the trace of {}:\n{report}", r.name);
         std::fs::write(work.join(&r.name).join("mapping.txt"), &report)?;
+    }
+    // The exact check: the routed netlist with our cell models under the same programs.
+    let netlist_text = std::fs::read(work.join("netlist.v"))?;
+    let gate =
+        super::rtl_exact::build_gate(&work, &verilator, &list, &sim, &design, &netlist_text)?;
+    for r in &runs {
+        let dir = work.join(&r.name);
+        let fst = super::rtl_exact::run_gate(&gate, &dir, &r.name, r.cycles)?;
+        let report = super::rtl_exact::exact_check(&design, &r.fst, &fst)?;
+        println!("exact check of {}:\n{report}", r.name);
+        std::fs::write(dir.join("exact.txt"), &report)?;
     }
     Ok(())
 }

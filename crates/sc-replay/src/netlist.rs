@@ -270,4 +270,22 @@ impl<'a> Netlist<'a> {
             })
             .map(|(i, _)| i)
     }
+
+    /// The net of the first output pin of instance `k` whose function is the state `IQ`, the
+    /// net that carries the value of a flop. `None` when no such pin is on a net.
+    #[must_use]
+    pub fn flop_state_net(&self, k: usize) -> Option<usize> {
+        let m = self.master(k);
+        self.outputs(k).find_map(|o| {
+            let f = m.pins[o].function.as_ref()?;
+            let sc_db::library::Function::TruthTable { vars, bits } = f else {
+                return None;
+            };
+            if vars.as_slice() != [sc_db::library::FnVar::State(0)] || bits & 3 != 0b10 {
+                return None;
+            }
+            let n = self.pins(k)[o];
+            (n != NONE).then_some(n as usize)
+        })
+    }
 }
