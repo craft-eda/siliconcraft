@@ -5,7 +5,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use sc_kernel::{TASK_COST, cost_ranges_by, for_chunks_mut, map_range};
+use sc_kernel::{TASK_COST, cost_ranges_by, for_chunks_mut, for_ranges_mut, map_range};
 
 /// A node of a [`Builder`], numbered in the order it was added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -329,6 +329,11 @@ impl Builder {
     }
 }
 
+/// The table of a node that [`Spec::node`] made.
+fn table_bits(x: &Node) -> u64 {
+    u64::from(x.fan[1]) | u64::from(x.fan[2]) << 32
+}
+
 const BLANK: Node = Node {
     fan: [0; 3],
     prog: 0,
@@ -353,9 +358,39 @@ pub enum Spec {
     Mux(Edge, Edge, Edge),
     /// The value of `a` in the cycle before ([`Builder::prev`]).
     Prev(Edge),
+    /// A truth table of `k` inputs ([`Builder::table`]); build it with [`Spec::table`].
+    Table {
+        /// The table: bit `m` is the output when input `i` has the value of bit `i` of `m`.
+        tt: u64,
+        /// The number of inputs, at most [`MAX_TABLE_INPUTS`].
+        k: u8,
+        /// The first `k` are the fanins.
+        fan: [Edge; MAX_TABLE_INPUTS],
+    },
 }
 
 impl Spec {
+    /// A table over `inputs` (at most [`MAX_TABLE_INPUTS`]; more are cut off and the node is
+    /// then refused by [`Graph::placed`] as [`BuildError::TooManyInputs`]).
+    #[must_use]
+    pub fn table(tt: u64, inputs: &[Edge]) -> Spec {
+        let mut fan = [Edge::new(Id::of_slot(0), false); MAX_TABLE_INPUTS];
+        for (d, e) in fan.iter_mut().zip(inputs) {
+            *d = *e;
+        }
+        let k = u8::try_from(inputs.len()).unwrap_or(u8::MAX);
+        let tt = if inputs.len() >= MAX_TABLE_INPUTS {
+            tt
+        } else {
+            tt & ((1u64 << (1 << inputs.len())) - 1)
+        };
+        Spec::Table { tt, k, fan }
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the two halves of a 64 bit table"
+    )]
     fn node(self) -> Node {
         let (kind, fan, k) = match self {
             Spec::Input => (Kind::Input, [0; 3], 0),
@@ -364,6 +399,8 @@ impl Spec {
             Spec::Xor(a, b) => (Kind::Xor, [a.0, b.0, 0], 2),
             Spec::Mux(s, a, b) => (Kind::Mux, [s.0, a.0, b.0], 3),
             Spec::Prev(a) => (Kind::Prev, [a.0, 0, 0], 1),
+            // The table is kept in `fan[1..3]` until the programs and the fanins are placed.
+            Spec::Table { tt, k, .. } => (Kind::Table, [0, tt as u32, (tt >> 32) as u32], k),
         };
         Node {
             fan,
@@ -452,8 +489,8 @@ impl Graph {
 
     /// A graph whose nodes the caller has sorted by level: `counts[l]` nodes on level `l`,
     /// level 0 first, and `spec(slot)` the node of every slot, its fanins as edges to slots
-    /// (`Edge::new(Id::of_slot(slot), inv)`); . The nodes are made in parallel; no table is
-    /// allowed (use a [`Builder`]). The ids of such a graph are its slots.
+    /// (`Edge::new(Id::of_slot(slot), inv)`). The nodes are made in parallel; a table is
+    /// [`Spec::table`], and equal tables share one program. The ids of such a graph are its slots.
     ///
     /// Memory: the graph, and 8 bytes per node while the costs are scanned.
     ///
@@ -487,6 +524,10 @@ impl Graph {
         Graph::fill(vec![0, n], true, spec)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the nodes, the programs, the fanins of the tables and the check of one fill, in order"
+    )]
     fn fill(
         start: Vec<u32>,
         ordered: bool,
@@ -496,10 +537,95 @@ impl Graph {
         if n >= 1 << 30 {
             return Err(BuildError::TooManyNodes);
         }
-        let nodes = map_par(n, n > PAR_MIN, |slot| spec(slot).node());
+        let par = n > PAR_MIN;
+        let mut nodes = map_par(n, par, |slot| spec(slot).node());
+        let chunks = n.div_ceil(CHUNK);
+        // The tables: `k` fanins each, in `fan`, and a program each from a dictionary of the
+        // distinct (table, inputs) pairs, so equal functions share their program.
+        let per_chunk = map_par(chunks, par, |c| {
+            let mut fans = 0usize;
+            let mut keys: Vec<(u64, u8)> = Vec::new();
+            for x in &nodes[c * CHUNK..((c + 1) * CHUNK).min(n)] {
+                if x.kind == Kind::Table {
+                    fans += x.k as usize;
+                    keys.push((table_bits(x), x.k));
+                }
+            }
+            keys.sort_unstable();
+            keys.dedup();
+            (fans, keys)
+        });
+        if let Some(k) = per_chunk
+            .iter()
+            .flat_map(|x| x.1.iter())
+            .map(|&(_, k)| k as usize)
+            .find(|&k| k > MAX_TABLE_INPUTS)
+        {
+            return Err(BuildError::TooManyInputs(k));
+        }
+        let mut fan_at = Vec::with_capacity(chunks + 1);
+        let mut total_fan = 0usize;
+        for (fans, _) in &per_chunk {
+            fan_at.push(total_fan);
+            total_fan += fans;
+        }
+        fan_at.push(total_fan);
+        if u32::try_from(total_fan).is_err() {
+            return Err(BuildError::TooManyNodes);
+        }
+        let mut keys: Vec<(u64, u8)> = per_chunk.into_iter().flat_map(|x| x.1).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let compiled: Vec<(Vec<u32>, usize)> = map_par(keys.len(), keys.len() > 64, |i| {
+            crate::prog::compile(keys[i].0, keys[i].1 as usize)
+        });
+        let mut prog_at = Vec::with_capacity(keys.len());
+        let mut progs: Vec<u32> = Vec::new();
+        for (ops, _) in &compiled {
+            prog_at.push(progs.len());
+            progs.extend_from_slice(ops);
+        }
+        if u32::try_from(progs.len()).is_err()
+            || compiled.iter().any(|c| c.0.len() > usize::from(u8::MAX))
+        {
+            return Err(BuildError::TooManyNodes);
+        }
+        // The program, the result register and the offset of the fanins of every table node.
+        if !keys.is_empty() {
+            for_chunks_mut(&mut nodes, CHUNK, |at, chunk| {
+                let mut fans = fan_at[at / CHUNK];
+                for x in chunk.iter_mut().filter(|x| x.kind == Kind::Table) {
+                    let key = (table_bits(x), x.k);
+                    let i = keys.binary_search(&key).unwrap_or(0);
+                    x.fan = [u32::try_from(fans).unwrap_or(0), 0, 0];
+                    x.prog = u32::try_from(prog_at[i]).unwrap_or(0);
+                    x.plen = u8::try_from(compiled[i].0.len()).unwrap_or(u8::MAX);
+                    x.res = u8::try_from(compiled[i].1).unwrap_or(u8::MAX);
+                    fans += x.k as usize;
+                }
+            });
+        }
+        let mut fan = vec![0u32; total_fan];
+        if total_fan > 0 {
+            let nodes = &nodes;
+            for_ranges_mut(&mut fan, &fan_at, |c, dst| {
+                let mut at = 0;
+                for slot in c * CHUNK..((c + 1) * CHUNK).min(n) {
+                    if nodes[slot].kind != Kind::Table {
+                        continue;
+                    }
+                    if let Spec::Table { k, fan, .. } = spec(slot) {
+                        for e in &fan[..k as usize] {
+                            dst[at] = e.0;
+                            at += 1;
+                        }
+                    }
+                }
+            });
+        }
         // Every fanin is before the level of its node (before the node, when ordered). One
         // pass in chunks; a chunk follows its levels from the level of its first slot.
-        let bad = map_par(n.div_ceil(CHUNK), n > PAR_MIN, |c| {
+        let bad = map_par(chunks, par, |c| {
             let (lo, hi) = (c * CHUNK, ((c + 1) * CHUNK).min(n));
             let mut l = start
                 .partition_point(|&s| s as usize <= lo)
@@ -513,12 +639,12 @@ impl Graph {
                     }
                     start[l] as usize
                 };
-                let k = if node.kind == Kind::Table {
-                    0
+                let fans: &[u32] = if node.kind == Kind::Table {
+                    &fan[node.fan[0] as usize..node.fan[0] as usize + node.k as usize]
                 } else {
-                    node.k as usize
+                    &node.fan[..node.k as usize]
                 };
-                if node.fan[..k].iter().any(|&e| (e >> 1) as usize >= bound) {
+                if fans.iter().any(|&e| (e >> 1) as usize >= bound) {
                     return Some(slot);
                 }
             }
@@ -527,14 +653,7 @@ impl Graph {
         if let Some(slot) = bad.into_iter().flatten().next() {
             return Err(BuildError::NotBefore(slot));
         }
-        Ok(Graph::finish(
-            nodes,
-            Vec::new(),
-            Vec::new(),
-            start,
-            Vec::new(),
-            ordered,
-        ))
+        Ok(Graph::finish(nodes, fan, progs, start, Vec::new(), ordered))
     }
 
     /// The tasks of the wide levels for `words` words per row; made on the first call and kept
@@ -565,6 +684,12 @@ impl Graph {
         let plan = Arc::new(Plan { words, wide });
         *cached = Some(Arc::clone(&plan));
         plan
+    }
+
+    /// The words of the programs of the tables: equal tables of a placed graph share one.
+    #[must_use]
+    pub fn program_len(&self) -> usize {
+        self.progs.len()
     }
 
     /// The number of nodes.

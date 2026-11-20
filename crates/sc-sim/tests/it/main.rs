@@ -14,3 +14,4 @@ mod eval;
 mod measure;
 mod prev;
 mod random;
+mod table;

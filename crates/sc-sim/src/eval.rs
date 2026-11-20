@@ -93,6 +93,19 @@ impl Values {
         &mut self.data[slot * self.words..(slot + 1) * self.words]
     }
 
+    /// The value of the last cycle of the block before in the row of `slot` (what a `prev` node
+    /// reads as the cycle before lane 0), `None` before the first block ends.
+    ///
+    /// # Panics
+    /// When `slot` is not a row.
+    #[must_use]
+    pub fn carry(&self, slot: usize) -> Option<bool> {
+        match self.carry[slot] {
+            NO_CARRY => None,
+            c => Some(c == 1),
+        }
+    }
+
     /// All rows, slot after slot.
     #[must_use]
     pub fn as_slice(&self) -> &[u64] {

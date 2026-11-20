@@ -26,7 +26,7 @@ pub fn levels(specs: &[Spec]) -> Vec<usize> {
     level
 }
 
-/// The graph and ids of `specs` (no tables for the placed and ordered modes) in `mode`.
+/// The graph and ids of `specs` in `mode`.
 pub fn build_mode(specs: &[Spec], mode: Mode) -> (Graph, Vec<Id>) {
     if mode == Mode::Builder {
         return build(specs);
@@ -66,7 +66,10 @@ pub fn build_mode(specs: &[Spec], mode: Mode) -> (Graph, Vec<Id>) {
         Spec::And(a, b) => sc_sim::Spec::And(e(a), e(b)),
         Spec::Xor(a, b) => sc_sim::Spec::Xor(e(a), e(b)),
         Spec::Mux(a, b, c) => sc_sim::Spec::Mux(e(a), e(b), e(c)),
-        Spec::Table(..) => panic!("a placed graph has no tables"),
+        Spec::Table(tt, f) => {
+            let f: Vec<Edge> = f.iter().map(e).collect();
+            sc_sim::Spec::table(*tt, &f)
+        }
     };
     let g = if mode == Mode::Ordered {
         Graph::ordered(specs.len(), spec).unwrap()
