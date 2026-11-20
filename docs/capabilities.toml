@@ -1562,7 +1562,7 @@ need = "Measured activity of a netlist from the waveform of its simulation"
 reference = "OpenSTA read_vcd"
 status = "in-progress"
 issues = [1439]
-note = "sc-wave reads a VCD or FST file without holding the trace: for a time window the time at 0, 1, X, Z and before the first value, the toggles of each bit (also across X or Z) and the excursions through X or Z that return, and the value of bits at the edges of a clock in blocks of words, in parallel over chunks of bits. Dump off periods are time without a value, not X. Every construct of the VCD reference is classified, and variables it cannot count, identifier codes that no variable declares, dump off periods, windows outside the file, clocks that start late and cut files each have a diagnostic. The command that stores the activity in the design is missing"
+note = "sc-wave reads a VCD or FST file without holding the trace: for a time window the time at 0, 1, X, Z and before the first value, the toggles of each bit (also across X or Z) and the excursions through X or Z that return, and the value of bits at the edges of a clock in blocks of words that arrive in a fixed order, the changes applied in parallel over chunks of bits. Dump off periods are time without a value, not X. Every construct of the VCD reference is classified, and variables it cannot count, identifier codes that no variable declares, dump off periods, windows outside the file, clocks that start late and cut files each have a diagnostic. The command that stores the activity in the design is missing"
 
 [[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
