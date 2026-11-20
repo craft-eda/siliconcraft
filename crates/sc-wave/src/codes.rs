@@ -325,7 +325,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0144,
         summary: "more errors than listed",
-        explanation: "The reader lists at most 16 errors of a file; the 17th and later are not listed. The result is an error whatever the later part of the file holds. Severity: error.",
+        explanation: "The reader lists at most 16 errors of a file and stops reading at the 17th. The result is an error whatever the later part of the file holds. Severity: error.",
     },
     CodeInfo {
         code: WAV0145,

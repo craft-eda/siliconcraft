@@ -14,18 +14,22 @@
 //!   section in parallel (they hold different bits). The result is the one of a single serial
 //!   read, because a cell sees its own changes and the dump events in the order of the file,
 //!   cut at the section. A unit that has no chain, no frame and no dump event gives no cells.
-//! - **Sampling** ([`Wave::fst_sample`]): the sampler of a chunk wants the changes of its bits
-//!   and of the clock in the order of time. A task is one chunk in one section: it loads the
-//!   chains of the signals of the chunk and the clock, walks them in the order of time into a
-//!   list of items (a change or a dump event, 16 bytes) and keeps the list, or, when the lists
-//!   of the window would pass [`EVENT_BUDGET`], keeps the chains and walks them when the chunk
-//!   takes them. The tasks of a window of sections run in parallel while the caller gives the
-//!   sections of the window before to the chunks (`rayon::in_place_scope`, so no task waits for
-//!   another). A section is given in slices of [`SLICE_STEPS`] time steps, the chunks in parallel,
-//!   and after a slice the blocks that every chunk has are delivered; both ways give the sampler
-//!   the same events in the same order, and an error of a chunk is raised at its slice, so the
-//!   blocks before it, and the error, are the same whatever the window, the budget or the
-//!   threads.
+//! - **Sampling** ([`Wave::fst_sample`]): the signals (handles) of the selected variables, in
+//!   the order of their numbers, are cut into runs by the packed bytes of their chains in the
+//!   first sections ([`RUN_BYTES`]) and by the bits that show them ([`RUN_BITS`]), both functions
+//!   of the file and the selection. A signal is in one run, so it is read once, whatever the
+//!   number of variables that share it. A run has a sampler of its own for the variables of its
+//!   signals, and a section is given to it as it is read: the runs of a section run in parallel,
+//!   and the clock, which every sampler wants, is read once per section into a list that all
+//!   runs share. A task of the load is the clock or one run in one section: it reads and unpacks
+//!   its chains. The tasks of a window of sections run in parallel while the caller gives the
+//!   sections before to the runs (`rayon::in_place_scope`, so no task waits for another). A
+//!   section is given in slices of [`SLICE_STEPS`] time steps: each run walks its chains for the
+//!   slice, merged with the clock up to the last time of the slice, then the blocks that every
+//!   run has are copied into the blocks of the chunks (see `ChunkLayout`) and the blocks that
+//!   every chunk has are delivered. An error of a run is raised at its slice, one of the clock
+//!   before the section is given, so the blocks before it, and the error, are the same whatever
+//!   the window and the threads.
 //!
 //! # Dump events
 //!
@@ -41,16 +45,19 @@
 //! window, [`CELL_BYTES`] each; a unit with nothing to say gives none), the chains of the units
 //! being read (the unpacked chains of at most [`UNIT_BYTES`] packed, and one read buffer of at
 //! most 4 MiB plus a chain) and the accumulator. The window is as many sections as the threads,
-//! fewer when the cells of a section times that exceed [`ACTIVITY_BUDGET`]. Sampling: the
-//! items of the tasks of a window, at most [`EVENT_BUDGET`] (16 bytes per byte of unpacked
-//! chain is the estimate), the unpacked chains of the other tasks, for at most twice the window
-//! of sections (the window being given and the one being loaded), the window being at most
-//! [`SAMPLE_WINDOW`] sections and one when the pool has one thread. One chain holds at most
-//! 1 GiB unpacked (the limit of the reader of an LZ4 block). Every allocation goes through
-//! `try_reserve`.
+//! fewer when the cells of a section times that exceed [`ACTIVITY_BUDGET`].
+//!
+//! Sampling: the unit of work is a section. The window is at most [`SAMPLE_WINDOW`] sections
+//! and one when the pool has one thread; the window being given and the one being loaded are
+//! alive together, so at most `2 x window` sections are held. A section holds the unpacked
+//! chains of the selection (a byte per change, whatever the number of runs), the list of the
+//! changes of the clock (16 bytes per change) and, per run, a table of 4 bytes per time step of
+//! the section. The blocks in the queues are those of one slice per run. One chain holds at
+//! most 1 GiB unpacked. No list of changes is kept: a run walks its chains itself. Every
+//! allocation goes through `try_reserve`.
 
+use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fst_reader::{
     Blackout, Chains, FstMeta, FstSignalValue, ReadSignalsError, ReaderError, SectionIndex,
@@ -60,12 +67,12 @@ use sc_api::diag::Diagnostic;
 
 use crate::acc::Cell;
 use crate::activity::{CELL_BYTES, CHUNK_BITS, cells, threads};
-use crate::codes::{WAV0104, WAV0123, WAV0142, WAV0144};
+use crate::codes::{WAV0104, WAV0123, WAV0142};
 use crate::fst::{Stage, error};
-use crate::sample::{SampleBlock, Sampler, deliver};
+use crate::sample::{ChunkLayout, SampleBlock, Sampler};
 use crate::stream::{Ev, PassOut, State};
 use crate::vcd::header::MAX_ERRORS;
-use crate::wave::Wave;
+use crate::wave::{Wave, errors_of};
 
 /// The packed bytes of the chains of a unit: a unit ends at the first signal that reaches it.
 pub const UNIT_BYTES: u64 = 1 << 20;
@@ -74,17 +81,17 @@ pub const UNIT_BITS: usize = CHUNK_BITS;
 /// The most memory the cells of the sections of a window of an activity read may hold.
 pub const ACTIVITY_BUDGET: usize = 1 << 30;
 /// The most sections of a window of a sampling read.
-pub const SAMPLE_WINDOW: usize = 4;
-/// The time steps of a slice of a sampling read: the chunks do a slice and the blocks that are
+pub const SAMPLE_WINDOW: usize = 2;
+/// The time steps of a slice of a sampling read: the runs do a slice and the blocks that are
 /// complete are delivered before the next.
 pub const SLICE_STEPS: usize = 4096;
-/// The bytes of items that one change of a chain can make (at most, for a one bit signal, an
-/// item of 16 bytes for a byte of the chain), used to size a chunk of a section against the
-/// budget.
-const EVENT_FACTOR: usize = 16;
-/// The most bytes of items that the chunks of a window of a sampling read hold; a chunk whose
-/// chains would not fit keeps its chains and is read when it is applied.
-pub static EVENT_BUDGET: AtomicUsize = AtomicUsize::new(1 << 28);
+/// The packed bytes of the chains of a run of a sampling read: a run ends at the first variable
+/// that reaches it.
+pub const RUN_BYTES: u64 = 1 << 20;
+/// The bits of a run of a sampling read: a run ends at the first variable that reaches it.
+pub const RUN_BITS: usize = 1 << 10;
+/// The sections whose tables size the runs of a sampling read.
+const PLAN_SECTIONS: usize = SAMPLE_WINDOW;
 
 /// Why the callback of a read stopped it.
 #[derive(Clone, Copy)]
@@ -137,9 +144,11 @@ impl Dumps<'_> {
 }
 
 /// The blackouts of each of the first `count` sections: `(lo, hi)`. See the module docs.
-fn dump_bounds(meta: &FstMeta, count: usize) -> Vec<(usize, usize)> {
+fn dump_bounds(meta: &FstMeta, count: usize) -> Result<Vec<(usize, usize)>, Diagnostic> {
     let list = meta.blackouts();
-    let mut lo = Vec::with_capacity(count);
+    let mut lo: Vec<usize> = Vec::new();
+    lo.try_reserve_exact(count)
+        .map_err(|_| no_memory("the dump events of the sections"))?;
     let mut at = 0usize;
     for k in 0..count {
         let start = meta.section_span(k).map_or(0, |s| s.0);
@@ -151,9 +160,12 @@ fn dump_bounds(meta: &FstMeta, count: usize) -> Vec<(usize, usize)> {
         }
         lo.push(if k == 0 { 0 } else { at });
     }
-    (0..count)
-        .map(|k| (lo[k], lo.get(k + 1).copied().unwrap_or(list.len())))
-        .collect()
+    let mut bounds: Vec<(usize, usize)> = Vec::new();
+    bounds
+        .try_reserve_exact(count)
+        .map_err(|_| no_memory("the dump events of the sections"))?;
+    bounds.extend((0..count).map(|k| (lo[k], lo.get(k + 1).copied().unwrap_or(list.len()))));
+    Ok(bounds)
 }
 
 /// The unique signals of `uniq` cut into units for the section `index`: a unit ends at the first
@@ -340,18 +352,29 @@ fn read_error(e: &ReaderError, name: &str, count: usize, first: &str) -> Diagnos
     d
 }
 
-/// The errors of a list in order: the first with the others related, at most [`MAX_ERRORS`].
+/// The error of a list of faults in the order of the file: the first with the others related, at
+/// most [`MAX_ERRORS`], and a note when the list was cut.
 fn errors_in_order(mut errors: Vec<Diagnostic>, name: &str) -> Diagnostic {
     let more = errors.len() > MAX_ERRORS;
     errors.truncate(MAX_ERRORS);
-    if more {
-        errors.push(Diagnostic::new(
-            WAV0144,
-            format!("more errors in {name}, the list stops at {MAX_ERRORS}"),
-        ));
+    errors_of(errors, more, name)
+}
+
+/// Runs `read` on the windows of `window` sections of `sections`, in order, until it says stop.
+fn each_window(
+    sections: usize,
+    window: usize,
+    mut read: impl FnMut(Range<usize>) -> Result<bool, Diagnostic>,
+) -> Result<(), Diagnostic> {
+    let mut k0 = 0usize;
+    while k0 < sections {
+        let ks = k0..(k0 + window.max(1)).min(sections);
+        k0 = ks.end;
+        if read(ks)? {
+            break;
+        }
     }
-    let first = errors.remove(0);
-    first.with_related(&errors)
+    Ok(())
 }
 
 impl Wave {
@@ -365,6 +388,29 @@ impl Wave {
         self.fst_meta()
             .read_section(&mut input, k, k == 0)
             .map_err(|e| error(&e, Stage::Values, &name))
+    }
+
+    /// The packed bytes of the chains of every signal of `signals` in the first sections of the
+    /// file: the cost of reading it, which sizes the runs of a sampling. A section that cannot be
+    /// read has no cost here; the read raises its error at its place.
+    pub(crate) fn fst_costs(&self, signals: &[u32]) -> Vec<u64> {
+        let meta = self.fst_meta();
+        let n = meta.section_count().min(PLAN_SECTIONS);
+        let indexes: Vec<SectionIndex> = (0..n)
+            .into_par_iter()
+            .filter_map(|k| self.fst_section(k).ok())
+            .collect();
+        let mut costs: Vec<u64> = Vec::new();
+        if costs.try_reserve_exact(signals.len()).is_err() {
+            return costs;
+        }
+        costs.par_extend(signals.par_iter().map(|&signal| {
+            indexes
+                .iter()
+                .map(|ix| u64::from(ix.chain_bytes(signal).ok().flatten().unwrap_or(0)))
+                .sum::<u64>()
+        }));
+        costs
     }
 
     /// The first variable that has `signal`, for a message.
@@ -388,7 +434,7 @@ impl Wave {
         let meta = self.fst_meta();
         let name = self.src.name();
         let sections = sections_until(meta, stop);
-        let bounds = dump_bounds(meta, sections);
+        let bounds = dump_bounds(meta, sections)?;
         let mut offs: Vec<usize> = Vec::new();
         offs.try_reserve_exact(uniq.len() + 1)
             .map_err(|_| no_memory("the bits of the read"))?;
@@ -423,10 +469,7 @@ impl Wave {
         }
         let window = (ACTIVITY_BUDGET / n.saturating_mul(CELL_BYTES).max(1)).clamp(1, threads());
         let mut errors: Vec<Diagnostic> = Vec::new();
-        let mut k0 = 0usize;
-        while k0 < sections {
-            let ks = k0..(k0 + window).min(sections);
-            k0 = ks.end;
+        each_window(sections, window, |ks| {
             let indexes: Vec<Result<SectionIndex, Diagnostic>> = ks
                 .clone()
                 .into_par_iter()
@@ -480,10 +523,12 @@ impl Wave {
                     }
                 }
                 if errors.is_empty() {
-                    join_units(&mut acc, &offs, &units, section_outs, begin, &mut run);
+                    join_units(&mut acc, &offs, &units, section_outs, begin, &mut run)?;
                 }
             }
-        }
+            // No more windows are read once the list is longer than it is shown.
+            Ok(errors.len() > MAX_ERRORS)
+        })?;
         if !errors.is_empty() {
             return Err(errors_in_order(errors, &name));
         }
@@ -583,30 +628,40 @@ impl Wave {
         Ok(out)
     }
 
-    /// The read of an FST for the sampler: every chunk reads its own signals and the clock, section
-    /// by section, and its blocks go to `on_block` in the order of the file. See the module docs.
+    /// The read of an FST for the sampler: every run of bits is read section by section, and the
+    /// blocks of its chunk go to `on_block` in the order of the file. See the module docs. The
+    /// edge that is pending at the end completes and the last blocks are delivered here too.
     #[allow(
+        clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "one read: the windows, the slices, the dump events and the errors"
+        reason = "one read: the plan of the runs, the windows, the slices, the dump events and the errors"
     )]
     pub(crate) fn fst_sample<F: FnMut(&SampleBlock)>(
         &self,
-        chunks: &mut [Sampler],
-        chunk_signals: &[Vec<u32>],
+        runs: &mut [Sampler],
+        specs: &[RunSpec],
+        layout: &[ChunkLayout],
+        clock: u32,
         stop: Option<u64>,
+        end: Option<u64>,
         on_block: &mut F,
     ) -> Result<PassOut, Diagnostic> {
         let meta = self.fst_meta();
         let sections = sections_until(meta, stop);
-        let bounds = dump_bounds(meta, sections);
+        let bounds = dump_bounds(meta, sections)?;
         let mut out = PassOut::default();
+        let mut ready: Vec<VecDeque<SampleBlock>> = Vec::new();
+        ready
+            .try_reserve_exact(layout.len())
+            .map_err(|_| no_memory("the blocks of the chunks"))?;
+        ready.resize_with(layout.len(), VecDeque::new);
         if sections == 0 {
             // No section is read: the dump events alone.
             for b in meta.blackouts() {
                 if stop.is_some_and(|e| b.time > e) {
                     break;
                 }
-                for s in chunks.iter_mut() {
+                for s in runs.iter_mut() {
                     if b.active {
                         s.advance(b.time);
                     } else {
@@ -614,69 +669,85 @@ impl Wave {
                     }
                 }
             }
-            return Ok(out);
-        }
-        let pool = threads();
-        let window = pool.min(SAMPLE_WINDOW);
-        let ahead = pool > 1;
-        let plan = Plan {
-            chunk_signals,
-            bounds: &bounds,
-            stop,
-        };
-        let mut k0 = 0usize;
-        let mut loaded = Some(self.load_window(0..window.min(sections), &plan));
-        let mut failure: Option<Diagnostic> = None;
-        let mut stopped = false;
-        while let Some(current) = loaded.take() {
-            let ks = k0..k0 + current.len();
-            k0 = ks.end;
-            let next = k0..(k0 + window).min(sections);
-            let more = !next.is_empty();
-            let mut upcoming: Option<Vec<Result<Loaded<'_>, Diagnostic>>> = None;
-            rayon::in_place_scope(|s| {
-                if ahead && more {
-                    let (next, plan, upcoming) = (next.clone(), &plan, &mut upcoming);
-                    s.spawn(move |_| *upcoming = Some(self.load_window(next, plan)));
-                }
-                for section in current {
-                    let r = section.and_then(|l| {
-                        self.consume_section(chunks, chunk_signals, l, &mut out, on_block)
-                    });
-                    match r {
-                        Ok(true) => {
-                            stopped = true;
-                            return;
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            failure = Some(e);
-                            return;
+        } else {
+            let pool = threads();
+            let window = pool.min(SAMPLE_WINDOW);
+            let ahead = pool > 1;
+            let plan = Plan {
+                specs,
+                clock,
+                bounds: &bounds,
+                stop,
+            };
+            let mut k0 = 0usize;
+            let mut loaded = Some(self.load_window(0..window.min(sections), &plan));
+            let mut failure: Option<Diagnostic> = None;
+            let mut stopped = false;
+            while let Some(current) = loaded.take() {
+                let ks = k0..k0 + current.len();
+                k0 = ks.end;
+                let next = k0..(k0 + window).min(sections);
+                let more = !next.is_empty();
+                let mut upcoming: Option<Vec<Result<Loaded<'_>, Diagnostic>>> = None;
+                rayon::in_place_scope(|s| {
+                    if ahead && more {
+                        let (next, plan, upcoming) = (next.clone(), &plan, &mut upcoming);
+                        s.spawn(move |_| *upcoming = Some(self.load_window(next, plan)));
+                    }
+                    for section in current {
+                        let r = section.and_then(|l| {
+                            self.consume_section(
+                                runs, specs, layout, &mut ready, l, &mut out, on_block,
+                            )
+                        });
+                        match r {
+                            Ok(true) => {
+                                stopped = true;
+                                return;
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                failure = Some(e);
+                                return;
+                            }
                         }
                     }
+                });
+                if let Some(e) = failure {
+                    return Err(e);
                 }
-            });
-            if let Some(e) = failure {
-                return Err(e);
+                if stopped {
+                    break;
+                }
+                loaded = match upcoming {
+                    Some(l) => Some(l),
+                    None if more => Some(self.load_window(next, &plan)),
+                    None => None,
+                };
             }
-            if stopped {
-                break;
-            }
-            loaded = match upcoming {
-                Some(l) => Some(l),
-                None if more => Some(self.load_window(next, &plan)),
-                None => None,
-            };
+        }
+        // The edge that is pending at the end completes if it is inside the window.
+        runs.par_iter_mut().for_each(|s| s.finish(end));
+        assemble(runs, layout, &mut ready);
+        deliver_queues(&mut ready, on_block);
+        if let Some(e) = runs.iter_mut().find_map(|s| s.failed.take()) {
+            return Err(e);
         }
         Ok(out)
     }
 
-    /// Gives the chunks the changes of one section, a slice of time steps at a time, and delivers
+    /// Gives the runs the changes of one section, a slice of time steps at a time, and delivers
     /// the blocks that are complete after each slice. `Ok(true)` when the window ended in it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the runs, their plan, the queues of the chunks and the way out"
+    )]
     fn consume_section<F: FnMut(&SampleBlock)>(
         &self,
-        chunks: &mut [Sampler],
-        chunk_signals: &[Vec<u32>],
+        runs: &mut [Sampler],
+        specs: &[RunSpec],
+        layout: &[ChunkLayout],
+        ready: &mut [VecDeque<SampleBlock>],
         loaded: Loaded<'_>,
         out: &mut PassOut,
         on_block: &mut F,
@@ -684,39 +755,51 @@ impl Wave {
         let name = self.src.name();
         let Loaded {
             index,
-            chunks: mut data,
+            clock,
+            runs: mut data,
         } = loaded;
         let slices = index.times().len().div_ceil(SLICE_STEPS).max(1);
         for j in 0..slices {
-            let results: Vec<Result<(), Diagnostic>> = chunks
+            if j == 0
+                && let Some(e) = clock.error.clone()
+            {
+                return Err(e);
+            }
+            let section = SectionView {
+                index: &index,
+                clock: &clock,
+                // Every run gets the clock up to the last time of the slice: the same for all.
+                until: slice_end(&index, j, slices),
+            };
+            let results: Vec<Result<(), Diagnostic>> = runs
                 .par_iter_mut()
                 .zip(data.par_iter_mut())
-                .zip(chunk_signals.par_iter())
-                .map(|((sampler, d), signals)| d.apply(self, &index, sampler, j, signals, &name))
+                .zip(specs.par_iter())
+                .map(|((sampler, d), spec)| d.apply(self, &section, sampler, spec, &name))
                 .collect();
             for r in results {
                 r?;
             }
-            deliver(chunks, on_block);
-            if let Some(e) = chunks.iter_mut().find_map(|s| s.failed.take()) {
+            assemble(runs, layout, ready);
+            deliver_queues(ready, on_block);
+            if let Some(e) = runs.iter_mut().find_map(|s| s.failed.take()) {
                 return Err(e);
             }
         }
-        let mut stopped = false;
+        let mut stopped = clock.stopped;
+        out.other += clock.other;
+        out.first_other = lowest(out.first_other, clock.first_other);
         for d in &data {
             let (other, first, stop) = d.tally();
             out.other += other;
-            out.first_other = match (out.first_other, first) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            out.first_other = lowest(out.first_other, first);
             stopped |= stop;
         }
         Ok(stopped)
     }
 
-    /// Reads the sections `ks` and, for each, the chains of every chunk: the tasks of all the
-    /// sections and chunks run in parallel.
+    /// Reads the sections `ks` and, for each, the clock and the chains of every run: the tasks
+    /// of all the sections and runs run in parallel.
     fn load_window(
         &self,
         ks: Range<usize>,
@@ -727,22 +810,31 @@ impl Wave {
             .into_par_iter()
             .map(|k| self.fst_section(k))
             .collect();
-        let chunks = plan.chunk_signals.len();
-        let used = AtomicUsize::new(0);
+        // Task 0 of a section is the clock, task `1 + r` is run `r`.
+        let per = plan.specs.len() + 1;
         let jobs: Vec<(usize, usize)> = indexes
             .iter()
             .enumerate()
             .filter(|(_, ix)| ix.is_ok())
-            .flat_map(|(w, _)| (0..chunks).map(move |c| (w, c)))
+            .flat_map(|(w, _)| (0..per).map(move |r| (w, r)))
             .collect();
-        let outs: Vec<ChunkData> = jobs
+        let outs: Vec<Task<'_>> = jobs
             .par_iter()
-            .map(|&(w, c)| {
+            .map(|&(w, r)| {
                 let Ok(ix) = &indexes[w] else {
-                    return ChunkData::Failed(Some(no_memory("a section")));
+                    return Task::Clock(Box::new(ClockList::failed(no_memory("a section"))));
                 };
                 let dumps = plan.bounds[ks.start + w];
-                self.decode_chunk(ix, &plan.chunk_signals[c], dumps, plan.stop, &used)
+                if r == 0 {
+                    Task::Clock(Box::new(self.load_clock(ix, plan.clock, dumps, plan.stop)))
+                } else {
+                    Task::Run(Box::new(self.load_run(
+                        ix,
+                        &plan.specs[r - 1],
+                        dumps,
+                        plan.stop,
+                    )))
+                }
             })
             .collect();
         let mut outs = outs.into_iter();
@@ -750,117 +842,117 @@ impl Wave {
             .into_iter()
             .map(|ix| {
                 let index = ix?;
-                Ok(Loaded {
-                    index,
-                    chunks: outs.by_ref().take(chunks).collect(),
-                })
+                let clock = match outs.next() {
+                    Some(Task::Clock(c)) => *c,
+                    _ => ClockList::failed(no_memory("a section")),
+                };
+                let runs = outs
+                    .by_ref()
+                    .take(plan.specs.len())
+                    .map(|t| match t {
+                        Task::Run(r) => *r,
+                        Task::Clock(_) => RunData::Failed(Box::new(Some(no_memory("a section")))),
+                    })
+                    .collect();
+                Ok(Loaded { index, clock, runs })
             })
             .collect()
     }
 
-    /// The task of one chunk in one section: load its chains and, when they fit the budget,
-    /// walk them into a list of items.
-    fn decode_chunk(
+    /// The changes of the clock in one section, in the order of time.
+    fn load_clock(
         &self,
         index: &SectionIndex,
-        signals: &[u32],
+        clock: u32,
         dumps: (usize, usize),
         stop: Option<u64>,
-        used: &AtomicUsize,
-    ) -> ChunkData<'_> {
+    ) -> ClockList {
         let meta = self.fst_meta();
         let name = self.src.name();
-        let fail = |e: ReaderError| {
-            ChunkData::Failed(Some(read_error(
-                &e,
-                &name,
-                signals.len(),
-                &self.first_name(signals),
-            )))
-        };
+        let signals = [clock];
+        let mut list = ClockList::default();
+        let fail = |e: ReaderError| read_error(&e, &name, 1, &self.first_name(&signals));
         let mut input = match self.src.open_seek() {
             Ok(i) => i,
-            Err(e) => return ChunkData::Failed(Some(crate::fst::open_error(&name, &e))),
+            Err(e) => return ClockList::failed(crate::fst::open_error(&name, &e)),
         };
         let mut chains = Chains::default();
         let mut scratch = Vec::new();
-        if let Err(e) = index.load_chains(meta, &mut input, signals, &mut chains, &mut scratch) {
+        if let Err(e) = index.load_chains(meta, &mut input, &signals, &mut chains, &mut scratch) {
+            return ClockList::failed(fail(e));
+        }
+        drop(scratch);
+        if let Err(e) = chains.start(meta, index) {
+            return ClockList::failed(fail(e));
+        }
+        let mut walker = Walker::new(meta.blackouts(), dumps, stop);
+        let mut sink = |t: u64, ev: Ev<'_>| -> Result<(), Halt> {
+            // The dump events are the runs' own; only the changes of the clock are kept.
+            if let Ev::Change { states, .. } = ev
+                && let Some(&s) = states.first()
+            {
+                list.push(t, s)?;
+            }
+            Ok(())
+        };
+        let mut r: Result<bool, ReadSignalsError<Halt>> = Ok(false);
+        if index.has_frame() {
+            r = frame_into(meta, index, &signals, &mut walker, &mut sink).map(|()| false);
+        }
+        if r.is_ok() {
+            r = chains.walk_steps(meta, index, usize::MAX, u64::MAX, &mut |t, sig, slot, v| {
+                walker.value(&mut sink, t, sig, slot, &v)
+            });
+        }
+        match self.step_end(r, &signals, &name) {
+            Ok(Step::Stopped) => list.stopped = true,
+            Ok(_) => {}
+            Err(e) => list.error = Some(e),
+        }
+        list.other = walker.other;
+        list.first_other = walker.first_other;
+        list
+    }
+
+    /// The chains of a run in one section, ready to be walked.
+    fn load_run(
+        &self,
+        index: &SectionIndex,
+        spec: &RunSpec,
+        dumps: (usize, usize),
+        stop: Option<u64>,
+    ) -> RunData<'_> {
+        let meta = self.fst_meta();
+        let name = self.src.name();
+        let fail = |e: ReaderError| {
+            RunData::Failed(Box::new(Some(read_error(
+                &e,
+                &name,
+                spec.load.len(),
+                &self.first_name(&spec.load),
+            ))))
+        };
+        let mut input = match self.src.open_seek() {
+            Ok(i) => i,
+            Err(e) => return RunData::Failed(Box::new(Some(crate::fst::open_error(&name, &e)))),
+        };
+        let mut chains = Chains::default();
+        let mut scratch = Vec::new();
+        if let Err(e) = index.load_chains(meta, &mut input, &spec.load, &mut chains, &mut scratch) {
             return fail(e);
         }
         drop(scratch);
         if let Err(e) = chains.start(meta, index) {
             return fail(e);
         }
-        let mut walker = Walker::new(meta.blackouts(), dumps, stop);
-        let estimate = chains.raw_bytes().saturating_mul(EVENT_FACTOR);
-        let budget = EVENT_BUDGET.load(Ordering::Relaxed);
-        if estimate > budget || used.fetch_add(estimate, Ordering::Relaxed) + estimate > budget {
-            return ChunkData::Direct(Box::new(Direct {
-                chains,
-                walker,
-                done: false,
-                stopped: false,
-                framed: index.has_frame(),
-            }));
-        }
-        let mut events = Events::default();
-        if index.has_frame() {
-            let r = frame_into(meta, index, signals, &mut walker, &mut |t, ev| {
-                events.push(t, ev)
-            });
-            match self.step_end(r.map(|()| false), signals, &name) {
-                Ok(Step::Stopped) => {
-                    events.stopped = true;
-                    events.end_slice();
-                    events.other = walker.other;
-                    events.first_other = walker.first_other;
-                    return ChunkData::Events(events);
-                }
-                Ok(_) => {}
-                Err(d) => {
-                    events.error = Some((0, d));
-                    return ChunkData::Events(events);
-                }
-            }
-        }
-        loop {
-            let r = chains.walk_steps(
-                meta,
-                index,
-                SLICE_STEPS,
-                u64::MAX,
-                &mut |t, sig, slot, v| {
-                    walker.value(&mut |t, ev| events.push(t, ev), t, sig, slot, &v)
-                },
-            );
-            match self.step_end(r, signals, &name) {
-                Ok(Step::More) => events.end_slice(),
-                Ok(Step::Done) => {
-                    // The dump events after the last change of the section.
-                    match walker.tail(&mut |t, ev| events.push(t, ev)) {
-                        Ok(()) => {}
-                        Err(Halt::Stop) => events.stopped = true,
-                        Err(_) => {
-                            events.error = Some((events.ends.len(), no_memory("the changes")));
-                        }
-                    }
-                    events.end_slice();
-                    break;
-                }
-                Ok(Step::Stopped) => {
-                    events.stopped = true;
-                    events.end_slice();
-                    break;
-                }
-                Err(d) => {
-                    events.error = Some((events.ends.len(), d));
-                    break;
-                }
-            }
-        }
-        events.other = walker.other;
-        events.first_other = walker.first_other;
-        ChunkData::Events(events)
+        RunData::Live(Box::new(Live {
+            chains,
+            walker: Walker::new(meta.blackouts(), dumps, stop),
+            done: false,
+            stopped: false,
+            framed: index.has_frame(),
+            clock_at: 0,
+        }))
     }
 
     /// How a walk of some steps ended: more to do, done, stopped by the window, or an error.
@@ -890,6 +982,27 @@ impl Wave {
     }
 }
 
+/// The lower of two optional signal numbers.
+fn lowest(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The last time of slice `j` of `slices` of a section: the clock is given up to it. The last
+/// slice has no end.
+fn slice_end(index: &SectionIndex, j: usize, slices: usize) -> u64 {
+    if j + 1 >= slices {
+        return u64::MAX;
+    }
+    index
+        .times()
+        .get((j + 1) * SLICE_STEPS - 1)
+        .copied()
+        .unwrap_or(u64::MAX)
+}
+
 /// How a walk of some time steps ended.
 enum Step {
     More,
@@ -897,154 +1010,114 @@ enum Step {
     Stopped,
 }
 
-impl Step {
-    fn is_stopped(&self) -> bool {
-        matches!(self, Step::Stopped)
+/// One run of bits of a sampling read, for the whole file.
+pub(crate) struct RunSpec {
+    /// The signals the run reads from their own chains (all of `signals` but the clock), sorted.
+    pub(crate) load: Vec<u32>,
+    /// The place of the clock in `signals`.
+    clock_slot: usize,
+    /// For each of `load`: its place in `signals`, the slot the sampler names it by.
+    place: Vec<u32>,
+}
+
+impl RunSpec {
+    pub(crate) fn new(signals: &[u32], clock: u32) -> Self {
+        let load: Vec<u32> = signals.iter().copied().filter(|&s| s != clock).collect();
+        let place = signals
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s != clock)
+            .map(|(i, _)| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect();
+        let clock_slot = signals.binary_search(&clock).unwrap_or(0);
+        Self {
+            load,
+            clock_slot,
+            place,
+        }
     }
 }
 
 /// What the load needs to know of the read.
 struct Plan<'a> {
-    chunk_signals: &'a [Vec<u32>],
+    specs: &'a [RunSpec],
+    clock: u32,
     bounds: &'a [(usize, usize)],
     stop: Option<u64>,
 }
 
-/// A section and the data of every chunk in it.
+/// What one task of the load gave.
+enum Task<'a> {
+    Clock(Box<ClockList>),
+    Run(Box<RunData<'a>>),
+}
+
+/// A section, its clock and the data of every run in it.
 struct Loaded<'a> {
     index: SectionIndex,
-    chunks: Vec<ChunkData<'a>>,
+    clock: ClockList,
+    runs: Vec<RunData<'a>>,
 }
 
-/// What one chunk got from one section.
-enum ChunkData<'a> {
-    /// The load failed.
-    Failed(Option<Diagnostic>),
-    /// The changes, walked in the load.
-    Events(Events),
-    /// The chains, to be walked when the chunk takes them (the changes did not fit the budget).
-    Direct(Box<Direct<'a>>),
+/// What the runs see of a section while a slice is given.
+struct SectionView<'a> {
+    index: &'a SectionIndex,
+    clock: &'a ClockList,
+    /// The runs have the clock up to this time at the end of the slice.
+    until: u64,
 }
 
-/// The marks of an item that is not a change.
-const ITEM_OFF: u32 = u32::MAX;
-const ITEM_ON: u32 = u32::MAX - 1;
-/// A change of one bit: the state is in the low bits of the value, not in the bytes.
-const INLINE: u32 = 1 << 31;
-
-/// One change or dump event of a chunk.
-#[derive(Clone, Copy)]
-struct Item {
-    t: u64,
-    slot: u32,
-    /// An inline state, or the place in the bytes of the length and the states of a vector.
-    val: u32,
-}
-
-/// The changes of a chunk in a section, in the order of the file, cut into slices.
+/// The changes of the clock in one section, shared by all runs.
 #[derive(Default)]
-struct Events {
-    items: Vec<Item>,
-    bytes: Vec<u8>,
-    /// The end of every slice in `items`.
-    ends: Vec<usize>,
-    /// The read stopped at a change after the window: nothing follows.
+struct ClockList {
+    /// The time and the state character of every change.
+    items: Vec<(u64, u8)>,
+    /// The read stopped at a change after the window.
     stopped: bool,
-    /// The slice that failed, and why.
-    error: Option<(usize, Diagnostic)>,
+    error: Option<Diagnostic>,
     other: u64,
     first_other: Option<u32>,
 }
 
-impl Events {
-    fn push(&mut self, t: u64, ev: Ev<'_>) -> Result<(), Halt> {
+impl ClockList {
+    fn failed(e: Diagnostic) -> Self {
+        Self {
+            error: Some(e),
+            ..Self::default()
+        }
+    }
+
+    fn push(&mut self, t: u64, state: u8) -> Result<(), Halt> {
         if self.items.len() == self.items.capacity() {
-            let more = self.items.len().max(1 << 12);
+            let more = self.items.len().max(1 << 10);
             self.items.try_reserve(more).map_err(|_| Halt::Mem)?;
         }
-        let item = match ev {
-            Ev::Off => Item {
-                t,
-                slot: ITEM_OFF,
-                val: 0,
-            },
-            Ev::On => Item {
-                t,
-                slot: ITEM_ON,
-                val: 0,
-            },
-            Ev::Change { slot, states } => {
-                let slot = u32::try_from(slot).map_err(|_| Halt::Mem)?;
-                let val = if let &[s] = states {
-                    INLINE | u32::from(s)
-                } else {
-                    let at = u32::try_from(self.bytes.len()).map_err(|_| Halt::Mem)?;
-                    if at >= INLINE {
-                        return Err(Halt::Mem);
-                    }
-                    let len = u32::try_from(states.len()).map_err(|_| Halt::Mem)?;
-                    self.bytes
-                        .try_reserve(4 + states.len())
-                        .map_err(|_| Halt::Mem)?;
-                    self.bytes.extend_from_slice(&len.to_le_bytes());
-                    self.bytes.extend_from_slice(states);
-                    at
-                };
-                Item { t, slot, val }
-            }
-        };
-        self.items.push(item);
+        self.items.push((t, state));
         Ok(())
-    }
-
-    fn end_slice(&mut self) {
-        self.ends.push(self.items.len());
-    }
-
-    /// The items of slice `j`.
-    fn slice(&self, j: usize) -> &[Item] {
-        let lo = j
-            .checked_sub(1)
-            .map_or(0, |p| self.ends.get(p).copied().unwrap_or(self.items.len()));
-        let hi = self.ends.get(j).copied().unwrap_or(self.items.len());
-        self.items.get(lo..hi).unwrap_or_default()
-    }
-
-    fn apply(&self, j: usize, s: &mut Sampler) {
-        for it in self.slice(j) {
-            match it.slot {
-                ITEM_OFF => s.off(it.t),
-                ITEM_ON => s.advance(it.t),
-                slot => {
-                    if it.val & INLINE != 0 {
-                        s.change(it.t, slot as usize, &[(it.val & 3) as u8]);
-                    } else {
-                        let at = it.val as usize;
-                        let len = self
-                            .bytes
-                            .get(at..at + 4)
-                            .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                            .map_or(0, |b| u32::from_le_bytes(b) as usize);
-                        let states = self.bytes.get(at + 4..at + 4 + len).unwrap_or_default();
-                        s.change(it.t, slot as usize, states);
-                    }
-                }
-            }
-        }
     }
 }
 
-/// The chains of a chunk in a section that are walked by the chunk, slice by slice.
-struct Direct<'a> {
+/// What one run got from one section.
+enum RunData<'a> {
+    /// The load failed.
+    Failed(Box<Option<Diagnostic>>),
+    /// The chains, walked by the run slice by slice.
+    Live(Box<Live<'a>>),
+}
+
+/// The chains of a run in a section and the state of their walk.
+struct Live<'a> {
     chains: Chains,
     walker: Walker<'a>,
     done: bool,
     stopped: bool,
     /// The frame of the section is still to be given (slice 0).
     framed: bool,
+    /// The next change of the clock list to give.
+    clock_at: usize,
 }
 
-/// The values of the frame of the section, for the signals of the chunk.
+/// The values of the frame of the section, for the signals of a run.
 fn frame_into(
     meta: &FstMeta,
     index: &SectionIndex,
@@ -1068,105 +1141,197 @@ fn frame_into(
     Ok(())
 }
 
-/// An event of the walk goes to the sampler.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "the sink of a walk returns a result"
-)]
-fn feed(s: &mut Sampler, t: u64, ev: Ev<'_>) -> Result<(), Halt> {
-    match ev {
-        Ev::Change { slot, states } => s.change(t, slot, states),
-        Ev::Off => s.off(t),
-        Ev::On => s.advance(t),
-    }
-    Ok(())
+/// The sampler of a run, and how an event of the walk reaches it.
+struct RunFeed<'a> {
+    sampler: &'a mut Sampler,
+    /// The slot of the sampler of each signal the run reads from its own chain.
+    place: &'a [u32],
+    clock_slot: usize,
 }
 
-impl ChunkData<'_> {
-    /// Slice `j` of the section for the sampler of the chunk.
+impl RunFeed<'_> {
+    /// An event of the walk goes to the sampler.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the sink of a walk returns a result"
+    )]
+    fn event(&mut self, t: u64, ev: Ev<'_>) -> Result<(), Halt> {
+        match ev {
+            Ev::Change { slot, states } => {
+                let at = self.place.get(slot).map_or(0, |&p| p as usize);
+                self.sampler.change(t, at, states);
+            }
+            Ev::Off => self.sampler.off(t),
+            Ev::On => self.sampler.advance(t),
+        }
+        Ok(())
+    }
+
+    /// Gives the changes of the clock up to `t` (all of them for `u64::MAX`), each after the
+    /// dump events that come before it.
+    fn clock_to(
+        &mut self,
+        walker: &mut Walker,
+        list: &ClockList,
+        at: &mut usize,
+        t: u64,
+    ) -> Result<(), Halt> {
+        while let Some(&(tc, state)) = list.items.get(*at)
+            && tc <= t
+        {
+            *at += 1;
+            walker.dumps_before(&mut |t, ev| self.event(t, ev), tc)?;
+            self.sampler.change(tc, self.clock_slot, &[state]);
+        }
+        Ok(())
+    }
+}
+
+impl RunData<'_> {
+    /// Slice of the section for the sampler of the run.
     fn apply(
         &mut self,
         wave: &Wave,
-        index: &SectionIndex,
+        section: &SectionView<'_>,
         sampler: &mut Sampler,
-        j: usize,
-        signals: &[u32],
+        spec: &RunSpec,
         name: &str,
     ) -> Result<(), Diagnostic> {
-        match self {
-            ChunkData::Failed(e) => match e.take() {
-                Some(d) => Err(d),
-                None => Ok(()),
-            },
-            ChunkData::Events(e) => {
-                if e.error.as_ref().is_some_and(|(at, _)| *at == j)
-                    && let Some((_, d)) = e.error.take()
-                {
-                    return Err(d);
-                }
-                e.apply(j, sampler);
-                Ok(())
-            }
-            ChunkData::Direct(d) => {
-                if d.done {
-                    return Ok(());
-                }
-                let meta = wave.fst_meta();
-                if d.framed {
-                    d.framed = false;
-                    let r = frame_into(meta, index, signals, &mut d.walker, &mut |t, ev| {
-                        feed(sampler, t, ev)
-                    });
-                    if wave
-                        .step_end(r.map(|()| false), signals, name)?
-                        .is_stopped()
-                    {
-                        d.done = true;
-                        d.stopped = true;
-                        return Ok(());
-                    }
-                }
-                let Direct { chains, walker, .. } = &mut **d;
-                let r = chains.walk_steps(
-                    meta,
-                    index,
-                    SLICE_STEPS,
-                    u64::MAX,
-                    &mut |t, sig, slot, v| {
-                        walker.value(&mut |t, ev| feed(sampler, t, ev), t, sig, slot, &v)
-                    },
-                );
-                match wave.step_end(r, signals, name)? {
-                    Step::More => {}
-                    Step::Done => {
-                        d.done = true;
-                        if let Err(Halt::Stop) = d.walker.tail(&mut |t, ev| feed(sampler, t, ev)) {
-                            d.stopped = true;
-                        }
-                    }
-                    Step::Stopped => {
-                        d.done = true;
-                        d.stopped = true;
-                    }
-                }
-                Ok(())
+        let live = match self {
+            RunData::Failed(e) => return e.take().map_or(Ok(()), Err),
+            RunData::Live(live) => live,
+        };
+        if live.done {
+            return Ok(());
+        }
+        let meta = wave.fst_meta();
+        let index = section.index;
+        let Live {
+            chains,
+            walker,
+            done,
+            stopped,
+            framed,
+            clock_at,
+        } = &mut **live;
+        let mut feed = RunFeed {
+            sampler,
+            place: &spec.place,
+            clock_slot: spec.clock_slot,
+        };
+        if *framed {
+            *framed = false;
+            let r = frame_into(meta, index, &spec.load, walker, &mut |t, ev| {
+                feed.event(t, ev)
+            });
+            if wave
+                .step_end(r.map(|()| false), &spec.load, name)?
+                .is_stopped()
+            {
+                *done = true;
+                *stopped = true;
+                return Ok(());
             }
         }
+        let r = chains.walk_steps(
+            meta,
+            index,
+            SLICE_STEPS,
+            u64::MAX,
+            &mut |t, sig, slot, v| {
+                feed.clock_to(walker, section.clock, clock_at, t)?;
+                walker.value(&mut |t, ev| feed.event(t, ev), t, sig, slot, &v)
+            },
+        );
+        let step = wave.step_end(r, &spec.load, name)?;
+        // The clock up to the end of the slice, whatever the data did.
+        let end = match step {
+            Step::More => section.until,
+            Step::Done | Step::Stopped => u64::MAX,
+        };
+        let r = feed.clock_to(walker, section.clock, clock_at, end);
+        match (step, r) {
+            (Step::More, Ok(())) => {}
+            (Step::Done, Ok(())) => {
+                *done = true;
+                // The dump events after the last change of the section.
+                if let Err(Halt::Stop) = walker.tail(&mut |t, ev| feed.event(t, ev)) {
+                    *stopped = true;
+                }
+            }
+            (Step::Stopped, _) | (_, Err(Halt::Stop)) => {
+                *done = true;
+                *stopped = true;
+            }
+            (_, Err(h)) => {
+                return Err(
+                    halt_error(h, name, spec.load.len(), &wave.first_name(&spec.load))
+                        .unwrap_or_else(|| no_memory("the changes")),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The values of the other states, the first signal that had one, and whether the window
     /// ended in the section.
     fn tally(&self) -> (u64, Option<u32>, bool) {
         match self {
-            ChunkData::Failed(_) => (0, None, false),
-            ChunkData::Events(e) => (e.other, e.first_other, e.stopped),
-            ChunkData::Direct(d) => (d.walker.other, d.walker.first_other, d.stopped),
+            RunData::Failed(_) => (0, None, false),
+            RunData::Live(l) => (l.walker.other, l.walker.first_other, l.stopped),
         }
     }
 }
 
-/// The walk of one chunk in one section: the dump events between its changes, and the states
-/// of its values.
+impl Step {
+    fn is_stopped(&self) -> bool {
+        matches!(self, Step::Stopped)
+    }
+}
+
+/// Makes the blocks of the chunks from the blocks that every run has. A run holds the bits of
+/// its own signals, in the order of the variables, as rows of its block; a chunk block is those
+/// rows copied to their places (the planes are bit-major, so a span of rows is one copy). The
+/// chunks are assembled in parallel.
+fn assemble(runs: &mut [Sampler], layout: &[ChunkLayout], ready: &mut [VecDeque<SampleBlock>]) {
+    while !runs.is_empty() && runs.iter().all(|r| !r.out.is_empty()) {
+        let mut blocks: Vec<SampleBlock> = Vec::new();
+        if blocks.try_reserve_exact(runs.len()).is_err() {
+            runs[0]
+                .failed
+                .get_or_insert(no_memory("the blocks of the runs"));
+            return;
+        }
+        blocks.extend(runs.iter_mut().filter_map(|r| r.out.pop_front()));
+        let built: Vec<Result<SampleBlock, Diagnostic>> = layout
+            .par_iter()
+            .map(|chunk| chunk.build(&blocks))
+            .collect();
+        for (queue, b) in ready.iter_mut().zip(built) {
+            match b {
+                Ok(b) => queue.push_back(b),
+                Err(e) => {
+                    runs[0].failed.get_or_insert(e);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Delivers the blocks that every chunk has, in the order of the cycles, then the bits.
+fn deliver_queues<F: FnMut(&SampleBlock)>(ready: &mut [VecDeque<SampleBlock>], on_block: &mut F) {
+    while ready.iter().all(|q| !q.is_empty()) && !ready.is_empty() {
+        for q in ready.iter_mut() {
+            if let Some(b) = q.pop_front() {
+                on_block(&b);
+            }
+        }
+    }
+}
+
+/// The walk of one run in one section: the dump events between its changes, and the states of
+/// its values.
 struct Walker<'a> {
     dumps: Dumps<'a>,
     states: Vec<u8>,
@@ -1190,7 +1355,20 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// A value of `signal` at `t`: the dump events before it, then the change.
+    /// The dump events before a change at `t`.
+    fn dumps_before(
+        &mut self,
+        sink: &mut impl FnMut(u64, Ev<'_>) -> Result<(), Halt>,
+        t: u64,
+    ) -> Result<(), Halt> {
+        while let Some(b) = self.dumps.before(t) {
+            self.dump(sink, b)?;
+        }
+        Ok(())
+    }
+
+    /// A value of `signal` at `t`: the dump events before it, then the change. `slot` is the
+    /// place of the signal in the list of the walk.
     fn value(
         &mut self,
         sink: &mut impl FnMut(u64, Ev<'_>) -> Result<(), Halt>,
@@ -1199,9 +1377,7 @@ impl<'a> Walker<'a> {
         slot: u32,
         value: &FstSignalValue<'_>,
     ) -> Result<(), Halt> {
-        while let Some(b) = self.dumps.before(t) {
-            self.dump(sink, b)?;
-        }
+        self.dumps_before(sink, t)?;
         let FstSignalValue::String(chars) = value else {
             return Err(Halt::Kind);
         };
@@ -1272,8 +1448,11 @@ fn join_units(
     outs: &[Result<UnitOut, Diagnostic>],
     begin: u64,
     run: &mut crate::activity::Run,
-) {
-    let mut parts: Vec<(&mut [Cell], &UnitOut)> = Vec::with_capacity(units.len());
+) -> Result<(), Diagnostic> {
+    let mut parts: Vec<(&mut [Cell], &UnitOut)> = Vec::new();
+    parts
+        .try_reserve_exact(units.len())
+        .map_err(|_| no_memory("the units of a section"))?;
     let mut rest: &mut [Cell] = acc;
     let mut at = 0usize;
     for (r, o) in units.iter().zip(outs) {
@@ -1301,5 +1480,49 @@ fn join_units(
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_are_read_in_order_and_no_more_after_a_stop() {
+        let mut seen: Vec<Range<usize>> = Vec::new();
+        each_window(10, 4, |ks| {
+            seen.push(ks);
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(seen, vec![0..4, 4..8, 8..10]);
+        // A window of 0 sections is one section.
+        seen.clear();
+        each_window(3, 0, |ks| {
+            seen.push(ks);
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(seen, vec![0..1, 1..2, 2..3]);
+        // The read that says stop is the last one.
+        seen.clear();
+        each_window(10, 3, |ks| {
+            seen.push(ks.clone());
+            Ok(ks.start >= 3)
+        })
+        .unwrap();
+        assert_eq!(seen, vec![0..3, 3..6]);
+        // An error ends the windows and is the result.
+        seen.clear();
+        let e = each_window(10, 3, |ks| {
+            seen.push(ks);
+            Err(no_memory("a test"))
+        })
+        .unwrap_err();
+        assert_eq!(seen, vec![0..3]);
+        assert!(e.message.contains("a test"), "{}", e.message);
+        // No section, no window.
+        each_window(0, 3, |_| panic!("no window")).unwrap();
     }
 }

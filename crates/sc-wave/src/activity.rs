@@ -129,8 +129,10 @@ pub struct ActivityOptions {
     pub begin: Option<u64>,
     /// The end of the window in ticks (default the end of the file).
     pub end: Option<u64>,
-    /// The size of the byte ranges of a VCD read; 0 chooses it from the size of the file and
-    /// the threads. A small value cuts a small file for tests.
+    /// The size of the pieces of a read, for tests: the byte ranges of a VCD (0 chooses it from
+    /// the size of the file and the threads), and, for an FST, the packed bytes and the bits of
+    /// a unit (0 is the default, which is a function of the file and never of the threads). A
+    /// small value cuts a small file.
     pub range_bytes: usize,
 }
 

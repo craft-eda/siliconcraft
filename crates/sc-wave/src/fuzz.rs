@@ -32,10 +32,11 @@ fn activity_key(r: &Result<crate::Activity, sc_api::diag::Diagnostic>) -> String
     }
 }
 
-/// What a sampling gives, in the order the blocks arrived, for a comparison.
-fn sample_key(w: &Wave, vars: &[usize], o: &SampleOptions) -> String {
+/// What a sampling gives, in the order the blocks arrived, for a comparison, and whether it
+/// read well. The runs of an FST are cut at `run_limit` bits (0 is the default).
+fn sample_key(w: &Wave, vars: &[usize], o: &SampleOptions, run_limit: usize) -> (bool, String) {
     let mut blocks = Vec::new();
-    let r = w.sample(vars, o, |b| {
+    let r = w.sample_runs(vars, o, run_limit, |b| {
         blocks.push((
             b.first_cycle,
             b.cycles,
@@ -46,18 +47,21 @@ fn sample_key(w: &Wave, vars: &[usize], o: &SampleOptions) -> String {
         ));
     });
     match r {
-        Ok(r) => format!(
-            "{:?} {:?}",
-            (
-                r.cycles,
-                r.bits,
-                r.unknown_samples,
-                r.clock_unknown_changes,
-                r.clock_first_values
+        Ok(r) => (
+            true,
+            format!(
+                "{:?} {:?}",
+                (
+                    r.cycles,
+                    r.bits,
+                    r.unknown_samples,
+                    r.clock_unknown_changes,
+                    r.clock_first_values
+                ),
+                (blocks, r.diagnostics.iter().map(key).collect::<Vec<_>>())
             ),
-            (blocks, r.diagnostics.iter().map(key).collect::<Vec<_>>())
         ),
-        Err(e) => format!("{} {blocks:?}", key(&e)),
+        Err(e) => (false, format!("{} {blocks:?}", key(&e))),
     }
 }
 
@@ -121,8 +125,8 @@ pub fn vcd(data: &[u8]) {
             end: None,
             chunk_bits: 3,
         };
-        let a = pools[0].install(|| sample_key(&w, &all, &o));
-        let b = pools[3].install(|| sample_key(&w, &all, &o));
+        let a = pools[0].install(|| sample_key(&w, &all, &o, 0));
+        let b = pools[3].install(|| sample_key(&w, &all, &o, 0));
         assert_eq!(a, b, "sampling at one and at four threads");
     }
 }
@@ -194,15 +198,18 @@ pub fn fst(data: &[u8]) {
             end: None,
             chunk_bits: 3,
         };
-        let a = pools[0].install(|| sample_key(&w, &all, &o));
+        let a = pools[0].install(|| sample_key(&w, &all, &o, 0));
         for i in [1usize, 2, 3, 4, 5] {
-            let b = pools[i].install(|| sample_key(&w, &all, &o));
+            let b = pools[i].install(|| sample_key(&w, &all, &o, 0));
             assert_eq!(a, b, "sampling at one thread and in pool {i}");
         }
-        // The chunks read their chains themselves when the changes do not fit the budget.
-        crate::sample::set_event_budget(0);
-        let c = pools[4].install(|| sample_key(&w, &all, &o));
-        crate::sample::set_event_budget(1 << 30);
-        assert_eq!(a, c, "sampling with the chains read by the chunks");
+        // Runs of one bit: the blocks and the report are the same when the read is good (the
+        // message of an error names the signals of its run).
+        let one = pools[0].install(|| sample_key(&w, &all, &o, 1));
+        let many = pools[4].install(|| sample_key(&w, &all, &o, 1));
+        assert_eq!(one, many, "runs of one bit at one thread and at eight");
+        if a.0 {
+            assert_eq!(a, one, "runs of one bit and runs of the default size");
+        }
     }
 }

@@ -22,6 +22,7 @@ mod activity;
 mod common;
 mod constructs;
 mod fst_build;
+mod fst_chains;
 mod fst_malformed;
 mod fst_sections;
 mod fuzz;

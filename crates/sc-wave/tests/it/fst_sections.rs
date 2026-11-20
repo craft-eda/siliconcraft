@@ -103,6 +103,7 @@ fn windows_in_a_later_section_give_the_serial_activity() {
     let one = generated(&widths, 120, 1, 11);
     let many = generated(&widths, 120, 6, 11);
     let (a, b) = (open(&one), open(&many));
+    let vcd = Wave::from_vcd_bytes(many.vcd().as_bytes()).unwrap();
     for (begin, end) in [
         (None, Some(333)),
         (Some(250), None),
@@ -119,6 +120,9 @@ fn windows_in_a_later_section_give_the_serial_activity() {
             ..ActivityOptions::default()
         };
         let want = at(1, || activity(&a, &o));
+        // The VCD of the same trace, with the same window.
+        let twin = at(1, || activity(&vcd, &o));
+        assert_eq!(bits(&twin), bits(&want), "the VCD {begin:?} {end:?}");
         for threads in THREADS {
             for u in [0usize, 5] {
                 let got = at(threads, || {
@@ -168,7 +172,7 @@ fn trace_with_a_late_signal() -> Trace {
                 events: vec![ev(90, 0, "0"), ev(95, 2, "0")],
             },
         ],
-        dumps: vec![],
+        ..Trace::default()
     }
 }
 
@@ -280,9 +284,21 @@ fn sample_all(
     chunk_bits: usize,
     window: (Option<u64>, Option<u64>),
 ) -> (String, Vec<SampleBlock>) {
+    sample_runs_all(w, clock, words, chunk_bits, 0, window)
+}
+
+/// [`sample_all`] with the runs of a chunk cut at `run` bits and bytes (0 is the default).
+fn sample_runs_all(
+    w: &Wave,
+    clock: usize,
+    words: usize,
+    chunk_bits: usize,
+    run: usize,
+    window: (Option<u64>, Option<u64>),
+) -> (String, Vec<SampleBlock>) {
     let vars: Vec<usize> = (0..w.vars().len()).collect();
     let mut blocks = Vec::new();
-    let r = w.sample(
+    let r = w.sample_runs(
         &vars,
         &SampleOptions {
             clock,
@@ -292,6 +308,7 @@ fn sample_all(
             end: window.1,
             chunk_bits,
         },
+        run,
         |b| blocks.push(b.clone()),
     );
     assert!(
@@ -342,15 +359,17 @@ fn sections_give_the_serial_samples_and_the_vcd_at_every_thread_count() {
                 for cuts in [2usize, 5, 31] {
                     let w = open(&generated(&widths, steps, cuts, seed));
                     for threads in THREADS {
-                        let (h, got) = at(threads, || {
-                            sample_all(&w, 0, words, chunk_bits, (None, None))
-                        });
-                        assert_eq!(h, head, "{cuts} sections {threads} threads");
-                        assert_eq!(
-                            blocks_key(&got),
-                            blocks_key(&want),
-                            "{cuts} sections {threads} threads {words} words {chunk_bits} bits"
-                        );
+                        for run in [0usize, 1, 2] {
+                            let (h, got) = at(threads, || {
+                                sample_runs_all(&w, 0, words, chunk_bits, run, (None, None))
+                            });
+                            assert_eq!(h, head, "{cuts} sections {threads} threads {run}");
+                            assert_eq!(
+                                blocks_key(&got),
+                                blocks_key(&want),
+                                "{cuts} sections {threads} threads {words} words {chunk_bits} bits runs of {run}"
+                            );
+                        }
                     }
                 }
             }
@@ -362,7 +381,9 @@ fn sections_give_the_serial_samples_and_the_vcd_at_every_thread_count() {
 fn a_window_of_edges_in_a_later_section_gives_the_serial_samples() {
     let widths = [1u32, 1, 4, 1];
     let one = open(&generated(&widths, 300, 1, 9));
-    let many = open(&generated(&widths, 300, 9, 9));
+    let trace = generated(&widths, 300, 9, 9);
+    let many = open(&trace);
+    let vcd = Wave::from_vcd_bytes(trace.vcd().as_bytes()).unwrap();
     for window in [
         (None, Some(777)),
         (Some(400), None),
@@ -372,10 +393,19 @@ fn a_window_of_edges_in_a_later_section_gives_the_serial_samples() {
         (Some(1490), Some(10_000)),
     ] {
         let (head, want) = at(1, || sample_all(&one, 0, 1, 3, window));
+        // The VCD of the same trace, with the same window.
+        let (_, twin) = at(1, || sample_all(&vcd, 0, 1, 3, window));
+        assert_eq!(decode(&want, 7), decode(&twin, 7), "the VCD {window:?}");
         for threads in THREADS {
-            let (h, got) = at(threads, || sample_all(&many, 0, 1, 3, window));
-            assert_eq!(h, head, "{window:?} {threads}");
-            assert_eq!(blocks_key(&got), blocks_key(&want), "{window:?} {threads}");
+            for run in [0usize, 1] {
+                let (h, got) = at(threads, || sample_runs_all(&many, 0, 1, 3, run, window));
+                assert_eq!(h, head, "{window:?} {threads} {run}");
+                assert_eq!(
+                    blocks_key(&got),
+                    blocks_key(&want),
+                    "{window:?} {threads} {run}"
+                );
+            }
         }
     }
 }
@@ -397,28 +427,50 @@ fn a_dump_off_across_a_section_boundary_gives_the_serial_samples() {
     let (_, twin) = at(1, || sample_all(&vcd, 0, 1, 3, (None, None)));
     assert_eq!(decode(&want, 6), decode(&twin, 6), "the VCD");
     for threads in THREADS {
-        let (h, got) = at(threads, || sample_all(&w, 0, 1, 3, (None, None)));
-        assert_eq!(h, head, "{threads}");
-        assert_eq!(blocks_key(&got), blocks_key(&want), "{threads}");
+        for run in [0usize, 1] {
+            let (h, got) = at(threads, || sample_runs_all(&w, 0, 1, 3, run, (None, None)));
+            assert_eq!(h, head, "{threads} {run}");
+            assert_eq!(blocks_key(&got), blocks_key(&want), "{threads} {run}");
+        }
     }
 }
 
 #[test]
-fn slices_of_a_long_section_and_chains_walked_by_the_chunks_give_the_same_blocks() {
+fn slices_of_a_long_section_and_runs_of_every_size_give_the_same_blocks() {
     // 9000 time steps in two sections: each section is cut into slices of time steps.
     let widths = [1u32, 1, 2, 1, 1];
     let one = open(&generated(&widths, 9000, 1, 41));
     let two = open(&generated(&widths, 9000, 2, 41));
-    let (head, want) = at(1, || sample_all(&one, 0, 1, 2, (None, None)));
+    let (head, want) = at(1, || sample_all(&one, 0, 1, 5, (None, None)));
     for threads in [1usize, 8] {
-        for budget in [0usize, 1 << 30] {
-            sc_wave::sample::set_event_budget(budget);
-            let (h, got) = at(threads, || sample_all(&two, 0, 1, 2, (None, None)));
-            assert_eq!(h, head, "{threads} {budget}");
-            assert_eq!(blocks_key(&got), blocks_key(&want), "{threads} {budget}");
+        for run in [0usize, 1, 2] {
+            let (h, got) = at(threads, || {
+                sample_runs_all(&two, 0, 1, 5, run, (None, None))
+            });
+            assert_eq!(h, head, "{threads} {run}");
+            assert_eq!(blocks_key(&got), blocks_key(&want), "{threads} {run}");
         }
     }
-    sc_wave::sample::set_event_budget(1 << 30);
+}
+
+/// The file of `t` with the time table of the sections `which` one step short: the last change of
+/// each has no time. The step count of a time table is the last 8 bytes of its block.
+fn cut_time_tables(t: &Trace, which: &[usize]) -> Vec<u8> {
+    let mut file = t.fst();
+    let mut at_end = Vec::new();
+    let mut pos = 330usize;
+    while pos < file.len() && file[pos] == 1 {
+        let len = u64::from_be_bytes(file[pos + 1..pos + 9].try_into().unwrap()) as usize;
+        pos += 1 + len;
+        at_end.push(pos);
+    }
+    assert_eq!(at_end.len(), t.sections.len());
+    for &s in which {
+        let p = at_end[s] - 8;
+        let steps = u64::from_be_bytes(file[p..p + 8].try_into().unwrap());
+        file[p..p + 8].copy_from_slice(&(steps - 1).to_be_bytes());
+    }
+    file
 }
 
 #[test]
@@ -429,25 +481,9 @@ fn errors_come_in_the_order_of_the_file_and_the_same_blocks_before_them() {
     let good = Wave::from_fst_bytes(&bytes_ok).unwrap();
     let (_, all_blocks) = at(1, || sample_all(&good, 0, 1, 2, (None, None)));
     assert!(!all_blocks.is_empty());
-    // Cut the time table of section 3 by one step: its last change has no time.
-    let n = t.sections.len();
-    assert!(n >= 5);
-    let mut file = t.fst();
-    // The time table of a section is at its end: its step count is the last 8 bytes of the
-    // block. Reduce the count of sections 2 and 4 by one.
-    let mut at_end = Vec::new();
-    let mut pos = 330usize;
-    while pos < file.len() && file[pos] == 1 {
-        let len = u64::from_be_bytes(file[pos + 1..pos + 9].try_into().unwrap()) as usize;
-        pos += 1 + len;
-        at_end.push(pos);
-    }
-    assert_eq!(at_end.len(), n);
-    for &s in &[2usize, 4] {
-        let p = at_end[s] - 8;
-        let steps = u64::from_be_bytes(file[p..p + 8].try_into().unwrap());
-        file[p..p + 8].copy_from_slice(&(steps - 1).to_be_bytes());
-    }
+    // Cut the time table of sections 2 and 4 by one step: its last change has no time.
+    assert!(t.sections.len() >= 5);
+    let file = cut_time_tables(&t, &[2, 4]);
     let w = Wave::from_fst_bytes(&file).unwrap();
     let a = at(1, || activity(&w, &ActivityOptions::default()));
     let mut e = a.as_ref().expect_err("an error").clone();
@@ -471,12 +507,168 @@ fn errors_come_in_the_order_of_the_file_and_the_same_blocks_before_them() {
     // Blocks of the sections before the broken one were delivered, and no more.
     assert!(!want.is_empty() && want.len() < all_blocks.len());
     for threads in THREADS {
-        for budget in [0usize, 1 << 30] {
-            sc_wave::sample::set_event_budget(budget);
-            let (h, got) = at(threads, || sample_all(&w, 0, 1, 2, (None, None)));
-            assert_eq!(h, head, "{threads} {budget}");
-            assert_eq!(blocks_key(&got), blocks_key(&want), "{threads} {budget}");
+        // The runs of the chunks: the clock error is raised before its section is given, and a
+        // run's error at its slice, so these hold for any cut into runs of the same chunks.
+        let (h, got) = at(threads, || sample_all(&w, 0, 1, 2, (None, None)));
+        assert_eq!(h, head, "{threads}");
+        assert_eq!(blocks_key(&got), blocks_key(&want), "{threads}");
+    }
+}
+
+#[test]
+fn the_list_of_errors_stops_at_sixteen_with_wav0144_at_every_thread_count() {
+    // 24 sections, 20 of them with a time table that is one step short.
+    let t = generated(&[1, 1, 2, 1], 900, 24, 61);
+    let broken: Vec<usize> = (1..=20).collect();
+    let w = Wave::from_fst_bytes(&cut_time_tables(&t, &broken)).unwrap();
+    let want = at(1, || activity(&w, &ActivityOptions::default()));
+    let mut e = want.as_ref().expect_err("an error").clone();
+    assert_eq!(e.code().as_str(), "WAV0104");
+    assert!(
+        e.message.contains("a change is after the time table"),
+        "{}",
+        e.message
+    );
+    let related = e.take_related();
+    // The first error, 15 more and the note: no more than 16 are listed.
+    assert_eq!(related.len(), 16);
+    assert!(related[..15].iter().all(|d| d.code().as_str() == "WAV0104"));
+    assert_eq!(related[15].code().as_str(), "WAV0144");
+    assert!(
+        related[15]
+            .message
+            .contains("more errors in <memory>, the list stops at 16"),
+        "{}",
+        related[15].message
+    );
+    for threads in THREADS {
+        for o in [ActivityOptions::default(), units(1)] {
+            let again = at(1, || activity(&w, &o));
+            let r = at(threads, || activity(&w, &o));
+            assert_eq!(key(&r), key(&again), "{threads} {}", o.range_bytes);
         }
     }
-    sc_wave::sample::set_event_budget(1 << 30);
+    // Exactly 16 errors are listed, with no note.
+    let w = Wave::from_fst_bytes(&cut_time_tables(&t, &broken[..16])).unwrap();
+    for threads in THREADS {
+        let mut e =
+            at(threads, || activity(&w, &ActivityOptions::default())).expect_err("an error");
+        let related = e.take_related();
+        assert_eq!(related.len(), 15, "{threads}");
+        assert!(related.iter().all(|d| d.code().as_str() == "WAV0104"));
+    }
+}
+
+/// Counts the notes of values of other states in a sampling of all variables.
+fn wav0111(w: &Wave, chunk_bits: usize, run: usize) -> Vec<String> {
+    let vars: Vec<usize> = (0..w.vars().len()).collect();
+    let r = w
+        .sample_runs(
+            &vars,
+            &SampleOptions {
+                clock: 0,
+                edge: Edge::Rising,
+                words: 1,
+                begin: None,
+                end: None,
+                chunk_bits,
+            },
+            run,
+            |_| {},
+        )
+        .unwrap();
+    r.diagnostics
+        .iter()
+        .filter(|d| d.code().as_str() == "WAV0111")
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn values_of_other_states_are_counted_once_whatever_the_chunks() {
+    // The clock (s0) has a `u`, s1 an `h`, and s2 two characters of other states. The variable
+    // `a0` shares the signal of s1, so with one bit per chunk the signal is in two chunks, and
+    // the clock is a variable of its own, in a chunk, as well as the clock of every chunk.
+    let ev = |t: u64, s: usize, v: &str| (t, s, v.to_owned());
+    let t = Trace {
+        widths: vec![1, 1, 2],
+        initial: vec!["0".into(), "0".into(), "00".into()],
+        sections: vec![Sect {
+            start: 0,
+            end: 100,
+            extra_times: vec![],
+            events: vec![
+                ev(10, 0, "1"),
+                ev(15, 0, "u"),
+                ev(20, 0, "1"),
+                ev(25, 1, "h"),
+                ev(30, 0, "0"),
+                ev(40, 1, "1"),
+                ev(50, 2, "hl"),
+            ],
+        }],
+        var_aliases: vec![1],
+        ..Trace::default()
+    };
+    let w = open(&t);
+    let want = "4 values outside 0, 1, X, Z, counted as X, first in top.s0";
+    for chunk_bits in [0usize, 1, 2, 3] {
+        for run in [0usize, 1, 2] {
+            for threads in THREADS {
+                let got = at(threads, || wav0111(&w, chunk_bits, run));
+                assert_eq!(got, vec![want.to_owned()], "{chunk_bits} {run} {threads}");
+            }
+        }
+    }
+    // The activity counts the same.
+    let a = at(1, || activity(&w, &ActivityOptions::default())).unwrap();
+    let note = a
+        .diagnostics
+        .iter()
+        .find(|d| d.code().as_str() == "WAV0111")
+        .expect("a note");
+    assert!(note.message.contains("4 values"), "{}", note.message);
+}
+
+#[test]
+fn lz4_chains_aliased_chains_and_shared_signals_give_the_numbers_of_the_vcd() {
+    // Signals 4 and 7 have the chains of 1 and 5 in the table of every section; the variables
+    // `a0` and `a1` share the signals 2 and 6; every chain is an LZ4 block.
+    let widths = [1u32, 1, 4, 2, 1, 1, 8, 1];
+    let base = generated(&widths, 150, 5, 8);
+    let mut t = base.with_chain_aliases(&[(4, 1), (7, 5)]);
+    t.var_aliases = vec![2, 6];
+    let mut raw = t.clone();
+    raw.lz4 = false;
+    t.lz4 = true;
+    let nbits: usize = widths.iter().map(|&w| w as usize).sum::<usize>() + 4 + 8;
+    let vcd = Wave::from_vcd_bytes(t.vcd().as_bytes()).unwrap();
+    let packed = open(&t);
+    assert_eq!(packed.vars().len(), 10);
+    let want = at(1, || activity(&vcd, &ActivityOptions::default()));
+    let (head, blocks) = at(1, || {
+        sample_all(&open(&raw.one_section()), 0, 1, 5, (None, None))
+    });
+    let (_, twin) = at(1, || sample_all(&vcd, 0, 1, 5, (None, None)));
+    assert_eq!(decode(&blocks, nbits), decode(&twin, nbits), "the VCD");
+    assert!(bits_have_changes(&want));
+    for threads in THREADS {
+        for o in [ActivityOptions::default(), units(1), units(9)] {
+            let r = at(threads, || activity(&packed, &o));
+            assert_eq!(bits(&r), bits(&want), "{threads} {}", o.range_bytes);
+            let r = at(threads, || activity(&open(&raw), &o));
+            assert_eq!(bits(&r), bits(&want), "raw {threads}");
+        }
+        for run in [0usize, 1, 2] {
+            let (h, got) = at(threads, || {
+                sample_runs_all(&packed, 0, 1, 5, run, (None, None))
+            });
+            assert_eq!(h, head, "{threads} {run}");
+            assert_eq!(blocks_key(&got), blocks_key(&blocks), "{threads} {run}");
+        }
+    }
+}
+
+fn bits_have_changes(r: &Result<Activity, sc_api::diag::Diagnostic>) -> bool {
+    bits(r).iter().map(|b| b.transitions).sum::<u64>() > 50
 }

@@ -1,7 +1,8 @@
 //! A writer of FST files with several data sections, and the VCD of the same trace. No tool of
 //! the shells writes a file with more than one section that is small enough to hold in a test,
 //! so the file is built by hand from a list of changes: the sections, the time tables, the
-//! chains of every signal (raw, not packed), the frame and the blackouts.
+//! chains of every signal (raw, or LZ4 literals), the frame, the blackouts, the variables that
+//! share a signal and the signals whose chain is an alias of another chain.
 
 /// One section of a trace: its first and last time and its changes in the order of the file.
 #[derive(Clone, Debug)]
@@ -16,7 +17,7 @@ pub struct Sect {
 
 /// A trace: signals of the given widths, the values at the start of the file (the frame of the
 /// first section), the sections and the dump events.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Trace {
     pub widths: Vec<u32>,
     /// The frame: one string of `width` characters per signal.
@@ -24,6 +25,20 @@ pub struct Trace {
     pub sections: Vec<Sect>,
     /// `(time, active)`: a dump on or off.
     pub dumps: Vec<(u64, bool)>,
+    /// Chains are written as LZ4 blocks (of literals) and not raw.
+    pub lz4: bool,
+    /// Variables that share the signal `var_aliases[j]` (the handle of the variable); they come
+    /// after the variables of the signals and are named `a{j}`.
+    pub var_aliases: Vec<usize>,
+    /// `(signal, target)`: the chain of `signal` in a section is an alias of the chain of
+    /// `target` in the table of the section. Set by [`Trace::with_chain_aliases`], which gives
+    /// the signal the changes of its target.
+    pub chain_aliases: Vec<(usize, usize)>,
+    /// The packing byte of the sections (0 is LZ4, `b'4'`). A test of the limits sets another.
+    pub pack: u8,
+    /// The length that every packed chain states for its values (with `lz4`); the true length
+    /// when `None`.
+    pub claim: Option<u64>,
 }
 
 fn varint(mut v: u64, out: &mut Vec<u8>) {
@@ -64,6 +79,41 @@ impl Trace {
         format!("s{i}")
     }
 
+    /// The name of the variable `j` that shares a signal.
+    pub fn alias_name(j: usize) -> String {
+        format!("a{j}")
+    }
+
+    /// The same trace with signal `sig` an alias of the chain of `target` (`(sig, target)`
+    /// pairs): the signal gets the values at the start and every change of its target, so the
+    /// trace is the same trace as a VCD and as a file with no aliases, and the table of a
+    /// section says that the chain is the target's.
+    pub fn with_chain_aliases(&self, pairs: &[(usize, usize)]) -> Trace {
+        let mut t = self.clone();
+        for &(sig, target) in pairs {
+            assert_eq!(
+                self.widths[sig], self.widths[target],
+                "an alias has the width"
+            );
+            let value = t.initial[target].clone();
+            t.initial[sig] = value;
+            for sect in &mut t.sections {
+                // The change of the alias follows the change of its target, so the order of the
+                // events in time stays.
+                let mut events = Vec::with_capacity(sect.events.len());
+                for e in sect.events.iter().filter(|e| e.1 != sig) {
+                    events.push(e.clone());
+                    if e.1 == target {
+                        events.push((e.0, sig, e.2.clone()));
+                    }
+                }
+                sect.events = events;
+            }
+        }
+        t.chain_aliases = pairs.to_vec();
+        t
+    }
+
     fn times(s: &Sect) -> Vec<u64> {
         let mut t: Vec<u64> = s
             .events
@@ -79,6 +129,9 @@ impl Trace {
     /// The chain of signal `sig` in the section: the bytes after the leading 0 that says the
     /// chain is not packed.
     fn chain(&self, s: &Sect, times: &[u64], sig: usize) -> Option<Vec<u8>> {
+        if self.chain_aliases.iter().any(|a| a.0 == sig) {
+            return None;
+        }
         let mut out = Vec::new();
         let mut prev = 0usize;
         let mut any = false;
@@ -128,13 +181,29 @@ impl Trace {
         varint(n as u64, &mut b);
         b.extend_from_slice(&frame);
         varint(n as u64, &mut b);
-        b.push(b'4');
+        b.push(if self.pack == 0 { b'4' } else { self.pack });
         // The chains: offset 1 is the first byte after the pack type.
         let mut data: Vec<u8> = Vec::new();
         let mut table: Vec<u8> = Vec::new();
         let mut skip = 0u64;
         let mut prev_len = 1u64;
         for sig in 0..n {
+            // A signal whose chain is an alias: the table says where the chain is, and the
+            // changes are the target's.
+            let alias = self
+                .chain_aliases
+                .iter()
+                .find(|a| a.0 == sig)
+                .filter(|a| self.chain(s, &times, a.1).is_some());
+            if let Some(&(_, target)) = alias {
+                if skip > 0 {
+                    varint(skip << 1, &mut table);
+                    skip = 0;
+                }
+                varint(0, &mut table);
+                varint(target as u64 + 1, &mut table);
+                continue;
+            }
             match self.chain(s, &times, sig) {
                 None => skip += 1,
                 Some(c) => {
@@ -143,9 +212,18 @@ impl Trace {
                         skip = 0;
                     }
                     varint((prev_len << 1) | 1, &mut table);
-                    prev_len = 1 + c.len() as u64;
-                    data.push(0);
-                    data.extend_from_slice(&c);
+                    // A raw chain has the number 0 before its bytes, a packed one the length
+                    // of its bytes and then an LZ4 block.
+                    let mut packed = Vec::new();
+                    if self.lz4 {
+                        varint(self.claim.unwrap_or(c.len() as u64), &mut packed);
+                        packed.extend(lz4_literals(&c));
+                    } else {
+                        packed.push(0);
+                        packed.extend_from_slice(&c);
+                    }
+                    prev_len = packed.len() as u64;
+                    data.extend_from_slice(&packed);
                 }
             }
         }
@@ -218,6 +296,13 @@ impl Trace {
             varint(u64::from(w), &mut h);
             varint(0, &mut h);
         }
+        for (j, &target) in self.var_aliases.iter().enumerate() {
+            h.extend_from_slice(&[16, 0]);
+            h.extend_from_slice(Self::alias_name(j).as_bytes());
+            h.push(0);
+            varint(u64::from(self.widths[target]), &mut h);
+            varint(target as u64 + 1, &mut h);
+        }
         h.push(255);
         let packed = lz4_literals(&h);
         f.push(6);
@@ -232,6 +317,13 @@ impl Trace {
         let mut o = String::from("$timescale 1 ns $end\n$scope module top $end\n");
         for (i, &w) in self.widths.iter().enumerate() {
             o.push_str(&format!("$var wire {w} v{i} {} $end\n", Self::name(i)));
+        }
+        for (j, &target) in self.var_aliases.iter().enumerate() {
+            let w = self.widths[target];
+            o.push_str(&format!(
+                "$var wire {w} v{target} {} $end\n",
+                Self::alias_name(j)
+            ));
         }
         o.push_str("$upscope $end\n$enddefinitions $end\n");
         let value = |sig: usize, chars: &str| -> String {
@@ -385,6 +477,46 @@ pub fn generated(widths: &[u32], steps: u64, cuts: usize, seed: u64) -> Trace {
         widths: widths.to_vec(),
         initial,
         sections,
-        dumps: Vec::new(),
+        ..Trace::default()
+    }
+}
+
+/// A trace of a clock (signal 0, toggling at every step) and signals of the given widths that
+/// change `changes[sig]` times each (the first steps), to a value of random 0 and 1: chains of
+/// `changes * (1 + width)` bytes, to put chains apart or past the limit of a read. One section.
+pub fn wide(widths: &[u32], changes: &[usize], steps: u64, seed: u64) -> Trace {
+    let mut state = seed;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    };
+    let mut events: Vec<(u64, usize, String)> = Vec::new();
+    let mut clock = false;
+    for step in 1..=steps {
+        let t = 5 * step;
+        clock = !clock;
+        events.push((t, 0, if clock { "1".into() } else { "0".into() }));
+        for (sig, &w) in widths.iter().enumerate().skip(1) {
+            if (step as usize) <= changes[sig] {
+                let v: String = (0..w)
+                    .map(|_| if next() % 2 == 0 { '0' } else { '1' })
+                    .collect();
+                events.push((t, sig, v));
+            }
+        }
+    }
+    let end = 5 * steps;
+    Trace {
+        widths: widths.to_vec(),
+        initial: widths.iter().map(|&w| "0".repeat(w as usize)).collect(),
+        sections: vec![Sect {
+            start: 0,
+            end,
+            extra_times: Vec::new(),
+            events,
+        }],
+        ..Trace::default()
     }
 }
