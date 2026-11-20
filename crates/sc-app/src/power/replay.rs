@@ -512,7 +512,10 @@ impl Command<Ctx> for ReplayCmd {
         .with_examples(const { &[
             Example::flow(
                 "Replay an RTL trace",
-                r#"[[step]]
+                r#"[knobs]
+"run.threads" = 1
+
+[[step]]
 path = "load"
 command = "lib.load"
 params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
