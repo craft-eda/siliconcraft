@@ -102,7 +102,7 @@ fn read(
     reg: &crate::registry::Registry,
     ctx: &mut sc_kernel::Ctx,
     file: &str,
-    extra: Value,
+    extra: &Value,
 ) -> Result<Value, sc_api::diag::Diagnostic> {
     let mut p = json!({"path": file, "scope": "tb/top"});
     for (k, v) in extra.as_object().unwrap() {
@@ -122,7 +122,7 @@ fn every_signal_bit_and_net_ends_in_one_class() {
         &reg,
         &mut ctx,
         &file,
-        json!({"list_out": list.display().to_string()}),
+        &json!({"list_out": list.display().to_string()}),
     )
     .unwrap();
     assert_eq!(out["format"], "vcd");
@@ -282,7 +282,7 @@ fn the_window_bounds_the_counts() {
         &reg,
         &mut ctx,
         &file,
-        json!({"begin": 200, "end": 800, "list_out": list.display().to_string()}),
+        &json!({"begin": 200, "end": 800, "list_out": list.display().to_string()}),
     )
     .unwrap();
     assert_eq!(
@@ -298,7 +298,7 @@ fn the_window_bounds_the_counts() {
     );
     // A change at the begin is no toggle (the value is the one at the begin), a change at the end
     // is: `\d[01] ` changes at 250.
-    let out = read(&reg, &mut ctx, &file, json!({"begin": 250, "end": 300})).unwrap();
+    let out = read(&reg, &mut ctx, &file, &json!({"begin": 250, "end": 300})).unwrap();
     assert_eq!(out["window"]["duration_ns"], 50.0);
     let (_, _) = events(&mut ctx);
     let list = dir.path().join("list2.tsv");
@@ -306,7 +306,7 @@ fn the_window_bounds_the_counts() {
         &reg,
         &mut ctx,
         &file,
-        json!({"begin": 250, "end": 300, "list_out": list.display().to_string()}),
+        &json!({"begin": 250, "end": 300, "list_out": list.display().to_string()}),
     )
     .unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
@@ -331,11 +331,11 @@ fn a_window_the_trace_does_not_cover_gives_no_activity() {
     let file = write(dir.path(), "full.vcd", &trace());
     // A window that begins at or after the end of the trace has no length. A window before the
     // first value (`PWR0075` for every bit, then `PWR0085`) is in `wave_code_tests`.
-    let e = read(&reg, &mut ctx, &file, json!({"begin": 1500, "end": 2000})).unwrap_err();
+    let e = read(&reg, &mut ctx, &file, &json!({"begin": 1500, "end": 2000})).unwrap_err();
     assert_eq!(e.code().as_str(), "PWR0089");
-    let e = read(&reg, &mut ctx, &file, json!({"begin": 500, "end": 500})).unwrap_err();
+    let e = read(&reg, &mut ctx, &file, &json!({"begin": 500, "end": 500})).unwrap_err();
     assert_eq!(e.code().as_str(), "PWR0089");
-    let e = read(&reg, &mut ctx, &file, json!({"begin": 600, "end": 500})).unwrap_err();
+    let e = read(&reg, &mut ctx, &file, &json!({"begin": 600, "end": 500})).unwrap_err();
     assert_eq!(e.code().as_str(), "WAV0113");
     // Nothing was stored.
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
@@ -411,7 +411,7 @@ fn a_second_read_replaces_the_first_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start(dir.path());
     let file = write(dir.path(), "full.vcd", &trace());
-    read(&reg, &mut ctx, &file, json!({})).unwrap();
+    read(&reg, &mut ctx, &file, &json!({})).unwrap();
     assert!(
         note(&mut ctx, "PWR0098").is_none(),
         "the first read replaces nothing"
@@ -451,7 +451,7 @@ fn a_second_read_replaces_the_first_and_says_so() {
     assert_eq!(out["annotation"]["kind"], "saif");
     assert_eq!(out["annotation"]["nets"], 1);
     // And the waveform replaces the SAIF file.
-    read(&reg, &mut ctx, &file, json!({})).unwrap();
+    read(&reg, &mut ctx, &file, &json!({})).unwrap();
     let m = note(&mut ctx, "PWR0098").unwrap();
     assert!(
         m.starts_with(&format!(
@@ -461,7 +461,7 @@ fn a_second_read_replaces_the_first_and_says_so() {
     );
     // A failed read replaces nothing and says nothing.
     let _ = events(&mut ctx);
-    assert!(read(&reg, &mut ctx, &file, json!({"min_annotated_share": 0.99})).is_err());
+    assert!(read(&reg, &mut ctx, &file, &json!({"min_annotated_share": 0.99})).is_err());
     assert!(note(&mut ctx, "PWR0098").is_none());
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
     assert_eq!(out["annotation"]["kind"], "waveform");

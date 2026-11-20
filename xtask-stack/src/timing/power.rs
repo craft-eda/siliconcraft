@@ -43,7 +43,7 @@ use super::power_saif;
 use super::power_sim::{self, Plan};
 use super::power_sim_report::{self as sim_report, Side, Sim};
 use super::stats::quantile;
-use super::{Tools, run_tcl};
+use super::{Tools, run_sc_in, run_tcl};
 
 /// The density of the fixed activities of the two gated runs, in toggles per ns, and their
 /// duty.
@@ -136,7 +136,12 @@ struct LimitsFile {
 /// the order of the rows of `OpenSTA`, from the `n`-th `power.report` of the run (0 is the
 /// default run).
 fn ours(work: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
-    let rows = crate::place::ispd::metrics(&work.join("run"))?;
+    ours_in(&work.join("run"), n)
+}
+
+/// The power of the `n`-th `power.report` of the run folder `run`.
+fn ours_in(run: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
+    let rows = crate::place::ispd::metrics(run)?;
     let get = |name: &str| -> Result<f64> {
         rows.iter()
             .filter(|r| r.0 == name)
@@ -245,9 +250,9 @@ type Act = (f64, f64);
 
 /// The nets of a `nets_out` file of `sc`: activity and source by net name.
 #[derive(Debug, Default)]
-struct Nets {
-    acts: BTreeMap<String, Act>,
-    source: BTreeMap<String, String>,
+pub(super) struct Nets {
+    pub(super) acts: BTreeMap<String, Act>,
+    pub(super) source: BTreeMap<String, String>,
 }
 
 /// Reads a `nets_out` file of `sc`.
@@ -475,6 +480,11 @@ struct SimSteps {
     all: Vec<(String, f64, f64)>,
     /// The SAIF file of the simulation of the other tool.
     saif: PathBuf,
+    /// The VCD and the FST file of the same simulation, from two more runs of that tool.
+    vcd: PathBuf,
+    fst: PathBuf,
+    /// The length of the window of the files in ticks (ps): the counted cycles times the period.
+    ticks: u64,
 }
 
 /// The file of the activity of every net of the held run, relative to the work folder.
@@ -484,17 +494,32 @@ const NETS_HELD: &str = "out/nets_held.tsv";
 /// (`io.read_saif`), and the activity of every net as `power.report` took it.
 const SAIF_LIST: &str = "out/saif_list.tsv";
 const NETS_SAIF: &str = "out/nets_saif.tsv";
+/// The same for the VCD and the FST file (`io.read_waveform`).
+const VCD_LIST: &str = "out/vcd_list.tsv";
+const NETS_VCD: &str = "out/nets_vcd.tsv";
+const FST_LIST: &str = "out/fst_list.tsv";
+const NETS_FST: &str = "out/nets_fst.tsv";
+/// The VCD read over its first tick alone: a net that is 1 there has probability 1.
+const VCD_START_LIST: &str = "out/vcd_start_list.tsv";
+/// The activity of every net of the corrected run (see [`corrected_run`]), and its folders.
+const NETS_CORRECTED: &str = "out/nets_corrected.tsv";
+const CORRECTED_RUN: &str = "run_corrected";
+const CORRECTED_LOG: &str = "sc_corrected.log";
+
+/// The knobs of the power steps: the delay calculation of the correlation and the stored
+/// networks only.
+fn power_knobs(t: &mut toml::Table) {
+    let mut k = toml::Table::new();
+    k.insert("timing.delay_calc".into(), "correlate".into());
+    k.insert("timing.wire".into(), "none".into());
+    t.insert("knobs".into(), toml::Value::Table(k));
+}
 
 /// The steps appended to the flow: the uniform run, the registers run and, with `--simulate`,
 /// the held run (the propagation with the held inputs) and the simulated run (the activity of
 /// every net from the simulation).
 fn extra_steps(outs: &[String], sim: Option<&SimSteps>) -> Result<String> {
-    let knobs = |t: &mut toml::Table| {
-        let mut k = toml::Table::new();
-        k.insert("timing.delay_calc".into(), "correlate".into());
-        k.insert("timing.wire".into(), "none".into());
-        t.insert("knobs".into(), toml::Value::Table(k));
-    };
+    let knobs = power_knobs;
     let mut uniform = toml::Table::new();
     uniform.insert("path".into(), "power_uniform".into());
     uniform.insert("command".into(), "power.report".into());
@@ -566,6 +591,46 @@ fn extra_steps(outs: &[String], sim: Option<&SimSteps>) -> Result<String> {
         t.insert("params".into(), toml::Value::Table(p));
         knobs(&mut t);
         steps.push(toml::Value::Table(t));
+        // The VCD and the FST of the same simulation, read from tick 0 to the end of the window
+        // (the file opens at the sample before the first counted cycle), and the power from each.
+        // Each read replaces the annotation of the one before.
+        for (tag, file, list, nets_out) in [
+            ("vcd", &sim.vcd, VCD_LIST, NETS_VCD),
+            ("fst", &sim.fst, FST_LIST, NETS_FST),
+        ] {
+            let mut read = toml::Table::new();
+            read.insert("path".into(), format!("{tag}_read").into());
+            read.insert("command".into(), "io.read_waveform".into());
+            let mut p = toml::Table::new();
+            p.insert("path".into(), file.display().to_string().into());
+            p.insert("scope".into(), power_saif::SCOPE.into());
+            p.insert("begin".into(), 0_i64.into());
+            p.insert("end".into(), i64::try_from(sim.ticks)?.into());
+            p.insert("list_out".into(), list.into());
+            read.insert("params".into(), toml::Value::Table(p));
+            steps.push(toml::Value::Table(read));
+            let mut t = toml::Table::new();
+            t.insert("path".into(), format!("power_{tag}").into());
+            t.insert("command".into(), "power.report".into());
+            let mut p = toml::Table::new();
+            p.insert("per_instance".into(), false.into());
+            p.insert("nets_out".into(), nets_out.into());
+            t.insert("params".into(), toml::Value::Table(p));
+            knobs(&mut t);
+            steps.push(toml::Value::Table(t));
+        }
+        // The value of every net at the first dump: the VCD over its first tick.
+        let mut read = toml::Table::new();
+        read.insert("path".into(), "vcd_start_read".into());
+        read.insert("command".into(), "io.read_waveform".into());
+        let mut p = toml::Table::new();
+        p.insert("path".into(), sim.vcd.display().to_string().into());
+        p.insert("scope".into(), power_saif::SCOPE.into());
+        p.insert("begin".into(), 0_i64.into());
+        p.insert("end".into(), 1_i64.into());
+        p.insert("list_out".into(), VCD_START_LIST.into());
+        read.insert("params".into(), toml::Value::Table(p));
+        steps.push(toml::Value::Table(read));
     }
     let mut doc = toml::Table::new();
     doc.insert("step".into(), toml::Value::Array(steps));
@@ -1047,6 +1112,8 @@ struct SimRun {
     period_ps: u64,
     /// The simulation of the other tool: the time it took, and its SAIF file.
     saif_timing: power_saif::Timing,
+    /// The runs that wrote the VCD and the FST.
+    trace_timing: [power_saif::Timing; 2],
 }
 
 /// Simulates the netlist of `plain_dir` with the inputs drawn as the propagation assumes.
@@ -1135,21 +1202,39 @@ fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
         reason = "a clock period of a few ns in ps"
     )]
     let period_ps = (period * 1000.0).round() as u64;
-    let (saif, saif_timing) = power_saif::run(
-        &work.join(power_saif::DIR),
-        &verilator,
-        &plain_dir.join("netlist.v"),
-        &files,
-        &include,
-        &spec,
-        &power_sim::stimulus(&inputs, &PLAN),
-        period_ps,
-        sc_kernel::pool::threads().min(16),
-    )?;
+    // Verilator writes one kind of trace for each translation, so the SAIF file, the VCD and the
+    // FST are three runs of the same sources, models, stimulus and dump times.
+    let stimulus = power_sim::stimulus(&inputs, &PLAN);
+    let mut written = Vec::new();
+    for trace in [
+        power_saif::Trace::Saif,
+        power_saif::Trace::Vcd,
+        power_saif::Trace::Fst,
+    ] {
+        written.push(power_saif::run(
+            &work.join(trace.dir()),
+            &verilator,
+            &plain_dir.join("netlist.v"),
+            &files,
+            &include,
+            &spec,
+            &stimulus,
+            period_ps,
+            sc_kernel::pool::threads().min(16),
+            trace,
+        )?);
+    }
+    let [(saif, saif_timing), (vcd, vcd_timing), (fst, fst_timing)]: [(PathBuf, power_saif::Timing);
+        3] = written
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("three Verilator runs"))?;
     let steps = SimSteps {
         held: held_activities(),
         all: sim.activity(&regs.nets),
         saif,
+        vcd,
+        fst,
+        ticks: u64::from(PLAN.counted()) * period_ps,
     };
     Ok(SimRun {
         sim,
@@ -1162,6 +1247,7 @@ fn simulate(work: &Path, plain_dir: &Path, regs: &Registers) -> Result<SimRun> {
         clock_idx,
         period_ps,
         saif_timing,
+        trace_timing: [vcd_timing, fst_timing],
     })
 }
 
@@ -1427,7 +1513,7 @@ fn report_saif(
          the file opens at the sample before the first counted cycle and closes at the last, \
          {} cycles of {} ps; scope {}",
         vl.version,
-        power_saif::FLAGS.join(" "),
+        power_saif::flags(power_saif::Trace::Saif).join(" "),
         plan.counted(),
         sr.period_ps,
         power_saif::SCOPE
@@ -1441,7 +1527,7 @@ fn report_saif(
         kb(vl.peak_kb[1]),
         vl.simulate.as_secs_f64(),
         kb(vl.peak_kb[2]),
-        vl.saif_bytes as f64 / 1_048_576.0,
+        vl.bytes as f64 / 1_048_576.0,
         sr.timing.simulate.as_secs_f64()
     );
     let list = power_saif::parse_list(
@@ -1548,6 +1634,7 @@ fn report_saif(
         plan,
         &list,
         sr.period_ps,
+        true,
     );
     let (lines, bad) = power_saif::describe(&cmp, &class_names);
     for line in lines {
@@ -1645,6 +1732,382 @@ fn report_saif(
             measured.insert(format!("power/{key}/{part}"), diff);
         }
     }
+    Ok(SaifOutcome { measured, failures })
+}
+
+/// What the corrected run gives: the power by group, the activity of every net, and how many
+/// nets were given the value of the SAIF file.
+struct Corrected {
+    power: BTreeMap<String, [f64; 4]>,
+    nets: Nets,
+    overridden: usize,
+}
+
+/// A second run of the flow that proves the VCD and the SAIF file of one simulation give the same
+/// power except through one named correction.
+///
+/// The SAIF writer of Verilator counts a net that is 1 at the first dump as one change from 0,
+/// which a VCD has no change for. The run reads the VCD again, and gives the nets that are 1 at
+/// the first dump (and annotated) the density and probability of the SAIF run (`activity`
+/// replaces the annotated values). If the correction is the only difference of the two reads,
+/// every net of the design, the annotated and the propagated ones, has the activity of the SAIF
+/// run bit for bit, and so has the power. The values the run overrides are read from the files of
+/// the first run; that the SAIF density of each of them is the VCD density with one more toggle
+/// is checked apart (`compare_nets`).
+///
+/// The flow is the base flow plus two steps, in a run folder of its own.
+fn corrected_run(t: &Tools, work: &Path, sr: &SimRun) -> Result<Corrected> {
+    let start = power_saif::parse_list(
+        &std::fs::read_to_string(work.join(VCD_START_LIST))
+            .with_context(|| format!("cannot read {VCD_START_LIST}"))?,
+    )?;
+    let one = power_saif::starts_at_one(&start);
+    let saif = read_nets(&work.join(NETS_SAIF))?;
+    let overrides: Vec<(String, f64, f64)> = saif
+        .acts
+        .iter()
+        .filter(|(n, _)| one.contains(*n) && saif.source.get(*n).is_some_and(|s| s == "annotated"))
+        .map(|(n, &(d, p))| (n.clone(), d, p))
+        .collect();
+    let mut read = toml::Table::new();
+    read.insert("path".into(), "vcd_read".into());
+    read.insert("command".into(), "io.read_waveform".into());
+    let mut p = toml::Table::new();
+    p.insert("path".into(), sr.steps.vcd.display().to_string().into());
+    p.insert("scope".into(), power_saif::SCOPE.into());
+    p.insert("begin".into(), 0_i64.into());
+    p.insert("end".into(), i64::try_from(sr.steps.ticks)?.into());
+    read.insert("params".into(), toml::Value::Table(p));
+    let mut power = toml::Table::new();
+    power.insert("path".into(), "power_corrected".into());
+    power.insert("command".into(), "power.report".into());
+    let mut p = toml::Table::new();
+    p.insert("per_instance".into(), false.into());
+    p.insert("nets_out".into(), NETS_CORRECTED.into());
+    p.insert("activity".into(), activity_list(&overrides));
+    power.insert("params".into(), toml::Value::Table(p));
+    power_knobs(&mut power);
+    let mut doc = toml::Table::new();
+    doc.insert(
+        "step".into(),
+        toml::Value::Array(vec![toml::Value::Table(read), toml::Value::Table(power)]),
+    );
+    let base = std::fs::read_to_string(t.root.join(FLOW))
+        .with_context(|| format!("cannot read {FLOW}"))?;
+    let flow = work.join("flow_corrected.toml");
+    std::fs::write(
+        &flow,
+        format!(
+            "{base}\n{}",
+            toml::to_string(&doc).context("cannot write the steps of the corrected run")?
+        ),
+    )?;
+    run_sc_in(t, work, &flow, CORRECTED_RUN, CORRECTED_LOG)?;
+    // The base flow has one `power.report` (index 0), the corrected run is the next.
+    Ok(Corrected {
+        power: ours_in(&work.join(CORRECTED_RUN), 1)?,
+        nets: read_nets(&work.join(NETS_CORRECTED))?,
+        overridden: overrides.len(),
+    })
+}
+
+/// The report of the VCD and the FST of the same Verilator simulation, read with
+/// `io.read_waveform`: the cost of the runs, the match, the comparison net by net with each other
+/// and with the SAIF file, the comparison with the counts, and the power.
+///
+/// - VCD and FST must give the same line for every net, exactly.
+/// - The VCD must give the time at 1, the time at X or Z and the `TC` of the SAIF file, net by net,
+///   exactly, with one named class: the SAIF writer counts a net that is 1 at the first dump as
+///   one change from 0 (`TC` one more), a VCD does not.
+/// - Against the counts, the nets counted by their changes must have exactly `changes` for `TC`
+///   (no start change), which the race-free nets and the clock nets must meet and the others are
+///   counted by class (the sequential cells race in Verilator); the class means of the SAIF
+///   check cover the same values.
+/// - The activity of every net of the design as `power.report` took it (the `nets_out` files)
+///   is the same in the VCD run and the FST run bit for bit, and the same in the VCD run and the
+///   SAIF run bit for bit on the annotated nets except on the nets that are 1 at the first
+///   dump, whose SAIF density is the VCD density with exactly one more toggle.
+/// - The power from the FST equals the power from the VCD exactly. The power from the VCD is not
+///   the power from the SAIF file: the correction above changes the density of the nets that start at 1. That
+///   this is the only difference is proved by the corrected run (`corrected_run`): the VCD read
+///   with the SAIF value given to those nets has the activity of every net, and the power by
+///   group, of the SAIF run bit for bit. The relative difference of the uncorrected power is
+///   reported and kept in a band (`trace_power`) as the size of the correction.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "one report: the runs, the match, the nets, the power"
+)]
+fn report_traces(
+    work: &Path,
+    regs: &Registers,
+    sr: &SimRun,
+    ours_saif: &BTreeMap<String, [f64; 4]>,
+    ours_vcd: &BTreeMap<String, [f64; 4]>,
+    ours_fst: &BTreeMap<String, [f64; 4]>,
+    corrected: &Corrected,
+) -> Result<SaifOutcome> {
+    let mut failures: Vec<String> = Vec::new();
+    let mut measured: BTreeMap<String, f64> = BTreeMap::new();
+    let read = |f: &str| -> Result<power_saif::List> {
+        power_saif::parse_list(
+            &std::fs::read_to_string(work.join(f))
+                .with_context(|| format!("cannot read the list {f}"))?,
+        )
+    };
+    let (saif, vcd, fst) = (read(SAIF_LIST)?, read(VCD_LIST)?, read(FST_LIST)?);
+    let start = read(VCD_START_LIST)?;
+    println!(
+        "  --- VCD and FST: the same Verilator simulation written as a VCD (--trace) and an FST \
+         (--trace-fst), each in a run of its own, because Verilator allows one trace kind for each \
+         translation; read with io.read_waveform from tick 0 to {} ticks (ps), scope {}",
+        sr.steps.ticks,
+        power_saif::SCOPE
+    );
+    for (name, t) in ["VCD", "FST"].iter().zip(&sr.trace_timing) {
+        println!(
+            "  {name} run: translate {:.1} s, C++ build {:.1} s, simulation {:.1} s (peak {:.2} GiB), file {:.1} MiB",
+            t.translate.as_secs_f64(),
+            t.build.as_secs_f64(),
+            t.simulate.as_secs_f64(),
+            t.peak_kb[2] as f64 / 1_048_576.0,
+            t.bytes as f64 / 1_048_576.0
+        );
+    }
+    for (name, l) in [("VCD", &vcd), ("FST", &fst)] {
+        let entries: u64 = l.entries.values().map(|e| e.0).sum();
+        println!("  match of the signal bits of the {name} (every bit in one class): {entries}");
+        for (class, (n, first)) in &l.entries {
+            println!("    {class:<16} {n:>8}  first: {}", first.join(", "));
+        }
+        println!("    nets by class: {:?}", l.nets);
+        for (class, (n, _)) in &l.entries {
+            measured.insert(
+                format!("count/{}/entry/{class}", name.to_lowercase()),
+                *n as f64,
+            );
+        }
+        for (class, n) in &l.nets {
+            measured.insert(
+                format!("count/{}/nets/{class}", name.to_lowercase()),
+                *n as f64,
+            );
+        }
+        // Every class of signal bits must be one the SAIF run has, and the nets with activity
+        // must be the nets of the SAIF file.
+        for (class, (n, first)) in &l.entries {
+            if !EXPECTED_ENTRY_CLASSES.contains(&class.as_str()) {
+                failures.push(format!(
+                    "{name}: {n} signal bits of the class `{class}`, first: {}",
+                    first.join(", ")
+                ));
+            }
+        }
+        if l.raw.len() != saif.raw.len() {
+            failures.push(format!(
+                "{name}: {} nets have activity, the SAIF file gives {}",
+                l.raw.len(),
+                saif.raw.len()
+            ));
+        }
+    }
+    let cmp = power_saif::compare_traces(
+        &regs.nets,
+        &sr.data_idx,
+        &sr.counts,
+        &saif,
+        &vcd,
+        &fst,
+        &start,
+        sr.steps.ticks,
+    );
+    let (lines, bad) = power_saif::describe_traces(&cmp);
+    for l in lines {
+        println!("  {l}");
+    }
+    failures.extend(bad);
+    measured.insert("count/trace/vcd_fst_equal".into(), cmp.vcd_fst_equal as f64);
+    measured.insert("count/trace/saif_tc_equal".into(), cmp.tc_equal as f64);
+    measured.insert("count/trace/saif_tc_plus1".into(), cmp.tc_plus1 as f64);
+    measured.insert(
+        "count/trace/saif_times_equal".into(),
+        cmp.times_equal as f64,
+    );
+    measured.insert("count/trace/start_differs".into(), cmp.start_differs as f64);
+    // The activity of every net as `power.report` took it: the three runs, bit for bit.
+    let nets_of = |f: &str| read_nets(&work.join(f));
+    let (n_saif, n_vcd, n_fst) = (nets_of(NETS_SAIF)?, nets_of(NETS_VCD)?, nets_of(NETS_FST)?);
+    let nc = power_saif::compare_nets(
+        &n_saif,
+        &n_vcd,
+        &n_fst,
+        &power_saif::starts_at_one(&start),
+        sr.steps.ticks,
+    );
+    let (lines, bad) = power_saif::describe_nets(&nc);
+    for l in lines {
+        println!("  {l}");
+    }
+    failures.extend(bad);
+    for (k, v) in [
+        ("nets_vcd_fst_equal", nc.fst_vcd_equal),
+        ("nets_annotated_equal", nc.annotated_equal),
+        ("nets_annotated_tc_plus1", nc.annotated_tc_plus1),
+        ("nets_other_equal", nc.other_equal),
+        ("nets_other_differ", nc.other_differ.len() as u64),
+    ] {
+        measured.insert(format!("count/trace/{k}"), v as f64);
+    }
+    // The corrected run: every net, bit for bit, against the SAIF run.
+    let mut differ: Vec<String> = Vec::new();
+    for (name, s) in &n_saif.acts {
+        match corrected.nets.acts.get(name) {
+            Some(c) if c.0.to_bits() == s.0.to_bits() && c.1.to_bits() == s.1.to_bits() => {}
+            Some(c) => differ.push(format!("{name}: SAIF {s:?}, corrected {c:?}")),
+            None => differ.push(format!("{name}: no activity in the corrected run")),
+        }
+    }
+    println!(
+        "  corrected run (the VCD read with the SAIF value on the {} annotated nets that are 1 \
+         at the first dump): {} of {} nets have the activity of the SAIF run bit for bit, {} \
+         differ",
+        corrected.overridden,
+        n_saif.acts.len() - differ.len(),
+        n_saif.acts.len(),
+        differ.len()
+    );
+    if !differ.is_empty() {
+        failures.push(format!(
+            "the corrected run differs from the SAIF run on {} nets, first:\n      {}",
+            differ.len(),
+            differ
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n      ")
+        ));
+    }
+    measured.insert(
+        "count/trace/corrected_nets_differ".into(),
+        differ.len() as f64,
+    );
+    let mut power_differ = 0_u64;
+    // The VCD against the counts: `TC` is the changes, no start change.
+    let classes = net_classes(regs, sr);
+    let class_names = sim_report::class_names();
+    let vs = power_saif::compare(
+        &regs.nets,
+        &classes,
+        &power_saif::race_free(&regs.nets),
+        &sr.data_idx,
+        &sr.clock_idx,
+        &sr.counts,
+        &sr.sim.plan,
+        &vcd,
+        sr.period_ps,
+        false,
+    );
+    println!(
+        "  VCD against the counts, net by net (TC is the changes of the counts, T1 as for the SAIF \
+         file): {} nets counted by their changes, {} differ (by class; the sequential cells race \
+         in Verilator); race-free nets {} of which {} differ (gated, none allowed); {} clock nets, \
+         {} differ (gated)",
+        sr.data_idx.len(),
+        vs.unexplained.len(),
+        vs.race_free,
+        vs.race_free_unexplained.len(),
+        vs.clocks,
+        vs.clock_unexplained.len()
+    );
+    for (ci, name) in class_names.iter().enumerate() {
+        measured.insert(
+            format!("count/vcd_unexplained/{name}"),
+            vs.unexplained_by_class.get(&ci).copied().unwrap_or(0) as f64,
+        );
+    }
+    measured.insert(
+        "count/vcd_race_free_unexplained".into(),
+        vs.race_free_unexplained.len() as f64,
+    );
+    if !vs.missing.is_empty() {
+        failures.push(format!("VCD: {} nets have no activity", vs.missing.len()));
+    }
+    if !vs.race_free_unexplained.is_empty() {
+        failures.push(format!(
+            "VCD: {} race-free nets differ from the counts, first: {}",
+            vs.race_free_unexplained.len(),
+            vs.race_free_unexplained
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    if !vs.clock_unexplained.is_empty() {
+        failures.push(format!(
+            "VCD: {} clock nets differ from the counts, first: {}",
+            vs.clock_unexplained.len(),
+            vs.clock_unexplained
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    println!(
+        "  power by group, nW: FST against VCD (exact), VCD against the SAIF file (the nets that \
+         are 1 at the first dump have one change less):"
+    );
+    for (key, _) in GROUPS.iter().copied().chain([("total", "Total")]) {
+        let (Some(v), Some(f), Some(s)) =
+            (ours_vcd.get(key), ours_fst.get(key), ours_saif.get(key))
+        else {
+            bail!("a power row of {key} is missing");
+        };
+        for (part, i) in [
+            ("leakage", 2),
+            ("internal", 0),
+            ("switching", 1),
+            ("total", 3),
+        ] {
+            if (key != "total" && part == "total") || (key == "total" && part != "total") {
+                continue;
+            }
+            let diff = rel(s[i], v[i]);
+            println!(
+                "    {key:<14} {part:<9} VCD {:14.2} FST {:14.2} SAIF {:14.2}   FST/VCD {:+.1e} SAIF/VCD {diff:+10.3e}",
+                v[i],
+                f[i],
+                s[i],
+                rel(f[i], v[i])
+            );
+            if f[i].to_bits() != v[i].to_bits() {
+                failures.push(format!(
+                    "the power {key} {part} from the FST ({}) is not the one from the VCD ({})",
+                    f[i], v[i]
+                ));
+            }
+            let c = corrected.power.get(key).map_or(f64::NAN, |c| c[i]);
+            if c.to_bits() != s[i].to_bits() {
+                power_differ += 1;
+                failures.push(format!(
+                    "the power {key} {part} of the corrected run ({c}) is not the one of the SAIF run ({})",
+                    s[i]
+                ));
+            }
+            measured.insert(format!("trace_power/{key}/{part}"), diff);
+        }
+    }
+    println!(
+        "  corrected run: {power_differ} of the power values differ from the SAIF run (bit for bit)"
+    );
+    measured.insert(
+        "count/trace/corrected_power_differ".into(),
+        power_differ as f64,
+    );
     Ok(SaifOutcome { measured, failures })
 }
 
@@ -1866,13 +2329,21 @@ pub(super) fn run(t: &Tools, names: &[String], simulate_too: bool) -> Result<()>
             &held,
             &held_text,
         )?);
-        saif_outcome = Some(report_saif(
+        let ours_saif = ours(&work, 5)?;
+        let mut o = report_saif(&work, &regs, sr, &ours(&work, 4)?, &ours_saif)?;
+        let corrected = corrected_run(t, &work, sr)?;
+        let traces = report_traces(
             &work,
             &regs,
             sr,
-            &ours(&work, 4)?,
-            &ours(&work, 5)?,
-        )?);
+            &ours_saif,
+            &ours(&work, 6)?,
+            &ours(&work, 7)?,
+            &corrected,
+        )?;
+        o.measured.extend(traces.measured);
+        o.failures.extend(traces.failures);
+        saif_outcome = Some(o);
     }
     if !t.set.is_empty() {
         println!("  limits not checked: knobs set ({})", t.set.join(", "));

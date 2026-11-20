@@ -139,7 +139,8 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
     "constant": 0.15384615384615385,
     "annotated": 0.4230769230769231
   },
-  "saif": {
+  "annotation": {
+    "kind": "saif",
     "file": "crates/sc-app/help/data/flat.saif",
     "scope": "top",
     "nets": 11,
@@ -221,6 +222,19 @@ When you run `power.report` later, a warning says if the netlist changed since t
 The nets with no entry are not an error. They take propagation from the annotated nets, and the note says how many. See the [design page](/design/power/power-analysis/) for the rules of the match and the density and probability, and the [command reference](/reference/commands/io-read_saif/) for the parameters.
 </GuideSection>
 
+### From a VCD or FST file
+
+A waveform of the simulation works the same way, with `io.read_waveform`. The format is found from the content of the file. `scope` is the scope of the file whose subtree is the top of the netlist, with `/` between the names. Give `begin` and `end`, in ticks of the file, to measure a part of the run (leave out the warm-up this way); without them the whole file is read.
+
+```toml
+[[step]]
+path = "activity"
+command = "io.read_waveform"
+params = { path = "crates/sc-app/help/data/flat.vcd", scope = "top", min_annotated_share = 0.3, begin = 0, end = 1000 }
+```
+
+The report is the same ledger as for a SAIF file, for the bits of the signals of the trace. A design holds one activity annotation, so a second read replaces the first, and the note says which file it replaced. `power.report` names the kind of source (`saif` or `waveform`) in its `annotation` output.
+
 ## Uniform activity
 
 <GuideSection id="uniform-activity" written>
@@ -279,7 +293,7 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
     "constant": 0.15384615384615385,
     "annotated": 0.0
   },
-  "saif": null,
+  "annotation": null,
   "scenarios": [
     {
       "scenario": "default",
@@ -366,7 +380,7 @@ note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an id
     "constant": 0.15384615384615385,
     "annotated": 0.0
   },
-  "saif": null,
+  "annotation": null,
   "scenarios": [
     {
       "scenario": "default",

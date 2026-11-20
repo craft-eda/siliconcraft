@@ -478,6 +478,36 @@ The leakage differs by at most 0.12 percent (registers). The differences are tho
 
 **Cost.** Two runs back to back, on a shared box (the one-minute load average at their start was 62 and 21). The translation took 13.1 and 12.8 s (0.95 GiB), the C++ build 32.6 and 29.2 s (up to 16 jobs, about 6 GiB summed over the compilers), the simulation 29.0 and 27.6 s (0.06 GiB), and the file is 15 MiB. The counts path took 340.0 and 348.3 s in the same runs. The output of the two runs is the same apart from the lines with times and the load.
 
+### VCD and FST check
+
+**Question.** Do the VCD and the FST of the same Verilator simulation give, through `io.read_waveform`, the activity of its SAIF file, and the same activity as each other? The same command prints the answer.
+
+**Setup.** The sources, models, stimulus, held inputs and dump times of the SAIF run, run twice more with `--trace` (a VCD) and `--trace-fst` (an FST; `zlib` and `lz4` are in the `ref` shell), each in a folder of its own, because Verilator allows one trace kind for each translation. The flow reads both from tick 0 to the end of the counted cycles (in ps), with the scope `TOP/sc_vtb/dut`, and runs `power.report` after each. The trace of the whole run is not held: the reader scans it in parallel for the bits under the scope.
+
+**Result.** Every net of the design (16312 nets, as `power.report` took it) is compared bit for bit:
+
+- The VCD run and the FST run are equal on every net: density, probability and source. The entry classes and net classes of their lists are equal. Both label 14861 matched bits `escape`, against 805 in the SAIF file: a trace spells a name that holds a `/` or a `[` as an escaped identifier, which changes the label and not the net.
+- The VCD run and the SAIF run are equal on 8641 annotated nets, with the time at 1, the time at X or Z and `TC` the same in the lists of all 16310. On 7669 annotated nets the SAIF density is higher than the VCD density by exactly one toggle over the window, with the same probability. These are the nets that are 1 at the first dump: the SAIF writer counts that value as a change from 0, a VCD has no change there. The two nets with no entry take propagation and are equal.
+
+The power of the VCD run is therefore not the power of the SAIF run. This is a named class of nets, not a tolerance: the total differs by 1.7e-5 relative, and the largest part is the switching of the registers, 6.4e-4. That the class is the only cause is shown by a corrected run, a second run of the flow that reads the VCD and gives the 7669 nets the density and probability of the SAIF run through `activity`: then all 16312 nets and all the power values of every group (leakage, internal, switching) equal the SAIF run bit for bit. The power of the FST run equals the power of the VCD run bit for bit. All of these are gated exactly (`count/trace/...` in `[power.saif]`); the difference of the uncorrected power is kept in a band as the size of the correction.
+
+Against the counts the VCD gives what the SAIF file gives: the race-free nets and the clock nets are exact, and the other nets differ by the same classes (the flops race in Verilator).
+
+**Cost.** The files are 244.8 MiB (VCD), 40.4 MiB (FST) and 15.0 MiB (SAIF) for 80000 cycles of 13 ns. Verilator needs 11.0 s to translate, 21.7 s (VCD) or 84.8 s (FST) to build and 27.0 s or 26.2 s to simulate. The ignored tests `measure_trace_*` of `sc-power` read each file with the matcher, three rounds at 1 and 8 threads, on a host with a load average of 25 to 33 from other jobs (the numbers are for the order of magnitude):
+
+| File | Threads | Wall | CPU | Efficiency | At most one thread busy | Peak RSS |
+|---|---|---|---|---|---|---|
+| VCD 244.8 MiB | 1 | 1.75 to 2.20 s | 1.77 to 2.22 s | 1.0 | 100 % | 185 to 264 MiB |
+| | 8 | 0.47 to 0.55 s | 2.46 to 2.99 s | 0.65 to 0.69 | 26 to 32 % | 189 to 241 MiB |
+| FST 40.4 MiB | 1 | 2.72 to 5.75 s | 2.74 to 5.91 s | 1.0 | 100 % | 187 to 194 MiB |
+| | 8 | 1.63 to 1.66 s | 2.40 to 2.42 s | 0.18 | 67 to 68 % | 195 to 260 MiB |
+| SAIF 15.0 MiB | 1 | 0.37 to 0.39 s | 0.37 to 0.38 s | 1.0 | 100 % | 173 to 178 MiB |
+| | 8 | 0.23 s | 0.44 to 0.46 s | 0.24 to 0.25 | 85 to 86 % | 173 to 267 MiB |
+
+The loaded design alone is 103 to 104 MiB. The VCD of 245 MiB is read in about a quarter of the time at 8 threads that it takes at 1, because its body is cut into byte ranges. The FST speeds up little: its bits are cut into chunks of at most 16384 bits, so a few chunks of work run in parallel, and the header and the table of the signals that every pass reads are the serial part ([waveform reader](/design/formats-and-io/waveform-reader/)); two thirds of its wall time have one thread busy. The SAIF file is the fastest to read because it is the smallest and holds the toggle counts already; the trace holds every change. The memory is the one of the design plus the reader and the records of the matcher.
+
+**What would change it.** A SAIF writer that does not count the value at the start as a change would remove the class and make the power equal without a correction. A trace of a design with a very large number of signals under the scope would need the measure of the memory of the reader at that size.
+
 ### Limits
 
 Each value of the run has a band in `bench/reference/timing.toml` (`[power.simulate]`): the run fails when a value is farther from its entry than the larger of 25 percent of the entry and a floor (0.02 for the relative differences of the class means and for the per-net errors, 0.01 for the power), so a result too low fails as a result too high does. The values are the signed relative difference of the class mean of `sc` against the simulation, the median and the 90th percentile of the relative error per class, and the power differences above. The simulation is deterministic (fixed seed, one process), and the tool does not depend on the thread count. The run reports the interval of each class and fails when a register class is above 5 percent. It also fails when `sc` has no value for a net of the netlist, or the reference tool for a net that a cell drives (a net that no cell drives, a port, is not in its dump). The reference tool names some nets differently from the netlist reader: a port that an `assign` ties to a net takes the name of the net there (134 nets, for example `outputs_o[393]` is `net70`). Such a net is matched by the name of its driver pin, which both agree on. The mean of a tool for a class is over the nets it has a value for, and the simulated mean it is compared with is over the same nets.

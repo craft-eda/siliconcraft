@@ -557,10 +557,15 @@ fn run_tcl(bin: &Path, dir: &Path, tag: &str, text: &str) -> Result<String> {
 
 /// Runs the flow of `sc` in `work`.
 fn run_sc(t: &Tools, work: &Path, flow: &Path) -> Result<()> {
+    run_sc_in(t, work, flow, "run", "sc.log")
+}
+
+/// Runs the flow with the run folder `run_dir` and writes the output to `log` (both in `work`).
+fn run_sc_in(t: &Tools, work: &Path, flow: &Path, run_dir: &str, log: &str) -> Result<()> {
     let out = Command::new(&t.sc)
         .args(["run"])
         .arg(flow)
-        .args(["--run-dir", "run", "--color", "never"])
+        .args(["--run-dir", run_dir, "--color", "never"])
         .args(t.set.iter().flat_map(|k| ["--set", k.as_str()]))
         .current_dir(work)
         .output()
@@ -570,9 +575,9 @@ fn run_sc(t: &Tools, work: &Path, flow: &Path) -> Result<()> {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    std::fs::write(work.join("sc.log"), &text)?;
+    std::fs::write(work.join(log), &text)?;
     if !out.status.success() {
-        bail!("sc failed ({}), see {}/sc.log", out.status, work.display());
+        bail!("sc failed ({}), see {}/{log}", out.status, work.display());
     }
     Ok(())
 }

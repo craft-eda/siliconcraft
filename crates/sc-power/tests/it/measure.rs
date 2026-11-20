@@ -661,3 +661,131 @@ fn measure_hier_1_thread() {
 fn measure_hier_8_threads() {
     measure_hier(8);
 }
+
+/// Reads the Verilator trace `SC_POWER_TRACE` (a VCD or an FST) or the SAIF file `SC_POWER_SAIF`
+/// of the same gate-level run of `ibex.minimal` (written by `cargo xtask bench timing-correlate
+/// --design ibex.minimal --power --simulate`: `sim_verilator*/sim.*` of its work folder) and
+/// matches it to the netlist of `SC_POWER_IBEX` under the scope `SC_POWER_SCOPE` (default
+/// `TOP/sc_vtb/dut`), three rounds, with the matcher of `io.read_waveform` and `io.read_saif`.
+/// `SC_POWER_END` is the end of the window in ticks (default the end of the file).
+fn measure_trace(threads: usize, saif: bool) {
+    let (Ok(dir), Ok(file)) = (
+        std::env::var("SC_POWER_IBEX"),
+        std::env::var(if saif {
+            "SC_POWER_SAIF"
+        } else {
+            "SC_POWER_TRACE"
+        }),
+    ) else {
+        eprintln!("SC_POWER_IBEX and SC_POWER_TRACE (SC_POWER_SAIF) are not set");
+        return;
+    };
+    let scope = std::env::var("SC_POWER_SCOPE").unwrap_or_else(|_| "TOP/sc_vtb/dut".to_owned());
+    let end: Option<u64> = std::env::var("SC_POWER_END")
+        .ok()
+        .and_then(|s| s.parse().ok());
+    let v = std::fs::read_to_string(std::path::Path::new(&dir).join("netlist.v")).unwrap();
+    let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "netlist.v").unwrap();
+    let mut db = sc_db::Db::new();
+    let mut t = db.begin();
+    t.set_libs(common::sky130().clone()).unwrap();
+    sc_io::verilog::load(&[netlist], Some("ibex_minimal_synth"), &mut t).unwrap();
+    let _ = t.commit("ibex");
+    let snap = db.snapshot();
+    let (_, base) = usage();
+    let size = std::fs::metadata(&file).unwrap().len();
+    println!(
+        "{} {:.1} MiB, design loaded, peak RSS so far {base:.0} MiB",
+        if saif { "saif" } else { "trace" },
+        size as f64 / 1_048_576.0
+    );
+    for round in 0..3 {
+        let (cpu0, _) = usage();
+        let load0 = load();
+        let sampler = Sampler::start();
+        let start = std::time::Instant::now();
+        let (out, ts) = run_at(threads, || {
+            let m = if saif {
+                let bytes = std::fs::read(&file).unwrap();
+                let (s, _) = sc_saif::read(&bytes, &file).unwrap();
+                drop(bytes);
+                sc_power::annotation::annotate_saif(&s, &scope, &file, &snap.design, false).unwrap()
+            } else {
+                let w = sc_wave::Wave::open(&file).unwrap();
+                sc_power::annotation::annotate_wave(
+                    &w,
+                    &scope,
+                    Some(0),
+                    end,
+                    &file,
+                    &snap.design,
+                    false,
+                )
+                .unwrap()
+                .matched
+            };
+            let t_match = start.elapsed().as_secs_f64();
+            if round == 0 {
+                for d in m.report.notes() {
+                    println!("{} {}", d.code().as_str(), d.message);
+                }
+            }
+            let dn =
+                sc_power::annotation::DesignNets::of_source(&snap.design, m.report.kind).unwrap();
+            let a = m.annotation.apply(&snap.design, &dn);
+            (
+                (
+                    m.report.entries,
+                    m.report.annotated,
+                    m.report.nets,
+                    a.nets.len(),
+                ),
+                (t_match, start.elapsed().as_secs_f64()),
+            )
+        })
+        .unwrap();
+        let wall = start.elapsed().as_secs_f64();
+        let one_busy = sampler.finish();
+        let (cpu1, hwm) = usage();
+        let cpu = cpu1 - cpu0;
+        println!(
+            "{} threads {threads} round {round}: wall {wall:.3} s (read and match {:.3}, apply \
+             {:.3}), cpu {cpu:.3} s, efficiency {:.2}, at most one thread busy {:.0} percent, peak \
+             RSS {hwm:.0} MiB (design alone {base:.0}), {} entries, annotated {} of {} nets, \
+             applied {}, load before {load0}",
+            if saif { "saif" } else { "trace" },
+            ts.0,
+            ts.1 - ts.0,
+            cpu / (wall * f64::from(u32::try_from(threads).unwrap())),
+            100.0 * one_busy,
+            out.0,
+            out.1,
+            out.2,
+            out.3
+        );
+    }
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist and a Verilator trace"]
+fn measure_trace_1_thread() {
+    measure_trace(1, false);
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist and a Verilator trace"]
+fn measure_trace_8_threads() {
+    measure_trace(8, false);
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist and the SAIF file of the same run"]
+fn measure_trace_saif_1_thread() {
+    measure_trace(1, true);
+}
+
+#[test]
+#[ignore = "measurement: needs the reference netlist and the SAIF file of the same run"]
+fn measure_trace_saif_8_threads() {
+    measure_trace(8, true);
+}

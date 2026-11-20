@@ -167,6 +167,8 @@
         ref = default.overrideAttrs (old: {
           # The Python that the ORFS Makefile and its stage scripts run (`PYTHON_EXE`).
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
+          # zlib and lz4, which the C++ of Verilator needs to write an FST file (the power check).
+          buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.zlib pkgs.lz4 ];
           SC_ORFS = self.packages.${pkgs.stdenv.hostPlatform.system}.orfs;
           SC_OPENSTA = self.packages.${pkgs.stdenv.hostPlatform.system}.opensta;
           SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;

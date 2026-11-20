@@ -594,7 +594,10 @@ fn propagate_inner(
     let source_kind = snap
         .design
         .ext::<crate::Annotation>(&crate::ACTIVITY)
-        .map_or(crate::annotation::SourceKind::Saif, |a| a.kind());
+        .map_or(
+            crate::annotation::SourceKind::Saif,
+            crate::annotation::Annotation::kind,
+        );
     for (n, (clock, name)) in &clock_src {
         let Some(a) = fixed
             .get(n)

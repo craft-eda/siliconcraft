@@ -177,15 +177,18 @@ struct Classed {
     uncounted: Pre,
 }
 
+/// What one chunk of signals gives [`classify`]: for the classes outside the scope and
+/// uncounted, the bits, the first signals and the list lines.
+struct Part {
+    bits: [u64; 2],
+    first: [Vec<usize>; 2],
+    lines: [Vec<String>; 2],
+}
+
 fn classify(wave: &Wave, selected: &[usize], want_list: bool) -> Classed {
     let n = wave.vars().len();
     let chunk = sc_kernel::GRAIN;
     // Per chunk: the bits and the first signals of each class, and the list lines.
-    struct Part {
-        bits: [u64; 2],
-        first: [Vec<usize>; 2],
-        lines: [Vec<String>; 2],
-    }
     let parts: Vec<Part> = sc_kernel::map_range(n.div_ceil(chunk), |c| {
         let mut p = Part {
             bits: [0; 2],

@@ -191,7 +191,7 @@ pub const WAVE_NO_WINDOW: Code = Code::error("PWR0089");
 pub const WAVE_NO_TIMESCALE: Code = Code::error("PWR0090");
 /// A module of the design is reached more than once, in the match of a waveform.
 pub const WAVE_SHARED_MODULE: Code = Code::error("PWR0091");
-/// io.read_waveform cannot write its list file.
+/// `io.read_waveform` cannot write its list file.
 pub const WAVE_LIST_OUT: Code = Code::error("PWR0092");
 /// Minimum annotated share of a waveform read not valid.
 pub const WAVE_BAD_SHARE: Code = Code::error("PWR0093");

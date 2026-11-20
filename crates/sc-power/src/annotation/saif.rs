@@ -121,8 +121,6 @@ fn instances<'a>(
     }
 }
 
-/// What the match of one entry found.
-
 /// Matches the entries of `saif` under `scope` to the nets of the design `d`.
 ///
 /// `file` is the name of the file, kept in the annotation. `want_list` asks for the lines of

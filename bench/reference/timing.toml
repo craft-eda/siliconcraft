@@ -398,6 +398,13 @@ switching_rel = 0.0 # measured 0
 # They have their own band, not the one of `[power.simulate]`: |v - m| <= max(0.05 |m|, 1e-4).
 # Two runs give the same values to every printed digit, so the band holds no run-to-run noise
 # and fails a 1 % error of any value. The clock nets are checked exactly by the run.
+# `count/trace/...` are the VCD and FST of the same run, read with `io.read_waveform`, against
+# each other and the SAIF file, every net of the design as `power.report` took it, bit for bit:
+# the annotated nets are equal except `nets_annotated_tc_plus1`, the nets that are 1 at the first
+# dump, whose SAIF density is one toggle higher exactly; `corrected_*` count the nets and the
+# power values of the corrected run (the VCD with the SAIF value on those nets) that differ from
+# the SAIF run, and none is allowed. `trace_power/...` is the size of that correction in the power
+# of the uncorrected VCD run.
 [power.saif]
 "class/clock network/rel_density" = 0.00000e0
 "class/clock network/rel_prob" = 0.00000e0
@@ -432,10 +439,32 @@ switching_rel = 0.0 # measured 0
 "count/entry/no_net" = 134
 "count/entry/outside_scope" = 842
 "count/entry/pin_no_net" = 80811
+"count/fst/entry/cell_internal" = 27013
+"count/fst/entry/duplicate_same" = 15889
+"count/fst/entry/input_pin" = 41202
+"count/fst/entry/matched:escape" = 14861
+"count/fst/entry/matched:name" = 1449
+"count/fst/entry/no_net" = 134
+"count/fst/entry/outside_scope" = 842
+"count/fst/entry/pin_no_net" = 80811
+"count/fst/nets/annotated" = 16310
+"count/fst/nets/no_entry" = 2
 "count/nets/annotated" = 16310
 "count/nets/no_entry" = 2
 "count/race_free/nets" = 949
 "count/race_free/unexplained" = 0
+"count/trace/corrected_nets_differ" = 0
+"count/trace/corrected_power_differ" = 0
+"count/trace/nets_annotated_equal" = 8641
+"count/trace/nets_annotated_tc_plus1" = 7669
+"count/trace/nets_other_differ" = 0
+"count/trace/nets_other_equal" = 2
+"count/trace/nets_vcd_fst_equal" = 16312
+"count/trace/saif_tc_equal" = 8641
+"count/trace/saif_tc_plus1" = 7669
+"count/trace/saif_times_equal" = 16310
+"count/trace/start_differs" = 1680
+"count/trace/vcd_fst_equal" = 16310
 "count/unexplained/clock network" = 0
 "count/unexplained/combinational depth 1" = 275
 "count/unexplained/combinational depth 16+" = 6066
@@ -451,6 +480,32 @@ switching_rel = 0.0 # measured 0
 "count/unexplained/register file" = 1006
 "count/unexplained/tie cells" = 0
 "count/unexplained/undriven nets" = 0
+"count/vcd/entry/cell_internal" = 27013
+"count/vcd/entry/duplicate_same" = 15889
+"count/vcd/entry/input_pin" = 41202
+"count/vcd/entry/matched:escape" = 14861
+"count/vcd/entry/matched:name" = 1449
+"count/vcd/entry/no_net" = 134
+"count/vcd/entry/outside_scope" = 842
+"count/vcd/entry/pin_no_net" = 80811
+"count/vcd/nets/annotated" = 16310
+"count/vcd/nets/no_entry" = 2
+"count/vcd_race_free_unexplained" = 0
+"count/vcd_unexplained/clock network" = 0
+"count/vcd_unexplained/combinational depth 1" = 275
+"count/vcd_unexplained/combinational depth 16+" = 6066
+"count/vcd_unexplained/combinational depth 2-3" = 340
+"count/vcd_unexplained/combinational depth 4-7" = 1764
+"count/vcd_unexplained/combinational depth 8-15" = 1860
+"count/vcd_unexplained/inverted outputs" = 44
+"count/vcd_unexplained/latch outputs" = 0
+"count/vcd_unexplained/other enable flops" = 389
+"count/vcd_unexplained/other flops" = 4
+"count/vcd_unexplained/plain flops" = 6
+"count/vcd_unexplained/primary inputs" = 0
+"count/vcd_unexplained/register file" = 1006
+"count/vcd_unexplained/tie cells" = 0
+"count/vcd_unexplained/undriven nets" = 0
 "power/clock_network/internal" = 1.78991e-9
 "power/clock_network/leakage" = 1.73402e-6
 "power/clock_network/switching" = 0.00000e0
@@ -467,3 +522,19 @@ switching_rel = 0.0 # measured 0
 "power/registers/leakage" = -1.19594e-3
 "power/registers/switching" = 1.31290e-2
 "power/total/total" = 4.64969e-4
+"trace_power/clock_network/internal" = 4.89234e-9
+"trace_power/clock_network/leakage" = 0.00000e0
+"trace_power/clock_network/switching" = 0.00000e0
+"trace_power/combinational/internal" = 2.30443e-4
+"trace_power/combinational/leakage" = 0.00000e0
+"trace_power/combinational/switching" = 2.07924e-4
+"trace_power/io/internal" = 0.00000e0
+"trace_power/io/leakage" = 0.00000e0
+"trace_power/io/switching" = 0.00000e0
+"trace_power/macros/internal" = 0.00000e0
+"trace_power/macros/leakage" = 0.00000e0
+"trace_power/macros/switching" = 0.00000e0
+"trace_power/registers/internal" = 2.35236e-6
+"trace_power/registers/leakage" = 0.00000e0
+"trace_power/registers/switching" = 6.37615e-4
+"trace_power/total/total" = 1.69926e-5
