@@ -483,7 +483,7 @@ fn with_aux() -> &'static LibSet {
 /// The estimate of an arc is the fitted plane written out from its coefficients,
 /// `a + b*h + (c*s + e*ln(s))` with `h = C_load / C_in` clamped to the gain range and the slew
 /// clipped to the slew range,
-/// and the slew line `f + g*h`, bit for bit, on every fitted sky130 arc edge (with and
+/// and the slew plane `f + g*h + k*s`, bit for bit, on every fitted sky130 arc edge (with and
 /// without the log term), inside and outside the slew range. The other tests feed the timer's inputs to the shared
 /// fit; this one checks the fit itself. On the hand library the non-unate arc, whose tables
 /// are linear (`d = 30 + 0.25 s + 4.5 c` in ps and fF, rising), has the coefficients of its
@@ -518,7 +518,7 @@ fn the_estimate_is_the_fitted_plane() {
                     let ln = if fit.log_term { libm::log(sc) } else { 0.0 };
                     let d = fit.a_ps + fit.b_ps * hh + (fit.c * sc + fit.e_ps * ln);
                     assert_eq!(r.delay.to_bits(), d.to_bits(), "{name} {rf:?} {h} {s}");
-                    let so = sl.f_ps + sl.g_ps * hh;
+                    let so = sl.f_ps + sl.g_ps * hh + sl.k * sc;
                     assert_eq!(r.slew.to_bits(), so.to_bits(), "{name} {rf:?} {h} {s}");
                 }
             }
@@ -551,6 +551,88 @@ const IO_SDC: &str = "set_units -time ps -capacitance fF\n\
 /// `u1` from `inv_1` to `inv_2` and `inv_4` in place: each size gives the delay the fit of its
 /// own arc gives at its own load, `u1` gets faster (the gain falls) and `u0` slower (its load,
 /// the input capacitance of `u1` for the edge, grows). Every query is in the fit range.
+/// A chain of inverters: the slew at the output of each gate follows the slew at the input of
+/// the chain (the plane `f + g*h + k*s` of the arc), so a slower input gives a slower slew at
+/// the first gate and the difference is the `k` of its arc times the difference of the clipped
+/// input slews. With the slew line (`k = 0`) the slews of the chain would not move.
+#[test]
+fn the_slew_of_a_chain_follows_the_slew_at_its_input() {
+    let libs = common::sky130();
+    let (p, _) = PackedLib::build(libs).unwrap();
+    let run = |tr: f64| {
+        let mut s = Spec::default();
+        s.port("a", PortDir::Input, "a", (0.0, 0.0));
+        s.port("y", PortDir::Output, "y", (30.0, 0.0));
+        s.inst("u0", &hd("inv_2"), &[("A", "a"), ("Y", "n1")], (5.0, 0.0));
+        s.inst("u1", &hd("inv_2"), &[("A", "n1"), ("Y", "n2")], (10.0, 0.0));
+        s.inst("u2", &hd("inv_2"), &[("A", "n2"), ("Y", "y")], (15.0, 0.0));
+        let sdc = IO_SDC.replace(
+            "set_input_transition 40",
+            &format!("set_input_transition {tr}"),
+        );
+        let sdc = format!("{sdc}set_load 4 [get_ports y]\n");
+        let db = s.db(libs, &sdc);
+        let mut t = timer(&db, &knobs("estimate", "none", "lumped"));
+        (slew(&mut t, "u0/Y"), slew(&mut t, "u1/Y"))
+    };
+    let (fast, slow) = (run(30.0), run(300.0));
+    let a = arcs(&p, libs, &hd("inv_2"), "A", "Y");
+    let fit = p.fit_of(a[0]).unwrap();
+    for rf in Rf::ALL {
+        let i = rf.idx();
+        // The output edge of an inverter is the opposite of the input edge; the arc of the
+        // output edge `rf` has the plane of that edge.
+        let sl = [fit.rise_slew.as_ref(), fit.fall_slew.as_ref()][i].unwrap();
+        let d = [fit.rise.as_ref(), fit.fall.as_ref()][i].unwrap();
+        let want = sl.k * (d.clip_slew(300.0) - d.clip_slew(30.0));
+        assert!(want > 1.0, "{rf:?}: k {} gives {want} ps", sl.k);
+        let got = slow.0[i] - fast.0[i];
+        assert!(
+            (got - want).abs() < 1e-6,
+            "{rf:?}: first gate moves {got} ps, the plane {want} ps"
+        );
+        assert!(slow.1[i] > fast.1[i], "{rf:?}: {slow:?} {fast:?}");
+    }
+}
+
+/// A flop output with a load of 12 fF, above the 7 fF where the gain unit of its clock pin
+/// (1.8 fF) would make it the root of a tree with a constant delay: in gain mode the setup slack
+/// at the output port is the one of the tables (`correlate`) to a tenth of a ps, an ideal clock
+/// giving both the same input slew. The constant of the tree was 70 to 100 ps off.
+#[test]
+fn gain_mode_times_a_flop_with_a_load_above_the_tree_threshold_by_its_table() {
+    let libs = common::sky130();
+    let mut s = Spec::default();
+    s.port("a", PortDir::Input, "a", (0.0, 0.0));
+    s.port("clk", PortDir::Input, "clk", (0.0, 5.0));
+    s.port("y", PortDir::Output, "y", (20.0, 0.0));
+    s.inst(
+        "ff",
+        &hd("dfxtp_1"),
+        &[("CLK", "clk"), ("D", "a"), ("Q", "y")],
+        (5.0, 0.0),
+    );
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 4000 -waveform {0 2000} [get_ports clk]\n\
+               set_input_delay 0 -clock clk [get_ports a]\n\
+               set_output_delay 0 -clock clk [get_ports y]\n\
+               set_load 12 [get_ports y]\n";
+    let db = s.db(libs, sdc);
+    let slack_at_y = |mode: &str| {
+        let mut t = timer(&db, &knobs(mode, "none", "lumped"));
+        let v = vertex(&t, "y");
+        t.slack(v, SC, El::Late).unwrap().unwrap()
+    };
+    let (gain, table) = (slack_at_y("gain"), slack_at_y("correlate"));
+    for rf in Rf::ALL {
+        let i = rf.idx();
+        assert!(
+            (gain[i] - table[i]).abs() < 0.1,
+            "{rf:?}: gain {gain:?} against the tables {table:?}"
+        );
+    }
+}
+
 #[test]
 fn a_resize_changes_the_delay_of_the_cell_and_the_load_of_its_driver() {
     let libs = common::sky130();
@@ -1323,6 +1405,7 @@ fn hvt(k: f64, borrow: bool) -> LibSet {
                 for e in [&mut f.rise_slew, &mut f.fall_slew].into_iter().flatten() {
                     e.f_ps *= k;
                     e.g_ps *= k;
+                    e.k *= k;
                 }
                 Arc::new(f)
             });
@@ -1914,7 +1997,7 @@ fn correlation() -> Vec<(&'static str, (usize, usize), Option<usize>)> {
 
 /// The counts within tolerance measured when the test was written: arc edges, grid points,
 /// and the endpoint arrivals of the three netlists the test holds.
-const MEASURED: [usize; 5] = [1960, 1_037_872, 1830, 1820, 1577];
+const MEASURED: [usize; 5] = [1960, 1_037_872, 1877, 1868, 1450];
 
 /// The margin of [`estimate_correlation_holds`]: a few arc edges, grid points or endpoint
 /// arrivals, so a change that moves a handful of them does not fail it. The floors are the

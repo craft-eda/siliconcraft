@@ -229,8 +229,9 @@ Each arc can carry a fit per output edge. The decision and its evidence are on t
 
 Delay is the plane `d = a + b*h + c*s + e*ln(s)`. `h` is the gain, the load over the
 capacitance of the arc's `from` pin (`Master::gain_cap_ff`: for a `from` pin that is an output, whose
-`cap_ff` is 0, the smallest positive input capacitance of the cell). `s` is the input slew in ps. The output slew is the line
-`s_out = f + g*h`.
+`cap_ff` is 0, the smallest positive input capacitance of the cell). `s` is the input slew in ps. The output slew is the plane
+`s_out = f + g*h + k*s`, with `s` the same input slew (`k` is 0 when the transition table has no
+input-slew axis).
 
 Sampling, per arc and edge, from the NLDM tables:
 
@@ -294,7 +295,8 @@ Queries on `Fit`:
   it to report queries that the fit extrapolates (clipped slew or gain outside the samples).
   The slew is checked whenever the fit has a slew axis (`slew_hi_ps > 0`), even when all
   samples clipped to one slew. It is false for a synthetic arc, which has `samples = 0`.
-- `SlewFit::slew_ps(h)` is the output slew line.
+- `SlewFit::slew_ps(h, s)` is the output slew plane. It does not clip `s`; `Fit::clip_slew(s)` clips to
+  `[slew_lo_ps, slew_hi_ps]` as `delay_ps` does, and the timer reads the plane at the clipped slew.
 
 A library whose delay tables all lack a slew axis has no reference slew (`ref_slew` is
 `None`). Its arcs get `a + b*h`, the slew range `[0, 0]` and note `LB0036`. `in_range` then

@@ -433,7 +433,7 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn critical_net_weight_above_one() {
     // `small.sdc` as it is: one path violates, from input c through x1 and x2 to the flop f2
-    // (setup slack -137.6398 ps in the timer; the same value is the worst slack of the design).
+    // (setup slack -132.7712 ps in the timer; the same value is the worst slack of the design).
     // The criticality of every net on it is slack / wns = 1, so after one update its weight is
     // exp(ln(1 + 1)) = 2; every other net has a positive slack, criticality 0, weight 1.
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -441,7 +441,7 @@ fn critical_net_weight_above_one() {
     assert_eq!(stats.len(), 1);
     assert_eq!((stats[0].iter, stats[0].weighted), (1, 3));
     assert!(
-        close(stats[0].wns, -137.639_844_716_371_73),
+        close(stats[0].wns, -132.771_222_697_049_1),
         "{}",
         stats[0].wns
     );
@@ -464,17 +464,17 @@ fn critical_net_weight_above_one() {
 
 #[test]
 fn weights_follow_the_slack_ratio() {
-    // Output delay 600 ps on y adds a second violating path, now the worst (-165.6359 ps).
-    // The path of c has the ratio 137.6398 / 165.6359 = 0.8310, so the weight 1.8310; the nets
-    // on the worst path have the weight 2; q3, m2 and the others stay 1.
+    // Output delay 600 ps on y adds a second violating path, now the worst (-164.3797 ps).
+    // The path of c has the ratio 132.7712 / 164.3797 = 0.8077 to the worst, so the weight
+    // 1.8077; the nets on the worst path have the weight 2; q3, m2 and the others stay 1.
     let (named, stats) = one_update(&sdc(600), 1000.0);
     assert!(
-        close(stats[0].wns, -165.635_941_538_488_5),
+        close(stats[0].wns, -164.379_728_305_888_53),
         "{}",
         stats[0].wns
     );
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
-    let ratio = 137.639_844_716_371_73 / 165.635_941_538_488_5;
+    let ratio = 132.771_222_697_049_1 / 164.379_728_305_888_53;
     for n in ["c", "x1", "x2"] {
         assert!(close(w(n), 1.0 + ratio), "{n} {}", w(n));
     }

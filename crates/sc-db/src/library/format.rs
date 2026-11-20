@@ -991,6 +991,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
                     let sf = format_args!("{af}.fit.{e}_slew");
                     num(sl.f_ps, format_args!("{sf}.f_ps"))?;
                     num(sl.g_ps, format_args!("{sf}.g_ps"))?;
+                    num(sl.k, format_args!("{sf}.k"))?;
                     num(sl.rms_ps, format_args!("{sf}.rms_ps"))?;
                     if sl.rms_ps < 0.0 {
                         return Err(invalid(format!("{sf}.rms_ps is negative")));
@@ -1504,6 +1505,7 @@ mod tests {
                     rise_slew: Some(SlewFit {
                         f_ps: 2.0,
                         g_ps: 1.0,
+                        k: 0.0,
                         rms_ps: 0.5,
                     }),
                     fall_slew: None,
@@ -1762,6 +1764,34 @@ mod tests {
         let mut f = good;
         f.push(0);
         assert_eq!(decode(&f).unwrap_err(), LibraryError::NotCanonical);
+    }
+
+    /// A library written before the slew fit had `k` has three numbers per slew fit. Its bytes
+    /// are made here by taking `k` out of the encoding; the file is rejected, never read with the
+    /// numbers shifted.
+    #[test]
+    fn a_library_from_before_the_slew_term_is_rejected() {
+        let mut f = encode(&lib(), [7; 32], &meta()).unwrap();
+        let n = body_len(&f);
+        let at = f.len() - n;
+        let mut slew = Vec::new();
+        for v in [2.0_f64, 1.0, 0.0, 0.5] {
+            slew.extend_from_slice(&v.to_le_bytes());
+        }
+        let pos = f[at..]
+            .windows(slew.len())
+            .position(|w| w == slew)
+            .expect("the slew fit is in the body")
+            + at;
+        f.drain(pos + 16..pos + 24);
+        let body = f[at..].to_vec();
+        f[44..76].copy_from_slice(blake3::hash(&body).as_bytes());
+        f[76..84].copy_from_slice(&(body.len() as u64).to_le_bytes());
+        let e = decode(&f).unwrap_err();
+        assert!(
+            matches!(e, LibraryError::Layout | LibraryError::NotCanonical),
+            "{e:?}"
+        );
     }
 
     #[test]
@@ -3046,11 +3076,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "cd21f031ea888ecd873c4d3629ab0417523c29326360705292594c33f4210c05"
+            "3ac4e269931ae5cf9f9c1bab73a0d5847d1e1af04de3fa95adcab4857f0fbdcb"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "7d0cade4bd3760c338b72fe23d99b2b14a0187118f3318cc83df3cd48e660fe8"
+            "931878df706ba0ab925e4ff20f09c0a8b732c88aa6675ab43a3f639c24a1fd7c"
         );
     }
 

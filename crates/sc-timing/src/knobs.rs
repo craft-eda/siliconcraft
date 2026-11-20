@@ -7,7 +7,7 @@ sc_api::knobs! {
         /// never on the thread count. Measured on `ibex-small`, dev build, on the timing
         /// updates of timing-driven placement net weights, see the design page.
         grain: i64 = 4, range(1, i64::MAX), measured("ibex-small, dev build, placement weight updates, docs/design/placement/timing-driven-placement"), experimental, non_semantic;
-        /// How cell delays are computed: `estimate` uses the fitted plane and slew line of each
+        /// How cell delays are computed: `estimate` uses the fitted planes of the delay and the output slew of each
         /// arc, clamped to the fit range, for placement and optimisation loops; `correlate`
         /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
         /// reports; `gain` uses the fitted plane at the actual gain without the clamp, and an

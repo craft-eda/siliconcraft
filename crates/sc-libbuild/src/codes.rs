@@ -416,6 +416,10 @@ pub const LB0127: Code = Code::error("LB0127");
 /// `clear_preset_var` and not both controls (warning).
 pub const LB0128: Code = Code::warning("LB0128");
 
+/// The output slew fit of an arc edge has a negative input-slew term and is refitted without it
+/// (note).
+pub const LB0129: Code = Code::note("LB0129");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1453,6 +1457,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "clear_preset_var and the controls do not go together",
         explanation: "An `ff` or `latch` group has both `clear` and `preset` and neither `clear_preset_var1` nor `clear_preset_var2`, or it has one of them and not both controls. The manual requires either value when both controls are present, and both controls when either value is present (Liberty Reference Manual R-2020.09, p161 for an `ff` group; p184 for a `latch` group). The message names the group and what is missing. The group is stored as given. Severity: warning.",
     },
+    CodeInfo {
+        code: LB0129,
+        summary: "output slew fit refitted without a negative input-slew term",
+        explanation: "The least squares fit of the output slew of an arc edge, \
+                      `f + g*h + k*s`, gave a negative `k`: the slew would fall as the input \
+                      slew rises, which the tables do not mean. The fit is made again without \
+                      the input-slew column (`k = 0`), the line in gain of the fit before the \
+                      input-slew term. The message names the first such arc; the count is in \
+                      the payload. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1468,9 +1482,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0128 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 127);
-        for n in (1..=128).filter(|&n| n != 111) {
+        // LB0001 to LB0129 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 128);
+        for n in (1..=129).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

@@ -188,7 +188,7 @@ fn stage_estimates_keep_their_bits() {
     let want = [
         (
             "estimate",
-            "c296df29930876560a3b055b138a93860745837befd91eae2a4831657c9e6d85",
+            "7b860672d0d83e6dac0c17797f81ac5d45110e13e0422fec710af5a14a1a92e7",
         ),
         (
             "correlate",
@@ -196,7 +196,7 @@ fn stage_estimates_keep_their_bits() {
         ),
         (
             "gain",
-            "858cc12ea82754ea6a648932929a9373f8abe076fdb1cab0c87a69bbb091b8b8",
+            "0d80e6a7a0fd813edc1a473a5608e9471221c485de492ba285420b8fe8e29c40",
         ),
     ];
     let mut got = Vec::new();
@@ -238,7 +238,7 @@ fn the_worst_sinks_on_each_wire_keep_their_bits() {
     let want = [
         (
             "estimate",
-            "1e64c9cbb3e717b2bf0bb237a52f58fc9024b753aeff25749635e90f24705755",
+            "9d3ce4811092bcab4e558d4dd108e3c77432ef2d6dbe7461b974b4d18b68829a",
         ),
         (
             "correlate",

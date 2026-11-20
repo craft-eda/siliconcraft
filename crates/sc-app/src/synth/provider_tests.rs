@@ -106,6 +106,7 @@ fn delay_arc(from: u16, to: u16, kind: ArcKind, sense: Sense) -> TimingArc {
     let s = SlewFit {
         f_ps: 20.0,
         g_ps: 0.0,
+        k: 0.0,
         rms_ps: 0.0,
     };
     TimingArc {

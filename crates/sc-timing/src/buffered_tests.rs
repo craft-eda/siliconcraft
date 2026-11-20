@@ -51,6 +51,7 @@ pub(crate) fn gain_libs() -> sc_db::LibSet {
     let slew = SlewFit {
         f_ps: 7.0,
         g_ps: 2.0,
+        k: 0.0,
         rms_ps: 0.0,
     };
     let fitted = std::sync::Arc::new(FittedDelay {

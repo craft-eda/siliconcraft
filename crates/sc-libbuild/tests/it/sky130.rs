@@ -180,6 +180,7 @@ fn sky130_diagnostics() {
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
         ("LB0099", Note, 1),
+        ("LB0129", Note, 1),
         ("LEF0003", Note, 7),
         ("LEF0011", Note, 1),
         ("LEF0012", Note, 1),
@@ -550,7 +551,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// another host. Update it only after checking why the output changed. It changed with the
 /// supply pin of the power groups (the format of the library) and with the default cell
 /// leakage, which the build applies to a cell that gives none.
-const SKY130_BODY_DIGEST: &str = "0c65a3b390ebfc732a3bed25a2b3fab1bfa75351fcb4992f69f09582b2940860";
+const SKY130_BODY_DIGEST: &str = "f8cd547c2ef184b43c1aac4c7d7b9b022e2ebbcf104880674649cbd88fdbce85";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

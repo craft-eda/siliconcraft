@@ -383,7 +383,7 @@ fn the_origin_of_a_tag_leaves_every_endpoint_slack_as_it_was() {
         };
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
         let want = match mode {
-            "estimate" => 13_572_929_138_173_803_278,
+            "estimate" => 13_984_220_620_866_963_160,
             _ => 17_513_665_108_057_702_668,
         };
         assert_eq!(endpoint_slack_hash(&mut t), want, "{mode}");

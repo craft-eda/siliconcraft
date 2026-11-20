@@ -1105,10 +1105,17 @@ impl Fit {
         }
     }
 
+    /// The input slew `s_ps` clipped to the sampled range `[slew_lo_ps, slew_hi_ps]` of the fit;
+    /// a NaN becomes the lower bound.
+    #[must_use]
+    pub fn clip_slew(&self, s_ps: f64) -> f64 {
+        // `max` and `min` return the bound for a NaN input, so the slew is always a number.
+        s_ps.max(self.slew_lo_ps).min(self.slew_hi_ps)
+    }
+
     /// `c*s + e*ln(s)` at the clipped slew.
     fn plane_in_slew(&self, s_ps: f64) -> f64 {
-        // `max` and `min` return the bound for a NaN input, so the slew is always a number.
-        let s = s_ps.max(self.slew_lo_ps).min(self.slew_hi_ps);
+        let s = self.clip_slew(s_ps);
         let ln = if self.log_term {
             // `Library::validate` rejects a log term with `slew_lo_ps <= 0`.
             debug_assert!(s > 0.0, "ln of a slew that is not positive");
@@ -1137,23 +1144,29 @@ impl Fit {
     }
 }
 
-/// The output slew line `s_out = f + g*h` of one arc and output edge, fitted to the
-/// transition table over the same samples as the delay.
+/// The output slew plane `s_out = f + g*h + k*s_in` of one arc and output edge, fitted to the
+/// transition table over the same samples as the delay. `s_in` is the slew of the input
+/// transition that causes the output edge, as for [`Fit::delay_ps`].
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct SlewFit {
     /// Intercept in ps.
     pub f_ps: f64,
     /// Slope in ps per unit of gain.
     pub g_ps: f64,
+    /// Slope in ps per ps of input slew; 0 when the transition table has no input-slew axis.
+    pub k: f64,
     /// Root mean square of the residuals in ps.
     pub rms_ps: f64,
 }
 
 impl SlewFit {
-    /// The output slew in ps at gain `h`.
+    /// The output slew in ps at gain `h` and input slew `s_in_ps`.
+    ///
+    /// `s_in_ps` is not clipped here; a caller that clips it to the sampled range of the delay
+    /// fit uses [`Fit::clip_slew`].
     #[must_use]
-    pub fn slew_ps(&self, h: f64) -> f64 {
-        self.f_ps + self.g_ps * h
+    pub fn slew_ps(&self, h: f64, s_in_ps: f64) -> f64 {
+        self.f_ps + self.g_ps * h + self.k * s_in_ps
     }
 }
 
@@ -1285,8 +1298,9 @@ mod tests {
         let s = SlewFit {
             f_ps: 4.0,
             g_ps: 2.5,
+            k: 0.5,
             rms_ps: 0.0,
         };
-        assert!((s.slew_ps(2.0) - 9.0).abs() < 1e-12);
+        assert!((s.slew_ps(2.0, 10.0) - 14.0).abs() < 1e-12);
     }
 }

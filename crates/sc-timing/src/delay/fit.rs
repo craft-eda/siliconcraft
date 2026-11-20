@@ -1,14 +1,14 @@
-//! Estimate mode: the fitted plane and slew line of an arc.
+//! Estimate mode: the fitted planes of the delay and the output slew of an arc.
 //!
 //! The delay of an arc and output edge is `d = a + b*h + c*s + e*ln(s)` with the gain
-//! `h = C_load / C_in` and the input slew `s`. The output slew is the line `s_out = f + g*h`.
+//! `h = C_load / C_in` and the input slew `s`. The output slew is the plane `s_out = f + g*h + k*s`.
 //! The gain-normalised linear form is the logical effort model (I. Sutherland, B. Sproull,
 //! D. Harris, *Logical Effort: Designing Fast CMOS Circuits*, Morgan Kaufmann, 1999); the
 //! design page "Cell delay model" gives the fit and its evidence.
 //!
 //! The fit is sampled on a gain and a slew range only. `Fit` clips the slew to its range but
 //! not the gain, so this module clamps the gain to `[gain_lo, gain_hi]` before it calls the
-//! delay and the slew line, and reports the query as out of range when the gain or the slew was
+//! delay and the slew plane, and reports the query as out of range when the gain or the slew was
 //! outside. A synthetic fit (`samples == 0`, the Bookshelf library) has no sampled range and is
 //! never clamped.
 //!
@@ -63,8 +63,8 @@ impl DelayCalc for Estimate {
             )
         };
         let slew_ps = match slew {
-            Some(s) => s.slew_ps(h),
-            // The fit has no slew line: read the transition table at the evaluated load.
+            Some(s) => s.slew_ps(h, super::gain::slew_input(fit, in_slew)),
+            // The fit has no slew plane: read the transition table at the evaluated load.
             None => lookup_vars(
                 a.slew[out.idx()].as_ref()?,
                 &lib.data,

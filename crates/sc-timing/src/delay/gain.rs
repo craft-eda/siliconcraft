@@ -13,14 +13,16 @@
 //! without a family; the driving cell of a port has no tree). Then the driver drives the root
 //! of an ideal buffer tree at gain `h`, and the tree adds `ceil(log_h(C / C_max)) - 1` stages
 //! of the reference buffer at gain `h`, each at the reference slew of its library; the output
-//! slew is the slew line of the reference buffer at `h`. This is the `ceil(log_h(C / C_in))` stages of logical effort
+//! slew is the slew plane of the reference buffer at `h`. This is the `ceil(log_h(C / C_in))` stages
+//! of logical effort
 //! (I. Sutherland, B. Sproull, D. Harris, *Logical Effort*, Morgan Kaufmann, 1999) with the
 //! root as large as the family allows. The delay and the output slew of a net never fall as its
 //! load rises: above the threshold a net costs at least the driver unbuffered at the threshold
 //! load, `fit(h * C_max / C_in)`, and its slew is at least the slew of that driver, so no local
 //! move gains from the step between the two regimes and a path through the net never speeds up
 //! as its load grows. The price is a pessimistic slew for a large tree. An arc without a fit
-//! reads its tables, as in estimate mode, and a fixed-delay library gives its delay.
+//! reads its tables, as in estimate mode, and a fixed-delay library gives its delay. The output
+//! slew is the plane `f + g*H + k*s` at the input slew clipped to the sampled range of the fit.
 //!
 //! A flop arc (clock edge, clear, preset) has the clock pin as its gain unit, which says
 //! nothing about its drive, so it has no tree of its own: it reads its own tables, as correlate
@@ -50,7 +52,7 @@ pub struct BufferStage {
     /// The delay of the stage in ps: the buffer's fitted plane at the target gain and the
     /// reference slew of its library.
     pub delay_ps: f64,
-    /// The output slew of the stage in ps: the buffer's slew line at the target gain.
+    /// The output slew of the stage in ps: the buffer's slew plane at the target gain.
     pub slew_ps: f64,
 }
 
@@ -218,6 +220,8 @@ impl Gain {
             Rf::Fall => (f.fall.as_ref(), f.fall_slew.as_ref()),
         };
         let fit = fit?;
+        // The input slew of the output slew plane, clipped to the sampled range of the fit.
+        let slew_in = slew_input(fit, in_slew);
         let h_raw = if a.from_cap_ff > 0.0 {
             load_ff / a.from_cap_ff
         } else {
@@ -245,27 +249,28 @@ impl Gain {
             if n > 0 {
                 let stage = g.stage[out.idx()];
                 let tree = fit.delay_ps(g.target, in_slew) + f64::from(n) * stage.delay_ps;
-                // The driver of a family is not the root of the tree: above the threshold the
-                // net costs at least what the driver has unbuffered at the threshold load
-                // `target * family_cap_ff`, so the delay does not fall as the load rises.
-                // The slew follows the same rule: the larger of the stage slew and the slew of
-                // the driver at the threshold, so a path through the net does not speed up
-                // either.
-                let (at_threshold, slew_at_threshold) =
-                    if a.family_cap_ff > a.from_cap_ff && a.from_cap_ff > 0.0 {
-                        let gain_thr = g.target * a.family_cap_ff / a.from_cap_ff;
-                        let slew_thr = match slew {
-                            Some(line) => line.slew_ps(gain_thr),
-                            None => lookup_vars(
-                                a.slew[out.idx()].as_ref()?,
-                                &lib.data,
-                                delay_args(in_slew, g.target * a.family_cap_ff),
-                            ),
-                        };
-                        (fit.delay_ps(gain_thr, in_slew), slew_thr)
-                    } else {
-                        (0.0, 0.0)
+                // The driver is not the root of the tree: above the threshold the net costs at
+                // least what the driver has unbuffered at the threshold load
+                // `target * family_cap_ff`, so the delay does not fall as the load rises. The
+                // slew follows the same rule: the larger of the stage slew and the slew of the
+                // driver at the threshold, so a path through the net does not speed up either.
+                // A driver that is the largest of its family, or has none, has the threshold
+                // at the target gain itself.
+                let unit = a.family_cap_ff.max(a.from_cap_ff);
+                let (at_threshold, slew_at_threshold) = if a.from_cap_ff > 0.0 {
+                    let gain_thr = g.target * unit / a.from_cap_ff;
+                    let slew_thr = match slew {
+                        Some(line) => line.slew_ps(gain_thr, slew_in),
+                        None => lookup_vars(
+                            a.slew[out.idx()].as_ref()?,
+                            &lib.data,
+                            delay_args(in_slew, g.target * unit),
+                        ),
                     };
+                    (fit.delay_ps(gain_thr, in_slew), slew_thr)
+                } else {
+                    (0.0, 0.0)
+                };
                 let r = super::finish(ArcOut {
                     delay: tree.max(at_threshold),
                     slew: stage.slew_ps.max(slew_at_threshold),
@@ -276,7 +281,7 @@ impl Gain {
             }
         }
         let slew_ps = match slew {
-            Some(s) => s.slew_ps(h_raw),
+            Some(s) => s.slew_ps(h_raw, slew_in),
             None => lookup_vars(
                 a.slew[out.idx()].as_ref()?,
                 &lib.data,
@@ -291,6 +296,12 @@ impl Gain {
         });
         Some(r)
     }
+}
+
+/// The input slew that the output slew plane of `fit` reads: `in_slew` clipped to the sampled
+/// range of the delay fit, which the transition samples share.
+pub(super) fn slew_input(fit: &sc_db::library::Fit, in_slew: f64) -> f64 {
+    fit.clip_slew(in_slew)
 }
 
 /// A flop arc in gain mode: its table, the one of correlate mode, as the fit would extrapolate
@@ -487,14 +498,15 @@ mod tests {
         // gain 2: 10 + 6 + 20 = 36, slew 11;
         // gain 4, the target, no tree: 10 + 12 + 20 = 42, slew 15;
         // gain 0, below the fit range, not clamped: 10 + 0 + 20 = 30, slew 7;
-        // gain 8: driver at 4 (42) and one stage (30) = 72, slew of the stage 9;
-        // gain 50: 4^3 >= 50, driver and two stages: 42 + 60 = 102, slew 9.
+        // gain 8: driver at 4 (42) and one stage (30) = 72, slew the larger of the stage (9) and
+        // the driver at the target (15);
+        // gain 50: 4^3 >= 50, driver and two stages: 42 + 60 = 102, slew 15 the same way.
         for (load, d, s) in [
             (4.0, 36.0, 11.0),
             (8.0, 42.0, 15.0),
             (0.0, 30.0, 7.0),
-            (16.0, 72.0, 9.0),
-            (100.0, 102.0, 9.0),
+            (16.0, 72.0, 15.0),
+            (100.0, 102.0, 15.0),
         ] {
             for out in Rf::ALL {
                 let r = g.arc(&p, &a, 100.0, load, out).unwrap();
@@ -536,7 +548,7 @@ mod tests {
             let far = g.arc(&p, &a, 100.0, 400.0, out).unwrap();
             assert!(near(far.delay, 42.0 + 60.0), "{far:?}");
         }
-        // The output slew does not fall across the threshold either: the slew line of the
+        // The output slew does not fall across the threshold either: the slew plane of the
         // driver at gain 16 is 39 ps, the stage slew 9 ps.
         for out in Rf::ALL {
             let below = g.arc(&p, &a, 100.0, 31.9, out).unwrap();
@@ -546,24 +558,39 @@ mod tests {
         }
         // A sweep of the load never lowers the delay, the slew, or a path of two arcs: the
         // driver and a downstream arc of the same cell at a fixed load, which reads the slew.
-        let (mut d_last, mut s_last, mut p_last) = (0.0, 0.0, 0.0);
-        for k in 0..2000 {
-            let load = f64::from(k) * 0.25;
-            let r = g.arc(&p, &a, 100.0, load, Rf::Rise).unwrap();
-            let next = g.arc(&p, &a, r.slew, 8.0, Rf::Rise).unwrap();
-            let path = r.delay + next.delay;
-            assert!(
-                r.delay >= d_last,
-                "load {load}: delay {} after {d_last}",
-                r.delay
-            );
-            assert!(
-                r.slew >= s_last,
-                "load {load}: slew {} after {s_last}",
-                r.slew
-            );
-            assert!(path >= p_last, "load {load}: path {path} after {p_last}");
-            (d_last, s_last, p_last) = (r.delay, r.slew, path);
+        // Both for a driver with a larger cell in its family and for one that is the largest of
+        // its family (the unit of the family is its own), with an input-slew term in the slew.
+        for f in &mut p.fits {
+            for s in [&mut f.rise_slew, &mut f.fall_slew].into_iter().flatten() {
+                s.k = 0.1;
+            }
+        }
+        let own = p.arcs_of(id)[0].clone();
+        assert!(near(own.family_cap_ff, own.from_cap_ff));
+        for driver in [&a, &own] {
+            let (mut d_last, mut s_last, mut p_last) = (0.0, 0.0, 0.0);
+            for k in 0..2000 {
+                let load = f64::from(k) * 0.25;
+                let r = g.arc(&p, driver, 100.0, load, Rf::Rise).unwrap();
+                let next = g.arc(&p, driver, r.slew, 8.0, Rf::Rise).unwrap();
+                let path = r.delay + next.delay;
+                let family = driver.family_cap_ff;
+                assert!(
+                    r.delay >= d_last,
+                    "family {family}, load {load}: delay {} after {d_last}",
+                    r.delay
+                );
+                assert!(
+                    r.slew >= s_last,
+                    "family {family}, load {load}: slew {} after {s_last}",
+                    r.slew
+                );
+                assert!(
+                    path >= p_last,
+                    "family {family}, load {load}: path {path} after {p_last}"
+                );
+                (d_last, s_last, p_last) = (r.delay, r.slew, path);
+            }
         }
     }
 
@@ -638,6 +665,33 @@ mod tests {
         }
     }
 
+    /// The output slew is the plane `f + g*h + k*s`: `7 + 2h + 0.1 s` here, at the input slew
+    /// clipped to the sampled range of the fit (20 to 500 ps).
+    #[test]
+    fn the_output_slew_follows_the_input_slew() {
+        let (set, mut p) = inv_lib();
+        let id = set.cell("INV").unwrap();
+        let a = p.arcs_of(id)[0].clone();
+        for f in &mut p.fits {
+            for s in [&mut f.rise_slew, &mut f.fall_slew].into_iter().flatten() {
+                s.k = 0.1;
+            }
+        }
+        let g = calc(DelayMode::Gain);
+        // Load 8 fF over 2 fF: gain 4.
+        for (s_in, want) in [
+            (100.0, 25.0),
+            (200.0, 35.0),
+            (1000.0, 65.0),
+            (1.0, 7.0 + 8.0 + 2.0),
+        ] {
+            for out in Rf::ALL {
+                let r = g.arc(&p, &a, s_in, 8.0, out).unwrap();
+                assert!(near(r.slew, want), "input slew {s_in}: {r:?}");
+            }
+        }
+    }
+
     fn with_fn(mut p: MasterPin, input: u16) -> MasterPin {
         p.function = Some(Function::TruthTable {
             vars: vec![FnVar::Pin(input)],
@@ -646,7 +700,7 @@ mod tests {
         p
     }
 
-    /// A buffer `name` of `area` with the fit `d = p + g*h` at every slew, slew line `5 + h`,
+    /// A buffer `name` of `area` with the fit `d = p + g*h` at every slew, slew plane `5 + h`,
     /// `C_in` 1 fF.
     fn buffer(name: &str, area: f64, p: f64, g: f64) -> Master {
         let mut m = master(

@@ -44,6 +44,8 @@
 //! - A singular least squares problem: no fit and a folded `LB0009` warning.
 //! - Fewer than 2 distinct sampled slews drop the slew terms, fewer than 3 the log term: folded
 //!   note `LB0036`.
+//! - An output slew fit with a negative input-slew term `k` is made again without it (`k = 0`)
+//!   and reported (`LB0129`).
 //! - A missing or unusable transition table: no output slew fit for that edge, folded note
 //!   `LB0035`.
 //! - `C_in <= 0`: no fit, folded `LB0010` warning.
@@ -70,7 +72,7 @@ use std::sync::Arc;
 
 use crate::codes::{
     LB0007, LB0009, LB0010, LB0015, LB0025, LB0027, LB0029, LB0030, LB0031, LB0032, LB0033, LB0034,
-    LB0035, LB0036, LB0043, LB0083,
+    LB0035, LB0036, LB0043, LB0083, LB0129,
 };
 use crate::ctx::Ctx;
 use crate::units::MAX_TABLE_VALUE;
@@ -554,23 +556,30 @@ fn fit_plane(g: &Grid<'_>, smp: &Samples, knobs: &FitKnobs) -> Result<EdgeFit, P
     })
 }
 
-/// Fits `s_out = f + g*h` to the transition samples. `None` for a non-finite result.
+/// Fits `s_out = f + g*h + k*s_in` to the transition samples. The input-slew column is left out
+/// (`k = 0`) when the samples have fewer than two distinct input slews, as for a table without
+/// a slew axis, and the gain column likewise. `None` for a non-finite result.
 #[allow(
     clippy::many_single_char_names,
     reason = "a, b, c, e, f, g, h, k, v, x, y are the names of the formulas"
 )]
-fn fit_slew(smp: &Samples) -> Option<SlewFit> {
+fn fit_slew(smp: &Samples, with_k: bool) -> Option<SlewFit> {
     let h = distinct(&smp.h) >= 2;
+    let s = with_k && distinct(&smp.s) >= 2;
     let mut cols = vec![vec![1.0; smp.y.len()]];
     if h {
         cols.push(smp.h.clone());
     }
+    if s {
+        cols.push(smp.s.clone());
+    }
     let x = lsq(&cols, &smp.y)?;
     let f = x[0];
     let g = if h { x[1] } else { 0.0 };
+    let k = if s { x[cols.len() - 1] } else { 0.0 };
     let mut sr = 0.0;
-    for (hh, y) in smp.h.iter().zip(&smp.y) {
-        let r = y - (f + g * hh);
+    for ((hh, ss), y) in smp.h.iter().zip(&smp.s).zip(&smp.y) {
+        let r = y - (f + g * hh + k * ss);
         sr += r * r;
     }
     #[allow(
@@ -578,12 +587,13 @@ fn fit_slew(smp: &Samples) -> Option<SlewFit> {
         reason = "sample counts are far below 2^52"
     )]
     let rms = (sr / smp.y.len() as f64).sqrt();
-    [f, g, rms]
+    [f, g, k, rms]
         .iter()
         .all(|v| v.is_finite())
         .then_some(SlewFit {
             f_ps: f + 0.0,
             g_ps: g + 0.0,
+            k: k + 0.0,
             rms_ps: rms + 0.0,
         })
 }
@@ -951,7 +961,21 @@ fn fit_edge(
         }
         Some(Some(g)) => {
             let smp = sample(&g, c_in_ff, &su.slews, su.knobs);
-            let s = fit_slew(&smp);
+            let mut s = fit_slew(&smp, true);
+            // A slew that falls as the input slew rises is not the table's meaning: the fit
+            // is made again without the input-slew column.
+            if s.as_ref().is_some_and(|f| f.k < -TOL) {
+                ctx.fold(
+                    LB0129,
+                    "negative input-slew term",
+                    &first(
+                        name,
+                        &format!("output slew fit of {edge}_transition has a negative input-slew term: refitted without it"),
+                    ),
+                    None,
+                );
+                s = fit_slew(&smp, false);
+            }
             if s.is_none() {
                 ctx.fold(
                     LB0007,
@@ -1514,8 +1538,61 @@ mod tests {
             "{r:?}"
         );
         assert!(near_rel(l.f_ps, 1.0) && near_rel(l.g_ps, 0.5), "{l:?}");
-        assert!((r.slew_ps(3.0) - 11.0).abs() < 1e-9);
+        assert!((r.slew_ps(3.0, 50.0) - 11.0).abs() < 1e-9 && r.k.abs() < 1e-9);
         assert!(d.is_empty(), "{d:?}");
+    }
+
+    /// The output slew depends on the input slew: `s_out = f + g*h + k*s_in` is recovered
+    /// exactly from a transition table that is a plane in both (Sakurai and Newton, alpha-power
+    /// law: the output transition of a gate follows the input transition).
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short test names")]
+    fn slew_fit_has_an_input_slew_term() {
+        let t = on_samples(2.0, plane);
+        let mut a = arc_with(t.clone(), t);
+        Arc::make_mut(&mut a.tables).rise_transition =
+            Some(on_samples(2.0, |h, s| 5.0 + 2.0 * h + 0.3 * s));
+        Arc::make_mut(&mut a.tables).fall_transition =
+            Some(on_samples(2.0, |h, s| 1.0 + 0.5 * h + 0.1 * s));
+        let (f, d) = run(&a, 2.0);
+        let f = f.unwrap();
+        let (r, l) = (f.rise_slew.unwrap(), f.fall_slew.unwrap());
+        assert!(
+            near_rel(r.f_ps, 5.0) && near_rel(r.g_ps, 2.0) && near_rel(r.k, 0.3) && r.rms_ps < 1e-9,
+            "{r:?}"
+        );
+        assert!(
+            near_rel(l.f_ps, 1.0) && near_rel(l.g_ps, 0.5) && near_rel(l.k, 0.1),
+            "{l:?}"
+        );
+        assert!((r.slew_ps(3.0, 40.0) - (5.0 + 6.0 + 12.0)).abs() < 1e-9);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    /// A transition table that falls with the input slew gives `k < 0`: the fit is made again
+    /// without the column (`k = 0`, the line in gain) and the note `LB0129` says so.
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "short test names")]
+    fn a_negative_input_slew_term_is_refitted_without_it() {
+        let t = on_samples(2.0, plane);
+        let mut a = arc_with(t.clone(), t);
+        Arc::make_mut(&mut a.tables).rise_transition =
+            Some(on_samples(2.0, |h, s| 50.0 + 2.0 * h - 0.1 * s));
+        Arc::make_mut(&mut a.tables).fall_transition =
+            Some(on_samples(2.0, |h, s| 50.0 + 2.0 * h + 0.1 * s));
+        let (f, d) = run(&a, 2.0);
+        let f = f.unwrap();
+        let (r, l) = (f.rise_slew.unwrap(), f.fall_slew.unwrap());
+        assert!(r.k == 0.0 && near_rel(r.g_ps, 2.0), "{r:?}");
+        assert!(near_rel(l.k, 0.1), "{l:?}");
+        assert_eq!(codes(&d), ["LB0129"]);
+        assert!(d[0].message.contains("rise_transition"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("negative input-slew term"),
+            "{}",
+            d[0].message
+        );
+        assert_eq!(d[0].code().as_str(), "LB0129");
     }
 
     #[test]
@@ -2148,7 +2225,8 @@ mod tests {
         assert_eq!(count("LB0034"), 9);
     }
 
-    const EXPECTED_SKY130_CODES: [&str; 5] = ["LB0033", "LB0034", "LB0035", "LB0035", "LB0043"];
+    const EXPECTED_SKY130_CODES: [&str; 6] =
+        ["LB0033", "LB0034", "LB0035", "LB0035", "LB0043", "LB0129"];
 
     #[test]
     fn sky130_fit_quality() {

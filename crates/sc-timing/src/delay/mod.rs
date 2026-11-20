@@ -138,7 +138,7 @@ pub trait DelayCalc: Sync {
 /// How delays are computed (knob `timing.delay_calc`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayMode {
-    /// The fitted plane and slew line, clamped to the fit range.
+    /// The fitted planes of the delay and the output slew, clamped to the fit range.
     Estimate,
     /// The tables: bilinear inside, linear extrapolation outside.
     Correlate,
@@ -355,11 +355,12 @@ pub(crate) mod testlib {
         }
     }
 
-    /// The same fit for both edges, with the slew line `f + g*h`.
+    /// The same fit for both edges, with the slew plane `f + g*h` (`k` is 0).
     pub(crate) fn fitted(f: Fit, slew_f: f64, slew_g: f64) -> Arc<FittedDelay> {
         let s = SlewFit {
             f_ps: slew_f,
             g_ps: slew_g,
+            k: 0.0,
             rms_ps: 0.0,
         };
         Arc::new(FittedDelay {
@@ -841,7 +842,7 @@ mod tests {
         // The table is read at the evaluated load, not at the clamped gain: load 100.
         let r = e.arc(&p, a, 20.0, 100.0, Rf::Rise).unwrap();
         assert!(near(r.slew, 102.0) && r.clamped, "{r:?}");
-        // The falling edge keeps its slew line (0 + 0 * h).
+        // The falling edge keeps its slew plane (0 + 0 * h).
         let r = e.arc(&p, a, 20.0, 2.0, Rf::Fall).unwrap();
         assert!(near(r.slew, 0.0), "{r:?}");
     }

@@ -619,6 +619,17 @@ fn an_area_remap_of_a_met_design_that_stays_met_is_kept() {
 /// `g0 = nand2_1(n1, b)` drives 12 sinks `s<k>` (outputs `y<k>`); `b` arrives at 900 ps, so the
 /// path through `g0` is critical and the one through `g1` is not.
 fn two_drivers_ctx(period: f64, leaf: Option<&str>, r_sinks: usize, s_sinks: usize) -> Ctx {
+    two_drivers_ctx_with(period, leaf, r_sinks, s_sinks, "")
+}
+
+/// [`two_drivers_ctx`] with `extra` lines added to the constraint file.
+fn two_drivers_ctx_with(
+    period: f64,
+    leaf: Option<&str>,
+    r_sinks: usize,
+    s_sinks: usize,
+    extra: &str,
+) -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, None);
     let libs = sky130();
@@ -672,7 +683,7 @@ fn two_drivers_ctx(period: f64, leaf: Option<&str>, r_sinks: usize, s_sinks: usi
         put(&mut t, &format!("r{k}"), "inv_4", &[("A", n1), ("Y", z)]);
     }
     let sdc = format!(
-        "set_units -time ps -capacitance fF\ncreate_clock -name v -period {period}\nset_input_delay 0 -clock v [get_ports {{a c}}]\nset_input_delay 900 -clock v [get_ports b]\nset_output_delay 0 -clock v [get_ports {{y* z*}}]\nset_load 1 [get_ports {{y* z*}}]\n"
+        "set_units -time ps -capacitance fF\ncreate_clock -name v -period {period}\nset_input_delay 0 -clock v [get_ports {{a c}}]\nset_input_delay 900 -clock v [get_ports b]\nset_output_delay 0 -clock v [get_ports {{y* z*}}]\nset_load 1 [get_ports {{y* z*}}]\n{extra}"
     );
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
     t.add_constraints("t.sdc", "default", cmds).unwrap();
@@ -719,19 +730,20 @@ fn driver_of(c: &Ctx, net: &str) -> String {
 }
 
 #[test]
-fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
+fn the_recovery_refuses_a_smaller_cell_that_slows_the_critical_path_through_the_merged_slew() {
     let mut c = two_drivers_ctx(1000.0, None, 4, 6);
     assert!(m1_wns(&c) < 0.0);
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
     let out = remap(&mut c);
     let round = &out["rounds"][0];
     assert_eq!(round["kept"], true, "{out}");
-    // The sizing makes both drivers larger. `g1` has slack and its net is no tree: the
-    // recovery takes its size back, down to the cell it had.
+    // The sizing makes both drivers larger. `g1` has slack and its net is no tree, but a
+    // smaller `g1` has a slower output, and the slew of `g0` is the worse of its two inputs
+    // (the plane has the input slew in it), so the critical path through `g0` would get
+    // slower: the recovery refuses and `g1` keeps the size of the sizing.
     assert!(round["resized"].as_u64().unwrap() >= 2, "{out}");
-    assert!(round["recovered"].as_u64().unwrap() >= 1, "{out}");
-    assert!(round["recovered_area_um2"].as_f64().unwrap() < 0.0, "{out}");
-    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert_eq!(round["recovered"], 0, "{out}");
+    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_8", "{out}");
     assert_eq!(driver_of(&c, "m"), "sky130_fd_sc_hd__nand2_8", "{out}");
     // The figures are the design's: the area of the cells and the worst slack of a fresh timer.
     let end_wns = m1_wns(&c);
@@ -760,6 +772,31 @@ fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
     t.set_master(g1, MasterRef::LibCell(big)).unwrap();
     let _ = t.commit("bigger g1");
     assert_eq!(end_wns.to_bits(), m1_wns(&c).to_bits(), "{out}");
+}
+
+/// The control of the refusal above: `b` arrives with a slew of 400 ps, so the merged slew of
+/// `g0` is set by `b` and a smaller `g1` (a slower output, but still faster than that input)
+/// does not change it. `g1` has slack and its net is no tree, so the recovery takes its size
+/// back, down to the cell it had.
+#[test]
+fn the_recovery_takes_back_the_size_of_a_cell_that_has_slack() {
+    let mut c = two_drivers_ctx_with(
+        1000.0,
+        None,
+        4,
+        6,
+        "set_input_transition 400 [get_ports b]\n",
+    );
+    assert!(m1_wns(&c) < 0.0);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(1));
+    let out = remap(&mut c);
+    let round = &out["rounds"][0];
+    assert_eq!(round["kept"], true, "{out}");
+    assert!(round["resized"].as_u64().unwrap() >= 2, "{out}");
+    assert!(round["recovered"].as_u64().unwrap() >= 1, "{out}");
+    assert!(round["recovered_area_um2"].as_f64().unwrap() < 0.0, "{out}");
+    assert_eq!(driver_of(&c, "n1"), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert_eq!(driver_of(&c, "m"), "sky130_fd_sc_hd__nand2_8", "{out}");
 }
 
 #[test]

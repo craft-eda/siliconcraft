@@ -144,6 +144,7 @@ impl Shared {
         let slew = SlewFit {
             f_ps: 0.0,
             g_ps: 0.0,
+            k: 0.0,
             rms_ps: 0.0,
         };
         Self {

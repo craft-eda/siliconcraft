@@ -13,7 +13,7 @@ d = a + b*h + c*s + e*ln(s)
 - `h` is the gain: the load over the input pin capacitance.
 - `s` is the input slew in ps.
 
-The output slew is stored as the line $s_{out} = f + g\,h$.
+The output slew is stored as the plane $s_{out} = f + g\,h + k\,s$. The input-slew term follows the alpha-power law, in which the output transition of a gate depends on the input transition as well as on the load [@sakurai90]. $k$ is fitted in the same least squares as $f$ and $g$ over the samples of the transition table, and is 0 when the table has no slew axis. The timer reads the plane at the input slew clipped to the range of the delay fit. A fit with a negative $k$ (the slew would fall as the input slew rises) is made again without the column, with the note `LB0129`. Over the 2658 slew fits of sky130 `tt_025C_1v80` the root mean square of the residuals over the 144 samples is, for the line $f + g\,h$ and for the plane (after that refit): median 2.16 and 0.84 ps, 90th percentile 24.46 and 4.20 ps, maximum 34.86 and 7.30 ps. 290 of the 2658 fits (10.9 percent) have a negative $k$ before the refit (the smallest is -0.022); none has a negative $g$. For those 290 the line fits as well as the unconstrained plane (median 0.39 against 0.38 ps). The ics55 libraries are not in the build of this repository, so their count is not measured here. On `a21oi_1` (pin `A1`, rising output) at gain 1 the table gives 81 ps at an input slew of 50 ps and 84 ps at 150 ps; the line gives 91 ps at both, the plane 82 and 90 ps ($f$ = 34.9, $g$ = 43.1, $k$ = 0.078, against $f$ = 48.0 for the line). The slew input is clipped to the range of the delay fit (8 times the reference slew at most) and the clip is the range of the fit samples (`lib.fit.slew_lo`, `lib.fit.slew_hi`), widened only with them: the gain-mode worst slack of the post-map netlists of `serial_link.default` and `ibex.minimal` is -602.5 and -6620.6 ps with the clip and -725.3 and -6694.5 ps without it (the tables on the buffered netlists give +316.6 and -6548.3 ps), so the clip is closer on both.
 
 An arc with a delay table for one output edge only (an asynchronous clear or preset arc, such as `RESET_B -> Q`) gets a plane for that edge. The other edge is absent in `FittedDelay` (`rise` or `fall` is `None`, and so is its slew fit). The `.sclib` validator accepts exactly one edge missing, never both. The method is the same as for two edges; only the set of edges changes.
 
@@ -80,7 +80,7 @@ Alternatives measured and rejected:
 - One line for rise and fall averaged: 1.5x to 3.5x worse than separate edges.
 - Several arcs between the same pins merged by taking the per-sample maximum: the maximum error rises 2.6x to 5.7x.
 - One parameter set per function averaged over drive strengths: 7 % to 34 % worse.
-- Output slew as a constant per arc: 13x to 42x worse than a line in gain. A slew term in the output-slew fit gains little.
+- Output slew as a constant per arc: 13x to 42x worse than a line in gain.
 - The log term makes delay fall with slew in 3.4 % of sky130 arc edges and 2.1 % of ics55 LVT arc edges (none in RVT and HVT). Hence the guard.
 - No fit in any variant had a negative gain slope.
 
