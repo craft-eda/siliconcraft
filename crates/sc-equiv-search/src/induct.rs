@@ -2509,7 +2509,15 @@ mod tests {
         let c = candidates(&d.aig, &RailMap::new(), 4, 16, 3);
         let a = induct(&d.aig, &RailMap::new(), d.first, c.clone(), &budget());
         let b = induct(&d.aig, &RailMap::new(), d.first, c, &budget());
-        assert_eq!(a, b);
+        // The wall times of the round logs are measurements, not part of the result.
+        let untimed = |mut i: Induction| {
+            for l in &mut i.log {
+                l.ms = 0;
+                l.sweep_ms = 0;
+            }
+            i
+        };
+        assert_eq!(untimed(a), untimed(b));
     }
 
     #[test]
