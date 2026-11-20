@@ -25,7 +25,7 @@ pub const TASK_COST: u64 = 1 << 14;
 
 /// Cuts the items `0..n` into contiguous ranges of about [`TASK_COST`] each, where
 /// `prefix` is the exclusive prefix sum of the item costs (`n + 1` entries, the last the
-/// total). Every item also costs one unit, so items of cost 0 are cut too. Empty when `n`
+/// total; the first need not be 0, so a slice of a longer prefix sum works). Every item also costs one unit, so items of cost 0 are cut too. Empty when `n`
 /// is 0. The ranges cover `0..n` in order.
 ///
 /// # Panics
@@ -49,8 +49,9 @@ pub fn cost_ranges_by(prefix: &[u32], task_cost: u64) -> Vec<Range<usize>> {
     if n == 0 {
         return Vec::new();
     }
-    // The cost of items `0..i` is `prefix[i] + i`, ascending in `i`.
-    let at = |i: usize| u64::from(prefix[i]) + i as u64;
+    // The cost of items `0..i` is `prefix[i] - prefix[0] + i`, ascending in `i`: the prefix may
+    // start above 0 (a slice of a longer prefix sum).
+    let at = |i: usize| u64::from(prefix[i] - prefix[0]) + i as u64;
     let total = at(n);
     let tasks = total.div_ceil(task_cost).max(1);
     let mut cuts: Vec<usize> = Vec::with_capacity(usize::try_from(tasks).unwrap_or(0));
@@ -333,6 +334,18 @@ mod tests {
         }
         assert_eq!(cost_ranges(&[0]), Vec::<Range<usize>>::new());
         assert_eq!(cost_ranges(&[0, 0, 0]), vec![0..2]);
+    }
+
+    #[test]
+    fn cost_ranges_of_a_slice_of_a_prefix_sum_equal_those_of_its_own_prefix_sum() {
+        let costs: Vec<u32> = (0..60_000_u32).map(|i| 1 + i % 5).collect();
+        let whole = exclusive_scan(&costs).unwrap();
+        // A start that is not a multiple of the task cost, or the shift would cancel.
+        let (lo, hi) = (7_003, 41_000);
+        let own = exclusive_scan(&costs[lo..hi]).unwrap();
+        let want = cost_ranges_by(&own, 1000);
+        assert!(want.len() > 10);
+        assert_eq!(cost_ranges_by(&whole[lo..=hi], 1000), want);
     }
 
     #[test]

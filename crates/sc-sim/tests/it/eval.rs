@@ -1,6 +1,6 @@
 //! Hand cases: each primitive, the indexing of a truth table, one level after the other.
 
-use sc_sim::{BuildError, Builder, Edge, MAX_TABLE_INPUTS, Values};
+use sc_sim::{BuildError, Builder, Edge, Graph, Id, MAX_TABLE_INPUTS, Values};
 
 use crate::common::{Spec, build, check_lanes, run};
 
@@ -115,7 +115,11 @@ fn refusals() {
     assert_eq!(b.and(e, missing), Err(BuildError::UnknownFanin(c)));
     let g = Builder::new().build();
     assert!(g.is_empty());
-    assert!(Values::new(&b.build(), 0).is_none());
+    // No words: rows of no words, and an evaluation that does nothing.
+    let g = b.build();
+    let mut none = Values::new(&g, 0).unwrap();
+    assert_eq!((none.rows(), none.row(0).len()), (1, 0));
+    g.evaluate(&mut none);
 }
 
 #[test]
@@ -137,4 +141,65 @@ fn every_table_of_one_to_three_inputs_is_exact() {
             check_lanes(&specs, &g, &ids, &vals, &rows);
         }
     }
+}
+
+#[test]
+fn a_placed_graph_refuses_a_fanin_that_is_not_on_an_earlier_level() {
+    use sc_sim::Spec;
+    let at = |slot: usize| Edge::new(Id::of_slot(slot), false);
+    // Level 0: slots 0 and 1; level 1: slots 2 and 3. Slot 3 reads slot 2 on its own level.
+    let same = |s: usize| match s {
+        0 | 1 => Spec::Input,
+        2 => Spec::And(at(0), at(1)),
+        _ => Spec::And(at(2), at(0)),
+    };
+    assert_eq!(
+        Graph::placed(&[2, 2], same).err(),
+        Some(BuildError::NotBefore(3))
+    );
+    // A node on level 0 that reads anything is refused.
+    let low = |s: usize| match s {
+        0 => Spec::Input,
+        _ => Spec::And(at(0), at(0)),
+    };
+    assert_eq!(
+        Graph::placed(&[2], low).err(),
+        Some(BuildError::NotBefore(1))
+    );
+    // A node that reads a later level.
+    let later = |s: usize| match s {
+        0 => Spec::Input,
+        1 => Spec::And(at(2), at(0)),
+        _ => Spec::And(at(0), at(0)),
+    };
+    assert_eq!(
+        Graph::placed(&[1, 1, 1], later).err(),
+        Some(BuildError::NotBefore(1))
+    );
+    // The lowest slot is reported, whatever chunk it is in.
+    let late = |s: usize| match s {
+        0 => Spec::Input,
+        s if s == 9000 || s == 12_000 => Spec::And(at(s), at(0)),
+        _ => Spec::And(at(0), at(0)),
+    };
+    assert_eq!(
+        Graph::placed(&[1, 15_000], late).err(),
+        Some(BuildError::NotBefore(9000))
+    );
+    // Ordered: a node may read any node before it, not itself or a later one.
+    let ok = |s: usize| match s {
+        0 => Spec::Input,
+        s => Spec::Xor(at(s - 1), at(0)),
+    };
+    assert!(Graph::ordered(50, ok).is_ok());
+    let selfish = |s: usize| match s {
+        0 => Spec::Input,
+        3 => Spec::Xor(at(3), at(0)),
+        s => Spec::Xor(at(s - 1), at(0)),
+    };
+    assert_eq!(
+        Graph::ordered(50, selfish).err(),
+        Some(BuildError::NotBefore(3))
+    );
+    assert_eq!(Graph::placed(&[], ok).map(|g| g.len()), Ok(0));
 }

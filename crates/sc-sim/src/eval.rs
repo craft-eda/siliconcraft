@@ -1,6 +1,6 @@
 //! Evaluation of a levelled graph over rows of words.
 
-use sc_kernel::{TASK_COST, cost_ranges_by, for_ranges_mut};
+use sc_kernel::for_ranges_mut;
 
 use crate::graph::{Graph, Kind, Node};
 use crate::prog::{AND, ANDN, NOT, REGS, XOR, ZERO};
@@ -12,19 +12,19 @@ use crate::prog::{AND, ANDN, NOT, REGS, XOR, ZERO};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     words: usize,
+    rows: usize,
     data: Vec<u64>,
 }
 
 impl Values {
-    /// Zeros for every node of `graph`. `None` when `words` is 0 or the size does not fit.
+    /// Zeros for every node of `graph`. `None` when the size does not fit. With 0 words the
+    /// rows are empty.
     #[must_use]
     pub fn new(graph: &Graph, words: usize) -> Option<Values> {
-        if words == 0 {
-            return None;
-        }
         let size = graph.len().checked_mul(words)?;
         Some(Values {
             words,
+            rows: graph.len(),
             data: vec![0; size],
         })
     }
@@ -38,7 +38,7 @@ impl Values {
     /// The number of rows.
     #[must_use]
     pub fn rows(&self) -> usize {
-        self.data.len() / self.words
+        self.rows
     }
 
     /// The row of a slot.
@@ -62,6 +62,11 @@ impl Values {
     #[must_use]
     pub fn as_slice(&self) -> &[u64] {
         &self.data
+    }
+
+    #[cfg(test)]
+    pub(crate) fn data_mut(&mut self) -> &mut [u64] {
+        &mut self.data
     }
 }
 
@@ -125,7 +130,11 @@ fn table_chunk<const N: usize>(
 
 #[inline(always)]
 fn eval_node(node: &Node, fan: &[u32], progs: &[u32], done: &[u64], out: &mut [u64], w: usize) {
-    let f = &fan[node.fan as usize..node.fan as usize + node.k as usize];
+    let f: &[u32] = if node.kind == Kind::Table {
+        &fan[node.fan[0] as usize..node.fan[0] as usize + node.k as usize]
+    } else {
+        &node.fan
+    };
     match node.kind {
         Kind::Input => {}
         Kind::Zero => out.fill(0),
@@ -196,38 +205,51 @@ fn task(nodes: &[Node], g: (&[u32], &[u32]), done: &[u64], out: &mut [u64], w: u
     crate::simd::task(nodes, g.0, g.1, done, out, w);
 }
 
+/// The nodes of an ordered graph: node `i` reads rows before `i` and writes row `i`.
+#[inline(always)]
+pub(crate) fn ordered_body(nodes: &[Node], fan: &[u32], progs: &[u32], data: &mut [u64], w: usize) {
+    for (i, node) in nodes.iter().enumerate() {
+        let (done, rest) = data.split_at_mut(i * w);
+        eval_node(node, fan, progs, done, &mut rest[..w], w);
+    }
+}
+
 impl Graph {
     /// Evaluates every node above the inputs into `values`, level by level; the rows of the
     /// inputs are as the caller filled them.
     ///
     /// A level is cut by the cost of its nodes into tasks of about `TASK_COST` units of
     /// one word (so `TASK_COST / words` here), which the pool balances by stealing; a level
-    /// that is one task runs on the calling thread. The tasks of a level read rows of the levels
-    /// before and write rows of their own, so the values are the same at any thread count.
+    /// that is one task runs on the calling thread. The cut is made on the first call for a
+    /// number of words and kept. The tasks of a level read rows of the levels before and write
+    /// rows of their own, so the values are the same at any thread count. An ordered graph
+    /// runs in its order on the calling thread.
     ///
     /// # Panics
     /// When `values` is not of this graph.
     pub fn evaluate(&self, values: &mut Values) {
         let w = values.words;
-        assert_eq!(values.data.len(), self.len() * w, "values of another graph");
-        let task_cost = (TASK_COST / w as u64).max(1);
+        assert_eq!(values.rows, self.len(), "values of another graph");
+        if w == 0 {
+            return;
+        }
+        if self.ordered {
+            crate::simd::ordered(&self.nodes, &self.fan, &self.progs, &mut values.data, w);
+            return;
+        }
+        let plan = self.plan(w);
+        let mut wide = plan.wide.iter().peekable();
         for l in 1..self.depth() {
             let (s, e) = (self.start[l] as usize, self.start[l + 1] as usize);
             let nodes = &self.nodes[s..e];
             let (done, rest) = values.data.split_at_mut(s * w);
             let out = &mut rest[..(e - s) * w];
-            let p0 = s + l;
-            let prefix = &self.prefix[p0..=p0 + (e - s)];
-            if u64::from(prefix[e - s]) + (e - s) as u64 <= task_cost {
+            let Some((_, ranges, bounds)) = wide.next_if(|x| x.0 == l) else {
                 task(nodes, (&self.fan, &self.progs), done, out, w);
                 continue;
-            }
-            let ranges = cost_ranges_by(prefix, task_cost);
-            let mut bounds = Vec::with_capacity(ranges.len() + 1);
-            bounds.push(0);
-            bounds.extend(ranges.iter().map(|r| r.end * w));
+            };
             let done: &[u64] = done;
-            for_ranges_mut(out, &bounds, |t, slice| {
+            for_ranges_mut(out, bounds, |t, slice| {
                 task(
                     &nodes[ranges[t].clone()],
                     (&self.fan, &self.progs),

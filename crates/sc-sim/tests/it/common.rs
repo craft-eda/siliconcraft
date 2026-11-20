@@ -2,6 +2,80 @@
 
 use sc_sim::{Builder, Edge, Graph, Id, Values};
 
+/// How a graph is built: nodes added to a `Builder` (sorted by level inside), placed by level by
+/// the caller, or ordered (one level, run in order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Builder,
+    Placed,
+    Ordered,
+}
+
+/// The level of every node of `specs`: inputs and zeros are on level 0.
+pub fn levels(specs: &[Spec]) -> Vec<usize> {
+    let mut level: Vec<usize> = Vec::new();
+    for s in specs {
+        let fan: Vec<usize> = match s {
+            Spec::Input | Spec::Zero => vec![],
+            Spec::And(a, b) | Spec::Xor(a, b) => vec![a.0, b.0],
+            Spec::Mux(a, b, c) => vec![a.0, b.0, c.0],
+            Spec::Table(_, f) => f.iter().map(|x| x.0).collect(),
+        };
+        level.push(fan.iter().map(|&f| level[f] + 1).max().unwrap_or(0));
+    }
+    level
+}
+
+/// The graph and ids of `specs` (no tables for the placed and ordered modes) in `mode`.
+pub fn build_mode(specs: &[Spec], mode: Mode) -> (Graph, Vec<Id>) {
+    if mode == Mode::Builder {
+        return build(specs);
+    }
+    // The slot of every node: its position, or its position after a stable sort by level.
+    let level = levels(specs);
+    let depth = level.iter().max().map_or(0, |m| m + 1);
+    let mut counts = vec![0u32; depth];
+    for &l in &level {
+        counts[l] += 1;
+    }
+    let mut next: Vec<usize> = Vec::new();
+    let mut at = 0;
+    for &c in &counts {
+        next.push(at);
+        at += c as usize;
+    }
+    let slot: Vec<usize> = if mode == Mode::Ordered {
+        (0..specs.len()).collect()
+    } else {
+        level
+            .iter()
+            .map(|&l| {
+                next[l] += 1;
+                next[l] - 1
+            })
+            .collect()
+    };
+    let mut by_slot = vec![0usize; specs.len()];
+    for (i, &s) in slot.iter().enumerate() {
+        by_slot[s] = i;
+    }
+    let e = |f: &(usize, bool)| Edge::new(Id::of_slot(slot[f.0]), f.1);
+    let spec = |s: usize| match &specs[by_slot[s]] {
+        Spec::Input => sc_sim::Spec::Input,
+        Spec::Zero => sc_sim::Spec::Zero,
+        Spec::And(a, b) => sc_sim::Spec::And(e(a), e(b)),
+        Spec::Xor(a, b) => sc_sim::Spec::Xor(e(a), e(b)),
+        Spec::Mux(a, b, c) => sc_sim::Spec::Mux(e(a), e(b), e(c)),
+        Spec::Table(..) => panic!("a placed graph has no tables"),
+    };
+    let g = if mode == Mode::Ordered {
+        Graph::ordered(specs.len(), spec).unwrap()
+    } else {
+        Graph::placed(&counts, spec).unwrap()
+    };
+    (g, slot.iter().map(|&s| Id::of_slot(s)).collect())
+}
+
 /// `SplitMix64`, the test generator: the same stream on every machine.
 pub struct Rng(pub u64);
 
@@ -93,7 +167,17 @@ pub fn inputs_of(specs: &[Spec]) -> usize {
 
 /// Random words for each input, evaluated by the kernel.
 pub fn run(specs: &[Spec], w: usize, seed: u64) -> (Graph, Vec<Id>, Values, Vec<Vec<u64>>) {
-    let (g, ids) = build(specs);
+    run_mode(specs, w, seed, Mode::Builder)
+}
+
+/// [`run`] on a graph built in `mode`.
+pub fn run_mode(
+    specs: &[Spec],
+    w: usize,
+    seed: u64,
+    mode: Mode,
+) -> (Graph, Vec<Id>, Values, Vec<Vec<u64>>) {
+    let (g, ids) = build_mode(specs, mode);
     let mut vals = Values::new(&g, w).unwrap();
     let mut rng = Rng(seed);
     let mut rows = Vec::new();

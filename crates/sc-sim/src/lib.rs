@@ -17,4 +17,4 @@ mod simd;
 
 pub use count::{Counts, RowCount};
 pub use eval::Values;
-pub use graph::{BuildError, Builder, Edge, Graph, Id, MAX_TABLE_INPUTS};
+pub use graph::{BuildError, Builder, Edge, Graph, Id, MAX_TABLE_INPUTS, Spec};
