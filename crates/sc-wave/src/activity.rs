@@ -14,19 +14,24 @@
 //! - **Unset.** A bit is `unset` before its first value and while the dump is off (`$dumpoff`
 //!   of a VCD, a blackout of an FST). The values that a `$dumpoff` command lists are not read:
 //!   they say that dumping stopped, not that the variables are X. The time is unobserved, as
-//!   before the first value, and it is not X time. A value that ends it is no toggle.
+//!   before the first value, and it is not X time. A dump off forgets the known value: the
+//!   value before the off is not carried over it, so 1, off, 0 and 1, off, X, 0 make no toggle
+//!   and no excursion, and a value that ends the off is no toggle.
 //! - **Toggles.** `transitions` counts the changes from 0 to 1 and from 1 to 0, and the changes
 //!   from a known value to the other known value across X or Z (0, X, 1 is one). The toggle is
 //!   counted at the change that completes it, so one that began before `begin` counts when it
 //!   ends in the window. `excursions` counts the changes back to the same known value after X
 //!   or Z (0, X, 0 is one), a field of its own. A bit that has no known value before X or Z has
 //!   neither. `xz_transitions` counts every change with X or Z at either end, apart from both.
-//! - **SAIF.** In terms of Annex I of IEEE Std 1801-2018: `T0 = zero`, `T1 = one`, `TX = x`,
-//!   `TZ = z`, `TC = transitions`, and `unset` has no field in SAIF: it is time that SAIF
-//!   calls unknown, and it is left out of the probabilities (`T1 / (T0 + T1)`). The annex
-//!   defines TC as the number of 0 to 1 and 1 to 0 transitions and says nothing about X or Z
-//!   (counting across X or Z is a convention of this crate). It defines IG as inertial glitch
-//!   edges, which a trace of values cannot show: `excursions` is not IG and has no SAIF field.
+//! - **SAIF.** In terms of Annex I of IEEE Std 1801-2018 (p. 522): `T0 = zero`, `T1 = one`,
+//!   `TX = x + unset`, `TZ = z`, `TC = transitions`. The annex defines TX as the time the
+//!   object has an unknown value; the time before the first value and the time of a dump off
+//!   (unobserved) is such time, so it goes to TX, and `T0 + T1 + TX + TZ` is the length of the
+//!   window. The probability `T1 / (T0 + T1)` and the density `TC / duration` do not use it.
+//!   The annex defines TC as the number of 0 to 1 and 1 to 0 transitions and says nothing about
+//!   X or Z (counting across X or Z is a convention of this crate). It defines IG as inertial
+//!   glitch edges, which a trace of values cannot show: `excursions` is not IG and has no SAIF
+//!   field.
 //!
 //! # Memory and parallelism
 //!
@@ -35,14 +40,25 @@
 //! a time stamp, and its bits keep the state the join needs (see `acc`), so the result is the
 //! one of a single read of the file for any cut. If a range finds an error, ends inside a
 //! command, or starts with a time stamp below the end of the range before it, the whole body
-//! is read again by one range: the result and its errors are those of a serial read. At most
-//! one batch of ranges, as many as the pool has threads, runs at once; each holds one cell of
-//! [`CELL_BYTES`] bytes per selected bit and a read window of 1 MiB. The accumulator holds one
-//! cell per bit too and the result 64 bytes per bit, so the peak is `(threads + 1) *
-//! CELL_BYTES` plus 64 bytes per selected bit, plus 4 bytes per declared identifier code, and
-//! the table of the identifier codes. Nothing grows with the trace. An FST is read in chunks of
-//! bits, one pass per chunk, in parallel, each pass reading only the data of its signals (see
-//! `stream` and `fst`); a chunk holds one cell per bit and the sections of its signals.
+//! is read again by one range: the result and its errors are those of a serial read.
+//!
+//! The first range holds one cell of [`CELL_BYTES`] bytes per selected bit; it is the
+//! accumulator. Every other range holds cells only for the signals its bytes change: a table of
+//! 4 bytes per declared identifier code (zero pages stay untouched until used) and
+//! [`CELL_BYTES`] per bit of a touched signal, which is at most the bits of the selection and at
+//! most a third of the bytes of the range (a change takes at least three bytes). A `$dumpoff`
+//! is kept for the signals not touched yet as its first and last time, so it costs nothing per
+//! bit. The ranges of a batch are joined into the accumulator in file order, in parallel over
+//! stripes of whole signals. The number of ranges in flight is the threads, or fewer when the
+//! worst case of one range (4 bytes per declared code, and for each of at most a third of its
+//! bytes, a touched signal and bit with the room that a growing vector keeps), times that
+//! number, is over [`RANGE_BUDGET`]. So the peak is the
+//! accumulator, the result (64 bytes per selected bit, built after the ranges), the table of the
+//! identifier codes, and at most `RANGE_BUDGET` plus one read window of 1 MiB per range in
+//! flight; nothing grows with the length of the trace. An FST is read in chunks of bits, one
+//! pass per chunk, in parallel, each pass reading only the data of its signals (see `stream`
+//! and `fst`); a chunk holds one cell per bit and the sections of its signals. The chunks do not
+//! depend on the threads, so the errors of an FST read and their order do not either.
 //!
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
@@ -65,17 +81,19 @@ pub(crate) fn threads() -> usize {
     rayon::current_num_threads().max(1)
 }
 
-/// The most bits of one FST chunk.
-pub const MAX_CHUNK_BITS: usize = 1 << 20;
-/// The fewest bits worth a pass of their own.
-const MIN_CHUNK_BITS: usize = 1 << 12;
+/// The bits of one chunk of an FST read (it ends at the first signal that reaches it).
+pub const CHUNK_BITS: usize = 1 << 14;
 /// The size of the state of one bit while it is read.
 pub const CELL_BYTES: usize = std::mem::size_of::<Cell>();
 /// How many names a message lists.
 const NAMES: usize = 3;
 /// The smallest and the largest byte range of a parallel scan of a VCD.
 const MIN_RANGE: u64 = 1 << 20;
-const MAX_RANGE: u64 = 64 << 20;
+const MAX_RANGE: u64 = 8 << 20;
+/// The most memory the ranges in flight may hold in their cells, in the worst case.
+pub const RANGE_BUDGET: usize = 2 << 30;
+/// The bits of one stripe of the join of the ranges.
+const STRIPE_BITS: usize = 1 << 12;
 /// How far from the target a range may start to find a line with a time stamp.
 const SEARCH: u64 = 4 << 20;
 /// A signal that is not selected.
@@ -148,14 +166,10 @@ impl Activity {
     }
 }
 
-/// Cuts the sorted unique signals into chunks of about equal bit counts, between signals. The
-/// number of chunks is `threads`, unless that would make chunks under `MIN_CHUNK_BITS` or over
-/// `MAX_CHUNK_BITS`.
-fn split_chunks(uniq: &[(u32, u32)], threads: usize) -> Vec<&[(u32, u32)]> {
-    let total: usize = uniq.iter().map(|&(_, w)| w as usize).sum();
-    let target = total
-        .div_ceil(threads)
-        .clamp(MIN_CHUNK_BITS, MAX_CHUNK_BITS);
+/// Cuts the sorted unique signals into chunks of `CHUNK_BITS` bits, between signals. The chunks
+/// are a function of the signals only, never of the threads.
+fn split_chunks(uniq: &[(u32, u32)]) -> Vec<&[(u32, u32)]> {
+    let target = CHUNK_BITS;
     let mut chunks = Vec::new();
     let mut from = 0;
     let mut bits = 0usize;
@@ -196,10 +210,20 @@ fn cells(n: usize, first: bool, begin: u64) -> Result<Vec<Cell>, Diagnostic> {
     Ok(v)
 }
 
+/// The variables of a result, their bits and the note about the bits without a value.
+type Expanded = (Vec<VarSpan>, Vec<BitActivity>, Option<Diagnostic>);
+
+/// The bits of a read: cells that wait for the end of the window (a VCD), or bits that are
+/// finished (an FST, whose window end is known before the read).
+enum Done {
+    Cells(Vec<Cell>),
+    Bits(Vec<BitActivity>),
+}
+
 /// What the read of the values gives, for a VCD or an FST.
 struct Run {
-    /// One cell per bit of the unique signals, in order.
-    cells: Vec<Cell>,
+    /// The state of every bit of the unique signals, in order.
+    cells: Done,
     /// The last time seen.
     seen: u64,
     /// Values of the other states of a nine state signal (FST), and the first signal.
@@ -210,13 +234,67 @@ struct Run {
     dumps: Vec<(bool, u64)>,
 }
 
+/// The cells of the signals a range touched.
+struct Sparse {
+    /// Per declared signal: the index of its first cell plus one, 0 when it is not touched.
+    local: Vec<u32>,
+    touched: Vec<Touched>,
+    cells: Vec<Cell>,
+    /// The first and the last `$dumpoff` time seen: a signal touched later had them first.
+    pending_off: Option<(u64, u64)>,
+    /// The bytes asked when the memory was not available.
+    failed: Option<usize>,
+}
+
+/// A signal touched by a range: its first bit among the selected bits, its width and the index
+/// of its first cell in [`Sparse::cells`].
+#[derive(Clone, Copy)]
+struct Touched {
+    first: u32,
+    width: u32,
+    local: u32,
+}
+
+/// The state of a range: one cell per selected bit for the range that begins the file, cells
+/// of the touched signals for the others.
+enum Store {
+    Dense(Vec<Cell>),
+    Sparse(Sparse),
+}
+
+/// What a range gives to the join.
+enum RangeCells {
+    Dense(Vec<Cell>),
+    /// The touched signals sorted by their first bit, their cells, and the cell of a bit that
+    /// the range did not touch when the range had a `$dumpoff` (its head is the off).
+    Sparse(Vec<Touched>, Vec<Cell>, Option<Cell>),
+}
+
 /// The sink of one range of a VCD for activity.
 struct ActSink<'a> {
     slots: &'a [u32],
-    cells: Vec<Cell>,
+    widths: &'a [crate::vcd::header::Sig],
+    store: Store,
     begin: u64,
     end: Option<u64>,
     t: u64,
+}
+
+impl ActSink<'_> {
+    /// The cells of a range, or the bytes that were not available.
+    fn finish(self) -> Result<RangeCells, usize> {
+        match self.store {
+            Store::Dense(c) => Ok(RangeCells::Dense(c)),
+            Store::Sparse(mut sp) => {
+                if let Some(b) = sp.failed {
+                    return Err(b);
+                }
+                sp.touched.sort_unstable_by_key(|t| t.first);
+                let off = sp.pending_off.map(|(a, b)| off_cell(self.begin, a, b));
+                Ok(RangeCells::Sparse(sp.touched, sp.cells, off))
+            }
+        }
+    }
 }
 
 impl Sink for ActSink<'_> {
@@ -232,10 +310,31 @@ impl Sink for ActSink<'_> {
     #[inline]
     fn change(&mut self, sig: u32, states: &[u8]) -> Flow {
         let base = self.slots[sig as usize];
-        if base != NO_SLOT {
-            let base = base as usize;
-            for (i, &s) in states.iter().enumerate() {
-                self.cells[base + i].event(self.begin, self.t, State::of(s));
+        if base == NO_SLOT {
+            return Flow::Continue;
+        }
+        let (begin, t) = (self.begin, self.t);
+        match &mut self.store {
+            Store::Dense(cells) => {
+                let base = base as usize;
+                for (i, &s) in states.iter().enumerate() {
+                    cells[base + i].event(begin, t, State::of(s));
+                }
+            }
+            Store::Sparse(sp) => {
+                let w = self.widths[sig as usize].size as usize;
+                let first = match sp.local[sig as usize] {
+                    0 => {
+                        let Some(local) = sp.touch(sig, base, w, begin) else {
+                            return Flow::Stop;
+                        };
+                        local
+                    }
+                    l => l as usize - 1,
+                };
+                for (i, &s) in states.iter().take(w).enumerate() {
+                    sp.cells[first + i].event(begin, t, State::of(s));
+                }
             }
         }
         Flow::Continue
@@ -246,12 +345,137 @@ impl Sink for ActSink<'_> {
             if self.end.is_some_and(|e| t > e) {
                 return Flow::Stop;
             }
-            for c in &mut self.cells {
-                c.off(self.begin, t);
+            let begin = self.begin;
+            match &mut self.store {
+                Store::Dense(cells) => {
+                    for c in cells {
+                        c.off(begin, t);
+                    }
+                }
+                Store::Sparse(sp) => {
+                    for c in &mut sp.cells {
+                        c.off(begin, t);
+                    }
+                    sp.pending_off = Some(match sp.pending_off {
+                        None => (t, t),
+                        Some((a, _)) => (a, t),
+                    });
+                }
             }
         }
         Flow::Continue
     }
+}
+
+/// The cell of a bit of a range that was off at `first` and `last` and had no change.
+fn off_cell(begin: u64, first: u64, last: u64) -> Cell {
+    let mut cell = Cell::range();
+    cell.off(begin, first);
+    if last != first {
+        cell.off(begin, last);
+    }
+    cell
+}
+
+impl Sparse {
+    /// Starts the cells of signal `sig` (`w` bits from selected bit `first`) as the range saw
+    /// them: with the `$dumpoff` commands so far. `None` when the memory is not available.
+    fn touch(&mut self, sig: u32, first: u32, w: usize, begin: u64) -> Option<usize> {
+        if self.cells.try_reserve(w).is_err() || self.touched.try_reserve(1).is_err() {
+            self.failed = Some(w.saturating_mul(CELL_BYTES));
+            return None;
+        }
+        let local = self.cells.len();
+        let cell = self
+            .pending_off
+            .map_or_else(Cell::range, |(a, b)| off_cell(begin, a, b));
+        self.cells.extend(std::iter::repeat_n(cell, w));
+        self.local[sig as usize] = u32::try_from(local + 1).unwrap_or(u32::MAX);
+        self.touched.push(Touched {
+            first,
+            width: u32::try_from(w).unwrap_or(u32::MAX),
+            local: u32::try_from(local).unwrap_or(u32::MAX),
+        });
+        Some(local)
+    }
+}
+
+/// `n` zero entries, or `WAV0142`.
+fn zeroed(n: usize) -> Result<Vec<u32>, Diagnostic> {
+    let mut v: Vec<u32> = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| {
+        Diagnostic::new(
+            WAV0142,
+            format!(
+                "{} bytes for the table of the signals of a range are not available",
+                n.saturating_mul(4)
+            ),
+        )
+    })?;
+    v.resize(n, 0);
+    Ok(v)
+}
+
+/// A range of the join: the touched signals, their cells and the cell of the others.
+type SparseRange<'a> = (&'a [Touched], &'a [Cell], Option<Cell>);
+
+/// Joins the ranges of `sparse` (in file order) into `acc`, in parallel over stripes of whole
+/// signals: a bit is joined by one thread, ranges in order, so the result is the serial one.
+fn join_sparse(acc: &mut [Cell], uniq: &[(u32, u32)], begin: u64, sparse: &[SparseRange<'_>]) {
+    if sparse.is_empty() {
+        return;
+    }
+    // Stripes: runs of whole signals of at least STRIPE_BITS bits, as (first bit, cells).
+    let mut parts: Vec<(usize, &mut [Cell])> = Vec::new();
+    let mut rest: &mut [Cell] = acc;
+    let (mut lo, mut bits) = (0usize, 0usize);
+    for &(_, w) in uniq {
+        bits += w as usize;
+        if bits >= STRIPE_BITS {
+            let (head, tail) = rest.split_at_mut(bits);
+            parts.push((lo, head));
+            rest = tail;
+            lo += bits;
+            bits = 0;
+        }
+    }
+    if !rest.is_empty() {
+        parts.push((lo, rest));
+    }
+    parts.par_iter_mut().for_each(|(lo, slice)| {
+        let (lo, hi) = (*lo, *lo + slice.len());
+        for &(touched, cells, off) in sparse {
+            let a = touched.partition_point(|t| (t.first as usize) < lo);
+            let b = touched.partition_point(|t| (t.first as usize) < hi);
+            match off {
+                None => {
+                    for t in &touched[a..b] {
+                        for i in 0..t.width as usize {
+                            slice[t.first as usize - lo + i]
+                                .join(begin, &cells[t.local as usize + i]);
+                        }
+                    }
+                }
+                Some(off) => {
+                    // A range with a `$dumpoff`: a bit it did not touch was off too.
+                    let (mut bit, mut next) = (lo, a);
+                    while bit < hi {
+                        if next < b && touched[next].first as usize == bit {
+                            let t = touched[next];
+                            for i in 0..t.width as usize {
+                                slice[bit - lo + i].join(begin, &cells[t.local as usize + i]);
+                            }
+                            bit += t.width as usize;
+                            next += 1;
+                        } else {
+                            slice[bit - lo].join(begin, &off);
+                            bit += 1;
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 impl Wave {
@@ -303,7 +527,12 @@ impl Wave {
 
         let run = match self.format() {
             crate::wave::Format::Vcd => self.vcd_run(&uniq, begin, opts, threads)?,
-            crate::wave::Format::Fst => self.fst_run(&uniq, begin, opts, threads)?,
+            crate::wave::Format::Fst => {
+                // The end of the file is in the header, and no change is after it (the
+                // reader checks the time table of every section against it).
+                let (end, _) = self.resolve_end(begin, opts.end, 0);
+                self.fst_run(&uniq, begin, opts, end)?
+            }
         };
         diagnostics.extend(run.notes);
 
@@ -312,19 +541,23 @@ impl Wave {
         diagnostics.extend(dump_note(&run.dumps, begin, end));
 
         // Finish every bit.
-        let mut unique_bits: Vec<BitActivity> = Vec::new();
-        unique_bits
-            .try_reserve_exact(run.cells.len())
-            .map_err(|_| {
-                Diagnostic::new(
-                    WAV0142,
-                    format!(
-                        "{} bytes for the result are not available",
-                        run.cells.len() * 64
-                    ),
-                )
-            })?;
-        unique_bits.extend(run.cells.into_iter().map(|c| c.finish(end)));
+        let unique_bits: Vec<BitActivity> = match run.cells {
+            Done::Bits(b) => b,
+            Done::Cells(cells) => {
+                let mut out: Vec<BitActivity> = Vec::new();
+                out.try_reserve_exact(cells.len()).map_err(|_| {
+                    Diagnostic::new(
+                        WAV0142,
+                        format!(
+                            "{} bytes for the result are not available",
+                            cells.len() * std::mem::size_of::<BitActivity>()
+                        ),
+                    )
+                })?;
+                out.extend(cells.into_iter().map(|c| c.finish(end)));
+                out
+            }
+        };
         if run.other > 0 {
             diagnostics.push(Diagnostic::new(
                 WAV0111,
@@ -336,7 +569,7 @@ impl Wave {
                 ),
             ));
         }
-        let (spans, bits, unset) = self.expand(&counted, &uniq, &unique_bits);
+        let (spans, bits, unset) = self.expand(&counted, &uniq, &unique_bits)?;
         diagnostics.extend(unset);
         // WAV0119 is raised on opening; it is repeated here when the end was not known.
         if self.end_time().is_none() {
@@ -358,6 +591,10 @@ impl Wave {
     }
 
     /// The read of a VCD in byte ranges.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one scan: ranges, joins and the serial fallback"
+    )]
     fn vcd_run(
         &self,
         uniq: &[(u32, u32)],
@@ -374,22 +611,58 @@ impl Wave {
             off = off.saturating_add(w);
         }
         let ranges = self.plan_ranges(threads, opts.range_bytes)?;
-        let one_range = |s: u64, e: u64| -> Result<(Vec<Cell>, ScanInfo), Diagnostic> {
+        let one_range = |s: u64, e: u64| -> Result<(RangeCells, ScanInfo), Diagnostic> {
+            let store = if s == v.body_offset {
+                Store::Dense(cells(n, true, begin)?)
+            } else {
+                Store::Sparse(Sparse {
+                    local: zeroed(v.sigs.len())?,
+                    touched: Vec::new(),
+                    cells: Vec::new(),
+                    pending_off: None,
+                    failed: None,
+                })
+            };
             let mut sink = ActSink {
                 slots: &slots,
-                cells: cells(n, s == v.body_offset, begin)?,
+                widths: &v.sigs,
+                store,
                 begin,
                 end: opts.end,
                 t: 0,
             };
             let info = body::scan(&self.src, &v.ids, &v.sigs, s, e, e == v.len, &mut sink)?;
-            Ok((sink.cells, info))
+            let cells = sink.finish().map_err(|bytes| {
+                Diagnostic::new(
+                    WAV0142,
+                    format!("{bytes} bytes for the cells of a range of the read are not available"),
+                )
+            })?;
+            Ok((cells, info))
         };
+        // Ranges in flight: the threads, or fewer when the worst case of one range is large.
+        let longest = ranges.iter().map(|&(s, e)| e - s).max().unwrap_or(0);
+        // A change takes at least three bytes, so a range touches at most `longest / 3`
+        // signals and bits; the vectors of its cells may hold twice what they use.
+        let touched = usize::try_from(longest / 3).unwrap_or(usize::MAX);
+        let worst = v
+            .sigs
+            .len()
+            .saturating_mul(4)
+            .saturating_add(
+                v.sigs
+                    .len()
+                    .min(touched)
+                    .saturating_mul(2 * std::mem::size_of::<Touched>()),
+            )
+            .saturating_add(n.min(touched).saturating_mul(2 * CELL_BYTES))
+            .max(1);
+        let batch = threads.min((RANGE_BUDGET / worst).max(1));
 
         let mut acc: Option<Vec<Cell>> = None;
         let mut infos: Vec<ScanInfo> = Vec::new();
         let mut serial = false;
-        'waves: for (w, wave) in ranges.chunks(threads).enumerate() {
+        'waves: for (w, wave) in ranges.chunks(batch).enumerate() {
             let results: Vec<_> = wave.par_iter().map(|&(s, e)| one_range(s, e)).collect();
             let mut cs_list = Vec::with_capacity(results.len());
             let mut info_list = Vec::with_capacity(results.len());
@@ -401,7 +674,7 @@ impl Wave {
             // The checks of the cut, in file order.
             let mut prev_max = infos.iter().filter_map(|i| i.max_stamp).max();
             for (k, info) in info_list.iter().enumerate() {
-                let is_last = w * threads + k + 1 == ranges.len();
+                let is_last = w * batch + k + 1 == ranges.len();
                 let regress = matches!(
                     (prev_max, info.first_stamp),
                     (Some(m), Some((t, _))) if t < m
@@ -415,20 +688,25 @@ impl Wave {
                 }
                 prev_max = prev_max.max(info.max_stamp);
             }
-            let stopped = info_list.iter().any(|i| i.stopped);
+            // A range that stopped at the end of the window saw the last stamp that counts; the
+            // ranges after it in the batch hold nothing the serial read would have seen.
+            let stop_at = info_list.iter().position(|i| i.stopped);
+            if let Some(k) = stop_at {
+                info_list.truncate(k + 1);
+                cs_list.truncate(k + 1);
+            }
             infos.extend(info_list);
-            for cs in cs_list {
-                match acc.as_mut() {
-                    None => acc = Some(cs),
-                    Some(a) => {
-                        a.par_iter_mut()
-                            .zip(cs.par_iter())
-                            .with_min_len(4096)
-                            .for_each(|(x, y)| x.join(begin, y));
-                    }
+            let mut sparse: Vec<SparseRange<'_>> = Vec::new();
+            for cs in &mut cs_list {
+                match cs {
+                    RangeCells::Dense(c) => acc = Some(std::mem::take(c)),
+                    RangeCells::Sparse(touched, cells, off) => sparse.push((touched, cells, *off)),
                 }
             }
-            if stopped {
+            if let Some(a) = acc.as_mut() {
+                join_sparse(a, uniq, begin, &sparse);
+            }
+            if stop_at.is_some() {
                 break;
             }
         }
@@ -437,11 +715,17 @@ impl Wave {
             if !info.errors.is_empty() {
                 return Err(errors_of(info.errors, info.more_errors, &self.src.name()));
             }
+            let RangeCells::Dense(cs) = cs else {
+                return Err(Diagnostic::new(
+                    WAV0142,
+                    "the serial read of the file has no accumulator".to_owned(),
+                ));
+            };
             acc = Some(cs);
             infos = vec![info];
         }
         let mut run = Run {
-            cells: acc.unwrap_or_default(),
+            cells: Done::Cells(acc.unwrap_or_default()),
             seen: infos.iter().filter_map(|i| i.max_stamp).max().unwrap_or(0),
             other: 0,
             first_other: None,
@@ -504,12 +788,12 @@ impl Wave {
         uniq: &[(u32, u32)],
         begin: u64,
         opts: &ActivityOptions,
-        threads: usize,
+        end: u64,
     ) -> Result<Run, Diagnostic> {
-        let chunks = split_chunks(uniq, threads);
+        let chunks = split_chunks(uniq);
         let results: Vec<Result<ChunkOut, Diagnostic>> = chunks
             .par_iter()
-            .map(|chunk| self.run_chunk(chunk, begin, opts.end))
+            .map(|chunk| self.run_chunk(chunk, begin, opts.end, end))
             .collect();
         let mut ok = Vec::with_capacity(results.len());
         let mut errors: Vec<Diagnostic> = Vec::new();
@@ -527,8 +811,16 @@ impl Wave {
                 first.with_related(&errors)
             });
         }
+        let mut bits: Vec<BitActivity> = Vec::new();
+        bits.try_reserve_exact(uniq.iter().map(|&(_, w)| w as usize).sum())
+            .map_err(|_| {
+                Diagnostic::new(
+                    WAV0142,
+                    "the memory for the bits of the read is not available".to_owned(),
+                )
+            })?;
         let mut run = Run {
-            cells: Vec::new(),
+            cells: Done::Bits(Vec::new()),
             seen: ok.iter().map(|c| c.max_time).max().unwrap_or(0),
             other: 0,
             first_other: None,
@@ -546,8 +838,9 @@ impl Wave {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            run.cells.extend(c.acc);
+            bits.extend(c.acc);
         }
+        run.cells = Done::Bits(bits);
         Ok(run)
     }
 
@@ -589,7 +882,7 @@ impl Wave {
         counted: &[usize],
         uniq: &[(u32, u32)],
         unique_bits: &[BitActivity],
-    ) -> (Vec<VarSpan>, Vec<BitActivity>, Option<Diagnostic>) {
+    ) -> Result<Expanded, Diagnostic> {
         let mut offsets: Vec<(u32, usize)> = Vec::with_capacity(uniq.len());
         let mut o = 0usize;
         for &(s, w) in uniq {
@@ -597,12 +890,20 @@ impl Wave {
             o += w as usize;
         }
         let mut spans = Vec::with_capacity(counted.len());
-        let mut out_bits: Vec<BitActivity> = Vec::with_capacity(
-            counted
-                .iter()
-                .map(|&v| self.vars()[v].width() as usize)
-                .sum(),
-        );
+        let want: usize = counted
+            .iter()
+            .map(|&v| self.vars()[v].width() as usize)
+            .sum();
+        let mut out_bits: Vec<BitActivity> = Vec::new();
+        out_bits.try_reserve_exact(want).map_err(|_| {
+            Diagnostic::new(
+                WAV0142,
+                format!(
+                    "{} bytes for the result of {want} bits are not available",
+                    want.saturating_mul(std::mem::size_of::<BitActivity>())
+                ),
+            )
+        })?;
         let mut unset_bits = 0usize;
         let mut unset_names: Vec<String> = Vec::new();
         for &v in counted {
@@ -635,7 +936,7 @@ impl Wave {
                 ),
             )
         });
-        (spans, out_bits, note)
+        Ok((spans, out_bits, note))
     }
 
     /// One pass over an FST for `chunk`, a list of unique signals with their widths, sorted.
@@ -644,6 +945,7 @@ impl Wave {
         chunk: &[(u32, u32)],
         begin: u64,
         stop_after: Option<u64>,
+        end: u64,
     ) -> Result<ChunkOut, Diagnostic> {
         let signals: Vec<u32> = chunk.iter().map(|&(s, _)| s).collect();
         let mut offs: Vec<usize> = Vec::with_capacity(chunk.len());
@@ -678,7 +980,7 @@ impl Wave {
             Flow::Continue
         })?;
         Ok(ChunkOut {
-            acc,
+            acc: acc.into_iter().map(|c| c.finish(end)).collect(),
             max_time,
             other: out.other,
             first_other: out.first_other,
@@ -688,7 +990,7 @@ impl Wave {
 
 /// What an FST chunk gives back.
 struct ChunkOut {
-    acc: Vec<Cell>,
+    acc: Vec<BitActivity>,
     max_time: u64,
     other: u64,
     first_other: Option<u32>,

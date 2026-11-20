@@ -31,6 +31,9 @@ pub(crate) struct Cell {
     /// The first 0 or 1 of a range cell, when it came after X or Z and inside the window.
     lead: State,
     has_head: bool,
+    /// The cell had a dump off: it forgot the value before it, so the join must not carry the
+    /// known value of the ranges before over it.
+    reset: bool,
 }
 
 impl Cell {
@@ -45,6 +48,7 @@ impl Cell {
             head: State::Unset,
             lead: State::Unset,
             has_head: true,
+            reset: false,
         }
     }
 
@@ -80,6 +84,8 @@ impl Cell {
             self.last = t.max(begin);
             if known(v) {
                 self.known = v;
+            } else if v == State::Unset {
+                self.reset = true;
             }
             return;
         }
@@ -88,6 +94,9 @@ impl Cell {
             self.cur = v;
             if known(v) {
                 self.known = v;
+            } else if v == State::Unset {
+                self.known = State::Unset;
+                self.reset = true;
             }
             return;
         }
@@ -100,8 +109,9 @@ impl Cell {
                 if known(cur) {
                     self.a.transitions += 1;
                 } else if self.known == State::Unset {
-                    // After X or Z with no value before it in this range: the join decides.
-                    if self.lead == State::Unset {
+                    // After X or Z with no value before it in this range: the join decides,
+                    // unless a dump off in the range forgot the value before it.
+                    if self.lead == State::Unset && !self.reset {
                         self.lead = v;
                     }
                 } else if self.known != v {
@@ -116,13 +126,16 @@ impl Cell {
         }
         if known(v) {
             self.known = v;
+        } else if v == State::Unset {
+            self.known = State::Unset;
+            self.reset = true;
         }
         self.cur = v;
         self.last = t;
     }
 
     /// The dump goes off at time `t`: the bit has no value until its next change, and the time
-    /// is `unset`. The last known value stays for the excursions that follow.
+    /// is `unset`. The known value is forgotten: nothing before the off is carried over it.
     #[inline]
     pub(crate) fn off(&mut self, begin: u64, t: u64) {
         self.event(begin, t, State::Unset);
@@ -155,7 +168,7 @@ impl Cell {
         // when nothing follows it, and it is `Unset` after a dump off).
         self.cur = r.cur;
         self.last = self.last.max(r.last);
-        if r.known != State::Unset {
+        if r.reset || r.known != State::Unset {
             self.known = r.known;
         }
     }
