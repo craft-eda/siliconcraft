@@ -1472,13 +1472,15 @@ impl Plan {
         )
         .unwrap_or(0) as usize
             + 1;
-        let mut by_slot: Vec<u32> = map_range(total, k32);
-        sort_by_key(&mut by_slot, |&c| lv[c as usize]);
-        let cuts: Vec<usize> = map_range(depth + 1, |l| {
-            by_slot.partition_point(|&c| (lv[c as usize] as usize) < l)
-        });
-        let counts: Vec<u32> = (0..depth).map(|l| k32(cuts[l + 1] - cuts[l])).collect();
+        // A stable counting sort by level (the numbers inside a level stay in order).
+        let by_level_ids = csr_from_pairs(depth, &map_range(total, |c| (lv[c], k32(c))))?;
         drop(lv);
+        let counts: Vec<u32> = by_level_ids
+            .offsets
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .collect();
+        let by_slot: Vec<u32> = by_level_ids.items;
         let slot_of = scatter(total, NONE, total, |s| Some((by_slot[s], k32(s))));
         let missing = std::sync::atomic::AtomicBool::new(false);
         let slot_edge = |id: u32| {

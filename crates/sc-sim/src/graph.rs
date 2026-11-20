@@ -329,6 +329,15 @@ impl Builder {
     }
 }
 
+/// What the first pass of a fill made of one chunk of slots.
+struct Made {
+    chunk: usize,
+    /// The fanins of the tables of the chunk, in order.
+    fan: Vec<u32>,
+    /// The distinct (table, inputs) pairs of the chunk, sorted.
+    keys: Vec<(u64, u8)>,
+}
+
 /// The table of a node that [`Spec::node`] made.
 fn table_bits(x: &Node) -> u64 {
     u64::from(x.fan[1]) | u64::from(x.fan[2]) << 32
@@ -538,42 +547,69 @@ impl Graph {
             return Err(BuildError::TooManyNodes);
         }
         let par = n > PAR_MIN;
-        let mut nodes = map_par(n, par, |slot| spec(slot).node());
         let chunks = n.div_ceil(CHUNK);
-        // The tables: `k` fanins each, in `fan`, and a program each from a dictionary of the
-        // distinct (table, inputs) pairs, so equal functions share their program.
-        let per_chunk = map_par(chunks, par, |c| {
-            let mut fans = 0usize;
+        // The nodes, a chunk of slots at a time, each slot asked once. A table keeps its fanins
+        // in a list of its chunk (its node holds the offset in the list for now) and its table in
+        // `fan[1..3]`; the dictionary of the distinct (table, inputs) pairs is made per chunk.
+        let mut nodes = vec![BLANK; n];
+        let made: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
+        let first = |at: usize, dst: &mut [Node]| {
+            let mut fan: Vec<u32> = Vec::new();
             let mut keys: Vec<(u64, u8)> = Vec::new();
-            for x in &nodes[c * CHUNK..((c + 1) * CHUNK).min(n)] {
-                if x.kind == Kind::Table {
-                    fans += x.k as usize;
-                    keys.push((table_bits(x), x.k));
+            for (i, d) in dst.iter_mut().enumerate() {
+                let sp = spec(at + i);
+                *d = sp.node();
+                if let Spec::Table { k, fan: edges, .. } = sp {
+                    d.fan[0] = u32::try_from(fan.len()).unwrap_or(0);
+                    fan.extend(
+                        edges[..usize::from(k).min(MAX_TABLE_INPUTS)]
+                            .iter()
+                            .map(|e| e.0),
+                    );
+                    keys.push((table_bits(d), k));
                 }
             }
             keys.sort_unstable();
             keys.dedup();
-            (fans, keys)
-        });
-        if let Some(k) = per_chunk
+            made.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Made {
+                    chunk: at / CHUNK,
+                    fan,
+                    keys,
+                });
+        };
+        if par {
+            for_chunks_mut(&mut nodes, CHUNK, first);
+        } else {
+            for (c, dst) in nodes.chunks_mut(CHUNK).enumerate() {
+                first(c * CHUNK, dst);
+            }
+        }
+        let mut made = made
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        made.sort_unstable_by_key(|m| m.chunk);
+        if let Some(k) = made
             .iter()
-            .flat_map(|x| x.1.iter())
+            .flat_map(|m| m.keys.iter())
             .map(|&(_, k)| k as usize)
             .find(|&k| k > MAX_TABLE_INPUTS)
         {
             return Err(BuildError::TooManyInputs(k));
         }
+        // The fanins of all tables in one list, a chunk after the other.
         let mut fan_at = Vec::with_capacity(chunks + 1);
         let mut total_fan = 0usize;
-        for (fans, _) in &per_chunk {
+        for m in &made {
             fan_at.push(total_fan);
-            total_fan += fans;
+            total_fan += m.fan.len();
         }
         fan_at.push(total_fan);
         if u32::try_from(total_fan).is_err() {
             return Err(BuildError::TooManyNodes);
         }
-        let mut keys: Vec<(u64, u8)> = per_chunk.into_iter().flat_map(|x| x.1).collect();
+        let mut keys: Vec<(u64, u8)> = made.iter().flat_map(|m| m.keys.iter().copied()).collect();
         keys.sort_unstable();
         keys.dedup();
         let compiled: Vec<(Vec<u32>, usize)> = map_par(keys.len(), keys.len() > 64, |i| {
@@ -591,38 +627,39 @@ impl Graph {
             return Err(BuildError::TooManyNodes);
         }
         // The program, the result register and the offset of the fanins of every table node.
+        let place = |at: usize, chunk: &mut [Node]| {
+            let base = fan_at[at / CHUNK];
+            for x in chunk.iter_mut().filter(|x| x.kind == Kind::Table) {
+                let key = (table_bits(x), x.k);
+                let i = keys.binary_search(&key).unwrap_or(0);
+                x.fan = [u32::try_from(base + x.fan[0] as usize).unwrap_or(0), 0, 0];
+                x.prog = u32::try_from(prog_at[i]).unwrap_or(0);
+                x.plen = u8::try_from(compiled[i].0.len()).unwrap_or(u8::MAX);
+                x.res = u8::try_from(compiled[i].1).unwrap_or(u8::MAX);
+            }
+        };
         if !keys.is_empty() {
-            for_chunks_mut(&mut nodes, CHUNK, |at, chunk| {
-                let mut fans = fan_at[at / CHUNK];
-                for x in chunk.iter_mut().filter(|x| x.kind == Kind::Table) {
-                    let key = (table_bits(x), x.k);
-                    let i = keys.binary_search(&key).unwrap_or(0);
-                    x.fan = [u32::try_from(fans).unwrap_or(0), 0, 0];
-                    x.prog = u32::try_from(prog_at[i]).unwrap_or(0);
-                    x.plen = u8::try_from(compiled[i].0.len()).unwrap_or(u8::MAX);
-                    x.res = u8::try_from(compiled[i].1).unwrap_or(u8::MAX);
-                    fans += x.k as usize;
+            if par {
+                for_chunks_mut(&mut nodes, CHUNK, place);
+            } else {
+                for (c, dst) in nodes.chunks_mut(CHUNK).enumerate() {
+                    place(c * CHUNK, dst);
                 }
-            });
+            }
         }
         let mut fan = vec![0u32; total_fan];
         if total_fan > 0 {
-            let nodes = &nodes;
-            for_ranges_mut(&mut fan, &fan_at, |c, dst| {
-                let mut at = 0;
-                for slot in c * CHUNK..((c + 1) * CHUNK).min(n) {
-                    if nodes[slot].kind != Kind::Table {
-                        continue;
-                    }
-                    if let Spec::Table { k, fan, .. } = spec(slot) {
-                        for e in &fan[..k as usize] {
-                            dst[at] = e.0;
-                            at += 1;
-                        }
-                    }
+            if par {
+                for_ranges_mut(&mut fan, &fan_at, |c, dst| {
+                    dst.copy_from_slice(&made[c].fan)
+                });
+            } else {
+                for (c, m) in made.iter().enumerate() {
+                    fan[fan_at[c]..fan_at[c + 1]].copy_from_slice(&m.fan);
                 }
-            });
+            }
         }
+        drop(made);
         // Every fanin is before the level of its node (before the node, when ordered). One
         // pass in chunks; a chunk follows its levels from the level of its first slot.
         let bad = map_par(chunks, par, |c| {

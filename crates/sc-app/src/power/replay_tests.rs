@@ -357,6 +357,33 @@ fn counts_of_a_replay_for_a_vanished_instance_are_a_warning_and_the_used_counts_
     );
 }
 
+/// The counts of the cells are on by default (the default replay of a design of a million cells
+/// fits the default `memory_mb`, see the design page) and `cell_counts = false` leaves them out.
+#[test]
+fn the_counts_of_the_cells_are_on_by_default_and_a_parameter_turns_them_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    let on = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk"}),
+    )
+    .unwrap();
+    assert!(on["counted"]["instances"].as_u64().unwrap() > 0, "{on}");
+    let off = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk", "cell_counts": false}),
+    )
+    .unwrap();
+    assert_eq!(off["counted"]["instances"], 0);
+    assert_eq!(off["counted"]["parts"], 0);
+    assert!(on["memory"]["bound_bytes"].as_u64() > off["memory"]["bound_bytes"].as_u64());
+}
+
 #[test]
 fn a_replay_and_a_read_replace_each_other_and_say_so() {
     let dir = tempfile::tempdir().unwrap();
