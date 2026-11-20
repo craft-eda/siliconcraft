@@ -105,7 +105,9 @@
 "sc-equiv-model" = ["sc-equiv-aig"]
 "sc-equiv-search" = ["sc-equiv-aig", "sc-sat", "sc-check"]
 
-# The equivalence checker owns the meaning of its verdict and shares only plumbing. Default
+# The equivalence checker owns the meaning of its verdict and shares only plumbing, except for
+# names: `sc_core::reg_name` is used by `sc-equiv-search` (`regpair`) and by `sc-equiv-model`
+# (`is_instance`), and gives names only. Default
 # deny: a crate whose name matches `match` may use only what its own list names, and a crate
 # that no list names is forbidden. The lists are per crate, and an edge is judged where it is
 # reached: a crate that is allowed for one group crate is not allowed for another by that.

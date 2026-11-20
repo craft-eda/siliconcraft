@@ -44,7 +44,7 @@ flowchart TD
 
 ## Dependency rule
 
-The checker owns the meaning of its verdict and shares only plumbing. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+The checker owns the meaning of its verdict and shares only plumbing, with one exception: the register name rule `sc_core::reg_name`. The search crate pairs names with it (`regpair`) and the model crate names library flops with its `is_instance`. Both give names only, which propose pairs, so no verdict depends on them. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
 
 `sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Liberty parse model comes from `sc-liberty`, the Verilog one from `sc-verilog`, and the Word IR text from `sc-word`.
 
