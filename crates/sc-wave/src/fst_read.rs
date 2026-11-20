@@ -49,15 +49,47 @@
 //!
 //! Sampling: the unit of work is a section. The window is at most [`SAMPLE_WINDOW`] sections
 //! and one when the pool has one thread; the window being given and the one being loaded are
-//! alive together, so at most `2 x window` sections are held. A section holds the unpacked
-//! chains of the selection (a byte per change, whatever the number of runs), the list of the
-//! changes of the clock (16 bytes per change) and, per run, a table of 4 bytes per time step of
-//! the section. The blocks in the queues are those of one slice per run. One chain holds at
-//! most 1 GiB unpacked. No list of changes is kept: a run walks its chains itself. Every
-//! allocation goes through `try_reserve`.
+//! alive together, so `A` sections are alive, with `A` = 1 at one thread and `SAMPLE_WINDOW + 1`
+//! above. A section holds the list of the changes of the clock (16 bytes per change), per run a
+//! table of 4 bytes per time step of the section, and the unpacked chains of the selection (a
+//! byte per change, whatever the number of runs).
+//!
+//! The chains are loaded in groups of runs. The runs of a section are loaded in order, `threads`
+//! at a time (a batch), and a group closes at the first batch that brings its unpacked chains
+//! to `slot`, the budget of `threads x` [`GROUP_BYTES`] divided by `A`. A section whose first
+//! group holds every run is given in slices with all runs together: each slice goes to every
+//! run, the blocks are joined and delivered, and the next slice follows. Otherwise the
+//! unpacked chains are estimated for the whole section (the first group, scaled by the packed
+//! bytes of all runs) and compared with the samples that the groups would keep, which are
+//! `rows x clock changes / 4` bytes (2 bits per bit and cycle at most). When the samples are
+//! fewer, or a test cut the groups, the section is read group by group: a group runs through
+//! the whole section, in parallel over its runs, its chains are freed, and the next group is
+//! loaded. When they are not, the rest of the runs is loaded and the section is read in slices:
+//! the samples would cost more than the chains.
+//!
+//! A read by groups gives the same blocks and the same error as the read in slices. The runs
+//! are independent (each has its own sampler and walks the shared clock list), so a group
+//! gives the blocks of its runs alone; they wait in the runs until the last group is done, and
+//! are then joined and delivered slice by slice from the count of blocks each run had after
+//! each slice. An error of a run, or of its sampler, is kept with its slice, phase and run, and
+//! the first by that order is the error of the section: the blocks of the slices before it are
+//! delivered, as in the read in slices. A group stops at the slice of the first error found.
+//!
+//! Memory of the chains in flight. With groups: at most `threads x GROUP_BYTES + A x threads x
+//! U`, where `U` is the unpacked size of the largest run (a run ends at [`RUN_BYTES`] packed
+//! bytes or [`RUN_BITS`] bits, so `U` is a function of the file and the selection, never of the
+//! threads); a group is `slot` plus the overshoot of one batch of `threads` runs, and one group
+//! of each of the `A` sections is alive. The blocks the groups keep are at most the samples of
+//! the selection for the cycles of the section, and only when they are fewer than the chains.
+//! Without groups (the samples would cost more): the unpacked chains of the `A` sections. The
+//! blocks of the slices are, in both, one slice per run. One chain holds at most 1 GiB
+//! unpacked. No list of changes is kept: a run walks its chains itself. Every allocation goes
+//! through `try_reserve`.
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fst_reader::{
     Blackout, Chains, FstMeta, FstSignalValue, ReadSignalsError, ReaderError, SectionIndex,
@@ -82,6 +114,9 @@ pub const UNIT_BITS: usize = CHUNK_BITS;
 pub const ACTIVITY_BUDGET: usize = 1 << 30;
 /// The most sections of a window of a sampling read.
 pub const SAMPLE_WINDOW: usize = 2;
+/// The unpacked chain bytes of a sampling read per thread: the groups of the runs of a section
+/// close at this many bytes times the threads, divided by the sections that are alive.
+pub const GROUP_BYTES: usize = 16 << 20;
 /// The time steps of a slice of a sampling read: the runs do a slice and the blocks that are
 /// complete are delivered before the next.
 pub const SLICE_STEPS: usize = 4096;
@@ -644,6 +679,7 @@ impl Wave {
         clock: u32,
         stop: Option<u64>,
         end: Option<u64>,
+        group: usize,
         on_block: &mut F,
     ) -> Result<PassOut, Diagnostic> {
         let meta = self.fst_meta();
@@ -673,11 +709,23 @@ impl Wave {
             let pool = threads();
             let window = pool.min(SAMPLE_WINDOW);
             let ahead = pool > 1;
+            // The sections that are alive together share the budget of the groups.
+            let alive = if ahead { window + 1 } else { 1 };
+            let total = if group > 0 {
+                group
+            } else {
+                pool.saturating_mul(GROUP_BYTES)
+            };
             let plan = Plan {
                 specs,
                 clock,
                 bounds: &bounds,
                 stop,
+                slot: (total / alive).max(1),
+                // A test that cuts the groups gets one run per batch and always the groups.
+                batch: if group > 0 { 1 } else { pool },
+                rows: layout.iter().map(ChunkLayout::bits).sum(),
+                forced: group > 0,
             };
             let mut k0 = 0usize;
             let mut loaded = Some(self.load_window(0..window.min(sections), &plan));
@@ -697,7 +745,7 @@ impl Wave {
                     for section in current {
                         let r = section.and_then(|l| {
                             self.consume_section(
-                                runs, specs, layout, &mut ready, l, &mut out, on_block,
+                                runs, &plan, layout, &mut ready, l, &mut out, on_block,
                             )
                         });
                         match r {
@@ -737,26 +785,51 @@ impl Wave {
     }
 
     /// Gives the runs the changes of one section, a slice of time steps at a time, and delivers
-    /// the blocks that are complete after each slice. `Ok(true)` when the window ended in it.
+    /// the blocks that are complete after each slice. `Ok(true)` when the window ended in it. A
+    /// section whose chains do not fit the budget is read by groups of runs instead (see the
+    /// module docs): the result is the same.
     #[allow(
         clippy::too_many_arguments,
         reason = "the runs, their plan, the queues of the chunks and the way out"
     )]
-    fn consume_section<F: FnMut(&SampleBlock)>(
-        &self,
+    fn consume_section<'a, F: FnMut(&SampleBlock)>(
+        &'a self,
         runs: &mut [Sampler],
-        specs: &[RunSpec],
+        plan: &Plan<'_>,
         layout: &[ChunkLayout],
         ready: &mut [VecDeque<SampleBlock>],
-        loaded: Loaded<'_>,
+        mut loaded: Loaded<'a>,
         out: &mut PassOut,
         on_block: &mut F,
     ) -> Result<bool, Diagnostic> {
+        let specs = plan.specs;
+        if loaded.runs.len() < specs.len() {
+            if plan.use_groups(&loaded) {
+                return self.consume_grouped(runs, plan, layout, ready, loaded, out, on_block);
+            }
+            // The groups would keep more than the chains: load the rest, the section is read
+            // in slices with all runs together.
+            while loaded.runs.len() < specs.len() {
+                let more = self.load_group(
+                    &loaded.index,
+                    plan,
+                    loaded.dumps,
+                    loaded.runs.len(),
+                    usize::MAX,
+                )?;
+                loaded
+                    .runs
+                    .try_reserve(more.len())
+                    .map_err(|_| no_memory("a section"))?;
+                loaded.runs.extend(more);
+            }
+        }
         let name = self.src.name();
         let Loaded {
             index,
             clock,
             runs: mut data,
+            ..
         } = loaded;
         let slices = index.times().len().div_ceil(SLICE_STEPS).max(1);
         for j in 0..slices {
@@ -798,65 +871,204 @@ impl Wave {
         Ok(stopped)
     }
 
-    /// Reads the sections `ks` and, for each, the clock and the chains of every run: the tasks
-    /// of all the sections and runs run in parallel.
+    /// One section read by groups of runs: a group runs through all the slices, its chains are
+    /// freed, and the next group is loaded. The blocks are kept in the runs and joined and
+    /// delivered at the end, slice by slice as the read in slices does, so the blocks before an
+    /// error and the error are the same (see the module docs).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the runs, their plan, the queues of the chunks and the way out"
+    )]
+    fn consume_grouped<'a, F: FnMut(&SampleBlock)>(
+        &'a self,
+        runs: &mut [Sampler],
+        plan: &Plan<'_>,
+        layout: &[ChunkLayout],
+        ready: &mut [VecDeque<SampleBlock>],
+        loaded: Loaded<'a>,
+        out: &mut PassOut,
+        on_block: &mut F,
+    ) -> Result<bool, Diagnostic> {
+        let name = self.src.name();
+        let specs = plan.specs;
+        let Loaded {
+            index,
+            clock,
+            runs: first,
+            dumps,
+        } = loaded;
+        if let Some(e) = clock.error.clone() {
+            return Err(e);
+        }
+        let slices = index.times().len().div_ceil(SLICE_STEPS).max(1);
+        // The blocks each run holds after each slice.
+        let mut counts: Vec<Vec<usize>> = Vec::new();
+        counts
+            .try_reserve_exact(specs.len())
+            .map_err(|_| no_memory("the counts of the blocks"))?;
+        for _ in 0..specs.len() {
+            let mut c = Vec::new();
+            c.try_reserve_exact(slices)
+                .map_err(|_| no_memory("the counts of the blocks"))?;
+            counts.push(c);
+        }
+        let first_event: Mutex<Option<Event>> = Mutex::new(None);
+        let cap = AtomicUsize::new(usize::MAX);
+        let mut stopped = clock.stopped;
+        let (mut other, mut first_other) = (clock.other, clock.first_other);
+        let mut from = 0usize;
+        let mut group = first;
+        loop {
+            let to = from + group.len();
+            runs[from..to]
+                .par_iter_mut()
+                .zip(counts[from..to].par_iter_mut())
+                .zip(group.par_iter_mut())
+                .zip(specs[from..to].par_iter())
+                .enumerate()
+                .for_each(|(i, (((sampler, count), d), spec))| {
+                    let view = Through {
+                        index: &index,
+                        clock: &clock,
+                        slices,
+                        name: &name,
+                        cap: &cap,
+                        first: &first_event,
+                    };
+                    self.run_through(from + i, sampler, count, d, spec, &view);
+                });
+            for d in &group {
+                let (o, f, s) = d.tally();
+                other += o;
+                first_other = lowest(first_other, f);
+                stopped |= s;
+            }
+            from = to;
+            if from >= specs.len() {
+                break;
+            }
+            drop(group);
+            group = self.load_group(&index, plan, dumps, from, plan.slot)?;
+        }
+        let event = first_event
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The read in slices, replayed from the counts: the slices before the first error, and
+        // for an error of the sampler the blocks of its slice too.
+        let end = event.as_ref().map_or(slices, |e| e.slice);
+        let mut done = 0usize;
+        for j in 0..end {
+            replay_slice(runs, layout, ready, &counts, j, &mut done, on_block)?;
+        }
+        if let Some(e) = event {
+            if e.phase == Phase::Apply {
+                return Err(e.diag);
+            }
+            runs[e.run].failed = Some(e.diag);
+            replay_slice(runs, layout, ready, &counts, e.slice, &mut done, on_block)?;
+        }
+        out.other += other;
+        out.first_other = lowest(out.first_other, first_other);
+        Ok(stopped)
+    }
+
+    /// A run through all the slices of a section, for the read by groups: the blocks go to the
+    /// sampler, the count of them after each slice to `count`, and the first error to the shared
+    /// event. A run stops at the slice of an error found so far.
+    fn run_through(
+        &self,
+        run: usize,
+        sampler: &mut Sampler,
+        count: &mut Vec<usize>,
+        d: &mut RunData<'_>,
+        spec: &RunSpec,
+        v: &Through<'_>,
+    ) {
+        for j in 0..v.slices {
+            if j > v.cap.load(Ordering::Relaxed) {
+                return;
+            }
+            let section = SectionView {
+                index: v.index,
+                clock: v.clock,
+                until: slice_end(v.index, j, v.slices),
+            };
+            if let Err(diag) = d.apply(self, &section, sampler, spec, v.name) {
+                v.note(Event {
+                    slice: j,
+                    phase: Phase::Apply,
+                    run,
+                    diag,
+                });
+                return;
+            }
+            count.push(sampler.out.len());
+            if let Some(diag) = sampler.failed.take() {
+                v.note(Event {
+                    slice: j,
+                    phase: Phase::Sampler,
+                    run,
+                    diag,
+                });
+                return;
+            }
+        }
+    }
+
+    /// Reads the sections `ks` and, for each, the clock and the first group of runs: the tasks
+    /// of all the sections, the clock and the runs of a batch run in parallel.
     fn load_window(
         &self,
         ks: Range<usize>,
         plan: &Plan<'_>,
     ) -> Vec<Result<Loaded<'_>, Diagnostic>> {
-        let indexes: Vec<Result<SectionIndex, Diagnostic>> = ks
-            .clone()
+        ks.clone()
             .into_par_iter()
-            .map(|k| self.fst_section(k))
-            .collect();
-        // Task 0 of a section is the clock, task `1 + r` is run `r`.
-        let per = plan.specs.len() + 1;
-        let jobs: Vec<(usize, usize)> = indexes
-            .iter()
-            .enumerate()
-            .filter(|(_, ix)| ix.is_ok())
-            .flat_map(|(w, _)| (0..per).map(move |r| (w, r)))
-            .collect();
-        let outs: Vec<Task<'_>> = jobs
-            .par_iter()
-            .map(|&(w, r)| {
-                let Ok(ix) = &indexes[w] else {
-                    return Task::Clock(Box::new(ClockList::failed(no_memory("a section"))));
-                };
-                let dumps = plan.bounds[ks.start + w];
-                if r == 0 {
-                    Task::Clock(Box::new(self.load_clock(ix, plan.clock, dumps, plan.stop)))
-                } else {
-                    Task::Run(Box::new(self.load_run(
-                        ix,
-                        &plan.specs[r - 1],
-                        dumps,
-                        plan.stop,
-                    )))
-                }
-            })
-            .collect();
-        let mut outs = outs.into_iter();
-        indexes
-            .into_iter()
-            .map(|ix| {
-                let index = ix?;
-                let clock = match outs.next() {
-                    Some(Task::Clock(c)) => *c,
-                    _ => ClockList::failed(no_memory("a section")),
-                };
-                let runs = outs
-                    .by_ref()
-                    .take(plan.specs.len())
-                    .map(|t| match t {
-                        Task::Run(r) => *r,
-                        Task::Clock(_) => RunData::Failed(Box::new(Some(no_memory("a section")))),
-                    })
-                    .collect();
-                Ok(Loaded { index, clock, runs })
+            .map(|k| {
+                let index = self.fst_section(k)?;
+                let dumps = plan.bounds[k];
+                let (clock, runs) = rayon::join(
+                    || self.load_clock(&index, plan.clock, dumps, plan.stop),
+                    || self.load_group(&index, plan, dumps, 0, plan.slot),
+                );
+                Ok(Loaded {
+                    index,
+                    clock,
+                    runs: runs?,
+                    dumps,
+                })
             })
             .collect()
+    }
+
+    /// The chains of the runs from `from` in one section, a batch at a time, until the unpacked
+    /// bytes of the group reach `limit` (the runs of a batch are loaded in parallel, so a group
+    /// holds at most `limit` and a batch of the largest runs).
+    fn load_group(
+        &self,
+        index: &SectionIndex,
+        plan: &Plan<'_>,
+        dumps: (usize, usize),
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<RunData<'_>>, Diagnostic> {
+        let mut group: Vec<RunData<'_>> = Vec::new();
+        let mut bytes = 0usize;
+        let mut next = from;
+        while next < plan.specs.len() && bytes < limit {
+            let to = next.saturating_add(plan.batch).min(plan.specs.len());
+            group
+                .try_reserve(to - next)
+                .map_err(|_| no_memory("the chains of a section"))?;
+            let part: Vec<RunData<'_>> = (next..to)
+                .into_par_iter()
+                .map(|r| self.load_run(index, &plan.specs[r], dumps, plan.stop))
+                .collect();
+            bytes = bytes.saturating_add(part.iter().map(RunData::raw_bytes).sum::<usize>());
+            group.extend(part);
+            next = to;
+        }
+        Ok(group)
     }
 
     /// The changes of the clock in one section, in the order of time.
@@ -1044,19 +1256,140 @@ struct Plan<'a> {
     clock: u32,
     bounds: &'a [(usize, usize)],
     stop: Option<u64>,
+    /// The unpacked bytes at which a group of runs of a section closes.
+    slot: usize,
+    /// The runs of a batch of a load.
+    batch: usize,
+    /// The bits of the selection (the rows of the blocks).
+    rows: usize,
+    /// A test cut the groups: the groups are used whatever they keep.
+    forced: bool,
 }
 
-/// What one task of the load gave.
-enum Task<'a> {
-    Clock(Box<ClockList>),
-    Run(Box<RunData<'a>>),
+impl Plan<'_> {
+    /// Whether a section whose first group does not hold every run is read by groups: when what
+    /// the groups keep (the samples of the selection for the cycles of the section, 2 bits per
+    /// bit and cycle) is less than the unpacked chains, which are estimated from the first group
+    /// by the packed bytes of its runs and of all runs.
+    fn use_groups(&self, loaded: &Loaded<'_>) -> bool {
+        if self.forced {
+            return true;
+        }
+        let packed = |specs: &[RunSpec]| -> u64 {
+            specs
+                .iter()
+                .flat_map(|s| s.load.iter())
+                .map(|&sig| u64::from(loaded.index.chain_bytes(sig).ok().flatten().unwrap_or(0)))
+                .sum()
+        };
+        let first = packed(self.specs.get(..loaded.runs.len()).unwrap_or(self.specs));
+        let all = packed(self.specs);
+        let raw: u64 = loaded.runs.iter().map(|r| as_u64(r.raw_bytes())).sum();
+        let unpacked = if first == 0 {
+            raw
+        } else {
+            u64::try_from(u128::from(raw) * u128::from(all) / u128::from(first)).unwrap_or(u64::MAX)
+        };
+        let kept = as_u64(self.rows).saturating_mul(as_u64(loaded.clock.items.len())) / 4;
+        groups_win(unpacked, kept)
+    }
+}
+
+/// A group read keeps the samples instead of the chains: it wins when they are fewer.
+fn groups_win(unpacked: u64, kept: u64) -> bool {
+    kept < unpacked
+}
+
+fn as_u64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Which step of a slice raised an event: the runs' own steps come before the samplers' checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    /// The run could not give the slice to its sampler.
+    Apply,
+    /// The sampler failed while it took the slice (its memory).
+    Sampler,
+}
+
+/// The first error of a section read by groups, in the order of the read in slices: the slice,
+/// the phase and the run.
+struct Event {
+    slice: usize,
+    phase: Phase,
+    run: usize,
+    diag: Diagnostic,
+}
+
+impl Event {
+    fn key(&self) -> (usize, Phase, usize) {
+        (self.slice, self.phase, self.run)
+    }
+}
+
+/// What the runs of a group share while they run through a section.
+struct Through<'a> {
+    index: &'a SectionIndex,
+    clock: &'a ClockList,
+    slices: usize,
+    name: &'a str,
+    /// The slice of the first error found so far (a run stops after it).
+    cap: &'a AtomicUsize,
+    first: &'a Mutex<Option<Event>>,
+}
+
+impl Through<'_> {
+    /// Keeps the event when it comes before the one kept.
+    fn note(&self, e: Event) {
+        note_event(self.first, self.cap, e);
+    }
+}
+
+/// Keeps `e` in `first` when it comes before the event kept, and lowers `cap` to its slice.
+fn note_event(first: &Mutex<Option<Event>>, cap: &AtomicUsize, e: Event) {
+    let mut kept = first
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.as_ref().is_none_or(|k| e.key() < k.key()) {
+        cap.fetch_min(e.slice, Ordering::Relaxed);
+        *kept = Some(e);
+    }
+}
+
+/// The blocks that the read in slices has joined and delivered after slice `j`: the ones that
+/// every run has after it (`counts`), and the failure the join raised.
+fn replay_slice<F: FnMut(&SampleBlock)>(
+    runs: &mut [Sampler],
+    layout: &[ChunkLayout],
+    ready: &mut [VecDeque<SampleBlock>],
+    counts: &[Vec<usize>],
+    j: usize,
+    done: &mut usize,
+    on_block: &mut F,
+) -> Result<(), Diagnostic> {
+    let upto = counts
+        .iter()
+        .map(|c| c.get(j).copied().unwrap_or(0))
+        .min()
+        .unwrap_or(0);
+    assemble_limit(runs, layout, ready, upto.saturating_sub(*done));
+    *done = (*done).max(upto);
+    deliver_queues(ready, on_block);
+    match runs.iter_mut().find_map(|s| s.failed.take()) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// A section, its clock and the data of every run in it.
 struct Loaded<'a> {
     index: SectionIndex,
     clock: ClockList,
+    /// The runs of the first group (every run when the section is read in slices).
     runs: Vec<RunData<'a>>,
+    /// The dump events of the section.
+    dumps: (usize, usize),
 }
 
 /// What the runs see of a section while a slice is given.
@@ -1188,6 +1521,14 @@ impl RunFeed<'_> {
 }
 
 impl RunData<'_> {
+    /// The unpacked bytes of the chains of the run.
+    fn raw_bytes(&self) -> usize {
+        match self {
+            RunData::Failed(_) => 0,
+            RunData::Live(l) => l.chains.raw_bytes(),
+        }
+    }
+
     /// Slice of the section for the sampler of the run.
     fn apply(
         &mut self,
@@ -1294,7 +1635,19 @@ impl Step {
 /// rows copied to their places (the planes are bit-major, so a span of rows is one copy). The
 /// chunks are assembled in parallel.
 fn assemble(runs: &mut [Sampler], layout: &[ChunkLayout], ready: &mut [VecDeque<SampleBlock>]) {
-    while !runs.is_empty() && runs.iter().all(|r| !r.out.is_empty()) {
+    assemble_limit(runs, layout, ready, usize::MAX);
+}
+
+/// [`assemble`] for at most `rounds` blocks of every run.
+fn assemble_limit(
+    runs: &mut [Sampler],
+    layout: &[ChunkLayout],
+    ready: &mut [VecDeque<SampleBlock>],
+    rounds: usize,
+) {
+    let mut taken = 0usize;
+    while taken < rounds && !runs.is_empty() && runs.iter().all(|r| !r.out.is_empty()) {
+        taken += 1;
         let mut blocks: Vec<SampleBlock> = Vec::new();
         if blocks.try_reserve_exact(runs.len()).is_err() {
             runs[0]
@@ -1524,5 +1877,35 @@ mod tests {
         assert!(e.message.contains("a test"), "{}", e.message);
         // No section, no window.
         each_window(0, 3, |_| panic!("no window")).unwrap();
+    }
+
+    #[test]
+    fn groups_are_used_when_the_samples_they_keep_are_fewer_than_the_chains() {
+        // 2000 bytes of samples against 3000 of chains: the groups win.
+        assert!(groups_win(3000, 2000));
+        // As many: the chains stay, nothing is kept.
+        assert!(!groups_win(2000, 2000));
+        // More samples than chains: the groups would raise the peak.
+        assert!(!groups_win(1000, 2000));
+    }
+
+    #[test]
+    fn the_first_error_of_a_section_comes_before_by_slice_phase_and_run() {
+        let ev = |slice, phase, run| Event {
+            slice,
+            phase,
+            run,
+            diag: Diagnostic::new(WAV0104, format!("{slice} {run}")),
+        };
+        let cap = AtomicUsize::new(usize::MAX);
+        let first = Mutex::new(None);
+        let note = |e: Event| note_event(&first, &cap, e);
+        note(ev(3, Phase::Sampler, 0));
+        note(ev(3, Phase::Apply, 5));
+        note(ev(3, Phase::Apply, 2));
+        note(ev(4, Phase::Apply, 0));
+        let kept = first.lock().unwrap().take().unwrap();
+        assert_eq!(kept.key(), (3, Phase::Apply, 2));
+        assert_eq!(cap.load(Ordering::Relaxed), 3);
     }
 }

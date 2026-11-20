@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use sc_wave::{ActivityOptions, Edge, SampleOptions, Wave};
 
 use crate::common::at;
+use crate::fst_build::generated;
 
 fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -379,12 +380,38 @@ fn write_sampling_vcd(path: &PathBuf, flops: usize, cycles: u64, percent: u64) -
     changes
 }
 
+/// Writes into `SC_WAVE_SAMPLE_FILE` an FST of one data section (the test builder; Icarus Verilog
+/// and Verilator start a new section every 10 to 22 MiB of unpacked values): a clock `s0` and
+/// `SC_WAVE_FLOPS` signals `s1...` (default 1000) of `SC_WAVE_WIDTH` bits (default 64) over
+/// `SC_WAVE_CYCLES` clock steps (default 12000), each changing with the odds of the builder.
+/// Measure it with `measure_sampling`, `SC_WAVE_CLOCK=s0 SC_WAVE_SELECT=s SC_WAVE_WIDE=1`.
+#[test]
+#[ignore = "measurement"]
+fn measure_write_one_section_fst() {
+    let path = PathBuf::from(std::env::var("SC_WAVE_SAMPLE_FILE").expect("SC_WAVE_SAMPLE_FILE"));
+    let signals = env("SC_WAVE_FLOPS", 1000usize);
+    let steps = env("SC_WAVE_CYCLES", 12_000u64);
+    let width = env("SC_WAVE_WIDTH", 64u32);
+    let mut widths = vec![1u32];
+    widths.extend(std::iter::repeat_n(width, signals));
+    let t = generated(&widths, steps, 1, 7);
+    let bytes = t.fst();
+    std::fs::write(&path, &bytes).unwrap();
+    eprintln!(
+        "wrote {} ({} MiB): one section, {signals} signals of {width} bits, {steps} steps",
+        path.display(),
+        bytes.len() >> 20
+    );
+}
+
 /// Samples the flops of a generated trace at `SC_WAVE_THREADS` threads: `SC_WAVE_FLOPS` flops
 /// (default 2000) over `SC_WAVE_CYCLES` clock cycles (default 100000), `SC_WAVE_WORDS` words
 /// per bit (default 4), `SC_WAVE_PERCENT` percent of the flops change per cycle (default 20). An
 /// existing file (`SC_WAVE_SAMPLE_FILE`, VCD or FST) is read as it is, with the clock named by
 /// `SC_WAVE_CLOCK` (default `clk`) and the variables of one bit whose name starts with
-/// `SC_WAVE_SELECT` (default `q`; empty selects every variable of one bit).
+/// `SC_WAVE_SELECT` (default `q`; empty selects every variable of one bit; with `SC_WAVE_WIDE=1`
+/// every variable that matches, whatever its width). `SC_WAVE_GROUP` sets the unpacked bytes at
+/// which the groups of runs of a section close (0 is the default).
 #[test]
 #[ignore = "measurement"]
 fn measure_sampling() {
@@ -411,11 +438,13 @@ fn measure_sampling() {
     // The clock is the variable `clk`; the flops are the one bit variables named `q...`.
     let clock_name = std::env::var("SC_WAVE_CLOCK").unwrap_or_else(|_| "clk".to_owned());
     let select = std::env::var("SC_WAVE_SELECT").unwrap_or_else(|_| "q".to_owned());
+    let wide = env("SC_WAVE_WIDE", 0u8) == 1;
+    let group = env("SC_WAVE_GROUP", 0usize);
     let clock = (0..w.vars().len())
         .find(|&v| w.vars()[v].name() == clock_name)
         .expect("the clock variable");
     let ids: Vec<usize> = (0..w.vars().len())
-        .filter(|&v| w.vars()[v].name().starts_with(&select) && w.vars()[v].width() == 1)
+        .filter(|&v| w.vars()[v].name().starts_with(&select) && (wide || w.vars()[v].width() == 1))
         .collect();
     assert_ne!(ids.len(), 0);
     let o = SampleOptions {
@@ -432,7 +461,7 @@ fn measure_sampling() {
     let t = Instant::now();
     let blocks = std::sync::atomic::AtomicU64::new(0);
     let r = at(threads, || {
-        w.sample(&ids, &o, |_| {
+        w.sample_groups(&ids, &o, 0, group, |_| {
             blocks.fetch_add(1, Ordering::Relaxed);
         })
     })

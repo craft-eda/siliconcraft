@@ -33,10 +33,16 @@ fn activity_key(r: &Result<crate::Activity, sc_api::diag::Diagnostic>) -> String
 }
 
 /// What a sampling gives, in the order the blocks arrived, for a comparison, and whether it
-/// read well. The runs of an FST are cut at `run_limit` bits (0 is the default).
-fn sample_key(w: &Wave, vars: &[usize], o: &SampleOptions, run_limit: usize) -> (bool, String) {
+/// read well. The runs of an FST are cut at `run_limit` bits and its groups at `group_limit` bytes (0 is the
+/// default for both).
+fn sample_key(
+    w: &Wave,
+    vars: &[usize],
+    o: &SampleOptions,
+    (run_limit, group_limit): (usize, usize),
+) -> (bool, String) {
     let mut blocks = Vec::new();
-    let r = w.sample_runs(vars, o, run_limit, |b| {
+    let r = w.sample_groups(vars, o, run_limit, group_limit, |b| {
         blocks.push((
             b.first_cycle,
             b.cycles,
@@ -125,8 +131,8 @@ pub fn vcd(data: &[u8]) {
             end: None,
             chunk_bits: 3,
         };
-        let a = pools[0].install(|| sample_key(&w, &all, &o, 0));
-        let b = pools[3].install(|| sample_key(&w, &all, &o, 0));
+        let a = pools[0].install(|| sample_key(&w, &all, &o, (0, 0)));
+        let b = pools[3].install(|| sample_key(&w, &all, &o, (0, 0)));
         assert_eq!(a, b, "sampling at one and at four threads");
     }
 }
@@ -198,18 +204,24 @@ pub fn fst(data: &[u8]) {
             end: None,
             chunk_bits: 3,
         };
-        let a = pools[0].install(|| sample_key(&w, &all, &o, 0));
+        let a = pools[0].install(|| sample_key(&w, &all, &o, (0, 0)));
         for i in [1usize, 2, 3, 4, 5] {
-            let b = pools[i].install(|| sample_key(&w, &all, &o, 0));
+            let b = pools[i].install(|| sample_key(&w, &all, &o, (0, 0)));
             assert_eq!(a, b, "sampling at one thread and in pool {i}");
         }
         // Runs of one bit: the blocks and the report are the same when the read is good (the
         // message of an error names the signals of its run).
-        let one = pools[0].install(|| sample_key(&w, &all, &o, 1));
-        let many = pools[4].install(|| sample_key(&w, &all, &o, 1));
+        let one = pools[0].install(|| sample_key(&w, &all, &o, (1, 0)));
+        let many = pools[4].install(|| sample_key(&w, &all, &o, (1, 0)));
         assert_eq!(one, many, "runs of one bit at one thread and at eight");
         if a.0 {
             assert_eq!(a, one, "runs of one bit and runs of the default size");
+        }
+        // Groups of one run, at one thread and at eight: the same runs, so the same everything,
+        // errors included.
+        for i in [0usize, 4] {
+            let grouped = pools[i].install(|| sample_key(&w, &all, &o, (0, 1)));
+            assert_eq!(a, grouped, "groups of one run in pool {i}");
         }
     }
 }

@@ -37,14 +37,18 @@
 //! tracker; a section is given to the runs in slices of time steps, the blocks of the runs of a
 //! chunk are joined into one block of the chunk (the planes are bit-major, so that is a copy of
 //! rows), and after a slice the blocks that every chunk has go to `on_block`. A run is at most
-//! one slice ahead of another, so the reorder buffer is the blocks of one slice per run.
+//! one slice ahead of another, so the reorder buffer is the blocks of one slice per run. The
+//! runs of a section are loaded in groups: a section whose chains do not fit the budget of
+//! `threads x GROUP_BYTES` (16 MiB per thread) is read group by group when the
+//! samples the groups keep are fewer than the chains (see `fst_read`).
 //!
 //! A pass fills the words of a bit with runs: a change of a bit ends the run of its old value,
 //! and the run is written with masks over whole words (`64 * words` cycles per block), so the
 //! work is per change and per word, not per cycle and bit. The memory is, per selected bit,
 //! 13 bytes of state, 8 bytes to find its output bits, the two planes of the block being filled
 //! and the two planes of a block waiting for delivery (`32 * words` bytes), plus the batch (a
-//! VCD) or the unpacked chains of the sections held (an FST), plus the data of the signals.
+//! VCD) or the unpacked chains of the groups of runs held and, for a read by groups, the blocks
+//! they keep (an FST), plus the data of the signals.
 //!
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
@@ -162,6 +166,11 @@ pub(crate) struct ChunkLayout {
 }
 
 impl ChunkLayout {
+    /// The bits of the chunk.
+    pub(crate) fn bits(&self) -> usize {
+        self.bits
+    }
+
     /// The block of the chunk from the blocks of the runs, which have the same cycles (the
     /// planes are bit-major: row `k` is the words `k * words..(k + 1) * words`).
     pub(crate) fn build(&self, blocks: &[SampleBlock]) -> Result<SampleBlock, Diagnostic> {
@@ -627,16 +636,36 @@ impl Wave {
     ///
     /// The errors of [`Wave::sample`].
     #[doc(hidden)]
-    #[allow(
-        clippy::too_many_lines,
-        clippy::cast_possible_truncation,
-        reason = "one call: checks, chunks, the pass and the notes; the chunks and slots are below 2^32 (the bits are checked), a batch holds at most BATCH_EVENTS changes and BATCH_BYTES plus one value of at most 2^20 bytes"
-    )]
     pub fn sample_runs<F: FnMut(&SampleBlock)>(
         &self,
         vars: &[usize],
         opts: &SampleOptions,
         run_limit: usize,
+        on_block: F,
+    ) -> Result<SampleReport, Diagnostic> {
+        self.sample_groups(vars, opts, run_limit, 0, on_block)
+    }
+
+    /// [`Wave::sample_runs`] with the runs of a section loaded in groups that close at
+    /// `group_limit` unpacked bytes (0 is [`GROUP_BYTES`](crate::fst_read::GROUP_BYTES) per
+    /// thread): a small value cuts a small file into groups, for tests. The result never depends
+    /// on it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Wave::sample`].
+    #[doc(hidden)]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        reason = "one call: checks, chunks, the pass and the notes; the chunks and slots are below 2^32 (the bits are checked), a batch holds at most BATCH_EVENTS changes and BATCH_BYTES plus one value of at most 2^20 bytes"
+    )]
+    pub fn sample_groups<F: FnMut(&SampleBlock)>(
+        &self,
+        vars: &[usize],
+        opts: &SampleOptions,
+        run_limit: usize,
+        group_limit: usize,
         mut on_block: F,
     ) -> Result<SampleReport, Diagnostic> {
         let n_vars = self.vars().len();
@@ -720,6 +749,7 @@ impl Wave {
                 clock.signal(),
                 opts.end,
                 end,
+                group_limit,
                 &mut on_block,
             )?;
             // Every run saw the clock alike: the first one reports it.

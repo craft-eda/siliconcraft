@@ -277,6 +277,10 @@ fn a_dump_off_across_a_section_boundary_is_unset_time_in_both_sections() {
     }
 }
 
+/// The unpacked bytes at which the groups of the runs of a section close: the default (one
+/// group), a group of one run, and groups of a few runs.
+const GROUPS: [usize; 4] = [0, 1, 150, 600];
+
 fn sample_all(
     w: &Wave,
     clock: usize,
@@ -296,9 +300,22 @@ fn sample_runs_all(
     run: usize,
     window: (Option<u64>, Option<u64>),
 ) -> (String, Vec<SampleBlock>) {
+    sample_groups_all(w, clock, words, chunk_bits, (run, 0), window)
+}
+
+/// [`sample_runs_all`] with the runs of a section loaded in groups that close at `group` unpacked
+/// bytes (0 is the default); `runs_groups` is the run size and the group size.
+fn sample_groups_all(
+    w: &Wave,
+    clock: usize,
+    words: usize,
+    chunk_bits: usize,
+    (run, group): (usize, usize),
+    window: (Option<u64>, Option<u64>),
+) -> (String, Vec<SampleBlock>) {
     let vars: Vec<usize> = (0..w.vars().len()).collect();
     let mut blocks = Vec::new();
-    let r = w.sample_runs(
+    let r = w.sample_groups(
         &vars,
         &SampleOptions {
             clock,
@@ -309,6 +326,7 @@ fn sample_runs_all(
             chunk_bits,
         },
         run,
+        group,
         |b| blocks.push(b.clone()),
     );
     assert!(
@@ -360,15 +378,24 @@ fn sections_give_the_serial_samples_and_the_vcd_at_every_thread_count() {
                     let w = open(&generated(&widths, steps, cuts, seed));
                     for threads in THREADS {
                         for run in [0usize, 1, 2] {
-                            let (h, got) = at(threads, || {
-                                sample_runs_all(&w, 0, words, chunk_bits, run, (None, None))
-                            });
-                            assert_eq!(h, head, "{cuts} sections {threads} threads {run}");
-                            assert_eq!(
-                                blocks_key(&got),
-                                blocks_key(&want),
-                                "{cuts} sections {threads} threads {words} words {chunk_bits} bits runs of {run}"
-                            );
+                            for group in GROUPS {
+                                let (h, got) = at(threads, || {
+                                    sample_groups_all(
+                                        &w,
+                                        0,
+                                        words,
+                                        chunk_bits,
+                                        (run, group),
+                                        (None, None),
+                                    )
+                                });
+                                assert_eq!(h, head, "{cuts} sections {threads} threads {run}");
+                                assert_eq!(
+                                    blocks_key(&got),
+                                    blocks_key(&want),
+                                    "{cuts} sections {threads} threads {words} words {chunk_bits} bits runs of {run} groups of {group}"
+                                );
+                            }
                         }
                     }
                 }
@@ -398,13 +425,17 @@ fn a_window_of_edges_in_a_later_section_gives_the_serial_samples() {
         assert_eq!(decode(&want, 7), decode(&twin, 7), "the VCD {window:?}");
         for threads in THREADS {
             for run in [0usize, 1] {
-                let (h, got) = at(threads, || sample_runs_all(&many, 0, 1, 3, run, window));
-                assert_eq!(h, head, "{window:?} {threads} {run}");
-                assert_eq!(
-                    blocks_key(&got),
-                    blocks_key(&want),
-                    "{window:?} {threads} {run}"
-                );
+                for group in GROUPS {
+                    let (h, got) = at(threads, || {
+                        sample_groups_all(&many, 0, 1, 3, (run, group), window)
+                    });
+                    assert_eq!(h, head, "{window:?} {threads} {run} {group}");
+                    assert_eq!(
+                        blocks_key(&got),
+                        blocks_key(&want),
+                        "{window:?} {threads} {run} {group}"
+                    );
+                }
             }
         }
     }
@@ -428,9 +459,17 @@ fn a_dump_off_across_a_section_boundary_gives_the_serial_samples() {
     assert_eq!(decode(&want, 6), decode(&twin, 6), "the VCD");
     for threads in THREADS {
         for run in [0usize, 1] {
-            let (h, got) = at(threads, || sample_runs_all(&w, 0, 1, 3, run, (None, None)));
-            assert_eq!(h, head, "{threads} {run}");
-            assert_eq!(blocks_key(&got), blocks_key(&want), "{threads} {run}");
+            for group in GROUPS {
+                let (h, got) = at(threads, || {
+                    sample_groups_all(&w, 0, 1, 3, (run, group), (None, None))
+                });
+                assert_eq!(h, head, "{threads} {run} {group}");
+                assert_eq!(
+                    blocks_key(&got),
+                    blocks_key(&want),
+                    "{threads} {run} {group}"
+                );
+            }
         }
     }
 }
@@ -444,11 +483,17 @@ fn slices_of_a_long_section_and_runs_of_every_size_give_the_same_blocks() {
     let (head, want) = at(1, || sample_all(&one, 0, 1, 5, (None, None)));
     for threads in [1usize, 8] {
         for run in [0usize, 1, 2] {
-            let (h, got) = at(threads, || {
-                sample_runs_all(&two, 0, 1, 5, run, (None, None))
-            });
-            assert_eq!(h, head, "{threads} {run}");
-            assert_eq!(blocks_key(&got), blocks_key(&want), "{threads} {run}");
+            for group in [0usize, 1, 20_000] {
+                let (h, got) = at(threads, || {
+                    sample_groups_all(&two, 0, 1, 5, (run, group), (None, None))
+                });
+                assert_eq!(h, head, "{threads} {run} {group}");
+                assert_eq!(
+                    blocks_key(&got),
+                    blocks_key(&want),
+                    "{threads} {run} {group}"
+                );
+            }
         }
     }
 }
@@ -512,6 +557,69 @@ fn errors_come_in_the_order_of_the_file_and_the_same_blocks_before_them() {
         let (h, got) = at(threads, || sample_all(&w, 0, 1, 2, (None, None)));
         assert_eq!(h, head, "{threads}");
         assert_eq!(blocks_key(&got), blocks_key(&want), "{threads}");
+        for run in [0usize, 1] {
+            for group in GROUPS {
+                let (h, got) = at(threads, || {
+                    sample_groups_all(&w, 0, 1, 2, (run, group), (None, None))
+                });
+                assert_eq!(h, head, "{threads} {run} {group}");
+                assert_eq!(
+                    blocks_key(&got),
+                    blocks_key(&want),
+                    "{threads} {run} {group}"
+                );
+            }
+        }
+    }
+}
+
+/// A generated trace whose last time step has no change of the clock, so that a time table that
+/// is one step short fails the runs of the data and not the clock.
+fn data_ends_the_trace(widths: &[u32], steps: u64, cuts: usize, seed: u64) -> Trace {
+    let mut t = generated(widths, steps, cuts, seed);
+    let last = t.sections.last_mut().expect("a section");
+    let end = last.events.last().expect("an event").0;
+    last.events.retain(|e| !(e.0 == end && e.1 == 0));
+    assert!(last.events.iter().any(|e| e.0 == end), "data at the end");
+    t
+}
+
+#[test]
+fn an_error_in_a_late_slice_gives_the_same_blocks_and_error_for_every_group() {
+    // The last section has a time table one step short, so the runs of the data fail in its last
+    // slice while the clock reads well, and the blocks of the slices before it are delivered:
+    // slice by slice, as the read in slices does. The groups run the runs one after the other,
+    // and the replay must give the same blocks and the same error. One case has the error in the
+    // second slice, one in the third (two slices of blocks before it).
+    for (steps, cuts) in [(6000u64, 1usize), (13_000, 1), (14_000, 2)] {
+        let t = data_ends_the_trace(&[1, 1, 2, 1, 1, 1], steps, cuts, 71);
+        let good = Wave::from_fst_bytes(&t.fst()).unwrap();
+        let (_, all) = at(1, || sample_all(&good, 0, 1, 2, (None, None)));
+        let w = Wave::from_fst_bytes(&cut_time_tables(&t, &[t.sections.len() - 1])).unwrap();
+        for run in [0usize, 1, 2] {
+            let (head, want) = at(1, || sample_groups_all(&w, 0, 1, 2, (run, 0), (None, None)));
+            assert!(head.contains("WAV0104"), "{head}");
+            assert!(head.contains("a change is after the time table"), "{head}");
+            assert!(
+                !want.is_empty() && want.len() < all.len(),
+                "{steps} {cuts}: {} of {}",
+                want.len(),
+                all.len()
+            );
+            for threads in [1usize, 2, 8] {
+                for group in [0usize, 1, 3000, 20_000] {
+                    let (h, got) = at(threads, || {
+                        sample_groups_all(&w, 0, 1, 2, (run, group), (None, None))
+                    });
+                    assert_eq!(h, head, "{steps} {threads} {run} {group}");
+                    assert_eq!(
+                        blocks_key(&got),
+                        blocks_key(&want),
+                        "{steps} {threads} {run} {group}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -660,11 +768,17 @@ fn lz4_chains_aliased_chains_and_shared_signals_give_the_numbers_of_the_vcd() {
             assert_eq!(bits(&r), bits(&want), "raw {threads}");
         }
         for run in [0usize, 1, 2] {
-            let (h, got) = at(threads, || {
-                sample_runs_all(&packed, 0, 1, 5, run, (None, None))
-            });
-            assert_eq!(h, head, "{threads} {run}");
-            assert_eq!(blocks_key(&got), blocks_key(&blocks), "{threads} {run}");
+            for group in GROUPS {
+                let (h, got) = at(threads, || {
+                    sample_groups_all(&packed, 0, 1, 5, (run, group), (None, None))
+                });
+                assert_eq!(h, head, "{threads} {run} {group}");
+                assert_eq!(
+                    blocks_key(&got),
+                    blocks_key(&blocks),
+                    "{threads} {run} {group}"
+                );
+            }
         }
     }
 }
