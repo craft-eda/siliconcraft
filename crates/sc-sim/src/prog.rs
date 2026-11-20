@@ -16,7 +16,7 @@ pub(crate) const ANDN: u32 = 3;
 pub(crate) const ZERO: u32 = 4;
 pub(crate) const ONES: u32 = 5;
 
-#[inline(always)]
+#[allow(clippy::cast_possible_truncation, reason = "registers are below 20")]
 pub(crate) fn op(kind: u32, dst: usize, a: usize, b: usize) -> u32 {
     kind | (dst as u32) << 3 | (a as u32) << 8 | (b as u32) << 13
 }

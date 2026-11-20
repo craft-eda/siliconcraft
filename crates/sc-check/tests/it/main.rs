@@ -2,4 +2,5 @@
 
 mod hints;
 mod job_splice;
+mod measure_check;
 mod sweep;

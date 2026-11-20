@@ -57,7 +57,7 @@ use crate::hash::Strash;
 use crate::index::LocalIndex;
 use crate::local::{Fanouts, local_match, table_equal};
 use crate::patterns::{Patterns, patterns};
-use crate::sim::{Values, check_cut, simulate_in};
+use crate::sim::{SimGraph, Values, check_cut};
 
 /// The settings of one check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -704,13 +704,18 @@ fn replay(
             _ => None,
         })
         .collect();
+    if shown.is_empty() {
+        return Ok(());
+    }
+    let sim_a = SimGraph::new(ix_a, ira, ta, cut_a)?;
+    let sim_b = SimGraph::new(ix_b, irb, tb, cut_b)?;
     for chunk in shown.chunks(CEX_BATCH) {
         let cex: Vec<Vec<bool>> = chunk.iter().map(|c| c.1.clone()).collect();
         let Some(word) = cex_patterns(&cex, cut_a.inputs.len()) else {
             continue;
         };
-        let wa = simulate_in(ira, ix_a, ta, cut_a, &word)?;
-        let wb = simulate_in(irb, ix_b, tb, cut_b, &word)?;
+        let wa = sim_a.run(&word)?;
+        let wb = sim_b.run(&word)?;
         for (bit, (k, _)) in chunk.iter().enumerate() {
             let bit = u32::try_from(bit).unwrap_or(u32::MAX);
             let x = wa.bit(cut_a.outputs[*k].1, bit);
@@ -909,9 +914,11 @@ pub fn check_simulated(
     let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
     let _span = tracing::info_span!("check_simulate", words = pats.words()).entered();
     let ta = check_cut(ira, &ix_a, &cut_a, &pats)?;
-    let va = simulate_in(ira, &ix_a, &ta, &cut_a, &pats)?;
+    let sim_a = SimGraph::new(&ix_a, ira, &ta, &cut_a)?;
+    let va = sim_a.run(&pats)?;
     let tb = check_cut(irb, &ix_b, &cut_b, &pats)?;
-    let vb = simulate_in(irb, &ix_b, &tb, &cut_b, &pats)?;
+    let sim_b = SimGraph::new(&ix_b, irb, &tb, &cut_b)?;
+    let vb = sim_b.run(&pats)?;
     let mut outputs = Vec::with_capacity(pairs.outputs.len());
     let mut fire = Vec::with_capacity(pairs.outputs.len());
     for p in &pairs.outputs {
@@ -1242,18 +1249,17 @@ fn check_once(
     let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
     let sim_span = tracing::info_span!("check_simulate", words = pats.words()).entered();
     let ta = check_cut(ira, &ix_a, &cut_a, &pats)?;
-    let va = simulate_in(ira, &ix_a, &ta, &cut_a, &pats)?;
+    let sim_a = SimGraph::new(&ix_a, ira, &ta, &cut_a)?;
+    let va = sim_a.run(&pats)?;
     let tb = check_cut(irb, &ix_b, &cut_b, &pats)?;
-    let vb = simulate_in(irb, &ix_b, &tb, &cut_b, &pats)?;
+    let sim_b = SimGraph::new(&ix_b, irb, &tb, &cut_b)?;
+    let vb = sim_b.run(&pats)?;
     drop(sim_span);
     let mark_a = cone(ira, &ix_a, &ta, cut_a.outputs.iter().map(|o| o.1));
     let mark_b = cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1));
     // One more word of patterns on both modules, for the refinement of the classes.
     let resim = |word: &Patterns| -> Result<(Values, Values), Diagnostic> {
-        Ok((
-            simulate_in(ira, &ix_a, &ta, &cut_a, word)?,
-            simulate_in(irb, &ix_b, &tb, &cut_b, word)?,
-        ))
+        Ok((sim_a.run(word)?, sim_b.run(word)?))
     };
 
     // The check restarts the solver when it has grown, so it starts from no clauses too.

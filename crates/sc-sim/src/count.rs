@@ -43,7 +43,11 @@ pub(crate) fn count_row(row: &[u64], valid: usize, rc: &mut RowCount) {
             (1u64 << live) - 1
         };
         let x = row[j] & mask;
-        let carry = if j == 0 { first_carry } else { row[j - 1] >> 63 };
+        let carry = if j == 0 {
+            first_carry
+        } else {
+            row[j - 1] >> 63
+        };
         let mut t = (x ^ ((x << 1) | carry)) & mask;
         if j == 0 && rc.last == 0 {
             t &= !1;
@@ -97,7 +101,9 @@ impl Counts {
         let w = values.words();
         assert_eq!(values.rows(), self.rows.len(), "counts of another graph");
         assert!(valid <= w * 64, "more lanes than a row has");
-        let grain = (TASK_COST as usize / (3 * valid.div_ceil(64)).max(1)).max(1);
+        let grain = (usize::try_from(TASK_COST).unwrap_or(usize::MAX)
+            / (3 * valid.div_ceil(64)).max(1))
+        .max(1);
         let data = values.as_slice();
         for_chunks_mut(&mut self.rows, grain, |start, chunk| {
             crate::simd::count(&data[start * w..], w, valid, chunk);

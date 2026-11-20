@@ -34,7 +34,8 @@ fn the_words_of_a_row_are_independent_lanes() {
         let mut k = 0;
         for (i, s) in specs.iter().enumerate() {
             if matches!(s, Spec::Input) {
-                v.row_mut(g.slot(ids[i])).copy_from_slice(&seed_rows[k][lo..lo + w]);
+                v.row_mut(g.slot(ids[i]))
+                    .copy_from_slice(&seed_rows[k][lo..lo + w]);
                 k += 1;
             }
         }
@@ -47,7 +48,11 @@ fn the_words_of_a_row_are_independent_lanes() {
         for j in 0..w {
             for &id in &ids {
                 let s = g.slot(id);
-                assert_eq!(all.row(s)[j], single[j].row(s)[0], "w {w} word {j} slot {s}");
+                assert_eq!(
+                    all.row(s)[j],
+                    single[j].row(s)[0],
+                    "w {w} word {j} slot {s}"
+                );
             }
         }
     }
@@ -99,7 +104,11 @@ fn values_and_counts_are_the_same_at_1_and_8_threads_and_match_the_reference() {
                 let ins: Vec<bool> = rows.iter().map(|r| r[j] >> l & 1 == 1).collect();
                 let want = crate::common::lane(&specs, &ins);
                 for n in (0..want.len()).step_by(997) {
-                    assert_eq!(v1.row(g.slot(ids[n]))[j] >> l & 1 == 1, want[n], "w {w} node {n}");
+                    assert_eq!(
+                        v1.row(g.slot(ids[n]))[j] >> l & 1 == 1,
+                        want[n],
+                        "w {w} node {n}"
+                    );
                 }
             }
         }

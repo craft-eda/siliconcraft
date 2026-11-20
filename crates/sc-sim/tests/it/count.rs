@@ -74,7 +74,16 @@ fn any_split_into_blocks_counts_like_the_whole_stream() {
         }
         bits.truncate(len);
         let want = naive(&bits);
-        for (w, block) in [(1, 64), (1, 1), (1, 37), (4, 256), (4, 100), (8, 512), (16, 1024), (16, 65)] {
+        for (w, block) in [
+            (1, 64),
+            (1, 1),
+            (1, 37),
+            (4, 256),
+            (4, 100),
+            (8, 512),
+            (16, 1024),
+            (16, 65),
+        ] {
             let c = blocks(&bits, w, block);
             assert_eq!((c.ones, c.toggles), want, "len {len} w {w} block {block}");
         }

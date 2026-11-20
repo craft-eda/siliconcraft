@@ -182,6 +182,7 @@ export default defineConfig({
                 "design/frontend-and-synthesis/reference-synthesis",
                 "design/frontend-and-synthesis/pinned-designs",
                 "design/frontend-and-synthesis/equivalence",
+                "design/frontend-and-synthesis/simulation-kernel",
                 {
                   label: "Timing-driven synthesis",
                   collapsed: true,

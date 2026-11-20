@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 - the patterns (`patterns.rs`): `Patterns`, `patterns(seed, inputs, words)` (SplitMix64, 64 patterns per word, one row per input);
 - the cut (`cut.rs`): `Cut`, `comb_cut`, `Pair`, `Pairs`, `pair` (pairing by key) and `id_key` (key by port name and bit and by element ID, for in-place passes). `CutPoint`, `SeqPin` and `TriPin` live in `sc-bit` and are re-exported; `sc_bit::name_key` is the key across circuits;
 - the local index (`index.rs`): `LocalIndex`, node 0 and the live nodes of one module numbered from 0, as runs of consecutive IDs; every table of a check is indexed by it;
-- the simulator (`sim.rs`): `simulate`, `Values`, and the topological order the encoder and sweep share;
+- the simulator (`sim.rs`): `simulate`, `Values`, `SimGraph` (the graph of a module between the points of a cut, built once per check and side, run on any number of pattern sets) and the topological order the encoder and sweep share. The evaluation is the shared kernel `sc-sim`; this crate keeps the patterns, the cut and the checks of the cut;
 - the encoder (`cnf.rs`): `Encoder`, `Side` and `SideLit`, lazy Tseitin encoding of the cones of both circuits in one solver, with nodes of the second circuit replaced by their proved (or paired) literal of the first or by an earlier node of the second with their structure, and nodes of the first by an earlier node of the first (`canon_of` follows the replacements);
 - structural hashing (`hash.rs`): `Strash`, one table of the gates of both circuits by kind and normalised fanins read through their replacements;
 - the sweep (`sweep.rs`): `check_comb`, `check_comb_stop`, `check_comb_hinted` with `Hint` (candidate pairs the caller knows, asked first), `check_comb_outputs` with `PairIndex` (the same for some outputs only), `CheckOpts`, `CheckReport` (with `merged`, the pairs proved and merged by SAT, local matching or a hint, `hashed`, the gates merged by hashing, `rounds`, `asked` and `stopped`), `OutStatus`, `Stop`, `MEMBER_TRIES`;
@@ -15,7 +15,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 - the knob set `CheckKnobs` (`knobs.rs`, namespace `check`: `sim_words`, `escalation_conflicts`, `local_match`), registered by `sc-app` and read by `synth.lower`, `synth.map` and `synth.check`;
 - the codes (`codes.rs`), prefix `CHK`, in `CODES`.
 
-- Depends on `sc-api`, `sc-bit`, `sc-kernel` and `sc-sat`. `sc-app` depends on it for the code registry only.
+- Depends on `sc-api`, `sc-bit`, `sc-kernel`, `sc-sat` and `sc-sim`. `sc-app` depends on it for the code registry only.
 - Design page: `design/frontend-and-synthesis/equivalence.md` (self-check section).
 - Test: `nix develop -c cargo nextest run -p sc-check`.
 

@@ -40,7 +40,11 @@ fn a_truth_table_is_indexed_by_input_i_at_bit_i_of_the_minterm() {
         }
         g.evaluate(&mut vals);
         let out = vals.row(g.slot(ids[k]))[0];
-        let mask = if k == 6 { u64::MAX } else { (1u64 << (1 << k)) - 1 };
+        let mask = if k == 6 {
+            u64::MAX
+        } else {
+            (1u64 << (1 << k)) - 1
+        };
         for m in 0..(1usize << k) {
             assert_eq!(out >> m & 1, tt >> m & 1, "k {k} minterm {m}");
         }
@@ -121,4 +125,16 @@ fn the_edge_keeps_node_and_complement() {
     let e = Edge::new(a, true);
     assert_eq!((e.id(), e.inv()), (a, true));
     assert!(!Edge::new(a, false).inv());
+}
+
+#[test]
+fn every_table_of_one_to_three_inputs_is_exact() {
+    for k in 1..=3usize {
+        for tt in 0..(1u64 << (1 << k)) {
+            let mut specs: Vec<Spec> = (0..k).map(|_| Spec::Input).collect();
+            specs.push(Spec::Table(tt, (0..k).map(|i| (i, i == 1)).collect()));
+            let (g, ids, vals, rows) = run(&specs, 1, tt);
+            check_lanes(&specs, &g, &ids, &vals, &rows);
+        }
+    }
 }

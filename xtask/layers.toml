@@ -155,7 +155,12 @@ build-allow = []
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
 # the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`), `sc-bit` only
-# through `sc-check`.
+# through `sc-check`. `sc-sim`, the shared simulation kernel, is reached
+# through `sc-check` only and is on no `allow` list: the group may not name it. Its search keeps
+# its own sequential AIG simulation (registers, resets and free values have the semantics of the
+# model), and from `sc-check` it uses `patterns` alone, so the kernel adds no use to the group,
+# only an edge below a crate it already uses. See the design page
+# `design/frontend-and-synthesis/simulation-kernel`.
 [isolated.equiv.shared]
 "sc-api" = ["sc-core"]
 "sc-core" = []
@@ -169,7 +174,8 @@ build-allow = []
 "sc-word" = ["sc-api", "sc-core", "sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-api", "sc-core", "sc-db", "sc-irtext"]
 "sc-sat" = ["sc-api", "sc-kernel"]
-"sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-sat"]
+"sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-sat", "sc-sim"]
+"sc-sim" = ["sc-kernel"]
 "sc-alloc-probe" = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
@@ -207,6 +213,7 @@ build-allow = []
 "sc-bit" = ["serde_json"]
 "sc-sat" = ["batsat"]
 "sc-check" = ["tracing"]
+"sc-sim" = ["multiversion"]
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after
 # `crate::`, that the sources may use. One scan on the syntax tree of every Rust file: each

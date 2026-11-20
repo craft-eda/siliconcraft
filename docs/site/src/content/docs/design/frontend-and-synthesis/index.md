@@ -36,5 +36,6 @@ flowchart LR
 11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): jobs, the ABC worker, the check of its answers and the splice.
 12. [Unread registers](/design/frontend-and-synthesis/unread-registers/): the removal of registers that nothing reads, its self-check and how `synth.check` accounts for it.
 13. [Timing-driven synthesis](/design/frontend-and-synthesis/timing-driven/): slack and wire models, mapping with timing, sizing and buffering, logic and datapath by slack, their verification and extension points.
+14. [Simulation kernel](/design/frontend-and-synthesis/simulation-kernel/): the bit-parallel evaluation that the self-checks and the replay of a trace share.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

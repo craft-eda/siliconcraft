@@ -133,7 +133,11 @@ pub fn random_graph(rng: &mut Rng, inputs: usize, gates: usize, tables: bool) ->
     for _ in 0..gates {
         let n = specs.len();
         let pick = |rng: &mut Rng| {
-            let back = if rng.below(2) == 0 { rng.below(n.min(8)) } else { rng.below(n) };
+            let back = if rng.below(2) == 0 {
+                rng.below(n.min(8))
+            } else {
+                rng.below(n)
+            };
             (n - 1 - back, rng.below(2) == 0)
         };
         let s = match rng.below(if tables { 4 } else { 3 }) {

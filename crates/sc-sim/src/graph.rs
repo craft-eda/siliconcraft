@@ -115,6 +115,8 @@ pub struct Builder {
     fan: Vec<u32>,
     progs: Vec<u32>,
     level: Vec<u32>,
+    /// The nodes on each level.
+    count: Vec<u32>,
 }
 
 impl Builder {
@@ -122,6 +124,19 @@ impl Builder {
     #[must_use]
     pub fn new() -> Builder {
         Builder::default()
+    }
+
+    /// An empty builder with room for `nodes` nodes of two fanins each, so that adding them
+    /// does not grow the tables.
+    #[must_use]
+    pub fn with_capacity(nodes: usize) -> Builder {
+        Builder {
+            nodes: Vec::with_capacity(nodes),
+            fan: Vec::with_capacity(2 * nodes),
+            progs: Vec::new(),
+            level: Vec::with_capacity(nodes),
+            count: Vec::new(),
+        }
     }
 
     /// The number of nodes added.
@@ -161,6 +176,11 @@ impl Builder {
             k: u8::try_from(fanins.len()).unwrap_or(u8::MAX),
         });
         self.level.push(level);
+        let l = level as usize;
+        if l >= self.count.len() {
+            self.count.resize(l + 1, 0);
+        }
+        self.count[l] += 1;
         Ok(Id(id))
     }
 
@@ -231,28 +251,17 @@ impl Builder {
     /// Sorts the nodes by level (a stable sort, so inside a level they stay in the order they
     /// were added) and cuts the work of each level.
     #[must_use]
-    pub fn build(self) -> Graph {
+    pub fn build(mut self) -> Graph {
         let n = self.nodes.len();
-        let depth = self
-            .level
-            .iter()
-            .copied()
-            .max()
-            .map_or(0, |m| m as usize + 1);
-        let mut start = vec![0u32; depth + 1];
-        for &l in &self.level {
-            start[l as usize + 1] += 1;
+        let depth = self.count.len();
+        let mut start = Vec::with_capacity(depth + 1);
+        start.push(0u32);
+        for &c in &self.count {
+            start.push(start[start.len() - 1] + c);
         }
-        for l in 0..depth {
-            start[l + 1] += start[l];
-        }
-        // slot[id]: the position of the node after the sort.
+        // slot[id]: the position of the node after the sort. One pass puts every node there.
         let mut next = start.clone();
         let mut slot = vec![0u32; n];
-        for (id, &l) in self.level.iter().enumerate() {
-            slot[id] = next[l as usize];
-            next[l as usize] += 1;
-        }
         let blank = Node {
             fan: 0,
             prog: 0,
@@ -262,26 +271,28 @@ impl Builder {
             k: 0,
         };
         let mut nodes = vec![blank; n];
-        for (id, node) in self.nodes.iter().enumerate() {
-            nodes[slot[id] as usize] = *node;
+        for ((s, node), &l) in slot.iter_mut().zip(&self.nodes).zip(&self.level) {
+            let at = &mut next[l as usize];
+            *s = *at;
+            nodes[*at as usize] = *node;
+            *at += 1;
         }
-        let mut fan = Vec::with_capacity(self.fan.len());
+        // The fanins stay where they are, so a node keeps its offset; only the targets move.
+        for e in &mut self.fan {
+            *e = (slot[(*e >> 1) as usize] << 1) | (*e & 1);
+        }
         let mut prefix = Vec::with_capacity(n + depth);
         for l in 0..depth {
-            let (s, e) = (start[l] as usize, start[l + 1] as usize);
             let mut sum = 0u32;
             prefix.push(0);
-            for node in &mut nodes[s..e] {
-                let old = &self.fan[node.fan as usize..node.fan as usize + node.k as usize];
-                node.fan = u32::try_from(fan.len()).unwrap_or(u32::MAX);
-                fan.extend(old.iter().map(|&e| (slot[(e >> 1) as usize] << 1) | (e & 1)));
+            for node in &nodes[start[l] as usize..start[l + 1] as usize] {
                 sum = sum.saturating_add(cost(node));
                 prefix.push(sum);
             }
         }
         Graph {
             nodes,
-            fan,
+            fan: self.fan,
             progs: self.progs,
             start,
             prefix,

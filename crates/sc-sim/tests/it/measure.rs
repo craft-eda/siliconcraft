@@ -1,10 +1,12 @@
 //! The cost of the kernel on a generated levelled graph of library-cell-like truth tables
-//! (ignored: a measurement, Linux only; it prints wall time, CPU time, parallel efficiency, the
-//! share of time with at most one busy thread, peak memory and the load average).
+//! (ignored: a measurement; it prints wall time, CPU time, parallel efficiency, the share of time
+//! with at most one busy thread, peak memory and the load average; the last four need Linux, on
+//! another system the wall time is all it gives).
 //!
 //! Run each test alone: `cargo nextest run --release -p sc-sim --run-ignored only --no-capture
 //! measure_`. Knobs: `SC_SIM_NODES` (gates, 400000), `SC_SIM_WIDTH` (gates per level, 4000),
-//! `SC_SIM_CYCLES` (cycles per run, 65536), `SC_SIM_THREADS` (the parallel thread count, 16).
+//! `SC_SIM_CYCLES` (cycles per run, 65536), `SC_SIM_THREADS` (the parallel thread count, 16),
+//! `SC_SIM_ONLY_W` (one `W` only).
 #![allow(
     clippy::unwrap_used,
     clippy::disallowed_methods,
@@ -19,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sc_kernel::run_at;
-use sc_sim::{Builder, Counts, Dispatch, Edge, Graph, Values, set_dispatch};
+use sc_sim::{Builder, Counts, Edge, Graph, Values};
 
 use crate::common::Rng;
 
@@ -32,11 +34,16 @@ fn env(name: &str, default: usize) -> usize {
 
 /// The user and system CPU seconds of this process, and its peak resident memory in MiB.
 fn usage() -> (f64, f64) {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let (Ok(stat), Ok(status)) = (
+        std::fs::read_to_string("/proc/self/stat"),
+        std::fs::read_to_string("/proc/self/status"),
+    ) else {
+        // Not Linux: no CPU time and no peak memory, wall time only.
+        return (0.0, 0.0);
+    };
     let rest = &stat[stat.rfind(')').unwrap() + 2..];
     let f: Vec<&str> = rest.split(' ').collect();
     let cpu = (f[11].parse::<f64>().unwrap() + f[12].parse::<f64>().unwrap()) / 100.0;
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let hwm = status
         .lines()
         .find_map(|l| l.strip_prefix("VmHWM:"))
@@ -48,7 +55,7 @@ fn usage() -> (f64, f64) {
 
 fn load() -> String {
     std::fs::read_to_string("/proc/loadavg")
-        .unwrap()
+        .unwrap_or_default()
         .split(' ')
         .take(3)
         .collect::<Vec<_>>()
@@ -67,6 +74,9 @@ impl Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
+            if std::fs::read_link("/proc/thread-self").is_err() {
+                return (0, 0);
+            }
             let me = std::fs::read_link("/proc/thread-self")
                 .unwrap()
                 .file_name()
@@ -79,7 +89,11 @@ impl Sampler {
                         continue;
                     }
                     if let Ok(t) = std::fs::read_to_string(e.path().join("schedstat")) {
-                        let ns = t.split(' ').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                        let ns = t
+                            .split(' ')
+                            .next()
+                            .and_then(|x| x.parse().ok())
+                            .unwrap_or(0);
                         m.insert(e.file_name().to_string_lossy().into_owned(), ns);
                     }
                 }
@@ -95,7 +109,9 @@ impl Sampler {
                 at = std::time::Instant::now();
                 let busy = now
                     .iter()
-                    .filter(|(k, v)| v.saturating_sub(before.get(*k).copied().unwrap_or(**v)) * 2 > dt)
+                    .filter(|(k, v)| {
+                        v.saturating_sub(before.get(*k).copied().unwrap_or(**v)) * 2 > dt
+                    })
                     .count();
                 total += 1;
                 if busy <= 1 {
@@ -131,7 +147,13 @@ fn cell_graph(width: usize, levels: usize) -> (Graph, Vec<usize>) {
             let k = [1, 2, 2, 2, 3, 3, 3, 4, 4, 5][rng.below(10)];
             let fan: Vec<Edge> = (0..k)
                 .map(|i| {
-                    let src = &prev[prev.len() - 1 - if i == 0 { 0 } else { rng.below(prev.len().min(2)) }];
+                    let src = &prev[prev.len()
+                        - 1
+                        - if i == 0 {
+                            0
+                        } else {
+                            rng.below(prev.len().min(2))
+                        }];
                     Edge::new(src[rng.below(width)], false)
                 })
                 .collect();
@@ -201,44 +223,21 @@ fn graph() -> (Graph, Vec<usize>) {
     cell_graph(width, nodes / width)
 }
 
-/// `W` = 1, 4, 8, 16 at 1 and N threads, with the dispatch of `SC_SIM_DISPATCH`.
+/// `W` = 1, 4, 8, 16 at 1 and N threads. `SC_SIM_ONLY_W` runs one `W`, so that the peak memory
+/// of a process is the one of that `W`.
 #[test]
 #[ignore = "a measurement"]
 fn measure_w() {
     let (g, inputs) = graph();
     let n = env("SC_SIM_THREADS", 16);
-    set_dispatch(match std::env::var("SC_SIM_DISPATCH").as_deref() {
-        Ok("multiversion") => Dispatch::Multiversion,
-        Ok("pulp") => Dispatch::Pulp,
-        _ => Dispatch::Plain,
-    });
     let cycles = env("SC_SIM_CYCLES", 65_536);
+    let only = env("SC_SIM_ONLY_W", 0);
     for w in [1, 4, 8, 16] {
+        if only != 0 && only != w {
+            continue;
+        }
         for t in [1, n] {
             run_blocks(&g, &inputs, w, cycles, t, "w");
-        }
-    }
-}
-
-/// The three dispatch candidates at `W` = 8 (and 16) at 1 and N threads.
-#[test]
-#[ignore = "a measurement"]
-fn measure_dispatch() {
-    let (g, inputs) = graph();
-    let n = env("SC_SIM_THREADS", 16);
-    let cycles = env("SC_SIM_CYCLES", 65_536);
-    for round in 0..2 {
-        for (d, name) in [
-            (Dispatch::Plain, "plain"),
-            (Dispatch::Multiversion, "multiversion"),
-            (Dispatch::Pulp, "pulp"),
-        ] {
-            set_dispatch(d);
-            for w in [4, 16] {
-                for t in [1, n] {
-                    run_blocks(&g, &inputs, w, cycles, t, &format!("{name} round {round}"));
-                }
-            }
         }
     }
 }

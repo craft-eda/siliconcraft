@@ -89,7 +89,11 @@ fn table_chunk<const N: usize>(
         }
     }
     for &o in prog {
-        let (d, a, b) = ((o >> 3 & 31) as usize, (o >> 8 & 31) as usize, (o >> 13 & 31) as usize);
+        let (d, a, b) = (
+            (o >> 3 & 31) as usize,
+            (o >> 8 & 31) as usize,
+            (o >> 13 & 31) as usize,
+        );
         let (x, y) = (r[a], r[b]);
         match o & 7 {
             AND => {
@@ -213,7 +217,7 @@ impl Graph {
             let (done, rest) = values.data.split_at_mut(s * w);
             let out = &mut rest[..(e - s) * w];
             let p0 = s + l;
-            let prefix = &self.prefix[p0..p0 + (e - s) + 1];
+            let prefix = &self.prefix[p0..=p0 + (e - s)];
             if u64::from(prefix[e - s]) + (e - s) as u64 <= task_cost {
                 task(nodes, (&self.fan, &self.progs), done, out, w);
                 continue;
@@ -224,7 +228,13 @@ impl Graph {
             bounds.extend(ranges.iter().map(|r| r.end * w));
             let done: &[u64] = done;
             for_ranges_mut(out, &bounds, |t, slice| {
-                task(&nodes[ranges[t].clone()], (&self.fan, &self.progs), done, slice, w);
+                task(
+                    &nodes[ranges[t].clone()],
+                    (&self.fan, &self.progs),
+                    done,
+                    slice,
+                    w,
+                );
             });
         }
     }
