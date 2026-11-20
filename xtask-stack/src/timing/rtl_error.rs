@@ -68,16 +68,12 @@ pub(super) const MEASURED_GROUPS: [&str; 4] =
 pub(super) const PARTS: [&str; 4] = ["internal", "switching", "leakage", "total"];
 
 /// A program of the testbench with its traces.
-#[allow(dead_code)]
 pub(super) struct Program {
     pub name: String,
-    pub dir: PathBuf,
-    /// The cycles of the run.
-    pub cycles: u64,
-    /// The RTL trace and the gate-level trace, as FST and as VCD.
+    /// The RTL trace as FST (the replay reads it) and as VCD (the reference tool reads it).
     pub rtl_fst: PathBuf,
-    pub gate_fst: PathBuf,
     pub rtl_vcd: PathBuf,
+    /// The gate-level trace as VCD.
     pub gate_vcd: PathBuf,
 }
 
@@ -176,9 +172,22 @@ pub(super) fn depths(
     depth
 }
 
-/// The readers of every net, the nets every instance reads (one entry per pin) and the nets it
-/// drives, over the combinational cells.
-fn graph(nl: &Netlist<'_>) -> (Vec<Vec<u32>>, Vec<Vec<u32>>, Vec<Vec<u32>>) {
+/// The combinational cells as a graph over nets.
+struct Wiring {
+    /// The instances that read each net, one entry per pin.
+    readers: Vec<Vec<u32>>,
+    /// The nets each instance reads, one entry per pin.
+    ins: Vec<Vec<u32>>,
+    /// The nets each instance drives.
+    outs: Vec<Vec<u32>>,
+}
+
+/// The wiring of the combinational cells of `nl`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the rows of the design are u32"
+)]
+fn graph(nl: &Netlist<'_>) -> Wiring {
     let mut seq = vec![false; nl.insts.len()];
     for &k in &nl.flops {
         seq[k as usize] = true;
@@ -212,7 +221,7 @@ fn graph(nl: &Netlist<'_>) -> (Vec<Vec<u32>>, Vec<Vec<u32>>, Vec<Vec<u32>>) {
             }
         }
     }
-    (readers, ins, outs)
+    Wiring { readers, ins, outs }
 }
 
 /// The level of every net: the most cells on a path from a net that no combinational cell drives
@@ -304,10 +313,10 @@ pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
             }
         }
     }
-    let (readers, ins, outs) = graph(nl);
-    let depth = depths(nl.nets.len(), &readers, &outs, &sources);
+    let w = graph(nl);
+    let depth = depths(nl.nets.len(), &w.readers, &w.outs, &sources);
     let given: Vec<bool> = role.iter().map(|r| *r != Role::Derived).collect();
-    let level = levels(nl.nets.len(), &readers, &ins, &outs, &given);
+    let level = levels(nl.nets.len(), &w.readers, &w.ins, &w.outs, &given);
     let mut nets = Vec::new();
     let (mut a_acts, mut b_acts) = (Vec::new(), Vec::new());
     for pos in 0..nl.nets.len() {
@@ -514,6 +523,10 @@ pub(super) enum By {
 }
 
 /// Builds the table of `cmp` against the replay in `an`, with the derived nets grouped `by`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "n is a net, e its estimate, r the replayed pair, o the estimated pair, b a row"
+)]
 pub(super) fn table(an: &Analysis, cmp: &Cmp, by: By) -> Table {
     let mut t = Table {
         buckets: vec![Stat::default(); BUCKETS.len()],
@@ -791,7 +804,9 @@ pub(super) fn check_limits(
 #[allow(
     clippy::too_many_lines,
     clippy::cast_precision_loss,
-    reason = "one report: the replays, the flow, the tables, the checks"
+    clippy::many_single_char_names,
+    reason = "one report: the replays, the flow, the tables, the checks; l is the limits, a an \
+              analysis, p a program, b, w a count and a share"
 )]
 pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Program]) -> Result<()> {
     let limits: LimitsFile = toml::from_str(
@@ -1174,7 +1189,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), *v))
             .collect();
-        assert!(check_limits(&ok, &lim).is_empty());
+        assert_eq!(check_limits(&ok, &lim), Vec::<String>::new());
         let bad: BTreeMap<String, f64> = [("count/n", 11.0), ("x", 1.06), ("z", 1.0)]
             .iter()
             .map(|(k, v)| ((*k).to_owned(), *v))

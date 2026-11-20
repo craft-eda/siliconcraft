@@ -283,23 +283,42 @@ pub fn run(t: &super::Tools, names: &[String]) -> Result<()> {
         println!("exact check of {}:\n{report}", r.name);
         std::fs::write(dir.join("exact.txt"), &report)?;
     }
-    // The same two simulators built to write a VCD, the file `OpenSTA` reads. The runs must pass
-    // with the cycles of the FST runs.
-    let (vcd_time, _) = translate_and_build(&work, &verilator, &list, &sim, true)?;
+    let programs = vcd_programs(
+        &work,
+        &verilator,
+        &list,
+        &sim,
+        &design,
+        &netlist_text,
+        &runs,
+    )?;
+    super::rtl_error::run(t, &work, &design, &programs)
+}
+
+/// The same two simulators built to write a VCD, the file `OpenSTA` reads, and the VCD runs of
+/// every program. The runs must pass with the cycles of the FST runs.
+fn vcd_programs(
+    work: &Path,
+    verilator: &Path,
+    list: &crate::pulp::filelist::FileList,
+    sim: &Path,
+    design: &sc_db::Snapshot,
+    netlist_text: &[u8],
+    runs: &[Run],
+) -> Result<Vec<super::rtl_error::Program>> {
+    let (vcd_time, _) = translate_and_build(work, verilator, list, sim, true)?;
     let gate_vcd =
-        super::rtl_exact::build_gate(&work, &verilator, &list, &sim, &design, &netlist_text, true)?;
+        super::rtl_exact::build_gate(work, verilator, list, sim, design, netlist_text, true)?;
     println!(
         "verilator build for the VCD: {:.0} s",
         vcd_time.as_secs_f64()
     );
     let mut programs = Vec::new();
-    for r in &runs {
+    for r in runs {
         let dir = work.join(&r.name);
         programs.push(super::rtl_error::Program {
             name: r.name.clone(),
-            cycles: r.cycles,
             rtl_fst: r.fst.clone(),
-            gate_fst: dir.join("trace_gate.fst"),
             rtl_vcd: super::rtl_exact::run_traced(
                 &work.join("obj_vcd/sim"),
                 &dir,
@@ -314,10 +333,9 @@ pub fn run(t: &super::Tools, names: &[String]) -> Result<()> {
                 "trace_gate.vcd",
                 r.cycles,
             )?,
-            dir,
         });
     }
-    super::rtl_error::run(t, &work, &design, &programs)
+    Ok(programs)
 }
 
 /// The Verilator translation and the C++ build of the testbench and the RTL of the variant, in
