@@ -1569,9 +1569,18 @@ guide = "power/power-analysis#activity"
 name = "Waveform reader (VCD, FST)"
 need = "Measured activity of a netlist from the waveform of its simulation"
 reference = "OpenSTA read_vcd"
-status = "in-progress"
+status = "done"
 issues = [1439]
-note = "sc-wave reads a VCD or FST file without holding the trace: for a time window the time at 0, 1, X, Z and before the first value, the toggles of each bit (also across X or Z) and the excursions through X or Z that return, and the value of bits at the edges of a clock in blocks of words that arrive in a fixed order, the changes applied in parallel over chunks of bits. Dump off periods are time without a value, not X. Every construct of the VCD reference is classified, and variables it cannot count, identifier codes that no variable declares, dump off periods, windows outside the file, clocks that start late and cut files each have a diagnostic. `io.read_waveform` matches the bits of the signals under a scope to every net of the design with the matcher of `io.read_saif`: every signal bit and every net is in one counted class with its first names and its own code, the activity of the matched nets is stored as the one annotation of the design with its source kind and file (a second read replaces it and says so), and `power.report` uses it like a SAIF annotation. The VCD and FST files of the Verilator simulation of the benchmark netlist are read back and compared with each other and with its SAIF file net by net"
+note = "sc-wave reads a VCD or FST file without holding the trace: for a time window the time at 0, 1, X, Z and before the first value, the toggles of each bit (also across X or Z) and the excursions through X or Z that return, and the value of bits at the edges of a clock in blocks of words that arrive in a fixed order, the changes applied in parallel over chunks of bits. Dump off periods are time without a value, not X. Every construct of the VCD reference is classified, and variables it cannot count, identifier codes that no variable declares, dump off periods, windows outside the file, clocks that start late and cut files each have a diagnostic."
+
+[[capability]]
+guide = "power/power-analysis#activity"
+name = "Gate-level waveform activity"
+need = "Switching activity of a netlist from the VCD or FST file of its gate-level simulation"
+reference = "OpenSTA read_vcd"
+status = "done"
+issues = [1439]
+note = "`io.read_waveform` matches the bits of the signals under a scope to every net of the design with the matcher of `io.read_saif`: every signal bit and every net is in one counted class with its first names and its own code, the activity of the matched nets is stored as the one annotation of the design with its source kind and file (a second read replaces it and says so), and `power.report` uses it like a SAIF annotation. The VCD and FST files of the Verilator simulation of the benchmark netlist are read back and compared with each other and with its SAIF file net by net"
 
 [[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
