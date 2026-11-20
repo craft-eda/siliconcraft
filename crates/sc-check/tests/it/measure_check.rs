@@ -1,7 +1,10 @@
-//! The cost of a whole `check_comb` on generated pairs (ignored: a measurement, Linux only).
-//! Run alone: `cargo nextest run --release -p sc-check --run-ignored only --no-capture
-//! measure_check`. The same file runs on a checkout without the shared kernel, so two trees can
-//! be compared back to back. `SC_CHECK_NODES` sets the gates of a module (4000).
+//! The cost of a whole `check_comb` on generated pairs, and of `simulate` on generated modules
+//! (ignored: measurements, Linux only). Run each alone: `cargo nextest run --release -p sc-check
+//! --run-ignored only --no-capture measure_check` and `... measure_simulate`. Both use the
+//! public API only, so the file runs unchanged on any checkout and two trees can be compared back
+//! to back. `SC_CHECK_NODES` sets the gates of a module (4000). `measure_simulate` takes the
+//! cases from `SC_CHECK_CASE` (all) and the thread count from `SC_CHECK_THREADS` (16); run one case
+//! and one thread count per process for its own peak memory.
 #![allow(
     clippy::unwrap_used,
     clippy::disallowed_methods,
@@ -12,7 +15,7 @@
 )]
 
 use sc_bit::{BModuleId, BitIr, Lit};
-use sc_check::{CheckOpts, Pairs, check_comb, comb_cut, id_key, pair};
+use sc_check::{CheckOpts, Pairs, check_comb, comb_cut, id_key, pair, patterns, simulate};
 use sc_kernel::{Job, run_at};
 use sc_sat::{BatSolver, Budget};
 
@@ -142,6 +145,53 @@ fn measure_check() {
                     rep.asked,
                 );
             }
+        }
+    }
+}
+
+/// The first simulation of a module as the checks run it (the graph and the values), timed
+/// apart from the others, at `SC_CHECK_THREADS` threads (16). The hash of the values is
+/// taken once, after the timed calls, so that two trees are compared on all of them.
+#[test]
+#[ignore = "a measurement"]
+fn measure_simulate() {
+    for case in crate::measure_gen::chosen() {
+        let (ir, m) = crate::measure_gen::module(case.shape);
+        let cut = comb_cut(&ir, m);
+        let pats = patterns(1, u32::try_from(cut.inputs.len()).unwrap(), case.words);
+        let nodes = ir.nodes_of(m).len();
+        for threads in [crate::measure_gen::threads()] {
+            let (cpu0, hwm0) = crate::measure_gen::usage();
+            let load0 = load();
+            let (first, rest, v) = run_at(threads, || {
+                let t = std::time::Instant::now();
+                let mut last = simulate(&ir, m, &cut, &pats).unwrap();
+                let first = t.elapsed().as_secs_f64();
+                let t = std::time::Instant::now();
+                for _ in 1..case.calls {
+                    last = simulate(&ir, m, &cut, &pats).unwrap();
+                }
+                (first, t.elapsed().as_secs_f64(), last)
+            })
+            .unwrap();
+            let (cpu1, hwm1) = crate::measure_gen::usage();
+            let mut sum = 0u64;
+            for (i, n) in ir.nodes_of(m).iter().enumerate() {
+                if let Some(r) = v.node(*n) {
+                    sum = sum.rotate_left(5)
+                        ^ r.iter().fold(i as u64, |a, &x| a.wrapping_mul(31) ^ x);
+                }
+            }
+            println!(
+                "{} simulate nodes {nodes} words {} threads {threads}: first {:.3} ms, then {:.3} ms/call, \
+                 cpu {:.3} s total, peak RSS before {hwm0:.0} MiB after {hwm1:.0} MiB, \
+                 check {sum:016x}, load before {load0}",
+                case.name,
+                case.words,
+                1e3 * first,
+                1e3 * rest / (case.calls - 1).max(1) as f64,
+                cpu1 - cpu0,
+            );
         }
     }
 }

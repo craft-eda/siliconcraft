@@ -683,7 +683,8 @@ impl Split {
     }
 }
 
-/// Replays the counterexample of every `Differs` output on both circuits, 64 at a time.
+/// Replays the counterexample of every `Differs` output on both circuits, 64 at a time, on the
+/// graphs the caller already built.
 /// Output `k` must differ under it, or, when `fire[k]` (a set control against a reset
 /// control), one of its two controls must be active.
 ///
@@ -691,8 +692,8 @@ impl Split {
 /// `CHK0003` for the first output whose counterexample does not show it; the errors of
 /// [`crate::sim::simulate`].
 fn replay(
-    (ira, ix_a, ta, cut_a): (&BitIr, &Arc<LocalIndex>, &[NodeId], &Cut),
-    (irb, ix_b, tb, cut_b): (&BitIr, &Arc<LocalIndex>, &[NodeId], &Cut),
+    (sim_a, cut_a): (&SimGraph, &Cut),
+    (sim_b, cut_b): (&SimGraph, &Cut),
     outputs: &[(CutPoint, OutStatus)],
     fire: &[bool],
 ) -> Result<(), Diagnostic> {
@@ -707,8 +708,6 @@ fn replay(
     if shown.is_empty() {
         return Ok(());
     }
-    let sim_a = SimGraph::new(ix_a, ira, ta, cut_a)?;
-    let sim_b = SimGraph::new(ix_b, irb, tb, cut_b)?;
     for chunk in shown.chunks(CEX_BATCH) {
         let cex: Vec<Vec<bool>> = chunk.iter().map(|c| c.1.clone()).collect();
         let Some(word) = cex_patterns(&cex, cut_a.inputs.len()) else {
@@ -945,12 +944,7 @@ pub fn check_simulated(
         outputs.push((p.a.0, status));
         fire.push(false);
     }
-    replay(
-        (ira, &ix_a, &ta, &cut_a),
-        (irb, &ix_b, &tb, &cut_b),
-        &outputs,
-        &fire,
-    )?;
+    replay((&sim_a, &cut_a), (&sim_b, &cut_b), &outputs, &fire)?;
     Ok(CheckReport {
         asked: u32::try_from(outputs.len()).unwrap_or(u32::MAX),
         outputs,
@@ -1313,7 +1307,7 @@ fn check_once(
     // reduction of the first circuit and the class search see only the gates left.
     let mut swept = mark_b.clone();
     if !hint_table.rows.is_empty() {
-        for &n in &tb {
+        for &n in tb.iter() {
             if !ix_b.get(n).is_some_and(|i| swept[i])
                 || !is_gate(irb, n)
                 || miter.enc.is_replaced(Side::B, n)
@@ -1349,7 +1343,7 @@ fn check_once(
         }
         let enc = &miter.enc;
         let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
-        for &n in &tb {
+        for &n in tb.iter() {
             if let Some(i) = ix_b.get(n) {
                 swept[i] = swept[i] && reach[i] && !enc.replaced(n);
             }
@@ -1366,7 +1360,7 @@ fn check_once(
     // of their fanins, which the open gates read (with hints, a fanin merged into the first
     // circuit is not swept and has no class).
     let mut meets = vec![false; ix_b.len()];
-    for &n in &tb {
+    for &n in tb.iter() {
         let Some(i) = ix_b.get(n).filter(|&i| swept[i]) else {
             continue;
         };
@@ -1599,12 +1593,7 @@ fn check_once(
     out_span.record("restarts", miter.restarts - out_restarts);
     record_work(&out_span, solver.stats(), out_base);
     drop(out_span);
-    replay(
-        (ira, &ix_a, &ta, &cut_a),
-        (irb, &ix_b, &tb, &cut_b),
-        &outputs,
-        &fire,
-    )?;
+    replay((&sim_a, &cut_a), (&sim_b, &cut_b), &outputs, &fire)?;
     solver.lift_decisions();
     Ok(CheckReport {
         outputs,
@@ -2506,12 +2495,11 @@ mod tests {
                 crate::sim::topo_in(&a.0, &ix_a).unwrap(),
                 crate::sim::topo_in(&b.0, &ix_b).unwrap(),
             );
-            replay(
-                (&a.0, &ix_a, &ta, &cut_a),
-                (&b.0, &ix_b, &tb, &cut_b),
-                out,
-                &[fire],
-            )
+            let (sim_a, sim_b) = (
+                SimGraph::new(&ix_a, &a.0, &ta, &cut_a).unwrap(),
+                SimGraph::new(&ix_b, &b.0, &tb, &cut_b).unwrap(),
+            );
+            replay((&sim_a, &cut_a), (&sim_b, &cut_b), out, &[fire])
         };
         // AND and OR differ when exactly one input is 1.
         assert_eq!(run(&witness([true, false]), false), Ok(()));
