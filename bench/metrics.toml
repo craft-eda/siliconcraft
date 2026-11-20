@@ -11516,6 +11516,22 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "power.scenarios.*.groups.*.leakage_counted_nw"
+stage = "routing"
+label = "power: part of the leakage of a group that came from the counts of a replay"
+unit = "nW"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "power.scenarios.*.groups.*.internal_counted_nw"
+stage = "routing"
+label = "power: part of the internal power of a group that came from the counts of a replay"
+unit = "nW"
+digits = 0
+better = "none"
+
+[[metric]]
 key = "power.scenarios.*.groups.*.total_nw"
 stage = "routing"
 label = "power: total power of a group, vectorless activity from the input defaults"
@@ -11588,6 +11604,14 @@ better = "none"
 key = "power.annotation.overridden"
 stage = "routing"
 label = "power: annotated nets whose activity the user values replaced"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "power.annotation.counted_instances"
+stage = "routing"
+label = "power: instances whose leakage states or internal power groups took their counts from the replay"
 unit = ""
 digits = 0
 better = "none"

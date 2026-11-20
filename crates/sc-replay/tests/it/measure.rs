@@ -191,10 +191,9 @@ fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads
     let mut p = Params::new(scope, clock);
     p.words = words;
     p.counts = std::env::var("SC_REPLAY_COUNTS").map_or(true, |v| v != "0");
-    p.memory = std::env::var("SC_REPLAY_MEMORY_MB")
-        .map_or(sc_replay::run::DEFAULT_MEMORY, |v| {
-            v.parse::<usize>().unwrap() << 20
-        });
+    p.memory = std::env::var("SC_REPLAY_MEMORY_MB").map_or(sc_replay::run::DEFAULT_MEMORY, |v| {
+        v.parse::<usize>().unwrap() << 20
+    });
     let r = phase("replay", threads, || replay(&nl, wave, &p).unwrap());
     println!(
         "RESULT threads {threads}: nets {}, nodes {}, levels {}, cycles {}, words {}, bound {} MiB, simulated {:.3}",

@@ -379,7 +379,8 @@ fn the_cause_is_the_first_changed_pin_whose_change_alone_changes_the_output() {
 #[ignore = "prints the size of the parts of some cells"]
 fn size_of_parts() {
     for cell in [
-        "nand2_1", "mux2_1", "a21oi_1", "xor2_1", "dfxtp_1", "and2_1", "buf_1", "o21ai_1", "a22o_1", "inv_1",
+        "nand2_1", "mux2_1", "a21oi_1", "xor2_1", "dfxtp_1", "and2_1", "buf_1", "o21ai_1",
+        "a22o_1", "inv_1",
     ] {
         let m = master(&format!("sky130_fd_sc_hd__{cell}"));
         let cp = cell_parts(&m);
@@ -387,7 +388,14 @@ fn size_of_parts() {
         let by: Vec<String> = cp
             .parts
             .iter()
-            .map(|p| format!("{:?}:{}ops/{}outs", p.kind, p.dag.ops.len(), p.dag.outs.len()))
+            .map(|p| {
+                format!(
+                    "{:?}:{}ops/{}outs",
+                    p.kind,
+                    p.dag.ops.len(),
+                    p.dag.outs.len()
+                )
+            })
             .collect();
         println!("{cell}: {total} ops; {}", by.join(" "));
     }

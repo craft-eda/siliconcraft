@@ -66,7 +66,7 @@ fn streams() -> (Vec<u8>, Vec<u8>) {
 /// The count of each item for the NAND2 by hand: `Y = !(A & B)`.
 fn expected(item: Item, kind: PartKind, y: u16, a_pin: u16, a: &[bool], b: &[bool]) -> u64 {
     let n = a.len();
-    let out = |t: usize| !(a[t] & b[t]);
+    let out = |t: usize| !(a[t] && b[t]);
     let count = |f: &dyn Fn(usize) -> bool| (1..n).filter(|&t| f(t)).count() as u64;
     let cause_a = |t: usize| {
         let (ta, tb) = (a[t] != a[t - 1], b[t] != b[t - 1]);
@@ -75,7 +75,14 @@ fn expected(item: Item, kind: PartKind, y: u16, a_pin: u16, a: &[bool], b: &[boo
         if sa || sb { sa } else { ta }
     };
     match (kind, item) {
-        (PartKind::Pin(p), Item::Event { group, related, rise }) if p == y => {
+        (
+            PartKind::Pin(p),
+            Item::Event {
+                group,
+                related,
+                rise,
+            },
+        ) if p == y => {
             let want_a = related == Some(a_pin);
             count(&|t| {
                 let edge = out(t) != out(t - 1) && out(t) == rise;
@@ -95,11 +102,11 @@ fn expected(item: Item, kind: PartKind, y: u16, a_pin: u16, a: &[bool], b: &[boo
             (a[t] != a[t - 1]) && a[t] == rise && (if group == 0 { !b[t] } else { b[t] })
         }),
         (PartKind::Pin(_), Item::Unmatched) => 0,
-        (PartKind::Pin(_), Item::Multi) => count(&|t| {
-            out(t) != out(t - 1) && a[t] != a[t - 1] && b[t] != b[t - 1]
-        }),
+        (PartKind::Pin(_), Item::Multi) => {
+            count(&|t| out(t) != out(t - 1) && a[t] != a[t - 1] && b[t] != b[t - 1])
+        }
         (PartKind::Leakage, Item::Leak(g)) => (0..n)
-            .filter(|&t| if g == 0 { a[t] & b[t] } else { !a[t] & !b[t] })
+            .filter(|&t| if g == 0 { a[t] && b[t] } else { !a[t] && !b[t] })
             .count() as u64,
         (PartKind::Leakage, Item::Uncovered) => (0..n).filter(|&t| a[t] != b[t]).count() as u64,
         _ => panic!("{item:?}"),
@@ -167,7 +174,10 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
         .iter()
         .find(|m| m.name == CELL)
         .unwrap();
-    let (ai, yi) = (pin(&libs.libs[0].library, "A"), pin(&libs.libs[0].library, "Y"));
+    let (ai, yi) = (
+        pin(&libs.libs[0].library, "A"),
+        pin(&libs.libs[0].library, "Y"),
+    );
     let parts = cell_parts(m);
     assert_eq!(parts.parts.len(), 3, "leakage, A and Y");
     let nl = Netlist::new(&snap.design).unwrap();
@@ -189,7 +199,11 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
             assert_eq!(v.len(), part.items.len());
             for (item, &x) in part.items.iter().zip(v) {
                 let want = expected(*item, part.kind, yi, ai, &a, &b);
-                assert_eq!(x, want, "{:?} {item:?} at {threads} threads, W {words}", part.kind);
+                assert_eq!(
+                    x, want,
+                    "{:?} {item:?} at {threads} threads, W {words}",
+                    part.kind
+                );
                 got.push(x);
             }
         }

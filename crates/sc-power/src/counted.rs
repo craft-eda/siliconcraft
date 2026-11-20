@@ -28,8 +28,7 @@
 //!   pin order, that changed in the cycle and whose change alone changes the output at the new
 //!   values of the other pins; when no changed pin is of that kind, the first related pin that
 //!   changed. The Liberty reference gives no rule for inputs that change together: a cell is
-//!   characterised for one input event, and simultaneous switching is not supported [@ccs-power-guide,
-//!   p. 31]. The rule is ours (design page); the cycles where it chose between several changed
+//!   characterised for one input event, and simultaneous switching is not supported (CCS Power Library Characterization Guideline v5.0, p. 31). The rule is ours (design page); the cycles where it chose between several changed
 //!   related pins are counted ([`Item::Multi`]). The `when` condition is read at the new values.
 //!   For a sequential cell the cause is the clock pin of the cell, which changes in every cycle,
 //!   and the condition is read at the old values, the state before the edge; a related pin that
@@ -62,7 +61,7 @@ use sc_db::library::{FnVar, Function, Master, MasterClass, PinDirection, PinUse}
 use crate::prob::{MAX_VARS, Table};
 
 /// A reference to a node of a [`Dag`] with a complement flag: `2 * id + inverted`. Id 0 is the
-/// constant false; ids with [`VAR`] set are variables; other ids are `1 +` the position of an
+/// constant false; ids with the top bit `VAR` set are variables; other ids are `1 +` the position of an
 /// operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ref(pub u32);

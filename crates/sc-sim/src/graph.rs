@@ -254,7 +254,7 @@ impl Builder {
     }
 
     /// The value of `a` in the cycle before: lane `l` of the row is lane `l - 1` of `a`, and lane 0
-    /// of a block is the last cycle of the block before (carried by [`Values::finish_block`]). The
+    /// of a block is the last cycle of the block before (carried by [`crate::Values::finish_block`]). The
     /// first cycle of a run has no cycle before it and reads its own value, so a toggle
     /// `x ^ prev(x)` is 0 there.
     ///
