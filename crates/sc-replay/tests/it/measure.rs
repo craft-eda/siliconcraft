@@ -10,7 +10,8 @@
 //! `cargo nextest run --release -p sc-replay --run-ignored only --no-capture measure_replay`.
 //! `measure_replay_generated` does the same on a generated netlist of `SC_REPLAY_CELLS` cells
 //! (default 1000000) on `SC_REPLAY_INPUTS` inputs (default 1000) over `SC_REPLAY_CYCLES` cycles
-//! (default 4096).
+//! (default 4096). `SC_REPLAY_COUNTS=0` leaves out the counts of the cells, `SC_REPLAY_MEMORY_MB`
+//! sets the memory limit of the replay.
 #![allow(
     clippy::unwrap_used,
     clippy::disallowed_methods,
@@ -179,6 +180,7 @@ fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads
             .iter()
             .map(|&(f, b)| (to_u32(f), to_u32(b)))
             .collect(),
+        no_counts: std::env::var("SC_REPLAY_COUNTS").is_ok_and(|v| v == "0"),
     };
     let plan = phase("plan", threads, || {
         sc_replay::Plan::new(&nl, clock, &matches).unwrap()
@@ -188,6 +190,11 @@ fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads
         .map(|v| v.parse().unwrap());
     let mut p = Params::new(scope, clock);
     p.words = words;
+    p.counts = std::env::var("SC_REPLAY_COUNTS").map_or(true, |v| v != "0");
+    p.memory = std::env::var("SC_REPLAY_MEMORY_MB")
+        .map_or(sc_replay::run::DEFAULT_MEMORY, |v| {
+            v.parse::<usize>().unwrap() << 20
+        });
     let r = phase("replay", threads, || replay(&nl, wave, &p).unwrap());
     println!(
         "RESULT threads {threads}: nets {}, nodes {}, levels {}, cycles {}, words {}, bound {} MiB, simulated {:.3}",

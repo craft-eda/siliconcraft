@@ -52,6 +52,13 @@ pub struct ReplayParams {
     /// a replay that does not fit at one word fails. Default 1024.
     #[serde(default)]
     pub memory_mb: Option<u64>,
+    /// Count the cycles each leakage state held and the edges each internal power group applied
+    /// to, for the cells whose pins the replay knows (default true). The counts are stored with
+    /// the activity and `power.report` takes the leakage and internal power of those parts from
+    /// them. Their nodes are most of the graph (about 70 per cell), so `false` gives a replay of
+    /// the nets alone, which is smaller and faster.
+    #[serde(default)]
+    pub cell_counts: Option<bool>,
 }
 
 /// A class with its count and first names.
@@ -471,7 +478,8 @@ impl Command<Ctx> for ReplayCmd {
             "Reads a VCD or FST file of an RTL simulation, pairs the ports and flops of the top module with the bits of the trace under `scope`, and evaluates the combinational logic of the netlist for every cycle with zero delay. The result is, for every net whose value the trace determines, the exact number of toggles and the exact time at 1; `power.report` then reports switching power from the toggles, and takes the nets the replay cannot determine (the clock network, the outputs of flops the trace has no register for, and what they reach) through the probabilistic propagation from the simulated nets.\n\n\
             `clock` is a one-bit signal directly in `scope` and the name of the clock port of the top module. A cycle is a rising edge of the clock in the window `[begin, end]` (ticks of the file); the value of a port or register in a cycle is the value it had just before the edge. A net toggles when its value in a cycle differs from the value in the cycle before; the first cycle is no toggle, a hazard inside a cycle is none (zero delay). The duration is the cycles times the mean period of the clock.\n\n\
             Ports are paired by name and bit with the signals of the scope. Flops are paired by the register name rule (`<register>_reg[bit]` of the netlist against the RTL register `register[bit]`) and, for an array register that the trace holds as one packed vector, by the layout of a packed array (element `e`, bit `b` of elements of `W` bits is bit `e * W + b`; the outer range is assumed to descend, `RPL0001`). Every flop, other sequential cell, trace bit, port bit and net ends in exactly one class with a count and its first names. A net is simulated when its value is known in every cycle: a port or a matched flop of the trace, a combinational cell whose inputs are all simulated, a constant. Other nets are classes: `clock` (the nets the clock port reaches through combinational cells and clock gates), `other_clock` (nets that reach a clock pin and are not driven from the sampling clock), `unmatched_port`, `unmatched_register`, `other_sequential`, `open_input`, `propagated` (reads a net that is not simulated), `loop`, `no_function`, `three_state`, `undriven` and `multi_driver`. The shares of simulated, clock and other nets are in the output.\n\n\
-            The result is stored as the activity annotation of the design with the kind `replay`; a design holds one annotation, so a later `io.read_saif`, `io.read_waveform` or `power.replay` replaces it and says so (`PWR0098`). A failed run stores nothing. The netlist must be flat (`RPL0004`). X, Z and unknown samples take the value of the cycle before (`RPL0010`). `clock` must be an input port of the top module (`RPL0014`). Every non-empty class has its own code with the count and the first names. `min_simulated_share` fails a replay that simulates a smaller share of the nets (`RPL0019`); `memory_mb` bounds the memory and lowers the words per net of a block (`RPL0009` when one word does not fit).",
+            The result is stored as the activity annotation of the design with the kind `replay`; a design holds one annotation, so a later `io.read_saif`, `io.read_waveform` or `power.replay` replaces it and says so (`PWR0098`). A failed run stores nothing. The netlist must be flat (`RPL0004`). X, Z and unknown samples take the value of the cycle before (`RPL0010`). `clock` must be an input port of the top module (`RPL0014`). Every non-empty class has its own code with the count and the first names. `min_simulated_share` fails a replay that simulates a smaller share of the nets (`RPL0019`); `memory_mb` bounds the memory and lowers the words per net of a block (`RPL0009` when one word does not fit).\n\n\
+            With `cell_counts` (default true) the replay also counts, for each instance of a cell with power data, the cycles each leakage state held and the edges each internal power group applied to, as the output pin of the group changes and its related pin caused it (`RPL0055` counts the changes where more than one related pin changed and the rule of the cause chose, `RPL0056` the changes no group applies to). The counts are stored with the annotation, and `power.report` takes the leakage and internal power of the counted parts from them. A part that reads a pin or state the replay does not know is in a class (`RPL0050` to `RPL0054`) and takes the probability model. The nodes of the counts are most of the graph, so `cell_counts = false` gives a replay of the nets alone.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -554,6 +562,7 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
                 mb.saturating_mul(1 << 20)
             });
         params.memory = usize::try_from(limit).unwrap_or(usize::MAX);
+        params.counts = p.cell_counts.unwrap_or(true);
         let r = sc_replay::replay(&nl, &wave, &params)?;
         for n in wave.diagnostics() {
             ctx.env.emit(n.clone());

@@ -2,6 +2,7 @@
 
 mod classes;
 mod common;
+mod counts;
 mod mapping;
 mod measure;
 mod parallel;

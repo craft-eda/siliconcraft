@@ -78,6 +78,9 @@ pub struct Params<'a> {
     pub words: Option<usize>,
     /// The bytes the whole replay may take ([`memory_bound`]).
     pub memory: usize,
+    /// Count the leakage states and internal power groups of the cells (default true): the
+    /// graph then holds their nodes, which are most of it.
+    pub counts: bool,
     /// The bits of a sampler chunk; 0 is the sampler's default. A small value cuts a small trace
     /// into several chunks, for tests.
     pub chunk_bits: usize,
@@ -94,6 +97,7 @@ impl<'a> Params<'a> {
             end: None,
             words: None,
             memory: DEFAULT_MEMORY,
+            counts: true,
             chunk_bits: 0,
         }
     }
@@ -568,6 +572,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
             .iter()
             .map(|&(f, b)| (to_u32(f), to_u32(b)))
             .collect(),
+        no_counts: !p.counts,
     };
     let plan = Plan::new(nl, p.clock, &matches)?;
     if plan.inputs.is_empty() {

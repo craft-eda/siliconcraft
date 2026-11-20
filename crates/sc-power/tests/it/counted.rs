@@ -342,3 +342,53 @@ fn an_inout_pin_and_a_condition_that_is_too_large_are_skipped_with_a_reason() {
         cp.skipped
     );
 }
+
+#[test]
+fn the_cause_is_the_first_changed_pin_whose_change_alone_changes_the_output() {
+    // X = (A1 and A2) or B1. A1 falls and B1 rises together while A2 is 0: A1 comes first but
+    // its change alone changes nothing (A2 is 0), B1's does, so B1 is the cause.
+    let mut m = master("sky130_fd_sc_hd__a21o_1");
+    let (a1, a2, b1, x) = (pin(&m, "A1"), pin(&m, "A2"), pin(&m, "B1"), pin(&m, "X"));
+    m.pins[usize::from(x)].internal = vec![group(&[a1], None), group(&[b1], None)];
+    let cp = cell_parts(&m);
+    let a1_seq = [true, false, false];
+    let a2_seq = [false; 3];
+    let b1_seq = [false, true, true];
+    let c = counts(
+        part(&cp, PartKind::Pin(x)),
+        &[(a1, &a1_seq), (a2, &a2_seq), (b1, &b1_seq)],
+        3,
+    );
+    assert_eq!(count(&c, ev(1, Some(b1), true)), 1);
+    assert_eq!(count(&c, ev(0, Some(a1), true)), 0);
+    assert_eq!(count(&c, Item::Multi), 1);
+    // When no changed pin alone changes the output, the first changed one is the cause:
+    // A1 and A2 fall together, B1 stays 0 (X falls, and neither alone changes it at the new values).
+    let a1_seq = [true, false];
+    let a2_seq = [true, false];
+    let b1_seq = [false, false];
+    let c = counts(
+        part(&cp, PartKind::Pin(x)),
+        &[(a1, &a1_seq), (a2, &a2_seq), (b1, &b1_seq)],
+        2,
+    );
+    assert_eq!(count(&c, ev(0, Some(a1), false)), 1);
+}
+
+#[test]
+#[ignore = "prints the size of the parts of some cells"]
+fn size_of_parts() {
+    for cell in [
+        "nand2_1", "mux2_1", "a21oi_1", "xor2_1", "dfxtp_1", "and2_1", "buf_1", "o21ai_1", "a22o_1", "inv_1",
+    ] {
+        let m = master(&format!("sky130_fd_sc_hd__{cell}"));
+        let cp = cell_parts(&m);
+        let total: usize = cp.parts.iter().map(|p| p.dag.ops.len()).sum();
+        let by: Vec<String> = cp
+            .parts
+            .iter()
+            .map(|p| format!("{:?}:{}ops/{}outs", p.kind, p.dag.ops.len(), p.dag.outs.len()))
+            .collect();
+        println!("{cell}: {total} ops; {}", by.join(" "));
+    }
+}

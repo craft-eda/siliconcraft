@@ -147,7 +147,8 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
     "nets": 11,
     "stale": 0,
     "netlist_changed": false,
-    "overridden": 0
+    "overridden": 0,
+    "counted_instances": 0
   },
   "scenarios": [
     {
@@ -158,35 +159,45 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "registers",
           "leakage_nw": 0.0337545,
           "internal_nw": 171742.9522195133,
           "switching_nw": 7254.360000000001,
-          "total_nw": 178997.34597401333
+          "total_nw": 178997.34597401333,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "combinational",
           "leakage_nw": 0.04540215795000001,
           "internal_nw": 6443.6884293448375,
           "switching_nw": 4707.72,
-          "total_nw": 11151.453831502788
+          "total_nw": 11151.453831502788,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "macros",
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "I/O",
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         }
       ],
       "total": {
@@ -252,7 +263,7 @@ command = "power.replay"
 params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = "clk" }
 ```
 
-Ports are paired with the signals of the scope by name, flops with the registers of the RTL by the register name (`q_reg[3]` of the netlist is `q[3]`). The report counts every flop, trace bit and net in a class with its first names, and gives the shares of nets that are simulated, in the clock network and left to propagation. A low simulated share means the scope or the names are wrong: give `min_simulated_share` to fail such a replay, and `memory_mb` to bound the memory of a large design. `power.report` uses the replayed nets with the source `simulated`, and the nets the replay cannot determine take propagation from them. A design holds one activity annotation, so a later read of a SAIF file or a waveform replaces the replay, and the note says so. See the [design page](/design/power/power-analysis/) for the rules and the check against a gate-level simulation, and the [command reference](/reference/commands/power-replay/) for the parameters.
+Ports are paired with the signals of the scope by name, flops with the registers of the RTL by the register name (`q_reg[3]` of the netlist is `q[3]`). The report counts every flop, trace bit and net in a class with its first names, and gives the shares of nets that are simulated, in the clock network and left to propagation. A low simulated share means the scope or the names are wrong: give `min_simulated_share` to fail such a replay, and `memory_mb` to bound the memory of a large design. `power.report` uses the replayed nets with the source `simulated`, and the nets the replay cannot determine take propagation from them. The replay also counts, for every cell whose pins it knows, the cycles each leakage state held and the edges each internal power group applied to. `power.report` takes the leakage and the internal power of those cells from the counts. It shows per group how much of each came from counts (`leakage_counted_nw`, `internal_counted_nw`). Cells it cannot count keep the probability model, such as flops with no register in the trace or a gated clock pin, and `power.replay` lists them by class. Give `cell_counts = false` for a replay of the nets alone, which is smaller and faster. A design holds one activity annotation, so a later read of a SAIF file or a waveform replaces the replay, and the note says so. See the [design page](/design/power/power-analysis/) for the rules and the check against a gate-level simulation, and the [command reference](/reference/commands/power-replay/) for the parameters.
 </GuideSection>
 
 ## Uniform activity
@@ -324,35 +335,45 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "registers",
           "leakage_nw": 0.0337545,
           "internal_nw": 164639.15315090466,
           "switching_nw": 1450.8720000000003,
-          "total_nw": 166090.05890540467
+          "total_nw": 166090.05890540467,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "combinational",
           "leakage_nw": 0.04332496640000001,
           "internal_nw": 1526.691070452896,
           "switching_nw": 1128.816,
-          "total_nw": 2655.550395419296
+          "total_nw": 2655.550395419296,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "macros",
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "I/O",
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         }
       ],
       "total": {
@@ -412,35 +433,45 @@ note[PWR0027]: 7 uses of the slew of a clock pin with no propagated clock (an id
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "registers",
           "leakage_nw": 0.0337545,
           "internal_nw": 169524.22253810434,
           "switching_nw": 5634.360000000001,
-          "total_nw": 175158.61629260436
+          "total_nw": 175158.61629260436,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "combinational",
           "leakage_nw": 0.04540215795000001,
           "internal_nw": 5339.1542262554485,
           "switching_nw": 3698.6220000000003,
-          "total_nw": 9037.8216284134
+          "total_nw": 9037.8216284134,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "macros",
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         },
         {
           "group": "I/O",
           "leakage_nw": 0.0,
           "internal_nw": 0.0,
           "switching_nw": 0.0,
-          "total_nw": 0.0
+          "total_nw": 0.0,
+          "leakage_counted_nw": 0.0,
+          "internal_counted_nw": 0.0
         }
       ],
       "total": {

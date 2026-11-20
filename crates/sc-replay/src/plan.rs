@@ -300,7 +300,7 @@ fn pin_vars(f: &Function) -> impl Iterator<Item = u16> + '_ {
     })
 }
 
-fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId) -> CellFn {
+fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId, counts: bool) -> CellFn {
     let m = libs.master(lc);
     let kind = match m.seq.as_ref() {
         None => Kind::Comb,
@@ -388,7 +388,11 @@ fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId) -> CellFn {
         gate_clock,
         clk,
         buffer,
-        parts: cell_parts(m),
+        parts: if counts {
+            cell_parts(m)
+        } else {
+            CellParts::default()
+        },
     }
 }
 
@@ -399,6 +403,8 @@ pub struct Matches {
     pub flops: Vec<(u32, u32)>,
     /// Matched ports: the position in [`Netlist::ports`] and the trace bit.
     pub ports: Vec<(u32, u32)>,
+    /// Make no counts of the cells (the graph holds the nets only).
+    pub no_counts: bool,
 }
 
 /// The counted parts of the cells: where their counts are in the graph, and the parts that are
@@ -569,7 +575,11 @@ impl Plan {
         let n_inst = nl.insts.len();
         let clock_nets = nl.clock_nets(clock)?;
         let cells: Vec<CellFn> = map_range(nl.libs.cell_count() as usize, |i| {
-            cell_fn(nl.libs, LibCellId::new(u32::try_from(i).unwrap_or(0)))
+            cell_fn(
+                nl.libs,
+                LibCellId::new(u32::try_from(i).unwrap_or(0)),
+                !matches.no_counts,
+            )
         });
         let cell = |k: usize| &cells[nl.insts[k].lc.index()];
         let k32 = |k: usize| u32::try_from(k).unwrap_or(NONE);
