@@ -102,10 +102,15 @@ fn mutated_seeds_never_panic_and_cut_reads_agree() {
 
 #[test]
 fn mutated_fst_seeds_never_panic_and_the_threads_agree() {
-    let seeds: Vec<Vec<u8>> = ["sim.fst", "dump.fst"]
+    let mut seeds: Vec<Vec<u8>> = ["sim.fst", "dump.fst"]
         .iter()
         .map(|n| std::fs::read(data(n)).unwrap())
         .collect();
+    // A file of several data sections, with a dump off across a boundary.
+    let mut t = crate::fst_build::generated(&[1, 1, 2, 1], 30, 4, 3);
+    let s = t.sections[2].start;
+    t.dumps = vec![(20, false), (s, true)];
+    seeds.push(t.fst());
     let mut rng = Lcg(0xf57);
     let mut opened = 0;
     let rounds: usize = std::env::var("SC_WAVE_FUZZ_ROUNDS")

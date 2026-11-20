@@ -2,14 +2,14 @@
 
 use crate::{ActivityOptions, Edge, SampleOptions, VarKind, Wave};
 
-/// The pools of 1 to 4 threads, built once: the reads run in them to show that the result does
-/// not depend on the threads.
-fn pools() -> Option<&'static [rayon::ThreadPool; 4]> {
-    static POOLS: std::sync::OnceLock<Option<[rayon::ThreadPool; 4]>> = std::sync::OnceLock::new();
+/// The pools of 1, 2, 3, 4, 8 and 28 threads, built once: the reads run in them to show that the
+/// result does not depend on the threads.
+fn pools() -> Option<&'static [rayon::ThreadPool; 6]> {
+    static POOLS: std::sync::OnceLock<Option<[rayon::ThreadPool; 6]>> = std::sync::OnceLock::new();
     POOLS
         .get_or_init(|| {
             let make = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().ok();
-            Some([make(1)?, make(2)?, make(3)?, make(4)?])
+            Some([make(1)?, make(2)?, make(3)?, make(4)?, make(8)?, make(28)?])
         })
         .as_ref()
 }
@@ -128,7 +128,7 @@ pub fn vcd(data: &[u8]) {
 }
 
 /// Reads `data` as an FST from memory. When the header reads, it takes the activity of every bit
-/// and samples the first one bit variable, in pools of one and of four threads, and requires
+/// and samples the first one bit variable, in pools of 1, 2, 3, 4, 8 and 28 threads, with units of every size, and requires
 /// the same result or the same error, with the same diagnostics, from both, and does the same
 /// for the sampling. Nothing may panic or allocate by a
 /// number of the file.
@@ -161,12 +161,28 @@ pub fn fst(data: &[u8]) {
         return;
     };
     let a = pools[0].install(|| w.activity(&all, &ActivityOptions::default()));
-    let b = pools[3].install(|| w.activity(&all, &ActivityOptions::default()));
-    assert_eq!(
-        activity_key(&a),
-        activity_key(&b),
-        "reads at one and at four threads"
-    );
+    // Every pool gives the same result, and so do units of a few signals when the read is
+    // good (the message of an error names the signals of its unit).
+    for (i, range_bytes) in [(1usize, 0usize), (2, 1), (3, 17), (4, 0), (5, 3)] {
+        let o = ActivityOptions {
+            range_bytes,
+            ..ActivityOptions::default()
+        };
+        let same = pools[0].install(|| w.activity(&all, &o));
+        let b = pools[i].install(|| w.activity(&all, &o));
+        assert_eq!(
+            activity_key(&same),
+            activity_key(&b),
+            "reads at one thread and in pool {i}, units of {range_bytes}"
+        );
+        if a.is_ok() {
+            assert_eq!(
+                activity_key(&a),
+                activity_key(&b),
+                "units of {range_bytes} in pool {i}"
+            );
+        }
+    }
     if let Some(clock) = (0..w.vars().len())
         .find(|&v| w.vars()[v].kind() == VarKind::Bits && w.vars()[v].width() == 1)
     {
@@ -179,7 +195,14 @@ pub fn fst(data: &[u8]) {
             chunk_bits: 3,
         };
         let a = pools[0].install(|| sample_key(&w, &all, &o));
-        let b = pools[3].install(|| sample_key(&w, &all, &o));
-        assert_eq!(a, b, "sampling at one and at four threads");
+        for i in [1usize, 2, 3, 4, 5] {
+            let b = pools[i].install(|| sample_key(&w, &all, &o));
+            assert_eq!(a, b, "sampling at one thread and in pool {i}");
+        }
+        // The chunks read their chains themselves when the changes do not fit the budget.
+        crate::sample::set_event_budget(0);
+        let c = pools[4].install(|| sample_key(&w, &all, &o));
+        crate::sample::set_event_budget(1 << 30);
+        assert_eq!(a, c, "sampling with the chains read by the chunks");
     }
 }

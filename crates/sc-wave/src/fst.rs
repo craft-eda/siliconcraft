@@ -8,18 +8,17 @@
 
 use std::sync::Arc;
 
-use fst_reader::{FstFilter, FstHierarchyEntry, FstMeta, FstSignalValue, FstVarKind, ReaderError};
+use fst_reader::{FstHierarchyEntry, FstMeta, FstVarKind, ReaderError};
 use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
-    WAV0101, WAV0103, WAV0104, WAV0107, WAV0123, WAV0130, WAV0142, WAV0146, WAV0147, WAV0148,
-    WAV0149, WAV0151,
+    WAV0101, WAV0103, WAV0104, WAV0107, WAV0130, WAV0142, WAV0146, WAV0147, WAV0148, WAV0149,
+    WAV0151,
 };
 use crate::names::split_index;
-use crate::stream::{Ev, Flow, PassOut};
 use crate::vcd::Source;
 use crate::vcd::header::{MAX_SCOPE_DEPTH, MAX_TOTAL_BITS, MAX_VAR_WIDTH};
-use crate::wave::{ROOT, ScopeInfo, Timescale, Var, VarKind, Wave};
+use crate::wave::{ROOT, ScopeInfo, Timescale, Var, VarKind};
 
 /// What the header and the hierarchy of an FST give.
 pub(crate) struct Opened {
@@ -50,7 +49,7 @@ pub(crate) fn error(e: &ReaderError, stage: Stage, name: &str) -> Diagnostic {
     Diagnostic::new(code, format!("{e} in {name}"))
 }
 
-fn open_error(name: &str, e: &std::io::Error) -> Diagnostic {
+pub(crate) fn open_error(name: &str, e: &std::io::Error) -> Diagnostic {
     Diagnostic::new(WAV0101, format!("cannot open {name}: {e}"))
 }
 
@@ -201,149 +200,6 @@ pub(crate) fn open(src: &Source) -> Result<Opened, Diagnostic> {
         timescale,
         notes,
     })
-}
-
-/// Why the callback of a pass stopped it.
-enum Halt {
-    Stop,
-    Kind,
-    Char(u8),
-}
-
-impl Wave {
-    /// A pass over an FST. See [`Wave::pass`]; the dump events are the blackouts of the file.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass: the callback, the blackouts and the errors"
-    )]
-    pub(crate) fn fst_pass(
-        &self,
-        signals: &[u32],
-        mut f: impl FnMut(u64, Ev<'_>) -> Flow,
-    ) -> Result<PassOut, Diagnostic> {
-        let meta = self.fst_meta();
-        let first = self.signal_name(signals[0]);
-        let mut by_signal: Vec<(u32, u32)> = signals
-            .iter()
-            .enumerate()
-            .map(|(i, &s)| (s, u32::try_from(i).unwrap_or(u32::MAX)))
-            .collect();
-        by_signal.sort_unstable();
-        by_signal.dedup_by_key(|p| p.0);
-        let include: Vec<u32> = by_signal.iter().map(|p| p.0).collect();
-        let name = self.src.name();
-        let mut input = self.src.open_seek().map_err(|e| open_error(&name, &e))?;
-        let blackouts = meta.blackouts();
-        let mut next = 0usize;
-        let mut out = PassOut::default();
-        let mut scratch: Vec<u8> = Vec::new();
-        let mut stopped = false;
-        let result = meta.read_signals(
-            &mut input,
-            &FstFilter {
-                end: None,
-                include: &include,
-            },
-            |t, sig, value| {
-                // The dump events before this change: a dump on comes before the changes of
-                // its time, a dump off after them.
-                while let Some(b) = blackouts.get(next)
-                    && (b.time < t || (b.time == t && b.active))
-                {
-                    next += 1;
-                    let ev = if b.active { Ev::On } else { Ev::Off };
-                    if matches!(f(b.time, ev), Flow::Stop) {
-                        stopped = true;
-                        return Err(Halt::Stop);
-                    }
-                }
-                let at = match by_signal.binary_search_by_key(&sig, |p| p.0) {
-                    Ok(i) => by_signal[i].1 as usize,
-                    Err(_) => return Ok(()),
-                };
-                let FstSignalValue::String(chars) = value else {
-                    return Err(Halt::Kind);
-                };
-                // The X that a writer dumps for every variable when it turns the dump off is
-                // the listing of that command, as in a VCD: it is not read. A blackout of the
-                // file at the time of the change is the mark of it.
-                if chars.iter().all(|&c| c == b'x' || c == b'X')
-                    && blackouts
-                        .get(next)
-                        .is_some_and(|b| b.time == t && !b.active)
-                {
-                    return Ok(());
-                }
-                scratch.clear();
-                for &c in chars.iter().rev() {
-                    scratch.push(match c {
-                        b'0' => 0,
-                        b'1' => 1,
-                        b'x' | b'X' => 2,
-                        b'z' | b'Z' => 3,
-                        b'h' | b'u' | b'w' | b'l' | b'-' | b'?' | b'H' | b'U' | b'W' | b'L' => {
-                            out.other += 1;
-                            out.first_other =
-                                Some(out.first_other.map_or(sig, |x: u32| x.min(sig)));
-                            2
-                        }
-                        other => return Err(Halt::Char(other)),
-                    });
-                }
-                match f(
-                    t,
-                    Ev::Change {
-                        slot: at,
-                        states: &scratch,
-                    },
-                ) {
-                    Flow::Continue => Ok(()),
-                    Flow::Stop => {
-                        stopped = true;
-                        Err(Halt::Stop)
-                    }
-                }
-            },
-        );
-        match result {
-            Ok(()) | Err(fst_reader::ReadSignalsError::Callback(Halt::Stop)) => {}
-            Err(fst_reader::ReadSignalsError::Callback(Halt::Kind)) => {
-                return Err(Diagnostic::new(
-                    WAV0123,
-                    format!("a value of the wrong kind in {name}"),
-                ));
-            }
-            Err(fst_reader::ReadSignalsError::Callback(Halt::Char(c))) => {
-                return Err(Diagnostic::new(
-                    WAV0104,
-                    format!(
-                        "the value character {:?} is none of 0 1 x z h u w l - in {name} while reading {} signals, the first is {first}",
-                        c as char,
-                        signals.len()
-                    ),
-                ));
-            }
-            Err(fst_reader::ReadSignalsError::Read(e)) => {
-                let mut d = error(&e, Stage::Values, &name);
-                d.message = format!(
-                    "{}; while reading {} signals, the first is {first}",
-                    d.message,
-                    signals.len()
-                );
-                return Err(d);
-            }
-        }
-        // The dump events after the last change.
-        if !stopped {
-            for b in &blackouts[next..] {
-                let ev = if b.active { Ev::On } else { Ev::Off };
-                if matches!(f(b.time, ev), Flow::Stop) {
-                    break;
-                }
-            }
-        }
-        Ok(out)
-    }
 }
 
 #[cfg(test)]

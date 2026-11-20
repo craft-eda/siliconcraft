@@ -55,10 +55,12 @@
 //! number, is over [`RANGE_BUDGET`]. So the peak is the
 //! accumulator, the result (64 bytes per selected bit, built after the ranges), the table of the
 //! identifier codes, and at most `RANGE_BUDGET` plus one read window of 1 MiB per range in
-//! flight; nothing grows with the length of the trace. An FST is read in chunks of bits, one
-//! pass per chunk, in parallel, each pass reading only the data of its signals (see `stream`
-//! and `fst`); a chunk holds one cell per bit and the sections of its signals. The chunks do not
-//! depend on the threads, so the errors of an FST read and their order do not either.
+//! flight; nothing grows with the length of the trace. An FST is read by unit: a run of signals in
+//! one section, cut by the packed bytes of its chains and by its bits (a function of the file
+//! and the selection, never of the threads); a window of sections is read together, and the
+//! units of a section are joined into the accumulator in the order of the sections (see
+//! `fst_read`), so the errors of an FST read and their order do not depend on the threads
+//! either.
 //!
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
@@ -67,7 +69,7 @@ use crate::acc::Cell;
 use crate::codes::{
     WAV0111, WAV0113, WAV0114, WAV0115, WAV0116, WAV0118, WAV0119, WAV0139, WAV0142,
 };
-use crate::stream::{Ev, Flow, State, undeclared_note};
+use crate::stream::{Flow, State, undeclared_note};
 use crate::vcd::body::{self, ScanInfo, Sink};
 use crate::wave::{VarKind, Wave, errors_of, find_stamp_line};
 
@@ -166,29 +168,8 @@ impl Activity {
     }
 }
 
-/// Cuts the sorted unique signals into chunks of `CHUNK_BITS` bits, between signals. The chunks
-/// are a function of the signals only, never of the threads.
-fn split_chunks(uniq: &[(u32, u32)]) -> Vec<&[(u32, u32)]> {
-    let target = CHUNK_BITS;
-    let mut chunks = Vec::new();
-    let mut from = 0;
-    let mut bits = 0usize;
-    for (i, &(_, w)) in uniq.iter().enumerate() {
-        bits += w as usize;
-        if bits >= target {
-            chunks.push(&uniq[from..=i]);
-            from = i + 1;
-            bits = 0;
-        }
-    }
-    if from < uniq.len() {
-        chunks.push(&uniq[from..]);
-    }
-    chunks
-}
-
 /// `n` cells that start at `begin` (`first`) or as a range, or `WAV0142`.
-fn cells(n: usize, first: bool, begin: u64) -> Result<Vec<Cell>, Diagnostic> {
+pub(crate) fn cells(n: usize, first: bool, begin: u64) -> Result<Vec<Cell>, Diagnostic> {
     let mut v: Vec<Cell> = Vec::new();
     v.try_reserve_exact(n).map_err(|_| {
         Diagnostic::new(
@@ -215,23 +196,37 @@ type Expanded = (Vec<VarSpan>, Vec<BitActivity>, Option<Diagnostic>);
 
 /// The bits of a read: cells that wait for the end of the window (a VCD), or bits that are
 /// finished (an FST, whose window end is known before the read).
-enum Done {
+pub(crate) enum Done {
     Cells(Vec<Cell>),
     Bits(Vec<BitActivity>),
 }
 
 /// What the read of the values gives, for a VCD or an FST.
-struct Run {
+pub(crate) struct Run {
     /// The state of every bit of the unique signals, in order.
-    cells: Done,
+    pub(crate) cells: Done,
     /// The last time seen.
-    seen: u64,
+    pub(crate) seen: u64,
     /// Values of the other states of a nine state signal (FST), and the first signal.
-    other: u64,
-    first_other: Option<u32>,
+    pub(crate) other: u64,
+    pub(crate) first_other: Option<u32>,
     notes: Vec<Diagnostic>,
     /// `$dumpoff` and `$dumpon` commands (VCD).
     dumps: Vec<(bool, u64)>,
+}
+
+impl Run {
+    /// A read of an FST that has seen nothing yet; `dumps` are the dump events of the file.
+    pub(crate) fn new(dumps: Vec<(bool, u64)>) -> Self {
+        Self {
+            cells: Done::Bits(Vec::new()),
+            seen: 0,
+            other: 0,
+            first_other: None,
+            notes: Vec::new(),
+            dumps,
+        }
+    }
 }
 
 /// The cells of the signals a range touched.
@@ -531,7 +526,13 @@ impl Wave {
                 // The end of the file is in the header, and no change is after it (the
                 // reader checks the time table of every section against it).
                 let (end, _) = self.resolve_end(begin, opts.end, 0);
-                self.fst_run(&uniq, begin, opts, end)?
+                self.fst_run(
+                    &uniq,
+                    begin,
+                    opts.end,
+                    end,
+                    (opts.range_bytes > 0).then_some(opts.range_bytes),
+                )?
             }
         };
         diagnostics.extend(run.notes);
@@ -782,68 +783,6 @@ impl Wave {
         Ok(ranges)
     }
 
-    /// The read of an FST in chunks of bits.
-    fn fst_run(
-        &self,
-        uniq: &[(u32, u32)],
-        begin: u64,
-        opts: &ActivityOptions,
-        end: u64,
-    ) -> Result<Run, Diagnostic> {
-        let chunks = split_chunks(uniq);
-        let results: Vec<Result<ChunkOut, Diagnostic>> = chunks
-            .par_iter()
-            .map(|chunk| self.run_chunk(chunk, begin, opts.end, end))
-            .collect();
-        let mut ok = Vec::with_capacity(results.len());
-        let mut errors: Vec<Diagnostic> = Vec::new();
-        for o in results {
-            match o {
-                Ok(c) => ok.push(c),
-                Err(e) => errors.push(e),
-            }
-        }
-        if !errors.is_empty() {
-            let first = errors.remove(0);
-            return Err(if errors.is_empty() {
-                first
-            } else {
-                first.with_related(&errors)
-            });
-        }
-        let mut bits: Vec<BitActivity> = Vec::new();
-        bits.try_reserve_exact(uniq.iter().map(|&(_, w)| w as usize).sum())
-            .map_err(|_| {
-                Diagnostic::new(
-                    WAV0142,
-                    "the memory for the bits of the read is not available".to_owned(),
-                )
-            })?;
-        let mut run = Run {
-            cells: Done::Bits(Vec::new()),
-            seen: ok.iter().map(|c| c.max_time).max().unwrap_or(0),
-            other: 0,
-            first_other: None,
-            notes: Vec::new(),
-            dumps: self
-                .fst_meta()
-                .blackouts()
-                .iter()
-                .map(|b| (!b.active, b.time))
-                .collect(),
-        };
-        for c in ok {
-            run.other += c.other;
-            run.first_other = match (run.first_other, c.first_other) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            bits.extend(c.acc);
-        }
-        run.cells = Done::Bits(bits);
-        Ok(run)
-    }
-
     /// The end of the window and the note about it, if any. The end of the file is the one
     /// found on opening, or the last time stamp `seen` when there was none; a read that
     /// stopped early saw nothing after the window. A window end is kept when the end of the
@@ -938,62 +877,6 @@ impl Wave {
         });
         Ok((spans, out_bits, note))
     }
-
-    /// One pass over an FST for `chunk`, a list of unique signals with their widths, sorted.
-    fn run_chunk(
-        &self,
-        chunk: &[(u32, u32)],
-        begin: u64,
-        stop_after: Option<u64>,
-        end: u64,
-    ) -> Result<ChunkOut, Diagnostic> {
-        let signals: Vec<u32> = chunk.iter().map(|&(s, _)| s).collect();
-        let mut offs: Vec<usize> = Vec::with_capacity(chunk.len());
-        let mut n = 0usize;
-        for &(_, w) in chunk {
-            offs.push(n);
-            n += w as usize;
-        }
-        let mut acc = cells(n, true, begin)?;
-        let mut max_time = 0u64;
-        let out = self.pass(&signals, |t, ev| {
-            if let Some(stop) = stop_after
-                && t > stop
-            {
-                return Flow::Stop;
-            }
-            match ev {
-                Ev::Change { slot, states } => {
-                    max_time = max_time.max(t);
-                    let base = offs[slot];
-                    for (p, &s) in states.iter().take(chunk[slot].1 as usize).enumerate() {
-                        acc[base + p].event(begin, t, State::of(s));
-                    }
-                }
-                Ev::Off => {
-                    for c in &mut acc {
-                        c.off(begin, t);
-                    }
-                }
-                Ev::On => {}
-            }
-            Flow::Continue
-        })?;
-        Ok(ChunkOut {
-            acc: acc.into_iter().map(|c| c.finish(end)).collect(),
-            max_time,
-            other: out.other,
-            first_other: out.first_other,
-        })
-    }
-}
-
-/// What an FST chunk gives back.
-struct ChunkOut {
-    acc: Vec<BitActivity>,
-    max_time: u64,
-    other: u64,
-    first_other: Option<u32>,
 }
 
 /// The note about the periods in which the dump was off inside the window `[begin, end]`: the

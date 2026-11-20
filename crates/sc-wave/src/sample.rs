@@ -18,28 +18,32 @@
 //!
 //! # Order, memory and parallelism
 //!
-//! The file is read once, by one pass over the selected bits and the clock, which is serial: a
-//! VCD is parsed in order, and an FST is decoded in order. The bits are cut into chunks of
-//! whole variables of [`CHUNK_BITS`] bits (a function of the selection, never of the threads).
-//! The pass collects its changes into a batch and gives them to the chunks, which run in
-//! parallel on the pool of the caller, each on its own bits. A batch ends when the clock has
-//! completed a block of cycles, or at [`BATCH_EVENTS`] changes or [`BATCH_BYTES`] bytes of
-//! values. At the end of a batch every chunk has the same block, and the blocks go to
-//! `on_block` from the calling thread, in the order of `first_cycle`, then `first_bit`. The
-//! reorder buffer is therefore one block per chunk: a chunk is never more than one block ahead
-//! of another, because every batch ends where the clock completes a block.
+//! The bits are cut into chunks of whole variables of [`CHUNK_BITS`] bits (a function of the
+//! selection, never of the threads), and the blocks go to `on_block` from the calling thread in
+//! the order of `first_cycle`, then `first_bit`.
+//!
+//! A VCD is parsed in order by one pass over the selected bits and the clock. The pass collects
+//! its changes into a batch and gives them to the chunks, which run in parallel on the pool of
+//! the caller, each on its own bits. A batch ends when the clock has completed a block of
+//! cycles, or at [`BATCH_EVENTS`] changes or [`BATCH_BYTES`] bytes of values, so at the end of
+//! a batch every chunk has the same block and the reorder buffer is one block per chunk. The
+//! clock goes to every chunk, so a change of the clock costs one entry per chunk in the batch.
+//! A selection of one chunk has no batch, no routing and no tracker: the pass feeds the chunk
+//! directly.
+//!
+//! An FST is read by section and by chunk, in parallel (see `fst_read`): the chains of a window
+//! of sections are loaded and walked, one task per section and chunk, while the caller gives
+//! the sections before to the chunks. Every chunk reads the clock itself, so there is no batch
+//! and no tracker; a section is given to the chunks in slices of time steps, and after a slice
+//! the blocks that every chunk has go to `on_block`. A chunk is at most one slice ahead of
+//! another, so the reorder buffer is the blocks of one slice per chunk.
 //!
 //! A pass fills the words of a bit with runs: a change of a bit ends the run of its old value,
 //! and the run is written with masks over whole words (`64 * words` cycles per block), so the
 //! work is per change and per word, not per cycle and bit. The memory is, per selected bit,
-//! 13 bytes of state, 8 bytes to find its output bits, the two planes of the block being
-//! filled and the two planes of a block waiting for delivery (`32 * words` bytes), plus the
-//! batch (at most `BATCH_BYTES` plus 16 bytes per change and 8 bytes per change and chunk that
-//! takes it), plus the data of the signals. The clock goes to every chunk, so a change of the
-//! clock costs one entry per chunk in the batch. The serial part is the parse or decode of the
-//! file and the routing of the changes to the chunks; the apply to the bits is the parallel
-//! part. A selection of one chunk has no batch, no routing and no tracker: the pass feeds the
-//! chunk directly, and its blocks go out when they are complete.
+//! 13 bytes of state, 8 bytes to find its output bits, the two planes of the block being filled
+//! and the two planes of a block waiting for delivery (`32 * words` bytes), plus the batch (a
+//! VCD) or the changes of the window (an FST), plus the data of the signals.
 //!
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
@@ -58,6 +62,14 @@ pub const CHUNK_BITS: usize = 1 << 14;
 pub const BATCH_EVENTS: usize = 1 << 14;
 /// The most bytes of values of a batch.
 pub const BATCH_BYTES: usize = 8 << 20;
+
+/// Sets the bytes of changes that a window of an FST read may hold; a chunk that would not fit
+/// is read when its blocks are made. Only the time and the memory change, never the result; the
+/// tests set it to 0 to read every chunk that way.
+#[doc(hidden)]
+pub fn set_event_budget(bytes: usize) {
+    crate::fst_read::EVENT_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Which edge of the clock starts a cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +216,7 @@ fn copy_block(b: &SampleBlock) -> Result<SampleBlock, Diagnostic> {
 }
 
 /// The state of one chunk: its unique bits and its blocks.
-struct Sampler {
+pub(crate) struct Sampler {
     edge: Edge,
     words: usize,
     begin: u64,
@@ -237,9 +249,9 @@ struct Sampler {
     /// The first time of the file: a first value of the clock there is the initial level.
     first_time: u64,
     /// The blocks that are complete and not delivered.
-    out: std::collections::VecDeque<SampleBlock>,
+    pub(crate) out: std::collections::VecDeque<SampleBlock>,
     /// The memory for a block was not available.
-    failed: Option<Diagnostic>,
+    pub(crate) failed: Option<Diagnostic>,
 }
 
 #[allow(
@@ -323,7 +335,7 @@ impl Sampler {
     }
 
     /// Completes a pending edge that is before `t`.
-    fn advance(&mut self, t: u64) {
+    pub(crate) fn advance(&mut self, t: u64) {
         if self.pending.is_some_and(|tp| t > tp) {
             self.pending = None;
             self.complete();
@@ -340,7 +352,7 @@ impl Sampler {
         clippy::many_single_char_names,
         reason = "time, bit and state of one change"
     )]
-    fn change(&mut self, t: u64, slot: usize, bv: &[u8]) {
+    pub(crate) fn change(&mut self, t: u64, slot: usize, bv: &[u8]) {
         self.advance(t);
         if t != self.step_t {
             self.step.clear();
@@ -420,7 +432,7 @@ impl Sampler {
     }
 
     /// The dump goes off at `t`: every bit and the clock have no value from here on.
-    fn off(&mut self, t: u64) {
+    pub(crate) fn off(&mut self, t: u64) {
         self.advance(t);
         let n = self.cycles_at(t);
         for u in 0..self.cur.len() {
@@ -591,123 +603,132 @@ impl Wave {
         }
         // The clock alone: it finds the cycles and where blocks complete.
         let (mut tracker, _) = self.sampler(&[], 0, opts, words)?;
-        let mut all: Vec<u32> = chunk_signals.iter().flatten().copied().collect();
-        all.sort_unstable();
-        all.dedup();
-        let mut count = vec![0u32; all.len() + 1];
-        for sigs in &chunk_signals {
-            for &s in sigs {
-                if let Ok(i) = all.binary_search(&s) {
-                    count[i + 1] += 1;
-                }
-            }
-        }
-        for i in 0..all.len() {
-            count[i + 1] += count[i];
-        }
-        let mut fill = count.clone();
-        let mut to = vec![(0u32, 0u32); count.last().copied().unwrap_or(0) as usize];
-        for (c, sigs) in chunk_signals.iter().enumerate() {
-            for (slot, &s) in sigs.iter().enumerate() {
-                if let Ok(i) = all.binary_search(&s) {
-                    to[fill[i] as usize] = (c as u32, slot as u32);
-                    fill[i] += 1;
-                }
-            }
-        }
-        let route = Route { start: count, to };
-        let clock_all = all.binary_search(&clock.signal()).unwrap_or(0);
-        let mut batch = Batch {
-            recs: Vec::new(),
-            bytes: Vec::new(),
-            lists: vec![Vec::new(); chunks.len()],
-        };
-        let end = opts.end;
-        let mut failure: Option<Diagnostic> = None;
         // One chunk is the whole selection: no batch, no routing and no tracker, the pass feeds
-        // it directly (its signals are the signals of the pass, in the same order).
-        let direct = chunks.len() == 1;
-        let out = {
-            let chunks = &mut chunks;
-            let batch = &mut batch;
-            let tracker = &mut tracker;
-            let failure = &mut failure;
-            let on_block = &mut on_block;
-            self.pass(&all, |t, ev| {
-                if end.is_some_and(|e| t > e) {
-                    return Flow::Stop;
-                }
-                if direct {
-                    let s = &mut chunks[0];
-                    match ev {
-                        Ev::Change { slot, states } => s.change(t, slot, states),
-                        Ev::Off => s.off(t),
-                        Ev::On => s.advance(t),
+        // it directly (its signals are the signals of the pass, in the same order). An FST is
+        // read by chunk (see `fst_read`), and every chunk reads the clock itself.
+        let end = opts.end;
+        let fst = self.format() == crate::wave::Format::Fst;
+        let direct = chunks.len() == 1 || fst;
+        let out = if fst {
+            self.fst_sample(&mut chunks, &chunk_signals, opts.end, &mut on_block)?
+        } else {
+            let mut all: Vec<u32> = chunk_signals.iter().flatten().copied().collect();
+            all.sort_unstable();
+            all.dedup();
+            let mut count = vec![0u32; all.len() + 1];
+            for sigs in &chunk_signals {
+                for &s in sigs {
+                    if let Ok(i) = all.binary_search(&s) {
+                        count[i + 1] += 1;
                     }
-                    if let Some(e) = s.failed.take() {
-                        *failure = Some(e);
+                }
+            }
+            for i in 0..all.len() {
+                count[i + 1] += count[i];
+            }
+            let mut fill = count.clone();
+            let mut to = vec![(0u32, 0u32); count.last().copied().unwrap_or(0) as usize];
+            for (c, sigs) in chunk_signals.iter().enumerate() {
+                for (slot, &s) in sigs.iter().enumerate() {
+                    if let Ok(i) = all.binary_search(&s) {
+                        to[fill[i] as usize] = (c as u32, slot as u32);
+                        fill[i] += 1;
+                    }
+                }
+            }
+            let route = Route { start: count, to };
+            let clock_all = all.binary_search(&clock.signal()).unwrap_or(0);
+            let mut batch = Batch {
+                recs: Vec::new(),
+                bytes: Vec::new(),
+                lists: vec![Vec::new(); chunks.len()],
+            };
+            let mut failure: Option<Diagnostic> = None;
+            // One chunk is the whole selection: no batch, no routing and no tracker, the pass feeds
+            // it directly (its signals are the signals of the pass, in the same order).
+            let out = {
+                let chunks = &mut chunks;
+                let batch = &mut batch;
+                let tracker = &mut tracker;
+                let failure = &mut failure;
+                let on_block = &mut on_block;
+                self.vcd_pass(&all, |t, ev| {
+                    if end.is_some_and(|e| t > e) {
                         return Flow::Stop;
                     }
-                    deliver(chunks, &mut *on_block);
-                    return Flow::Continue;
-                }
-                let idx = batch.recs.len() as u32;
-                match ev {
-                    Ev::Change { slot, states } => {
-                        let off = batch.bytes.len() as u32;
-                        batch.bytes.extend_from_slice(states);
-                        batch.recs.push(Rec {
-                            t,
-                            kind: RecKind::Change {
-                                off,
-                                len: states.len() as u32,
-                            },
-                        });
-                        for &(c, cslot) in route.of(slot) {
-                            batch.lists[c as usize].push((idx, cslot));
+                    if direct {
+                        let s = &mut chunks[0];
+                        match ev {
+                            Ev::Change { slot, states } => s.change(t, slot, states),
+                            Ev::Off => s.off(t),
+                            Ev::On => s.advance(t),
                         }
-                        if slot == clock_all {
-                            tracker.change(t, 0, states);
-                        } else {
+                        if let Some(e) = s.failed.take() {
+                            *failure = Some(e);
+                            return Flow::Stop;
+                        }
+                        deliver(chunks, &mut *on_block);
+                        return Flow::Continue;
+                    }
+                    let idx = batch.recs.len() as u32;
+                    match ev {
+                        Ev::Change { slot, states } => {
+                            let off = batch.bytes.len() as u32;
+                            batch.bytes.extend_from_slice(states);
+                            batch.recs.push(Rec {
+                                t,
+                                kind: RecKind::Change {
+                                    off,
+                                    len: states.len() as u32,
+                                },
+                            });
+                            for &(c, cslot) in route.of(slot) {
+                                batch.lists[c as usize].push((idx, cslot));
+                            }
+                            if slot == clock_all {
+                                tracker.change(t, 0, states);
+                            } else {
+                                tracker.advance(t);
+                            }
+                        }
+                        Ev::Off => {
+                            batch.recs.push(Rec {
+                                t,
+                                kind: RecKind::Off,
+                            });
+                            for l in &mut batch.lists {
+                                l.push((idx, u32::MAX));
+                            }
+                            tracker.off(t);
+                        }
+                        Ev::On => {
+                            batch.recs.push(Rec {
+                                t,
+                                kind: RecKind::On,
+                            });
+                            for l in &mut batch.lists {
+                                l.push((idx, u32::MAX));
+                            }
                             tracker.advance(t);
                         }
                     }
-                    Ev::Off => {
-                        batch.recs.push(Rec {
-                            t,
-                            kind: RecKind::Off,
-                        });
-                        for l in &mut batch.lists {
-                            l.push((idx, u32::MAX));
-                        }
-                        tracker.off(t);
+                    // A batch ends where the clock completed a block, so the chunks complete
+                    // theirs in the same batch.
+                    let cut = !tracker.out.is_empty() || batch.full();
+                    tracker.out.clear();
+                    if cut && let Err(e) = apply_batch(chunks, batch, &mut *on_block) {
+                        *failure = Some(e);
+                        return Flow::Stop;
                     }
-                    Ev::On => {
-                        batch.recs.push(Rec {
-                            t,
-                            kind: RecKind::On,
-                        });
-                        for l in &mut batch.lists {
-                            l.push((idx, u32::MAX));
-                        }
-                        tracker.advance(t);
-                    }
-                }
-                // A batch ends where the clock completed a block, so the chunks complete
-                // theirs in the same batch.
-                let cut = !tracker.out.is_empty() || batch.full();
-                tracker.out.clear();
-                if cut && let Err(e) = apply_batch(chunks, batch, &mut *on_block) {
-                    *failure = Some(e);
-                    return Flow::Stop;
-                }
-                Flow::Continue
-            })?
+                    Flow::Continue
+                })?
+            };
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            apply_batch(&mut chunks, &mut batch, &mut on_block)?;
+            out
         };
-        if let Some(e) = failure {
-            return Err(e);
-        }
-        apply_batch(&mut chunks, &mut batch, &mut on_block)?;
         // The edge that is pending at the end completes if it is inside the window.
         for s in chunks.iter_mut().chain(std::iter::once(&mut tracker)) {
             s.finish(end);
@@ -955,7 +976,7 @@ fn apply_batch<F: FnMut(&SampleBlock)>(
 }
 
 /// Delivers the blocks that every chunk has, in the order of the cycles, then the bits.
-fn deliver<F: FnMut(&SampleBlock)>(chunks: &mut [Sampler], on_block: &mut F) {
+pub(crate) fn deliver<F: FnMut(&SampleBlock)>(chunks: &mut [Sampler], on_block: &mut F) {
     while chunks.iter().all(|c| !c.out.is_empty()) {
         for c in chunks.iter_mut() {
             if let Some(b) = c.out.pop_front() {

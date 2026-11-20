@@ -8,6 +8,7 @@ pub mod activity;
 pub mod codes;
 mod constructs;
 mod fst;
+mod fst_read;
 pub mod fuzz;
 pub mod names;
 pub mod sample;

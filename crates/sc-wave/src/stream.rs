@@ -10,7 +10,7 @@ use sc_api::diag::Diagnostic;
 
 use crate::codes::WAV0138;
 use crate::vcd::body::{self, Sink};
-use crate::wave::{Format, Wave};
+use crate::wave::Wave;
 
 /// What a callback tells the pass.
 pub(crate) enum Flow {
@@ -46,6 +46,7 @@ impl State {
 }
 
 /// What a pass hands its callback.
+#[derive(Clone, Copy)]
 pub(crate) enum Ev<'a> {
     /// A signal of the pass changed: its position in the list of the pass and one state per
     /// bit.
@@ -115,24 +116,10 @@ impl<F: FnMut(u64, Ev<'_>) -> Flow> Sink for PassSink<'_, F> {
 }
 
 impl Wave {
-    /// Runs one pass over the signals `signals` (indices in the file, each once, any order).
-    /// `f` is called with the time and the event: a change with the position of the signal in
-    /// `signals` and its value, or a change of the dump.
-    pub(crate) fn pass(
-        &self,
-        signals: &[u32],
-        f: impl FnMut(u64, Ev<'_>) -> Flow,
-    ) -> Result<PassOut, Diagnostic> {
-        if signals.is_empty() {
-            return Ok(PassOut::default());
-        }
-        match self.format() {
-            Format::Vcd => self.vcd_pass(signals, f),
-            Format::Fst => self.fst_pass(signals, f),
-        }
-    }
-
-    fn vcd_pass(
+    /// Runs one pass over the signals `signals` of a VCD (indices in the file, each once, any
+    /// order). `f` is called with the time and the event: a change with the position of the
+    /// signal in `signals` and its value, or a change of the dump.
+    pub(crate) fn vcd_pass(
         &self,
         signals: &[u32],
         f: impl FnMut(u64, Ev<'_>) -> Flow,
