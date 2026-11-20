@@ -175,10 +175,15 @@ pub(crate) fn read_zlib_bytes(
     if uncompressed == compressed && allow_uncompressed {
         return Ok(packed);
     }
+    zlib_bytes(&packed, uncompressed)
+}
+
+/// The zlib block `packed` that holds `uncompressed` bytes.
+pub(crate) fn zlib_bytes(packed: &[u8], uncompressed: u64) -> Result<Vec<u8>> {
     let limit = to_usize(uncompressed, "a block")?;
     // The output vector starts at twice the input and doubles up to the limit: it follows the
     // data, not the length the file states.
-    let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&packed, limit)
+    let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, limit)
         .map_err(|e| ReaderError::Corrupt(format!("a zlib block does not decompress: {e:?}")))?;
     if out.len() != limit {
         return corrupt("a zlib block has another length than its header says");
@@ -288,4 +293,61 @@ pub(crate) fn sub(a: u64, b: u64) -> Result<u64> {
         Some(v) => Ok(v),
         None => corrupt("a block is shorter than its header says"),
     }
+}
+
+/// Appends the `uncompressed` bytes of the LZ4 block `packed` to `out`. The checks are those of
+/// [`lz4_bytes`]; on an error `out` is as it was.
+pub(crate) fn lz4_append(packed: &[u8], uncompressed: u64, out: &mut Vec<u8>) -> Result<()> {
+    if uncompressed
+        > (packed.len() as u64)
+            .saturating_mul(LZ4_MAX_RATIO)
+            .saturating_add(64)
+    {
+        return corrupt("an LZ4 block states more output than its size can hold");
+    }
+    if uncompressed > LZ4_MAX_OUT {
+        return Err(ReaderError::Limit(format!(
+            "an LZ4 block states {uncompressed} bytes of output, the most read is {LZ4_MAX_OUT}"
+        )));
+    }
+    let limit = to_usize(uncompressed, "a block")?;
+    let old = out.len();
+    out.try_reserve(limit).map_err(|_| {
+        ReaderError::NoMemory(format!("no memory for an LZ4 block of {limit} bytes"))
+    })?;
+    out.resize(old + limit, 0);
+    let result = lz4_flex::block::decompress_into(packed, &mut out[old..]);
+    match result {
+        Ok(n) if n == limit => Ok(()),
+        Ok(_) => {
+            out.truncate(old);
+            corrupt("an LZ4 block has another length than its header says")
+        }
+        Err(e) => {
+            out.truncate(old);
+            corrupt(format!("an LZ4 block does not decompress: {e}"))
+        }
+    }
+}
+
+/// Appends `src` to `out`, or the error for no memory.
+pub(crate) fn append(out: &mut Vec<u8>, src: &[u8]) -> Result<()> {
+    out.try_reserve(src.len())
+        .map_err(|_| ReaderError::NoMemory("no memory for the values of a block".to_owned()))?;
+    out.extend_from_slice(src);
+    Ok(())
+}
+
+/// Appends `len` bytes from the input to `out`. The vector grows with the bytes that arrive, so
+/// a length the file states but the file does not hold costs nothing.
+pub(crate) fn read_append(input: &mut impl Read, len: u64, out: &mut Vec<u8>) -> Result<()> {
+    let old = out.len();
+    out.try_reserve(len.min(FIRST_ALLOC) as usize)
+        .map_err(|_| ReaderError::NoMemory("no memory to read a block".to_owned()))?;
+    input.take(len).read_to_end(out)?;
+    if (out.len() - old) as u64 != len {
+        out.truncate(old);
+        return corrupt("the file ends inside a block");
+    }
+    Ok(())
 }

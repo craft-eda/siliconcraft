@@ -90,6 +90,29 @@ Every item is a change to the read path. No format is added.
 11. **Unchanged.** The decoding of the packing types (zlib, FastLZ, LZ4), the dynamic alias
     tables, the value change chains and the frame, for a valid file.
 
+12. **Parallel read.** A pass over the file is built from parts that a caller can run in parallel
+    (`section.rs`); `read_signals` is made of them and gives what it gave.
+    - `FstMeta::read_section` reads the index of one data section (`SectionIndex`: its time
+      table, the table of its chains and, for the first section when it has no change at its start
+      time, the frame as a table of offsets), so sections are read independently, each with its
+      own input. `FstMeta::section_count` and `section_span` describe the sections.
+    - `SectionIndex::load_chains` reads and unpacks the chains of a list of signals into
+      `Chains`. Chains that lie within 64 KiB of each other (at most 4 MiB in one read) are read
+      with one read in the order of the file, where upstream seeks and reads five times per
+      chain; an LZ4 chain is decoded into the one buffer of the set (`lz4_append`), not into a
+      vector of its own. The list is in the order of the signals asked for, so the order of the
+      callbacks at one time is that of `read_signals`.
+    - `Chains::walk`, `start` and `walk_steps` give the changes in the order of time, all at
+      once or a number of time steps at a time (the state of the walk is in `Chains`), with the
+      slot of the signal (its place in the list) next to its index. `Chains::walk_chain` gives
+      the changes of one chain alone, in its own order of time, without the time table scan.
+    - `SectionIndex::frame_value` gives the value of one signal in the frame, from a table of
+      offsets made when the frame is read.
+    - A chain is read from its own bytes only, also for the time delta that follows a value
+      (upstream and the first version of the copy read it from the rest of the buffer). A chain
+      whose length number does not fit its bytes is an error (`Corrupt`), also when its first
+      byte is the start of a longer number.
+
 ## Why a copy and not a fork
 
 The repair is specific to the read rules of this repository, and the delta is a rewrite of the

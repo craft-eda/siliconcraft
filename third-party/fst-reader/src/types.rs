@@ -217,12 +217,6 @@ impl BitMask {
         }
     }
 
-    pub(crate) fn is_set(&self, i: usize) -> bool {
-        self.words
-            .get(i / 64)
-            .is_some_and(|w| (w >> (i % 64)) & 1 == 1)
-    }
-
     pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.words.iter().enumerate().flat_map(|(wi, &w)| {
             let mut w = w;

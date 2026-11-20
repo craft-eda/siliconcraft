@@ -12,14 +12,14 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use crate::error::{ReadSignalsError, ReaderError, Result, corrupt};
-use crate::fastlz;
 use crate::io::{
-    Bytes, add, lz4_bytes, multi_bit_time_delta, one_bit_time_delta, read_bytes, read_gzip_bytes,
-    read_i8, read_u8, read_u64, read_zlib_bytes, seek, sub, to_usize,
+    Bytes, add, lz4_bytes, read_bytes, read_gzip_bytes, read_i8, read_u8, read_u64,
+    read_zlib_bytes, seek, sub, to_usize,
 };
+use crate::section::{Chains, SectionIndex};
 use crate::types::{
     ATTRIBUTE_MAX, BitMask, Blackout, BlockType, DataSection, DataSectionKind, FloatEndian,
-    FstHeader, FstHierarchyEntry, FstVarKind, HierarchyCompression, NAME_MAX, PackType, SignalInfo,
+    FstHeader, FstHierarchyEntry, FstVarKind, HierarchyCompression, NAME_MAX, SignalInfo,
 };
 
 /// The length of the header block, with its section length.
@@ -51,10 +51,10 @@ pub enum FstSignalValue<'a> {
 #[derive(Debug)]
 pub struct FstMeta {
     header: FstHeader,
-    signals: Vec<SignalInfo>,
+    pub(crate) signals: Vec<SignalInfo>,
     blackouts: Vec<Blackout>,
-    sections: Vec<DataSection>,
-    float_endian: FloatEndian,
+    pub(crate) sections: Vec<DataSection>,
+    pub(crate) float_endian: FloatEndian,
     hierarchy: (HierarchyCompression, u64),
 }
 
@@ -297,297 +297,65 @@ impl FstMeta {
             mask.set(s as usize);
         }
         let end = filter.end.unwrap_or(self.header.end_time);
+        let signals: Vec<u32> = mask.iter().map(|s| s as u32).collect();
         let mut first = true;
-        for section in self.sections.iter().filter(|s| s.start_time <= end) {
-            self.read_section(input, section, &mask, end, first, &mut callback)?;
-            first = false;
-        }
-        Ok(())
-    }
-
-    fn read_section<R: Read + Seek, E>(
-        &self,
-        input: &mut R,
-        section: &DataSection,
-        mask: &BitMask,
-        end: u64,
-        first: bool,
-        callback: &mut impl FnMut(u64, u32, FstSignalValue<'_>) -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), ReadSignalsError<E>> {
-        seek(input, section.offset)?;
-        let section_length = read_u64(input)?;
-        let start_time = read_u64(input)?;
-        let end_time = read_u64(input)?;
-        if start_time != section.start_time || end_time != section.end_time {
-            return Err(
-                ReaderError::Corrupt("a data block changed while it was read".into()).into(),
-            );
-        }
-        let (time_section_length, times) = read_time_table(input, section.offset, section_length)?;
-        if let (Some(&first), Some(&last)) = (times.first(), times.last()) {
-            if first < start_time || last > end_time {
-                return Err(ReaderError::Corrupt(format!(
-                    "the time table of the data block at byte {} runs from {first} to {last}, outside {start_time} to {end_time}",
-                    section.offset
-                ))
-                .into());
-            }
-        }
-        // The frame holds the values at the start of the first section, for signals that have
-        // no change at that time.
-        if first && times.first().is_none_or(|&t| t > start_time) {
-            self.read_frame(
-                input,
-                section.offset,
-                section_length,
-                mask,
-                start_time,
-                callback,
-            )?;
-        }
-        self.read_changes(
-            input,
-            section,
-            section_length,
-            time_section_length,
-            &times,
-            mask,
-            end,
-            callback,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn read_changes<R: Read + Seek, E>(
-        &self,
-        input: &mut R,
-        section: &DataSection,
-        section_length: u64,
-        time_section_length: u64,
-        times: &[u64],
-        mask: &BitMask,
-        end: u64,
-        callback: &mut impl FnMut(u64, u32, FstSignalValue<'_>) -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), ReadSignalsError<E>> {
-        // Skip the frame: its lengths are after the section header.
-        seek(input, add(section.offset, 4 * 8)?)?;
-        let (frame_uncompressed, _) = read_varint_u64(input)?;
-        let (frame_compressed, _) = read_varint_u64(input)?;
-        let (_frame_handles, _) = read_varint_u64(input)?;
-        let _ = frame_uncompressed;
-        input
-            .seek(SeekFrom::Current(i64::try_from(frame_compressed).map_err(
-                |_| ReaderError::Corrupt("a frame is longer than 2^63 bytes".to_owned()),
-            )?))
-            .map_err(ReaderError::from)?;
-        let (max_handle, _) = read_varint_u64(input)?;
-        let vc_start = input.stream_position().map_err(ReaderError::from)?;
-        if max_handle != self.signals.len() as u64 {
-            return Err(ReaderError::Corrupt(format!(
-                "a data block has {max_handle} signals, the geometry {}",
-                self.signals.len()
-            ))
-            .into());
-        }
-        let pack = PackType::from_u8(read_u8(input)?);
-        let chain_len_offset = sub(
-            add(section.offset, section_length)?,
-            add(time_section_length, 8)?,
-        )?;
-        let table = read_signal_locs(
-            input,
-            chain_len_offset,
-            section.kind,
-            self.signals.len(),
-            vc_start,
-        )?;
-
-        // One chain per selected signal that has data in this section.
-        struct Chain {
-            signal: usize,
-            head: usize,
-            remaining: usize,
-            scatter: u32,
-        }
-        let mut chains: Vec<Chain> = Vec::new();
-        let mut mu: Vec<u8> = Vec::new();
-        let mut tc_head: Vec<u32> = Vec::new();
-        tc_head
-            .try_reserve_exact(times.len().max(1))
-            .map_err(|_| ReaderError::NoMemory("no memory for a time table".into()))?;
-        tc_head.resize(times.len().max(1), 0);
-        for idx in mask.iter() {
-            let Some(entry) = table.entry(idx)? else {
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut chains = Chains::default();
+        for (i, section) in self.sections.iter().enumerate() {
+            if section.start_time > end {
                 continue;
-            };
-            seek(input, add(vc_start, entry.offset)?)?;
-            let bytes = read_packed_signal_bytes(input, entry.len, pack)?;
-            let tdelta = if self.signals[idx].len() == 1 {
-                one_bit_time_delta(&bytes, 0)?
-            } else {
-                multi_bit_time_delta(&bytes, 0)?
-            };
-            let Some(slot) = tc_head.get_mut(tdelta) else {
-                return Err(ReaderError::Corrupt("a change is after the time table".into()).into());
-            };
-            let head = mu.len();
-            let remaining = bytes.len();
-            mu.try_reserve(remaining)
-                .map_err(|_| ReaderError::NoMemory("no memory for the values of a block".into()))?;
-            mu.extend_from_slice(&bytes);
-            chains.push(Chain {
-                signal: idx,
-                head,
-                remaining,
-                scatter: *slot,
-            });
-            *slot = u32::try_from(chains.len())
-                .map_err(|_| ReaderError::Limit("more than 2^32 signals".into()))?;
-        }
-
-        let mut buffer: Vec<u8> = Vec::new();
-        for (time_id, &time) in times.iter().enumerate() {
-            if time > end {
-                break;
             }
-            while tc_head[time_id] != 0 {
-                let ci = (tc_head[time_id] - 1) as usize;
-                let chain = &mut chains[ci];
-                // The value is read from this chain only: a corrupt length cannot reach the
-                // bytes of the next chain.
-                let end = chain.head.checked_add(chain.remaining);
-                let Some(slice) = end.and_then(|e| mu.get(chain.head..e)) else {
-                    return Err(ReaderError::Corrupt("a chain is outside its block".into()).into());
-                };
-                let mut at = Bytes::new(slice);
-                let (vli, skiplen) = at.varint_u32()?;
-                let info = self.signals[chain.signal];
-                let signal = chain.signal as u32;
-                let value_len: u32 = match info.len() {
-                    _ if info.is_real() => {
-                        let raw = at.take(8)?;
-                        let mut b8 = [0u8; 8];
-                        b8.copy_from_slice(raw);
-                        let v = match self.float_endian {
-                            FloatEndian::Little => f64::from_le_bytes(b8),
-                            FloatEndian::Big => f64::from_be_bytes(b8),
-                        };
-                        callback(time, signal, FstSignalValue::Real(v))
-                            .map_err(ReadSignalsError::Callback)?;
-                        8
-                    }
-                    1 => {
-                        let c = one_bit_char(vli);
-                        callback(time, signal, FstSignalValue::String(&[c]))
-                            .map_err(ReadSignalsError::Callback)?;
-                        0
-                    }
-                    0 => {
-                        let (len, skiplen2) = at.varint_u32()?;
-                        let value = at.take(len as usize)?;
-                        callback(time, signal, FstSignalValue::String(value))
-                            .map_err(ReadSignalsError::Callback)?;
-                        len.checked_add(skiplen2)
-                            .ok_or_else(|| ReaderError::Corrupt("a value is too long".into()))?
-                    }
-                    n => {
-                        let n = n as usize;
-                        let (value, used): (&[u8], u32) = if vli & 1 == 0 {
-                            let read_len = n.div_ceil(8);
-                            let bytes = at.take(read_len)?;
-                            digital_to_chars(bytes, n, &mut buffer)?;
-                            (&buffer[..], read_len as u32)
-                        } else {
-                            (at.take(n)?, n as u32)
-                        };
-                        callback(time, signal, FstSignalValue::String(value))
-                            .map_err(ReadSignalsError::Callback)?;
-                        used
-                    }
-                };
-                let total = skiplen
-                    .checked_add(value_len)
-                    .ok_or_else(|| ReaderError::Corrupt("a value is too long".into()))?
-                    as usize;
-                chain.remaining = chain.remaining.checked_sub(total).ok_or_else(|| {
-                    ReaderError::Corrupt("a value is longer than its chain".into())
-                })?;
-                chain.head += total;
-                tc_head[time_id] = chain.scatter;
-                chain.scatter = 0;
-                if chain.remaining > 0 {
-                    let tdelta = if info.len() == 1 && !info.is_real() {
-                        one_bit_time_delta(&mu, chain.head)?
-                    } else {
-                        multi_bit_time_delta(&mu, chain.head)?
-                    };
-                    let target = time_id.checked_add(tdelta).filter(|&t| t < tc_head.len());
-                    let Some(target) = target else {
-                        return Err(ReaderError::Corrupt(
-                            "a change is after the time table".into(),
-                        )
-                        .into());
-                    };
-                    chain.scatter = tc_head[target];
-                    tc_head[target] = (ci + 1) as u32;
+            let index = self.read_section(input, i, first)?;
+            first = false;
+            for &s in &signals {
+                if let Some(v) = index.frame_value(self, s)? {
+                    callback(index.start_time(), s, v).map_err(ReadSignalsError::Callback)?;
                 }
             }
+            index.load_chains(self, input, &signals, &mut chains, &mut scratch)?;
+            chains.walk(self, &index, end, &mut |t, s, _slot, v| callback(t, s, v))?;
         }
         Ok(())
     }
 
-    fn read_frame<R: Read + Seek, E>(
+    /// The number of data sections of the file.
+    #[must_use]
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    /// The first and the last time of data section `i`, or `None` for an index outside the
+    /// file.
+    #[must_use]
+    pub fn section_span(&self, i: usize) -> Option<(u64, u64)> {
+        self.sections.get(i).map(|s| (s.start_time, s.end_time))
+    }
+
+    /// Reads the time table and the table of the chains of data section `i`, and, when
+    /// `first` is set and the section has no change at its start time, its frame (the values
+    /// at the start of the file). The values of the chains are not read.
+    ///
+    /// # Errors
+    ///
+    /// [`ReaderError::Corrupt`] for an index outside the file and for a block that is cut or
+    /// not valid, and the other errors of a read.
+    pub fn read_section<R: Read + Seek>(
         &self,
         input: &mut R,
-        section_start: u64,
-        section_length: u64,
-        mask: &BitMask,
-        start_time: u64,
-        callback: &mut impl FnMut(u64, u32, FstSignalValue<'_>) -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), ReadSignalsError<E>> {
-        seek(input, add(section_start, 4 * 8)?)?;
-        let (uncompressed_length, _) = read_varint_u64(input)?;
-        let (compressed_length, _) = read_varint_u64(input)?;
-        let (max_handle, _) = read_varint_u64(input)?;
-        if compressed_length > section_length {
-            return Err(ReaderError::Corrupt("a frame is longer than its block".into()).into());
-        }
-        if max_handle != self.signals.len() as u64 {
-            return Err(
-                ReaderError::Corrupt("a frame has another number of signals".into()).into(),
-            );
-        }
-        let bytes = read_zlib_bytes(input, uncompressed_length, compressed_length, true)?;
-        let mut b = Bytes::new(&bytes);
-        for (idx, info) in self.signals.iter().enumerate() {
-            let len = info.len();
-            if mask.is_set(idx) {
-                if len == 0 {
-                    // Variable length values have no value in the frame.
-                } else if info.is_real() {
-                    let raw = b.take(8)?;
-                    let mut b8 = [0u8; 8];
-                    b8.copy_from_slice(raw);
-                    let v = match self.float_endian {
-                        FloatEndian::Little => f64::from_le_bytes(b8),
-                        FloatEndian::Big => f64::from_be_bytes(b8),
-                    };
-                    callback(start_time, idx as u32, FstSignalValue::Real(v))
-                        .map_err(ReadSignalsError::Callback)?;
-                } else {
-                    let value = b.take(len as usize)?;
-                    callback(start_time, idx as u32, FstSignalValue::String(value))
-                        .map_err(ReadSignalsError::Callback)?;
-                }
-            } else {
-                b.take(len as usize)?;
-            }
-        }
-        Ok(())
+        i: usize,
+        first: bool,
+    ) -> Result<SectionIndex> {
+        let Some(section) = self.sections.get(i) else {
+            return corrupt(format!(
+                "data section {i} of {} sections",
+                self.sections.len()
+            ));
+        };
+        SectionIndex::read(self, input, section, first)
     }
 }
 
-fn read_varint_u64(input: &mut impl Read) -> Result<(u64, usize)> {
+pub(crate) fn read_varint_u64(input: &mut impl Read) -> Result<(u64, usize)> {
     let mut res = 0u64;
     for ii in 0..10usize {
         let b = read_u8(input)?;
@@ -605,7 +373,7 @@ fn read_varint_u64(input: &mut impl Read) -> Result<(u64, usize)> {
 
 const RCV_STR: [u8; 8] = *b"xzhuwl-?";
 
-fn one_bit_char(vli: u32) -> u8 {
+pub(crate) fn one_bit_char(vli: u32) -> u8 {
     if vli & 1 == 0 {
         (((vli >> 1) & 1) as u8) | b'0'
     } else {
@@ -614,7 +382,7 @@ fn one_bit_char(vli: u32) -> u8 {
 }
 
 /// The characters of a two state value of `len` bits in `bytes` (most significant first).
-fn digital_to_chars(bytes: &[u8], len: usize, out: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn digital_to_chars(bytes: &[u8], len: usize, out: &mut Vec<u8>) -> Result<()> {
     if bytes.len() < len.div_ceil(8) {
         return corrupt("a value is shorter than its signal");
     }
@@ -718,7 +486,7 @@ fn read_blackout(input: &mut impl Read, section_length: u64) -> Result<Vec<Black
     Ok(out)
 }
 
-fn read_time_table(
+pub(crate) fn read_time_table(
     input: &mut (impl Read + Seek),
     section_start: u64,
     section_length: u64,
@@ -756,59 +524,26 @@ fn read_time_table(
     Ok((add(compressed_length, 3 * 8)?, table))
 }
 
-fn read_packed_signal_bytes(
-    input: &mut (impl Read + Seek),
-    len: u32,
-    pack: PackType,
-) -> Result<Vec<u8>> {
-    let mut first: Vec<u8> = Vec::with_capacity(5);
-    let start = input.stream_position()?;
-    input.by_ref().take(5).read_to_end(&mut first)?;
-    let (value, skiplen) = Bytes::new(&first).varint_u32()?;
-    seek(input, start + u64::from(skiplen))?;
-    let rest = sub(u64::from(len), u64::from(skiplen))?;
-    if value == 0 {
-        return read_bytes(input, rest);
-    }
-    let uncompressed = u64::from(value);
-    match pack {
-        PackType::Lz4 => {
-            let packed = read_bytes(input, rest)?;
-            lz4_bytes(&packed, uncompressed)
-        }
-        PackType::FastLz => {
-            let packed = read_bytes(input, rest)?;
-            fastlz::decompress(&packed, to_usize(uncompressed, "a block")?)
-        }
-        PackType::Zlib => {
-            // The compressed length counts the length number too, as the standard has it; the
-            // length number is at the start of the block and not part of the zlib data.
-            // Signals are always decompressed, also when both lengths are equal.
-            seek(input, start + u64::from(skiplen))?;
-            read_zlib_bytes(input, uncompressed, rest, false)
-        }
-    }
-}
-
 /// Where the data of a signal is inside a data block.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Loc {
     None,
     Alias(u32),
     Offset(u32, u32),
 }
 
-struct Table {
+#[derive(Debug)]
+pub(crate) struct Table {
     locs: Vec<Loc>,
 }
 
-struct Entry {
-    offset: u64,
-    len: u32,
+pub(crate) struct Entry {
+    pub(crate) offset: u64,
+    pub(crate) len: u32,
 }
 
 impl Table {
-    fn entry(&self, idx: usize) -> Result<Option<Entry>> {
+    pub(crate) fn entry(&self, idx: usize) -> Result<Option<Entry>> {
         let Some(loc) = self.locs.get(idx) else {
             return Ok(None);
         };
@@ -852,7 +587,7 @@ fn chain_len(prev: u32, next: u32) -> Result<u32> {
     }
 }
 
-fn read_signal_locs(
+pub(crate) fn read_signal_locs(
     input: &mut (impl Read + Seek),
     chain_len_offset: u64,
     kind: DataSectionKind,

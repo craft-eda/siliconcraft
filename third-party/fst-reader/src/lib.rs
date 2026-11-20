@@ -14,8 +14,10 @@ mod error;
 mod fastlz;
 mod io;
 mod meta;
+mod section;
 mod types;
 
 pub use error::{ReadSignalsError, ReaderError};
 pub use meta::{FstFilter, FstMeta, FstSignalValue};
+pub use section::{Chains, SectionIndex};
 pub use types::{Blackout, FstHeader, FstHierarchyEntry, FstVarKind};
