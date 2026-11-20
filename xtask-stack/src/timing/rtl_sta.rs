@@ -457,7 +457,7 @@ pub(super) fn run(
     plain_dir: &Path,
     an: &[Analysis],
     progs: &[Program],
-    power: &[(Power, Power, Power)],
+    power: &[(Power, Power, Power, Power)],
 ) -> Result<StaOut> {
     let mut out = StaOut {
         report: String::new(),
@@ -467,13 +467,13 @@ pub(super) fn run(
     for (i, (a, p)) in an.iter().zip(progs).enumerate() {
         let name = &a.name;
         let window = window(a)?;
-        let (pr, pa, pb) = &power[i];
+        let (pr, pa, pb, pm) = &power[i];
         let reads = [
             (
                 "gate",
                 "(i) gate-level trace, every net in the trace",
                 &p.gate_vcd,
-                vec![("replay", pr)],
+                vec![("model", pm), ("replay with counts", pr)],
             ),
             (
                 "rtl",
@@ -993,6 +993,18 @@ fn render_read(
                 format!("power/{name}/sta_{tag}/{g}/{part}"),
                 rel(r.power[g][pi], refs[0].1[g][pi]),
             );
+        }
+    }
+    if tag == "gate" {
+        // The tool against the replay with the counts: a measured difference, not a limit. The
+        // limits above are against the model on the same activity.
+        for g in MEASURED_GROUPS {
+            for (pi, part) in PARTS.iter().enumerate() {
+                measured.insert(
+                    format!("counts/{name}/sta_gate/{g}/{part}"),
+                    rel(r.power[g][pi], refs[1].1[g][pi]),
+                );
+            }
         }
     }
     let base = format!("{name}/sta_{tag}");

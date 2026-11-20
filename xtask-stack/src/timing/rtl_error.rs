@@ -894,6 +894,9 @@ pub(super) enum Tag {
     D,
     /// The replay.
     Replay,
+    /// The replay without the counts of the cells (`cell_counts = false`): the model of the
+    /// power of an instance on the same exact activity.
+    Model,
 }
 
 impl Tag {
@@ -904,17 +907,20 @@ impl Tag {
             Tag::A => "a",
             Tag::D => "d",
             Tag::Replay => "r",
+            Tag::Model => "m",
         }
     }
 }
 
 /// The `power.report` steps that follow the default run of the flow, in flow order: (b), (a) and
-/// (d) of every program, then the replay of every program.
+/// (d) of every program, then the replay of every program, then the replay without counts of every
+/// program (a second `power.replay` and `power.report`: the replay costs a fraction of a second).
 pub(super) fn order(n: usize) -> Vec<(Tag, usize)> {
     let mut v: Vec<(Tag, usize)> = (0..n)
         .flat_map(|i| [(Tag::B, i), (Tag::A, i), (Tag::D, i)])
         .collect();
     v.extend((0..n).map(|i| (Tag::Replay, i)));
+    v.extend((0..n).map(|i| (Tag::Model, i)));
     v
 }
 
@@ -961,18 +967,23 @@ fn flow_steps(an: &[Analysis], progs: &[Program]) -> Result<String> {
             Tag::B => steps.push(report(format!("power_b_{}", a.name), nets, Some(&a.b_acts))),
             Tag::A => steps.push(report(format!("power_a_{}", a.name), nets, Some(&a.a_acts))),
             Tag::D => steps.push(report(format!("power_d_{}", a.name), nets, Some(&a.d_acts))),
-            Tag::Replay => {
+            Tag::Replay | Tag::Model => {
+                let counts = tag == Tag::Replay;
+                let kind = if counts { "replay" } else { "model" };
                 let mut t = toml::Table::new();
-                t.insert("path".into(), format!("replay_{}", a.name).into());
+                t.insert("path".into(), format!("{kind}_{}", a.name).into());
                 t.insert("command".into(), "power.replay".into());
                 let mut q = toml::Table::new();
                 q.insert("waveform".into(), p.rtl_fst.display().to_string().into());
                 q.insert("scope".into(), SCOPE.into());
                 q.insert("clock".into(), CLOCK.into());
                 q.insert("begin".into(), i64::try_from(a.begin)?.into());
+                if !counts {
+                    q.insert("cell_counts".into(), false.into());
+                }
                 t.insert("params".into(), toml::Value::Table(q));
                 steps.push(toml::Value::Table(t));
-                steps.push(report(format!("power_replay_{}", a.name), nets, None));
+                steps.push(report(format!("power_{kind}_{}", a.name), nets, None));
             }
         }
     }
@@ -1008,12 +1019,19 @@ const FLOOR: f64 = 1e-6;
 /// A change of 1 % of the power of a group fails.
 const POWER_BAND: f64 = 1e-3;
 
+/// The band of a `counts/` entry, absolute: these values are measured, not limits. They are the
+/// difference of two power readings on the same exact activity, held to the nine digits that the
+/// file keeps, so any change of the counts or of the model moves them.
+const COUNTS_BAND: f64 = 1e-8;
+
 /// The tolerance of the entry `m` of the key `k`.
 fn tolerance(k: &str, m: f64) -> f64 {
     if k.starts_with("count/") {
         0.0
     } else if k.starts_with("power/") {
         POWER_BAND
+    } else if k.starts_with("counts/") {
+        COUNTS_BAND
     } else {
         (BAND * m.abs()).max(FLOOR)
     }
@@ -1392,11 +1410,12 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
             nets_of(Tag::D)?,
             nets_of(Tag::Replay)?,
         );
-        let (pb, pa, pd, pr) = (
+        let (pb, pa, pd, pr, pm) = (
             power_of(Tag::B)?,
             power_of(Tag::A)?,
             power_of(Tag::D)?,
             power_of(Tag::Replay)?,
+            power_of(Tag::Model)?,
         );
         let name = &a.name;
         let _ = writeln!(
@@ -1644,7 +1663,23 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
                 );
             }
         }
-        sta_in.push((pr, pa, pb));
+        // The replay with the counts of the cells against the replay without them (the model of
+        // the power of an instance on the same exact activity): the difference of the two ways
+        // to read the leakage states and the internal power groups, per group and part.
+        for g in MEASURED_GROUPS {
+            for (pi, part) in PARTS.iter().enumerate() {
+                measured.insert(
+                    format!("counts/{name}/model/{g}/{part}"),
+                    rel(pr[g][pi], pm[g][pi]),
+                );
+            }
+        }
+        report.push_str(&render_power(
+            &format!("power of the replay {name}, with the counts of the cells and with the model"),
+            ("model", &pm),
+            &[("counts", &pr)],
+        ));
+        sta_in.push((pr, pa, pb, pm));
     }
     print!("{report}");
     std::fs::write(work.join("propagation-error.txt"), &report)?;
@@ -1895,6 +1930,24 @@ mod tests {
     }
 
     #[test]
+    fn a_counts_entry_is_held_to_the_digits_of_the_file() {
+        let k = "counts/loop_mem/sta_gate/total/leakage";
+        let lim = map(&[(k, -0.002_366_123)]);
+        assert_eq!(
+            check_limits(&map(&[(k, -0.002_366_123)]), &lim),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_limits(&map(&[(k, -0.002_366_123 + 5e-9)]), &lim),
+            Vec::<String>::new()
+        );
+        // 1e-6 of the replayed power is inside the band of a power error and outside this one
+        let bad = check_limits(&map(&[(k, -0.002_366_123 + 1e-6)]), &lim);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].contains(k) && bad[0].contains("high"), "{bad:?}");
+    }
+
+    #[test]
     fn a_limit_or_a_value_that_is_not_a_number_fails() {
         let k = "loop_mem/a/derived/ratio_p50";
         let lim = map(&[(k, f64::NAN)]);
@@ -2140,7 +2193,9 @@ mod tests {
                 (Tag::A, 1),
                 (Tag::D, 1),
                 (Tag::Replay, 0),
-                (Tag::Replay, 1)
+                (Tag::Replay, 1),
+                (Tag::Model, 0),
+                (Tag::Model, 1)
             ]
         );
         let mut an = vec![analysis(Vec::new()), analysis(Vec::new())];
@@ -2170,6 +2225,7 @@ mod tests {
                 Tag::A => "power_a_",
                 Tag::D => "power_d_",
                 Tag::Replay => "power_replay_",
+                Tag::Model => "power_model_",
             };
             assert_eq!(
                 reports[idx - 1],
@@ -2185,6 +2241,19 @@ mod tests {
             .collect();
         assert_eq!(cmds[6], "power.replay");
         assert_eq!(cmds[7], "power.report");
+        // the model replay leaves the counts out; the other does not say so
+        let replays: Vec<&toml::Value> = steps
+            .iter()
+            .filter(|s| s["command"].as_str() == Some("power.replay"))
+            .collect();
+        assert_eq!(replays.len(), 4);
+        for (k, s) in replays.iter().enumerate() {
+            let q = s["params"].as_table().unwrap();
+            assert_eq!(q.get("cell_counts").is_some(), k >= 2, "replay {k}");
+            if k >= 2 {
+                assert_eq!(q["cell_counts"].as_bool(), Some(false));
+            }
+        }
         assert!(step_index(Tag::A, 2, 2).is_err());
     }
 }
