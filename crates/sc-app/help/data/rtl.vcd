@@ -1,0 +1,43 @@
+$comment A handwritten RTL trace for crates/sc-io/testdata/verilog/sky130_flat.v: the clock and the input d. $end
+$timescale 1 ns $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var wire 4 " d [3:0] $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+b0000 "
+$end
+#2
+b0001 "
+#5
+1!
+#8
+0!
+#12
+b0011 "
+#15
+1!
+#18
+0!
+#22
+b0010 "
+#25
+1!
+#28
+0!
+#32
+b1110 "
+#35
+1!
+#38
+0!
+#42
+b1111 "
+#45
+1!
+#48
+0!
+#50

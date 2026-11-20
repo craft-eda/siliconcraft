@@ -21,7 +21,7 @@ pub(crate) use spef::spef_net;
 
 /// The note for an activity annotation that a read replaces: a design holds one, whatever its
 /// source.
-pub(super) fn replaced_note(
+pub(crate) fn replaced_note(
     d: &sc_db::Design,
     kind: sc_power::annotation::SourceKind,
     file: &str,

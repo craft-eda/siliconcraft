@@ -1,6 +1,11 @@
 //! The pairing of flops and ports with the bits of a trace.
 
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
 
 use sc_replay::{OtherSeq, TraceBit, map_names};
 

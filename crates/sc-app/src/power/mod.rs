@@ -21,6 +21,9 @@ use crate::timing::timer_without_model;
 /// The knob namespaces of `power.report`: the timer without the buffered-net model, and the power knobs.
 const KNOBS: &[&str] = &["timing", "wire", "kernel.backend.sta", "power"];
 
+mod replay;
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod saif_tests;
 #[cfg(test)]
@@ -32,6 +35,7 @@ mod wave_tests;
 
 pub(crate) fn add_all(reg: &mut Registry) {
     reg.add(Box::new(ReportCmd));
+    replay::add(reg);
 }
 
 /// The activity of one net, given by the user.
@@ -149,6 +153,8 @@ pub struct SharesOut {
     pub constant: f64,
     /// Nets whose activity a SAIF file or a waveform gave (`io.read_saif`, `io.read_waveform`).
     pub annotated: f64,
+    /// Nets whose activity the replay of an RTL trace computed (`power.replay`).
+    pub simulated: f64,
 }
 
 /// The activity annotation `power.report` used.
@@ -223,6 +229,7 @@ fn write_nets(
             ActivitySource::Uniform => "uniform",
             ActivitySource::Constant => "constant",
             ActivitySource::Annotated => "annotated",
+            ActivitySource::Simulated => "simulated",
         };
         let mut line = String::new();
         let _ = writeln!(line, "{name}\t{}\t{}\t{source}", a.density, a.prob);
@@ -493,6 +500,7 @@ params = { per_instance = false }
                 uniform: share[4],
                 constant: share[5],
                 annotated: share[6],
+                simulated: share[7],
             },
             annotation: saif,
             scenarios,

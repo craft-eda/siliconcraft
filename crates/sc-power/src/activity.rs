@@ -139,6 +139,8 @@ pub enum ActivitySource {
     Constant,
     /// Measured by a simulation and read from a SAIF file or a waveform.
     Annotated,
+    /// Computed by the replay of an RTL trace on the netlist (`power.replay`).
+    Simulated,
 }
 
 impl ActivitySource {
@@ -154,6 +156,7 @@ impl ActivitySource {
             ActivitySource::Uniform => 4,
             ActivitySource::Constant => 5,
             ActivitySource::Annotated => 6,
+            ActivitySource::Simulated => 7,
         }
     }
 }
@@ -163,7 +166,7 @@ impl ActivitySource {
 pub const CLOCK_TOLERANCE: f64 = 0.1;
 
 /// The number of sources of an activity.
-pub const SOURCES: usize = 7;
+pub const SOURCES: usize = 8;
 
 /// The activity of a net.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,7 +248,7 @@ impl Activities {
     }
 
     /// The share of nets of each source: default, clock, propagated, user, uniform, constant,
-    /// annotated.
+    /// annotated, simulated.
     #[must_use]
     pub fn share(&self) -> [f64; SOURCES] {
         self.count()
@@ -253,7 +256,7 @@ impl Activities {
     }
 
     /// The number of nets of each source: default, clock, propagated, user, uniform, constant,
-    /// annotated.
+    /// annotated, simulated.
     #[must_use]
     pub fn count(&self) -> [u64; SOURCES] {
         sc_kernel::tree_reduce(
@@ -447,7 +450,11 @@ fn propagate_inner(
     let mut conflicts: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for annotated_pass in [true, false] {
         for (&net, a) in user {
-            if (a.source == ActivitySource::Annotated) != annotated_pass {
+            if matches!(
+                a.source,
+                ActivitySource::Annotated | ActivitySource::Simulated
+            ) != annotated_pass
+            {
                 continue;
             }
             if !(a.density.is_finite() && a.density >= 0.0 && (0.0..=1.0).contains(&a.prob)) {
@@ -478,10 +485,10 @@ fn propagate_inner(
             fixed.insert(
                 f,
                 Activity {
-                    // A value read from a SAIF file or a waveform keeps its source; every other value is the
-                    // user's.
+                    // A value read from a SAIF file, a waveform or a replay keeps its source; every
+                    // other value is the user's.
                     source: if annotated_pass {
-                        ActivitySource::Annotated
+                        a.source
                     } else {
                         ActivitySource::User
                     },
@@ -599,10 +606,12 @@ fn propagate_inner(
             crate::annotation::Annotation::kind,
         );
     for (n, (clock, name)) in &clock_src {
-        let Some(a) = fixed
-            .get(n)
-            .filter(|a| a.source == ActivitySource::Annotated)
-        else {
+        let Some(a) = fixed.get(n).filter(|a| {
+            matches!(
+                a.source,
+                ActivitySource::Annotated | ActivitySource::Simulated
+            )
+        }) else {
             continue;
         };
         if clock.density > 0.0

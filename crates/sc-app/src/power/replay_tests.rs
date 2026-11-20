@@ -1,0 +1,260 @@
+//! Tests of `power.replay`: the classes, the stored annotation, the power that follows from it and
+//! the one annotation of a design.
+//!
+//! The netlist is the one of `saif_tests`: `a` through three inverters (`n1`, `n2`, `n3`), a flop
+//! that the trace has no register for, buffers and an AND of the vector `d`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    reason = "test code"
+)]
+
+use serde_json::{Value, json};
+
+use super::saif_tests::{count, names, note, start, write};
+use crate::timing::tests::{events, run};
+
+/// A trace with a 10 ns clock rising at `10 k + 5`: `a` is 0 1 0 1 1 0 and `d` is 0 1 3 3 2 3 in
+/// the six cycles, each value set at `10 k + 2`.
+fn trace(a: &[u8], d: &[u8]) -> String {
+    let mut s = String::from(
+        "$timescale 1 ns $end\n$scope module tb $end\n$scope module top $end\n\
+         $var wire 1 ! clk $end\n$var wire 1 \" a $end\n$var wire 2 # d [1:0] $end\n\
+         $upscope $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n",
+    );
+    for k in 0..a.len() {
+        s.push_str(&format!(
+            "#{}\n{}\"\nb{:02b} #\n#{}\n1!\n#{}\n0!\n",
+            10 * k + 2,
+            a[k],
+            d[k],
+            10 * k + 5,
+            10 * k + 8
+        ));
+    }
+    s.push_str(&format!("#{}\n", 10 * a.len() + 9));
+    s
+}
+
+const A: [u8; 6] = [0, 1, 0, 1, 1, 0];
+const D: [u8; 6] = [0, 1, 3, 3, 2, 3];
+
+fn replay(
+    reg: &crate::registry::Registry,
+    ctx: &mut sc_kernel::Ctx,
+    file: &str,
+) -> Result<Value, sc_api::diag::Diagnostic> {
+    run(
+        reg,
+        "power.replay",
+        ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk"}),
+    )
+}
+
+fn class<'a>(out: &'a Value, name: &str) -> &'a Value {
+    out["nets"]["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["class"] == name)
+        .unwrap_or_else(|| panic!("no class {name}"))
+}
+
+#[test]
+fn every_net_ends_in_one_class_and_the_window_is_the_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    let out = replay(&reg, &mut ctx, &file).unwrap();
+    assert_eq!(out["format"], "vcd");
+    let w = &out["window"];
+    assert_eq!(
+        (
+            w["cycles"].as_u64(),
+            w["first_edge"].as_u64(),
+            w["last_edge"].as_u64()
+        ),
+        (Some(6), Some(5), Some(55))
+    );
+    assert_eq!(w["period_ns"], 10.0);
+    assert_eq!(w["duration_ns"], 60.0);
+    // 13 nets: 11 simulated, the clock, and the flop output (no register `uf` in the trace).
+    assert_eq!(out["nets"]["total"], 13);
+    assert_eq!(count(&class(&out, "simulated")["nets"]), 11);
+    assert_eq!(names(&class(&out, "clock")["nets"]), ["clk"]);
+    assert_eq!(names(&class(&out, "unmatched_register")["nets"]), ["q"]);
+    let total: u64 = out["nets"]["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| count(&c["nets"]))
+        .sum();
+    assert_eq!(total, 13);
+    // The flop `uf` is no register name: a class of its own.
+    assert_eq!(count(&out["flops"]["unreadable"]), 1);
+    assert_eq!(out["ports"]["matched"], 4);
+    let (d, _) = events(&mut ctx);
+    assert!(d.iter().all(|d| d.code().as_str() != "RPL0010"));
+}
+
+#[test]
+fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    replay(&reg, &mut ctx, &file).unwrap();
+    let nets = dir.path().join("nets.tsv");
+    let out = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"per_instance": true, "nets_out": nets.display().to_string()}),
+    )
+    .unwrap();
+    assert_eq!(out["annotation"]["kind"], "replay");
+    assert_eq!(out["annotation"]["nets"], 11);
+    assert!(out["activity_share"]["simulated"].as_f64().unwrap() > 0.5);
+    // `a` toggles 4 times in 60 ns and is 1 in 3 of 6 cycles; `n1` is its complement.
+    let text = std::fs::read_to_string(&nets).unwrap();
+    let line = |n: &str| {
+        text.lines()
+            .find(|l| l.split('\t').next() == Some(n))
+            .unwrap_or_else(|| panic!("no net {n}"))
+            .split('\t')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    for (n, ones) in [("a", 3.0), ("n1", 3.0), ("n2", 3.0)] {
+        let l = line(n);
+        assert!(
+            (l[1].parse::<f64>().unwrap() - 4.0 / 60.0).abs() < 1e-12,
+            "{n} {l:?}"
+        );
+        assert!(
+            (l[2].parse::<f64>().unwrap() - ones / 6.0).abs() < 1e-12,
+            "{n} {l:?}"
+        );
+        assert_eq!(l[3], "simulated");
+    }
+    assert_eq!(line("clk")[3], "clock");
+    // The power of the inverter `u1` from the replay equals the power from the same densities
+    // and probabilities given by hand: switching is 0.5 C V^2 D, so it is in proportion to D.
+    let inst = |out: &Value, name: &str| -> Value {
+        out["scenarios"][0]["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["instance"] == name)
+            .unwrap()
+            .clone()
+    };
+    let replayed = inst(&out, "u1");
+    let by_hand = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"per_instance": true, "activity": [
+            {"net": "a", "density": 4.0 / 60.0, "prob": 0.5},
+            {"net": "n1", "density": 4.0 / 60.0, "prob": 0.5}]}),
+    )
+    .unwrap();
+    let hand = inst(&by_hand, "u1");
+    for k in ["leakage_nw", "internal_nw", "switching_nw"] {
+        let (x, y) = (replayed[k].as_f64().unwrap(), hand[k].as_f64().unwrap());
+        assert!((x - y).abs() <= 1e-9 * x.abs().max(1e-30), "{k}: {x} {y}");
+    }
+    assert!(replayed["switching_nw"].as_f64().unwrap() > 0.0);
+    assert!(replayed["internal_nw"].as_f64().unwrap() > 0.0);
+    // Twice the toggles, twice the switching power of the inverter.
+    let fast = write(dir.path(), "fast.vcd", &trace(&[0, 1, 0, 1, 0, 1], &D));
+    replay(&reg, &mut ctx, &fast).unwrap();
+    let out2 = run(
+        &reg,
+        "power.report",
+        &mut ctx,
+        json!({"per_instance": true}),
+    )
+    .unwrap();
+    let s2 = inst(&out2, "u1")["switching_nw"].as_f64().unwrap();
+    let s1 = replayed["switching_nw"].as_f64().unwrap();
+    assert!((s2 / s1 - 5.0 / 4.0).abs() < 1e-9, "{s1} {s2}");
+}
+
+#[test]
+fn a_replay_and_a_read_replace_each_other_and_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    replay(&reg, &mut ctx, &file).unwrap();
+    assert!(
+        note(&mut ctx, "PWR0098").is_none(),
+        "the first replaces nothing"
+    );
+    // A waveform read replaces the replay.
+    let _ = events(&mut ctx);
+    run(
+        &reg,
+        "io.read_waveform",
+        &mut ctx,
+        json!({"path": file, "scope": "tb/top"}),
+    )
+    .unwrap();
+    let m = note(&mut ctx, "PWR0098").unwrap();
+    assert!(
+        m.starts_with(&format!(
+            "the activity of {file} (a replay read at the scope `tb/top`)"
+        )),
+        "{m}"
+    );
+    let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["annotation"]["kind"], "waveform");
+    // And the replay replaces the read.
+    replay(&reg, &mut ctx, &file).unwrap();
+    let m = note(&mut ctx, "PWR0098").unwrap();
+    assert!(
+        m.starts_with(&format!(
+            "the activity of {file} (a waveform read at the scope `tb/top`)"
+        )),
+        "{m}"
+    );
+    assert!(
+        m.ends_with("(a replay read); a design holds one activity annotation"),
+        "{m}"
+    );
+    let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["annotation"]["kind"], "replay");
+}
+
+#[test]
+fn a_failed_replay_stores_nothing_and_a_missing_clock_is_rpl0006() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    let e = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "nope"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RPL0006");
+    assert!(e.message.contains("tb.top.nope"), "{}", e.message);
+    let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert!(out["annotation"].is_null());
+    // A window with no edge.
+    let e = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk", "begin": 1000}),
+    )
+    .unwrap_err();
+    assert!(
+        ["RPL0007", "WAV0152"].contains(&e.code().as_str()),
+        "{}",
+        e.code().as_str()
+    );
+}

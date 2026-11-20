@@ -1,6 +1,11 @@
 //! The replay on small netlists and traces with known answers.
 
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
 
 use sc_replay::NetClass;
 

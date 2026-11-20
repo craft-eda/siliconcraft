@@ -12,6 +12,7 @@
     reason = "nets, cells, pins and words are named by one letter or by a short pair, as in the rules they follow"
 )]
 
+mod annotate;
 pub mod codes;
 pub mod mapping;
 pub mod netlist;

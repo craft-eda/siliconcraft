@@ -119,6 +119,8 @@ pub enum SourceKind {
     Saif,
     /// A VCD or FST file of a simulation (`io.read_waveform`).
     Waveform,
+    /// The replay of an RTL trace on the netlist (`power.replay`).
+    Replay,
 }
 
 impl SourceKind {
@@ -128,6 +130,7 @@ impl SourceKind {
         match self {
             SourceKind::Saif => "saif",
             SourceKind::Waveform => "waveform",
+            SourceKind::Replay => "replay",
         }
     }
 
@@ -137,6 +140,7 @@ impl SourceKind {
         match self {
             SourceKind::Saif => "SAIF",
             SourceKind::Waveform => "waveform",
+            SourceKind::Replay => "replay",
         }
     }
 
@@ -146,6 +150,7 @@ impl SourceKind {
         match self {
             SourceKind::Saif => "io.read_saif",
             SourceKind::Waveform => "io.read_waveform",
+            SourceKind::Replay => "power.replay",
         }
     }
 
@@ -155,6 +160,7 @@ impl SourceKind {
         match self {
             SourceKind::Saif => "entry",
             SourceKind::Waveform => "signal bit",
+            SourceKind::Replay => "net",
         }
     }
 
@@ -164,6 +170,7 @@ impl SourceKind {
         match self {
             SourceKind::Saif => "entries",
             SourceKind::Waveform => "signal bits",
+            SourceKind::Replay => "nets",
         }
     }
 }
@@ -376,6 +383,8 @@ impl Annotation {
     pub fn kind(&self) -> SourceKind {
         if self.text(4) == SourceKind::Waveform.name() {
             SourceKind::Waveform
+        } else if self.text(4) == SourceKind::Replay.name() {
+            SourceKind::Replay
         } else {
             // `load` refuses every other text, so this is the text `saif`.
             SourceKind::Saif
@@ -457,7 +466,11 @@ impl Annotation {
                 Activity {
                     density: f64::from_bits(*self.density.get(row)),
                     prob: f64::from_bits(*self.prob.get(row)),
-                    source: ActivitySource::Annotated,
+                    source: if self.kind() == SourceKind::Replay {
+                        ActivitySource::Simulated
+                    } else {
+                        ActivitySource::Annotated
+                    },
                 },
             )
         });
@@ -518,10 +531,16 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if s.meta.len() != 5 {
         return Err(r.malformed("activity.meta.offsets", "not five texts"));
     }
-    if ![SourceKind::Saif.name(), SourceKind::Waveform.name()].contains(&s.text(4)) {
+    if ![
+        SourceKind::Saif.name(),
+        SourceKind::Waveform.name(),
+        SourceKind::Replay.name(),
+    ]
+    .contains(&s.text(4))
+    {
         return Err(r.malformed(
             "activity.meta.offsets",
-            "the source kind is neither `saif` nor `waveform`",
+            "the source kind is none of `saif`, `waveform` and `replay`",
         ));
     }
     if s.num.len() != 3 {
@@ -652,7 +671,7 @@ impl DesignNets {
             Diagnostic::new(
                 match kind {
                     SourceKind::Saif => SAIF_SHARED_MODULE,
-                    SourceKind::Waveform => crate::codes::WAVE_SHARED_MODULE,
+                    SourceKind::Waveform | SourceKind::Replay => crate::codes::WAVE_SHARED_MODULE,
                 },
                 format!(
                     "the module `{}` is instantiated more than once ({} instances beyond the \
@@ -1058,7 +1077,7 @@ impl Class {
     pub fn reachable(self, kind: SourceKind) -> bool {
         match kind {
             SourceKind::Saif => !matches!(self, Class::Uncounted | Class::Unobserved),
-            SourceKind::Waveform => !matches!(
+            SourceKind::Waveform | SourceKind::Replay => !matches!(
                 self,
                 Class::Divider
                     | Class::Port
@@ -2292,12 +2311,50 @@ static WAVE_CODES: Codes = Codes {
     multi_bit: Some(crate::codes::WAVE_MULTI_BIT),
 };
 
+/// The codes of a replay: the codes of the match are those of a waveform, which a replay never
+/// raises (it builds its annotation without a match); the three it does raise are its own.
+static REPLAY_CODES: Codes = Codes {
+    matched: crate::codes::WAVE_MATCHED,
+    outside: crate::codes::WAVE_OUTSIDE,
+    no_net: crate::codes::WAVE_NO_NET,
+    cell_internal: crate::codes::WAVE_CELL_INTERNAL,
+    input_pin: crate::codes::WAVE_INPUT_PIN,
+    pin_no_net: crate::codes::WAVE_PIN_NO_NET,
+    duplicate: crate::codes::WAVE_DUPLICATE,
+    duplicate_same: crate::codes::WAVE_DUPLICATE_SAME,
+    all_unknown: crate::codes::WAVE_ALL_UNKNOWN,
+    net_no_entry: crate::codes::WAVE_NET_NO_SIGNAL,
+    shared_name: crate::codes::WAVE_SHARED_NAME,
+    joined: crate::codes::WAVE_JOINED,
+    supply: crate::codes::WAVE_SUPPLY,
+    unknown_time: crate::codes::WAVE_UNKNOWN_TIME,
+    none_annotated: crate::codes::WAVE_NONE_ANNOTATED,
+    share_low: crate::codes::WAVE_SHARE_LOW,
+    low_share: crate::codes::WAVE_LOW_SHARE,
+    stale: crate::codes::REPLAY_STALE,
+    changed: crate::codes::REPLAY_CHANGED,
+    in_use: crate::codes::REPLAY_IN_USE,
+    clock_mismatch: crate::codes::WAVE_CLOCK_MISMATCH,
+    tc_no_times: None,
+    no_tc: None,
+    duration: None,
+    bad_value: None,
+    glitches: None,
+    unused: None,
+    unobserved: Some(crate::codes::WAVE_UNOBSERVED),
+    uncounted: Some(crate::codes::WAVE_UNCOUNTED),
+    excursions: Some(crate::codes::WAVE_EXCURSIONS),
+    alias: Some(crate::codes::WAVE_ALIAS),
+    multi_bit: Some(crate::codes::WAVE_MULTI_BIT),
+};
+
 /// The codes of the reports of `kind`.
 #[must_use]
 pub fn codes(kind: SourceKind) -> &'static Codes {
     match kind {
         SourceKind::Saif => &SAIF_CODES,
         SourceKind::Waveform => &WAVE_CODES,
+        SourceKind::Replay => &REPLAY_CODES,
     }
 }
 
@@ -2540,7 +2597,7 @@ impl Report {
             SourceKind::Saif => {
                 "have no entry in the file and take propagation from the annotated nets"
             }
-            SourceKind::Waveform => {
+            SourceKind::Waveform | SourceKind::Replay => {
                 "have no signal in the trace and take propagation from the annotated nets"
             }
         };

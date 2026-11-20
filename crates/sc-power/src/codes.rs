@@ -207,6 +207,12 @@ pub const WAVE_CLOCK_MISMATCH: Code = Code::warning("PWR0097");
 pub const ANNOTATION_REPLACED: Code = Code::note("PWR0098");
 /// Entries of an activity source in a class that the source cannot reach.
 pub const CLASS_UNREACHABLE: Code = Code::error("PWR0099");
+/// Power uses a replay annotation.
+pub const REPLAY_IN_USE: Code = Code::note("PWR0100");
+/// Replay annotation names nets the design does not have.
+pub const REPLAY_STALE: Code = Code::warning("PWR0101");
+/// The netlist changed since the replay.
+pub const REPLAY_CHANGED: Code = Code::warning("PWR0102");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -804,12 +810,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ANNOTATION_REPLACED,
         summary: "A read of activity replaced the annotation of an earlier read",
-        explanation: "A design holds one activity annotation. `io.read_saif` or `io.read_waveform` stored a new one and replaced the one an earlier read stored. The message names the replaced file and its kind (SAIF or waveform) and the new file. Severity: note.",
+        explanation: "A design holds one activity annotation. `io.read_saif`, `io.read_waveform` or `power.replay` stored a new one and replaced the one an earlier read stored. The message names the replaced file and its kind (SAIF, waveform or replay) and the new file. Severity: note.",
     },
     CodeInfo {
         code: CLASS_UNREACHABLE,
         summary: "Entries of an activity source in a class it cannot reach",
         explanation: "The match of an activity source counted entries in a class that the source cannot give: a SAIF file has no signal of an uncounted kind and no time with no value, and a waveform has no ports, no divider and no times that do not add up. The cause is a fault of the program, not of the file. The step fails and stores nothing, so that no entry is left out of the report. The message gives the number of entries, the class and the first names. Severity: error.",
+    },
+    CodeInfo {
+        code: REPLAY_IN_USE,
+        summary: "Power uses a replay annotation",
+        explanation: "`power.report` takes the activity of the nets from the annotation stored by `power.replay`: the toggles and the time at 1 of every net the replay simulated (source `simulated`). The message gives the trace, the scope, the number of nets simulated, and the nets whose `activity` values of the call replace them (a user value wins). The other nets take propagation from the simulated nets. Severity: note.",
+    },
+    CodeInfo {
+        code: REPLAY_STALE,
+        summary: "Replay annotation names nets the design does not have",
+        explanation: "The annotation stored by `power.replay` names nets by their names. The netlist changed since the replay and some of the names are not nets of the design any more, so those entries give nothing. The message gives the number of names and the first. The change itself is `PWR0102`. Replay the trace again. Severity: warning.",
+    },
+    CodeInfo {
+        code: REPLAY_CHANGED,
+        summary: "The netlist changed since the replay",
+        explanation: "The fingerprint of the netlist that `power.replay` stored differs from the one of the netlist now, so the annotation, which names nets, may give activity to a net that is driven differently, and nets created since take propagation. The message gives the number of nets then and now and the number of names that are no nets any more (`PWR0101`). Replay the trace again. Severity: warning.",
     },
 ];
 
@@ -829,9 +850,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0099 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 98);
-        for n in (1..=99).filter(|&n| n != 20) {
+        // PWR0001 to PWR0102 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 101);
+        for n in (1..=102).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"
