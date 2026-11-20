@@ -651,7 +651,7 @@ impl Graph {
         if total_fan > 0 {
             if par {
                 for_ranges_mut(&mut fan, &fan_at, |c, dst| {
-                    dst.copy_from_slice(&made[c].fan)
+                    dst.copy_from_slice(&made[c].fan);
                 });
             } else {
                 for (c, m) in made.iter().enumerate() {
