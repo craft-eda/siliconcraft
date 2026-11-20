@@ -169,7 +169,26 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
     }
     assert!(replayed["switching_nw"].as_f64().unwrap() > 0.0);
     assert!(replayed["internal_nw"].as_f64().unwrap() > 0.0);
-    // Twice the toggles, twice the switching power of the inverter.
+    // Hand-computed from the library: `u1` drives `n1`, which only the input pin of `u2` loads
+    // (no wire, no placement), and toggles 4 times in 60 ns. Switching is 0.5 C V^2 D: C in fF,
+    // V = 1.8 V (the corner `tt_025C_1v80`), D per ns; one fF V^2 per ns is one microwatt.
+    let snap = ctx.db.snapshot();
+    let libs = snap.design.libs.as_ref().unwrap();
+    let inv = (0..libs.cell_count())
+        .map(|i| libs.master(sc_core::id::LibCellId::new(i)))
+        .find(|m| m.name == "sky130_fd_sc_hd__inv_1")
+        .unwrap();
+    // The energy of a toggle is that of charging the load, so the rising capacitance counts.
+    let pin = inv.pins.iter().find(|p| p.name == "A").unwrap();
+    let cap_ff = pin.rise_cap_ff.unwrap_or(pin.cap_ff);
+    let expect_nw = 0.5 * cap_ff * 1.8 * 1.8 * (4.0 / 60.0) * 1000.0;
+    let got = replayed["switching_nw"].as_f64().unwrap();
+    assert!(
+        (got - expect_nw).abs() <= 1e-6 * expect_nw,
+        "switching of u1: {got} nW, by hand {expect_nw} nW (C = {cap_ff} fF)"
+    );
+    // A second trace with 5 toggles of `a` in the same 60 ns: the switching power follows the
+    // toggles, 5/4 of the first.
     let fast = write(dir.path(), "fast.vcd", &trace(&[0, 1, 0, 1, 0, 1], &D));
     replay(&reg, &mut ctx, &fast).unwrap();
     let out2 = run(
@@ -180,8 +199,50 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
     )
     .unwrap();
     let s2 = inst(&out2, "u1")["switching_nw"].as_f64().unwrap();
-    let s1 = replayed["switching_nw"].as_f64().unwrap();
-    assert!((s2 / s1 - 5.0 / 4.0).abs() < 1e-9, "{s1} {s2}");
+    let expect2 = 0.5 * cap_ff * 1.8 * 1.8 * (5.0 / 60.0) * 1000.0;
+    assert!((s2 - expect2).abs() <= 1e-6 * expect2, "{s2} {expect2}");
+}
+
+/// A replay annotates the clock source net only with a clock the trace does not hold, so a
+/// density that differs from the constraints is the warning of the replay source (`PWR0103`).
+#[test]
+fn an_annotated_clock_net_with_another_rate_is_the_warning_of_the_replay_source() {
+    use sc_power::annotation::{Annotation, AnnotationSource, DesignNets, Row, SourceKind, fingerprint};
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = start(dir.path());
+    let snap = ctx.db.snapshot();
+    let nets = DesignNets::of_source(&snap.design, SourceKind::Replay).unwrap();
+    let fp = fingerprint(&snap.design, &nets);
+    // The constraints give the clock a period of 1 ns: density 2 per ns. The row says 0.5.
+    let row = Row {
+        net: "clk".to_owned(),
+        density: 0.5,
+        prob: 0.5,
+        ig: 0.0,
+        tg: 0.0,
+        txz: 0.0,
+        exc: 0.0,
+    };
+    let ann = Annotation::new(
+        &AnnotationSource {
+            kind: SourceKind::Replay,
+            file: "r.vcd",
+            scope: "tb/top",
+            design: "",
+            fingerprint: &fp,
+            duration: 60.0,
+            unit_fs: 1_000_000,
+            design_nets: nets.len() as u64,
+        },
+        &[row],
+    );
+    let mut t = ctx.db.begin();
+    t.set_extension(std::sync::Arc::new(ann)).unwrap();
+    let _ = t.commit("t");
+    let _ = events(&mut ctx);
+    run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    let m = note(&mut ctx, "PWR0103").expect("the clock mismatch of the replay source");
+    assert!(m.starts_with("clock clk: the replay density of its source net is 0.5"), "{m}");
 }
 
 #[test]
