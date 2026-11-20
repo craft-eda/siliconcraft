@@ -5,3 +5,4 @@ mod mapping;
 mod measure;
 mod replay;
 mod trace;
+mod dbg;

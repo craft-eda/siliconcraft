@@ -230,10 +230,11 @@ fn a_replay_and_a_read_replace_each_other_and_say_so() {
 }
 
 #[test]
-fn a_failed_replay_stores_nothing_and_a_missing_clock_is_rpl0006() {
+fn a_failed_replay_stores_nothing_and_the_clock_errors_have_their_codes() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start(dir.path());
     let file = write(dir.path(), "r.vcd", &trace(&A, &D));
+    // `nope` is no input port of the top module.
     let e = run(
         &reg,
         "power.replay",
@@ -241,8 +242,17 @@ fn a_failed_replay_stores_nothing_and_a_missing_clock_is_rpl0006() {
         json!({"waveform": file, "scope": "tb/top", "clock": "nope"}),
     )
     .unwrap_err();
+    assert_eq!(e.code().as_str(), "RPL0014");
+    assert!(e.message.starts_with("`nope` is no input port"), "{}", e.message);
+    // `clk` is the clock port, but the trace calls its clock `ck`.
+    let renamed = write(
+        dir.path(),
+        "ck.vcd",
+        &trace(&A, &D).replace(" clk $end", " ck $end"),
+    );
+    let e = replay(&reg, &mut ctx, &renamed).unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0006");
-    assert!(e.message.contains("tb.top.nope"), "{}", e.message);
+    assert!(e.message.contains("tb.top.clk"), "{}", e.message);
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
     assert!(out["annotation"].is_null());
     // A window with no edge.
@@ -253,9 +263,46 @@ fn a_failed_replay_stores_nothing_and_a_missing_clock_is_rpl0006() {
         json!({"waveform": file, "scope": "tb/top", "clock": "clk", "begin": 1000}),
     )
     .unwrap_err();
-    assert!(
-        ["RPL0007", "WAV0152"].contains(&e.code().as_str()),
-        "{}",
-        e.code().as_str()
-    );
+    assert_eq!(e.code().as_str(), "RPL0007", "{}", e.message);
+    assert!(e.message.contains("no rising edge of `tb.top.clk`"), "{}", e.message);
+    // One edge: the period is unknown.
+    let e = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk", "begin": 5, "end": 5}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RPL0018", "{}", e.message);
+    // A share outside 0 to 1, and a share the replay does not reach.
+    let e = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk", "min_simulated_share": 1.5}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RPL0021");
+    let e = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk", "min_simulated_share": 0.99}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RPL0019");
+    assert!(e.message.contains("below the minimum of 99.0 percent"), "{}", e.message);
+    assert!(e.message.contains("1 unmatched_register"), "{}", e.message);
+    let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
+    assert!(out["annotation"].is_null(), "a failed replay stores nothing");
+    // The memory knob: too little for the tables of even one word per net.
+    let e = run(
+        &reg,
+        "power.replay",
+        &mut ctx,
+        json!({"waveform": file, "scope": "tb/top", "clock": "clk", "memory_mb": 1}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RPL0009");
+    assert!(e.message.contains("limit of 1048576 bytes"), "{}", e.message);
 }
