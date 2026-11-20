@@ -43,6 +43,7 @@
 "sc-opt" = 3
 "sc-timing" = 3
 "sc-power" = 3
+"sc-replay" = 3
 "sc-extract" = 3
 "sc-floorplan" = 3
 "sc-macro" = 3
@@ -83,6 +84,7 @@
 "sc-extract" = ["sc-drc"]
 "sc-opt" = ["sc-synth"]
 "sc-power" = ["sc-timing"]
+"sc-replay" = ["sc-power"]
 "sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-worker"]

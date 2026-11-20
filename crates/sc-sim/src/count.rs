@@ -61,6 +61,18 @@ pub(crate) fn count_row(row: &[u64], valid: usize, rc: &mut RowCount) {
     rc.last = 1 + u8::from(row[nwords - 1] >> (live - 1) & 1 == 1);
 }
 
+impl RowCount {
+    /// The value of the last lane counted, `None` when no lane was counted.
+    #[must_use]
+    pub fn last_value(&self) -> Option<bool> {
+        match self.last {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+}
+
 impl Counts {
     /// Zero counts for `rows` rows.
     #[must_use]

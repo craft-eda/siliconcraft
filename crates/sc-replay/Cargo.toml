@@ -1,0 +1,30 @@
+[package]
+autotests = false
+name = "sc-replay"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+sc-kernel = { path = "../sc-kernel" }
+sc-power = { path = "../sc-power" }
+sc-sim = { path = "../sc-sim" }
+sc-wave = { path = "../sc-wave" }
+
+[dev-dependencies]
+rayon = "1.12.0"
+sc-io = { path = "../sc-io" }
+sc-libbuild = { path = "../sc-libbuild" }
+sc-testdata = { path = "../sc-testdata" }
+sc-verilog = { path = "../sc-verilog" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

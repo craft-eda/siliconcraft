@@ -133,6 +133,7 @@ mod tests {
             ("sc-opt", vec!["OPT"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-power", vec!["PWR"]),
+            ("sc-replay", vec!["RPL"]),
             ("sc-floorplan", vec!["FLP"]),
             ("sc-macro", vec!["MAC"]),
             ("sc-grid", vec!["GRD"]),

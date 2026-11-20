@@ -1539,6 +1539,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_saif::codes::CODES],
         },
         CrateCodes {
+            krate: "sc-replay",
+            about: "The replay of a simulation trace on a netlist (`RPL`).",
+            codes: &[sc_replay::codes::CODES],
+        },
+        CrateCodes {
             krate: "sc-wave",
             about: "The VCD and FST reader (`WAV`).",
             codes: &[sc_wave::codes::CODES],

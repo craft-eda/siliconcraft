@@ -225,6 +225,7 @@ fn same_cycles(vf: &str, ff: &str) {
             r.cycles,
             r.unknown_samples,
             r.clock_first_values,
+            (r.first_edge, r.last_edge),
         ));
         // Every variable in its own chunk (one pass each) gives the same planes.
         let cut = SampleOptions { chunk_bits: 1, ..o };
@@ -233,9 +234,10 @@ fn same_cycles(vf: &str, ff: &str) {
             .sample(&ids, &cut, |b| out.lock().unwrap().push(b.clone()))
             .unwrap();
         assert_eq!(
-            (rc.cycles, rc.unknown_samples),
-            (r.cycles, r.unknown_samples)
+            (rc.cycles, rc.unknown_samples, rc.first_edge, rc.last_edge),
+            (r.cycles, r.unknown_samples, r.first_edge, r.last_edge)
         );
+        assert!(r.first_edge.is_some_and(|f| f <= r.last_edge), "{file}");
         let one = std::sync::Mutex::new(Vec::new());
         w.sample(&ids, &o, |b| one.lock().unwrap().push(b.clone()))
             .unwrap();

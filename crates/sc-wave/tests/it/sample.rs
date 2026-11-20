@@ -43,6 +43,8 @@ fn rising_edges_take_the_value_before_the_edge() {
     assert_eq!(b[0].value, [0b10, 0b10, 0b10, 0b10, 0, 0]);
     assert_eq!(b[0].unknown, [0, 0, 0, 0, 0, 0b11]);
     assert_eq!(r.cycles, 2);
+    // The edges are at 5 and 15.
+    assert_eq!((r.first_edge, r.last_edge), (Some(5), 15));
     assert_eq!(r.unknown_samples, 2);
     assert_eq!(codes(&r.diagnostics), ["WAV0122"]);
 }

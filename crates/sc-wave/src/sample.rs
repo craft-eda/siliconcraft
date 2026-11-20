@@ -138,6 +138,10 @@ pub struct SampleReport {
     /// First values of the clock (or the first after the dump was off) at the level of an
     /// edge, which are no edge.
     pub clock_first_values: u64,
+    /// The time of the first edge sampled, in ticks (`None` when no edge was).
+    pub first_edge: Option<u64>,
+    /// The time of the last edge sampled, in ticks (0 when no edge was).
+    pub last_edge: u64,
     /// What was not exact, with its codes.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -218,6 +222,8 @@ struct Totals {
     unknown_samples: u64,
     clock_unknown_changes: u64,
     clock_first_values: u64,
+    first_edge: Option<u64>,
+    last_edge: u64,
 }
 
 /// What one chunk found.
@@ -227,6 +233,8 @@ struct ChunkReport {
     unknown_samples: u64,
     clock_unknown_changes: u64,
     clock_first_values: u64,
+    first_edge: Option<u64>,
+    last_edge: u64,
 }
 
 /// The planes of a block, or `WAV0142`.
@@ -516,6 +524,8 @@ impl Sampler {
         self.clock_off = false;
         if edge && t >= self.begin && self.pending.is_none() {
             self.pending = Some(t);
+            self.report.first_edge.get_or_insert(t);
+            self.report.last_edge = t;
             // The bits that changed at this time before the edge was seen hold their old value
             // for this cycle: the value before the edge.
             let c = self.local;
@@ -758,6 +768,8 @@ impl Wave {
                 unknown_samples: runs.iter().map(|c| c.report.unknown_samples).sum(),
                 clock_unknown_changes: runs[0].report.clock_unknown_changes,
                 clock_first_values: runs[0].report.clock_first_values,
+                first_edge: runs[0].report.first_edge,
+                last_edge: runs[0].report.last_edge,
             };
             (out, totals)
         } else {
@@ -914,6 +926,8 @@ impl Wave {
                 unknown_samples: chunks.iter().map(|c| c.report.unknown_samples).sum(),
                 clock_unknown_changes: clock_report.clock_unknown_changes,
                 clock_first_values: clock_report.clock_first_values,
+                first_edge: clock_report.first_edge,
+                last_edge: clock_report.last_edge,
             };
             (out, totals)
         };
@@ -923,6 +937,8 @@ impl Wave {
             unknown_samples: totals.unknown_samples,
             clock_unknown_changes: totals.clock_unknown_changes,
             clock_first_values: totals.clock_first_values,
+            first_edge: totals.first_edge,
+            last_edge: totals.last_edge,
             diagnostics: Vec::new(),
         };
         diagnostics.extend(out.diagnostics);

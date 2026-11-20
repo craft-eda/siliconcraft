@@ -4904,6 +4904,7 @@ dependencies = [
  "sc-place",
  "sc-power",
  "sc-rcx-rules",
+ "sc-replay",
  "sc-route",
  "sc-routefmt",
  "sc-saif",
@@ -5447,6 +5448,24 @@ name = "sc-render"
 version = "0.0.0"
 dependencies = [
  "egui",
+]
+
+[[package]]
+name = "sc-replay"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
+ "sc-power",
+ "sc-sim",
+ "sc-testdata",
+ "sc-verilog",
+ "sc-wave",
 ]
 
 [[package]]
@@ -7990,6 +8009,7 @@ dependencies = [
  "sc-liberty",
  "sc-power",
  "sc-rcx-rules",
+ "sc-replay",
  "sc-route",
  "sc-routefmt",
  "sc-saif",
