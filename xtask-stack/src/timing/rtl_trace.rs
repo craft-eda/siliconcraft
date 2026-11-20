@@ -65,7 +65,9 @@ pub(super) const FLAGS: [&str; 7] = [
 ];
 
 /// [`FLAGS`] for a build that writes a VCD (`--trace`) instead of an FST. The same testbench and
-/// RTL, so the two traces hold the same values; the VCD is the file that `OpenSTA` reads.
+/// RTL; the VCD is the file that `OpenSTA` reads. That the VCD files hold what the FST files hold
+/// is checked, not assumed (`rtl_error::vcd_check`: the replay of the RTL VCD against the replay of
+/// the RTL FST net by net, and the exact check of the gate-level VCD against the RTL VCD).
 pub(super) fn flags(vcd: bool) -> Vec<&'static str> {
     FLAGS
         .iter()

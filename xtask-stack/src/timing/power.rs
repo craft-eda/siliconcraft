@@ -335,7 +335,7 @@ fn parse_acts(text: &str) -> Result<StaActs> {
                 }
                 out.nets.insert(net, (d * STA_DENSITY_TO_NS, p));
             }
-            [tag, ..] if *tag == "ALL" || *tag == "ACT" => {
+            [tag, ..] if *tag == "ALL" || *tag == "ACT" || *tag == "ALLERR" => {
                 bail!("a line of the activity dump of OpenSTA does not read: `{l}`");
             }
             _ => {}
@@ -405,14 +405,40 @@ const DUMP_ACTS: &str = "foreach inst [all_registers -edge_triggered -cells] {\n
     if {$net eq \"\"} { continue }\n    \
     puts \"ACT [get_full_name $net] [get_full_name $pin] $dir [get_property $pin activity]\"\n  }\n}\n";
 
-/// The Tcl that dumps the activity of every output pin on a net (`ALL` lines).
-pub(super) const DUMP_ALL: &str = "foreach inst [get_cells *] {\n  \
-    foreach pin [get_pins -of_objects $inst] {\n    \
-    catch {\n      \
-    if {[get_property $pin direction] eq \"output\"} {\n        \
-    set net [get_nets -quiet -of_objects $pin]\n        \
-    if {$net ne \"\"} {\n          \
-    puts \"ALL [get_full_name $net] [get_property $inst ref_name] [get_full_name $pin] [get_property $pin activity] [get_property $pin slew_min_rise] [get_property $pin slew_min_fall]\"\n        }\n      }\n    }\n  }\n}\n";
+/// The Tcl that dumps the activity of every output pin on a net (`ALL` lines). An output pin on no
+/// net gives a `NONET <pin>` line (the tool returns the string `NULL` for its net) and a pin that
+/// cannot be read an `ALLERR <pin> <message>` line, never nothing.
+pub(super) const DUMP_ALL: &str = r#"foreach inst [get_cells *] {
+  foreach pin [get_pins -of_objects $inst] {
+    if {[catch {
+      if {[get_property $pin direction] eq "output"} {
+        set net [get_nets -quiet -of_objects $pin]
+        if {$net eq "" || $net eq "NULL"} {
+          puts "NONET [get_full_name $pin]"
+        } else {
+          puts "ALL [get_full_name $net] [get_property $inst ref_name] [get_full_name $pin] [get_property $pin activity] [get_property $pin slew_min_rise] [get_property $pin slew_min_fall]"
+        }
+      }
+    } msg]} {
+      puts "ALLERR [get_full_name $pin] [string map {"\n" " "} $msg]"
+    }
+  }
+}
+"#;
+
+/// The Tcl that dumps the activity of every input port of the top module (`PORT` lines): the
+/// output pins of cells (`ALL`) do not include them. A port that cannot be read gives an
+/// `ALLERR` line.
+pub(super) const DUMP_PORTS: &str = r#"foreach port [get_ports *] {
+  if {[catch {
+    if {[get_property $port direction] eq "input"} {
+      puts "PORT [get_full_name $port] [get_property $port activity]"
+    }
+  } msg]} {
+    puts "ALLERR [get_full_name $port] [string map {"\n" " "} $msg]"
+  }
+}
+"#;
 
 /// The Tcl that reports the power of the tie cells (`conb`) of the reference tool.
 const TIE_POWER: &str =
@@ -2675,6 +2701,7 @@ mod tests {
                 "a density that is no number",
             ),
             ("ACT n7 u/Q output 1e7\n", "too short"),
+            ("ALLERR u/Y can not read the pin\n", "a pin the dump cannot read"),
             (
                 "ACT n8 u/Q output 1e7 nan! propagated\n",
                 "a duty that is no number",

@@ -47,6 +47,7 @@ mod power_sim_report;
 mod rtl_error;
 mod rtl_exact;
 mod rtl_sta;
+mod rtl_step;
 mod rtl_trace;
 pub mod stages;
 pub mod stats;

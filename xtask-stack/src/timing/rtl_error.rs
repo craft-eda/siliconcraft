@@ -12,15 +12,27 @@
 //!   given input workload.
 //! - **(c) default.** Every input port takes the default of the power knobs (the first
 //!   `power.report` of the flow). Printed for the power only.
+//! - **(d) flops propagated.** Every simulated net but the flop outputs takes its replayed value,
+//!   so a flop output is the register rule on exact inputs (the case of the random-input
+//!   simulation), per class of flop.
 //! - **replay.** `power.replay` of the same trace, then `power.report`.
 //!
 //! The three runs and the replay are steps of one `sc` flow (the flow of `--power` and these
 //! steps), so the power model is the same in all of them. Each net the replay simulates is
 //! compared by its density ratio and its probability difference, by role (port, flop output,
 //! derived) and, for derived nets, by the logic depth from the nearest given net (the least
-//! number of combinational cells on a path from a matched port or a flop output). The nets the
-//! replay does not simulate are a class of their own with their count and first names. The power
-//! of every run is compared by group and part. `OpenSTA` is run on the same traces in `rtl_sta`.
+//! number of combinational cells on a path from a matched port or a flop output), and by the most
+//! cells on a path (the level). The one-step measure (`rtl_step`) applies the formula to one cell
+//! with exact inputs, so the error of the formula and the error a cone accumulates are told apart.
+//! The nets the replay does not simulate are a class of their own with their count and first
+//! names. The power of every run is compared by group and part. `OpenSTA` is run on the same
+//! traces in `rtl_sta`.
+//!
+//! Every run checks itself before it reports: the replay step of the flow equals the replay of the
+//! bench, every given net of (a), (b) and (d) takes its replayed value ([`given_mismatch`]), the
+//! one-step value of a net whose inputs are all given equals the value of (a), and the VCD files
+//! hold the same values as the FST files ([`vcd_check`]). A failed check fails the run, with or
+//! without knobs.
 //!
 //! Work folder: `out/timing/ibex.minimal/rtl-trace/power/`. Limits: `[[replay]]` of
 //! `bench/reference/timing.toml`.
@@ -32,7 +44,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sc_db::library::{PinDirection, PinUse};
 use sc_replay::netlist::NONE;
-use sc_replay::{NetClass, Netlist, Params};
+use sc_replay::{NetClass, NetCount, Netlist, Params};
 use sc_wave::Wave;
 use serde::Deserialize;
 
@@ -40,6 +52,7 @@ use super::Tools;
 use super::extracted::{DESIGN, LIMITS, setup_in};
 use super::power::{GROUPS, activity_list, ours_in, power_knobs, read_nets, rel};
 use super::rtl_exact::CLOCK;
+use super::rtl_step::{self, FlopClass, Skip, Step};
 use super::rtl_trace::{SCOPE, reset_release};
 use super::stats::quantile;
 
@@ -102,6 +115,19 @@ pub(super) struct NetRec {
     /// The replayed density in toggles per ns and probability.
     pub d: f64,
     pub p: f64,
+    /// The driver pin of the net as `<instance>/<pin>` (a cell output), `None` for a port and for
+    /// a net no cell drives.
+    pub driver: Option<String>,
+    /// The library cell of the combinational driver.
+    pub cell: Option<String>,
+    /// The module group of the net, see [`rtl_step::module_group`].
+    pub group: String,
+    /// The one-step value: the formula of the cell on the replayed inputs.
+    pub step: Step,
+    /// Every net the driving cell reads is a given net (a port or a flop output).
+    pub inputs_given: bool,
+    /// The class of the flop of a flop output.
+    pub flop: Option<FlopClass>,
 }
 
 /// The replay of one program.
@@ -130,9 +156,14 @@ pub(super) struct Analysis {
     pub ports: Vec<(String, bool)>,
     /// The names of the flop instances.
     pub flops: std::collections::HashSet<String>,
-    /// The activities of (a) and (b) for `power.report`.
+    /// The activities of (a), (b) and (d) for `power.report`.
     pub a_acts: Vec<(String, f64, f64)>,
     pub b_acts: Vec<(String, f64, f64)>,
+    pub d_acts: Vec<(String, f64, f64)>,
+    /// The counts of the replay of the FST, by net position of the netlist.
+    pub counts: Vec<Option<NetCount>>,
+    /// The output pins of the cells that are on no net (an unused output).
+    pub unconnected_outputs: u64,
 }
 
 /// The least number of cells from a source to every net, by breadth first search: `readers[n]` are
@@ -268,7 +299,22 @@ pub(super) fn levels(
     level
 }
 
-/// The replay of `p`, the roles and depths of its nets and the activities of (a) and (b).
+/// The replay of the trace `file` from the release of its reset: the first tick of the window and
+/// the replay.
+///
+/// # Errors
+/// A trace that does not replay.
+pub(super) fn replay_of(nl: &Netlist<'_>, file: &Path) -> Result<(u64, sc_replay::Replay)> {
+    let wave = Wave::open(file).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let begin = reset_release(&wave)?;
+    let mut params = Params::new(SCOPE, CLOCK);
+    params.begin = Some(begin);
+    let rep = sc_replay::replay(nl, &wave, &params)
+        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
+    Ok((begin, rep))
+}
+
+/// The replay of `p`, the roles and depths of its nets and the activities of (a), (b) and (d).
 ///
 /// # Errors
 /// A trace that does not replay.
@@ -278,12 +324,7 @@ pub(super) fn levels(
     reason = "one pass: the replay, the sources, the depths, the rows"
 )]
 pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
-    let wave = Wave::open(&p.rtl_fst).map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let begin = reset_release(&wave)?;
-    let mut params = Params::new(SCOPE, CLOCK);
-    params.begin = Some(begin);
-    let rep = sc_replay::replay(nl, &wave, &params)
-        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
+    let (begin, rep) = replay_of(nl, &p.rtl_fst)?;
     let ann = rep
         .annotation(nl, &p.rtl_fst.display().to_string(), SCOPE)
         .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
@@ -317,31 +358,79 @@ pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
     let depth = depths(nl.nets.len(), &w.readers, &w.outs, &sources);
     let given: Vec<bool> = role.iter().map(|r| *r != Role::Derived).collect();
     let level = levels(nl.nets.len(), &w.readers, &w.ins, &w.outs, &given);
-    let mut nets = Vec::new();
-    let (mut a_acts, mut b_acts) = (Vec::new(), Vec::new());
-    for pos in 0..nl.nets.len() {
-        if rep.net(pos).is_none() {
-            continue;
+    let drv = rtl_step::drivers(nl);
+    // The replayed value of every simulated net, by position: the inputs of the one-step measure.
+    let mut val: Vec<Option<(f64, f64)>> = vec![None; nl.nets.len()];
+    for (pos, v) in val.iter_mut().enumerate() {
+        if rep.net(pos).is_some() {
+            let name = nl.net_name(pos);
+            *v = Some(*rows.get(&name).with_context(|| {
+                format!("the replay annotation has no row for the net {name}")
+            })?);
         }
+    }
+    let steps: Vec<Step> = sc_kernel::map_range(nl.nets.len(), |pos| {
+        if role[pos] == Role::Derived && val[pos].is_some() {
+            rtl_step::one_step(nl, &val, drv[pos])
+        } else {
+            Step::Given
+        }
+    });
+    let mut flop_of: HashMap<u32, FlopClass> = HashMap::new();
+    for &(fi, _) in &rep.mapping.pairs {
+        let k = nl.flops[fi] as usize;
+        let class = rtl_step::flop_class(nl, k, &drv);
+        for o in nl.outputs(k) {
+            flop_of.insert(nl.pins(k)[o], class);
+        }
+    }
+    let seq_pin = seq_drivers(nl);
+    let mut nets = Vec::new();
+    let (mut a_acts, mut b_acts, mut d_acts) = (Vec::new(), Vec::new(), Vec::new());
+    for pos in 0..nl.nets.len() {
+        let Some(&(d, pr)) = val[pos].as_ref() else {
+            continue;
+        };
         let name = nl.net_name(pos);
-        let &(d, pr) = rows
-            .get(&name)
-            .with_context(|| format!("the replay annotation has no row for the net {name}"))?;
         match role[pos] {
             Role::Port => {
                 a_acts.push((name.clone(), d, pr));
                 b_acts.push((name.clone(), d, pr));
+                d_acts.push((name.clone(), d, pr));
             }
             Role::FlopOut => a_acts.push((name.clone(), d, pr)),
-            Role::Derived => {}
+            Role::Derived => d_acts.push((name.clone(), d, pr)),
         }
+        if role[pos] == Role::Derived && depth[pos] == Some(0) {
+            bail!("the derived net {name} is at distance 0 from the given nets");
+        }
+        let driver = drv[pos].map(|(k, o)| {
+            format!(
+                "{}/{}",
+                nl.inst_name(k as usize),
+                nl.master(k as usize).pins[o as usize].name
+            )
+        });
+        // A net with no combinational driver may still have an output pin of a flop as driver.
+        let driver = driver.or_else(|| seq_pin.get(&(pos as u32)).cloned());
+        let inputs_given = drv[pos].is_some_and(|(k, _)| {
+            w.ins[k as usize]
+                .iter()
+                .all(|&n| role[n as usize] != Role::Derived)
+        });
         nets.push(NetRec {
-            name,
+            name: name.clone(),
             role: role[pos],
             depth: depth[pos],
             level: level[pos],
             d,
             p: pr,
+            driver,
+            cell: drv[pos].map(|(k, _)| nl.master(k as usize).name.clone()),
+            group: rtl_step::module_group(&name),
+            step: steps[pos],
+            inputs_given,
+            flop: flop_of.get(&(pos as u32)).copied().filter(|_| role[pos] == Role::FlopOut),
         });
     }
     let other_nets: HashMap<String, NetClass> = (0..nl.nets.len())
@@ -381,11 +470,46 @@ pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
         flops: nl.flops.iter().map(|&k| nl.inst_name(k as usize)).collect(),
         a_acts,
         b_acts,
+        d_acts,
+        counts: (0..nl.nets.len()).map(|n| rep.net(n)).collect(),
+        unconnected_outputs: unconnected_outputs(nl),
     })
 }
 
-/// The groups of nets of the tables, in print order.
-pub(super) const BUCKETS: [&str; 10] = [
+/// The output pins of the cells (not the supply pins) that are on no net.
+fn unconnected_outputs(nl: &Netlist<'_>) -> u64 {
+    (0..nl.insts.len())
+        .map(|k| {
+            let m = nl.master(k);
+            nl.pins(k)
+                .iter()
+                .enumerate()
+                .filter(|&(i, &n)| {
+                    n == NONE
+                        && m.pins[i].direction == PinDirection::Output
+                        && !matches!(m.pins[i].use_, PinUse::Power | PinUse::Ground)
+                })
+                .count() as u64
+        })
+        .sum()
+}
+
+/// The pin `<instance>/<pin>` that each sequential cell output drives, by net position.
+fn seq_drivers(nl: &Netlist<'_>) -> HashMap<u32, String> {
+    let mut m = HashMap::new();
+    for k in nl.flops.iter().copied().chain(nl.other.iter().map(|x| x.0)) {
+        let k = k as usize;
+        for o in nl.outputs(k) {
+            m.entry(nl.pins(k)[o])
+                .or_insert_with(|| format!("{}/{}", nl.inst_name(k), nl.master(k).pins[o].name));
+        }
+    }
+    m
+}
+
+/// The groups of nets of the tables, in print order. The derived rows are by the least cells from
+/// a given net (`depth`), or by the most (`level`, see [`bucket_names`]).
+pub(super) const BUCKETS: [&str; 11] = [
     "ports",
     "flop outputs",
     "depth 1",
@@ -396,21 +520,52 @@ pub(super) const BUCKETS: [&str; 10] = [
     "depth 9-16",
     "depth 17+",
     "no given net",
+    "in or after a loop",
 ];
 
-/// The table row of a net.
-pub(super) fn bucket(role: Role, depth: Option<u32>) -> usize {
+/// The names of the rows: `depth N` for [`By::Nearest`], `level N` for [`By::Level`].
+pub(super) fn bucket_names(by: By) -> Vec<String> {
+    BUCKETS
+        .iter()
+        .map(|b| match by {
+            By::Nearest => (*b).to_owned(),
+            By::Level => b.replace("depth", "level"),
+        })
+        .collect()
+}
+
+/// The row of a derived net at distance `k` (at least 1) from the given nets.
+fn distance_row(k: u32) -> Option<usize> {
+    match k {
+        0 => None,
+        1..=4 => Some(k as usize + 1),
+        5..=8 => Some(6),
+        9..=16 => Some(7),
+        _ => Some(8),
+    }
+}
+
+/// The table row of a net by its role and its least distance (`depth`) to a given net, or `None`
+/// for a derived net at distance 0, which cannot be.
+pub(super) fn bucket(role: Role, depth: Option<u32>) -> Option<usize> {
     match (role, depth) {
-        (Role::Port, _) => 0,
-        (Role::FlopOut, _) => 1,
-        (Role::Derived, None | Some(0)) => 9,
-        (Role::Derived, Some(1)) => 2,
-        (Role::Derived, Some(2)) => 3,
-        (Role::Derived, Some(3)) => 4,
-        (Role::Derived, Some(4)) => 5,
-        (Role::Derived, Some(5..=8)) => 6,
-        (Role::Derived, Some(9..=16)) => 7,
-        (Role::Derived, Some(_)) => 8,
+        (Role::Port, _) => Some(0),
+        (Role::FlopOut, _) => Some(1),
+        (Role::Derived, None) => Some(9),
+        (Role::Derived, Some(k)) => distance_row(k),
+    }
+}
+
+/// The table row of a net, with the derived nets grouped `by`. A net in or after a combinational
+/// loop has no level and is in its own row; a derived net at distance 0 has no row.
+pub(super) fn bucket_by(n: &NetRec, by: By) -> Option<usize> {
+    match by {
+        By::Nearest => bucket(n.role, n.depth),
+        By::Level => match (n.role, n.level, n.depth) {
+            (Role::Derived, None, Some(_)) => Some(10),
+            (Role::Derived, level, _) => bucket(Role::Derived, level),
+            (role, ..) => bucket(role, None),
+        },
     }
 }
 
@@ -435,12 +590,20 @@ pub(super) struct Stat {
     /// Nets whose estimated density is above one toggle per cycle, which no zero-delay net
     /// reaches.
     pub over_bound: u64,
+    /// The sums over the nets of the replayed density, the estimated one and the absolute
+    /// difference (toggles per ns): the error weighted by the density.
+    pub rep_sum: f64,
+    pub est_sum: f64,
+    pub abs_sum: f64,
 }
 
 impl Stat {
     /// Adds a net: `r` the replayed (density, probability), `o` the estimate.
     pub fn add(&mut self, r: (f64, f64), o: (f64, f64)) {
         self.n += 1;
+        self.rep_sum += r.0;
+        self.est_sum += o.0;
+        self.abs_sum += (o.0 - r.0).abs();
         self.dps.push(o.1 - r.1);
         let (ri, oi) = (r.0 < IDLE, o.0 < IDLE);
         match (ri, oi) {
@@ -470,6 +633,17 @@ impl Stat {
         let n = self.n as f64;
         #[allow(clippy::cast_precision_loss, reason = "counts of nets")]
         (self.within10 as f64 / n, self.within2x as f64 / n)
+    }
+
+    /// The error weighted by the replayed density: the sum of `|estimate - replay|` over the sum
+    /// of the replayed density, `NaN` when the replay has none.
+    #[must_use]
+    pub fn werr(&self) -> f64 {
+        if self.rep_sum > 0.0 {
+            self.abs_sum / self.rep_sum
+        } else {
+            f64::NAN
+        }
     }
 
     /// The quantile `q` of the ratio.
@@ -509,8 +683,11 @@ pub(super) fn lookup(an: &Analysis, get: &(dyn Fn(&str) -> Option<(f64, f64)> + 
 /// The statistics of every bucket, and of the derived and all nets.
 pub(super) struct Table {
     pub buckets: Vec<Stat>,
+    /// The derived nets with a distance to a given net: the constants are in `no given net` only.
     pub derived: Stat,
     pub all: Stat,
+    /// The nets that have no row (a derived net at distance 0); the run fails on any.
+    pub invalid: u64,
 }
 
 /// Which distance from the given nets the derived nets are grouped by.
@@ -532,21 +709,22 @@ pub(super) fn table(an: &Analysis, cmp: &Cmp, by: By) -> Table {
         buckets: vec![Stat::default(); BUCKETS.len()],
         derived: Stat::default(),
         all: Stat::default(),
+        invalid: 0,
     };
     // One toggle per cycle, in toggles per ns.
     let bound = 1.0 / an.period_ns * (1.0 + 1e-9);
     for (n, e) in an.nets.iter().zip(&cmp.est) {
         let Some(o) = *e else { continue };
         let r = (n.d, n.p);
-        let d = match by {
-            By::Nearest => n.depth,
-            By::Level => n.level,
+        let Some(row) = bucket_by(n, by) else {
+            t.invalid += 1;
+            continue;
         };
         let over = u64::from(o.0 > bound);
-        let b = &mut t.buckets[bucket(n.role, d)];
+        let b = &mut t.buckets[row];
         b.add(r, o);
         b.over_bound += over;
-        if n.role == Role::Derived {
+        if n.role == Role::Derived && row != 9 {
             t.derived.add(r, o);
             t.derived.over_bound += over;
         }
@@ -556,18 +734,21 @@ pub(super) fn table(an: &Analysis, cmp: &Cmp, by: By) -> Table {
     t
 }
 
-/// The table as text.
-pub(super) fn render_table(title: &str, t: &Table) -> String {
+/// The rows of `rows` as text: the nets, the shares within 10 % and 2x, the quantiles of the ratio,
+/// the idle classes, the nets above one toggle per cycle, the probability difference and the
+/// error weighted by the replayed density (`wErr`).
+pub(super) fn render_rows(title: &str, rows: &[(String, &Stat)]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "    {title}: density ratio (estimate / replay) over the nets neither of which is idle \
          (idle:b both idle, idle:r replay idle, idle:e estimate idle); >1/cyc estimates above one \
-         toggle per cycle; probability difference |estimate - replay|"
+         toggle per cycle; probability difference |estimate - replay|; wErr = sum |estimate - \
+         replay| / sum replay"
     );
     let _ = writeln!(
         out,
-        "      {:<14} {:>6} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6}",
+        "      {:<18} {:>6} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6} {:>7}",
         "nets",
         "n",
         "in 10%",
@@ -582,13 +763,14 @@ pub(super) fn render_table(title: &str, t: &Table) -> String {
         ">1/cyc",
         "dp p50",
         "dp p90",
-        "dp max"
+        "dp max",
+        "wErr"
     );
-    let row = |out: &mut String, name: &str, s: &Stat| {
+    for (name, s) in rows {
         let (a, b) = s.shares();
         let _ = writeln!(
             out,
-            "      {name:<14} {:>6} {:>7.1}% {:>7.1}% {:>6.2} {:>6.2} {:>6.2} {:>7.2} {:>6} {:>6} {:>6} {:>6} {:>7.4} {:>6.4} {:>6.4}",
+            "      {name:<18} {:>6} {:>7.1}% {:>7.1}% {:>6.2} {:>6.2} {:>6.2} {:>7.2} {:>6} {:>6} {:>6} {:>6} {:>7.4} {:>6.4} {:>6.4} {:>7.3}",
             s.n,
             100.0 * a,
             100.0 * b,
@@ -602,17 +784,25 @@ pub(super) fn render_table(title: &str, t: &Table) -> String {
             s.over_bound,
             s.dp_abs(0.5),
             s.dp_abs(0.9),
-            s.dp_abs(1.0)
+            s.dp_abs(1.0),
+            s.werr()
         );
-    };
-    for (i, name) in BUCKETS.iter().enumerate() {
+    }
+    out
+}
+
+/// The table as text, with the derived rows named for the grouping `by`.
+pub(super) fn render_table(title: &str, t: &Table, by: By) -> String {
+    let names = bucket_names(by);
+    let mut rows: Vec<(String, &Stat)> = Vec::new();
+    for (i, name) in names.iter().enumerate() {
         if t.buckets[i].n > 0 {
-            row(&mut out, name, &t.buckets[i]);
+            rows.push((name.clone(), &t.buckets[i]));
         }
     }
-    row(&mut out, "derived", &t.derived);
-    row(&mut out, "all simulated", &t.all);
-    out
+    rows.push(("derived".to_owned(), &t.derived));
+    rows.push(("all simulated".to_owned(), &t.all));
+    render_rows(title, &rows)
 }
 
 /// The worst nets of `cmp`: by the size of the density ratio (nets of at least
@@ -631,16 +821,11 @@ pub(super) fn render_worst(an: &Analysis, cmp: &Cmp) -> String {
         }
     }
     let mut out = String::new();
-    for (title, list, asc) in [
-        ("largest ratio (either way)", &mut by_ratio, false),
-        (
-            "largest density added (toggles per ns)",
-            &mut by_excess,
-            false,
-        ),
+    for (title, list) in [
+        ("largest ratio (either way)", &mut by_ratio),
+        ("largest density added (toggles per ns)", &mut by_excess),
     ] {
         list.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let _ = asc;
         let _ = writeln!(out, "      worst, {title}:");
         for &(_, i) in list.iter().take(WORST) {
             let (n, o) = (&an.nets[i], cmp.est[i].unwrap_or((f64::NAN, f64::NAN)));
@@ -693,7 +878,55 @@ pub(super) fn render_power(
     out
 }
 
-/// The flow of the power runs: the flow of `--power` and the steps of the programs.
+/// A power step of the flow of one program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tag {
+    /// (b) ports given.
+    B,
+    /// (a) ports and flop outputs given.
+    A,
+    /// (d) every net but the flop outputs given.
+    D,
+    /// The replay.
+    Replay,
+}
+
+impl Tag {
+    /// The letter of the step in the names of its files and in the keys of the limits.
+    fn letter(self) -> &'static str {
+        match self {
+            Tag::B => "b",
+            Tag::A => "a",
+            Tag::D => "d",
+            Tag::Replay => "r",
+        }
+    }
+}
+
+/// The `power.report` steps that follow the default run of the flow, in flow order: (b), (a) and
+/// (d) of every program, then the replay of every program.
+pub(super) fn order(n: usize) -> Vec<(Tag, usize)> {
+    let mut v: Vec<(Tag, usize)> = (0..n)
+        .flat_map(|i| [(Tag::B, i), (Tag::A, i), (Tag::D, i)])
+        .collect();
+    v.extend((0..n).map(|i| (Tag::Replay, i)));
+    v
+}
+
+/// The index of a step among the `power.report` outputs of the flow (the default run is 0).
+///
+/// # Errors
+/// A step that the order does not have.
+pub(super) fn step_index(tag: Tag, i: usize, n: usize) -> Result<usize> {
+    order(n)
+        .iter()
+        .position(|&x| x == (tag, i))
+        .map(|p| p + 1)
+        .with_context(|| format!("no power step {tag:?} of program {i} among {n}"))
+}
+
+/// The flow of the power runs: the flow of `--power` and the steps of the programs, in the order
+/// of [`order`].
 fn flow_steps(an: &[Analysis], progs: &[Program]) -> Result<String> {
     let knobs = power_knobs;
     let report = |path: String, nets: String, acts: Option<&[(String, f64, f64)]>| {
@@ -711,34 +944,40 @@ fn flow_steps(an: &[Analysis], progs: &[Program]) -> Result<String> {
         toml::Value::Table(t)
     };
     let mut steps = Vec::new();
-    for (i, a) in an.iter().enumerate() {
-        steps.push(report(
-            format!("power_b_{}", a.name),
-            format!("out/nets_b{i}.tsv"),
-            Some(&a.b_acts),
-        ));
-        steps.push(report(
-            format!("power_a_{}", a.name),
-            format!("out/nets_a{i}.tsv"),
-            Some(&a.a_acts),
-        ));
-    }
-    for (i, (a, p)) in an.iter().zip(progs).enumerate() {
-        let mut t = toml::Table::new();
-        t.insert("path".into(), format!("replay_{}", a.name).into());
-        t.insert("command".into(), "power.replay".into());
-        let mut q = toml::Table::new();
-        q.insert("waveform".into(), p.rtl_fst.display().to_string().into());
-        q.insert("scope".into(), SCOPE.into());
-        q.insert("clock".into(), CLOCK.into());
-        q.insert("begin".into(), i64::try_from(a.begin)?.into());
-        t.insert("params".into(), toml::Value::Table(q));
-        steps.push(toml::Value::Table(t));
-        steps.push(report(
-            format!("power_replay_{}", a.name),
-            format!("out/nets_r{i}.tsv"),
-            None,
-        ));
+    for (tag, i) in order(an.len()) {
+        let (a, p) = (&an[i], &progs[i]);
+        let l = tag.letter();
+        let nets = format!("out/nets_{l}{i}.tsv");
+        match tag {
+            Tag::B => steps.push(report(
+                format!("power_b_{}", a.name),
+                nets,
+                Some(&a.b_acts),
+            )),
+            Tag::A => steps.push(report(
+                format!("power_a_{}", a.name),
+                nets,
+                Some(&a.a_acts),
+            )),
+            Tag::D => steps.push(report(
+                format!("power_d_{}", a.name),
+                nets,
+                Some(&a.d_acts),
+            )),
+            Tag::Replay => {
+                let mut t = toml::Table::new();
+                t.insert("path".into(), format!("replay_{}", a.name).into());
+                t.insert("command".into(), "power.replay".into());
+                let mut q = toml::Table::new();
+                q.insert("waveform".into(), p.rtl_fst.display().to_string().into());
+                q.insert("scope".into(), SCOPE.into());
+                q.insert("clock".into(), CLOCK.into());
+                q.insert("begin".into(), i64::try_from(a.begin)?.into());
+                t.insert("params".into(), toml::Value::Table(q));
+                steps.push(toml::Value::Table(t));
+                steps.push(report(format!("power_replay_{}", a.name), nets, None));
+            }
+        }
     }
     let mut doc = toml::Table::new();
     doc.insert("step".into(), toml::Value::Array(steps));
@@ -761,12 +1000,31 @@ struct LimitsFile {
     replay: Vec<Limits>,
 }
 
-/// The band of a value: relative, with a floor for values near 0.
-const BAND: f64 = 0.05;
-const FLOOR: f64 = 1e-3;
+/// The band of a value that is no count and no power: relative, with a floor for values near 0.
+/// The run is deterministic (the same traces and the same code give the same bytes), so the band
+/// covers only the digits a tool prints, not a change of the value.
+const BAND: f64 = 1e-3;
+const FLOOR: f64 = 1e-6;
 
-/// The values of `measured` that differ from their entry: a count exactly, every other value by
-/// `|v - m| <= max(BAND |m|, FLOOR)`; a value with no entry and an entry with no value.
+/// The band of a power error, absolute in units of the power of the replay: the key is
+/// `(variant - replay) / replay`, so 0.001 is 0.1 % of the replayed power of the group and part.
+/// A change of 1 % of the power of a group fails.
+const POWER_BAND: f64 = 1e-3;
+
+/// The tolerance of the entry `m` of the key `k`.
+fn tolerance(k: &str, m: f64) -> f64 {
+    if k.starts_with("count/") {
+        0.0
+    } else if k.starts_with("power/") {
+        POWER_BAND
+    } else {
+        (BAND * m.abs()).max(FLOOR)
+    }
+}
+
+/// The values of `measured` that differ from their entry: a count exactly, a power error by
+/// [`POWER_BAND`], every other value by `|v - m| <= max(BAND |m|, FLOOR)`; a value with no entry,
+/// an entry with no value, an entry or a value that is not a finite number.
 pub(super) fn check_limits(
     measured: &BTreeMap<String, f64>,
     limits: &BTreeMap<String, f64>,
@@ -777,12 +1035,12 @@ pub(super) fn check_limits(
             bad.push(format!("{k}: measured {v} has no entry"));
             continue;
         };
-        let tol = if k.starts_with("count/") {
-            0.0
-        } else {
-            (BAND * m.abs()).max(FLOOR)
-        };
-        if v.is_nan() || (v - m).abs() > tol {
+        if !m.is_finite() {
+            bad.push(format!("{k}: the entry {m} is not a finite number"));
+            continue;
+        }
+        let tol = tolerance(k, *m);
+        if !v.is_finite() || (v - m).abs() > tol {
             bad.push(format!(
                 "{k}: {v:+.5} is outside {m:+.5} +- {tol:.5} on the {} side",
                 if v < m { "low" } else { "high" }
@@ -796,6 +1054,283 @@ pub(super) fn check_limits(
     }
     bad
 }
+
+/// The relative tolerance of the density of a given net, and the absolute one of its probability:
+/// `power.report` takes the value as it is, so a given net must equal the replayed value up to the
+/// digits of the file it prints.
+const GIVEN_DENSITY: f64 = 1e-6;
+const GIVEN_PROB: f64 = 1e-9;
+
+/// The given nets (`given`) whose value in `cmp` is not the replayed one, or that have no value.
+pub(super) fn given_mismatch(
+    an: &Analysis,
+    cmp: &Cmp,
+    given: &dyn Fn(&NetRec) -> bool,
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (n, e) in an.nets.iter().zip(&cmp.est) {
+        if !given(n) {
+            continue;
+        }
+        match e {
+            None => bad.push(format!("{}: no value in power.report", n.name)),
+            Some((d, p)) => {
+                if (d - n.d).abs() > GIVEN_DENSITY * n.d.max(1e-12) || (p - n.p).abs() > GIVEN_PROB
+                {
+                    bad.push(format!(
+                        "{}: density {d} and probability {p}, replayed {} and {}",
+                        n.name, n.d, n.p
+                    ));
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// The nets whose inputs are all given and whose value of (a) is not the one-step value. The
+/// cell of such a net has exact inputs in (a), so both are the same formula on the same numbers.
+pub(super) fn step_mismatch(an: &Analysis, a: &Cmp) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (n, e) in an.nets.iter().zip(&a.est) {
+        let (true, Step::Value(sp, sd), Some((d, p))) = (n.inputs_given, n.step, *e) else {
+            continue;
+        };
+        if (d - sd).abs() > GIVEN_DENSITY * sd.max(1e-12) || (p - sp).abs() > GIVEN_PROB {
+            bad.push(format!(
+                "{}: (a) has density {d} and probability {p}, the one-step value is {sd} and {sp}",
+                n.name
+            ));
+        }
+    }
+    bad
+}
+
+/// The positions at which two replays count differently.
+pub(super) fn count_diff(a: &[Option<NetCount>], b: &[Option<NetCount>]) -> Vec<usize> {
+    let n = a.len().max(b.len());
+    (0..n)
+        .filter(|&i| a.get(i).copied().flatten() != b.get(i).copied().flatten())
+        .collect()
+}
+
+/// Checks that the VCD files hold what the FST files hold: the gate-level VCD against the RTL VCD
+/// by the exact check, and the replay of the RTL VCD against that of the FST, net by net (the
+/// toggles, the cycles at 1 and the last value), over the same window. The exact check of the FST
+/// files and these two make the four files one trace.
+///
+/// # Errors
+/// Any difference.
+pub(super) fn vcd_check(
+    snap: &sc_db::Snapshot,
+    nl: &Netlist<'_>,
+    p: &Program,
+    a: &Analysis,
+) -> Result<String> {
+    let exact = super::rtl_exact::exact_check(snap, &p.rtl_vcd, &p.gate_vcd)
+        .with_context(|| format!("the VCD files of {} against each other", a.name))?;
+    let (begin, rep) = replay_of(nl, &p.rtl_vcd)?;
+    if (begin, rep.first_edge, rep.last_edge, rep.cycles)
+        != (a.begin, a.first_edge, a.last_edge, a.cycles)
+    {
+        bail!(
+            "{}: the replay of the VCD has the window {begin}, {} to {}, {} cycles; the FST has \
+             {}, {} to {}, {} cycles",
+            a.name,
+            rep.first_edge,
+            rep.last_edge,
+            rep.cycles,
+            a.begin,
+            a.first_edge,
+            a.last_edge,
+            a.cycles
+        );
+    }
+    let counts: Vec<Option<NetCount>> = (0..nl.nets.len()).map(|n| rep.net(n)).collect();
+    let diff = count_diff(&counts, &a.counts);
+    if !diff.is_empty() {
+        bail!(
+            "{}: the replay of the VCD counts differently from the FST on {} nets, first: {}",
+            a.name,
+            diff.len(),
+            diff.iter()
+                .take(3)
+                .map(|&i| nl.net_name(i))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    Ok(format!(
+        "  VCD against FST: the replay of the RTL VCD equals the replay of the RTL FST on all {} \
+         simulated nets and the window ({} cycles from {} to {}); the gate-level VCD against the \
+         RTL VCD, by the exact check:\n{}",
+        counts.iter().flatten().count(),
+        a.cycles,
+        a.first_edge,
+        a.last_edge,
+        exact
+            .lines()
+            .map(|l| format!("    {l}\n"))
+            .collect::<String>()
+    ))
+}
+
+/// The first names of `v`, joined.
+fn first(v: &[String]) -> String {
+    v.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+}
+
+/// Puts the counts of a stat (`count/<base>/...`) and, with `full`, its quantiles into `m`.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts of nets are far below 2^52"
+)]
+pub(super) fn put(m: &mut BTreeMap<String, f64>, base: &str, s: &Stat, full: bool) {
+    for (k, v) in [
+        ("nets", s.n),
+        ("within_10", s.within10),
+        ("within_2x", s.within2x),
+        ("idle_b", s.both_idle),
+        ("idle_r", s.replay_idle),
+        ("idle_e", s.ours_idle),
+    ] {
+        m.insert(format!("count/{base}/{k}"), v as f64);
+    }
+    if !s.ratios.is_empty() {
+        m.insert(format!("{base}/ratio_p50"), s.ratio(0.5));
+    }
+    if full {
+        m.insert(format!("count/{base}/over_one_per_cycle"), s.over_bound as f64);
+        m.insert(format!("{base}/ratio_p90"), s.ratio(0.9));
+        m.insert(format!("{base}/dp_abs_p90"), s.dp_abs(0.9));
+        m.insert(format!("{base}/werr"), s.werr());
+    }
+}
+
+/// The flop outputs of `an` by the class of their flop: the stats of `cmp` against the replay.
+pub(super) fn flop_rows(an: &Analysis, cmp: &Cmp) -> Vec<(FlopClass, Stat)> {
+    let mut rows: Vec<(FlopClass, Stat)> = FlopClass::ALL
+        .iter()
+        .map(|&c| (c, Stat::default()))
+        .collect();
+    for (n, e) in an.nets.iter().zip(&cmp.est) {
+        let (Some(c), Some(o)) = (n.flop, *e) else {
+            continue;
+        };
+        if let Some(r) = rows.iter_mut().find(|r| r.0 == c) {
+            r.1.add((n.d, n.p), o);
+        }
+    }
+    rows
+}
+
+/// The one-step report of a program: by level, by module group and by cell type, with the sums.
+/// Fills `measured`; the nets without a one-step value are counted by reason.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts of nets are far below 2^52"
+)]
+fn report_steps(
+    an: &Analysis,
+    a: &Cmp,
+    measured: &mut BTreeMap<String, f64>,
+    report: &mut String,
+) {
+    let name = &an.name;
+    let level_names = bucket_names(By::Level);
+    let by_level = rtl_step::rows(an, a, &|n| {
+        bucket_by(n, By::Level).map(|i| format!("{i:02} {}", level_names[i]))
+    });
+    let by_group = rtl_step::rows(an, a, &|n| Some(n.group.clone()));
+    let by_cell = rtl_step::rows(an, a, &|n| {
+        n.cell
+            .as_deref()
+            .map(|c| c.trim_start_matches("sky130_fd_sc_hd__").to_owned())
+    });
+    let total = rtl_step::rows(an, a, &|_| Some("derived".to_owned()));
+    let strip = |k: &str| k.get(3..).unwrap_or(k).to_owned();
+    let level_rows: Vec<(String, &rtl_step::Row)> =
+        by_level.iter().map(|(k, r)| (strip(k), r)).collect();
+    let group_rows = sorted_rows(&by_group);
+    let cell_rows = sorted_rows(&by_cell);
+    let total_rows: Vec<(String, &rtl_step::Row)> =
+        total.iter().map(|(k, r)| (k.clone(), r)).collect();
+    report.push_str(&rtl_step::render(
+        "derived nets by the most cells from a given net (level)",
+        &level_rows,
+    ));
+    report.push_str(&rtl_step::render(
+        "derived nets by module group, largest excess of (a) first",
+        &group_rows,
+    ));
+    report.push_str(&rtl_step::render(
+        "derived nets by cell type, largest excess of (a) first (the first 25)",
+        &cell_rows.iter().take(25).cloned().collect::<Vec<_>>(),
+    ));
+    report.push_str(&rtl_step::render("all derived nets", &total_rows));
+    // The nets without a one-step value.
+    for sk in Skip::ALL {
+        let nets: Vec<&NetRec> = an
+            .nets
+            .iter()
+            .filter(|n| n.step == Step::Skip(sk))
+            .collect();
+        measured.insert(
+            format!("count/{name}/step/skip/{}", sk.name()),
+            nets.len() as f64,
+        );
+        if !nets.is_empty() {
+            let _ = writeln!(
+                report,
+                "    derived nets with no one-step value, {}: {}; first: {}",
+                sk.name(),
+                nets.len(),
+                nets.iter()
+                    .take(3)
+                    .map(|n| n.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    for (prefix, m, only_big) in [
+        ("level", &by_level, false),
+        ("group", &by_group, false),
+        ("cell", &by_cell, true),
+    ] {
+        for (k, r) in m {
+            if only_big && r.step.n < CELL_MIN {
+                continue;
+            }
+            let row = if prefix == "level" { strip(k) } else { k.clone() };
+            let base = format!("{name}/step/{prefix} {row}");
+            put(measured, &format!("{base}/one_step"), &r.step, false);
+            put(measured, &format!("{base}/a"), &r.a, false);
+            measured.insert(format!("{base}/replay_sum"), r.step.rep_sum);
+            measured.insert(format!("{base}/one_step_sum"), r.step.est_sum);
+            measured.insert(format!("{base}/a_sum"), r.a.est_sum);
+        }
+    }
+    for (k, r) in &total {
+        let base = format!("{name}/step/{k}");
+        put(measured, &format!("{base}/one_step"), &r.step, true);
+        put(measured, &format!("{base}/a"), &r.a, true);
+        measured.insert(format!("{base}/replay_sum"), r.step.rep_sum);
+        measured.insert(format!("{base}/one_step_sum"), r.step.est_sum);
+        measured.insert(format!("{base}/a_sum"), r.a.est_sum);
+    }
+}
+
+/// The rows by the excess of (a) over the replay (the sum of the density), largest first.
+fn sorted_rows(m: &BTreeMap<String, rtl_step::Row>) -> Vec<(String, &rtl_step::Row)> {
+    let excess = |r: &rtl_step::Row| r.a.est_sum - r.a.rep_sum;
+    let mut v: Vec<(String, &rtl_step::Row)> = m.iter().map(|(k, r)| (k.clone(), r)).collect();
+    v.sort_by(|x, y| excess(y.1).total_cmp(&excess(x.1)).then(x.0.cmp(&y.0)));
+    v
+}
+
+/// The cell types with fewer one-step nets than this are in the report and not in the limits.
+const CELL_MIN: u64 = 100;
 
 /// Runs the power flow on the replays of `progs`, compares, runs `OpenSTA` and checks the limits.
 ///
@@ -824,6 +1359,11 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
         .iter()
         .map(|p| analyse(&nl, p))
         .collect::<Result<_>>()?;
+    let mut report = String::new();
+    for (a, p) in an.iter().zip(progs) {
+        let _ = writeln!(report, "checks of the traces of {}:", a.name);
+        report.push_str(&vcd_check(snap, &nl, p, a)?);
+    }
     let (wd, plain) = setup_in(
         t,
         work.join("power"),
@@ -842,16 +1382,22 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
     let default_nets = read_nets(&wd.join("out/nets.tsv"))?;
     let default_power = ours_in(&run_dir, 0)?;
     let mut measured: BTreeMap<String, f64> = BTreeMap::new();
-    let mut report = String::new();
     let mut fail: Vec<String> = Vec::new();
     let mut sta_in = Vec::new();
     for (i, a) in an.iter().enumerate() {
-        let nets_of = |tag: &str| read_nets(&wd.join(format!("out/nets_{tag}{i}.tsv")));
-        let (nb, na, nr) = (nets_of("b")?, nets_of("a")?, nets_of("r")?);
-        let (pb, pa, pr) = (
-            ours_in(&run_dir, 1 + 2 * i)?,
-            ours_in(&run_dir, 2 + 2 * i)?,
-            ours_in(&run_dir, 1 + 2 * n + i)?,
+        let nets_of = |tag: Tag| read_nets(&wd.join(format!("out/nets_{}{i}.tsv", tag.letter())));
+        let power_of = |tag: Tag| ours_in(&run_dir, step_index(tag, i, n)?);
+        let (nb, na, nd, nr) = (
+            nets_of(Tag::B)?,
+            nets_of(Tag::A)?,
+            nets_of(Tag::D)?,
+            nets_of(Tag::Replay)?,
+        );
+        let (pb, pa, pd, pr) = (
+            power_of(Tag::B)?,
+            power_of(Tag::A)?,
+            power_of(Tag::D)?,
+            power_of(Tag::Replay)?,
         );
         let name = &a.name;
         let _ = writeln!(
@@ -888,19 +1434,10 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
             let m = nets.acts.clone();
             move |s: &str| m.get(s).copied()
         };
-        // Self checks: the replay step of the flow equals the replay computed here, and the
-        // given nets of (a) are the replayed values.
+        // Self checks: the replay step of the flow equals the replay computed here.
         let get_r = map_of(&nr);
         let cr = lookup(a, &get_r);
-        let mut differ = Vec::new();
-        for (net, e) in a.nets.iter().zip(&cr.est) {
-            if let Some(v) = e {
-                let tol = 1e-6 * net.d.max(1e-12);
-                if (v.0 - net.d).abs() > tol || (v.1 - net.p).abs() > 1e-9 {
-                    differ.push(net.name.clone());
-                }
-            }
-        }
+        let differ = given_mismatch(a, &cr, &|_| true);
         let _ = writeln!(
             report,
             "  replay step of the flow against the replay of this run: {} nets compared, {} not in \
@@ -909,29 +1446,18 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
             cr.missing.len(),
             differ.len()
         );
-        if !cr.missing.is_empty() || !differ.is_empty() {
+        if !differ.is_empty() {
             fail.push(format!(
-                "{name}: power.replay and the replay of the bench differ: {} nets missing (first: \
-                 {}), {} differ (first: {})",
-                cr.missing.len(),
-                cr.missing
-                    .iter()
-                    .take(3)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                "{name}: power.replay and the replay of the bench differ on {} nets, first: {}",
                 differ.len(),
-                differ
-                    .iter()
-                    .take(3)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                first(&differ)
             ));
         }
         measured.insert(format!("count/{name}/nets/simulated"), a.nets.len() as f64);
         measured.insert(format!("count/{name}/nets/other"), other_total as f64);
-        for (variant, nets, power) in [("a", &na, &pa), ("b", &nb, &pb)] {
+        let mut cmp_a: Option<Cmp> = None;
+        let mut cmp_b: Option<Cmp> = None;
+        for (variant, tag, nets, power) in [("a", Tag::A, &na, &pa), ("b", Tag::B, &nb, &pb)] {
             let get = map_of(nets);
             let cmp = lookup(a, &get);
             let tab = table(a, &cmp, By::Nearest);
@@ -951,72 +1477,57 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
                 fail.push(format!(
                     "{name} ({variant}): {} nets have no value in power.report, first: {}",
                     cmp.missing.len(),
-                    cmp.missing
-                        .iter()
-                        .take(3)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    first(&cmp.missing)
+                ));
+            }
+            if tab.invalid + lev.invalid > 0 {
+                fail.push(format!(
+                    "{name} ({variant}): {} nets have no row (a derived net at distance 0)",
+                    tab.invalid + lev.invalid
                 ));
             }
             report.push_str(&render_table(
                 &format!("{what}, grouped by the least cells from a given net"),
                 &tab,
+                By::Nearest,
             ));
             report.push_str(&render_table(
                 &format!("{what}, derived nets grouped by the most cells from a given net"),
                 &lev,
+                By::Level,
             ));
             report.push_str(&render_worst(a, &cmp));
-            // The given nets are the replayed values.
-            if variant == "a" {
-                let bad = tab.buckets[0].n + tab.buckets[1].n
-                    - tab.buckets[0].within10
-                    - tab.buckets[1].within10;
-                if bad > 0 || tab.buckets[0].ratios.iter().any(|q| (q - 1.0).abs() > 1e-6) {
-                    fail.push(format!(
-                        "{name} (a): {bad} given nets did not take the replayed density"
-                    ));
-                }
+            // The given nets are the replayed values, in the density and in the probability.
+            let given = |n: &NetRec| {
+                n.role == Role::Port || (tag == Tag::A && n.role == Role::FlopOut)
+            };
+            let bad = given_mismatch(a, &cmp, &given);
+            let _ = writeln!(
+                report,
+                "  {what}: given nets that did not take the replayed value: {}",
+                bad.len()
+            );
+            if !bad.is_empty() {
+                fail.push(format!(
+                    "{name} ({variant}): {} given nets did not take the replayed value, first: {}",
+                    bad.len(),
+                    first(&bad)
+                ));
             }
             write_tsv(&wd, name, variant, a, &cmp)?;
-            let key = |b: &str, s: &str| format!("{name}/{variant}/{b}/{s}");
-            for (i, b) in BUCKETS.iter().enumerate() {
-                let s = &tab.buckets[i];
-                if s.n > 0 {
-                    measured.insert(format!("count/{}", key(b, "nets")), s.n as f64);
-                    let (w10, w2) = s.shares();
-                    measured.insert(key(b, "within_10"), w10);
-                    measured.insert(key(b, "within_2x"), w2);
-                    if !s.ratios.is_empty() {
-                        measured.insert(key(b, "ratio_p50"), s.ratio(0.5));
-                    }
+            let key = |b: &str| format!("{name}/{variant}/{b}");
+            for (i, b) in bucket_names(By::Nearest).iter().enumerate() {
+                if tab.buckets[i].n > 0 {
+                    put(&mut measured, &key(b), &tab.buckets[i], false);
                 }
             }
-            for (i, b) in BUCKETS.iter().enumerate().skip(2) {
-                let s = &lev.buckets[i];
-                if s.n > 0 {
-                    let b = b.replace("depth", "level");
-                    measured.insert(format!("count/{}", key(&b, "nets")), s.n as f64);
-                    measured.insert(key(&b, "within_2x"), s.shares().1);
-                    if !s.ratios.is_empty() {
-                        measured.insert(key(&b, "ratio_p50"), s.ratio(0.5));
-                    }
+            for (i, b) in bucket_names(By::Level).iter().enumerate().skip(2) {
+                if lev.buckets[i].n > 0 {
+                    put(&mut measured, &key(b), &lev.buckets[i], false);
                 }
             }
-            measured.insert(
-                format!("count/{}", key("derived", "over_one_per_cycle")),
-                tab.derived.over_bound as f64,
-            );
-            for (b, s) in [("derived", &tab.derived), ("all", &tab.all)] {
-                let (w10, w2) = s.shares();
-                measured.insert(format!("count/{}", key(b, "nets")), s.n as f64);
-                measured.insert(key(b, "within_10"), w10);
-                measured.insert(key(b, "within_2x"), w2);
-                measured.insert(key(b, "ratio_p50"), s.ratio(0.5));
-                measured.insert(key(b, "ratio_p90"), s.ratio(0.9));
-                measured.insert(key(b, "dp_abs_p90"), s.dp_abs(0.9));
-            }
+            put(&mut measured, &key("derived"), &tab.derived, true);
+            put(&mut measured, &key("all"), &tab.all, true);
             for g in MEASURED_GROUPS {
                 for (pi, part) in PARTS.iter().enumerate() {
                     measured.insert(
@@ -1025,11 +1536,98 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
                     );
                 }
             }
+            if variant == "a" {
+                cmp_a = Some(cmp);
+            } else {
+                cmp_b = Some(cmp);
+            }
+        }
+        let (Some(cmp_a), Some(cmp_b)) = (cmp_a, cmp_b) else {
+            bail!("no estimate of (a) or (b)");
+        };
+        // The one-step measure, and its self check against (a).
+        let bad = step_mismatch(a, &cmp_a);
+        let _ = writeln!(
+            report,
+            "  one-step against (a) on the nets whose inputs are all given: {} differ",
+            bad.len()
+        );
+        if !bad.is_empty() {
+            fail.push(format!(
+                "{name}: the one-step value differs from (a) on {} nets whose inputs are given, \
+                 first: {}",
+                bad.len(),
+                first(&bad)
+            ));
+        }
+        report_steps(a, &cmp_a, &mut measured, &mut report);
+        // Variant (d): the flop outputs are the register rule on the exact inputs.
+        let get = map_of(&nd);
+        let cmp_d = lookup(a, &get);
+        let _ = writeln!(
+            report,
+            "  (d) every net but the flop outputs given: {} nets compared, {} with no value in \
+             power.report",
+            cmp_d.est.iter().flatten().count(),
+            cmp_d.missing.len()
+        );
+        if !cmp_d.missing.is_empty() {
+            fail.push(format!(
+                "{name} (d): {} nets have no value in power.report, first: {}",
+                cmp_d.missing.len(),
+                first(&cmp_d.missing)
+            ));
+        }
+        let bad = given_mismatch(a, &cmp_d, &|n| n.role != Role::FlopOut);
+        let _ = writeln!(
+            report,
+            "  (d) given nets that did not take the replayed value: {}",
+            bad.len()
+        );
+        if !bad.is_empty() {
+            fail.push(format!(
+                "{name} (d): {} given nets did not take the replayed value, first: {}",
+                bad.len(),
+                first(&bad)
+            ));
+        }
+        write_tsv(&wd, name, "d", a, &cmp_d)?;
+        let rows_d = flop_rows(a, &cmp_d);
+        let rows_b = flop_rows(a, &cmp_b);
+        for (v, rows) in [("(d) rule on exact inputs", &rows_d), ("(b) ports given", &rows_b)] {
+            let r: Vec<(String, &Stat)> = rows
+                .iter()
+                .map(|(c, s)| (format!("flop {}", c.name()), s))
+                .collect();
+            report.push_str(&render_rows(&format!("{v}, flop outputs by class"), &r));
+        }
+        for (variant, rows) in [("d", &rows_d), ("b", &rows_b)] {
+            for (c, s) in rows {
+                put(
+                    &mut measured,
+                    &format!("{name}/{variant}/flop {}", c.name()),
+                    s,
+                    true,
+                );
+            }
+        }
+        for g in MEASURED_GROUPS {
+            for (pi, part) in PARTS.iter().enumerate() {
+                measured.insert(
+                    format!("power/{name}/d/{g}/{part}"),
+                    rel(pd[g][pi], pr[g][pi]),
+                );
+            }
         }
         report.push_str(&render_power(
             &format!("power of {name} by group, replay as the reference"),
             ("replay", &pr),
-            &[("(a)", &pa), ("(b)", &pb), ("(c) default", &default_power)],
+            &[
+                ("(a)", &pa),
+                ("(b)", &pb),
+                ("(d)", &pd),
+                ("(c) default", &default_power),
+            ],
         ));
         let _ = writeln!(
             report,
@@ -1054,22 +1652,23 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
     std::fs::write(work.join("opensta.txt"), &sta.report)?;
     measured.extend(sta.measured);
     fail.extend(sta.failures);
-    if !t.set.is_empty() {
-        println!("  limits not checked: knobs set ({})", t.set.join(", "));
-        return Ok(());
-    }
-    let bad = check_limits(&measured, &l.measured);
-    if !bad.is_empty() {
-        println!("  measured values, as entries:\n  [replay.measured]");
-        for (k, v) in &measured {
-            if k.starts_with("count/") {
-                println!("  \"{k}\" = {v}");
-            } else {
-                println!("  \"{k}\" = {v:.5}");
+    // The limits are not checked under a knob (the values change with it); every other check is.
+    if t.set.is_empty() {
+        let bad = check_limits(&measured, &l.measured);
+        if !bad.is_empty() {
+            println!("  measured values, as entries:\n  [replay.measured]");
+            for (k, v) in &measured {
+                if k.starts_with("count/") {
+                    println!("  \"{k}\" = {v}");
+                } else {
+                    println!("  \"{k}\" = {v:.9}");
+                }
             }
         }
+        fail.extend(bad);
+    } else {
+        println!("  limits not checked: knobs set ({})", t.set.join(", "));
     }
-    fail.extend(bad);
     for b in &fail {
         println!("  FAIL {b}");
     }
@@ -1093,16 +1692,26 @@ fn sources(m: &BTreeMap<String, String>) -> String {
 
 /// Writes the per-net values of one variant: `<program>/prop_<variant>.tsv`.
 fn write_tsv(wd: &Path, name: &str, variant: &str, a: &Analysis, cmp: &Cmp) -> Result<()> {
-    let mut out =
-        String::from("net\trole\tdepth\treplay_density\treplay_prob\test_density\test_prob\n");
+    let mut out = String::from(
+        "net\trole\tdepth\tlevel\tgroup\tcell\treplay_density\treplay_prob\test_density\t\
+         est_prob\tstep_density\tstep_prob\n",
+    );
+    let num = |x: Option<u32>| x.map_or("-".to_owned(), |d| d.to_string());
     for (n, e) in a.nets.iter().zip(&cmp.est) {
         let (d, p) = e.unwrap_or((f64::NAN, f64::NAN));
+        let (sd, sp) = match n.step {
+            Step::Value(p, d) => (format!("{d:e}"), format!("{p}")),
+            Step::Given | Step::Skip(_) => ("-".to_owned(), "-".to_owned()),
+        };
         let _ = writeln!(
             out,
-            "{}\t{:?}\t{}\t{:e}\t{}\t{d:e}\t{p}",
+            "{}\t{:?}\t{}\t{}\t{}\t{}\t{:e}\t{}\t{d:e}\t{p}\t{sd}\t{sp}",
             n.name,
             n.role,
-            n.depth.map_or("-".to_owned(), |d| d.to_string()),
+            num(n.depth),
+            num(n.level),
+            n.group,
+            n.cell.as_deref().unwrap_or("-"),
             n.d,
             n.p
         );
@@ -1110,6 +1719,51 @@ fn write_tsv(wd: &Path, name: &str, variant: &str, a: &Analysis, cmp: &Cmp) -> R
     let dir = wd.parent().context("no work folder")?.join(name);
     std::fs::write(dir.join(format!("prop_{variant}.tsv")), out)?;
     Ok(())
+}
+
+/// A derived net for the tests of this module and of `rtl_sta`.
+#[cfg(test)]
+pub(super) fn test_net(name: &str, d: f64) -> NetRec {
+    NetRec {
+        name: name.to_owned(),
+        role: Role::Derived,
+        depth: Some(1),
+        level: Some(1),
+        d,
+        p: 0.5,
+        driver: None,
+        cell: None,
+        group: "top level".to_owned(),
+        step: Step::Given,
+        inputs_given: false,
+        flop: None,
+    }
+}
+
+/// An analysis of `nets` for the tests of this module and of `rtl_sta`.
+#[cfg(test)]
+pub(super) fn test_analysis(nets: Vec<NetRec>) -> Analysis {
+    Analysis {
+        name: "p".into(),
+        begin: 0,
+        first_edge: 0,
+        last_edge: 0,
+        cycles: 0,
+        ns: 1.0,
+        nets,
+        other: Vec::new(),
+        all_nets: 2,
+        period_ns: 10.0,
+        tick_fs: 1000,
+        other_nets: HashMap::new(),
+        ports: Vec::new(),
+        flops: std::collections::HashSet::new(),
+        a_acts: Vec::new(),
+        b_acts: Vec::new(),
+        d_acts: Vec::new(),
+        counts: Vec::new(),
+        unconnected_outputs: 0,
+    }
 }
 
 #[cfg(test)]
@@ -1141,16 +1795,34 @@ mod tests {
     #[test]
     fn buckets_split_by_role_and_depth() {
         use Role::{Derived, FlopOut, Port};
-        assert_eq!(bucket(Port, Some(0)), 0);
-        assert_eq!(bucket(FlopOut, Some(0)), 1);
-        assert_eq!(bucket(Derived, Some(1)), 2);
-        assert_eq!(bucket(Derived, Some(4)), 5);
-        assert_eq!(bucket(Derived, Some(5)), 6);
-        assert_eq!(bucket(Derived, Some(8)), 6);
-        assert_eq!(bucket(Derived, Some(9)), 7);
-        assert_eq!(bucket(Derived, Some(16)), 7);
-        assert_eq!(bucket(Derived, Some(17)), 8);
-        assert_eq!(bucket(Derived, None), 9);
+        assert_eq!(bucket(Port, Some(0)), Some(0));
+        assert_eq!(bucket(FlopOut, Some(0)), Some(1));
+        assert_eq!(bucket(Derived, Some(1)), Some(2));
+        assert_eq!(bucket(Derived, Some(4)), Some(5));
+        assert_eq!(bucket(Derived, Some(5)), Some(6));
+        assert_eq!(bucket(Derived, Some(8)), Some(6));
+        assert_eq!(bucket(Derived, Some(9)), Some(7));
+        assert_eq!(bucket(Derived, Some(16)), Some(7));
+        assert_eq!(bucket(Derived, Some(17)), Some(8));
+        assert_eq!(bucket(Derived, None), Some(9));
+        // a derived net at distance 0 has no row: it is an error, not a constant
+        assert_eq!(bucket(Derived, Some(0)), None);
+    }
+
+    #[test]
+    fn a_net_after_a_loop_has_its_own_level_row_and_a_constant_has_none() {
+        let mut n = rec("a", Some(3), 1.0);
+        n.level = None;
+        assert_eq!(bucket_by(&n, By::Level), Some(10));
+        assert_eq!(bucket_by(&n, By::Nearest), Some(4));
+        n.depth = None;
+        assert_eq!(bucket_by(&n, By::Level), Some(9));
+        n.depth = Some(1);
+        n.level = Some(0);
+        assert_eq!(bucket_by(&n, By::Level), None);
+        assert_eq!(bucket_names(By::Level)[2], "level 1");
+        assert_eq!(bucket_names(By::Nearest)[2], "depth 1");
+        assert_eq!(bucket_names(By::Level)[10], "in or after a loop");
     }
 
     #[test]
@@ -1179,21 +1851,16 @@ mod tests {
         assert_eq!(s.within2x, 2);
     }
 
+    fn map(v: &[(&str, f64)]) -> BTreeMap<String, f64> {
+        v.iter().map(|(k, x)| ((*k).to_owned(), *x)).collect()
+    }
+
     #[test]
     fn limits_are_exact_for_counts_and_banded_for_values() {
-        let lim: BTreeMap<String, f64> = [("count/n", 10.0), ("x", 1.0), ("y", 0.0)]
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), *v))
-            .collect();
-        let ok: BTreeMap<String, f64> = [("count/n", 10.0), ("x", 1.04), ("y", 0.0005)]
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), *v))
-            .collect();
+        let lim = map(&[("count/n", 10.0), ("x", 1.0), ("y", 0.0)]);
+        let ok = map(&[("count/n", 10.0), ("x", 1.0005), ("y", 0.0000005)]);
         assert_eq!(check_limits(&ok, &lim), Vec::<String>::new());
-        let bad: BTreeMap<String, f64> = [("count/n", 11.0), ("x", 1.06), ("z", 1.0)]
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), *v))
-            .collect();
+        let bad = map(&[("count/n", 11.0), ("x", 1.002), ("z", 1.0)]);
         let b = check_limits(&bad, &lim);
         assert_eq!(b.len(), 4, "{b:?}");
         assert!(b[0].starts_with("count/n: +11.00000 is outside"));
@@ -1203,6 +1870,44 @@ mod tests {
             b.iter()
                 .any(|m| m == "y: an entry that the run did not measure")
         );
+    }
+
+    #[test]
+    fn a_change_of_one_percent_of_the_power_of_a_group_fails() {
+        // the key is the error against the replay: +3.83 is 383 % of the replayed power.
+        let k = "power/loop_mem/a/combinational/switching";
+        let lim = map(&[(k, 3.83)]);
+        assert!(check_limits(&map(&[(k, 3.83)]), &lim).is_empty());
+        assert!(check_limits(&map(&[(k, 3.8305)]), &lim).is_empty());
+        // 1 % of the replayed power is 0.01 in this unit
+        let b = check_limits(&map(&[(k, 3.84)]), &lim);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!(b[0].contains("high"));
+        assert_eq!(check_limits(&map(&[(k, 3.82)]), &lim).len(), 1);
+        // a small error is held to the same absolute band, not to a relative one of itself
+        let k = "power/loop_mem/sta_gate/total/total";
+        let lim = map(&[(k, 0.0001)]);
+        assert_eq!(check_limits(&map(&[(k, 0.0121)]), &lim).len(), 1);
+    }
+
+    #[test]
+    fn a_limit_or_a_value_that_is_not_a_number_fails() {
+        let k = "loop_mem/a/derived/ratio_p50";
+        let lim = map(&[(k, f64::NAN)]);
+        let b = check_limits(&map(&[(k, 1.0)]), &lim);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert!(b[0].contains("not a finite number"));
+        let b = check_limits(&map(&[(k, f64::NAN)]), &map(&[(k, 1.0)]));
+        assert_eq!(b.len(), 1, "{b:?}");
+        let b = check_limits(&map(&[(k, f64::INFINITY)]), &map(&[(k, f64::INFINITY)]));
+        assert_eq!(b.len(), 1, "{b:?}");
+    }
+
+    #[test]
+    fn counts_of_the_shares_are_exact() {
+        let k = "count/loop_mem/a/derived/within_10";
+        assert!(check_limits(&map(&[(k, 3971.0)]), &map(&[(k, 3971.0)])).is_empty());
+        assert_eq!(check_limits(&map(&[(k, 3972.0)]), &map(&[(k, 3971.0)])).len(), 1);
     }
 
     #[test]
@@ -1235,35 +1940,14 @@ mod tests {
     }
 
     fn rec(name: &str, depth: Option<u32>, d: f64) -> NetRec {
-        NetRec {
-            name: name.to_owned(),
-            role: Role::Derived,
-            depth,
-            level: depth,
-            d,
-            p: 0.5,
-        }
+        let mut n = test_net(name, d);
+        n.depth = depth;
+        n.level = depth;
+        n
     }
 
     fn analysis(nets: Vec<NetRec>) -> Analysis {
-        Analysis {
-            name: "p".into(),
-            begin: 0,
-            first_edge: 0,
-            last_edge: 0,
-            cycles: 0,
-            ns: 1.0,
-            nets,
-            other: Vec::new(),
-            all_nets: 2,
-            period_ns: 10.0,
-            tick_fs: 1000,
-            other_nets: HashMap::new(),
-            ports: Vec::new(),
-            flops: std::collections::HashSet::new(),
-            a_acts: Vec::new(),
-            b_acts: Vec::new(),
-        }
+        test_analysis(nets)
     }
 
     #[test]
@@ -1306,5 +1990,151 @@ mod tests {
         let c = lookup(&an, &|_| Some((1.0, 0.5)));
         assert_eq!(table(&an, &c, By::Nearest).buckets[2].n, 1);
         assert_eq!(table(&an, &c, By::Level).buckets[7].n, 1);
+    }
+
+    fn given_net(name: &str, role: Role, d: f64, p: f64) -> NetRec {
+        let mut n = rec(name, Some(0), d);
+        n.role = role;
+        n.p = p;
+        n
+    }
+
+    #[test]
+    fn a_given_net_must_take_its_replayed_density_and_probability() {
+        let an = analysis(vec![
+            given_net("port", Role::Port, 0.2, 0.5),
+            given_net("q0", Role::FlopOut, 0.1, 0.25),
+            given_net("q1", Role::FlopOut, 0.1, 0.25),
+            given_net("q2", Role::FlopOut, 0.1, 0.25),
+            given_net("q3", Role::FlopOut, 0.1, 0.25),
+            rec("derived", Some(1), 0.3),
+        ]);
+        let given = |n: &NetRec| n.role != Role::Derived;
+        let exact = |n: &str| match n {
+            "port" => Some((0.2, 0.5)),
+            "derived" => Some((9.0, 0.9)),
+            _ => Some((0.1, 0.25)),
+        };
+        // a derived net may differ; the given nets are exact
+        assert!(given_mismatch(&an, &lookup(&an, &exact), &given).is_empty());
+        // one flop output 5 % off in density, inside the old 10 % band
+        let off = |n: &str| if n == "q1" { Some((0.105, 0.25)) } else { exact(n) };
+        let bad = given_mismatch(&an, &lookup(&an, &off), &given);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].starts_with("q1: density 0.105"));
+        // one probability 0.01 off, the density exact
+        let off = |n: &str| if n == "q2" { Some((0.1, 0.26)) } else { exact(n) };
+        let bad = given_mismatch(&an, &lookup(&an, &off), &given);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].starts_with("q2: "));
+        // a port that lost its value
+        let off = |n: &str| if n == "port" { None } else { exact(n) };
+        let bad = given_mismatch(&an, &lookup(&an, &off), &given);
+        assert_eq!(bad, ["port: no value in power.report"]);
+        // the register rule applied to a given flop output: 0.33 of the density
+        let off = |n: &str| if n == "q3" { Some((0.033, 0.25)) } else { exact(n) };
+        assert_eq!(given_mismatch(&an, &lookup(&an, &off), &given).len(), 1);
+        // the ports alone are given in (b): a flop output may differ there
+        let ports = |n: &NetRec| n.role == Role::Port;
+        let off = |n: &str| if n == "q3" { Some((0.033, 0.25)) } else { exact(n) };
+        assert!(given_mismatch(&an, &lookup(&an, &off), &ports).is_empty());
+    }
+
+    #[test]
+    fn the_one_step_value_must_equal_a_when_the_inputs_are_given() {
+        let mut ok = rec("n1", Some(1), 0.3);
+        ok.inputs_given = true;
+        ok.step = Step::Value(0.4, 0.31);
+        let mut far = rec("n2", Some(2), 0.3);
+        far.step = Step::Value(0.4, 5.0);
+        let mut skipped = rec("n3", Some(1), 0.3);
+        skipped.inputs_given = true;
+        skipped.step = Step::Skip(Skip::Input);
+        let an = analysis(vec![ok, far, skipped]);
+        // n1 equal, n2 has propagated inputs (differs, not checked), n3 has no one-step value
+        let c = lookup(&an, &|_| Some((0.31, 0.4)));
+        assert!(step_mismatch(&an, &c).is_empty());
+        let c = lookup(&an, &|n| Some((if n == "n1" { 0.32 } else { 0.31 }, 0.4)));
+        let bad = step_mismatch(&an, &c);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].starts_with("n1: (a) has density 0.32"));
+    }
+
+    #[test]
+    fn two_replays_that_count_one_net_differently_are_named() {
+        let c = |t, o| {
+            Some(NetCount {
+                toggles: t,
+                ones: o,
+                last: true,
+            })
+        };
+        let a = vec![c(3, 5), None, c(7, 7)];
+        assert!(count_diff(&a, &a.clone()).is_empty());
+        assert_eq!(count_diff(&a, &[c(3, 5), None, c(7, 8)]), [2]);
+        assert_eq!(count_diff(&a, &[c(3, 5), None, c(8, 7)]), [2]);
+        let mut last = NetCount {
+            toggles: 3,
+            ones: 5,
+            last: false,
+        };
+        assert_eq!(count_diff(&a, &[Some(last), None, c(7, 7)]), [0]);
+        last.last = true;
+        assert!(count_diff(&a, &[Some(last), None, c(7, 7)]).is_empty());
+        // a net that one replay simulates and the other does not
+        assert_eq!(count_diff(&a, &[c(3, 5), c(0, 0), c(7, 7)]), [1]);
+    }
+
+    #[test]
+    fn the_steps_of_the_flow_are_in_the_order_the_indices_say() {
+        assert_eq!(
+            order(2),
+            [
+                (Tag::B, 0),
+                (Tag::A, 0),
+                (Tag::D, 0),
+                (Tag::B, 1),
+                (Tag::A, 1),
+                (Tag::D, 1),
+                (Tag::Replay, 0),
+                (Tag::Replay, 1)
+            ]
+        );
+        let mut an = vec![analysis(Vec::new()), analysis(Vec::new())];
+        an[1].name = "q".into();
+        let progs: Vec<Program> = ["p", "q"]
+            .iter()
+            .map(|n| Program {
+                name: (*n).into(),
+                rtl_fst: PathBuf::from(format!("{n}.fst")),
+                rtl_vcd: PathBuf::new(),
+                gate_vcd: PathBuf::new(),
+            })
+            .collect();
+        let text = flow_steps(&an, &progs).unwrap();
+        let doc: toml::Table = toml::from_str(&text).unwrap();
+        let steps = doc["step"].as_array().unwrap();
+        let reports: Vec<&str> = steps
+            .iter()
+            .filter(|s| s["command"].as_str() == Some("power.report"))
+            .map(|s| s["path"].as_str().unwrap())
+            .collect();
+        // the default run is output 0 and is not a step of this flow
+        for (tag, i) in order(2) {
+            let idx = step_index(tag, i, 2).unwrap();
+            let want = match tag {
+                Tag::B => "power_b_",
+                Tag::A => "power_a_",
+                Tag::D => "power_d_",
+                Tag::Replay => "power_replay_",
+            };
+            assert_eq!(reports[idx - 1], format!("{want}{}", an[i].name), "{tag:?} {i}");
+        }
+        assert_eq!(reports.len(), order(2).len());
+        // every replay report follows its power.replay step
+        let cmds: Vec<&str> = steps.iter().map(|s| s["command"].as_str().unwrap()).collect();
+        assert_eq!(cmds[6], "power.replay");
+        assert_eq!(cmds[7], "power.report");
+        assert!(step_index(Tag::A, 2, 2).is_err());
     }
 }
