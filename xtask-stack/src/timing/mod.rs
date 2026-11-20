@@ -44,6 +44,7 @@ mod power_regs;
 mod power_saif;
 mod power_sim;
 mod power_sim_report;
+mod rtl_trace;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
@@ -62,6 +63,31 @@ use self::correlate::{Script, ToolOut, parse_tool, sc_endpoints, script};
 use self::extract::{Net, max_elmore, parse_spef};
 use self::stats::{Matched, match_by_name, median, quantile, spearman};
 use crate::ref_designs::{Pinned, pinned_designs};
+
+/// `bench timing-correlate --rtl-trace`: the RTL simulation of `ibex.minimal` and the mapping of
+/// its trace (see `rtl_trace`). It is a run of its own: no other mode and no corners.
+///
+/// # Errors
+/// Another mode or a corner is given, or the run fails.
+pub fn run_rtl_trace(
+    root: &Path,
+    names: &[String],
+    corner_names: &[String],
+    other_mode: bool,
+) -> Result<()> {
+    if other_mode {
+        bail!("--rtl-trace is a run of its own: drop --power, --simulate and --parasitics");
+    }
+    if !corner_names.is_empty() {
+        bail!("--rtl-trace has no corners: drop --corner");
+    }
+    let design = if names.is_empty() {
+        vec!["ibex.minimal".to_owned()]
+    } else {
+        names.to_vec()
+    };
+    rtl_trace::run(root, &design)
+}
 
 /// The flow `sc` runs.
 const FLOW: &str = "bench/flows/timing-correlate.toml";

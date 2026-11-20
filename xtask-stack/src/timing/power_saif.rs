@@ -354,7 +354,7 @@ fn run_measured(cmd: Command, log: &Path, what: &str) -> Result<(bool, String, D
 }
 
 /// [`run_measured`] with the limit given.
-fn run_measured_for(
+pub(super) fn run_measured_for(
     mut cmd: Command,
     log: &Path,
     what: &str,

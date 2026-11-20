@@ -165,8 +165,15 @@
         # (nixpkgs; LGPL-3.0-only or Artistic-2.0 for Verilator, run as a process, its generated
         # C++ built and run in the work folder, never linked into our tools). Linux only.
         ref = default.overrideAttrs (old: {
-          # The Python that the ORFS Makefile and its stage scripts run (`PYTHON_EXE`).
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
+          # The Python that the ORFS Makefile and its stage scripts run (`PYTHON_EXE`), and the
+          # bare metal RISC-V compiler and binutils (nixpkgs `pkgsCross.riscv32-embedded`, GCC
+          # 16.2.0 and binutils 2.46 at the pinned revision; GPL, run as a process, never linked)
+          # that build the programs of the RTL simulation of `bench timing-correlate --rtl-trace`.
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+            pkgs.python3
+            pkgs.pkgsCross.riscv32-embedded.buildPackages.gcc
+            pkgs.pkgsCross.riscv32-embedded.buildPackages.binutils
+          ];
           # zlib and lz4, which the C++ of Verilator needs to write an FST file (the power check).
           buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.zlib pkgs.lz4 ];
           SC_ORFS = self.packages.${pkgs.stdenv.hostPlatform.system}.orfs;

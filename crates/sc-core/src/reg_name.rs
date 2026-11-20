@@ -84,6 +84,26 @@ pub fn is_instance(name: &str) -> bool {
     stem.ends_with("_reg") && stem.len() > 4 && indices_only
 }
 
+/// Whether the flat instance path `path` (`/` between instances, see [`crate::hier_name`]) names
+/// a flop of the form `<register>_reg` with integer indices: its last segment after the scopes
+/// of generate blocks inside it (`g_rf_flops[10].rf_reg_q_reg[0]`), tested with [`is_instance`].
+/// A bracket before a dot belongs to the scope, so `g[1].c_reg[3]` is one.
+#[must_use]
+pub fn is_flop_path(path: &str) -> bool {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    let mut depth = 0u32;
+    let mut cut = 0;
+    for (i, c) in last.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '.' if depth == 0 => cut = i + 1,
+            _ => {}
+        }
+    }
+    is_instance(&last[cut..])
+}
+
 /// Removes the backslash quotes: `a\[3\]` and `a[3]` read the same.
 #[must_use]
 pub fn unescape(s: &str) -> String {
@@ -223,6 +243,29 @@ mod tests {
             "q_reg_",
         ] {
             assert!(!is_instance(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_flop_path_ends_in_a_register_name_after_its_generate_scopes() {
+        for yes in [
+            "i_ibex/u/q_reg[3]",
+            "gen_regfile_ff.register_file_i/g_rf_flops[10].rf_reg_q_reg[0]",
+            "a/g[1].c_reg[3]",
+            "a/g[1].h[2].c_reg",
+            "st_reg",
+        ] {
+            assert!(is_flop_path(yes), "{yes}");
+        }
+        for no in [
+            "a/g_rf_flops[10]",
+            "a/u_icg",
+            "a/g[1].c",
+            "a/q_reg_",
+            "a/hold12",
+            "a/",
+        ] {
+            assert!(!is_flop_path(no), "{no}");
         }
     }
 

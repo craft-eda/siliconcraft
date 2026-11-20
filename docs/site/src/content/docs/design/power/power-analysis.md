@@ -516,6 +516,40 @@ The SAIF check has its own table `[power.saif]` and its own band: the larger of 
 
 What the simulation does not show: the activity of a workload. Its inputs are random, so the states it reaches are those of random instruction words. The comparison with a program is the replay, which needs a mapping from RTL to netlist.
 
+## Workload from an RTL simulation
+
+**Decision.** The workload of `ibex.minimal` is the RTL of the variant (the files of its `filelist.f`, the RTL that the flow synthesises) running a small program in Verilator [@verilator], traced to an FST file. Verilator cannot trace only the registers, so every signal is traced, and the packed struct types are not split, so a register of a struct type is one vector like its flops.
+
+**Testbench.** `bench/reference/ibex-sim/tb.sv` is ours: a clock of 10 ns, a reset that starts high and falls at 1 ps (a flop behind the gated clock has a reset edge), one memory of 64 KiB at `0x00100000` on the instruction and the data port, and a program loaded by `$readmemh` from `+program=FILE`. The memory grants a request in the cycle it is made and answers in the next one. A store to `0x00020000` ends the run: 0 is a pass, any other value the failure code of the program. A trap ends it the same way (an `ecall` passes `a0`, any other cause fails). Nothing is hard coded in a path: `+program`, `+trace` and `+max_cycles` are plusargs.
+
+**Programs.** `bench/reference/ibex-sim/programs/*.c`, each self-checking:
+
+| Program | What it does | Words | Cycles | FST | Simulation | Memory (Verilator) |
+|---|---|---|---|---|---|---|
+| `loop_mem` | fills an array from a linear congruential generator, copies it as words, half words and bytes, insertion sort, checks order, sum, xor and the copies | 150 | 17724 | 1.7 MB | 0.2 s | 41 MB |
+| `muldiv` | products against shift and add, the high half of the unsigned and signed products against 16-bit parts, quotient and remainder against `q * d + r == n`, division by zero | 138 | 16578 | 2.0 MB | 0.1 s | 38 MB |
+
+They are built with `riscv32-none-elf-gcc` (`-march=rv32imc_zicsr -O2`, no library) of `pkgsCross.riscv32-embedded` in the pinned nixpkgs (GCC 16.2.0, binutils 2.46; GPL, run as a process, never linked), with `crt0.S` (a vector table, the stack, `main`, the end) and `link.ld`. Ibex starts at the boot address plus `0x80`, so the vector table fills the first `0x80` bytes. The binary becomes words of hex in Rust, no script. The Verilator build of the testbench and the RTL takes 5 s to 12 s (the box was busy in some runs) and 1.3 GB at the peak; it prints three `UNOPTFLAT` warnings, of the circular combinational paths of `ibex_id_stage`, `ibex_controller` and `ibex_wb_stage`, which `-Wno-fatal` lets pass.
+
+**Run.** `cargo xtask bench timing-correlate --design ibex.minimal --rtl-trace` in `nix develop .#ref` builds each program, runs Verilator once per program and writes `out/timing/ibex.minimal/rtl-trace/<program>/trace.fst`. It fails on a tool that fails, on a program that does not print `TEST PASSED` and end with exit code 0, and on a missing FST. Verilator is handed only the headers that the sources `` `include ``, not the directories of the file list: it searches every include directory for modules and would read the primitives of the library that the flow never reads.
+
+**Mapping.** The step reads the trace of the first program with `sc-wave` and pairs it with the routed reference netlist by the register name rule (`sc_core::reg_name`), and writes every class with its count and first names to `mapping.txt`. The trace names are `ibex_tb.dut.<instance path>.<register>[bit]`; a flop is `<instance path>/<register>_reg[bit]`, with `/` read as `.` and the scopes of generate blocks kept in the path. On the 1968 flops of the routed netlist and the 32329 bits below the design in the trace:
+
+| Class | Flops | Trace bits |
+|---|---|---|
+| paired by name, one to one | 1806 (91.8 %) | 1806 |
+| array register that the trace flattens to one vector (`fifo_i.rdata_q_reg[e][b]` against `rdata_q[k]`) | 96 | 96 |
+| register not in the trace under its name (`id_stage_i/imd_val_q_reg[0][b]`; the trace has the copy `u_ibex_core.imd_val_q_ex`) | 66 | |
+| ambiguous name, name that is no register name | 0 | 0 |
+| bit of a register with flops, constant in the run (a constant bit that synthesis removed, or a bit the program does not use) | | 40 |
+| bit of a register with flops, changing in the run (a merged bit or a bit synthesis removed, such as `core_busy_q[1]`, `instr_rdata_alu_id_o[7]`) | | 20 |
+| named `*_q`, no flop of that register (the scramble and the instruction cache logic that the configuration drops, `instr_new_id_q`) | | 766 |
+| no register name (wires, ports, outputs of modules) | | 29601 |
+
+All 815 bits of the ports of `ibex_minimal_synth` are bits of the same name in the design scope of the trace. Every flop has the name form `<register>_reg[bit]`; none lost its name in placement, clock tree synthesis or routing of the reference flow. The rule alone pairs 91.8 % of the flops, and every flop or bit that it does not pair is in a named class. The rule cannot pair the 96 flattened flops, because the trace holds an array of packed words as one vector and the names do not say the order of its range; a replay pairs them by comparing values with the two orders. A constant in the run is the toggles of the bit in the trace, not the proof of synthesis.
+
+**What would change it.** A trace that keeps the packed array dimensions, or a netlist that records the register of each flop, removes the flattened class. A larger core with a testbench of its own gives a second workload. A program that exercises the instructions that these two do not (atomics, the cache, interrupts) changes the toggle counts, not the mapping.
+
 ## Serial parts and cost
 
 The activity solution and the power evaluation run in parallel: the arcs, the levels, the components, the waves of a component, the instances and the sums. The results are the same at any thread count, and the tests compare them bit for bit at 1 and 8 threads. The serial parts are small beside the work:

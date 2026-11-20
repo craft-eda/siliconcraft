@@ -615,6 +615,15 @@ pub enum Suite {
         /// against the propagated one.
         #[arg(long)]
         simulate: bool,
+        /// Run the RTL of `ibex.minimal` (the files of its `filelist.f`) with a small program in
+        /// Verilator and write an FST trace (needs `nix develop .#ref`): the testbench and the
+        /// self-checking programs are in `bench/reference/ibex-sim`, the trace of each program
+        /// in `out/timing/ibex.minimal/rtl-trace/<program>/trace.fst`. A program that does not
+        /// pass fails the run. The trace is read with `sc-wave` and paired with the flops and
+        /// ports of the routed reference netlist by the register name rule; the classes are in
+        /// `mapping.txt` of the folder.
+        #[arg(long)]
+        rtl_trace: bool,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1623,7 +1632,12 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             parasitics,
             power,
             simulate,
+            rtl_trace,
         } => {
+            if *rtl_trace {
+                let other = *power || *simulate || *parasitics != ParasiticsKind::Estimated;
+                return crate::timing::run_rtl_trace(root, designs, corners, other);
+            }
             return crate::timing::run(root, designs, set, corners, *parasitics, *power, *simulate);
         }
     };
