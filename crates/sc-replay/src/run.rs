@@ -248,7 +248,11 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
 
     let to_u32 = |v: usize| u32::try_from(v).unwrap_or(NONE);
     let matches = Matches {
-        flops: mapping.pairs.iter().map(|&(f, b)| (to_u32(f), to_u32(b))).collect(),
+        flops: mapping
+            .pairs
+            .iter()
+            .map(|&(f, b)| (to_u32(f), to_u32(b)))
+            .collect(),
         ports: mapping
             .port_pairs
             .iter()
@@ -320,14 +324,15 @@ pub fn replay(design: &Design, wave: &Wave, p: &Params<'_>) -> Result<Replay, Di
     if report.cycles == 0 {
         return Err(Diagnostic::new(
             RPL0007,
-            format!(
-                "the window has no rising edge of `{want}`, so there is no cycle to replay"
-            ),
+            format!("the window has no rising edge of `{want}`, so there is no cycle to replay"),
         ));
     }
     let counts = run.counts;
     let (first_edge, last_edge) = (report.first_edge.unwrap_or(0), report.last_edge);
-    #[allow(clippy::cast_precision_loss, reason = "ticks and cycles are far below 2^52")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "ticks and cycles are far below 2^52"
+    )]
     let period_ticks = if report.cycles > 1 {
         (last_edge - first_edge) as f64 / (report.cycles - 1) as f64
     } else {

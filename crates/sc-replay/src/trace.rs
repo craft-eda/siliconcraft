@@ -78,10 +78,7 @@ pub fn read_trace(
         act.vars.iter().map(|s| (s.var, act.of(s))).collect();
     let mut missing: Option<String> = None;
     wave.walk_bits(&counted, |e| {
-        let Some(a) = by_var
-            .get(&e.var)
-            .and_then(|b| b.get(e.position as usize))
-        else {
+        let Some(a) = by_var.get(&e.var).and_then(|b| b.get(e.position as usize)) else {
             missing.get_or_insert_with(|| e.file.to_owned());
             return;
         };

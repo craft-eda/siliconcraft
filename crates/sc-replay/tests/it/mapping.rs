@@ -184,7 +184,9 @@ fn the_layout_assumption_is_a_note_with_the_count_of_flops_it_paired() {
         notes[0].message
     );
     assert!(
-        notes[0].message.contains("outer range of the RTL array descends"),
+        notes[0]
+            .message
+            .contains("outer range of the RTL array descends"),
         "{}",
         notes[0].message
     );

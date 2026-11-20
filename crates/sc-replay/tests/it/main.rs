@@ -3,3 +3,4 @@
 mod common;
 mod mapping;
 mod replay;
+mod trace;

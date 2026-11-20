@@ -111,7 +111,11 @@ fn the_nets_of_a_netlist_end_in_the_classes_that_name_why() {
          sky130_fd_sc_hd__and2_1 g (.A(q), .B(qm), .X(z));\n\
          sky130_fd_sc_hd__clkbuf_1 cb (.A(clk), .X(w));\nendmodule\n",
     );
-    let r = run(&snap, &vcd(&[("d", &[0, 1, 1, 0]), ("q", &[0, 0, 1, 1])]), None);
+    let r = run(
+        &snap,
+        &vcd(&[("d", &[0, 1, 1, 0]), ("q", &[0, 0, 1, 1])]),
+        None,
+    );
     let class = |n: &str| {
         let nl = sc_replay::Netlist::new(&snap.design).unwrap();
         let p = (0..nl.nets.len()).find(|&p| nl.net_name(p) == n).unwrap();

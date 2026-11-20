@@ -62,7 +62,8 @@ pub fn design(v: &str) -> Snapshot {
 /// value of cycle `k` from `10 k + 2`, so the sample of cycle `k` is `values[k]`.
 pub fn vcd(signals: &[(&str, &[u8])]) -> String {
     let n = signals.iter().map(|s| s.1.len()).max().unwrap_or(0);
-    let mut s = String::from("$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n");
+    let mut s =
+        String::from("$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n");
     s.push_str("$var wire 1 ! clk $end\n");
     for (i, (name, _)) in signals.iter().enumerate() {
         let id = char::from(34 + u8::try_from(i).unwrap());

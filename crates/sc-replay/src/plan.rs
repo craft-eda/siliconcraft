@@ -292,14 +292,16 @@ impl Build {
                 if (a.output >> 1) as usize >= nodes.len() {
                     return Err(Diagnostic::new(
                         RPL0005,
-                        "a function of the library is an AIG whose output names no node"
-                            .to_owned(),
+                        "a function of the library is an AIG whose output names no node".to_owned(),
                     ));
                 }
                 let out = Self::lit(&nodes, a.output);
                 // The net needs a row of its own: a copy or the complement of the edge.
                 self.b
-                    .table(if out.inv() { 0b01 } else { 0b10 }, &[Edge::new(out.id(), false)])
+                    .table(
+                        if out.inv() { 0b01 } else { 0b10 },
+                        &[Edge::new(out.id(), false)],
+                    )
                     .map_err(err)
             }
         }
@@ -442,7 +444,11 @@ impl Plan {
             let outs = bd.cells[nl.insts[k].lc.index()].outs.clone();
             for o in &outs {
                 let n = pins[usize::from(o.pin)];
-                if n == NONE || blocked[n as usize] || bd.node[n as usize].is_some() || o.three_state {
+                if n == NONE
+                    || blocked[n as usize]
+                    || bd.node[n as usize].is_some()
+                    || o.three_state
+                {
                     continue;
                 }
                 let edges: Vec<Edge> = o
@@ -523,7 +529,12 @@ impl Plan {
                     }
                     let m = m as usize;
                     need[m] -= 1;
-                    if need[m] == 0 && !open[m] && !blocked[m] && !o.three_state && bd.node[m].is_none() {
+                    if need[m] == 0
+                        && !open[m]
+                        && !blocked[m]
+                        && !o.three_state
+                        && bd.node[m].is_none()
+                    {
                         let mut edges: Vec<Edge> = Vec::with_capacity(o.vars.len());
                         for v in &o.vars {
                             let FnVar::Pin(q) = v else { continue };

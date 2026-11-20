@@ -167,44 +167,10 @@ pub struct PortInfo {
     pub input: bool,
 }
 
-/// A sequential cell that is none of the flops of [`Registers::flops`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OtherSeq {
-    pub name: String,
-    pub cell: String,
-    /// What the library says it is.
-    pub kind: OtherKind,
-}
-
-/// Why a sequential cell is no flop of [`Registers::flops`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OtherKind {
-    /// A level-sensitive cell.
-    Latch,
-    /// An integrated clock gate.
-    ClockGate,
-    /// An edge-triggered cell whose library entry has no next-state function.
-    NoNextState,
-}
-
-impl OtherKind {
-    /// The name in a report.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            OtherKind::Latch => "latch",
-            OtherKind::ClockGate => "clock gate",
-            OtherKind::NoNextState => "flop with no next-state function",
-        }
-    }
-}
-
 /// The registers of a netlist.
 #[derive(Debug)]
 pub struct Registers {
     pub flops: Vec<Flop>,
-    /// Every other sequential cell of the netlist, in instance order.
-    pub other_seq: Vec<OtherSeq>,
     pub outs: Vec<RegOut>,
     /// The nets of the top module in design order.
     pub nets: Vec<NetInfo>,
@@ -723,27 +689,18 @@ impl Netlist<'_> {
             holds: bool,
         }
         let mut raws: Vec<Raw> = Vec::new();
-        let mut other_seq: Vec<OtherSeq> = Vec::new();
         for (k, inst) in self.insts.iter().enumerate() {
             let m = self.libs.master(inst.lc);
             let Some(seq) = m.seq.as_ref() else {
                 continue;
             };
-            let other = if seq.kind == SeqKind::Latch {
-                Some(OtherKind::Latch)
-            } else if seq.kind == SeqKind::ClockGate || seq.clock_gate.is_some() {
-                Some(OtherKind::ClockGate)
-            } else if seq.next_state.is_none() {
-                Some(OtherKind::NoNextState)
-            } else {
-                None
-            };
-            if let Some(kind) = other {
-                other_seq.push(OtherSeq {
-                    name: inst.name.clone(),
-                    cell: m.name.clone(),
-                    kind,
-                });
+            // Latches, clock gates and cells with no next state are no flops (the pairing of
+            // `sc-replay` counts them).
+            if seq.kind == SeqKind::Latch
+                || seq.kind == SeqKind::ClockGate
+                || seq.clock_gate.is_some()
+                || seq.next_state.is_none()
+            {
                 continue;
             }
             let Some(next) = seq.next_state.as_ref() else {
@@ -917,7 +874,6 @@ impl Netlist<'_> {
         }
         Ok(Registers {
             flops,
-            other_seq,
             outs,
             nets: Vec::new(),
             ports: Vec::new(),

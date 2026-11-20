@@ -86,9 +86,9 @@ impl<'a> Netlist<'a> {
         reason = "the nets, the instances, the pins, the ports and the sequential cells, in order"
     )]
     pub fn new(design: &'a Design) -> Result<Netlist<'a>, Diagnostic> {
-        let top = design.top.ok_or_else(|| {
-            Diagnostic::new(RPL0002, "the design has no top module".to_owned())
-        })?;
+        let top = design
+            .top
+            .ok_or_else(|| Diagnostic::new(RPL0002, "the design has no top module".to_owned()))?;
         let libs: &LibSet = design.libs.as_deref().ok_or_else(|| {
             Diagnostic::new(
                 RPL0002,
@@ -121,9 +121,9 @@ impl<'a> Netlist<'a> {
                 }
                 MasterRef::Module(_) => {
                     modules.0 += 1;
-                    modules
-                        .1
-                        .get_or_insert_with(|| design.names.get(design.insts.name.get(i).raw()).to_string());
+                    modules.1.get_or_insert_with(|| {
+                        design.names.get(design.insts.name.get(i).raw()).to_string()
+                    });
                 }
             }
         }
