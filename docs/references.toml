@@ -102,9 +102,9 @@ title = "IEEE Standard for Verilog Hardware Description Language"
 venue = "IEEE Std 1364-2005"
 year = 2005
 
-[wellen]
-title = "wellen: Fast VCD and FST library for waveform viewers written in Rust"
-url = "https://crates.io/crates/wellen/0.25.7"
+[fst-reader]
+title = "fst-reader: FST wavedump format reader implemented in safe Rust"
+url = "https://crates.io/crates/fst-reader/0.17.1"
 year = 2026
 
 [ieee1801-2018]
