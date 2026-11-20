@@ -4,6 +4,7 @@ use crate::BuildId;
 use crate::registry::Registry;
 
 mod bookshelf;
+mod cell_models;
 mod def;
 mod gds;
 mod lib;
@@ -20,6 +21,7 @@ pub(crate) use spef::spef_net;
 /// Adds the commands of every format to `reg`.
 pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     bookshelf::add(reg, build);
+    cell_models::add(reg);
     def::add(reg);
     gds::add(reg);
     lib::add(reg);

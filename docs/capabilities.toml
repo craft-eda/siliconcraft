@@ -224,6 +224,15 @@ issues = []
 note = "`io.read_verilog`, `io.write_verilog`"
 
 [[capability]]
+guide = "preparing/reading-the-design#gate-level-verilog"
+name = "Race-free Verilog cell models from the library"
+need = "Gate-level simulation of a netlist in any simulator"
+reference = "Liberty Reference Manual, ff, latch and statetable groups"
+status = "done"
+issues = [1432]
+note = "`io.write_cell_models`: combinational cells, flops, latches, clock gates and three-state outputs, from the compiled library"
+
+[[capability]]
 guide = "preparing/timing-constraints#reading-an-sdc-file"
 name = "SDC reader"
 need = "Constraint file input"

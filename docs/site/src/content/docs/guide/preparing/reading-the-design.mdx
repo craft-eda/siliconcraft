@@ -12,8 +12,10 @@ The readers take netlists and placed designs in their published formats and repo
 ## Gate-level Verilog
 
 <GuideSection id="gate-level-verilog">
-Reading and writing a netlist.
+Reading and writing a netlist, and writing the models of its cells.
 </GuideSection>
+
+To simulate a gate-level netlist, write one Verilog model for each cell it uses and compile the models with the netlist. [`io.write_cell_models`](/reference/commands/io-write_cell_models/) writes them from the loaded library, so no cell file of the kit is needed, and a flop or latch changes its value with nonblocking assignments, so the result does not depend on the order of the cells in the netlist or on the simulator. Without `cells` it writes the cells that the netlist uses; give `cells` to name them, or `all` for the whole library. A cell it cannot express is an error that names the cell.
 
 ## DEF
 
