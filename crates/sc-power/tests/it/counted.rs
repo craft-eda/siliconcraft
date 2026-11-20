@@ -8,7 +8,7 @@
 )]
 
 use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState, Master};
-use sc_power::counted::{CellParts, Item, Part, PartKind, Skip, Var, cell_parts};
+use sc_power::counted::{CellParts, Item, Part, PartKind, SPLIT, Skip, Var, cell_parts};
 
 use crate::common::sky130;
 
@@ -59,16 +59,12 @@ fn part(cp: &CellParts, kind: PartKind) -> &Part {
 
 /// The count of each item of `p` for pin values by name `(pin, values per cycle)`.
 fn counts(p: &Part, pins: &[(u16, &[bool])], cycles: usize) -> Vec<(Item, u64)> {
-    let outs = p.dag.simulate(cycles, |v, t| match v {
+    let n = p.counts(cycles, |v, t| match v {
         Var::Pin(i) => pins.iter().find(|x| x.0 == i).map(|x| x.1[t]).unwrap(),
         Var::State => panic!("no state in this case"),
         Var::Tick(_) => t > 0,
     });
-    p.items
-        .iter()
-        .zip(outs)
-        .map(|(&i, o)| (i, o.iter().filter(|&&b| b).count() as u64))
-        .collect()
+    p.items.iter().copied().zip(n).collect()
 }
 
 fn count(c: &[(Item, u64)], item: Item) -> u64 {
@@ -100,25 +96,31 @@ const A: [bool; 5] = [true, false, true, true, false];
 const B: [bool; 5] = [true, false, true, false, true];
 
 #[test]
-fn an_output_change_is_counted_for_the_group_of_its_cause_and_its_condition() {
+fn an_output_change_is_shared_over_the_decisive_pins_and_counted_for_the_groups_that_hold() {
     let (m, a, b, y) = nand2();
     let cp = cell_parts(&m);
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &A), (b, &B)], 5);
-    // Y: 0 1 0 1 1. Cycle 1 (both change, rise): neither alone changes Y at the new values, so
-    // the first changed pin, A, and `!B`. Cycle 2 (both change, fall): both are sensitive, A is
-    // first, `B` holds. Cycle 3 (only B changes, rise): `A`.
-    assert_eq!(count(&c, ev(0, Some(a), true)), 1);
-    assert_eq!(count(&c, ev(1, Some(a), false)), 1);
-    assert_eq!(count(&c, ev(3, Some(b), true)), 1);
+    // Y: 0 1 0 1 1. Cycle 1 (both fall, Y rises): neither pin alone changes Y at the new values
+    // (the other is 0), so both changed pins are decisive and share the change: A with `!B`
+    // (group 0) and B with `!A` (group 2) take half each. Cycle 2 (both rise, Y falls): both are
+    // sensitive, so half each again: A with `B` (group 1), B with `A` (group 3). Cycle 3 (only
+    // B falls, Y rises): B alone is decisive and takes the whole, with `A` (group 3).
+    let half = SPLIT / 2;
+    assert_eq!(count(&c, ev(0, Some(a), true)), half);
+    assert_eq!(count(&c, ev(2, Some(b), true)), half);
+    assert_eq!(count(&c, ev(1, Some(a), false)), half);
+    assert_eq!(count(&c, ev(3, Some(b), false)), half);
+    assert_eq!(count(&c, ev(3, Some(b), true)), SPLIT);
     let total: u64 = c
         .iter()
         .filter(|x| matches!(x.0, Item::Event { .. }))
         .map(|x| x.1)
         .sum();
-    assert_eq!(total, 3, "{c:?}");
+    assert_eq!(total, 3 * SPLIT, "three transitions of one event each: {c:?}");
     assert_eq!(count(&c, Item::Unmatched), 0);
-    // The attribution chose between two changed pins in cycles 1 and 2.
+    // The energy was shared in cycles 1 and 2, of the three output changes.
     assert_eq!(count(&c, Item::Multi), 2);
+    assert_eq!(count(&c, Item::Changes), 3);
 }
 
 #[test]
@@ -129,9 +131,10 @@ fn one_changed_input_needs_no_rule() {
     let a_seq = [true, false, true, false, true];
     let b_seq = [true; 5];
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &a_seq), (b, &b_seq)], 5);
-    assert_eq!(count(&c, ev(1, Some(a), true)), 2);
-    assert_eq!(count(&c, ev(1, Some(a), false)), 1 + 1);
+    assert_eq!(count(&c, ev(1, Some(a), true)), 2 * SPLIT);
+    assert_eq!(count(&c, ev(1, Some(a), false)), 2 * SPLIT);
     assert_eq!(count(&c, Item::Multi), 0);
+    assert_eq!(count(&c, Item::Changes), 4);
 }
 
 #[test]
@@ -142,19 +145,20 @@ fn the_edge_is_the_edge_of_the_output() {
     let b_seq = [true; 4];
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &a_seq), (b, &b_seq)], 4);
     // Y: 0 1 0 1: rises in cycles 1 and 3, falls in cycle 2.
-    assert_eq!(count(&c, ev(1, Some(a), true)), 2);
-    assert_eq!(count(&c, ev(1, Some(a), false)), 1);
+    assert_eq!(count(&c, ev(1, Some(a), true)), 2 * SPLIT);
+    assert_eq!(count(&c, ev(1, Some(a), false)), SPLIT);
 }
 
 #[test]
 fn a_change_no_group_covers_is_counted_as_unmatched() {
     let (mut m, a, b, y) = nand2();
-    // Without the group (B, `A`) the rise of cycle 3 has no group.
+    // Without the group (B, `A`) the fall of cycle 2 has A's group only, and the rise of cycle 3
+    // (decisive pin B, which has only `!A` now) has none.
     m.pins[usize::from(y)].internal.pop();
     let cp = cell_parts(&m);
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &A), (b, &B)], 5);
     assert_eq!(count(&c, Item::Unmatched), 1);
-    assert_eq!(count(&c, ev(0, Some(a), true)), 1);
+    assert_eq!(count(&c, ev(0, Some(a), true)), SPLIT / 2);
 }
 
 #[test]
@@ -165,7 +169,7 @@ fn the_condition_is_read_at_the_new_values() {
     // with `B`.
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &A), (b, &B)], 5);
     assert_eq!(count(&c, ev(1, Some(a), true)), 0);
-    assert_eq!(count(&c, ev(0, Some(a), true)), 1);
+    assert_eq!(count(&c, ev(0, Some(a), true)), SPLIT / 2);
 }
 
 #[test]
@@ -177,11 +181,15 @@ fn a_group_without_condition_applies_when_no_conditional_group_of_the_pin_does()
     internal.push(group(&[a], None));
     let cp = cell_parts(&m);
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &A), (b, &B)], 5);
-    // The rise of cycle 1 has B at 0: group 0. The fall of cycle 2 has B at 1: the default.
-    assert_eq!(count(&c, ev(0, Some(a), true)), 1);
+    // Only A is a related pin here. Cycle 1 (A and B fall): A is decisive with B, half each, and B
+    // has no group, so half of the change is A's, with B at 0: group 0. Cycle 2 (both rise): B at
+    // 1, group 0 does not hold, so the default group takes A's half. Cycle 3 (B only) has no group
+    // of A.
+    assert_eq!(count(&c, ev(0, Some(a), true)), SPLIT / 2);
     assert_eq!(count(&c, ev(1, Some(a), true)), 0);
-    assert_eq!(count(&c, ev(1, Some(a), false)), 1);
+    assert_eq!(count(&c, ev(1, Some(a), false)), SPLIT / 2);
     assert_eq!(count(&c, ev(0, Some(a), false)), 0);
+    assert_eq!(count(&c, Item::Unmatched), 1, "the rise of cycle 3, whose decisive pin is B");
 }
 
 #[test]
@@ -191,9 +199,9 @@ fn a_group_without_related_pin_applies_to_every_output_change() {
     let cp = cell_parts(&m);
     let c = counts(part(&cp, PartKind::Pin(y)), &[(a, &A), (b, &B)], 5);
     // Y changes in cycles 1 (rise, A=0), 2 (fall, A=1) and 3 (rise, A=1): the condition `A`
-    // holds in the last two.
-    assert_eq!(count(&c, ev(0, None, true)), 1);
-    assert_eq!(count(&c, ev(0, None, false)), 1);
+    // holds in the last two. A group with no related pin takes a whole event.
+    assert_eq!(count(&c, ev(0, None, true)), SPLIT);
+    assert_eq!(count(&c, ev(0, None, false)), SPLIT);
 }
 
 #[test]
@@ -209,10 +217,10 @@ fn an_input_pin_counts_its_edges_with_the_condition() {
     let b_seq = [false, false, true, true, false, true];
     let c = counts(part(&cp, PartKind::Pin(a)), &[(a, &a_seq), (b, &b_seq)], 6);
     // A rises in cycles 1 (B=0), 4 (B=0); falls in cycles 3 (B=1), 5 (B=1).
-    assert_eq!(count(&c, ev(0, None, true)), 2);
+    assert_eq!(count(&c, ev(0, None, true)), 2 * SPLIT);
     assert_eq!(count(&c, ev(1, None, true)), 0);
     assert_eq!(count(&c, ev(0, None, false)), 0);
-    assert_eq!(count(&c, ev(1, None, false)), 2);
+    assert_eq!(count(&c, ev(1, None, false)), 2 * SPLIT);
 }
 
 #[test]
@@ -241,7 +249,10 @@ fn the_leakage_state_is_the_first_group_of_the_supply_pin_that_holds() {
     assert_eq!(count(&c, Item::Leak(0)), 2);
     assert_eq!(count(&c, Item::Leak(1)), 1);
     assert_eq!(count(&c, Item::Leak(2)), 1);
-    assert_eq!(count(&c, Item::Uncovered), 1);
+    // Cycle 2 is uncovered on VPWR (no group of VPWR holds) and on VGND. Cycle 0, 1 and 4 are
+    // covered on VPWR, not on VGND; the cycle 3 is covered on VGND, not on VPWR.
+    assert_eq!(count(&c, Item::Uncovered(0)), 2, "VPWR: cycles 2 and 3");
+    assert_eq!(count(&c, Item::Uncovered(1)), 4, "VGND: all but cycle 3");
 }
 
 #[test]
@@ -250,6 +261,18 @@ fn a_cell_with_no_conditional_leakage_group_has_no_leakage_part() {
     m.leakage_states.clear();
     let cp = cell_parts(&m);
     assert!(cp.parts.iter().all(|p| p.kind != PartKind::Leakage));
+}
+
+/// The count of `item` of the part `p` with values from `state`, `d` and the ticks.
+fn flop_counts(p: &Part, d: u16, q_seq: &[bool], d_seq: &[bool]) -> impl Fn(Item) -> u64 {
+    let n = p.counts(q_seq.len(), |v, t| match v {
+        Var::State => q_seq[t],
+        Var::Tick(_) => t > 0,
+        Var::Pin(i) if i == d => d_seq[t],
+        Var::Pin(_) => false,
+    });
+    let items = p.items.clone();
+    move |item| n[items.iter().position(|&x| x == item).unwrap()]
 }
 
 #[test]
@@ -264,23 +287,18 @@ fn a_flop_output_is_caused_by_the_clock_and_reads_the_condition_before_the_edge(
     let p = part(&cp, PartKind::Pin(q));
     // The state is Q: 0 1 1 0 1, D: 1 1 0 1 1. A change of Q at cycle `t` is read with D of
     // cycle `t - 1`, the value the flop captured.
-    let q_seq = [false, true, true, false, true];
-    let d_seq = [true, true, false, true, true];
-    let outs = p.dag.simulate(5, |v, t| match v {
-        Var::State => q_seq[t],
-        Var::Tick(_) => t > 0,
-        Var::Pin(i) if i == d => d_seq[t],
-        Var::Pin(_) => false,
-    });
-    let get = |item: Item| {
-        let i = p.items.iter().position(|&x| x == item).unwrap();
-        outs[i].iter().filter(|&&b| b).count()
-    };
-    // Rises at cycles 1 and 4 (D before: 1, 1), a fall at cycle 3 (D before: 0... D at 2 is 0).
-    assert_eq!(get(ev(0, Some(clk), true)), 2);
-    assert_eq!(get(ev(1, Some(clk), false)), 1);
+    let get = flop_counts(
+        p,
+        d,
+        &[false, true, true, false, true],
+        &[true, true, false, true, true],
+    );
+    // Rises at cycles 1 and 4 (D before: 1, 1), a fall at cycle 3 (D before: 0).
+    assert_eq!(get(ev(0, Some(clk), true)), 2 * SPLIT);
+    assert_eq!(get(ev(1, Some(clk), false)), SPLIT);
     assert_eq!(get(ev(1, Some(clk), true)), 0);
     assert_eq!(get(Item::Unmatched), 0);
+    assert_eq!(get(Item::Changes), 3);
 }
 
 #[test]
@@ -290,23 +308,42 @@ fn the_clock_pin_of_a_flop_has_a_rise_and_a_fall_in_every_cycle_but_the_first() 
     m.pins[usize::from(clk)].internal = vec![group(&[], Some(lit(d, true))), group(&[], None)];
     let cp = cell_parts(&m);
     let p = part(&cp, PartKind::Pin(clk));
-    let d_seq = [true, false, true, true, false];
-    let outs = p.dag.simulate(5, |v, t| match v {
-        Var::Tick(_) => t > 0,
-        Var::Pin(i) if i == d => d_seq[t],
-        _ => false,
-    });
-    let get = |item: Item| {
-        let i = p.items.iter().position(|&x| x == item).unwrap();
-        outs[i].iter().filter(|&&b| b).count()
-    };
+    let get = flop_counts(p, d, &[false; 5], &[true, false, true, true, false]);
     // The rising edge of cycle `t` reads D of cycle `t - 1` (1, 0, 1, 1 for t = 1 to 4); the
     // falling edge reads D of `t` (0, 1, 1, 0).
-    assert_eq!(get(ev(0, None, true)), 3, "rise with D before");
-    assert_eq!(get(ev(0, None, false)), 2, "fall with D now");
+    assert_eq!(get(ev(0, None, true)), 3 * SPLIT, "rise with D before");
+    assert_eq!(get(ev(0, None, false)), 2 * SPLIT, "fall with D now");
     // The default group takes the others: 4 edges in all, minus those of the conditional one.
-    assert_eq!(get(ev(1, None, true)) + get(ev(0, None, true)), 4);
-    assert_eq!(get(ev(1, None, false)) + get(ev(0, None, false)), 4);
+    assert_eq!(get(ev(1, None, true)) + get(ev(0, None, true)), 4 * SPLIT);
+    assert_eq!(get(ev(1, None, false)) + get(ev(0, None, false)), 4 * SPLIT);
+}
+
+#[test]
+fn a_change_of_a_flop_with_an_asynchronous_clear_holding_is_no_clock_event() {
+    // dfrtp has an asynchronous clear on RESET_B (active low).
+    let mut m = master("sky130_fd_sc_hd__dfrtp_1");
+    let (clk, q) = (pin(&m, "CLK"), pin(&m, "Q"));
+    let rb = pin(&m, "RESET_B");
+    m.pins[usize::from(q)].internal = vec![group(&[clk], None)];
+    let cp = cell_parts(&m);
+    let p = part(&cp, PartKind::Pin(q));
+    // Q: 0 1 1 0 1 1 0; RESET_B: 1 1 1 0 1 1 1. The fall at cycle 3 is the clear (RESET_B is 0
+    // now); the rise at cycle 4 follows the cycle with the clear held (RESET_B was 0 before):
+    // both are asynchronous. The rise at cycle 1 and the fall at cycle 6 are the clock's.
+    let q_seq = [false, true, true, false, true, true, false];
+    let rb_seq = [true, true, true, false, true, true, true];
+    let n = p.counts(7, |v, t| match v {
+        Var::State => q_seq[t],
+        Var::Tick(_) => t > 0,
+        Var::Pin(i) if i == rb => rb_seq[t],
+        Var::Pin(_) => false,
+    });
+    let at = |item: Item| n[p.items.iter().position(|&x| x == item).unwrap()];
+    assert_eq!(at(ev(0, Some(clk), true)), SPLIT, "the rise at cycle 1");
+    assert_eq!(at(ev(0, Some(clk), false)), SPLIT, "the fall at cycle 6");
+    assert_eq!(at(Item::Async), 2, "cycles 3 and 4");
+    assert_eq!(at(Item::Changes), 4);
+    assert_eq!(at(Item::Unmatched), 0);
 }
 
 #[test]
@@ -344,9 +381,9 @@ fn an_inout_pin_and_a_condition_that_is_too_large_are_skipped_with_a_reason() {
 }
 
 #[test]
-fn the_cause_is_the_first_changed_pin_whose_change_alone_changes_the_output() {
-    // X = (A1 and A2) or B1. A1 falls and B1 rises together while A2 is 0: A1 comes first but
-    // its change alone changes nothing (A2 is 0), B1's does, so B1 is the cause.
+fn the_decisive_pins_are_the_changed_pins_whose_change_alone_changes_the_output() {
+    // X = (A1 and A2) or B1. A1 falls and B1 rises together while A2 is 0: A1's change alone
+    // changes nothing (A2 is 0), B1's does, so B1 alone is decisive and takes the whole event.
     let mut m = master("sky130_fd_sc_hd__a21o_1");
     let (a1, a2, b1, x) = (pin(&m, "A1"), pin(&m, "A2"), pin(&m, "B1"), pin(&m, "X"));
     m.pins[usize::from(x)].internal = vec![group(&[a1], None), group(&[b1], None)];
@@ -359,11 +396,12 @@ fn the_cause_is_the_first_changed_pin_whose_change_alone_changes_the_output() {
         &[(a1, &a1_seq), (a2, &a2_seq), (b1, &b1_seq)],
         3,
     );
-    assert_eq!(count(&c, ev(1, Some(b1), true)), 1);
+    assert_eq!(count(&c, ev(1, Some(b1), true)), SPLIT);
     assert_eq!(count(&c, ev(0, Some(a1), true)), 0);
-    assert_eq!(count(&c, Item::Multi), 1);
-    // When no changed pin alone changes the output, the first changed one is the cause:
-    // A1 and A2 fall together, B1 stays 0 (X falls, and neither alone changes it at the new values).
+    assert_eq!(count(&c, Item::Multi), 0, "one decisive pin");
+    // When no changed pin alone changes the output, all changed pins are decisive: A1 and A2 fall
+    // together, B1 stays 0 (X falls, and neither alone changes it at the new values). A2 is no
+    // related pin, so A1 takes its half and the other half is no group's.
     let a1_seq = [true, false];
     let a2_seq = [true, false];
     let b1_seq = [false, false];
@@ -372,7 +410,9 @@ fn the_cause_is_the_first_changed_pin_whose_change_alone_changes_the_output() {
         &[(a1, &a1_seq), (a2, &a2_seq), (b1, &b1_seq)],
         2,
     );
-    assert_eq!(count(&c, ev(0, Some(a1), false)), 1);
+    assert_eq!(count(&c, ev(0, Some(a1), false)), SPLIT / 2);
+    assert_eq!(count(&c, Item::Multi), 1);
+    assert_eq!(count(&c, Item::Unmatched), 0);
 }
 
 #[test]

@@ -223,6 +223,8 @@ pub const COUNTS_STALE: Code = Code::warning("PWR0105");
 pub const COUNTS_STALE_INSTS: Code = Code::warning("PWR0106");
 /// The power taken from the counts of a replay.
 pub const COUNTS_IN_USE: Code = Code::note("PWR0107");
+/// Counts of a replay too many to read.
+pub const COUNTS_TOO_LARGE: Code = Code::warning("PWR0108");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -855,7 +857,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: COUNTS_STALE,
         summary: "Counts of a replay that do not fit the library cell",
-        explanation: "The counts of the leakage states or of the internal power of a pin, which `power.replay` stored for an instance, have another length than the library cell now describes, so they were made with other library data. They are not used and the part takes the probability model. The message gives the number of such parts and the first cell. Replay the trace again with the library of the report. Severity: warning.",
+        explanation: "The counts that `power.replay` stored for an instance were made for another library cell, or for the same cell with another layout of its parts (the groups, pins and their order), than the library of the report has: the key of the cell and its layout does not match, or the counts do not fill the parts they name. They are not used and the instance takes the probability model. The message gives the number of such instances. Replay the trace again with the library of the report. Severity: warning.",
     },
     CodeInfo {
         code: COUNTS_STALE_INSTS,
@@ -865,7 +867,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: COUNTS_IN_USE,
         summary: "The power taken from the counts of a replay",
-        explanation: "`power.report` took the leakage of some instances from the cycles each state held, and the internal power of some pins from the number of edges each group applied to, as a replay counted them, instead of from probabilities of independent inputs. The message gives the number of instances, the parts of each kind and the power from counts by group; the rest of the power takes the probability model. Severity: note.",
+        explanation: "`power.report` took the leakage of some instances from the cycles each state held, and the internal power of some pins from the number of edges each group applied to, as a replay counted them, instead of from probabilities of independent inputs. The message gives the number of instances and the leakage and internal power from counts in the first scenario; the power by group is in the output of `power.report`, and the rest of the power takes the probability model. Severity: note.",
+    },
+    CodeInfo {
+        code: COUNTS_TOO_LARGE,
+        summary: "Counts of a replay too many to read",
+        explanation: "The counts that `power.replay` stored are more words than 32 bit offsets can address, so none of them is used and every part takes the probability model. The message gives the number of words. Replay a smaller design or leave out the counts with `cell_counts = false`. Severity: warning.",
     },
 ];
 
@@ -885,9 +892,9 @@ mod tests {
             let want = format!("Severity: {sev}.");
             assert!(c.explanation.ends_with(&want), "{s}");
         }
-        // PWR0001 to PWR0107 with no gap, except the retired `PWR0020`.
-        assert_eq!(CODES.len(), 106);
-        for n in (1..=107).filter(|&n| n != 20) {
+        // PWR0001 to PWR0108 with no gap, except the retired `PWR0020`.
+        assert_eq!(CODES.len(), 107);
+        for n in (1..=108).filter(|&n| n != 20) {
             assert!(
                 seen.contains(&format!("PWR{n:04}")),
                 "PWR{n:04} not registered"

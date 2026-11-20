@@ -8,7 +8,7 @@ use sc_core::id::{InstId, NetId};
 use sc_db::Snapshot;
 use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState, Library, Table, TableVar};
 use sc_kernel::Job;
-use sc_power::counted::{CellCounts, Item, PartKind, cell_parts};
+use sc_power::counted::{CellCounts, Item, PartKind, SPLIT, cell_parts};
 use sc_power::{
     Activity, ActivitySource, Group, InstPower, PowerKnobs, PowerReport, analyse, propagate,
 };
@@ -110,10 +110,29 @@ fn run_with_counts(
     (rep, notes, t)
 }
 
-fn counts(snap: &Snapshot, cycles: u64, ns: f64, words: Vec<u64>) -> CellCounts {
+/// The counts of the instance `u` of `cell` in the library `libs`: the key of the cell and its
+/// layout, the mask of the counted parts, then `body`.
+fn counts(
+    libs: &sc_db::LibSet,
+    cell: &str,
+    snap: &Snapshot,
+    (cycles, ns, mask): (u64, f64, u64),
+    body: &[u64],
+) -> CellCounts {
+    let m = libs.libs[0]
+        .library
+        .masters
+        .iter()
+        .find(|m| m.name == cell)
+        .unwrap();
+    let key = cell_parts(m).key(cell);
+    let mut words = vec![key, mask];
+    words.extend_from_slice(body);
     let row = inst(snap, "u").raw();
     CellCounts::new(cycles, ns, vec![row], vec![words.len() as u64], words)
 }
+
+const INV_CELL: &str = "sky130_fd_sc_hd__inv_1";
 
 /// The inverter: one group on the output with the planar tables, none on the input.
 fn inv_lib() -> sc_db::LibSet {
@@ -145,8 +164,11 @@ fn the_internal_power_of_a_pin_is_the_energy_of_each_counted_edge_over_the_durat
         .find(|m| m.name == "sky130_fd_sc_hd__inv_1")
         .unwrap();
     let parts = cell_parts(m);
-    assert_eq!(parts.parts.len(), 1);
+    // An inverter is a pulse cell: the part of its output pin, and the part of the same pin on a
+    // net that carries a pulse.
+    assert_eq!(parts.parts.len(), 2);
     assert!(matches!(parts.parts[0].kind, PartKind::Pin(_)));
+    assert!(matches!(parts.parts[1].kind, PartKind::Pulse(_)));
     assert_eq!(
         parts.parts[0]
             .items
@@ -155,10 +177,14 @@ fn the_internal_power_of_a_pin_is_the_energy_of_each_counted_edge_over_the_durat
             .count(),
         2
     );
-    // Output rises 3 times, falls 2 times, in 50 ns.
-    let words = vec![0, 3, 3, 2, 0];
-    let (rep, notes, t) =
-        run_with_counts(&snap, &[("a", 2.0, 0.5)], counts(&snap, 10, 50.0, words));
+    // Output rises 3 times, falls 2 times, in 50 ns: the items are the two edges of the group,
+    // the unmatched changes, all changes and the shared ones.
+    let words = [3 * SPLIT, 2 * SPLIT, 0, 5, 0];
+    let (rep, notes, t) = run_with_counts(
+        &snap,
+        &[("a", 2.0, 0.5)],
+        counts(&libs, INV_CELL, &snap, (10, 50.0, 1), &words),
+    );
     assert!(notes.is_empty(), "{notes:?}");
     let load = t
         .driven_load(SC, t.vertex("u/Y").unwrap())
@@ -183,12 +209,24 @@ fn the_edge_decides_the_table_so_swapped_counts_give_another_power() {
     let a = run_with_counts(
         &snap,
         &[("a", 2.0, 0.5)],
-        counts(&snap, 10, 50.0, vec![0, 3, 3, 2, 0]),
+        counts(
+            &libs,
+            INV_CELL,
+            &snap,
+            (10, 50.0, 1),
+            &[3 * SPLIT, 2 * SPLIT, 0, 5, 0],
+        ),
     );
     let b = run_with_counts(
         &snap,
         &[("a", 2.0, 0.5)],
-        counts(&snap, 10, 50.0, vec![0, 3, 2, 3, 0]),
+        counts(
+            &libs,
+            INV_CELL,
+            &snap,
+            (10, 50.0, 1),
+            &[2 * SPLIT, 3 * SPLIT, 0, 5, 0],
+        ),
     );
     let (pa, pb) = (
         of(&a.0, inst(&snap, "u")).internal_nw,
@@ -228,11 +266,12 @@ fn the_leakage_is_the_cycles_of_each_state_times_its_value() {
         }
     });
     let snap = design_on(&libs, NAND, SDC_AB);
-    // 40 cycles in `A and B`, 10 in `not A and not B`, 50 uncovered, of 100 cycles.
+    // 40 cycles in `A and B`, 10 in `not A and not B`, 50 uncovered, of 100 cycles. The groups
+    // have no supply pin, so there is one rail, which is uncovered in those 50 cycles.
     let (rep, notes, _) = run_with_counts(
         &snap,
         &[("a", 0.0, 0.8), ("b", 0.0, 0.5)],
-        counts(&snap, 100, 1000.0, vec![0, 3, 40, 10, 50]),
+        counts(&libs, cell, &snap, (100, 1000.0, 1), &[40, 10, 50]),
     );
     assert!(notes.is_empty(), "{notes:?}");
     let want = 0.4 * 100.0 + 0.1 * 50.0 + 0.5 * 10.0;
@@ -241,23 +280,38 @@ fn the_leakage_is_the_cycles_of_each_state_times_its_value() {
 }
 
 #[test]
-fn counts_of_another_length_are_stale_and_the_part_takes_the_probability_model() {
+fn counts_made_for_another_cell_or_layout_are_stale_and_the_instance_takes_the_probability_model() {
     let libs = inv_lib();
     let snap = design_on(&libs, INV, SDC_INV);
-    // Two counts where the part has three items.
-    let (rep, notes, _) = run_with_counts(
+    let note = |cells: CellCounts| {
+        let (rep, notes, _) = run_with_counts(&snap, &[("a", 2.0, 0.5)], cells);
+        let n = notes
+            .iter()
+            .find(|d| d.code() == sc_power::codes::COUNTS_STALE)
+            .unwrap_or_else(|| panic!("no PWR0105 in {notes:?}"));
+        // The model gives the power of the density: it is not 0, and none came from counts.
+        close(rep.counted[&Group::Combinational].internal_nw, 0.0);
+        assert!(of(&rep, inst(&snap, "u")).internal_nw > 1.0);
+        n.message.clone()
+    };
+    let good = [3 * SPLIT, 2 * SPLIT, 0, 5, 0];
+    // Another number of counts than the part has items.
+    let m = note(counts(
+        &libs,
+        INV_CELL,
         &snap,
-        &[("a", 2.0, 0.5)],
-        counts(&snap, 10, 50.0, vec![0, 2, 3, 2]),
-    );
-    let n = notes
-        .iter()
-        .find(|d| d.code() == sc_power::codes::COUNTS_STALE)
-        .unwrap();
-    assert!(n.message.contains("inv_1"), "{}", n.message);
-    close(rep.counted[&Group::Combinational].internal_nw, 0.0);
-    // The model gives the power of the density: it is not 0.
-    assert!(of(&rep, inst(&snap, "u")).internal_nw > 1.0);
+        (10, 50.0, 1),
+        &good[..4],
+    ));
+    assert!(m.starts_with("1 instances have counts made for another library cell"), "{m}");
+    // The mask names a part the cell does not have.
+    note(counts(&libs, INV_CELL, &snap, (10, 50.0, 0b11), &good));
+    // The key of another cell with the same number of counts: a buffer's key, same words.
+    let other = counts(&libs, "sky130_fd_sc_hd__buf_1", &snap, (10, 50.0, 1), &good);
+    note(other);
+    // Fewer than the two words of the key and the mask.
+    let row = inst(&snap, "u").raw();
+    note(CellCounts::new(10, 50.0, vec![row], vec![1], vec![7]));
 }
 
 #[test]

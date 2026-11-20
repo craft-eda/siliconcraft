@@ -108,16 +108,24 @@ pub const RPL0049: Code = Code::warning("RPL0049");
 pub const RPL0050: Code = Code::note("RPL0050");
 /// Counts of cells that read a pin that is not simulated.
 pub const RPL0051: Code = Code::note("RPL0051");
-/// Counts of cells that read a clock pin that is gated or inverted.
+/// Counts of cells that read a clock pin whose net carries no pulse.
 pub const RPL0052: Code = Code::note("RPL0052");
-/// Counts of cells with a condition that is too large.
+/// Counts of cells larger than the counts read.
 pub const RPL0053: Code = Code::note("RPL0053");
 /// Counts of cells on an inout pin.
 pub const RPL0054: Code = Code::note("RPL0054");
-/// Output changes with more than one related pin changed.
+/// Output changes with more than one decisive pin.
 pub const RPL0055: Code = Code::note("RPL0055");
 /// Output changes no group applies to.
 pub const RPL0056: Code = Code::warning("RPL0056");
+/// Counts of cells that read the state of a latch or of a clock gate that is not followed.
+pub const RPL0057: Code = Code::note("RPL0057");
+/// Counts of cells that read a clock pin that is on no net.
+pub const RPL0058: Code = Code::note("RPL0058");
+/// Output changes of sequential cells with an asynchronous clear or preset holding.
+pub const RPL0059: Code = Code::note("RPL0059");
+/// Counts of the cells too many for 32 bit offsets.
+pub const RPL0060: Code = Code::error("RPL0060");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -369,36 +377,56 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RPL0050,
         summary: "cell parts that read the state of a flop with no register",
-        explanation: "Parts of cells (the leakage states, or the internal power of one pin) that read the state of a flop that no register of the trace is paired with, or of a cell that is no flop. The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances. Severity: note.",
+        explanation: "Parts of cells (the leakage states, or the internal power of one pin) that read the state of a flop that no register of the trace is paired with. The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances (each once). Severity: note.",
     },
     CodeInfo {
         code: RPL0051,
         summary: "cell parts that read a pin that is not simulated",
-        explanation: "Parts of cells that read a pin on no net or on a net that is not simulated (the clock network, the output of a cell that reads such a net, an unpaired port). The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances. Severity: note.",
+        explanation: "Parts of cells that read a pin on no net or on a net that is not simulated (the clock network, the output of a cell that reads such a net, an unpaired port). The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances (each once). Severity: note.",
     },
     CodeInfo {
         code: RPL0052,
-        summary: "cell parts that read a gated or inverted clock pin",
-        explanation: "Parts of cells that read a clock pin whose net does not change in every cycle: it is not the sampling clock or a buffered copy of it (a gated clock, an inverted clock, another clock). The replay counts one rising and one falling edge for a clock pin of the sampling clock only, so these parts take the probability model. The message gives the number of parts and the first instances. Severity: note.",
+        summary: "cell parts that read a clock pin whose net carries no pulse",
+        explanation: "Parts of cells that read a clock pin whose net the replay has no pulse for, or of a sequential cell whose clock is no plain rising clock pin. A net has a pulse when it is the sampling clock, a buffered copy of it, or the output of a clock gate for rising-edge registers whose enable is simulated. A clock that an inverter, a mux or a divider drives, a gate with an enable that is not simulated, a falling-edge flop, a latch and a flop with a second clock have none. These parts take the probability model. The message gives the number of parts and the first instances (each once). Severity: note.",
     },
     CodeInfo {
         code: RPL0053,
-        summary: "cell parts with a condition that is too large",
-        explanation: "Parts of cells with a `when` condition or function over more than 12 variables, which the counts do not read, as the probability model does not either. They take the probability model. The message gives the number of parts and the first instances. Severity: note.",
+        summary: "cell parts larger than the counts read",
+        explanation: "Parts of cells with a `when` condition or function over more than 12 variables, an output pin whose change would be shared over more than 12 pins, or beyond the 64 parts of a cell that the stored counts name. The counts do not read them, as the probability model does not read a condition of that size either. They take the probability model. The message gives the number of parts and the first instances (each once). Severity: note.",
     },
     CodeInfo {
         code: RPL0054,
         summary: "cell parts on an inout pin",
-        explanation: "Internal power groups of an inout pin. The counts of an output pin and of an input pin do not apply to a pin that is both, so these parts take the probability model. The message gives the number of parts and the first instances. Severity: note.",
+        explanation: "Internal power groups of an inout pin. The counts of an output pin and of an input pin do not apply to a pin that is both, so these parts take the probability model. The message gives the number of parts and the first instances (each once). Severity: note.",
     },
     CodeInfo {
         code: RPL0055,
-        summary: "output changes with more than one related pin changed",
-        explanation: "In some cycles an output of a combinational cell changed while more than one of its related pins changed. The Liberty reference describes a cell for one input event, so it has no rule for this; the replay takes the first related pin, in pin order, whose change alone changes the output at the new values of the others, or the first that changed when none does, and counts the change for the groups of that pin. The message gives the number of such changes and the first cells. Severity: note.",
+        summary: "output changes with more than one decisive pin",
+        explanation: "In some cycles an output of a combinational cell changed while more than one pin was decisive: more than one changed pin whose change alone changes the output at the new values of the others (or, when none does, more than one pin changed). The Liberty reference describes a cell for one input event, so it has no rule for this. The replay shares the energy of the change equally over the decisive pins, and each decisive pin that is a related pin of a group takes its share of that group. The message gives the number of such changes, the number of all output changes of the counted cells, and the first cells. Severity: note.",
     },
     CodeInfo {
         code: RPL0056,
         summary: "output changes no internal power group applies to",
-        explanation: "In some cycles an output of a cell changed and no internal power group applies: no group names the related pin that caused the change with a condition that holds, and the pin has no default group without a condition for it. Such a change gives no internal power, as the library says none. The message gives the number of changes and the first cells. Severity: warning.",
+        explanation: "In some cycles an output of a cell changed and no internal power group applies: no group names a decisive pin that caused the change with a condition that holds, and the pin has no default group for it. Such a change gives no internal power, as the library says none. The message gives the number of changes and the first cells. Severity: warning.",
+    },
+    CodeInfo {
+        code: RPL0057,
+        summary: "cell parts that read the state of a latch or of a clock gate",
+        explanation: "Parts of cells that read the state of a latch, or of a clock gate whose enable the replay does not follow (a gate that is no latch-based gate for rising-edge registers, or whose enable pins are not all simulated). The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances (each once). Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0058,
+        summary: "cell parts that read a clock pin on no net",
+        explanation: "Parts of cells that read a clock pin that is on no net (an unconnected clock). The replay cannot count them, so they take the probability model of the power report. The message gives the number of parts and the first instances (each once). Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0059,
+        summary: "output changes of sequential cells with an asynchronous clear or preset",
+        explanation: "In some cycles the output of a sequential cell changed while its asynchronous clear or preset held, now or in the cycle before. The replay cannot tell such a change from one of the clock, so it counts it apart and gives it no internal power. The message gives the number of such changes and the first cells. Severity: note.",
+    },
+    CodeInfo {
+        code: RPL0060,
+        summary: "counts of the cells too many for 32 bit offsets",
+        explanation: "The counts of the counted instances are more words than 32 bit offsets can address, so they cannot be stored. Replay a smaller design, or leave out the counts with `cell_counts = false`. The message gives the number of instances. Severity: error.",
     },
 ];

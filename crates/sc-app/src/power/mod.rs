@@ -289,6 +289,9 @@ fn annotated_nets(
     if let Some(n) = sc_power::annotation::cells_stale_note(&applied) {
         ctx.env.emit(n);
     }
+    if let Some(n) = sc_power::annotation::cells_dropped_note(&applied) {
+        ctx.env.emit(n);
+    }
     let cells = applied.cells;
     let mut all = applied.nets;
     let overridden = user.keys().filter(|k| all.contains_key(k)).count() as u64;

@@ -183,7 +183,7 @@ fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads
         no_counts: std::env::var("SC_REPLAY_COUNTS").is_ok_and(|v| v == "0"),
     };
     let plan = phase("plan", threads, || {
-        sc_replay::Plan::new(&nl, clock, &matches).unwrap()
+        sc_replay::Plan::new(&nl, clock, &matches, &|_| Ok(())).unwrap()
     });
     let words: Option<usize> = std::env::var("SC_REPLAY_WORDS")
         .ok()

@@ -218,7 +218,7 @@ pub static ACTIVITY: ExtensionDef = ExtensionDef {
         sd(
             "activity.cells.words",
             ElemKind::U64,
-            "For each instance row and each counted part of its cell: the part, the number of counts and the counts (cycles of each leakage state, events of each internal power group), as integers.",
+            "For each instance row: the key of its library cell and the layout of its parts, the mask of the counted parts, and the counts of those parts in part order (cycles of each leakage state, units of events of each internal power group, split over the decisive pins), as integers. A checkpoint written before the counts had this layout, or with an activity annotation and no `activity.cells` sections, does not load.",
         ),
         sd(
             "activity.density",
@@ -561,13 +561,14 @@ impl Annotation {
             nets_then: self.design_nets(),
             nets_now: nets.names.len() as u64,
         });
-        let (cells, cells_stale) = self.apply_cells(d);
+        let (cells, cells_stale, cells_dropped) = self.apply_cells(d);
         Applied {
             nets: out,
             stale,
             changed,
             cells,
             cells_stale,
+            cells_dropped,
         }
     }
 
@@ -577,11 +578,11 @@ impl Annotation {
         clippy::cast_possible_truncation,
         reason = "the ends are offsets into the words in memory, clamped to them"
     )]
-    fn apply_cells(&self, d: &Design) -> (CellCounts, Fold) {
+    fn apply_cells(&self, d: &Design) -> (CellCounts, Fold, Option<u64>) {
         let n = self.cell_names.len() as usize;
         let mut stale = Fold::default();
         if n == 0 {
-            return (CellCounts::default(), stale);
+            return (CellCounts::default(), stale, None);
         }
         let top = d.top;
         let mut by_name: Vec<(Arc<str>, u32)> = sc_kernel::compact(d.insts.len() as usize, |i| {
@@ -622,7 +623,7 @@ impl Annotation {
             |k| u32::try_from(range(rows[k].1).len()).unwrap_or(0),
             |k, row| row.copy_from_slice(&words[range(rows[k].1)]),
         ) else {
-            return (CellCounts::default(), stale);
+            return (CellCounts::default(), stale, Some(words.len() as u64));
         };
         let cycles = self.cell_num.iter().next().copied().unwrap_or(0);
         let counts = CellCounts::new(
@@ -632,7 +633,7 @@ impl Annotation {
             csr.offsets[1..].iter().map(|&o| u64::from(o)).collect(),
             csr.items,
         );
-        (counts, stale)
+        (counts, stale, None)
     }
 }
 
@@ -649,6 +650,8 @@ pub struct Applied {
     pub cells: CellCounts,
     /// The instance names of the counts that the design does not have.
     pub cells_stale: Fold,
+    /// The words of the counts, when they did not fit 32 bit offsets and none was used.
+    pub cells_dropped: Option<u64>,
 }
 
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
@@ -704,8 +707,11 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         ("activity.cells.names.offsets", s.cell_names.len()),
         ("activity.cells.ends", s.cell_ends.len()),
     ])?;
-    if s.cell_num.len() > 1 {
-        return Err(r.malformed("activity.cells.num", "more than one value"));
+    if s.cell_num.len() > 1 || (s.cell_num.is_empty() && s.cell_names.len() > 0) {
+        return Err(r.malformed(
+            "activity.cells.num",
+            "not one value (the cycles) for the counts of the cells",
+        ));
     }
     // Every end is inside the words and no end is below the one before.
     let words = u64::from(s.cell_words.len());
@@ -715,6 +721,12 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             return Err(r.malformed(
                 "activity.cells.ends",
                 "an end is below the one before or past the words",
+            ));
+        }
+        if e - last < 2 {
+            return Err(r.malformed(
+                "activity.cells.ends",
+                "an instance has fewer than the two words of its key and mask",
             ));
         }
         last = e;
@@ -2606,6 +2618,21 @@ pub fn cells_stale_note(applied: &Applied) -> Option<Diagnostic> {
                  so their counts are not used; the first: {}",
                 applied.cells_stale.count,
                 applied.cells_stale.first.join(", ")
+            ),
+        )
+    })
+}
+
+/// The warning for counts of a replay that are too many to read, so that none is used.
+#[must_use]
+pub fn cells_dropped_note(applied: &Applied) -> Option<Diagnostic> {
+    applied.cells_dropped.map(|n| {
+        Diagnostic::new(
+            crate::codes::COUNTS_TOO_LARGE,
+            format!(
+                "the counts of the cells of the replay are {n} words, more than the 32 bit \
+                 offsets that read them take, so none of them is used and every part takes the \
+                 probability model"
             ),
         )
     })

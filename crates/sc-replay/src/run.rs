@@ -19,11 +19,15 @@
 //! # Memory and parallelism
 //!
 //! The bound, in bytes ([`memory_bound`]): per net [`NET_BYTES`] (the tables of the plan), per node
-//! [`NODE_BYTES`] (graph, counts, sources) and `8 x W` (the values of one block), per trace bit
-//! under the scope [`BIT_BYTES`] (names and keys), per sampled bit `21 + 32 x W` (the sampler's
-//! state and its two planes, `sc_wave::sample`) and 16 MiB per thread (the sampler's groups).
+//! [`NODE_BYTES`] (graph, counts, sources) and `8 x W` (the values of one block), the bytes of the
+//! counts of the cells (the statuses of the parts, and per counted instance its variables and
+//! counters, known from the library and the instances), per trace bit under the scope
+//! [`BIT_BYTES`] (names and keys), per sampled bit `21 + 32 x W` (the sampler's state and its two
+//! planes, `sc_wave::sample`), and per thread 16 MiB (the sampler's groups) and the scratch of a
+//! task of the counts (`8 x W` bytes per operation of the largest program, and a zero row).
 //! `W` is [`DEFAULT_WORDS`], lowered while the bound is above [`Params::memory`] down to 1; a bound
-//! above the limit at `W` = 1 is `RPL0009`. The sampler delivers the bits of a block in chunks,
+//! above the limit at `W` = 1 is `RPL0009`, raised as soon as the plan knows the sizes, before
+//! the graph is allocated. The sampler delivers the bits of a block in chunks,
 //! in order; the inputs of a chunk are copied into their rows in parallel (the rows of the
 //! inputs are the first rows of the graph, in the order of the sample bits) and the graph is
 //! evaluated when the next block starts. The evaluation and the counting are parallel and equal
@@ -40,9 +44,10 @@ use crate::codes::{
     RPL0006, RPL0007, RPL0008, RPL0009, RPL0010, RPL0012, RPL0013, RPL0017, RPL0018, RPL0019,
     RPL0020, RPL0021, RPL0022, RPL0023, RPL0024,
 };
+use crate::counted::Counters;
 use crate::mapping::{Mapping, map_names};
 use crate::netlist::{NONE, Netlist};
-use crate::plan::{Matches, NET_BYTES, NODE_BYTES, Plan};
+use crate::plan::{Matches, NET_BYTES, NODE_BYTES, Plan, Sizes};
 use crate::trace::{BIT_BYTES, Trace, bit_toggles, read_trace};
 
 /// The words per net of a block when the memory allows: the measured default of the kernel (the
@@ -78,8 +83,8 @@ pub struct Params<'a> {
     pub words: Option<usize>,
     /// The bytes the whole replay may take ([`memory_bound`]).
     pub memory: usize,
-    /// Count the leakage states and internal power groups of the cells (default true): the
-    /// graph then holds their nodes, which are most of it.
+    /// Count the leakage states and internal power groups of the cells: the counters and the
+    /// programs of the counted instances are then evaluated after each block.
     pub counts: bool,
     /// The bits of a sampler chunk; 0 is the sampler's default. A small value cuts a small trace
     /// into several chunks, for tests.
@@ -103,22 +108,41 @@ impl<'a> Params<'a> {
     }
 }
 
+/// What the bound on the memory of a replay is made of, besides the words per net.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sizing {
+    /// The nets of the top module.
+    pub nets: u64,
+    /// The nodes of the graph.
+    pub nodes: u64,
+    /// The bytes of the counts of the cells ([`crate::plan::Sizes::count_bytes`]).
+    pub count_bytes: u64,
+    /// The most operations in the program of a counted instance.
+    pub max_ops: u64,
+    /// The bits of the trace under the scope.
+    pub trace_bits: u64,
+    /// The bits the sampler reads.
+    pub sampled: u64,
+    /// The pool.
+    pub threads: u64,
+}
+
 /// The bound on the memory of a replay, in bytes, for `words` words per net (see the module
-/// documentation). `sampled` are the bits the sampler reads, `threads` the pool.
+/// documentation).
 #[must_use]
-pub fn memory_bound(
-    nets: u64,
-    nodes: u64,
-    trace_bits: u64,
-    sampled: u64,
-    words: u64,
-    threads: u64,
-) -> u64 {
-    nets.saturating_mul(NET_BYTES)
-        .saturating_add(nodes.saturating_mul(NODE_BYTES + 8 * words))
-        .saturating_add(trace_bits.saturating_mul(BIT_BYTES))
-        .saturating_add(sampled.saturating_mul(SAMPLER_BIT_BYTES + SAMPLER_WORD_BYTES * words))
-        .saturating_add(threads.saturating_mul(SAMPLER_THREAD_BYTES))
+pub fn memory_bound(s: &Sizing, words: u64) -> u64 {
+    s.nets
+        .saturating_mul(NET_BYTES)
+        .saturating_add(s.nodes.saturating_mul(NODE_BYTES + 8 * words))
+        .saturating_add(s.count_bytes)
+        .saturating_add(s.trace_bits.saturating_mul(BIT_BYTES))
+        .saturating_add(
+            s.sampled
+                .saturating_mul(SAMPLER_BIT_BYTES + SAMPLER_WORD_BYTES * words),
+        )
+        .saturating_add(s.threads.saturating_mul(
+            SAMPLER_THREAD_BYTES + 8 * words * (s.max_ops + 1),
+        ))
 }
 
 /// The samples at X, Z or with no value, and what they took.
@@ -144,6 +168,8 @@ pub struct Replay {
     pub plan: Plan,
     /// The counts of every node of the graph, by slot.
     pub counts: Counts,
+    /// The counters of the cells.
+    pub counters: Counters,
     /// The cycles replayed.
     pub cycles: u64,
     /// The words per net of a block.
@@ -256,11 +282,12 @@ impl Replay {
             out.push(Diagnostic::new(
                 crate::codes::RPL0055,
                 format!(
-                    "{} output changes had more than one related pin change in the cycle, so the \
-                     rule of the cause chose one (the first related pin whose change alone \
-                     changes the output at the new values, else the first that changed); the \
-                     first cells: {}",
+                    "{} of {} output changes of counted cells had more than one decisive pin in \
+                     the cycle ({:.2} percent), so their energy was shared equally over the \
+                     decisive pins; the first cells: {}",
                     c.multi,
+                    c.changes,
+                    100.0 * c.multi as f64 / c.changes.max(1) as f64,
                     names(&c.multi_first)
                 ),
             ));
@@ -270,10 +297,22 @@ impl Replay {
                 crate::codes::RPL0056,
                 format!(
                     "{} output changes had no internal power group that applies (no group with \
-                     that related pin whose condition holds, and no default group): they give no \
-                     internal power; the first cells: {}",
+                     a decisive pin as related pin whose condition holds, and no default group): \
+                     they give no internal power; the first cells: {}",
                     c.unmatched,
                     names(&c.unmatched_first)
+                ),
+            ));
+        }
+        if c.asynchronous > 0 {
+            out.push(Diagnostic::new(
+                crate::codes::RPL0059,
+                format!(
+                    "{} output changes of sequential cells came in a cycle where an asynchronous \
+                     clear or preset held, now or in the cycle before: they are counted apart and \
+                     give no internal power; the first cells: {}",
+                    c.asynchronous,
+                    names(&c.asynchronous_first)
                 ),
             ));
         }
@@ -403,6 +442,7 @@ struct Run<'p> {
     plan: &'p Plan,
     values: Values,
     counts: Counts,
+    counters: Counters,
     /// The inputs as (slot, sample bit), sorted by sample bit.
     inputs: Vec<(u32, u32)>,
     /// The inputs are in consecutive rows in the order of `inputs` (the parallel copy).
@@ -430,6 +470,9 @@ impl Run<'_> {
         }
         self.plan.graph.evaluate(&mut self.values);
         self.counts.add(&self.values, self.cycles);
+        // The counters read the block before the carry moves on.
+        self.counters
+            .add_block(self.plan, &self.values, self.cycles);
         self.values.finish_block(self.cycles);
         self.first_cycle = None;
     }
@@ -547,7 +590,14 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
     let threads = sc_kernel::threads() as u64;
     let limit = p.memory as u64;
     // Refuse early what cannot fit even if every net were a node and W were 1.
-    let floor = memory_bound(nets, nets, trace.bits.len() as u64, 0, 1, threads);
+    let sizing = Sizing {
+        nets,
+        nodes: nets,
+        trace_bits: trace.bits.len() as u64,
+        threads,
+        ..Sizing::default()
+    };
+    let floor = memory_bound(&sizing, 1);
     if floor > limit {
         return Err(over_limit(nets, nets, floor, limit));
     }
@@ -574,7 +624,22 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
             .collect(),
         no_counts: !p.counts,
     };
-    let plan = Plan::new(nl, p.clock, &matches)?;
+    // The plan checks the bound once it knows the nodes and the counts, before it allocates the
+    // graph: a replay that does not fit stops there.
+    let check = |z: Sizes| -> Result<(), Diagnostic> {
+        let s = Sizing {
+            nodes: z.nodes,
+            count_bytes: z.count_bytes,
+            max_ops: z.max_ops,
+            ..sizing
+        };
+        let bound = memory_bound(&s, 1);
+        if bound > limit {
+            return Err(over_limit(nets, z.nodes, bound, limit));
+        }
+        Ok(())
+    };
+    let plan = Plan::new(nl, p.clock, &matches, &check)?;
     if plan.inputs.is_empty() {
         return Err(Diagnostic::new(
             RPL0017,
@@ -617,17 +682,14 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
 
     // W, lowered until the bound fits the limit; a bound over the limit at W = 1 is an error.
     let nodes = plan.graph.len().max(1) as u64;
-    let trace_bits = trace.bits.len() as u64;
-    let bound = |w: usize| {
-        memory_bound(
-            nets,
-            nodes,
-            trace_bits,
-            u64::from(total_bits),
-            w as u64,
-            threads,
-        )
+    let sizing = Sizing {
+        nodes,
+        count_bytes: plan.sizes.count_bytes,
+        max_ops: plan.sizes.max_ops,
+        sampled: u64::from(total_bits),
+        ..sizing
     };
+    let bound = |w: usize| memory_bound(&sizing, w as u64);
     let mut words = p.words.unwrap_or(DEFAULT_WORDS).max(1);
     if p.words.is_none() {
         while words > 1 && bound(words) > limit {
@@ -641,6 +703,13 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         .map_err(|e| no_memory("values", nodes.saturating_mul(8 * words as u64), &e))?;
     let counts = Counts::try_new(plan.graph.len())
         .map_err(|e| no_memory("counts", nodes.saturating_mul(24), &e))?;
+    let counters = Counters::try_new(&plan, words).map_err(|e| {
+        no_memory(
+            "counters of the cells",
+            8 * u64::from(plan.counted.cnt_off.last().copied().unwrap_or(0)),
+            &e,
+        )
+    })?;
     let contiguous = inputs.windows(2).all(|w| w[1].0 == w[0].0 + 1)
         && inputs
             .first()
@@ -650,6 +719,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
     let mut run = Run {
         plan: &plan,
         counts,
+        counters,
         values,
         inputs: inputs.iter().map(|&(slot, s, _)| (slot, s)).collect(),
         contiguous,
@@ -686,7 +756,9 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         ));
     }
     let unknown = unknown_report(&run, &in_bit, &trace);
-    let Run { counts, .. } = run;
+    let Run {
+        counts, counters, ..
+    } = run;
     let (first_edge, last_edge) = (
         report.first_edge.ok_or_else(|| {
             Diagnostic::new(
@@ -706,6 +778,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         trace,
         plan,
         counts,
+        counters,
         cycles: report.cycles,
         words,
         bound: bound(words),
@@ -756,7 +829,7 @@ fn over_limit(nets: u64, nodes: u64, bound: u64, limit: u64) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_min_share, fill_row, memory_bound};
+    use super::{Sizing, check_min_share, fill_row, memory_bound};
 
     #[test]
     fn an_unknown_sample_takes_the_value_of_the_cycle_before() {
@@ -781,16 +854,26 @@ mod tests {
     }
 
     #[test]
-    fn the_bound_adds_the_tables_the_values_and_the_sampler() {
-        // 10 nets, 4 nodes, 3 trace bits, 2 sampled bits, W = 2, 1 thread.
-        let b = memory_bound(10, 4, 3, 2, 2, 1);
+    fn the_bound_adds_the_tables_the_values_the_counts_and_the_sampler() {
+        // 10 nets, 4 nodes, 1000 bytes of counts of the cells, programs of up to 7 operations, 3
+        // trace bits, 2 sampled bits, W = 2, 3 threads.
+        let s = Sizing {
+            nets: 10,
+            nodes: 4,
+            count_bytes: 1000,
+            max_ops: 7,
+            trace_bits: 3,
+            sampled: 2,
+            threads: 3,
+        };
         assert_eq!(
-            b,
+            memory_bound(&s, 2),
             10 * super::NET_BYTES
                 + 4 * (super::NODE_BYTES + 16)
+                + 1000
                 + 3 * super::BIT_BYTES
                 + 2 * (21 + 64)
-                + (16 << 20)
+                + 3 * ((16 << 20) + 8 * 2 * (7 + 1))
         );
     }
 

@@ -9,7 +9,7 @@
 )]
 
 use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState};
-use sc_power::counted::{CellCounts, Item, PartKind, cell_parts};
+use sc_power::counted::{InstCounts, Item, PartKind, SPLIT, cell_parts};
 use sc_replay::Netlist;
 
 use crate::common::{at, design_on, edited_lib, run_with, vcd};
@@ -63,16 +63,23 @@ fn streams() -> (Vec<u8>, Vec<u8>) {
     (a, b)
 }
 
-/// The count of each item for the NAND2 by hand: `Y = !(A & B)`.
+/// The decisive pins of the cycle `t`: the changed pins whose change alone changes `Y = !(A & B)`
+/// at the new values (A alone when B is 1, B alone when A is 1), else the changed pins.
+fn decisive(t: usize, a: &[bool], b: &[bool]) -> (bool, bool) {
+    let (ta, tb) = (a[t] != a[t - 1], b[t] != b[t - 1]);
+    let (sa, sb) = (ta && b[t], tb && a[t]);
+    if sa || sb { (sa, sb) } else { (ta, tb) }
+}
+
+/// The count of each item for the NAND2 by hand, cycle by cycle, written for this one cell and
+/// not through the graph: an event is `SPLIT` units shared equally by the decisive pins.
 fn expected(item: Item, kind: PartKind, y: u16, a_pin: u16, a: &[bool], b: &[bool]) -> u64 {
     let n = a.len();
     let out = |t: usize| !(a[t] && b[t]);
-    let count = |f: &dyn Fn(usize) -> bool| (1..n).filter(|&t| f(t)).count() as u64;
-    let cause_a = |t: usize| {
-        let (ta, tb) = (a[t] != a[t - 1], b[t] != b[t - 1]);
-        // Alone, A changes `Y` when B is 1 and B when A is 1.
-        let (sa, sb) = (ta && b[t], tb && a[t]);
-        if sa || sb { sa } else { ta }
+    let sum = |f: &dyn Fn(usize) -> u64| (1..n).map(f).sum::<u64>();
+    let share = |t: usize| {
+        let (da, db) = decisive(t, a, b);
+        SPLIT / (u64::from(da) + u64::from(db)).max(1)
     };
     match (kind, item) {
         (
@@ -84,7 +91,7 @@ fn expected(item: Item, kind: PartKind, y: u16, a_pin: u16, a: &[bool], b: &[boo
             },
         ) if p == y => {
             let want_a = related == Some(a_pin);
-            count(&|t| {
+            sum(&|t| {
                 let edge = out(t) != out(t - 1) && out(t) == rise;
                 // Groups 0 and 1 are on A with `!B` and `B`, groups 2 and 3 on B with `!A` and `A`.
                 let when = match group {
@@ -93,22 +100,33 @@ fn expected(item: Item, kind: PartKind, y: u16, a_pin: u16, a: &[bool], b: &[boo
                     2 => !a[t],
                     _ => a[t],
                 };
+                let (da, db) = decisive(t, a, b);
                 let on_a = group < 2;
-                edge && when && on_a == want_a && cause_a(t) == on_a
+                if edge && when && (if on_a { da } else { db }) && on_a == want_a {
+                    share(t)
+                } else {
+                    0
+                }
             })
         }
-        (PartKind::Pin(_), Item::Event { group, rise, .. }) => count(&|t| {
+        (PartKind::Pin(_), Item::Event { group, rise, .. }) => sum(&|t| {
             // The input pin A: its edge with `!B` (group 0) or `B` (group 1) now.
-            (a[t] != a[t - 1]) && a[t] == rise && (if group == 0 { !b[t] } else { b[t] })
+            if (a[t] != a[t - 1]) && a[t] == rise && (if group == 0 { !b[t] } else { b[t] }) {
+                SPLIT
+            } else {
+                0
+            }
         }),
         (PartKind::Pin(_), Item::Unmatched) => 0,
-        (PartKind::Pin(_), Item::Multi) => {
-            count(&|t| out(t) != out(t - 1) && a[t] != a[t - 1] && b[t] != b[t - 1])
-        }
+        (PartKind::Pin(_), Item::Changes) => sum(&|t| u64::from(out(t) != out(t - 1))),
+        (PartKind::Pin(_), Item::Multi) => sum(&|t| {
+            let (da, db) = decisive(t, a, b);
+            u64::from(out(t) != out(t - 1) && da && db)
+        }),
         (PartKind::Leakage, Item::Leak(g)) => (0..n)
             .filter(|&t| if g == 0 { a[t] && b[t] } else { !a[t] && !b[t] })
             .count() as u64,
-        (PartKind::Leakage, Item::Uncovered) => (0..n).filter(|&t| a[t] != b[t]).count() as u64,
+        (PartKind::Leakage, Item::Uncovered(0)) => (0..n).filter(|&t| a[t] != b[t]).count() as u64,
         _ => panic!("{item:?}"),
     }
 }
@@ -191,10 +209,13 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
             .unwrap()
         });
         assert_eq!(r.cycles, CYCLES as u64);
-        let c: CellCounts = r.cell_counts(&nl);
+        let c = r.cell_counts(&nl).unwrap();
         let (_, _, words_all) = c.raw();
+        let ic = InstCounts::of(words_all).unwrap();
+        assert_eq!(ic.key, parts.key(CELL), "the key of the cell and its layout");
+        assert_eq!(ic.mask, 0b111, "all three parts are counted");
         let mut got = Vec::new();
-        for (pi, v) in CellCounts::parts(words_all) {
+        for (pi, v) in parts.split(ic.mask, ic.counts).unwrap() {
             let part = &parts.parts[pi];
             assert_eq!(v.len(), part.items.len());
             for (item, &x) in part.items.iter().zip(v) {

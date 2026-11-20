@@ -114,7 +114,8 @@ use crate::codes::{
     NO_VOLTAGE, STATE_VARIABLE, UNCONNECTED_PIN,
 };
 use crate::counted::{
-    CellCounts, CellParts, Item as CountItem, Part as CountPart, PartKind, cell_parts,
+    CellCounts, CellParts, InstCounts, Item as CountItem, Part as CountPart, PartKind, SPLIT,
+    cell_parts, default_peers,
 };
 use crate::prob::{MAX_VARS, Table};
 use crate::report::{Counted, Group, InstPower, PowerReport};
@@ -147,8 +148,14 @@ struct Rec {
     cost: u64,
     /// What a replay counts for the cell, and where: the leakage part and the part of each pin.
     parts: CellParts,
+    /// The key of the library cell and the layout of its parts ([`CellParts::key`]).
+    key: u64,
     leak_part: Option<usize>,
     pin_part: Vec<Option<usize>>,
+    /// The part of each pin of a buffer or inverter on a net that carries a pulse.
+    pulse_part: Vec<Option<usize>>,
+    /// The cell is sequential: the edge of a related clock pin is its rising edge.
+    seq: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,8 +175,11 @@ struct Leak {
     /// For each row of `vars`, the sum over the supply pins of the value of the first group of
     /// the pin that holds.
     value: Vec<f64>,
-    /// For each row, whether some group holds.
-    hit: Vec<bool>,
+    /// For each row, the number of supply pins with no holding group.
+    unc: Vec<u8>,
+    /// The supply pins with conditional groups: a supply pin with no holding group takes this
+    /// share of `rest`.
+    rails: usize,
     /// A condition has more variables than the method evaluates.
     big: bool,
 }
@@ -405,7 +415,8 @@ fn leak_of(m: &Master, rw: &Rewrite) -> Leak {
             rest,
             vars: Vec::new(),
             value: Vec::new(),
-            hit: Vec::new(),
+            unc: Vec::new(),
+            rails: 0,
             big,
         };
     }
@@ -418,7 +429,7 @@ fn leak_of(m: &Master, rw: &Rewrite) -> Leak {
     }
     let n = 1_usize << vars.len();
     let mut value = vec![0.0; n];
-    let mut hit = vec![false; n];
+    let mut unc = vec![0_u8; n];
     for rail in &rails {
         for r in 0..n {
             let first = conds
@@ -427,7 +438,8 @@ fn leak_of(m: &Master, rw: &Rewrite) -> Leak {
                 .find(|(c, t)| c.2 == *rail && t[r] == 1);
             if let Some((c, _)) = first {
                 value[r] += c.1;
-                hit[r] = true;
+            } else {
+                unc[r] += 1;
             }
         }
     }
@@ -435,7 +447,8 @@ fn leak_of(m: &Master, rw: &Rewrite) -> Leak {
         rest,
         vars,
         value,
-        hit,
+        unc,
+        rails: rails.len(),
         big,
     }
 }
@@ -489,6 +502,26 @@ fn pin_rec(m: &Master, pin: usize, rw: &Rewrite) -> PinRec {
             .iter()
             .map(|t| t.as_ref().map(|t| rw.rows(t, &vars)))
             .collect();
+    }
+    // A group without a condition applies when none of its peers holds (the rule of the counts,
+    // `crate::counted::default_peers`).
+    if !rec.big {
+        let peers = default_peers(arcs);
+        for (g, ps) in peers.iter().enumerate() {
+            if ps.is_empty() || rec.whens[g].is_some() {
+                continue;
+            }
+            let n = 1_usize << vars.len();
+            let rows: Rows = (0..n)
+                .map(|row| {
+                    u8::from(
+                        ps.iter()
+                            .all(|&h| rec.whens[h].as_ref().is_none_or(|w| w[row] == 0)),
+                    )
+                })
+                .collect();
+            rec.whens[g] = Some(rows);
+        }
     }
     for a in arcs {
         for &r in &a.related {
@@ -581,11 +614,15 @@ fn rec_of(libs: &LibSet, cell: LibCellId) -> Rec {
     let parts = cell_parts(m);
     let leak_part = parts.parts.iter().position(|p| p.kind == PartKind::Leakage);
     let mut pin_part = vec![None; m.pins.len()];
+    let mut pulse_part = vec![None; m.pins.len()];
     for (k, p) in parts.parts.iter().enumerate() {
-        if let PartKind::Pin(i) = p.kind {
-            pin_part[usize::from(i)] = Some(k);
+        match p.kind {
+            PartKind::Pin(i) => pin_part[usize::from(i)] = Some(k),
+            PartKind::Pulse(i) => pulse_part[usize::from(i)] = Some(k),
+            PartKind::Leakage => {}
         }
     }
+    let key = parts.key(&m.name);
     Rec {
         base,
         lib,
@@ -596,8 +633,11 @@ fn rec_of(libs: &LibSet, cell: LibCellId) -> Rec {
         state: state_pins(m),
         cost,
         parts,
+        key,
         leak_part,
         pin_part,
+        pulse_part,
+        seq: m.seq.is_some(),
     }
 }
 
@@ -856,13 +896,12 @@ impl Shared<'_> {
         let w = ip.weights(&l.vars, counts);
         let mut total = 0.0;
         let mut uncovered = false;
-        for ((&x, &v), &h) in w.iter().zip(&l.value).zip(&l.hit) {
-            if h {
-                total += x * v;
-            } else {
-                uncovered = true;
-                total += x * l.rest.unwrap_or(0.0);
-            }
+        // A supply pin with no holding group takes its share of the value of the uncovered
+        // states.
+        let share = l.rest.unwrap_or(0.0) / l.rails.max(1) as f64;
+        for ((&x, &v), &u) in w.iter().zip(&l.value).zip(&l.unc) {
+            uncovered |= u > 0;
+            total += x * (v + f64::from(u) * share);
         }
         if uncovered && l.rest.is_none() {
             bump(&mut counts.no_leakage);
@@ -1126,21 +1165,27 @@ impl Shared<'_> {
         let ip = InstPins { pa, state };
         let mut counts = Counts::default();
         let mut counted = Counted::default();
-        // The counts of a replay for this instance: the counted parts by part of the cell. A
-        // part whose number of counts is not that of the library cell's part is stale.
+        // The counts of a replay for this instance: the counted parts by part of the cell. Counts
+        // made for another library cell, or with another layout of the parts, are stale.
         let words = self.cells.get(inst).unwrap_or(&[]);
-        let by_part: Vec<(usize, &[u64])> = CellCounts::parts(words).collect();
-        let counts_of = |part: Option<usize>, counts: &mut Counts| -> Option<(usize, &[u64])> {
-            let k = part?;
-            let &(_, v) = by_part.iter().find(|(p, _)| *p == k)?;
-            if v.len() == rec.parts.parts[k].items.len() {
-                Some((k, v))
-            } else {
+        let by_part: Vec<(usize, &[u64])> = match InstCounts::of(words) {
+            None if words.is_empty() => Vec::new(),
+            Some(ic) if ic.key == rec.key => {
+                rec.parts.split(ic.mask, ic.counts).unwrap_or_else(|| {
+                    bump(&mut counts.stale_parts);
+                    Vec::new()
+                })
+            }
+            _ => {
                 bump(&mut counts.stale_parts);
-                None
+                Vec::new()
             }
         };
-        let leak = match counts_of(rec.leak_part, &mut counts) {
+        let counts_of = |part: Option<usize>| -> Option<(usize, &[u64])> {
+            let k = part?;
+            by_part.iter().find(|(p, _)| *p == k).map(|&(p, v)| (p, v))
+        };
+        let leak = match counts_of(rec.leak_part) {
             Some((k, v)) => {
                 let x = self.counted_leakage(rec, m, &rec.parts.parts[k], v, &mut counts);
                 counted.leakage_nw = x;
@@ -1161,7 +1206,7 @@ impl Shared<'_> {
             if (me.vertex == NONE && !me.slot) || supply(mp) {
                 continue;
             }
-            let from_counts = counts_of(rec.pin_part[i], &mut counts);
+            let from_counts = counts_of(rec.pin_part[i]).or_else(|| counts_of(rec.pulse_part[i]));
             let inout = mp.direction == PinDirection::Inout;
             if matches!(mp.direction, PinDirection::Output | PinDirection::Inout) {
                 // A pin no net carries drives no load; its own capacitance is in the tables.
@@ -1178,7 +1223,7 @@ impl Shared<'_> {
                 match from_counts {
                     Some((k, v)) => {
                         counted_internal += self.counted_internal(
-                            (pr, &mp.internal, &ip),
+                            (pr, &mp.internal, &ip, rec.seq),
                             (&rec.parts.parts[k], v),
                             (true, &me, load),
                             &mut counts,
@@ -1203,7 +1248,7 @@ impl Shared<'_> {
                 match from_counts {
                     Some((k, v)) if !inout => {
                         counted_internal += self.counted_internal(
-                            (pr, &mp.internal, &ip),
+                            (pr, &mp.internal, &ip, rec.seq),
                             (&rec.parts.parts[k], v),
                             (false, &me, 0.0),
                             &mut counts,
@@ -1258,8 +1303,8 @@ impl Shared<'_> {
                         .map_or(0.0, |s| s.value_nw);
                     total += n as f64 * value;
                 }
-                CountItem::Uncovered if n > 0 => match rec.leak.rest {
-                    Some(r) => total += n as f64 * r,
+                CountItem::Uncovered(_) if n > 0 => match rec.leak.rest {
+                    Some(r) => total += n as f64 * r / rec.leak.rails.max(1) as f64,
                     None => bump(&mut counts.no_leakage),
                 },
                 _ => {}
@@ -1280,12 +1325,12 @@ impl Shared<'_> {
     )]
     fn counted_internal(
         &self,
-        ctx: (&PinRec, &[InternalPowerArc], &InstPins),
+        ctx: (&PinRec, &[InternalPowerArc], &InstPins, bool),
         from: (&CountPart, &[u64]),
         at: (bool, &PinAct, f64),
         counts: &mut Counts,
     ) -> Result<f64, Diagnostic> {
-        let (pr, arcs, ip) = ctx;
+        let (pr, arcs, ip, seq) = ctx;
         let (part, v) = from;
         let (output, me, load) = at;
         let mut slews: Vec<(Option<u16>, [f64; 2])> = Vec::new();
@@ -1316,11 +1361,21 @@ impl Shared<'_> {
                 slews.push((related, s));
                 s
             };
-            let negative = related
-                .and_then(|r| pr.sens.iter().find(|x| x.pin == r))
-                .is_some_and(|x| x.negative);
             let to = if rise { Rf::Rise } else { Rf::Fall };
-            fj += n as f64 * edge_energy(arc, to, s, negative, load, counts);
+            // A sequential cell is caused by the active (rising) edge of its clock whatever
+            // edge the output makes; otherwise the same edge, or the other for a negative
+            // unate pair.
+            let from = if seq && related.is_some() {
+                Rf::Rise
+            } else if related
+                .and_then(|r| pr.sens.iter().find(|x| x.pin == r))
+                .is_some_and(|x| x.negative)
+            {
+                to.flip()
+            } else {
+                to
+            };
+            fj += n as f64 / SPLIT as f64 * edge_energy_from(arc, to, from, s, load, counts);
         }
         Ok(fj / self.cells.duration_ns().max(f64::MIN_POSITIVE))
     }
@@ -1329,15 +1384,14 @@ impl Shared<'_> {
 /// The energy of one edge of a group, in fJ: the table of the edge at the slew of the related pin
 /// edge that causes it (the same edge, or the other for a negative unate pair) and the load. A
 /// missing table is the energy 0, and an edge with no slew is counted and has the energy 0.
-fn edge_energy(
+fn edge_energy_from(
     arc: &InternalPowerArc,
     to: Rf,
+    from: Rf,
     slews: [f64; 2],
-    negative: bool,
     load: f64,
     counts: &mut Counts,
 ) -> f64 {
-    let from = if negative { to.flip() } else { to };
     let slew = slews[from.idx()];
     if slew.is_nan() {
         bump(&mut counts.no_slew);
@@ -1632,8 +1686,9 @@ pub fn analyse(
         &mut diags,
         7,
         crate::codes::COUNTS_STALE,
-        "{} counted parts of cells have another number of counts than the part of the library \
-         cell, so the counts were made with other library data: they take the probability model",
+        "{} instances have counts made for another library cell or with another layout of the parts \
+         than the library cell has now, so the counts were made with other library data: they take \
+         the probability model",
     );
     note(
         &mut diags,

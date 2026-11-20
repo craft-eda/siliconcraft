@@ -30,5 +30,7 @@ pub use counted::{CellWords, CountedReport};
 pub use mapping::{Mapping, OtherSeq, TraceBit, map_names};
 pub use netlist::Netlist;
 pub use plan::{NetClass, Plan};
-pub use run::{NetCount, Params, Replay, Unknown, check_min_share, memory_bound, replay};
+pub use run::{
+    NetCount, Params, Replay, Sizing, Unknown, check_min_share, memory_bound, replay,
+};
 pub use trace::{Trace, bit_toggles, read_trace};
