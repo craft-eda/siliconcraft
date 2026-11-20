@@ -224,6 +224,8 @@ The nets with no entry are not an error. They take propagation from the annotate
 
 ### From a VCD or FST file
 
+<GuideSection id="from-a-vcd-or-fst-file" written>
+
 A waveform of the simulation works the same way, with `io.read_waveform`. The format is found from the content of the file. `scope` is the scope of the file whose subtree is the top of the netlist, with `/` between the names. Give `begin` and `end`, in ticks of the file, to measure a part of the run (leave out the warm-up this way); without them the whole file is read.
 
 ```toml
@@ -234,6 +236,7 @@ params = { path = "crates/sc-app/help/data/flat.vcd", scope = "top", min_annotat
 ```
 
 The report is the same ledger as for a SAIF file, for the bits of the signals of the trace. A design holds one activity annotation, so a second read replaces the first, and the note says which file it replaced. `power.report` names the kind of source (`saif` or `waveform`) in its `annotation` output.
+</GuideSection>
 
 ## Uniform activity
 
