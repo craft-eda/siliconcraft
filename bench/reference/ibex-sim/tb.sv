@@ -2,6 +2,10 @@
 // reset, one memory on the instruction and the data port and the end of the program. Verilator
 // builds it with `--binary --trace-fst` (`bench timing-correlate --rtl-trace`).
 //
+// The clock has the period of the clock of the constraints of the routed reference run
+// (`bench/reference/ibex-routed/flow.sdc`, 13 ns), so that the data activity of a trace and the
+// clock activity of the constraints are per ns of the same clock.
+//
 // Plusargs: `+program=FILE` (words of 8 hex digits, one per line, the first at `MEM_BASE`),
 // `+trace=FILE` (the FST file), `+max_cycles=N` (default 2000000).
 //
@@ -112,7 +116,7 @@ module ibex_tb;
     end
   end
 
-  always #5 clk_i = ~clk_i;
+  always #6.5 clk_i = ~clk_i;
 
   string       program_file;
   string       trace_file;
