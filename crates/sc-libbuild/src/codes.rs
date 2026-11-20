@@ -412,6 +412,10 @@ pub const LB0126: Code = Code::note("LB0126");
 /// A `clear_preset_var1` or `clear_preset_var2` value is not `L`, `H`, `N`, `T` or `X`.
 pub const LB0127: Code = Code::error("LB0127");
 
+/// An `ff` or `latch` group with `clear` and `preset` and no `clear_preset_var`, or with a
+/// `clear_preset_var` and not both controls (warning).
+pub const LB0128: Code = Code::warning("LB0128");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1442,7 +1446,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0127,
         summary: "clear_preset_var value is not L, H, N, T or X",
-        explanation: "The `clear_preset_var1` or `clear_preset_var2` attribute of an `ff` or `latch` group has a value other than `L`, `H`, `N`, `T` or `X` (Liberty Reference Manual R-2020.09, p158, Table 10). The message names the attribute and the value. The group is not stored. Severity: error.",
+        explanation: "The `clear_preset_var1` or `clear_preset_var2` attribute of an `ff` or `latch` group has a value other than `L`, `H`, `N`, `T` or `X` (Liberty Reference Manual R-2020.09, p158, Table 10 for an `ff` group; p184, Table 14 for a `latch` group). The message names the attribute and the value. The group is not stored. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0128,
+        summary: "clear_preset_var and the controls do not go together",
+        explanation: "An `ff` or `latch` group has both `clear` and `preset` and neither `clear_preset_var1` nor `clear_preset_var2`, or it has one of them and not both controls. The manual requires either value when both controls are present, and both controls when either value is present (Liberty Reference Manual R-2020.09, p161 for an `ff` group; p184 for a `latch` group). The message names the group and what is missing. The group is stored as given. Severity: warning.",
     },
 ];
 
@@ -1459,9 +1468,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0127 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 126);
-        for n in (1..=127).filter(|&n| n != 111) {
+        // LB0001 to LB0128 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 127);
+        for n in (1..=128).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

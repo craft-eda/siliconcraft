@@ -21,7 +21,7 @@ use sc_text::num::Num;
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127,
+    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127, LB0128,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -932,6 +932,26 @@ fn sequential(
     {
         return None;
     }
+    // Liberty RM R-2020.09 p161 (ff) and p184 (latch): both controls need a value, and a value
+    // needs both controls.
+    let both = s.clear.is_some() && s.preset.is_some();
+    let value = s.clear_preset_var1.is_some() || s.clear_preset_var2.is_some();
+    if both != value {
+        let group = match s.kind {
+            LibSeqKind::Ff => "ff",
+            LibSeqKind::Latch => "latch",
+        };
+        let what = if both {
+            "has clear and preset and neither clear_preset_var1 nor clear_preset_var2"
+        } else {
+            "has clear_preset_var1 or clear_preset_var2 and not both clear and preset"
+        };
+        ctx.emit(
+            LB0128,
+            format!("{group} group {what}; the group is stored as given"),
+            Some(s.span.loc(env.file)),
+        );
+    }
     Some(Sequential {
         kind: match s.kind {
             LibSeqKind::Ff => SeqKind::Flop,
@@ -949,7 +969,7 @@ fn sequential(
 }
 
 /// The value of a `clear_preset_var1` or `clear_preset_var2` attribute: `L`, `H`, `N`, `T` or
-/// `X` (Liberty RM R-2020.09 p158, Table 10). `None` when the group has none, or `LB0127` when
+/// `X` (Liberty RM R-2020.09 p158, Table 10 for an `ff` group, p184, Table 14 for a `latch`). `None` when the group has none, or `LB0127` when
 /// the value is another word (the caller then drops the group).
 fn clear_preset_value(
     env: &Env<'_>,
@@ -2643,6 +2663,70 @@ pub(crate) mod tests {
             bad[0].message
         );
         assert!(m[0].seq.is_none());
+    }
+
+    #[test]
+    fn clear_preset_values_and_the_controls_must_go_together() {
+        // Liberty RM R-2020.09 p161 (ff) and p184 (latch).
+        let lef = "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN CLK\n DIRECTION INPUT ;\n USE CLOCK ;\n END CLK\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND inv\n";
+        let cell = |group: &str, body: &str| {
+            let (k, n) = if group == "ff" {
+                ("clocked_on", "next_state")
+            } else {
+                ("enable", "data_in")
+            };
+            format!(
+                "cell (inv) {{ {group} (IQ, IQN) {{ {k} : \"CLK\"; {n} : \"A\"; {body} }} pin (A) {{ direction : input; capacitance : 1; }} pin (CLK) {{ direction : input; capacitance : 1; clock : true; }} pin (Y) {{ direction : output; function : \"IQ\"; }} }}"
+            )
+        };
+        let warnings = |group: &str, body: &str| -> Vec<String> {
+            let (m, d) = run(NS_PF, &cell(group, body), lef);
+            // The group is stored as given.
+            assert!(m[0].seq.is_some(), "{group} {body}");
+            d.iter()
+                .filter(|x| x.code().as_str() == "LB0128")
+                .map(|x| x.message.clone())
+                .collect()
+        };
+        let both = "clear : \"!A\"; preset : \"A\";";
+        for group in ["ff", "latch"] {
+            // Both controls and no value.
+            let w = warnings(group, both);
+            assert_eq!(w.len(), 1, "{group}: {w:?}");
+            assert!(
+                w[0].contains(&format!("{group} group has clear and preset and neither")),
+                "{}",
+                w[0]
+            );
+            // A value and one control, or none.
+            for body in [
+                "clear : \"!A\"; clear_preset_var1 : L;",
+                "preset : \"A\"; clear_preset_var2 : H;",
+                "clear_preset_var1 : L;",
+            ] {
+                let w = warnings(group, body);
+                assert_eq!(w.len(), 1, "{group} {body}: {w:?}");
+                assert!(
+                    w[0].contains("has clear_preset_var1 or clear_preset_var2 and not both"),
+                    "{}",
+                    w[0]
+                );
+            }
+            // Either value with both controls, and neither with at most one control: fine.
+            for body in [
+                format!("{both} clear_preset_var1 : L;"),
+                format!("{both} clear_preset_var2 : H;"),
+                format!("{both} clear_preset_var1 : L; clear_preset_var2 : H;"),
+                "clear : \"!A\";".to_owned(),
+                String::new(),
+            ] {
+                assert!(warnings(group, &body).is_empty(), "{group} {body}");
+            }
+        }
+        // The code is a warning.
+        let (_, d) = run(NS_PF, &cell("ff", both), lef);
+        let w: Vec<_> = d.iter().filter(|x| x.code().as_str() == "LB0128").collect();
+        assert_eq!(w[0].severity(), Severity::Warning);
     }
 
     #[test]

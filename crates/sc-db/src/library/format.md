@@ -83,10 +83,12 @@ A flop or latch always has `clocked_on` and `next_state`. A clock gate has them 
 has an `ff` or `latch` group; otherwise both are `None`.
 
 `clear_preset_var1` and `clear_preset_var2` hold the Liberty values of the same names (Liberty RM
-R-2020.09 p158, Table 10): the value the first and the second state variable take while `clear` and
+R-2020.09 p158, Table 10 for an `ff` group; p184, Table 14 for a `latch` group): the value the first and the second state variable take while `clear` and
 `preset` are both active, one of `Low` (`L`), `High` (`H`), `NoChange` (`N`), `Toggle` (`T`) and
 `Unknown` (`X`). A group that does not give one stores `None`, not a default. Another word is
-`LB0127` and the group is not stored.
+`LB0127` and the group is not stored. The manual wants both controls when a value is given and a
+value when both controls are given (p161, p184); the build stores the group as given and reports
+`LB0128` when they do not go together.
 
 The lib build reads Liberty `clock_gating_integrated_cell` into the kind `ClockGate` and a
 `ClockGate` record (Liberty RM R-2020.09 p103 to p105 and p234 to p235):

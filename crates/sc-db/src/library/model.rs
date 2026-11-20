@@ -678,7 +678,8 @@ pub struct Sequential {
 }
 
 /// The value of a state variable while `clear` and `preset` are both active: the Liberty
-/// `clear_preset_var1` and `clear_preset_var2` (Liberty RM R-2020.09 p158, Table 10).
+/// `clear_preset_var1` and `clear_preset_var2` (Liberty RM R-2020.09 p158, Table 10 for an `ff`
+/// group; p184, Table 14 for a `latch` group).
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClearPresetValue {
     /// `L`: the variable is 0.
