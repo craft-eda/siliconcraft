@@ -127,7 +127,9 @@ impl NetClass {
         match self {
             NetClass::Simulated => "value known for every cycle",
             NetClass::Clock => "net of the sampling clock network",
-            NetClass::OtherClock => "net that reaches a clock pin and is not driven from the sampling clock",
+            NetClass::OtherClock => {
+                "net that reaches a clock pin and is not driven from the sampling clock"
+            }
             NetClass::UnmatchedPort => "input port with no bit of the trace of that name",
             NetClass::UnmatchedRegister => "output of a flop with no register of the trace",
             NetClass::OtherSequential => "output of a latch or a clock cell, not a clock net",
@@ -356,7 +358,9 @@ impl Build {
                 nodes.extend_from_slice(edges);
                 for &[x, y] in &a.ands {
                     if (x >> 1) as usize >= nodes.len() || (y >> 1) as usize >= nodes.len() {
-                        return Err(bad_function("and-node reads a node that does not exist yet"));
+                        return Err(bad_function(
+                            "and-node reads a node that does not exist yet",
+                        ));
                     }
                     let id = self
                         .b
@@ -467,10 +471,11 @@ impl Plan {
         // Readers: the input pins on a net, by net.
         let in_pins = |k: usize| {
             let m = nl.master(k);
-            nl.pins(k).iter().enumerate().filter_map(move |(i, &n)| {
-                (n != NONE && m.pins[i].direction != PinDirection::Output)
-                    .then(|| (n, u16::try_from(i).unwrap_or(u16::MAX)))
-            })
+            nl.pins(k)
+                .iter()
+                .enumerate()
+                .filter(move |&(i, &n)| n != NONE && m.pins[i].direction != PinDirection::Output)
+                .map(|(i, &n)| (n, u16::try_from(i).unwrap_or(u16::MAX)))
         };
         let ins = csr_by_rows(
             n_inst,
@@ -610,9 +615,22 @@ impl Plan {
         // of the inputs are consecutive in that order (the parallel copy of a block).
         bd.zero()?;
         let mut inputs: Vec<(Id, u32)> = Vec::new();
-        let mut order: Vec<(u32, u8, u32)> = Vec::with_capacity(matches.ports.len() + matches.flops.len());
-        order.extend(matches.ports.iter().enumerate().map(|(i, &(_, bit))| (bit, 0, k32(i))));
-        order.extend(matches.flops.iter().enumerate().map(|(i, &(_, bit))| (bit, 1, k32(i))));
+        let mut order: Vec<(u32, u8, u32)> =
+            Vec::with_capacity(matches.ports.len() + matches.flops.len());
+        order.extend(
+            matches
+                .ports
+                .iter()
+                .enumerate()
+                .map(|(i, &(_, bit))| (bit, 0, k32(i))),
+        );
+        order.extend(
+            matches
+                .flops
+                .iter()
+                .enumerate()
+                .map(|(i, &(_, bit))| (bit, 1, k32(i))),
+        );
         sort_by_key(&mut order, |&x| x);
         let mut flop_outputs = 0u64;
         for &(bit, kind, i) in &order {
@@ -824,7 +842,11 @@ impl Plan {
     pub fn diagnostics(&self, nl: &Netlist<'_>) -> Vec<Diagnostic> {
         let mut out: Vec<(String, Diagnostic)> = Vec::new();
         let names = |f: &Fold, name: &dyn Fn(u32) -> String| {
-            f.first.iter().map(|&n| name(n)).collect::<Vec<_>>().join(", ")
+            f.first
+                .iter()
+                .map(|&n| name(n))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         for (c, f) in NetClass::ALL.iter().zip(&self.folds) {
             let Some(code) = c.code().filter(|_| f.count > 0) else {
@@ -902,15 +924,21 @@ mod tests {
             zero: None,
         };
         let a = bd.b.input().unwrap();
-        let aig = |ands: Vec<[u32; 2]>, output: u32| Calc::Aig(Aig {
-            vars: vec![FnVar::Pin(0)],
-            ands,
-            output,
-        });
-        let e = bd.emit(&aig(vec![[2, 8]], 4), &[Edge::new(a, false)]).unwrap_err();
+        let aig = |ands: Vec<[u32; 2]>, output: u32| {
+            Calc::Aig(Aig {
+                vars: vec![FnVar::Pin(0)],
+                ands,
+                output,
+            })
+        };
+        let e = bd
+            .emit(&aig(vec![[2, 8]], 4), &[Edge::new(a, false)])
+            .unwrap_err();
         assert_eq!(e.code().as_str(), "RPL0011");
         assert!(e.message.contains("does not exist yet"), "{}", e.message);
-        let e = bd.emit(&aig(vec![], 40), &[Edge::new(a, false)]).unwrap_err();
+        let e = bd
+            .emit(&aig(vec![], 40), &[Edge::new(a, false)])
+            .unwrap_err();
         assert_eq!(e.code().as_str(), "RPL0011");
         assert!(e.message.contains("output names no node"), "{}", e.message);
     }

@@ -3,7 +3,7 @@
 mod classes;
 mod common;
 mod mapping;
-mod parallel;
 mod measure;
+mod parallel;
 mod replay;
 mod trace;

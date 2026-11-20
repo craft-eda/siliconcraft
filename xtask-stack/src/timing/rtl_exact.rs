@@ -155,7 +155,9 @@ fn defines_module(text: &str, name: &str) -> bool {
         let after = rest.trim_start();
         before_ok
             && rest.len() != after.len()
-            && after.strip_prefix(name).is_some_and(|r| r.chars().next().is_none_or(|c| !word(c)))
+            && after
+                .strip_prefix(name)
+                .is_some_and(|r| r.chars().next().is_none_or(|c| !word(c)))
     })
 }
 
@@ -243,6 +245,10 @@ fn clock_var(w: &Wave, name: &str) -> Result<usize> {
 /// cycles are cut into windows, and in each the edges are as many as the cycles, the first at
 /// its time and the last at its time (a window of at most 8 cycles, so an edge that is off its
 /// time shows as a window with the wrong first edge, last edge or count).
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the window arithmetic is named as the module comment names it"
+)]
 fn regular_clock(w: &Wave, clock: usize, t0: u64, p: u64, n: u64) -> Result<()> {
     const WINDOW: u64 = 8;
     let mut a = 0;

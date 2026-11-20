@@ -5,6 +5,9 @@
 #![allow(
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
+    clippy::needless_range_loop,
+    clippy::too_many_lines,
+    clippy::manual_is_multiple_of,
     reason = "test code"
 )]
 
@@ -58,8 +61,9 @@ fn eval(kind: usize, v: &[bool]) -> bool {
 
 /// A trace with `INPUTS` one-bit signals and the clock, `CYCLES` cycles.
 fn big_vcd(values: &[Vec<bool>]) -> String {
-    let mut s =
-        String::from("$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n$var wire 1 c clk $end\n");
+    let mut s = String::from(
+        "$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n$var wire 1 c clk $end\n",
+    );
     for i in 0..INPUTS {
         writeln!(s, "$var wire 1 s{i} i{i} $end").unwrap();
     }
@@ -111,8 +115,17 @@ fn counts_equal_a_plain_evaluation_over_chunks_blocks_threads_and_words() {
     }
     for (k, (kind, ins)) in cells.iter().enumerate() {
         let (name, n_in) = KINDS[*kind];
-        let pins: &[&str] = if n_in == 3 { &["A0", "A1", "S"] } else { &["A", "B"] };
-        let outp = if name.starts_with("mux2") { "X" } else if name.starts_with("and2") || name.starts_with("or2") || name.starts_with("xor2") { "X" } else { "Y" };
+        let pins: &[&str] = if n_in == 3 {
+            &["A0", "A1", "S"]
+        } else {
+            &["A", "B"]
+        };
+        let outp =
+            if name.starts_with("nand") || name.starts_with("nor") || name.starts_with("xnor") {
+                "Y"
+            } else {
+                "X"
+            };
         let conns: Vec<String> = pins
             .iter()
             .zip(ins)
@@ -143,14 +156,18 @@ fn counts_equal_a_plain_evaluation_over_chunks_blocks_threads_and_words() {
         }
     }
     let want = |n: usize| -> (u64, u64) {
-        let toggles = (1..CYCLES).filter(|&k| state[k][n] != state[k - 1][n]).count() as u64;
+        let toggles = (1..CYCLES)
+            .filter(|&k| state[k][n] != state[k - 1][n])
+            .count() as u64;
         let ones = (0..CYCLES).filter(|&k| state[k][n]).count() as u64;
         (toggles, ones)
     };
     let nl = Netlist::new(&snap.design).unwrap();
     let pos: HashMap<String, usize> = (0..nl.nets.len()).map(|p| (nl.net_name(p), p)).collect();
     let mut graph = None;
-    for (threads, words, chunk_bits) in [(1, 1, 64), (2, 3, 64), (8, 16, 64), (8, 1, 0), (1, 2, 128)] {
+    for (threads, words, chunk_bits) in
+        [(1, 1, 64), (2, 3, 64), (8, 16, 64), (8, 1, 0), (1, 2, 128)]
+    {
         let r = at(threads, || {
             run_with(&snap, &text, |p| {
                 p.words = Some(words);
@@ -163,8 +180,14 @@ fn counts_equal_a_plain_evaluation_over_chunks_blocks_threads_and_words() {
         assert!(depth > 10, "a deep graph: {depth}");
         graph = Some(depth);
         for n in 0..total {
-            let name = if n < INPUTS { format!("i{n}") } else { format!("w{}", n - INPUTS) };
-            let c = r.net(pos[&name]).unwrap_or_else(|| panic!("{name} is not simulated"));
+            let name = if n < INPUTS {
+                format!("i{n}")
+            } else {
+                format!("w{}", n - INPUTS)
+            };
+            let c = r
+                .net(pos[&name])
+                .unwrap_or_else(|| panic!("{name} is not simulated"));
             assert_eq!(
                 (c.toggles, c.ones),
                 want(n),

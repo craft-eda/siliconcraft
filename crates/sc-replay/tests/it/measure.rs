@@ -18,6 +18,7 @@
     clippy::cast_precision_loss,
     clippy::many_single_char_names,
     clippy::ignored_unit_patterns,
+    clippy::manual_is_multiple_of,
     reason = "a measurement: wall-clock time is its result, and nothing reads it back"
 )]
 
@@ -125,7 +126,6 @@ fn load() -> String {
         .join(" ")
 }
 
-
 /// Runs `f` on `threads` threads and prints the phase: wall time, CPU time, efficiency, the
 /// share of the time with at most one thread busy, the peak RSS so far and the load.
 fn phase<T: Send>(name: &str, threads: usize, f: impl FnOnce() -> T + Send) -> T {
@@ -149,10 +149,19 @@ fn phase<T: Send>(name: &str, threads: usize, f: impl FnOnce() -> T + Send) -> T
 
 /// The phases of one replay at `threads` threads, then the whole replay.
 fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads: usize) {
-    let nl = phase("netlist", threads, || sc_replay::Netlist::new(&snap.design).unwrap());
-    let trace = phase("trace", threads, || sc_replay::read_trace(wave, scope).unwrap());
+    let nl = phase("netlist", threads, || {
+        sc_replay::Netlist::new(&snap.design).unwrap()
+    });
+    let trace = phase("trace", threads, || {
+        sc_replay::read_trace(wave, scope).unwrap()
+    });
     let mut m = phase("pairing", threads, || {
-        sc_replay::map_names(&nl.flop_names(), &nl.other_seq(), &nl.port_names(), &trace.bits)
+        sc_replay::map_names(
+            &nl.flop_names(),
+            &nl.other_seq(),
+            &nl.port_names(),
+            &trace.bits,
+        )
     });
     let toggles = phase("toggles", threads, || {
         sc_replay::bit_toggles(wave, &trace.bits, &m.pending, None, None).unwrap()
@@ -160,10 +169,20 @@ fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads
     m.split_unpaired(&trace.bits, &toggles);
     let to_u32 = |v: usize| u32::try_from(v).unwrap();
     let matches = sc_replay::plan::Matches {
-        flops: m.pairs.iter().map(|&(f, b)| (to_u32(f), to_u32(b))).collect(),
-        ports: m.port_pairs.iter().map(|&(f, b)| (to_u32(f), to_u32(b))).collect(),
+        flops: m
+            .pairs
+            .iter()
+            .map(|&(f, b)| (to_u32(f), to_u32(b)))
+            .collect(),
+        ports: m
+            .port_pairs
+            .iter()
+            .map(|&(f, b)| (to_u32(f), to_u32(b)))
+            .collect(),
     };
-    let plan = phase("plan", threads, || sc_replay::Plan::new(&nl, clock, &matches).unwrap());
+    let plan = phase("plan", threads, || {
+        sc_replay::Plan::new(&nl, clock, &matches).unwrap()
+    });
     let words: Option<usize> = std::env::var("SC_REPLAY_WORDS")
         .ok()
         .map(|v| v.parse().unwrap());
@@ -239,7 +258,13 @@ fn measure_replay_generated() {
     for k in 0..cells {
         writeln!(v, "wire w{k};").unwrap();
     }
-    let name = |n: usize| if n < inputs { format!("i{n}") } else { format!("w{}", n - inputs) };
+    let name = |n: usize| {
+        if n < inputs {
+            format!("i{n}")
+        } else {
+            format!("w{}", n - inputs)
+        }
+    };
     let kinds = ["and2_1", "or2_1", "xor2_1", "nand2_1"];
     for k in 0..cells {
         let avail = inputs + k;
@@ -253,7 +278,13 @@ fn measure_replay_generated() {
         let (a, b) = (pick(&mut next), pick(&mut next));
         let kind = kinds[(next() % 4) as usize];
         let out = if kind == "nand2_1" { "Y" } else { "X" };
-        writeln!(v, "sky130_fd_sc_hd__{kind} c{k} (.A({}), .B({}), .{out}(w{k}));", name(a), name(b)).unwrap();
+        writeln!(
+            v,
+            "sky130_fd_sc_hd__{kind} c{k} (.A({}), .B({}), .{out}(w{k}));",
+            name(a),
+            name(b)
+        )
+        .unwrap();
     }
     v.push_str("endmodule\n");
     let (parsed, _) = sc_verilog::read::read(v.as_bytes(), "gen.v").unwrap();
@@ -263,7 +294,9 @@ fn measure_replay_generated() {
     sc_io::verilog::load(&[parsed], Some("top"), &mut t).unwrap();
     let _ = t.commit("t");
     let snap = db.snapshot();
-    let mut s = String::from("$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n$var wire 1 c clk $end\n");
+    let mut s = String::from(
+        "$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n$var wire 1 c clk $end\n",
+    );
     for i in 0..inputs {
         writeln!(s, "$var wire 1 s{i} i{i} $end").unwrap();
     }

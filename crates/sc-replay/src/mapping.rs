@@ -292,14 +292,7 @@ pub fn map_names(
         }
     }
     let paired = pair_flops(&mut m, flops, &picked, &by_layout, &claims, bits.len());
-    classify_trace(
-        &mut m,
-        bits,
-        &trace_key,
-        &by_key,
-        &paired,
-        &flop_stems,
-    );
+    classify_trace(&mut m, bits, &trace_key, &by_key, &paired, &flop_stems);
     match_ports(&mut m, ports, bits);
     m
 }
@@ -370,7 +363,11 @@ impl Mapping {
     /// Splits the bits in `pending` into constant and toggling, by their `toggles` (in the order
     /// of `pending`, from [`crate::trace::bit_toggles`]).
     pub fn split_unpaired(&mut self, bits: &[TraceBit], toggles: &[u64]) {
-        debug_assert_eq!(self.pending.len(), toggles.len(), "one toggle count per pending bit");
+        debug_assert_eq!(
+            self.pending.len(),
+            toggles.len(),
+            "one toggle count per pending bit"
+        );
         for (&i, &t) in std::mem::take(&mut self.pending).iter().zip(toggles) {
             if t == 0 {
                 self.bit_constant.add(&bits[i].name);

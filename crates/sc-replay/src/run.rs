@@ -198,8 +198,14 @@ impl Replay {
     /// The share of the nets of the top module that are simulated, from 0 to 1.
     #[must_use]
     pub fn simulated_share(&self) -> f64 {
-        #[allow(clippy::cast_precision_loss, reason = "counts of nets are far below 2^52")]
-        let (s, n) = (self.plan.folds[0].count as f64, self.plan.class.len() as f64);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "counts of nets are far below 2^52"
+        )]
+        let (s, n) = (
+            self.plan.folds[0].count as f64,
+            self.plan.class.len() as f64,
+        );
         s / n.max(1.0)
     }
 
@@ -408,7 +414,8 @@ impl Run<'_> {
             } else {
                 Some(self.prev[idx].load(Ordering::Relaxed) == 1)
             };
-            let (n, f, last) = fill_row(row, &b.value[k..k + w], &b.unknown[k..k + w], prev, cycles);
+            let (n, f, last) =
+                fill_row(row, &b.value[k..k + w], &b.unknown[k..k + w], prev, cycles);
             self.prev[idx].store(u8::from(last), Ordering::Relaxed);
             if n > 0 {
                 self.unknown[idx].fetch_add(n, Ordering::Relaxed);
@@ -590,7 +597,9 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
     let counts = Counts::try_new(plan.graph.len())
         .map_err(|e| no_memory("counts", nodes.saturating_mul(24), &e))?;
     let contiguous = inputs.windows(2).all(|w| w[1].0 == w[0].0 + 1)
-        && inputs.first().is_some_and(|f| (f.0 as usize) < plan.graph.len());
+        && inputs
+            .first()
+            .is_some_and(|f| (f.0 as usize) < plan.graph.len());
     let in_bit: Vec<u32> = inputs.iter().map(|i| i.2).collect();
     let n_in = inputs.len();
     let mut run = Run {
@@ -635,7 +644,10 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
     let Run { counts, .. } = run;
     let (first_edge, last_edge) = (
         report.first_edge.ok_or_else(|| {
-            Diagnostic::new(RPL0012, "a sampling with cycles has no first edge".to_owned())
+            Diagnostic::new(
+                RPL0012,
+                "a sampling with cycles has no first edge".to_owned(),
+            )
         })?,
         report.last_edge,
     );

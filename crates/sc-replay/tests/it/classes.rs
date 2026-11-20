@@ -61,17 +61,53 @@ fn every_class_of_net_has_its_code_with_the_count_and_the_first_names() {
         m("RPL0039"),
         "1 nets are in the class `clock` (net of the sampling clock network), which is not simulated; the first: clk"
     );
-    assert!(m("RPL0040").starts_with("1 nets are in the class `unmatched_port`"), "{}", m("RPL0040"));
+    assert!(
+        m("RPL0040").starts_with("1 nets are in the class `unmatched_port`"),
+        "{}",
+        m("RPL0040")
+    );
     assert!(m("RPL0040").ends_with("the first: unk"));
-    assert!(m("RPL0042").ends_with("the first: n_lat"), "{}", m("RPL0042"));
-    assert!(m("RPL0043").ends_with("the first: n_open"), "{}", m("RPL0043"));
-    assert!(m("RPL0044").starts_with("2 nets are in the class `propagated`"), "{}", m("RPL0044"));
-    assert!(m("RPL0044").ends_with("the first: n_unk, n_und"), "{}", m("RPL0044"));
+    assert!(
+        m("RPL0042").ends_with("the first: n_lat"),
+        "{}",
+        m("RPL0042")
+    );
+    assert!(
+        m("RPL0043").ends_with("the first: n_open"),
+        "{}",
+        m("RPL0043")
+    );
+    assert!(
+        m("RPL0044").starts_with("2 nets are in the class `propagated`"),
+        "{}",
+        m("RPL0044")
+    );
+    assert!(
+        m("RPL0044").ends_with("the first: n_unk, n_und"),
+        "{}",
+        m("RPL0044")
+    );
     assert!(m("RPL0045").starts_with("3 nets"), "{}", m("RPL0045"));
-    assert!(m("RPL0045").contains("n1, n2, n_after") || m("RPL0045").contains("n_after"), "{}", m("RPL0045"));
-    assert!(m("RPL0047").ends_with("the first: n_tri"), "{}", m("RPL0047"));
-    assert!(m("RPL0048").ends_with("the first: floating"), "{}", m("RPL0048"));
-    assert!(m("RPL0049").ends_with("the first: n_multi"), "{}", m("RPL0049"));
+    assert!(
+        m("RPL0045").contains("n1, n2, n_after") || m("RPL0045").contains("n_after"),
+        "{}",
+        m("RPL0045")
+    );
+    assert!(
+        m("RPL0047").ends_with("the first: n_tri"),
+        "{}",
+        m("RPL0047")
+    );
+    assert!(
+        m("RPL0048").ends_with("the first: floating"),
+        "{}",
+        m("RPL0048")
+    );
+    assert!(
+        m("RPL0049").ends_with("the first: n_multi"),
+        "{}",
+        m("RPL0049")
+    );
     // The classes add up to the nets.
     let total: u64 = r.plan.folds.iter().map(|f| f.count).sum();
     assert_eq!(total, r.plan.class.len() as u64);
@@ -112,7 +148,11 @@ fn an_output_with_no_function_is_a_class_of_its_own() {
     assert_eq!(class_of(&snap, &r, "n"), NetClass::NoFunction);
     assert_eq!(class_of(&snap, &r, "z"), NetClass::Propagated);
     let d = diags(&snap, &r);
-    assert!(message(&d, "RPL0046").ends_with("the first: n"), "{}", message(&d, "RPL0046"));
+    assert!(
+        message(&d, "RPL0046").ends_with("the first: n"),
+        "{}",
+        message(&d, "RPL0046")
+    );
 }
 
 /// A function over more inputs than a table takes is an and-inverter graph: here the AND of the
@@ -127,8 +167,8 @@ fn a_function_given_as_an_and_inverter_graph_gives_the_same_counts() {
             .find(|m| m.name == "sky130_fd_sc_hd__and2_1")
             .unwrap();
         let (a, b) = (
-            m.pins.iter().position(|p| p.name == "A").unwrap() as u16,
-            m.pins.iter().position(|p| p.name == "B").unwrap() as u16,
+            u16::try_from(m.pins.iter().position(|p| p.name == "A").unwrap()).unwrap(),
+            u16::try_from(m.pins.iter().position(|p| p.name == "B").unwrap()).unwrap(),
         );
         for p in &mut m.pins {
             if p.name == "X" {
@@ -143,7 +183,10 @@ fn a_function_given_as_an_and_inverter_graph_gives_the_same_counts() {
     });
     let v = "module top(input clk, input a, input b, output y);\n\
              sky130_fd_sc_hd__and2_1 u (.A(a), .B(b), .X(y));\nendmodule\n";
-    let sig = [("a", &[0u8, 1, 1, 0, 1, 1][..]), ("b", &[1u8, 1, 0, 0, 1, 1][..])];
+    let sig = [
+        ("a", &[0u8, 1, 1, 0, 1, 1][..]),
+        ("b", &[1u8, 1, 0, 0, 1, 1][..]),
+    ];
     let plain = design(v);
     let aig = design_on(v, &libs);
     let (rp, ra) = (run(&plain, &vcd(&sig), None), run(&aig, &vcd(&sig), None));
@@ -179,7 +222,11 @@ fn the_clock_network_passes_a_clock_gate_and_its_enable_stays_data() {
     assert_eq!(class_of(&snap, &r, "q"), NetClass::Simulated);
     // Every matched flop is clocked from the sampling clock: no warning.
     assert_eq!(r.plan.flop_clock_miss.count, 0);
-    assert!(diags(&snap, &r).iter().all(|d| d.0 != "RPL0016" && d.0 != "RPL0015"));
+    assert!(
+        diags(&snap, &r)
+            .iter()
+            .all(|d| d.0 != "RPL0016" && d.0 != "RPL0015")
+    );
 }
 
 /// Logic on the clock path: the enable of an AND with the clock is not simulated, and a second
@@ -194,7 +241,12 @@ fn nets_of_another_clock_are_a_class_and_flops_on_it_are_named() {
     );
     let r = run(
         &snap,
-        &vcd(&[("en", &[1, 1, 1]), ("d", &[0, 1, 0]), ("a", &[0, 1, 0]), ("b", &[1, 1, 0])]),
+        &vcd(&[
+            ("en", &[1, 1, 1]),
+            ("d", &[0, 1, 0]),
+            ("a", &[0, 1, 0]),
+            ("b", &[1, 1, 0]),
+        ]),
         None,
     );
     assert_eq!(class_of(&snap, &r, "gclk"), NetClass::Clock);
@@ -202,11 +254,20 @@ fn nets_of_another_clock_are_a_class_and_flops_on_it_are_named() {
     assert_eq!(class_of(&snap, &r, "clk2"), NetClass::OtherClock);
     let d = diags(&snap, &r);
     let m = message(&d, "RPL0015");
-    assert!(m.starts_with("2 nets are in the class `other_clock`"), "{m}");
-    assert!(m.ends_with("the first: en, clk2") || m.ends_with("the first: clk2, en"), "{m}");
+    assert!(
+        m.starts_with("2 nets are in the class `other_clock`"),
+        "{m}"
+    );
+    assert!(
+        m.ends_with("the first: en, clk2") || m.ends_with("the first: clk2, en"),
+        "{m}"
+    );
     // `b_reg` is matched, and its clock pin is not reached by `clk`.
     let m = message(&d, "RPL0016");
-    assert!(m.starts_with("1 matched flops are not clocked by the sampling clock"), "{m}");
+    assert!(
+        m.starts_with("1 matched flops are not clocked by the sampling clock"),
+        "{m}"
+    );
     assert!(m.ends_with("the first: b_reg"), "{m}");
 }
 
@@ -217,9 +278,16 @@ fn a_clock_that_is_no_input_port_is_an_error_not_a_silent_miss() {
          sky130_fd_sc_hd__buf_1 b (.A(a), .X(y));\nendmodule\n",
     );
     // `clk` is a signal of the trace, but the port is `clk_i`.
-    let e = run_with(&snap, &vcd(&[("a", &[0, 1])]), |_| {}).err().unwrap();
+    let e = run_with(&snap, &vcd(&[("a", &[0, 1])]), |_| {})
+        .err()
+        .unwrap();
     assert_eq!(e.code().as_str(), "RPL0014");
-    assert!(e.message.starts_with("`clk` is no input port of the top module"), "{}", e.message);
+    assert!(
+        e.message
+            .starts_with("`clk` is no input port of the top module"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -228,9 +296,15 @@ fn a_trace_that_gives_no_input_is_an_error() {
         "module top(input clk, input a, output y);\n\
          sky130_fd_sc_hd__buf_1 b (.A(a), .X(y));\nendmodule\n",
     );
-    let e = run_with(&snap, &vcd(&[("zzz", &[0, 1, 0])]), |_| {}).err().unwrap();
+    let e = run_with(&snap, &vcd(&[("zzz", &[0, 1, 0])]), |_| {})
+        .err()
+        .unwrap();
     assert_eq!(e.code().as_str(), "RPL0017");
-    assert!(e.message.contains("2 bits under the scope `tb/dut`"), "{}", e.message);
+    assert!(
+        e.message.contains("2 bits under the scope `tb/dut`"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -297,17 +371,34 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
     );
     let text = vcd(&[("a", &[0, 1, 0])]);
     // The bound with the sampler's 16 MiB per thread is above 1 MiB.
-    let e = run_with(&snap, &text, |p| p.memory = 1 << 20).err().unwrap();
+    let e = run_with(&snap, &text, |p| p.memory = 1 << 20)
+        .err()
+        .unwrap();
     assert_eq!(e.code().as_str(), "RPL0009");
-    assert!(e.message.contains("limit of 1048576 bytes"), "{}", e.message);
+    assert!(
+        e.message.contains("limit of 1048576 bytes"),
+        "{}",
+        e.message
+    );
     // A limit that holds 4 words per net but not 8 lowers W to 4 instead of failing: 3 nets,
     // 3 nodes, 2 trace bits, 1 sampled bit.
     let four = run_with(&snap, &text, |p| {
-        p.memory = usize::try_from(sc_replay::memory_bound(3, 3, 2, 1, 4, sc_kernel::threads() as u64)).unwrap();
+        p.memory = usize::try_from(sc_replay::memory_bound(
+            3,
+            3,
+            2,
+            1,
+            4,
+            sc_kernel::threads() as u64,
+        ))
+        .unwrap();
     })
     .unwrap();
     assert_eq!(four.words, 4);
-    assert_eq!(four.bound, sc_replay::memory_bound(3, 3, 2, 1, 4, sc_kernel::threads() as u64));
+    assert_eq!(
+        four.bound,
+        sc_replay::memory_bound(3, 3, 2, 1, 4, sc_kernel::threads() as u64)
+    );
     // An explicit number of words over the limit is the same error.
     let e = run_with(&snap, &text, |p| {
         p.words = Some(1 << 30);
@@ -324,7 +415,11 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
     .err()
     .unwrap();
     assert_eq!(e.code().as_str(), "RPL0013");
-    assert!(e.message.starts_with("the allocator refused"), "{}", e.message);
+    assert!(
+        e.message.starts_with("the allocator refused"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -334,9 +429,13 @@ fn a_trace_without_a_clock_signal_one_cycle_and_no_edge_have_their_errors() {
          sky130_fd_sc_hd__buf_1 b (.A(a), .X(y));\nendmodule\n",
     );
     let text = vcd(&[("a", &[0, 1, 0])]);
-    let e = run_with(&snap, &text.replace(" clk ", " ck "), |_| {}).err().unwrap();
+    let e = run_with(&snap, &text.replace(" clk ", " ck "), |_| {})
+        .err()
+        .unwrap();
     assert_eq!(e.code().as_str(), "RPL0006");
-    let e = run_with(&snap, &text, |p| p.begin = Some(1000)).err().unwrap();
+    let e = run_with(&snap, &text, |p| p.begin = Some(1000))
+        .err()
+        .unwrap();
     assert_eq!(e.code().as_str(), "RPL0007");
     let e = run_with(&snap, &text, |p| {
         p.begin = Some(5);
@@ -346,7 +445,9 @@ fn a_trace_without_a_clock_signal_one_cycle_and_no_edge_have_their_errors() {
     .unwrap();
     assert_eq!(e.code().as_str(), "RPL0018");
     assert!(e.message.contains("one rising edge"), "{}", e.message);
-    let e = run_with(&snap, &text.replace("$timescale 1ns $end\n", ""), |_| {}).err().unwrap();
+    let e = run_with(&snap, &text.replace("$timescale 1ns $end\n", ""), |_| {})
+        .err()
+        .unwrap();
     assert_eq!(e.code().as_str(), "RPL0008", "{}", e.message);
 }
 
@@ -361,21 +462,27 @@ fn a_design_without_libraries_or_a_hierarchy_cannot_be_replayed() {
     );
     let e = Netlist::new(&snap.design).err().unwrap();
     assert_eq!(e.code().as_str(), "RPL0004");
-    assert!(e.message.contains("instantiates 1 modules (the first is `s`)"), "{}", e.message);
+    assert!(
+        e.message
+            .contains("instantiates 1 modules (the first is `s`)"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
 fn the_activity_pass_of_a_bit_that_is_not_in_the_trace_is_a_fault_with_the_name() {
-    let w = sc_wave::Wave::from_vcd_bytes(
-        vcd(&[("a", &[0, 1])]).as_bytes(),
-    )
-    .unwrap();
+    let w = sc_wave::Wave::from_vcd_bytes(vcd(&[("a", &[0, 1])]).as_bytes()).unwrap();
     let mut t = sc_replay::read_trace(&w, "tb/dut").unwrap();
     let at = t.bits.iter().position(|b| b.name == "a").unwrap();
     t.bits[at].position = 9;
     let e = sc_replay::bit_toggles(&w, &t.bits, &[at], None, None).unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0003");
-    assert!(e.message.contains("no entry for the bit `a`"), "{}", e.message);
+    assert!(
+        e.message.contains("no entry for the bit `a`"),
+        "{}",
+        e.message
+    );
 }
 
 /// Pins of the design that the library cell does not have (a netlist read against a library of
@@ -417,7 +524,7 @@ fn swap_libs(snap: &sc_db::Snapshot, libs: &sc_db::LibSet) -> sc_db::Snapshot {
     d.libs = Some(std::sync::Arc::new(libs.clone()));
     sc_db::Snapshot {
         design: d,
-        epoch: snap.epoch.clone(),
+        epoch: snap.epoch,
     }
 }
 
@@ -429,9 +536,17 @@ fn the_share_of_simulated_nets_is_checked_against_the_minimum() {
     assert!(r.simulated_share() < 0.1);
     let w = r.check_share(None).unwrap().unwrap();
     assert_eq!(w.code().as_str(), "RPL0020");
-    assert!(w.message.contains("no `min_simulated_share` was given"), "{}", w.message);
+    assert!(
+        w.message.contains("no `min_simulated_share` was given"),
+        "{}",
+        w.message
+    );
     let e = r.check_share(Some(0.5)).unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0019");
-    assert!(e.message.contains("below the minimum of 50.0 percent"), "{}", e.message);
+    assert!(
+        e.message.contains("below the minimum of 50.0 percent"),
+        "{}",
+        e.message
+    );
     assert!(r.check_share(Some(0.01)).unwrap().is_none());
 }

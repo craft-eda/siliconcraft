@@ -137,7 +137,12 @@ pub fn diags(snap: &Snapshot, r: &Replay) -> Vec<(String, String)> {
 pub fn message(d: &[(String, String)], code: &str) -> String {
     d.iter()
         .find(|(c, _)| c == code)
-        .unwrap_or_else(|| panic!("no {code} in {:?}", d.iter().map(|x| &x.0).collect::<Vec<_>>()))
+        .unwrap_or_else(|| {
+            panic!(
+                "no {code} in {:?}",
+                d.iter().map(|x| &x.0).collect::<Vec<_>>()
+            )
+        })
         .1
         .clone()
 }

@@ -2354,8 +2354,8 @@ impl Codes {
     /// A code of the match, for a source that has it. A source without it never gets a report of
     /// a match (a replay makes none), so the stand-in is the error for a class a source cannot
     /// reach, never a panic.
-    fn of(code: &Option<Code>) -> Code {
-        code.clone().unwrap_or(crate::codes::CLASS_UNREACHABLE)
+    fn of(code: Option<&Code>) -> Code {
+        code.cloned().unwrap_or(crate::codes::CLASS_UNREACHABLE)
     }
 }
 
@@ -2386,7 +2386,7 @@ pub fn check_share(
     if report.annotated == 0 {
         let under = report.entries - report.class(Class::Outside).count;
         return Err(Diagnostic::new(
-            Codes::of(&c.none_annotated),
+            Codes::of(c.none_annotated.as_ref()),
             format!(
                 "no {} of {file} gives activity to a net of the design at the scope \
                  `{scope}`; the {under} {noun} under the scope by class: {}",
@@ -2403,11 +2403,11 @@ pub fn check_share(
     );
     match min {
         Some(min) if report.net_share() < min => Err(Diagnostic::new(
-            Codes::of(&c.share_low),
+            Codes::of(c.share_low.as_ref()),
             format!("{text}, below the minimum of {:.1} percent", 100.0 * min),
         )),
         None if report.net_share() < 0.5 => Ok(Some(Diagnostic::new(
-            Codes::of(&c.low_share),
+            Codes::of(c.low_share.as_ref()),
             format!(
                 "{text}, and no `min_annotated_share` was given; the other nets take \
                  propagation from them"
@@ -2495,7 +2495,7 @@ impl Report {
         let matched: u64 = matched_classes.iter().map(|c| self.class(*c).count).sum();
         if !rules.is_empty() {
             out.push(Diagnostic::new(
-                Codes::of(&c.matched),
+                Codes::of(c.matched.as_ref()),
                 format!(
                     "{} {noun} are matched to nets, by rule: {}",
                     matched,
@@ -2636,7 +2636,7 @@ impl Report {
         let unknown = self.flag(Flag::UnknownTime);
         if unknown.count > 0 {
             out.push(Diagnostic::new(
-                Codes::of(&c.unknown_time),
+                Codes::of(c.unknown_time.as_ref()),
                 format!(
                     "{} used {noun} have time at X or Z{}, which the probability leaves out \
                      ({:.6} ns in all); the first: {}",

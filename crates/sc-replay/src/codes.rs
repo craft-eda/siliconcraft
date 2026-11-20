@@ -46,7 +46,7 @@ pub const RPL0018: Code = Code::error("RPL0018");
 pub const RPL0019: Code = Code::error("RPL0019");
 /// Low simulated share.
 pub const RPL0020: Code = Code::warning("RPL0020");
-/// Min_simulated_share out of range.
+/// `min_simulated_share` out of range.
 pub const RPL0021: Code = Code::error("RPL0021");
 /// Trace bits without the scope in their name.
 pub const RPL0022: Code = Code::warning("RPL0022");

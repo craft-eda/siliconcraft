@@ -34,7 +34,10 @@ impl Values {
     ///
     /// # Errors
     /// The allocator's refusal, or a capacity overflow.
-    pub fn try_new(graph: &Graph, words: usize) -> Result<Values, std::collections::TryReserveError> {
+    pub fn try_new(
+        graph: &Graph,
+        words: usize,
+    ) -> Result<Values, std::collections::TryReserveError> {
         let mut data: Vec<u64> = Vec::new();
         match graph.len().checked_mul(words) {
             Some(size) => {

@@ -146,7 +146,10 @@ pub fn bit_toggles(
                 .ok_or_else(|| {
                     Diagnostic::new(
                         RPL0003,
-                        format!("the activity of the trace has no entry for the bit `{}`", b.name),
+                        format!(
+                            "the activity of the trace has no entry for the bit `{}`",
+                            b.name
+                        ),
                     )
                 })
         })

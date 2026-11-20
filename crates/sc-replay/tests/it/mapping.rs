@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     clippy::many_single_char_names,
     clippy::assert_is_empty,
+    clippy::too_many_lines,
     reason = "test code"
 )]
 
@@ -157,18 +158,18 @@ fn a_register_that_synthesis_duplicated_gives_its_value_to_every_flop() {
 #[test]
 fn every_class_of_the_pairing_has_its_code_with_the_count_and_the_first_names() {
     let flops = names(&[
-        "\\u/q_reg[0]",    // matched
-        "\\u/q_reg[7]",    // register in the trace, bit not (RPL0027)
-        "\\u/gone_reg[0]", // register not in the trace (RPL0029)
-        "\\u/weird",       // no register name (RPL0030)
-        "\\u/dup_reg",     // two trace bits of the name (RPL0026)
+        "\\u/q_reg[0]",      // matched
+        "\\u/q_reg[7]",      // register in the trace, bit not (RPL0027)
+        "\\u/gone_reg[0]",   // register not in the trace (RPL0029)
+        "\\u/weird",         // no register name (RPL0030)
+        "\\u/dup_reg",       // two trace bits of the name (RPL0026)
         "\\u/arr_reg[0][0]", // array register that does not fit (RPL0028)
         "\\u/arr_reg[1][1]",
     ]);
     let mut bits = vec![
         bit("u.q[0]"),
-        bit("u.q[2]"), // no flop, constant (RPL0033)
-        bit("u.q[3]"), // no flop, toggles (RPL0034)
+        bit("u.q[2]"),     // no flop, constant (RPL0033)
+        bit("u.q[3]"),     // no flop, toggles (RPL0034)
         bit("u.cnt_q[0]"), // RPL0035
         bit("u.dup"),
         bit("u.dup"), // RPL0032
@@ -189,7 +190,12 @@ fn every_class_of_the_pairing_has_its_code_with_the_count_and_the_first_names() 
     let by = |c: &str| {
         d.iter()
             .find(|d| d.code().as_str() == c)
-            .unwrap_or_else(|| panic!("no {c} in {:?}", d.iter().map(|d| d.code().as_str()).collect::<Vec<_>>()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {c} in {:?}",
+                    d.iter().map(|d| d.code().as_str()).collect::<Vec<_>>()
+                )
+            })
             .message
             .clone()
     };
@@ -197,25 +203,62 @@ fn every_class_of_the_pairing_has_its_code_with_the_count_and_the_first_names() 
         by("RPL0026"),
         "1 flops have a register name that more than one trace bit holds and get no pair; the first: \\u/dup_reg"
     );
-    assert!(by("RPL0027").starts_with("1 flops are of a register that is in the trace without this bit"), "{}", by("RPL0027"));
+    assert!(
+        by("RPL0027")
+            .starts_with("1 flops are of a register that is in the trace without this bit"),
+        "{}",
+        by("RPL0027")
+    );
     assert!(by("RPL0027").ends_with("\\u/q_reg[7]"));
-    assert!(by("RPL0028").starts_with("2 flops are of an array register"), "{}", by("RPL0028"));
+    assert!(
+        by("RPL0028").starts_with("2 flops are of an array register"),
+        "{}",
+        by("RPL0028")
+    );
     assert!(by("RPL0029").ends_with("the first: \\u/gone_reg[0]"));
     assert!(by("RPL0030").ends_with("the first: \\u/weird"));
     assert_eq!(
         by("RPL0031"),
         "1 sequential cells are no flop and are not paired: 1 clock gate (g)"
     );
-    assert!(by("RPL0032").starts_with("4 trace bits"), "{}", by("RPL0032"));
-    assert!(by("RPL0032").contains("u.dup, u.dup, p, p"), "{}", by("RPL0032"));
-    assert!(by("RPL0033").starts_with("6 trace bits"), "{}", by("RPL0033"));
+    assert!(
+        by("RPL0032").starts_with("4 trace bits"),
+        "{}",
+        by("RPL0032")
+    );
+    assert!(
+        by("RPL0032").contains("u.dup, u.dup, p, p"),
+        "{}",
+        by("RPL0032")
+    );
+    assert!(
+        by("RPL0033").starts_with("6 trace bits"),
+        "{}",
+        by("RPL0033")
+    );
     assert!(by("RPL0033").contains("u.q[2]"), "{}", by("RPL0033"));
-    assert!(by("RPL0034").starts_with("1 trace bits"), "{}", by("RPL0034"));
+    assert!(
+        by("RPL0034").starts_with("1 trace bits"),
+        "{}",
+        by("RPL0034")
+    );
     assert!(by("RPL0034").ends_with("the first: u.q[3]"));
     assert!(by("RPL0035").ends_with("the first: u.cnt_q[0]"));
-    assert!(by("RPL0036").starts_with("1 trace bits"), "{}", by("RPL0036"));
-    assert!(by("RPL0036").ends_with("the first: u.w"), "{}", by("RPL0036"));
-    assert!(by("RPL0037").starts_with("1 port bits"), "{}", by("RPL0037"));
+    assert!(
+        by("RPL0036").starts_with("1 trace bits"),
+        "{}",
+        by("RPL0036")
+    );
+    assert!(
+        by("RPL0036").ends_with("the first: u.w"),
+        "{}",
+        by("RPL0036")
+    );
+    assert!(
+        by("RPL0037").starts_with("1 port bits"),
+        "{}",
+        by("RPL0037")
+    );
     assert!(by("RPL0037").ends_with("the first: x_i"));
     // The two trace bits that hold the name `p` pair with no port.
     assert!(by("RPL0038").ends_with("the first: p"), "{}", by("RPL0038"));
@@ -301,7 +344,11 @@ fn an_array_register_whose_numbers_do_not_fit_stays_unpaired_and_named() {
             "{width} {zero_based}"
         );
         assert_eq!(m.array_unfit.first[0], "\\f/rdata_q_reg[0][0]");
-        assert!(m.diagnostics().iter().all(|d| d.code().as_str() != "RPL0001"));
+        assert!(
+            m.diagnostics()
+                .iter()
+                .all(|d| d.code().as_str() != "RPL0001")
+        );
     }
     // Two variables of the name (the widths differ) are no vector.
     let mut bits = vector("f.rdata_q", 96, true);

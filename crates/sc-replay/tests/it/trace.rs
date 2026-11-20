@@ -32,7 +32,10 @@ fn toggles_are_counted_from_the_release_of_the_reset_and_only_for_the_bits_asked
     let toggles = bit_toggles(&w, &t.bits, &all, Some(95_000), None).unwrap();
     assert_eq!(toggles, vec![2, 0, 0, 0]);
     // Only the variables of the bits asked for are read, in the order asked.
-    assert_eq!(bit_toggles(&w, &t.bits, &[2, 0], Some(95_000), None).unwrap(), vec![0, 2]);
+    assert_eq!(
+        bit_toggles(&w, &t.bits, &[2, 0], Some(95_000), None).unwrap(),
+        vec![0, 2]
+    );
     // Over the whole trace `r` has one toggle: the window is what makes it constant.
     assert_eq!(bit_toggles(&w, &t.bits, &[2], None, None).unwrap(), vec![1]);
     assert_eq!(t.bits[0].width, 2);
@@ -63,7 +66,13 @@ $upscope $end\n$var wire 1 # plain $end\n$upscope $end\n$upscope $end\n$enddefin
     let names: Vec<&str> = t.bits.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["imd_val_q[0][0]", "imd_val_q[0][1]", "imd_val_q[1][0]", "imd_val_q[1][1]", "plain"]
+        vec![
+            "imd_val_q[0][0]",
+            "imd_val_q[0][1]",
+            "imd_val_q[1][0]",
+            "imd_val_q[1][1]",
+            "plain"
+        ]
     );
     assert_eq!(t.unpacked.n, 4);
     assert_eq!(t.unpacked.first[0], "tb.dut.imd_val_q.imd_val_q[0][0]");

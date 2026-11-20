@@ -207,7 +207,9 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
 /// density that differs from the constraints is the warning of the replay source (`PWR0103`).
 #[test]
 fn an_annotated_clock_net_with_another_rate_is_the_warning_of_the_replay_source() {
-    use sc_power::annotation::{Annotation, AnnotationSource, DesignNets, Row, SourceKind, fingerprint};
+    use sc_power::annotation::{
+        Annotation, AnnotationSource, DesignNets, Row, SourceKind, fingerprint,
+    };
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start(dir.path());
     let snap = ctx.db.snapshot();
@@ -242,7 +244,10 @@ fn an_annotated_clock_net_with_another_rate_is_the_warning_of_the_replay_source(
     let _ = events(&mut ctx);
     run(&reg, "power.report", &mut ctx, json!({})).unwrap();
     let m = note(&mut ctx, "PWR0103").expect("the clock mismatch of the replay source");
-    assert!(m.starts_with("clock clk: the replay density of its source net is 0.5"), "{m}");
+    assert!(
+        m.starts_with("clock clk: the replay density of its source net is 0.5"),
+        "{m}"
+    );
 }
 
 #[test]
@@ -304,7 +309,11 @@ fn a_failed_replay_stores_nothing_and_the_clock_errors_have_their_codes() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0014");
-    assert!(e.message.starts_with("`nope` is no input port"), "{}", e.message);
+    assert!(
+        e.message.starts_with("`nope` is no input port"),
+        "{}",
+        e.message
+    );
     // `clk` is the clock port, but the trace calls its clock `ck`.
     let renamed = write(
         dir.path(),
@@ -325,7 +334,11 @@ fn a_failed_replay_stores_nothing_and_the_clock_errors_have_their_codes() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0007", "{}", e.message);
-    assert!(e.message.contains("no rising edge of `tb.top.clk`"), "{}", e.message);
+    assert!(
+        e.message.contains("no rising edge of `tb.top.clk`"),
+        "{}",
+        e.message
+    );
     // One edge: the period is unknown.
     let e = run(
         &reg,
@@ -352,10 +365,17 @@ fn a_failed_replay_stores_nothing_and_the_clock_errors_have_their_codes() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0019");
-    assert!(e.message.contains("below the minimum of 99.0 percent"), "{}", e.message);
+    assert!(
+        e.message.contains("below the minimum of 99.0 percent"),
+        "{}",
+        e.message
+    );
     assert!(e.message.contains("1 unmatched_register"), "{}", e.message);
     let out = run(&reg, "power.report", &mut ctx, json!({})).unwrap();
-    assert!(out["annotation"].is_null(), "a failed replay stores nothing");
+    assert!(
+        out["annotation"].is_null(),
+        "a failed replay stores nothing"
+    );
     // The memory knob: too little for the tables of even one word per net.
     let e = run(
         &reg,
@@ -365,5 +385,9 @@ fn a_failed_replay_stores_nothing_and_the_clock_errors_have_their_codes() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RPL0009");
-    assert!(e.message.contains("limit of 1048576 bytes"), "{}", e.message);
+    assert!(
+        e.message.contains("limit of 1048576 bytes"),
+        "{}",
+        e.message
+    );
 }

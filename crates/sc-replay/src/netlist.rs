@@ -102,6 +102,10 @@ impl<'a> Netlist<'a> {
     /// # Errors
     /// `RPL0002` for a design with no top module or no library set, `RPL0004` for a top module
     /// that instantiates a module (the replay reads a flat netlist).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the nets, the instances, the pins, the ports and the sequential cells, in order"
+    )]
     pub fn new(design: &'a Design) -> Result<Netlist<'a>, Diagnostic> {
         let top = design
             .top
@@ -141,10 +145,15 @@ impl<'a> Netlist<'a> {
             MasterRef::LibCell(lc) => lc,
             MasterRef::Module(_) => unreachable!("a module instance was refused above"),
         };
-        let offs = row_offsets(inst_rows.len(), |k| libs.master(lib_of(k)).pins.len() as u32)
-            .ok_or_else(|| {
-                Diagnostic::new(RPL0002, "the pins of the netlist do not fit 32 bits".to_owned())
-            })?;
+        let offs = row_offsets(inst_rows.len(), |k| {
+            libs.master(lib_of(k)).pins.len() as u32
+        })
+        .ok_or_else(|| {
+            Diagnostic::new(
+                RPL0002,
+                "the pins of the netlist do not fit 32 bits".to_owned(),
+            )
+        })?;
         let pin_len = offs.last().copied().unwrap_or(0) as usize;
         let insts: Vec<InstRec> = map_range(inst_rows.len(), |k| InstRec {
             row: inst_rows[k],
@@ -192,7 +201,9 @@ impl<'a> Netlist<'a> {
             let inst = inst_of_row[design.pins.inst.get(p).index()] as usize;
             unknown_pins.first.push(format!(
                 "{}/{}",
-                design.names.get(design.insts.name.get(insts[inst].row).raw()),
+                design
+                    .names
+                    .get(design.insts.name.get(insts[inst].row).raw()),
                 design.names.get(design.pins.port.get(p).raw())
             ));
         }
