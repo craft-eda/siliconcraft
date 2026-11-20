@@ -11,7 +11,10 @@
 // Memory: the index is 8 bytes per time step, 12 bytes per signal of the file and, for the
 // first section, the frame. A set of chains is the unpacked values of its signals, 24 bytes per
 // chain and 4 bytes per time step of the section; one group of packed chains of at most
-// `GROUP_MAX` bytes (or one chain, when that is longer) is read at a time.
+// `GROUP_MAX` bytes (or one chain, when that is longer) is read at a time. One chain holds at
+// most `CHAIN_MAX` bytes unpacked, whatever the packing. A zlib or FastLZ chain is decoded into a
+// vector of its own and then copied into the set, so for a moment such a chain takes twice its
+// size; an LZ4 chain is decoded in place.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -31,6 +34,51 @@ use crate::types::{DataSection, FloatEndian, PackType, SignalInfo};
 const GAP: u64 = 64 << 10;
 /// The most bytes of packed chains one read gets (a chain longer than this is read alone).
 const GROUP_MAX: u64 = 4 << 20;
+/// The most bytes one chain may hold unpacked, for every packing.
+const CHAIN_MAX: u64 = 1 << 30;
+
+/// One read of a group of chains: the jobs `first..last` (of the list given to
+/// [`group_reads`]) and the bytes `start..end` of the block that holds them.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadGroup {
+    pub first: usize,
+    pub last: usize,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Groups chains `(offset, length)`, sorted by offset, into reads: a chain joins the group when
+/// it starts at most `gap` bytes after the end of the group so far and the group stays at most
+/// `max` bytes (a chain longer than that is a group of its own). Public for the tests, which
+/// use small limits.
+#[doc(hidden)]
+#[must_use]
+pub fn group_reads(spans: &[(u64, u32)], gap: u64, max: u64) -> Vec<ReadGroup> {
+    let mut groups = Vec::new();
+    let mut i = 0usize;
+    while i < spans.len() {
+        let start = spans[i].0;
+        let mut end = start.saturating_add(u64::from(spans[i].1));
+        let mut j = i + 1;
+        while let Some(&(offset, len)) = spans.get(j) {
+            let next_end = end.max(offset.saturating_add(u64::from(len)));
+            if offset > end.saturating_add(gap) || next_end.saturating_sub(start) > max {
+                break;
+            }
+            end = next_end;
+            j += 1;
+        }
+        groups.push(ReadGroup {
+            first: i,
+            last: j,
+            start,
+            end,
+        });
+        i = j;
+    }
+    groups
+}
 
 /// The values at the start of the file, for the first section when it has no change at its
 /// start time.
@@ -249,6 +297,7 @@ impl SectionIndex {
             chains.list.push(Chain {
                 signal: s,
                 slot,
+                first: 0,
                 head: 0,
                 end: 0,
                 scatter: 0,
@@ -260,34 +309,27 @@ impl SectionIndex {
             });
         }
         jobs.sort_unstable_by_key(|j| (j.offset, j.chain));
-        let mut i = 0usize;
-        while i < jobs.len() {
-            let start = jobs[i].offset;
-            let mut end = start + u64::from(jobs[i].len);
-            let mut j = i + 1;
-            while j < jobs.len() {
-                let next_end = end.max(jobs[j].offset + u64::from(jobs[j].len));
-                if jobs[j].offset > end + GAP || next_end - start > GROUP_MAX {
-                    break;
-                }
-                end = next_end;
-                j += 1;
-            }
+        let mut spans: Vec<(u64, u32)> = Vec::new();
+        spans
+            .try_reserve_exact(jobs.len())
+            .map_err(|_| ReaderError::NoMemory("no memory for the chains of a block".into()))?;
+        spans.extend(jobs.iter().map(|j| (j.offset, j.len)));
+        for g in group_reads(&spans, GAP, GROUP_MAX) {
             scratch.clear();
-            seek(input, add(self.vc_start, start)?)?;
-            read_append(input, end - start, scratch)?;
-            for job in &jobs[i..j] {
-                let a = to_usize(job.offset - start, "a chain")?;
+            seek(input, add(self.vc_start, g.start)?)?;
+            read_append(input, g.end - g.start, scratch)?;
+            for job in &jobs[g.first..g.last] {
+                let a = to_usize(job.offset - g.start, "a chain")?;
                 let Some(packed) = scratch.get(a..a + job.len as usize) else {
                     return corrupt("a chain is outside its block");
                 };
                 let head = chains.mu.len();
                 self.unpack(packed, &mut chains.mu)?;
                 let chain = &mut chains.list[job.chain as usize];
+                chain.first = head;
                 chain.head = head;
                 chain.end = chains.mu.len();
             }
-            i = j;
         }
         Ok(())
     }
@@ -301,6 +343,11 @@ impl SectionIndex {
             return append(mu, rest);
         }
         let uncompressed = u64::from(value);
+        if uncompressed > CHAIN_MAX {
+            return Err(ReaderError::Limit(format!(
+                "a chain states {uncompressed} bytes of output, the most read is {CHAIN_MAX}"
+            )));
+        }
         match self.pack {
             PackType::Lz4 => lz4_append(rest, uncompressed, mu),
             PackType::FastLz => {
@@ -347,6 +394,8 @@ impl Frame {
 struct Chain {
     signal: u32,
     slot: u32,
+    /// The first byte of the chain in `mu`; `head` is where a walk in steps is.
+    first: usize,
     head: usize,
     end: usize,
     scatter: u32,
@@ -415,6 +464,7 @@ impl Chains {
     pub fn clear(&mut self) {
         self.mu.clear();
         self.list.clear();
+        self.tc_head.clear();
         self.step = 0;
     }
 
@@ -445,13 +495,14 @@ impl Chains {
 
     fn bytes_of(&self, c: &Chain) -> Result<&[u8]> {
         self.mu
-            .get(c.head..c.end)
+            .get(c.first..c.end)
             .ok_or_else(|| ReaderError::Corrupt("a chain is outside its block".into()))
     }
 
     /// Calls `callback` with every change of chain `i` up to `end`, in the order of time. Chains
     /// are independent, so the chains of a set may be read in any order or in parallel (each with
-    /// its own `buffer`).
+    /// its own `buffer`). The walk starts at the first byte of the chain, also after
+    /// [`Chains::start`] and [`Chains::walk_steps`], which do not change the chains.
     ///
     /// # Errors
     ///
@@ -601,6 +652,9 @@ impl Chains {
         let part_bytes = |c: &Chain| -> std::result::Result<&[u8], ReaderError> {
             mu.get(c.head..c.end).ok_or_else(outside)
         };
+        if *step < stop && tc_head.len() < times.len().max(1) {
+            return Err(ReaderError::Corrupt("the chains are not started".into()).into());
+        }
         while *step < stop {
             let time_id = *step;
             let time = times[time_id];
@@ -610,7 +664,9 @@ impl Chains {
             }
             while tc_head[time_id] != 0 {
                 let ci = (tc_head[time_id] - 1) as usize;
-                let chain = &mut list[ci];
+                let Some(chain) = list.get_mut(ci) else {
+                    return Err(ReaderError::Corrupt("a chain is not in the set".into()).into());
+                };
                 // The value is read from this chain only: a corrupt length cannot reach the
                 // bytes of the next chain.
                 let bytes = part_bytes(chain)?;

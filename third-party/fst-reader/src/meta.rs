@@ -11,15 +11,15 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::error::{ReadSignalsError, ReaderError, Result, corrupt};
+use crate::error::{ReaderError, Result, corrupt};
 use crate::io::{
     Bytes, add, lz4_bytes, read_bytes, read_gzip_bytes, read_i8, read_u8, read_u64,
     read_zlib_bytes, seek, sub, to_usize,
 };
-use crate::section::{Chains, SectionIndex};
+use crate::section::SectionIndex;
 use crate::types::{
-    ATTRIBUTE_MAX, BitMask, Blackout, BlockType, DataSection, DataSectionKind, FloatEndian,
-    FstHeader, FstHierarchyEntry, FstVarKind, HierarchyCompression, NAME_MAX, SignalInfo,
+    ATTRIBUTE_MAX, Blackout, BlockType, DataSection, DataSectionKind, FloatEndian, FstHeader,
+    FstHierarchyEntry, FstVarKind, HierarchyCompression, NAME_MAX, SignalInfo,
 };
 
 /// The length of the header block, with its section length.
@@ -29,14 +29,6 @@ const DATE_LEN: usize = 119;
 const ENDIAN_TEST: f64 = std::f64::consts::E;
 /// The most signals: handles are 32 bit numbers.
 const MAX_SIGNALS: u64 = u32::MAX as u64 - 1;
-
-/// What a pass reads: all changes up to `end`, of the signals in `include`.
-pub struct FstFilter<'a> {
-    /// The last time to read (default: the end of the file).
-    pub end: Option<u64>,
-    /// The signals, by index from 0.
-    pub include: &'a [u32],
-}
 
 /// A value of a signal.
 pub enum FstSignalValue<'a> {
@@ -269,51 +261,6 @@ impl FstMeta {
         while !b.is_empty() {
             let entry = read_hierarchy_entry(&mut b, &mut handles, self.signals.len())?;
             callback(entry)?;
-        }
-        Ok(())
-    }
-
-    /// One pass over the values of the signals in `filter`: calls `callback` with the time, the
-    /// signal index and the value, in the order of time, up to the end of the filter.
-    ///
-    /// # Errors
-    ///
-    /// The errors of a block that is cut or not valid, and the error of the callback.
-    pub fn read_signals<R: Read + Seek, E>(
-        &self,
-        input: &mut R,
-        filter: &FstFilter<'_>,
-        mut callback: impl FnMut(u64, u32, FstSignalValue<'_>) -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), ReadSignalsError<E>> {
-        let mut mask = BitMask::new(self.signals.len())?;
-        for &s in filter.include {
-            if s as usize >= self.signals.len() {
-                return Err(ReaderError::Corrupt(format!(
-                    "signal {s} of {} signals",
-                    self.signals.len()
-                ))
-                .into());
-            }
-            mask.set(s as usize);
-        }
-        let end = filter.end.unwrap_or(self.header.end_time);
-        let signals: Vec<u32> = mask.iter().map(|s| s as u32).collect();
-        let mut first = true;
-        let mut scratch: Vec<u8> = Vec::new();
-        let mut chains = Chains::default();
-        for (i, section) in self.sections.iter().enumerate() {
-            if section.start_time > end {
-                continue;
-            }
-            let index = self.read_section(input, i, first)?;
-            first = false;
-            for &s in &signals {
-                if let Some(v) = index.frame_value(self, s)? {
-                    callback(index.start_time(), s, v).map_err(ReadSignalsError::Callback)?;
-                }
-            }
-            index.load_chains(self, input, &signals, &mut chains, &mut scratch)?;
-            chains.walk(self, &index, end, &mut |t, s, _slot, v| callback(t, s, v))?;
         }
         Ok(())
     }

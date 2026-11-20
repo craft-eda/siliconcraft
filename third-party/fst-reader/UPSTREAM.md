@@ -25,8 +25,9 @@ Every item is a change to the read path. No format is added.
 
 1. **API.** The file is described once by `FstMeta` (header, geometry, blackouts and data
    sections, no values and no time table) and the passes take it by reference with their own
-   input, so many readers of one file run in parallel. `read_signals` takes signal indices and
-   calls back with the index. The writer, all `#[cfg(test)]` code, `tests/`, `examples/` and the
+   input, so many readers of one file run in parallel. The read of the values is in
+   `section.rs` (item 12); the single pass `read_signals` and its `FstFilter` are gone, as nothing
+   called them. The writer, all `#[cfg(test)]` code, `tests/`, `examples/` and the
    dev-dependencies are dropped. `thiserror` and `num_enum` are dropped; the errors are
    `ReaderError::{Io, Corrupt, Limit, Unsupported}` and the enums have `from_u8`.
 2. **No panic.** Every `assert!`, `assert_eq!`, `debug_assert!` that checks file content,
@@ -86,12 +87,12 @@ Every item is a change to the read path. No format is added.
     - a real is always 8 raw bytes, upstream reads one byte as a two state value when bit 0 of
       the length number is clear (the copy follows the C reader);
     - scope types 252 to 255 are refused, upstream accepts them;
-    - a pass has no start time, only an end time (`FstFilter::end`); upstream has both.
+    - a read has no start time, only an end time (the `end` of `Chains::walk`); upstream has both.
 11. **Unchanged.** The decoding of the packing types (zlib, FastLZ, LZ4), the dynamic alias
     tables, the value change chains and the frame, for a valid file.
 
 12. **Parallel read.** A pass over the file is built from parts that a caller can run in parallel
-    (`section.rs`); `read_signals` is made of them and gives what it gave.
+    (`section.rs`); the single pass `read_signals` of upstream is not kept.
     - `FstMeta::read_section` reads the index of one data section (`SectionIndex`: its time
       table, the table of its chains and, for the first section when it has no change at its start
       time, the frame as a table of offsets), so sections are read independently, each with its
@@ -99,9 +100,16 @@ Every item is a change to the read path. No format is added.
     - `SectionIndex::load_chains` reads and unpacks the chains of a list of signals into
       `Chains`. Chains that lie within 64 KiB of each other (at most 4 MiB in one read) are read
       with one read in the order of the file, where upstream seeks and reads five times per
-      chain; an LZ4 chain is decoded into the one buffer of the set (`lz4_append`), not into a
-      vector of its own. The list is in the order of the signals asked for, so the order of the
-      callbacks at one time is that of `read_signals`.
+      chain (`group_reads` makes the groups from the offsets and lengths, with the limits as
+      arguments so that a test can use small ones); an LZ4 chain is decoded into the one buffer
+      of the set (`lz4_append`), not into a vector of its own. A chain holds at most 1 GiB
+      unpacked for every packing (item 3 gives the same limit for an LZ4 block); a
+      zlib or FastLZ chain is decoded into a vector of its own first, so for a moment it takes
+      twice its size. The list is in the order of the signals asked for, so the order of the
+      callbacks at one time is that of the walk (mask order).
+    - `Chains::clear` drops the chains and the table of the walk, so `walk_steps` without
+      `start` is an error (`Corrupt`) and not a read of a stale table. `walk_chain` reads a chain
+      from its first byte, also after `start` or `walk_steps`.
     - `Chains::walk`, `start` and `walk_steps` give the changes in the order of time, all at
       once or a number of time steps at a time (the state of the walk is in `Chains`), with the
       slot of the signal (its place in the list) next to its index. `Chains::walk_chain` gives

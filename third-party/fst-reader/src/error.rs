@@ -52,7 +52,7 @@ pub(crate) fn corrupt<T>(what: impl Into<String>) -> Result<T> {
     Err(ReaderError::Corrupt(what.into()))
 }
 
-/// The error of [`crate::FstMeta::read_signals`].
+/// The error of a walk over the values of chains ([`crate::Chains`]).
 #[derive(Debug)]
 pub enum ReadSignalsError<E> {
     /// The file could not be read.
