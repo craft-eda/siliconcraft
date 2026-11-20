@@ -33,6 +33,8 @@
 //! separate process. Not part of CI.
 
 pub mod bench;
+#[cfg(test)]
+mod cell_models;
 pub mod correlate;
 pub mod design;
 pub mod extract;
