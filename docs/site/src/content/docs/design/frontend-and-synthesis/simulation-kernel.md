@@ -5,7 +5,7 @@ description: "The shared bit-parallel simulation kernel: the word layout, the ev
 
 ## Decision
 
-The crate `sc-sim` evaluates a levelled graph of logic nodes on rows of words. It depends on `sc-kernel` and on `multiversion`, and on nothing else: no database, no Bit IR. The self-checks of `sc-check` run on it, and the replay of an RTL trace (lanes are cycles) will run on it with library cells. There is no second simulator.
+The crate `sc-sim` evaluates a levelled graph of logic nodes on rows of words. It depends on `sc-kernel` and on `multiversion`, and on nothing else: no database, no Bit IR. The self-checks of `sc-check` run on it. Its lanes can also be cycles, for a replay of an RTL trace with library cells. There is no second simulator.
 
 - **Layout.** One row of `W` words of 64 lanes for every node. The lanes of a row are patterns (`sc-check`) or cycles (a replay). Lanes never depend on each other, so a row of `W` words is the same as `W` rows of one word.
 - **Nodes.** An input, a zero row, AND, XOR, a multiplexer, or a truth table of up to 6 inputs, each fanin with a complement flag. A truth table is the function of a library cell.
