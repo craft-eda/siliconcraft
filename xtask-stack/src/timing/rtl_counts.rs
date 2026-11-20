@@ -133,25 +133,27 @@ pub fn buffer_input(m: &Master) -> Option<u16> {
     }
 }
 
-/// The enable of a clock gate for rising-edge registers that the pulses follow: its `data_in`
-/// over pins, when the output is the clock and the state.
+/// The enable of a clock gate for rising-edge registers that the pulses follow, from the
+/// Liberty `clock_gating_integrated_cell` pins: the output pin and the enable function over the
+/// enable pin and the test pin (the gate passes the clock when either was 1 at the sample before
+/// the edge).
 #[must_use]
-pub fn gate_enable(m: &Master) -> Option<(u16, &Function)> {
-    let s = m.seq.as_ref()?;
-    let g = s.clock_gate.as_ref()?;
+pub fn gate_enable(m: &Master) -> Option<(u16, Function)> {
+    let g = m.seq.as_ref()?.clock_gate.as_ref()?;
     if !g.latch_based || g.edge != sc_db::library::GateEdge::Rising {
         return None;
     }
-    let Function::TruthTable { vars, bits } = m.pins.get(usize::from(g.out))?.function.as_ref()?
-    else {
-        return None;
+    let en = match g.test_pin {
+        None => Function::TruthTable {
+            vars: vec![FnVar::Pin(g.enable)],
+            bits: 0b10,
+        },
+        Some(t) => Function::TruthTable {
+            vars: vec![FnVar::Pin(g.enable), FnVar::Pin(t)],
+            bits: 0b1110,
+        },
     };
-    let and_of_clock_and_state = bits & 0b1111 == 0b1000
-        && matches!(vars.as_slice(),
-            [FnVar::Pin(c), FnVar::State(0)] | [FnVar::State(0), FnVar::Pin(c)] if *c == g.clock);
-    let en = s.next_state.as_ref()?;
-    (and_of_clock_and_state && fn_vars(en).iter().all(|v| matches!(v, FnVar::Pin(_))))
-        .then_some((g.out, en))
+    Some((g.out, en))
 }
 
 /// The input pin of a buffer or an inverter whose internal power groups have no condition: its
@@ -514,6 +516,7 @@ impl Cell<'_> {
     #[must_use]
     pub fn gate_state(&self) -> Option<Vec<bool>> {
         let (_, en) = gate_enable(self.m)?;
+        let en = &en;
         let ok = fn_vars(en).iter().all(|v| match v {
             FnVar::Pin(p) => self.pins[usize::from(*p)].is_some(),
             FnVar::State(_) => false,
@@ -921,7 +924,7 @@ pub fn pulses(
                         }
                     }
                 }
-            } else if let Some((out, en)) = gate_enable(m) {
+            } else if let Some((out, en)) = gate_enable(m).as_ref().map(|(o, e)| (*o, e)) {
                 let clock = m
                     .seq
                     .as_ref()

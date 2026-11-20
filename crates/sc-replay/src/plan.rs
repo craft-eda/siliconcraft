@@ -474,7 +474,7 @@ fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId, counts: bool) -> CellFn {
     let gate = (kind == Kind::OtherSeq && plain_rising_clock(m))
         .then(|| {
             let g = m.seq.as_ref()?.clock_gate.as_ref()?;
-            Some((g.out, function_dag(m, gate_enable(m)?)?))
+            Some((g.out, function_dag(m, &gate_enable(m)?)?))
         })
         .flatten();
     CellFn {

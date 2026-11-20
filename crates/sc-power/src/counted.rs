@@ -734,29 +734,26 @@ pub fn plain_rising_clock(m: &Master) -> bool {
     )
 }
 
-/// The enable function of a clock gate that the counts can follow: the latch input `data_in`
-/// over pins, when the output is the clock and the latch state. The gated clock pulses in a
-/// cycle exactly when the clock pulses and this was 1 at the sample before.
+/// The enable of a clock gate that the counts can follow: a latch-based gate for rising-edge
+/// registers passes the clock of a cycle when its enable pin, or its test pin when it has one,
+/// was 1 at the sample before the edge (the latch closes at the edge). The function is over the
+/// enable pin and the test pin.
 #[must_use]
-pub fn gate_enable(m: &Master) -> Option<&Function> {
-    let s = m.seq.as_ref()?;
-    let g = s.clock_gate.as_ref()?;
-    if !g.latch_based {
+pub fn gate_enable(m: &Master) -> Option<Function> {
+    let g = m.seq.as_ref()?.clock_gate.as_ref()?;
+    if !g.latch_based || g.edge != sc_db::library::GateEdge::Rising {
         return None;
     }
-    let out = m.pins.get(usize::from(g.out))?.function.as_ref()?;
-    // The output is `clock & state`.
-    let Function::TruthTable { vars, bits } = out else {
-        return None;
-    };
-    let ok = match vars.as_slice() {
-        [FnVar::Pin(c), FnVar::State(0)] | [FnVar::State(0), FnVar::Pin(c)] => {
-            *c == g.clock && bits & 0b1111 == 0b1000
-        }
-        _ => false,
-    };
-    let en = s.next_state.as_ref()?;
-    (ok && matches!(en, Function::TruthTable { vars, .. } if vars.iter().all(|v| matches!(v, FnVar::Pin(_))))).then_some(en)
+    Some(match g.test_pin {
+        None => Function::TruthTable {
+            vars: vec![FnVar::Pin(g.enable)],
+            bits: 0b10,
+        },
+        Some(t) => Function::TruthTable {
+            vars: vec![FnVar::Pin(g.enable), FnVar::Pin(t)],
+            bits: 0b1110,
+        },
+    })
 }
 
 /// The input pin of a buffer or an inverter: a combinational cell with one signal input, whose
@@ -1066,7 +1063,11 @@ fn output_part(
     let split = u32::try_from(SPLIT).unwrap_or(u32::MAX);
     let seq = cx.seq && !pulse;
     let f = pin.function.as_ref();
+    let gate = cx.gate_out == Some(idx);
+    // A pulse part and a clock gate read the pulse, not the value of the pin: they make no
+    // variable for it.
     let out = match f {
+        _ if pulse || gate => Ref::FALSE,
         Some(f) => {
             if Table::of(f).is_none() {
                 return Err(Skip::TooLarge);
@@ -1083,7 +1084,6 @@ fn output_part(
         .collect();
     rel.sort_unstable();
     rel.dedup();
-    let gate = cx.gate_out == Some(idx);
     let (rise, fall, toggle);
     // The cause of each related pin: for a sequential cell the pulse of its clock, for a
     // combinational one the set of decisive pins.
