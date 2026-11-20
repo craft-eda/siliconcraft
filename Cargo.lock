@@ -1617,13 +1617,9 @@ checksum = "7ab85b9b05e3978cc9a9cf8fea7f01b494e1a09ed3037e16ba39edc7a29eb61a"
 [[package]]
 name = "fst-reader"
 version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9875223756618df05c8e7aae5e6a704fab17940337eb5b2fb962ed03853b4ce"
 dependencies = [
  "lz4_flex",
  "miniz_oxide 0.9.1",
- "num_enum",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2907,12 +2903,6 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
-name = "leb128"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c83bff1d572d6b9aeef67ddfc8448e4a3737909cb28e81f97c791b9018703e52"
 
 [[package]]
 name = "libc"
@@ -5679,9 +5669,9 @@ dependencies = [
 name = "sc-wave"
 version = "0.0.0"
 dependencies = [
+ "fst-reader",
  "rayon",
  "sc-api",
- "wellen",
 ]
 
 [[package]]
@@ -7246,25 +7236,6 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
-
-[[package]]
-name = "wellen"
-version = "0.25.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "758ecdc3d2957632411feff9fc8107f0cfed106d48c6592363f46ead30e83a75"
-dependencies = [
- "fst-reader",
- "indexmap 2.14.2",
- "leb128",
- "lz4_flex",
- "memmap2",
- "miniz_oxide 0.9.1",
- "num_enum",
- "rayon",
- "rustc-hash 2.1.3",
- "smallvec",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "wgpu"

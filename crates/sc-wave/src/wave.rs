@@ -5,15 +5,14 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use fst_reader::FstMeta;
 use sc_api::diag::Diagnostic;
-use wellen::{FileFormat, ItemRef, LoadOptions, SignalEncoding, TimescaleUnit};
 
 use crate::codes::{
-    WAV0101, WAV0102, WAV0103, WAV0105, WAV0106, WAV0107, WAV0108, WAV0109, WAV0110, WAV0112,
-    WAV0119, WAV0124, WAV0144,
+    WAV0101, WAV0102, WAV0108, WAV0109, WAV0110, WAV0112, WAV0119, WAV0124, WAV0144,
 };
 use crate::names::{push_segment, split_bus_bit};
 use crate::vcd::Source;
@@ -170,6 +169,7 @@ pub struct Wave {
     pub(crate) path: PathBuf,
     pub(crate) src: Source,
     vcd: Option<VcdInfo>,
+    fst: Option<Arc<FstMeta>>,
     format: Format,
     scopes: Vec<ScopeInfo>,
     vars: Vec<Var>,
@@ -203,50 +203,6 @@ pub(crate) fn errors_of(mut errors: Vec<Diagnostic>, more: bool, name: &str) -> 
     first.with_related(&errors)
 }
 
-/// The text of a panic payload.
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = p.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = p.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "no message".to_owned()
-    }
-}
-
-/// Runs `f` and turns a panic of the reader library into [`WAV0105`]. The library has
-/// `assert!` and `unwrap` on file content in places; a file must never take the process down.
-pub(crate) fn guard<T>(stage: &str, f: impl FnOnce() -> T) -> Result<T, Diagnostic> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|p| {
-        Diagnostic::new(
-            WAV0105,
-            format!("the reader stopped in {stage}: {}", panic_text(p.as_ref())),
-        )
-    })
-}
-
-/// The diagnostic for a failure of the reader library.
-pub(crate) fn wellen_error(code: sc_api::diag::Code, e: &wellen::WellenError) -> Diagnostic {
-    match e {
-        wellen::WellenError::Io(io) => Diagnostic::new(WAV0101, format!("io error: {io}")),
-        wellen::WellenError::UnknownFileFormat => Diagnostic::new(
-            WAV0102,
-            "the file is neither VCD nor FST (GHW is not supported)".to_owned(),
-        ),
-        wellen::WellenError::FailedToLoad(_, msg) => {
-            Diagnostic::new(code, msg.trim().replace('\n', " "))
-        }
-    }
-}
-
-/// The options of every pass: one thread, as our own pool does the parallel work.
-pub(crate) fn load_options() -> LoadOptions {
-    LoadOptions {
-        multi_thread: false,
-        remove_scopes_with_empty_name: false,
-    }
-}
-
 impl Wave {
     /// Opens `path` and reads its header.
     ///
@@ -256,8 +212,8 @@ impl Wave {
     /// # Errors
     ///
     /// `WAV0101` when the file cannot be read, `WAV0102` for another format, the header codes
-    /// of a VCD (`WAV0126` to `WAV0133`, `WAV0141`, `WAV0143`, `WAV0144`) or `WAV0103` and
-    /// `WAV0105` for an FST.
+    /// of a VCD (`WAV0126` to `WAV0133`, `WAV0141`, `WAV0143`, `WAV0144`) or `WAV0103`,
+    /// `WAV0146`, `WAV0147` and `WAV0148` for an FST.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Diagnostic> {
         let path = path.as_ref().to_path_buf();
         let mut file = File::open(&path).map_err(|e| {
@@ -282,8 +238,18 @@ impl Wave {
         drop(file);
         if head.iter().find(|&&b| !is_space(b)) == Some(&b'$') {
             Self::open_vcd(path.clone(), Source::File(path))
+        } else if matches!(head.first(), Some(0 | 254)) {
+            // The first block of an FST is its header (type 0), or the whole file is wrapped
+            // (type 254).
+            Self::open_fst(path.clone(), Source::File(path))
         } else {
-            Self::open_fst(path)
+            Err(Diagnostic::new(
+                WAV0102,
+                format!(
+                    "{} is neither VCD (it does not start with a `$` command) nor FST (it does not start with a header block)",
+                    path.display()
+                ),
+            ))
         }
     }
 
@@ -294,6 +260,15 @@ impl Wave {
     /// The header codes of a VCD.
     pub fn from_vcd_bytes(bytes: &[u8]) -> Result<Self, Diagnostic> {
         Self::open_vcd(PathBuf::from("<memory>"), Source::Mem(bytes.into()))
+    }
+
+    /// Opens an FST held in memory (for the fuzz target and tests).
+    ///
+    /// # Errors
+    ///
+    /// The header codes of an FST.
+    pub fn from_fst_bytes(bytes: &[u8]) -> Result<Self, Diagnostic> {
+        Self::open_fst(PathBuf::from("<memory>"), Source::Mem(bytes.into()))
     }
 
     fn open_vcd(path: PathBuf, src: Source) -> Result<Self, Diagnostic> {
@@ -325,6 +300,7 @@ impl Wave {
                 body_offset: p.body_offset,
                 len,
             }),
+            fst: None,
             format: Format::Vcd,
             scopes: p.scopes,
             vars: p.vars,
@@ -339,33 +315,20 @@ impl Wave {
         Ok(wave)
     }
 
-    fn open_fst(path: PathBuf) -> Result<Self, Diagnostic> {
-        let stream = guard("the header", || {
-            wellen::stream::read_from_file(&path, &load_options())
-        })?
-        .map_err(|e| wellen_error(WAV0103, &e))?;
-        let h = stream.hierarchy();
-        if h.file_format() != FileFormat::Fst {
-            return Err(Diagnostic::new(
-                WAV0102,
-                "the file is neither VCD nor FST (GHW is not supported)".to_owned(),
-            ));
-        }
-        let mut diagnostics = Vec::new();
-        let timescale = resolve_timescale(h, &mut diagnostics);
-        let (scopes, vars) = read_items(h)?;
-        drop(stream);
-        let file_end = Some(fst_last_time(&path)?);
+    fn open_fst(path: PathBuf, src: Source) -> Result<Self, Diagnostic> {
+        let o = crate::fst::open(&src)?;
+        let file_end = Some(o.meta.header().end_time);
         let mut wave = Self {
-            src: Source::File(path.clone()),
+            src,
             path,
             vcd: None,
+            fst: Some(o.meta),
             format: Format::Fst,
-            scopes,
-            vars,
-            timescale,
+            scopes: o.scopes,
+            vars: o.vars,
+            timescale: o.timescale,
             file_end,
-            diagnostics,
+            diagnostics: o.notes,
         };
         let all: Vec<usize> = (0..wave.vars.len()).collect();
         let mut more = wave.uncounted(&all);
@@ -381,6 +344,17 @@ impl Wave {
     )]
     pub(crate) fn vcd_info(&self) -> &VcdInfo {
         self.vcd.as_ref().expect("vcd_info is only called on a VCD")
+    }
+
+    /// What the header of an FST gave. Only called for an FST.
+    #[allow(
+        clippy::expect_used,
+        reason = "an internal call on a format that the caller checked"
+    )]
+    pub(crate) fn fst_meta(&self) -> &FstMeta {
+        self.fst
+            .as_ref()
+            .expect("fst_meta is only called on an FST")
     }
 
     /// The format of the file.
@@ -603,6 +577,10 @@ impl Sink for NullSink {
     fn change(&mut self, _: u32, _: &[u8]) -> crate::stream::Flow {
         crate::stream::Flow::Continue
     }
+
+    fn dump(&mut self, _: bool, _: u64) -> crate::stream::Flow {
+        crate::stream::Flow::Continue
+    }
 }
 
 /// The offset of the first line of `src` in `[from, to)` that is a time stamp (`#` and digits
@@ -668,110 +646,4 @@ fn tail_scan(
         }
     }
     Ok((None, false))
-}
-
-/// The time scale of the hierarchy, with a note when it is missing or its unit is not known.
-fn resolve_timescale(
-    h: &wellen::Hierarchy,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Timescale> {
-    match h.timescale() {
-        None => {
-            diagnostics.push(Diagnostic::new(
-                WAV0106,
-                "the file has no timescale, times stay in ticks of the file".to_owned(),
-            ));
-            None
-        }
-        Some(t) => {
-            if let Some(exponent) = t.unit.to_exponent() {
-                Some(Timescale {
-                    factor: t.factor,
-                    exponent,
-                })
-            } else {
-                debug_assert_eq!(t.unit, TimescaleUnit::Unknown);
-                diagnostics.push(Diagnostic::new(
-                    WAV0107,
-                    "the timescale unit is not known, times stay in ticks of the file".to_owned(),
-                ));
-                None
-            }
-        }
-    }
-}
-
-/// The scopes and variables of the hierarchy, depth first in the order of the file.
-fn read_items(h: &wellen::Hierarchy) -> Result<(Vec<ScopeInfo>, Vec<Var>), Diagnostic> {
-    let mut scopes: Vec<ScopeInfo> = Vec::new();
-    let mut vars: Vec<Var> = Vec::new();
-    // Depth first in file order; the stack holds the items still to visit.
-    let mut stack: Vec<(ItemRef, u32)> = h.items().map(|i| (i, ROOT)).collect();
-    stack.reverse();
-    while let Some((item, parent)) = stack.pop() {
-        match item {
-            ItemRef::Scope(s) => {
-                let scope = &h[s];
-                let name = scope.name(h).to_owned();
-                let (mut file_path, mut norm) = if parent == ROOT {
-                    (String::new(), String::new())
-                } else {
-                    let p = &scopes[parent as usize];
-                    (p.file.clone(), p.norm.clone())
-                };
-                if !file_path.is_empty() {
-                    file_path.push('.');
-                }
-                file_path.push_str(&name);
-                push_segment(&mut norm, &name);
-                let idx = u32::try_from(scopes.len())
-                    .map_err(|_| Diagnostic::new(WAV0103, "more than 2^32 scopes".to_owned()))?;
-                scopes.push(ScopeInfo {
-                    name,
-                    file: file_path,
-                    norm,
-                });
-                let mut children: Vec<ItemRef> = scope.items(h).collect();
-                children.reverse();
-                stack.extend(children.into_iter().map(|c| (c, idx)));
-            }
-            ItemRef::Var(v) => {
-                let var = &h[v];
-                let (kind, width) = match var.signal_encoding(h) {
-                    SignalEncoding::BitVector(0) => (VarKind::Event, 0),
-                    SignalEncoding::BitVector(n) => (VarKind::Bits, n),
-                    SignalEncoding::Real => (VarKind::Real, 0),
-                    SignalEncoding::String => (VarKind::Text, 0),
-                };
-                let range = var
-                    .index()
-                    .filter(|r| r.width() == width)
-                    .map(|r| (r.msb(), r.lsb()));
-                vars.push(Var {
-                    scope: parent,
-                    name: var.name(h).to_owned(),
-                    width,
-                    range,
-                    kind,
-                    sref: u32::try_from(var.signal_ref().index()).map_err(|_| {
-                        Diagnostic::new(WAV0103, "more than 2^32 signals".to_owned())
-                    })?,
-                });
-            }
-        }
-    }
-    Ok((scopes, vars))
-}
-
-/// The last time of an FST from its time table.
-fn fst_last_time(path: &Path) -> Result<u64, Diagnostic> {
-    let header = guard("the FST header", || {
-        wellen::viewers::read_header_from_file(path, &load_options())
-    })?
-    .map_err(|e| wellen_error(WAV0103, &e))?;
-    let body = guard("the FST time table", || {
-        wellen::viewers::read_body(header.body, &header.hierarchy, None)
-    })?
-    .map_err(|e| wellen_error(WAV0103, &e))?;
-    Ok(body.time_table.last().copied().unwrap_or(0))
 }

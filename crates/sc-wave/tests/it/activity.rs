@@ -6,7 +6,6 @@ fn opts(begin: Option<u64>, end: Option<u64>) -> ActivityOptions {
     ActivityOptions {
         begin,
         end,
-        threads: 1,
         range_bytes: 0,
     }
 }

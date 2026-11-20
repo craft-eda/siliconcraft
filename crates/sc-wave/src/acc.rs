@@ -93,7 +93,9 @@ impl Cell {
         }
         self.add_time(t);
         let cur = self.cur;
-        if cur != v && cur != State::Unset {
+        // A bit that has no value (before its first one, or while the dump is off) makes no
+        // toggle when it gets one, and going off is no change to X.
+        if cur != v && cur != State::Unset && v != State::Unset {
             if known(v) {
                 if known(cur) {
                     self.a.transitions += 1;
@@ -119,6 +121,13 @@ impl Cell {
         self.last = t;
     }
 
+    /// The dump goes off at time `t`: the bit has no value until its next change, and the time
+    /// is `unset`. The last known value stays for the excursions that follow.
+    #[inline]
+    pub(crate) fn off(&mut self, begin: u64, t: u64) {
+        self.event(begin, t, State::Unset);
+    }
+
     /// Adds the cell `r` of the range after this one.
     pub(crate) fn join(&mut self, begin: u64, r: &Cell) {
         if !r.has_head {
@@ -142,11 +151,9 @@ impl Cell {
         self.a.transitions += b.transitions;
         self.a.excursions += b.excursions;
         self.a.xz_transitions += b.xz_transitions;
-        // The state after the range. A range with only a head has no later state: its head
-        // is the state, which `event` set.
-        if r.cur != State::Unset {
-            self.cur = r.cur;
-        }
+        // The state after the range: a range that has a head has one (its head is the state
+        // when nothing follows it, and it is `Unset` after a dump off).
+        self.cur = r.cur;
         self.last = self.last.max(r.last);
         if r.known != State::Unset {
             self.known = r.known;

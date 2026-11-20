@@ -12,7 +12,7 @@
 //! its code. A form that clause 18 does not have, or does not show, and the reader handles is a
 //! row with the version `extra` and the reason.
 //!
-//! The reader is for the four state VCD. The FST path (the library `wellen`) has no inventory.
+//! The reader is for the four state VCD. The FST path (`fst`) has no inventory.
 //!
 //! A context is the enclosing construct: `declaration`, `simulation`, `scalar value`, `vector
 //! value`, `var type`, `var command`, `scope command`, `upscope command`, `timescale command`, `extended VCD` or `lexical`.
@@ -43,7 +43,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "$comment");
     Supported("simulation", "the values of all variables at the time; read as changes";
         "$dumpvars", "$dumpall", "$dumpon");
-    Supported("simulation", "dumping stops and every variable is dumped as X; read as the X changes the file gives, with a note on the periods (WAV0139)";
+    Supported("simulation", "dumping stops and every variable is listed as X; the values are not read and the period is unset time, with a note on the periods (WAV0139)";
         "$dumpoff");
     Supported("simulation", "changes before the first time stamp are at time 0";
         "value change before the first time stamp");

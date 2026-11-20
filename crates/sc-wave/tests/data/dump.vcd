@@ -1,0 +1,133 @@
+$date
+	Fri Nov 20 01:01:54 2026
+$end
+$version
+	Icarus Verilog
+$end
+$timescale
+	1ps
+$end
+$scope module tb $end
+$var wire 1 ! g $end
+$upscope $end
+$scope module tb $end
+$var wire 1 " z $end
+$upscope $end
+$scope module tb $end
+$var reg 1 # a $end
+$upscope $end
+$scope module tb $end
+$var reg 1 $ clk $end
+$upscope $end
+$scope module tb $end
+$var reg 4 % cnt [3:0] $end
+$upscope $end
+$scope module tb $end
+$var reg 8 & sh [7:0] $end
+$upscope $end
+$scope module tb $end
+$var reg 1 ' u $end
+$upscope $end
+$enddefinitions $end
+$comment Show the parameter values. $end
+$dumpall
+$end
+#0
+$dumpvars
+x'
+b1 &
+b0 %
+0$
+0#
+0"
+0!
+$end
+#5000
+1"
+b10 &
+b1 %
+1!
+1$
+#10000
+0!
+0$
+#15000
+0"
+1#
+b100 &
+b10 %
+0!
+1$
+#20000
+1!
+0$
+#25000
+z"
+0#
+b1000 &
+b11 %
+1!
+1$
+#30000
+$dumpoff
+x'
+bx &
+bx %
+x$
+x#
+x"
+x!
+$end
+#60000
+$dumpon
+1'
+b1000000 &
+b110 %
+1$
+1#
+0"
+0!
+$end
+1!
+0$
+#65000
+1"
+0#
+b10000000 &
+b111 %
+1!
+1$
+#70000
+0!
+0$
+0'
+#75000
+0"
+1#
+b1 &
+b1000 %
+0!
+1$
+#80000
+1!
+0$
+#85000
+1"
+0#
+b10 &
+b1001 %
+1!
+1$
+#90000
+0!
+0$
+#95000
+0"
+1#
+b100 &
+b1010 %
+0!
+1$
+#100000
+1!
+0$

@@ -3,41 +3,46 @@
 //! # Definitions
 //!
 //! The window is `[begin, end]` in ticks of the file. A bit has one of five states at a tick:
-//! 0, 1, X, Z, or `unset` (no value given yet). The time of a state runs from its change to the
-//! next change, or to `end`; `zero + one + x + z + unset` is the length of the window for every
-//! bit.
+//! 0, 1, X, Z, or `unset` (no value). The time of a state runs from its change to the next
+//! change, or to `end`; `zero + one + x + z + unset` is the length of the window for every bit.
 //!
 //! - **Which changes count.** The value of a bit at `begin` is its last value given at or before
 //!   `begin`; such a change is no toggle and has no time. A change at a time in `(begin, end]`
 //!   counts, a change at `end` included (it has no time after it). A change after `end` is
 //!   dropped, whether or not the end of the file is known. Several changes of a bit at one time
 //!   all count. A value given again without a change is nothing.
+//! - **Unset.** A bit is `unset` before its first value and while the dump is off (`$dumpoff`
+//!   of a VCD, a blackout of an FST). The values that a `$dumpoff` command lists are not read:
+//!   they say that dumping stopped, not that the variables are X. The time is unobserved, as
+//!   before the first value, and it is not X time. A value that ends it is no toggle.
 //! - **Toggles.** `transitions` counts the changes from 0 to 1 and from 1 to 0, and the changes
 //!   from a known value to the other known value across X or Z (0, X, 1 is one). The toggle is
 //!   counted at the change that completes it, so one that began before `begin` counts when it
-//!   ends in the window. `excursions` counts the changes back to the same known value after X or
-//!   Z (0, X, 0 is one). A bit that has no known value before X or Z has neither.
-//!   `xz_transitions` counts every change with X or Z at either end, apart from both.
+//!   ends in the window. `excursions` counts the changes back to the same known value after X
+//!   or Z (0, X, 0 is one), a field of its own. A bit that has no known value before X or Z has
+//!   neither. `xz_transitions` counts every change with X or Z at either end, apart from both.
 //! - **SAIF.** In terms of Annex I of IEEE Std 1801-2018: `T0 = zero`, `T1 = one`, `TX = x`,
-//!   `TZ = z`, `TC = transitions`, and the time before the first value is `unset`, which SAIF
-//!   has no field for. The annex defines TC as the number of 0 to 1 and 1 to 0 transitions and
-//!   says nothing about X or Z, and defines IG as inertial glitch edges, which a trace of
-//!   values cannot show. `excursions` is the count of the X or Z excursions that return to the
-//!   value they left; it is reported as `IG` by a convention of this crate, not by the annex.
+//!   `TZ = z`, `TC = transitions`, and `unset` has no field in SAIF: it is time that SAIF
+//!   calls unknown, and it is left out of the probabilities (`T1 / (T0 + T1)`). The annex
+//!   defines TC as the number of 0 to 1 and 1 to 0 transitions and says nothing about X or Z
+//!   (counting across X or Z is a convention of this crate). It defines IG as inertial glitch
+//!   edges, which a trace of values cannot show: `excursions` is not IG and has no SAIF field.
 //!
 //! # Memory and parallelism
 //!
-//! A VCD is read in byte ranges of the body, in parallel. A range starts at a line that starts
+//! A VCD is read in byte ranges of the body, in parallel on the pool of the caller (the global
+//! pool unless the call runs inside `ThreadPool::install`). A range starts at a line that starts
 //! a time stamp, and its bits keep the state the join needs (see `acc`), so the result is the
 //! one of a single read of the file for any cut. If a range finds an error, ends inside a
 //! command, or starts with a time stamp below the end of the range before it, the whole body
 //! is read again by one range: the result and its errors are those of a serial read. At most
-//! `threads` ranges run at once; each holds one cell of [`CELL_BYTES`] bytes per selected bit
-//! and a read window of 1 MiB. The accumulator holds one cell per bit too and the result 64
-//! bytes per bit, so the peak is `(threads + 1) * CELL_BYTES` plus 64 bytes per selected bit,
-//! plus 4 bytes per declared identifier code, and the table of the identifier codes. Nothing
-//! grows with the trace. An FST is read in chunks of bits, one pass over the file per chunk
-//! (see `stream`).
+//! one batch of ranges, as many as the pool has threads, runs at once; each holds one cell of
+//! [`CELL_BYTES`] bytes per selected bit and a read window of 1 MiB. The accumulator holds one
+//! cell per bit too and the result 64 bytes per bit, so the peak is `(threads + 1) *
+//! CELL_BYTES` plus 64 bytes per selected bit, plus 4 bytes per declared identifier code, and
+//! the table of the identifier codes. Nothing grows with the trace. An FST is read in chunks of
+//! bits, one pass per chunk, in parallel, each pass reading only the data of its signals (see
+//! `stream` and `fst`); a chunk holds one cell per bit and the sections of its signals.
 //!
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
@@ -46,9 +51,19 @@ use crate::acc::Cell;
 use crate::codes::{
     WAV0111, WAV0113, WAV0114, WAV0115, WAV0116, WAV0118, WAV0119, WAV0139, WAV0142,
 };
-use crate::stream::{Flow, State, undeclared_note};
+use crate::stream::{Ev, Flow, State, undeclared_note};
 use crate::vcd::body::{self, ScanInfo, Sink};
 use crate::wave::{VarKind, Wave, errors_of, find_stamp_line};
+
+/// The threads of the pool the call runs in (the global pool unless the call is inside
+/// `ThreadPool::install`): the size of batches and chunks. A result never depends on it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "sizing batches by the pool; the results do not depend on it"
+)]
+pub(crate) fn threads() -> usize {
+    rayon::current_num_threads().max(1)
+}
 
 /// The most bits of one FST chunk.
 pub const MAX_CHUNK_BITS: usize = 1 << 20;
@@ -88,28 +103,15 @@ pub struct BitActivity {
 }
 
 /// The options of [`Wave::activity`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ActivityOptions {
     /// The begin of the window in ticks (default 0).
     pub begin: Option<u64>,
     /// The end of the window in ticks (default the end of the file).
     pub end: Option<u64>,
-    /// The threads of the pool; 0 is one.
-    pub threads: usize,
     /// The size of the byte ranges of a VCD read; 0 chooses it from the size of the file and
     /// the threads. A small value cuts a small file for tests.
     pub range_bytes: usize,
-}
-
-impl Default for ActivityOptions {
-    fn default() -> Self {
-        Self {
-            begin: None,
-            end: None,
-            threads: 1,
-            range_bytes: 0,
-        }
-    }
 }
 
 /// Where the bits of a variable are in [`Activity::bits`].
@@ -238,6 +240,18 @@ impl Sink for ActSink<'_> {
         }
         Flow::Continue
     }
+
+    fn dump(&mut self, off: bool, t: u64) -> Flow {
+        if off {
+            if self.end.is_some_and(|e| t > e) {
+                return Flow::Stop;
+            }
+            for c in &mut self.cells {
+                c.off(self.begin, t);
+            }
+        }
+        Flow::Continue
+    }
 }
 
 impl Wave {
@@ -251,7 +265,7 @@ impl Wave {
     /// `WAV0113` for a window that ends before it begins, `WAV0118` for an index not in the
     /// file, `WAV0142` when the memory for the bits is not available, the errors of the values
     /// of a VCD (`WAV0134` to `WAV0137`, `WAV0140`, `WAV0141`, `WAV0144`) and the errors of a
-    /// pass over an FST (`WAV0104`, `WAV0105`, `WAV0123`).
+    /// pass over an FST (`WAV0104`, `WAV0123`, `WAV0146`, `WAV0148`).
     pub fn activity(&self, vars: &[usize], opts: &ActivityOptions) -> Result<Activity, Diagnostic> {
         let mut diagnostics = Vec::new();
         for &v in vars {
@@ -285,7 +299,7 @@ impl Wave {
             .collect();
         uniq.sort_unstable();
         uniq.dedup();
-        let threads = opts.threads.max(1);
+        let threads = threads();
 
         let run = match self.format() {
             crate::wave::Format::Vcd => self.vcd_run(&uniq, begin, opts, threads)?,
@@ -295,9 +309,7 @@ impl Wave {
 
         let (end, note) = self.resolve_end(begin, opts.end, run.seen);
         diagnostics.extend(note);
-        if self.format() == crate::wave::Format::Vcd {
-            diagnostics.extend(dump_note(&run.dumps, begin, end));
-        }
+        diagnostics.extend(dump_note(&run.dumps, begin, end));
 
         // Finish every bit.
         let mut unique_bits: Vec<BitActivity> = Vec::new();
@@ -362,10 +374,6 @@ impl Wave {
             off = off.saturating_add(w);
         }
         let ranges = self.plan_ranges(threads, opts.range_bytes)?;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .map_err(|e| Diagnostic::new(WAV0142, format!("thread pool: {e}")))?;
         let one_range = |s: u64, e: u64| -> Result<(Vec<Cell>, ScanInfo), Diagnostic> {
             let mut sink = ActSink {
                 slots: &slots,
@@ -382,8 +390,7 @@ impl Wave {
         let mut infos: Vec<ScanInfo> = Vec::new();
         let mut serial = false;
         'waves: for (w, wave) in ranges.chunks(threads).enumerate() {
-            let results: Vec<_> =
-                pool.install(|| wave.par_iter().map(|&(s, e)| one_range(s, e)).collect());
+            let results: Vec<_> = wave.par_iter().map(|&(s, e)| one_range(s, e)).collect();
             let mut cs_list = Vec::with_capacity(results.len());
             let mut info_list = Vec::with_capacity(results.len());
             for r in results {
@@ -413,12 +420,12 @@ impl Wave {
             for cs in cs_list {
                 match acc.as_mut() {
                     None => acc = Some(cs),
-                    Some(a) => pool.install(|| {
+                    Some(a) => {
                         a.par_iter_mut()
                             .zip(cs.par_iter())
                             .with_min_len(4096)
                             .for_each(|(x, y)| x.join(begin, y));
-                    }),
+                    }
                 }
             }
             if stopped {
@@ -500,16 +507,10 @@ impl Wave {
         threads: usize,
     ) -> Result<Run, Diagnostic> {
         let chunks = split_chunks(uniq, threads);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .map_err(|e| Diagnostic::new(WAV0142, format!("thread pool: {e}")))?;
-        let results: Vec<Result<ChunkOut, Diagnostic>> = pool.install(|| {
-            chunks
-                .par_iter()
-                .map(|chunk| self.run_chunk(chunk, begin, opts.end))
-                .collect()
-        });
+        let results: Vec<Result<ChunkOut, Diagnostic>> = chunks
+            .par_iter()
+            .map(|chunk| self.run_chunk(chunk, begin, opts.end))
+            .collect();
         let mut ok = Vec::with_capacity(results.len());
         let mut errors: Vec<Diagnostic> = Vec::new();
         for o in results {
@@ -520,7 +521,11 @@ impl Wave {
         }
         if !errors.is_empty() {
             let first = errors.remove(0);
-            return Err(first.with_related(&errors));
+            return Err(if errors.is_empty() {
+                first
+            } else {
+                first.with_related(&errors)
+            });
         }
         let mut run = Run {
             cells: Vec::new(),
@@ -528,7 +533,12 @@ impl Wave {
             other: 0,
             first_other: None,
             notes: Vec::new(),
-            dumps: Vec::new(),
+            dumps: self
+                .fst_meta()
+                .blackouts()
+                .iter()
+                .map(|b| (!b.active, b.time))
+                .collect(),
         };
         for c in ok {
             run.other += c.other;
@@ -644,16 +654,26 @@ impl Wave {
         }
         let mut acc = cells(n, true, begin)?;
         let mut max_time = 0u64;
-        let out = self.pass(&signals, |t, i, states| {
+        let out = self.pass(&signals, |t, ev| {
             if let Some(stop) = stop_after
                 && t > stop
             {
                 return Flow::Stop;
             }
-            max_time = max_time.max(t);
-            let base = offs[i];
-            for (p, &s) in states.iter().take(chunk[i].1 as usize).enumerate() {
-                acc[base + p].event(begin, t, State::of(s));
+            match ev {
+                Ev::Change { slot, states } => {
+                    max_time = max_time.max(t);
+                    let base = offs[slot];
+                    for (p, &s) in states.iter().take(chunk[slot].1 as usize).enumerate() {
+                        acc[base + p].event(begin, t, State::of(s));
+                    }
+                }
+                Ev::Off => {
+                    for c in &mut acc {
+                        c.off(begin, t);
+                    }
+                }
+                Ev::On => {}
             }
             Flow::Continue
         })?;
@@ -674,8 +694,9 @@ struct ChunkOut {
     first_other: Option<u32>,
 }
 
-/// The note about `$dumpoff` periods inside the window `[begin, end]`: the periods from a
-/// `$dumpoff` to the next `$dumpon` (or the end), clipped to the window.
+/// The note about the periods in which the dump was off inside the window `[begin, end]`: the
+/// periods from a `$dumpoff` (a blackout of an FST) to the next `$dumpon` (or the end), clipped
+/// to the window.
 fn dump_note(dumps: &[(bool, u64)], begin: u64, end: u64) -> Option<Diagnostic> {
     let (mut periods, mut ticks) = (0u64, 0u64);
     let mut add = |from: u64, to: u64| {
@@ -700,7 +721,7 @@ fn dump_note(dumps: &[(bool, u64)], begin: u64, end: u64) -> Option<Diagnostic> 
         Diagnostic::new(
             WAV0139,
             format!(
-                "{periods} `$dumpoff` periods of {ticks} ticks in the window, dumped as X and counted as X time"
+                "{periods} periods of {ticks} ticks in the window have the dump off: the time is unset, not X"
             ),
         )
     })

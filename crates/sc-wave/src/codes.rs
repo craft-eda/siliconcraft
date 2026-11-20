@@ -10,8 +10,10 @@ pub const WAV0102: Code = Code::error("WAV0102");
 pub const WAV0103: Code = Code::error("WAV0103");
 /// FST values not valid.
 pub const WAV0104: Code = Code::error("WAV0104");
-/// Waveform reader failed on the file.
-pub const WAV0105: Code = Code::error("WAV0105");
+// `WAV0105` (the library of the FST reader stopped on a file) and `WAV0125` (time stamps go
+// back, a warning of the library) are retired and never reused: the FST reader of
+// `third-party/fst-reader` reports every fault as an error, so no call is guarded, and time
+// stamps that go back are the error `WAV0137`.
 /// Timescale missing.
 pub const WAV0106: Code = Code::warning("WAV0106");
 /// Timescale unit not known.
@@ -76,7 +78,7 @@ pub const WAV0136: Code = Code::error("WAV0136");
 pub const WAV0137: Code = Code::error("WAV0137");
 /// Value changes of identifier codes that no variable declares.
 pub const WAV0138: Code = Code::warning("WAV0138");
-/// Dump off periods counted as X.
+/// Dump off periods are unset time.
 pub const WAV0139: Code = Code::note("WAV0139");
 /// Extended VCD not supported.
 pub const WAV0140: Code = Code::error("WAV0140");
@@ -88,6 +90,18 @@ pub const WAV0142: Code = Code::error("WAV0142");
 pub const WAV0143: Code = Code::error("WAV0143");
 /// More errors than listed.
 pub const WAV0144: Code = Code::error("WAV0144");
+/// More than 2^32 bits selected.
+pub const WAV0145: Code = Code::error("WAV0145");
+/// FST file cannot be read.
+pub const WAV0146: Code = Code::error("WAV0146");
+/// FST feature not supported.
+pub const WAV0147: Code = Code::error("WAV0147");
+/// FST limit exceeded.
+pub const WAV0148: Code = Code::error("WAV0148");
+/// FST attributes not used.
+pub const WAV0149: Code = Code::note("WAV0149");
+/// Clock gets its first value at the level of an edge.
+pub const WAV0150: Code = Code::warning("WAV0150");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -104,17 +118,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0103,
         summary: "FST header not valid",
-        explanation: "The header of an FST file (its hierarchy block) could not be read. The message gives the reason of the reader. The header faults of a VCD have the codes `WAV0126` to `WAV0133`. Severity: error.",
+        explanation: "The blocks of an FST file that describe it (the header, the geometry, the hierarchy, the table of its data sections) could not be read: they are not valid, or the file is cut or incomplete. The message gives the reason. The file is not read through its side file `.fst.hier`. The header faults of a VCD have the codes `WAV0126` to `WAV0133`. Severity: error.",
     },
     CodeInfo {
         code: WAV0104,
         summary: "FST values not valid",
-        explanation: "A block of the values of an FST file could not be read. The message gives the reason of the reader and the first signals of the pass that failed. The file may be truncated. The value faults of a VCD have the codes `WAV0134` to `WAV0137`. Severity: error.",
-    },
-    CodeInfo {
-        code: WAV0105,
-        summary: "waveform reader failed on the file",
-        explanation: "The library that reads an FST file stopped on the file with a failure it does not report as an error. The result of that read is dropped. The message gives the stage and the text of the failure. Report the file. Severity: error.",
+        explanation: "A block of the values of an FST file is not valid, or the file ends inside it. The message gives the reason and the first signal of the pass that failed. The value faults of a VCD have the codes `WAV0134` to `WAV0137`. Severity: error.",
     },
     CodeInfo {
         code: WAV0106,
@@ -169,7 +178,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAV0116,
         summary: "bits without a value for part of the window",
-        explanation: "Some bits have no value for the first part of the window, because the trace gives their first value later. That time is reported as time without a value, not as 0, 1, X or Z. The message gives how many bits and the first names. Severity: note.",
+        explanation: "Some bits have no value for part of the window: the trace gives their first value later, or the dump was off (`$dumpoff`, a blackout of an FST). That time is reported as time without a value (`unset`), not as 0, 1, X or Z. The message gives how many bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: WAV0117,
@@ -278,8 +287,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WAV0139,
-        summary: "dump off periods counted as X",
-        explanation: "The file has `$dumpoff` commands. IEEE Std 1364-2005 dumps every variable as X when dumping stops, so the window has X time in these periods, which the counts include. The message gives the periods and their ticks in the window. Severity: note.",
+        summary: "dump off periods are unset time",
+        explanation: "The file has `$dumpoff` commands (a VCD) or blackouts (an FST). While the dump is off the file says nothing about the variables: IEEE Std 1364-2005 lists them as X, which means that dumping stopped, not that their values are X. The reader does not read the values of a `$dumpoff` command (in an FST: the changes to X at the time of a blackout that turns the dump off), and the time of the period is unset, like the time before the first value of a bit; it is not X time. A value that ends the period is no toggle. The message gives the periods and their ticks in the window. Severity: note.",
     },
     CodeInfo {
         code: WAV0140,
@@ -305,5 +314,35 @@ pub const CODES: &[CodeInfo] = &[
         code: WAV0144,
         summary: "more errors than listed",
         explanation: "The reader lists at most 16 errors of a file and stops reading at the 17th. The result is an error whatever the later part of the file holds. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0145,
+        summary: "more than 2^32 bits selected",
+        explanation: "A sampling selects more than 4294967295 bits in all. A block names a bit by a 32 bit index, so the selection must be cut into calls with fewer bits. The message gives the number of bits. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0146,
+        summary: "FST file cannot be read",
+        explanation: "The system failed while the reader read a block of an FST file (an I/O error, not a file that is cut or not valid: those are `WAV0103` and `WAV0104`). The message gives the system error and the path. Check the file and the disk. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0147,
+        summary: "FST feature not supported",
+        explanation: "The FST file uses a part of the format that the reader does not read: a file in a gzip wrapper, or a gzip header with flags. The message names it. Write the file without it. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0148,
+        summary: "FST limit exceeded",
+        explanation: "A size of an FST file is more than the file can hold or more than the reader accepts: a count of signals, time steps or blackouts larger than the bytes that carry it, scopes nested deeper than 256, a variable of more than 1048576 bits, variables of more than 268435456 bits in all, or memory for a block that is not available. The reader checks every size before it allocates. The message names the limit. Severity: error.",
+    },
+    CodeInfo {
+        code: WAV0149,
+        summary: "FST attributes not used",
+        explanation: "The hierarchy of an FST file has attributes (source locations, comments, enum tables, types of VHDL, pack and array notes). They do not change a value or a name, and the reader does not use them. The message gives how many. Severity: note.",
+    },
+    CodeInfo {
+        code: WAV0150,
+        summary: "clock gets its first value at the level of an edge",
+        explanation: "The clock of a sampling gets a value from no value, at its first value or at the first one after the dump was off, and the value is the level an edge of the chosen kind goes to (1 for rising, 0 for falling, either for both). It is no edge, because the level before it is not known, so the first cycle may be missing. The message gives how many times. Severity: warning.",
     },
 ];

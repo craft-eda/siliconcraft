@@ -21,6 +21,7 @@
 mod activity;
 mod common;
 mod constructs;
+mod fst_malformed;
 mod fuzz;
 mod generated;
 mod malformed;

@@ -41,6 +41,8 @@ pub enum Target {
     RcxRules,
     /// The VCD reader (one read against reads cut into byte ranges).
     Vcd,
+    /// The FST reader (a read at one thread against a read at four).
+    Fst,
     /// Differential fuzzing of synthesis against the sign-off checker (`--seed`, `--flow`;
     /// needs `nix develop .#ref`).
     SynthDiff,
@@ -49,7 +51,7 @@ pub enum Target {
 impl Target {
     /// Every cargo-fuzz target (`synth-diff` is not one).
     #[cfg(test)]
-    const ALL: [Target; 17] = [
+    const ALL: [Target; 18] = [
         Target::Liberty,
         Target::BusExpansion,
         Target::Lef,
@@ -67,6 +69,7 @@ impl Target {
         Target::Spef,
         Target::RcxRules,
         Target::Vcd,
+        Target::Fst,
     ];
 
     fn name(self) -> &'static str {
@@ -88,6 +91,7 @@ impl Target {
             Target::Spef => "spef",
             Target::RcxRules => "rcx_rules",
             Target::Vcd => "vcd",
+            Target::Fst => "fst",
             Target::SynthDiff => "synth-diff",
         }
     }
@@ -146,13 +150,18 @@ fn dictionary(target: Target) -> Option<std::path::PathBuf> {
 /// the repository): the examples of the format page for the Word IR text reader.
 fn seed_corpus(target: Target) -> Result<()> {
     let dir = workspace_root().join(format!("fuzz/corpus/{}", target.name()));
-    if matches!(target, Target::Vcd) {
-        // The VCD files of the tests of the crate: hand written and from a simulator.
+    if matches!(target, Target::Vcd | Target::Fst) {
+        // The files of the tests of the crate: hand written and from a simulator.
         std::fs::create_dir_all(&dir)?;
+        let ext = if matches!(target, Target::Vcd) {
+            "vcd"
+        } else {
+            "fst"
+        };
         let data = workspace_root().join("crates/sc-wave/tests/data");
         for entry in std::fs::read_dir(data)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "vcd")
+            if path.extension().is_some_and(|e| e == ext)
                 && let Some(name) = path.file_name()
             {
                 std::fs::copy(&path, dir.join(name))?;

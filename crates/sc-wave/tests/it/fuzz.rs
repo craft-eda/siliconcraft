@@ -99,3 +99,50 @@ fn mutated_seeds_never_panic_and_cut_reads_agree() {
     // Most mutations leave a header that reads, so the cut reads were compared.
     assert!(opened > rounds / 6, "{opened}");
 }
+
+#[test]
+fn mutated_fst_seeds_never_panic_and_the_threads_agree() {
+    let seeds: Vec<Vec<u8>> = ["sim.fst", "dump.fst"]
+        .iter()
+        .map(|n| std::fs::read(data(n)).unwrap())
+        .collect();
+    let mut rng = Lcg(0xf57);
+    let mut opened = 0;
+    let rounds: usize = std::env::var("SC_WAVE_FUZZ_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
+    for round in 0..rounds {
+        let mut d = seeds[round % seeds.len()].clone();
+        for _ in 0..=rng.below(4) {
+            let at = rng.below(d.len() + 1);
+            match rng.below(5) {
+                0 | 1 => {
+                    if !d.is_empty() {
+                        let i = rng.below(d.len());
+                        d[i] = u8::try_from(rng.below(256)).unwrap();
+                    }
+                }
+                2 => d.truncate(at),
+                3 => {
+                    let end = (at + rng.below(40)).min(d.len());
+                    d.drain(at..end);
+                }
+                _ => {
+                    // A field of eight bytes set to a number that is large or small.
+                    if d.len() >= 8 {
+                        let i = rng.below(d.len() - 7);
+                        let v: u64 = [u64::MAX, 0, 1, 1 << 40, 1 << 31, 255][rng.below(6)];
+                        d[i..i + 8].copy_from_slice(&v.to_be_bytes());
+                    }
+                }
+            }
+        }
+        if sc_wave::Wave::from_fst_bytes(&d).is_ok() {
+            opened += 1;
+        }
+        sc_wave::fuzz::fst(&d);
+    }
+    // Many mutations leave a file that opens, so the reads were compared.
+    assert!(opened > rounds / 10, "{opened}");
+}

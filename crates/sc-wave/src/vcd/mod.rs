@@ -14,6 +14,10 @@ pub(crate) mod header;
 pub(crate) mod ids;
 pub(crate) mod lex;
 
+/// A stream that reads and seeks.
+pub(crate) trait ReadSeek: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ReadSeek for T {}
+
 /// Where the bytes of a trace come from. Every reader of a range opens its own stream, so
 /// ranges can be read in parallel.
 #[derive(Clone, Debug)]
@@ -35,6 +39,14 @@ impl Source {
         match self {
             Source::File(p) => Ok(std::fs::metadata(p)?.len()),
             Source::Mem(b) => Ok(b.len() as u64),
+        }
+    }
+
+    /// A seekable stream at the start (for an FST).
+    pub(crate) fn open_seek(&self) -> std::io::Result<Box<dyn ReadSeek>> {
+        match self {
+            Source::File(p) => Ok(Box::new(std::io::BufReader::new(std::fs::File::open(p)?))),
+            Source::Mem(b) => Ok(Box::new(std::io::Cursor::new(b.clone()))),
         }
     }
 

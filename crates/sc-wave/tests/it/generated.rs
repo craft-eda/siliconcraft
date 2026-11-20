@@ -3,7 +3,7 @@
 
 use sc_wave::{ActivityOptions, BitActivity, Wave};
 
-use crate::common::{Temp, codes};
+use crate::common::{Temp, at, codes};
 
 /// A value of a bit: 0, 1, 2 (x) or 3 (z).
 type V = u8;
@@ -158,17 +158,17 @@ fn many_chunks_and_any_thread_count_give_the_oracle() {
         // Every cut of the body into byte ranges, at every thread count, gives one result.
         for range_bytes in [0usize, 1, 50, 777, 4096] {
             for threads in [1, 2, 3, 8] {
-                let a = w
-                    .activity(
+                let a = at(threads, || {
+                    w.activity(
                         &all,
                         &ActivityOptions {
                             begin,
                             end,
-                            threads,
                             range_bytes,
                         },
                     )
-                    .unwrap();
+                })
+                .unwrap();
                 // The identifier codes of this file include `#0` to `#9` on vectors: no
                 // diagnostic, in particular no time stamps that go back.
                 assert_eq!(

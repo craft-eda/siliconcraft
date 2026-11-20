@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
-# VCD and FST reader of the Surfer viewer (BSD-3-Clause); only its streaming interface is used.
-wellen = "0.25.7"
+# FST reader (BSD-3-Clause): a pinned copy with a read path that never panics and never
+# allocates by a number of the file, see third-party/fst-reader/UPSTREAM.md.
+fst-reader = { path = "../../third-party/fst-reader" }
 rayon = "1.12.0"

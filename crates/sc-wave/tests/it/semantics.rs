@@ -4,7 +4,7 @@
 
 use sc_wave::{ActivityOptions, Wave};
 
-use crate::common::{Temp, act, act_ig, bits, codes};
+use crate::common::{Temp, act, act_ig, at, bits, codes};
 
 /// A VCD with the one bit variables `vars` (`name`, one character code) and `body`.
 fn file(vars: &[(&str, &str)], body: &str) -> String {
@@ -40,16 +40,10 @@ fn read(w: &Wave, o: &ActivityOptions) -> sc_wave::Activity {
     let base = w.activity(&all(w), o).unwrap();
     for range_bytes in [1usize, 3, 10, 25] {
         for threads in [2, 5] {
-            let a = w
-                .activity(
-                    &all(w),
-                    &ActivityOptions {
-                        range_bytes,
-                        threads,
-                        ..*o
-                    },
-                )
-                .unwrap();
+            let a = at(threads, || {
+                w.activity(&all(w), &ActivityOptions { range_bytes, ..*o })
+            })
+            .unwrap();
             assert_eq!(a.bits, base.bits, "range {range_bytes} threads {threads}");
             assert_eq!(codes(&a.diagnostics), codes(&base.diagnostics));
         }
@@ -134,11 +128,7 @@ fn the_window_end_holds_when_the_end_of_the_file_is_not_known() {
     assert_eq!(w.end_time(), None);
     assert!(codes(w.diagnostics()).contains(&"WAV0119".to_owned()));
     for threads in [1, 4] {
-        let o = ActivityOptions {
-            threads,
-            ..opts(Some(0), Some(7))
-        };
-        let a = w.activity(&all(&w), &o).unwrap();
+        let a = at(threads, || w.activity(&all(&w), &opts(Some(0), Some(7)))).unwrap();
         assert_eq!(a.end, 7);
         // 0 until 5, 1 until 7: the change at 9 and the rest are dropped.
         assert_eq!(bits(&a, &w, "t.c"), [act(5, 2, 0, 0, 0, 1, 0)]);
@@ -146,7 +136,7 @@ fn the_window_end_holds_when_the_end_of_the_file_is_not_known() {
 }
 
 #[test]
-fn dump_off_periods_are_x_time_with_a_note() {
+fn dump_off_periods_are_unset_time_with_a_note() {
     let (_f, w) = open(
         "dumpoff.vcd",
         &file(
@@ -155,26 +145,30 @@ fn dump_off_periods_are_x_time_with_a_note() {
         ),
     );
     let a = read(&w, &opts(None, None));
-    assert_eq!(bits(&a, &w, "t.c"), [act_ig(0, 9, 3, 0, 0, 0, 1, 2)]);
+    // 1 until 5, off for 3 ticks (the X of the command is not read), 1 until 12: no X time, no
+    // change to or from X, no toggle.
+    assert_eq!(bits(&a, &w, "t.c"), [act_ig(0, 9, 0, 0, 3, 0, 0, 0)]);
     let note = a
         .diagnostics
         .iter()
         .find(|d| d.code().as_str() == "WAV0139")
         .expect("WAV0139");
     assert!(
-        note.message.contains("1 `$dumpoff` periods of 3 ticks"),
+        note.message
+            .contains("1 periods of 3 ticks in the window have the dump off"),
         "{}",
         note.message
     );
     // The window cuts the period.
     let a = read(&w, &opts(Some(6), Some(12)));
+    assert_eq!(bits(&a, &w, "t.c"), [act_ig(0, 4, 0, 0, 2, 0, 0, 0)]);
     let note = a
         .diagnostics
         .iter()
         .find(|d| d.code().as_str() == "WAV0139")
         .expect("WAV0139");
     assert!(
-        note.message.contains("1 `$dumpoff` periods of 2 ticks"),
+        note.message.contains("1 periods of 2 ticks"),
         "{}",
         note.message
     );
@@ -187,12 +181,37 @@ fn dump_off_periods_are_x_time_with_a_note() {
         &file(&[("c", "c")], "#0\n1c\n#5\n$dumpoff\nxc\n$end\n#9\n"),
     );
     let a = read(&w2, &opts(None, None));
+    assert_eq!(bits(&a, &w2, "t.c"), [act(0, 5, 0, 0, 4, 0, 0)]);
     assert!(
         a.diagnostics
             .iter()
-            .any(|d| d.message.contains("1 `$dumpoff` periods of 4 ticks")),
+            .any(|d| d.message.contains("1 periods of 4 ticks")),
         "{:?}",
         a.diagnostics
+    );
+}
+
+#[test]
+fn a_value_that_ends_a_dump_off_is_no_toggle_and_no_excursion() {
+    // 1, off, 0: the change happened while nothing was dumped, so it is no toggle. 0, X, off,
+    // 0 is no excursion of the X: the X is before the off. The last known value survives the
+    // off: 1, off, X, 1 is an excursion.
+    let (_f, w) = open(
+        "dumpoff_toggle.vcd",
+        &file(
+            &[("a", "a"), ("b", "b"), ("e", "e")],
+            "#0\n1a\n0b\n1e\n#4\nxb\n#5\n$dumpoff\nxa\nxb\nxe\n$end\n#8\n$dumpon\n0a\n0b\n1e\n$end\n#10\nxe\n#11\n1e\n#12\n",
+        ),
+    );
+    let a = read(&w, &opts(None, None));
+    // a: 1 until 5, unset to 8, 0 until 12; no toggle.
+    assert_eq!(bits(&a, &w, "t.a"), [act(4, 5, 0, 0, 3, 0, 0)]);
+    // b: 0 until 4, X until 5, off until 8, 0 until 12: the change to X counts, nothing else.
+    assert_eq!(bits(&a, &w, "t.b"), [act(4 + 4, 0, 1, 0, 3, 0, 1)]);
+    // e: 1 until 5, off, 1 from 8 to 10, X to 11, 1 to 12: the X is an excursion.
+    assert_eq!(
+        bits(&a, &w, "t.e"),
+        [act_ig(0, 5 + 2 + 1, 1, 0, 3, 0, 1, 2)]
     );
 }
 
@@ -314,16 +333,16 @@ fn a_cut_between_a_vector_value_and_its_code_on_the_next_line_gives_the_serial_r
     assert_eq!(bits(&serial, &w, "t.a"), [act(1, 8, 0, 0, 0, 1, 0)]);
     assert_eq!(codes(&serial.diagnostics), ["WAV0138"]);
     for range_bytes in [1usize, 2, 5, 9] {
-        let a = w
-            .activity(
+        let a = at(4, || {
+            w.activity(
                 &all(&w),
                 &ActivityOptions {
-                    threads: 4,
                     range_bytes,
                     ..opts(None, None)
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         assert_eq!(a.bits, serial.bits, "range {range_bytes}");
         assert_eq!(codes(&a.diagnostics), ["WAV0138"]);
     }

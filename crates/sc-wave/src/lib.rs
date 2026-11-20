@@ -7,6 +7,7 @@ mod acc;
 pub mod activity;
 pub mod codes;
 mod constructs;
+mod fst;
 pub mod fuzz;
 pub mod names;
 pub mod sample;

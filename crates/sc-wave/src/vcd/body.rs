@@ -32,6 +32,10 @@ pub(crate) trait Sink {
     /// A bit vector signal changed at the current time. `states` is one byte per bit, least
     /// significant bit first: 0, 1, 2 for X, 3 for Z. `Stop` ends the scan.
     fn change(&mut self, sig: u32, states: &[u8]) -> Flow;
+    /// The dump went off (`$dumpoff`, `off` true) or on (`$dumpon`) at time `t`. The values of
+    /// a `$dumpoff` command are not delivered: they are unobserved time, not X. `Stop` ends
+    /// the scan.
+    fn dump(&mut self, off: bool, t: u64) -> Flow;
 }
 
 /// What a scan found, besides what the sink took.
@@ -168,6 +172,11 @@ impl<S: Sink> Scan<'_, S> {
     }
 
     fn deliver(&mut self, sig: u32) {
+        // The X values that `$dumpoff` writes say that dumping stopped, not that the
+        // variables are X.
+        if self.mode == Mode::Dump("$dumpoff") {
+            return;
+        }
         if matches!(self.sink.change(sig, &self.scratch), Flow::Stop) {
             self.info.stopped = true;
             self.halted = true;
@@ -291,6 +300,13 @@ impl<S: Sink> Scan<'_, S> {
         }
     }
 
+    fn dump_event(&mut self, off: bool, t: u64) {
+        if matches!(self.sink.dump(off, t), Flow::Stop) {
+            self.info.stopped = true;
+            self.halted = true;
+        }
+    }
+
     fn command(&mut self, at: u64, w: &[u8]) {
         let t = self.time.unwrap_or(0);
         match w {
@@ -306,10 +322,12 @@ impl<S: Sink> Scan<'_, S> {
             b"$dumpon" => {
                 self.info.dumps.push((false, t));
                 self.mode = Mode::Dump("$dumpon");
+                self.dump_event(false, t);
             }
             b"$dumpoff" => {
                 self.info.dumps.push((true, t));
                 self.mode = Mode::Dump("$dumpoff");
+                self.dump_event(true, t);
             }
             b"$var" | b"$scope" | b"$upscope" | b"$timescale" | b"$date" | b"$version"
             | b"$enddefinitions" => {

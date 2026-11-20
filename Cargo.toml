@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["xtask", "xtask-cloud", "xtask-stack", "crates/*"]
-exclude = ["third-party/rayon-core", "third-party/batsat"]
+exclude = ["third-party/rayon-core", "third-party/batsat", "third-party/fst-reader"]
 # The native workstation (sc-ui, sc-render, sc-craft-adapter: egui, eframe, wgpu) builds only
 # with `-p` or `--workspace`. A new crate needs an entry here.
 default-members = [

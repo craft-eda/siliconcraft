@@ -153,3 +153,10 @@ path = "fuzz_targets/vcd.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fst"
+path = "fuzz_targets/fst.rs"
+test = false
+doc = false
+bench = false

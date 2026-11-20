@@ -3,7 +3,7 @@
 
 use sc_wave::{ActivityOptions, Wave};
 
-use crate::common::{Temp, codes, data};
+use crate::common::{Temp, at, codes, data};
 
 const HEAD: &str = "$timescale 1 ps $end\n$scope module t $end\n$var wire 1 ! a $end\n\
                     $var wire 4 \" v [3:0] $end\n$upscope $end\n$enddefinitions $end\n";
@@ -47,7 +47,7 @@ fn a_missing_file_or_a_directory_is_wav0101() {
 
 #[test]
 fn other_formats_are_wav0102() {
-    fails("empty", b"", "WAV0102", "neither VCD nor FST");
+    fails("empty", b"", "WAV0102", "is neither VCD");
     fails(
         "garbage",
         &[0xde, 0xad, 0xbe, 0xef, 0, 1, 2, 3, 255, 254],
@@ -56,12 +56,17 @@ fn other_formats_are_wav0102() {
     );
     // Text that does not start with a `$` word is no VCD.
     fails("text", b"hello world\n", "WAV0102", "neither");
-    // A FST with its first block destroyed is not a FST any more.
+    // A file that starts as an FST (a header block) and has the rest zeroed is a header fault.
     let mut v = std::fs::read(data("sim.fst")).unwrap();
     for b in v.iter_mut().skip(60) {
         *b = 0;
     }
-    fails("fst_zero", &v, "WAV0102", "neither");
+    fails(
+        "fst_zero",
+        &v,
+        "WAV0103",
+        "the block at byte 330 has the length 0, shorter than its own length field",
+    );
 }
 
 #[test]
@@ -79,7 +84,12 @@ fn a_cut_header_is_wav0133_and_a_cut_fst_wav0103() {
         "ends before the `$end` of `$enddefinitions`",
     );
     let v = std::fs::read(data("sim.fst")).unwrap();
-    fails("fst_cut", &v[..400], "WAV0103", "I/O");
+    fails(
+        "fst_cut",
+        &v[..400],
+        "WAV0103",
+        "the block at byte 330 has the length 217 and the file 400 bytes: the file is cut",
+    );
 }
 
 #[test]
@@ -359,6 +369,7 @@ fn time_stamps_that_go_back_are_wav0137() {
         words: 1,
         begin: None,
         end: None,
+        chunk_bits: 0,
     };
     let mut e = w.sample(&[1], &o, |_| {}).unwrap_err();
     assert_eq!(e.code().as_str(), "WAV0137");
@@ -383,6 +394,7 @@ fn the_selection_of_a_bad_file_never_panics_in_sampling_either() {
         words: 1,
         begin: None,
         end: None,
+        chunk_bits: 0,
     };
     let e = w.sample(&[1], &o, |_| {}).unwrap_err();
     assert_eq!(e.code().as_str(), "WAV0136");
@@ -467,16 +479,16 @@ fn undeclared_identifier_codes_are_counted_and_named_wav0138() {
     let w = Wave::open(&f.0).unwrap();
     // `?` is declared by nothing, `@@` neither; changes of the declared signal still count.
     for threads in [1, 3] {
-        let a = w
-            .activity(
+        let a = at(threads, || {
+            w.activity(
                 &[0, 1],
                 &ActivityOptions {
-                    threads,
                     range_bytes: 4,
                     ..ActivityOptions::default()
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         let d = a
             .diagnostics
             .iter()
@@ -498,16 +510,16 @@ fn a_stamp_that_goes_back_is_found_when_the_ranges_split_it_from_the_stamp_befor
     let f = Temp::new("back_ranges", &body("#10\n0!\n#20\n1!\n#15\n0!\n#30\n"));
     let w = Wave::open(&f.0).unwrap();
     for threads in [2, 3, 8] {
-        let e = w
-            .activity(
+        let e = at(threads, || {
+            w.activity(
                 &[0],
                 &ActivityOptions {
-                    threads,
                     range_bytes: 1,
                     ..ActivityOptions::default()
                 },
             )
-            .unwrap_err();
+        })
+        .unwrap_err();
         assert_eq!(e.code().as_str(), "WAV0137", "threads {threads}");
         assert!(e.message.contains("#15 comes after #20"), "{}", e.message);
     }
