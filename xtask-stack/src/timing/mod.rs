@@ -44,6 +44,7 @@ mod power_regs;
 mod power_saif;
 mod power_sim;
 mod power_sim_report;
+mod rtl_counts;
 mod rtl_error;
 mod rtl_exact;
 mod rtl_sta;

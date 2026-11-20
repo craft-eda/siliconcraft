@@ -57,6 +57,6 @@ impl Replay {
             },
             &rows,
         )
-        .with_cells(self.cell_rows(nl)))
+        .with_cells(&self.cell_rows(nl)))
     }
 }

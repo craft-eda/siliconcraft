@@ -1080,6 +1080,10 @@ impl Shared<'_> {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the pins of one instance with and without counts, in the order they are read"
+    )]
     fn inst(&self, inst: u32) -> Result<Item, Diagnostic> {
         let row = self.pins.row(inst as usize);
         let cell = self

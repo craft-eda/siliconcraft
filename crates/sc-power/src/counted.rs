@@ -50,6 +50,10 @@
     clippy::many_single_char_names,
     reason = "nodes, pins, groups and references are a, b, g, p, r in the rules they follow"
 )]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "the words of the counts are offsets and lengths into a vector in memory, read with `get`"
+)]
 
 use std::collections::BTreeMap;
 

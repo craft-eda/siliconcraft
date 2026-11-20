@@ -396,7 +396,7 @@ impl Annotation {
 
     /// The annotation with the counts of the cells of a replay.
     #[must_use]
-    pub fn with_cells(mut self, cells: CellRows) -> Self {
+    pub fn with_cells(mut self, cells: &CellRows) -> Self {
         self.cell_names = Column::default();
         self.cell_ends = Column::default();
         self.cell_words = Column::default();
@@ -573,6 +573,10 @@ impl Annotation {
 
     /// The counts of the cells as [`CellCounts`] by instance row of `d`, and the names that no
     /// instance of the top module has.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the ends are offsets into the words in memory, clamped to them"
+    )]
     fn apply_cells(&self, d: &Design) -> (CellCounts, Fold) {
         let n = self.cell_names.len() as usize;
         let mut stale = Fold::default();

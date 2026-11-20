@@ -559,6 +559,16 @@ fn load_design(root: &Path, work: &Path) -> Result<sc_db::Snapshot> {
     sc_io::verilog::load(&[parsed], Some(TOP), &mut t)
         .map_err(|d| anyhow::anyhow!("load: {d:?}"))?;
     let _ = t.commit("netlist");
+    // The constraints of the flow: the power of the counts needs the slews and the loads.
+    let sdc = std::fs::read_to_string(root.join("bench/reference/ibex-routed/flow.sdc"))?;
+    let mut t = db.begin();
+    t.add_constraints(
+        "flow.sdc",
+        "default",
+        super::design::read_sdc(&sdc, "flow.sdc")?,
+    )
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let _ = t.commit("constraints");
     Ok(db.snapshot())
 }
 
