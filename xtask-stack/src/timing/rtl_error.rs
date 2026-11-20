@@ -320,8 +320,9 @@ pub(super) fn replay_of(nl: &Netlist<'_>, file: &Path) -> Result<(u64, sc_replay
 /// A trace that does not replay.
 #[allow(
     clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
     clippy::too_many_lines,
-    reason = "one pass: the replay, the sources, the depths, the rows"
+    reason = "one pass: the replay, the sources, the depths, the rows; positions of nets are u32"
 )]
 pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
     let (begin, rep) = replay_of(nl, &p.rtl_fst)?;
@@ -364,9 +365,10 @@ pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
     for (pos, v) in val.iter_mut().enumerate() {
         if rep.net(pos).is_some() {
             let name = nl.net_name(pos);
-            *v = Some(*rows.get(&name).with_context(|| {
-                format!("the replay annotation has no row for the net {name}")
-            })?);
+            *v =
+                Some(*rows.get(&name).with_context(|| {
+                    format!("the replay annotation has no row for the net {name}")
+                })?);
         }
     }
     let steps: Vec<Step> = sc_kernel::map_range(nl.nets.len(), |pos| {
@@ -430,7 +432,10 @@ pub(super) fn analyse(nl: &Netlist<'_>, p: &Program) -> Result<Analysis> {
             group: rtl_step::module_group(&name),
             step: steps[pos],
             inputs_given,
-            flop: flop_of.get(&(pos as u32)).copied().filter(|_| role[pos] == Role::FlopOut),
+            flop: flop_of
+                .get(&(pos as u32))
+                .copied()
+                .filter(|_| role[pos] == Role::FlopOut),
         });
     }
     let other_nets: HashMap<String, NetClass> = (0..nl.nets.len())
@@ -927,6 +932,10 @@ pub(super) fn step_index(tag: Tag, i: usize, n: usize) -> Result<usize> {
 
 /// The flow of the power runs: the flow of `--power` and the steps of the programs, in the order
 /// of [`order`].
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a is an analysis, p a program, l a letter, t a step table, q its parameters"
+)]
 fn flow_steps(an: &[Analysis], progs: &[Program]) -> Result<String> {
     let knobs = power_knobs;
     let report = |path: String, nets: String, acts: Option<&[(String, f64, f64)]>| {
@@ -949,21 +958,9 @@ fn flow_steps(an: &[Analysis], progs: &[Program]) -> Result<String> {
         let l = tag.letter();
         let nets = format!("out/nets_{l}{i}.tsv");
         match tag {
-            Tag::B => steps.push(report(
-                format!("power_b_{}", a.name),
-                nets,
-                Some(&a.b_acts),
-            )),
-            Tag::A => steps.push(report(
-                format!("power_a_{}", a.name),
-                nets,
-                Some(&a.a_acts),
-            )),
-            Tag::D => steps.push(report(
-                format!("power_d_{}", a.name),
-                nets,
-                Some(&a.d_acts),
-            )),
+            Tag::B => steps.push(report(format!("power_b_{}", a.name), nets, Some(&a.b_acts))),
+            Tag::A => steps.push(report(format!("power_a_{}", a.name), nets, Some(&a.a_acts))),
+            Tag::D => steps.push(report(format!("power_d_{}", a.name), nets, Some(&a.d_acts))),
             Tag::Replay => {
                 let mut t = toml::Table::new();
                 t.insert("path".into(), format!("replay_{}", a.name).into());
@@ -1168,10 +1165,10 @@ pub(super) fn vcd_check(
         a.cycles,
         a.first_edge,
         a.last_edge,
-        exact
-            .lines()
-            .map(|l| format!("    {l}\n"))
-            .collect::<String>()
+        exact.lines().fold(String::new(), |mut s, l| {
+            let _ = writeln!(s, "    {l}");
+            s
+        })
     ))
 }
 
@@ -1200,7 +1197,10 @@ pub(super) fn put(m: &mut BTreeMap<String, f64>, base: &str, s: &Stat, full: boo
         m.insert(format!("{base}/ratio_p50"), s.ratio(0.5));
     }
     if full {
-        m.insert(format!("count/{base}/over_one_per_cycle"), s.over_bound as f64);
+        m.insert(
+            format!("count/{base}/over_one_per_cycle"),
+            s.over_bound as f64,
+        );
         m.insert(format!("{base}/ratio_p90"), s.ratio(0.9));
         m.insert(format!("{base}/dp_abs_p90"), s.dp_abs(0.9));
         m.insert(format!("{base}/werr"), s.werr());
@@ -1230,12 +1230,7 @@ pub(super) fn flop_rows(an: &Analysis, cmp: &Cmp) -> Vec<(FlopClass, Stat)> {
     clippy::cast_precision_loss,
     reason = "counts of nets are far below 2^52"
 )]
-fn report_steps(
-    an: &Analysis,
-    a: &Cmp,
-    measured: &mut BTreeMap<String, f64>,
-    report: &mut String,
-) {
+fn report_steps(an: &Analysis, a: &Cmp, measured: &mut BTreeMap<String, f64>, report: &mut String) {
     let name = &an.name;
     let level_names = bucket_names(By::Level);
     let by_level = rtl_step::rows(an, a, &|n| {
@@ -1302,7 +1297,11 @@ fn report_steps(
             if only_big && r.step.n < CELL_MIN {
                 continue;
             }
-            let row = if prefix == "level" { strip(k) } else { k.clone() };
+            let row = if prefix == "level" {
+                strip(k)
+            } else {
+                k.clone()
+            };
             let base = format!("{name}/step/{prefix} {row}");
             put(measured, &format!("{base}/one_step"), &r.step, false);
             put(measured, &format!("{base}/a"), &r.a, false);
@@ -1498,9 +1497,8 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
             ));
             report.push_str(&render_worst(a, &cmp));
             // The given nets are the replayed values, in the density and in the probability.
-            let given = |n: &NetRec| {
-                n.role == Role::Port || (tag == Tag::A && n.role == Role::FlopOut)
-            };
+            let given =
+                |n: &NetRec| n.role == Role::Port || (tag == Tag::A && n.role == Role::FlopOut);
             let bad = given_mismatch(a, &cmp, &given);
             let _ = writeln!(
                 report,
@@ -1594,7 +1592,10 @@ pub(super) fn run(t: &Tools, work: &Path, snap: &sc_db::Snapshot, progs: &[Progr
         write_tsv(&wd, name, "d", a, &cmp_d)?;
         let rows_d = flop_rows(a, &cmp_d);
         let rows_b = flop_rows(a, &cmp_b);
-        for (v, rows) in [("(d) rule on exact inputs", &rows_d), ("(b) ports given", &rows_b)] {
+        for (v, rows) in [
+            ("(d) rule on exact inputs", &rows_d),
+            ("(b) ports given", &rows_b),
+        ] {
             let r: Vec<(String, &Stat)> = rows
                 .iter()
                 .map(|(c, s)| (format!("flop {}", c.name()), s))
@@ -1858,7 +1859,7 @@ mod tests {
     #[test]
     fn limits_are_exact_for_counts_and_banded_for_values() {
         let lim = map(&[("count/n", 10.0), ("x", 1.0), ("y", 0.0)]);
-        let ok = map(&[("count/n", 10.0), ("x", 1.0005), ("y", 0.0000005)]);
+        let ok = map(&[("count/n", 10.0), ("x", 1.0005), ("y", 5e-7)]);
         assert_eq!(check_limits(&ok, &lim), Vec::<String>::new());
         let bad = map(&[("count/n", 11.0), ("x", 1.002), ("z", 1.0)]);
         let b = check_limits(&bad, &lim);
@@ -1877,8 +1878,11 @@ mod tests {
         // the key is the error against the replay: +3.83 is 383 % of the replayed power.
         let k = "power/loop_mem/a/combinational/switching";
         let lim = map(&[(k, 3.83)]);
-        assert!(check_limits(&map(&[(k, 3.83)]), &lim).is_empty());
-        assert!(check_limits(&map(&[(k, 3.8305)]), &lim).is_empty());
+        assert_eq!(check_limits(&map(&[(k, 3.83)]), &lim), Vec::<String>::new());
+        assert_eq!(
+            check_limits(&map(&[(k, 3.8305)]), &lim),
+            Vec::<String>::new()
+        );
         // 1 % of the replayed power is 0.01 in this unit
         let b = check_limits(&map(&[(k, 3.84)]), &lim);
         assert_eq!(b.len(), 1, "{b:?}");
@@ -1906,8 +1910,14 @@ mod tests {
     #[test]
     fn counts_of_the_shares_are_exact() {
         let k = "count/loop_mem/a/derived/within_10";
-        assert!(check_limits(&map(&[(k, 3971.0)]), &map(&[(k, 3971.0)])).is_empty());
-        assert_eq!(check_limits(&map(&[(k, 3972.0)]), &map(&[(k, 3971.0)])).len(), 1);
+        assert_eq!(
+            check_limits(&map(&[(k, 3971.0)]), &map(&[(k, 3971.0)])),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_limits(&map(&[(k, 3972.0)]), &map(&[(k, 3971.0)])).len(),
+            1
+        );
     }
 
     #[test]
@@ -2016,14 +2026,29 @@ mod tests {
             _ => Some((0.1, 0.25)),
         };
         // a derived net may differ; the given nets are exact
-        assert!(given_mismatch(&an, &lookup(&an, &exact), &given).is_empty());
+        assert_eq!(
+            given_mismatch(&an, &lookup(&an, &exact), &given),
+            Vec::<String>::new()
+        );
         // one flop output 5 % off in density, inside the old 10 % band
-        let off = |n: &str| if n == "q1" { Some((0.105, 0.25)) } else { exact(n) };
+        let off = |n: &str| {
+            if n == "q1" {
+                Some((0.105, 0.25))
+            } else {
+                exact(n)
+            }
+        };
         let bad = given_mismatch(&an, &lookup(&an, &off), &given);
         assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(bad[0].starts_with("q1: density 0.105"));
         // one probability 0.01 off, the density exact
-        let off = |n: &str| if n == "q2" { Some((0.1, 0.26)) } else { exact(n) };
+        let off = |n: &str| {
+            if n == "q2" {
+                Some((0.1, 0.26))
+            } else {
+                exact(n)
+            }
+        };
         let bad = given_mismatch(&an, &lookup(&an, &off), &given);
         assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(bad[0].starts_with("q2: "));
@@ -2032,12 +2057,27 @@ mod tests {
         let bad = given_mismatch(&an, &lookup(&an, &off), &given);
         assert_eq!(bad, ["port: no value in power.report"]);
         // the register rule applied to a given flop output: 0.33 of the density
-        let off = |n: &str| if n == "q3" { Some((0.033, 0.25)) } else { exact(n) };
+        let off = |n: &str| {
+            if n == "q3" {
+                Some((0.033, 0.25))
+            } else {
+                exact(n)
+            }
+        };
         assert_eq!(given_mismatch(&an, &lookup(&an, &off), &given).len(), 1);
         // the ports alone are given in (b): a flop output may differ there
         let ports = |n: &NetRec| n.role == Role::Port;
-        let off = |n: &str| if n == "q3" { Some((0.033, 0.25)) } else { exact(n) };
-        assert!(given_mismatch(&an, &lookup(&an, &off), &ports).is_empty());
+        let off = |n: &str| {
+            if n == "q3" {
+                Some((0.033, 0.25))
+            } else {
+                exact(n)
+            }
+        };
+        assert_eq!(
+            given_mismatch(&an, &lookup(&an, &off), &ports),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -2053,7 +2093,7 @@ mod tests {
         let an = analysis(vec![ok, far, skipped]);
         // n1 equal, n2 has propagated inputs (differs, not checked), n3 has no one-step value
         let c = lookup(&an, &|_| Some((0.31, 0.4)));
-        assert!(step_mismatch(&an, &c).is_empty());
+        assert_eq!(step_mismatch(&an, &c), Vec::<String>::new());
         let c = lookup(&an, &|n| Some((if n == "n1" { 0.32 } else { 0.31 }, 0.4)));
         let bad = step_mismatch(&an, &c);
         assert_eq!(bad.len(), 1, "{bad:?}");
@@ -2070,7 +2110,7 @@ mod tests {
             })
         };
         let a = vec![c(3, 5), None, c(7, 7)];
-        assert!(count_diff(&a, &a.clone()).is_empty());
+        assert_eq!(count_diff(&a, &a.clone()), Vec::<usize>::new());
         assert_eq!(count_diff(&a, &[c(3, 5), None, c(7, 8)]), [2]);
         assert_eq!(count_diff(&a, &[c(3, 5), None, c(8, 7)]), [2]);
         let mut last = NetCount {
@@ -2080,7 +2120,10 @@ mod tests {
         };
         assert_eq!(count_diff(&a, &[Some(last), None, c(7, 7)]), [0]);
         last.last = true;
-        assert!(count_diff(&a, &[Some(last), None, c(7, 7)]).is_empty());
+        assert_eq!(
+            count_diff(&a, &[Some(last), None, c(7, 7)]),
+            Vec::<usize>::new()
+        );
         // a net that one replay simulates and the other does not
         assert_eq!(count_diff(&a, &[c(3, 5), c(0, 0), c(7, 7)]), [1]);
     }
@@ -2128,11 +2171,18 @@ mod tests {
                 Tag::D => "power_d_",
                 Tag::Replay => "power_replay_",
             };
-            assert_eq!(reports[idx - 1], format!("{want}{}", an[i].name), "{tag:?} {i}");
+            assert_eq!(
+                reports[idx - 1],
+                format!("{want}{}", an[i].name),
+                "{tag:?} {i}"
+            );
         }
         assert_eq!(reports.len(), order(2).len());
         // every replay report follows its power.replay step
-        let cmds: Vec<&str> = steps.iter().map(|s| s["command"].as_str().unwrap()).collect();
+        let cmds: Vec<&str> = steps
+            .iter()
+            .map(|s| s["command"].as_str().unwrap())
+            .collect();
         assert_eq!(cmds[6], "power.replay");
         assert_eq!(cmds[7], "power.report");
         assert!(step_index(Tag::A, 2, 2).is_err());

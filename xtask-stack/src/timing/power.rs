@@ -2701,7 +2701,10 @@ mod tests {
                 "a density that is no number",
             ),
             ("ACT n7 u/Q output 1e7\n", "too short"),
-            ("ALLERR u/Y can not read the pin\n", "a pin the dump cannot read"),
+            (
+                "ALLERR u/Y can not read the pin\n",
+                "a pin the dump cannot read",
+            ),
             (
                 "ACT n8 u/Q output 1e7 nan! propagated\n",
                 "a duty that is no number",

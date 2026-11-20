@@ -109,6 +109,10 @@ pub(super) fn module_group(name: &str) -> String {
 }
 
 /// The combinational driver of every net: the instance and its output pin.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the rows of the design and the pins of a cell are u32 and u16"
+)]
 pub(super) fn drivers(nl: &Netlist<'_>) -> Vec<Option<(u32, u16)>> {
     let mut seq = vec![false; nl.insts.len()];
     for &k in &nl.flops {
@@ -118,8 +122,8 @@ pub(super) fn drivers(nl: &Netlist<'_>) -> Vec<Option<(u32, u16)>> {
         seq[k as usize] = true;
     }
     let mut out: Vec<Option<(u32, u16)>> = vec![None; nl.nets.len()];
-    for k in 0..nl.insts.len() {
-        if seq[k] {
+    for (k, &is_seq) in seq.iter().enumerate() {
+        if is_seq {
             continue;
         }
         let m = nl.master(k);
@@ -139,6 +143,10 @@ pub(super) fn drivers(nl: &Netlist<'_>) -> Vec<Option<(u32, u16)>> {
 
 /// The probability and density of the output pin `driver` of a combinational cell, from the
 /// values `val` of the nets (by net position) that the cell reads.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "k is the cell, o its output pin, p and d the probabilities and densities of its inputs"
+)]
 pub(super) fn one_step(
     nl: &Netlist<'_>,
     val: &[Option<(f64, f64)>],
@@ -182,11 +190,7 @@ fn evaluate(table: &Table, p: &[f64], d: &[f64]) -> Step {
 const LOOK_BACK: usize = 4;
 
 /// The class of flop `k`: see [`FlopClass`]. `drivers` is [`drivers`].
-pub(super) fn flop_class(
-    nl: &Netlist<'_>,
-    k: usize,
-    drivers: &[Option<(u32, u16)>],
-) -> FlopClass {
+pub(super) fn flop_class(nl: &Netlist<'_>, k: usize, drivers: &[Option<(u32, u16)>]) -> FlopClass {
     if nl.inst_name(k).contains("register_file") {
         return FlopClass::RegisterFile;
     }
@@ -353,7 +357,10 @@ mod tests {
     #[test]
     fn module_groups_follow_the_path() {
         let g = |n: &str| module_group(n);
-        assert_eq!(g("i_ibex/i_ibex_top/u_ibex_core/ex_block_i/alu_i/n101"), "alu");
+        assert_eq!(
+            g("i_ibex/i_ibex_top/u_ibex_core/ex_block_i/alu_i/n101"),
+            "alu"
+        );
         assert_eq!(
             g("i_ibex/i_ibex_top/u_ibex_core/ex_block_i/gen_multdiv_fast.multdiv_i/n3"),
             "multdiv"

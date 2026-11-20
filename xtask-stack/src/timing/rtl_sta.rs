@@ -87,7 +87,9 @@ pub(super) fn parse_dump(text: &str) -> Dump {
                 out.unparsed.push(l.to_owned());
                 continue;
             }
-            ["ALL", net, _cell, pin, d, p, origin, rest @ ..] if rest.is_empty() || rest.len() == 2 => {
+            ["ALL", net, _cell, pin, d, p, origin, rest @ ..]
+                if rest.is_empty() || rest.len() == 2 =>
+            {
                 (*net, Some(*pin), *d, *p, *origin)
             }
             ["PORT", name, d, p, origin] => (*name, None, *d, *p, *origin),
@@ -156,7 +158,15 @@ pub(super) struct LogLines {
 const BLACK_BOX_OK: [&str; 3] = ["__fill_", "__tap", "__decap"];
 
 fn is_power_row(first: &str) -> bool {
-    ["Sequential", "Combinational", "Clock", "Macro", "Pad", "Total"].contains(&first)
+    [
+        "Sequential",
+        "Combinational",
+        "Clock",
+        "Macro",
+        "Pad",
+        "Total",
+    ]
+    .contains(&first)
 }
 
 /// Sorts every line of the output of a run of the reference tool into a class, so that no line is
@@ -204,18 +214,24 @@ pub(super) fn classify_log(text: &str) -> LogLines {
         }
         if t.is_empty() {
             bump(&mut out, "blank");
-        } else if t.starts_with("Warning") || t.starts_with("Error") || t.starts_with("[WARNING") || t.starts_with("[ERROR") {
+        } else if t.starts_with("Warning")
+            || t.starts_with("Error")
+            || t.starts_with("[WARNING")
+            || t.starts_with("[ERROR")
+        {
             let code: String = t.split(':').next().unwrap_or(t).trim().to_owned();
-            let e = out.diagnostics.entry(code.clone()).or_insert((0, t.to_owned()));
+            let e = out
+                .diagnostics
+                .entry(code.clone())
+                .or_insert((0, t.to_owned()));
             e.0 += 1;
             bump(&mut out, &code);
-            if code == "Warning 198" {
-                if let Some(m) = t
+            if code == "Warning 198"
+                && let Some(m) = t
                     .split_once("module ")
                     .and_then(|(_, r)| r.split_whitespace().next())
-                {
-                    *out.black_boxes.entry(m.to_owned()).or_default() += 1;
-                }
+            {
+                *out.black_boxes.entry(m.to_owned()).or_default() += 1;
             }
         } else if let ["Found", n, "unannotated", "drivers."] = w.as_slice() {
             let n: u64 = n.parse().unwrap_or(0);
@@ -242,9 +258,9 @@ pub(super) fn classify_log(text: &str) -> LogLines {
             bump(&mut out, "NONET output pin on no net");
         } else if w.first() == Some(&"ALLERR") {
             bump(&mut out, "ALLERR unreadable pin");
-        } else if w.first() == Some(&"Group") && w.contains(&"Internal") {
-            bump(&mut out, "power table header");
-        } else if w.last() == Some(&"(Watts)") && w.first() == Some(&"Power") {
+        } else if (w.first() == Some(&"Group") && w.contains(&"Internal"))
+            || (w.last() == Some(&"(Watts)") && w.first() == Some(&"Power"))
+        {
             bump(&mut out, "power table header");
         } else if t.chars().all(|c| c == '-') {
             bump(&mut out, "power table rule");
@@ -490,7 +506,16 @@ pub(super) fn run(
     Ok(out)
 }
 
+/// A count as `usize`, saturating.
+fn to_usize(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
 /// The failures of a read: every line that did not read or that no class has.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one list of the checks of a read, each a few lines"
+)]
 fn failures(a: &Analysis, tag: &str, r: &Read, pair: &Pairing) -> Vec<String> {
     let name = &a.name;
     let mut f = Vec::new();
@@ -515,7 +540,13 @@ fn failures(a: &Analysis, tag: &str, r: &Read, pair: &Pairing) -> Vec<String> {
         &mut f,
         "nets are named by two lines",
         r.dump.duplicates.len(),
-        &r.dump.duplicates.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+        &r.dump
+            .duplicates
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     add(
         &mut f,
@@ -531,15 +562,15 @@ fn failures(a: &Analysis, tag: &str, r: &Read, pair: &Pairing) -> Vec<String> {
     );
     for (code, (n, line)) in &r.lines.diagnostics {
         if code != "Warning 198" {
-            add(&mut f, &format!("lines of `{code}`"), *n as usize, line);
+            add(&mut f, &format!("lines of `{code}`"), to_usize(*n), line);
         }
     }
     for (m, n) in &r.lines.black_boxes {
         if !BLACK_BOX_OK.iter().any(|k| m.contains(k)) {
             add(
-        &mut f,
+                &mut f,
                 "black boxes of a library cell that is no filler, tap or decap cell",
-                *n as usize,
+                to_usize(*n),
                 m,
             );
         }
@@ -584,7 +615,13 @@ fn failures(a: &Analysis, tag: &str, r: &Read, pair: &Pairing) -> Vec<String> {
         &mut f,
         "dumped nets match no replay net by name or by driver pin and are no net of the replay's other classes",
         pair.unpaired.len(),
-        &pair.unpaired.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+        &pair
+            .unpaired
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     f
 }
@@ -853,7 +890,9 @@ fn render_read(
     let missing = count_by(cmp.missing.iter().map(String::as_str), &|x| {
         index.get(x).map_or("unknown".to_owned(), |&i| {
             let net = &a.nets[i];
-            bucket(net.role, net.depth).map_or("no row", |b| BUCKETS[b]).to_owned()
+            bucket(net.role, net.depth)
+                .map_or("no row", |b| BUCKETS[b])
+                .to_owned()
         })
     });
     render_counts(&mut s, "replay nets with no line, row", &missing);
@@ -980,7 +1019,12 @@ fn render_read(
     for (k, c) in &r.lines.counts {
         measured.insert(format!("count/{base}/lines/{k}"), *c as f64);
     }
-    put(measured, &format!("{base}/ports"), &nearest.buckets[0], false);
+    put(
+        measured,
+        &format!("{base}/ports"),
+        &nearest.buckets[0],
+        false,
+    );
     put(measured, &format!("{base}/all"), &nearest.all, true);
     put(measured, &format!("{base}/derived"), &nearest.derived, true);
     s
@@ -1095,7 +1139,9 @@ mod tests {
 
     #[test]
     fn a_line_of_no_known_shape_is_kept_and_named() {
-        let c = classify_log(&log("something new 12 x\nWarning 1560: odd\n [WARNING STA-1] w\n"));
+        let c = classify_log(&log(
+            "something new 12 x\nWarning 1560: odd\n [WARNING STA-1] w\n",
+        ));
         assert_eq!(c.unknown, ["something new 12 x"]);
         assert_eq!(c.diagnostics["Warning 1560"].0, 1);
         assert_eq!(c.diagnostics["[WARNING STA-1] w"].0, 1);
@@ -1104,7 +1150,7 @@ mod tests {
         let c = classify_log(text);
         assert_eq!(c.spef_count, Some(3));
         assert_eq!(c.spef_unannotated.len(), 2);
-        assert!(c.unknown.is_empty());
+        assert_eq!(c.unknown, Vec::<String>::new());
     }
 
     fn read_of(text: &str) -> Read {
@@ -1137,7 +1183,10 @@ mod tests {
         let base = failures(&a, "gate", &ok, &pairing);
         assert_eq!(base.len(), 2, "{base:?}");
         assert!(base[0].contains("ALLERR"));
-        assert!(base[1].contains("dumped nets match no replay net"), "{base:?}");
+        assert!(
+            base[1].contains("dumped nets match no replay net"),
+            "{base:?}"
+        );
         let clean = log("").replace("ALLERR u2/Y failed\n", "");
         let r = read_of(&clean);
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
@@ -1145,17 +1194,36 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:?}");
         let r = read_of(&clean.replace("Annotated 1 pin", "Annotated 2 pin"));
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
-        assert!(f.iter().any(|m| m.contains("`Annotated N pin activities` says 2")), "{f:?}");
+        assert!(
+            f.iter()
+                .any(|m| m.contains("`Annotated N pin activities` says 2")),
+            "{f:?}"
+        );
         let r = read_of(&clean.replace("Found 2 unannotated", "Found 3 unannotated"));
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
-        assert!(f.iter().any(|m| m.contains("`Found N unannotated drivers` says Some(3)")), "{f:?}");
+        assert!(
+            f.iter()
+                .any(|m| m.contains("`Found N unannotated drivers` says Some(3)")),
+            "{f:?}"
+        );
         let r = read_of(&format!("{clean}Warning 1560: other\nnew shape\n"));
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
-        assert!(f.iter().any(|m| m.contains("lines of `Warning 1560`")), "{f:?}");
-        assert!(f.iter().any(|m| m.contains("no known shape") && m.contains("new shape")), "{f:?}");
+        assert!(
+            f.iter().any(|m| m.contains("lines of `Warning 1560`")),
+            "{f:?}"
+        );
+        assert!(
+            f.iter()
+                .any(|m| m.contains("no known shape") && m.contains("new shape")),
+            "{f:?}"
+        );
         let r = read_of(&clean.replace("fill_2", "buf_2"));
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
-        assert!(f.iter().any(|m| m.contains("black boxes of a library cell")), "{f:?}");
+        assert!(
+            f.iter()
+                .any(|m| m.contains("black boxes of a library cell")),
+            "{f:?}"
+        );
         let r = read_of(&format!("{clean}ALL n1 cell u1/Y 1 0.5 vcd\n"));
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
         assert!(f.iter().any(|m| m.contains("named by two lines")), "{f:?}");
@@ -1165,6 +1233,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "a is the analysis, n and m nets, d the dump, p the pairing"
+    )]
     fn a_net_the_tool_names_differently_is_paired_by_its_driver_pin() {
         let mut a = an();
         // the replay names the net `outputs_o[7]`, driven by u/HI; the tool names it net10
@@ -1179,7 +1251,7 @@ mod tests {
         let p = pair(&a, &d);
         assert_eq!(p.by_pin, [("outputs_o[7]".to_owned(), "net10".to_owned())]);
         assert_eq!(p.cmp.est[0], Some((0.0, 1.0)));
-        assert!(p.cmp.missing.is_empty());
+        assert_eq!(p.cmp.missing, Vec::<String>::new());
         // net11 has no replay net by name or by pin: it is named and fails
         assert_eq!(p.unpaired, ["net11"]);
         // a net with no line by name and no matching pin is missing
@@ -1205,7 +1277,7 @@ mod tests {
             annotated_mismatch(&a, &p.cmp, &d, &p, &sel)
         };
         let (bad, one) = run("PORT p 2e8 0.5 vcd\n");
-        assert!(bad.is_empty() && one.is_empty());
+        assert_eq!((bad, one), (Vec::<String>::new(), Vec::<String>::new()));
         // 0.2 per ns is 2e8 per s; a density 1e-4 off (0.01 toggles), a duty 0.001 off, an origin
         // that is not vcd, no line, two toggles off
         for text in [
@@ -1221,7 +1293,7 @@ mod tests {
         }
         // within what the tool prints
         let (bad, one) = run("PORT p 2.000001e8 0.5004 vcd\n");
-        assert!(bad.is_empty() && one.is_empty());
+        assert_eq!((bad, one), (Vec::<String>::new(), Vec::<String>::new()));
         // one toggle off, either way, is its own class; with a wrong duty or origin it is bad
         for text in ["PORT p 1.9e8 0.5 vcd\n", "PORT p 2.1e8 0.5 vcd\n"] {
             let (bad, one) = run(text);
@@ -1243,10 +1315,14 @@ mod tests {
         assert_eq!(classify_log(text).counts["NONET output pin on no net"], 4);
         // the netlist has 3 such pins and the dump 2: the run fails
         a.unconnected_outputs = 3;
-        let r = read_of(&format!("{}NONET u1/Y\nNONET u2/Y\n", log("").replace("ALLERR u2/Y failed\n", "")));
+        let r = read_of(&format!(
+            "{}NONET u1/Y\nNONET u2/Y\n",
+            log("").replace("ALLERR u2/Y failed\n", "")
+        ));
         let f = failures(&a, "gate", &r, &pair(&a, &r.dump));
         assert!(
-            f.iter().any(|m| m.contains("2 output pins on no net in the dump, 3 in the netlist")),
+            f.iter()
+                .any(|m| m.contains("2 output pins on no net in the dump, 3 in the netlist")),
             "{f:?}"
         );
         a.unconnected_outputs = 2;
@@ -1265,7 +1341,12 @@ mod tests {
         // a first edge earlier than one period after 0 is an error, not an underflow
         a.first_edge = 5000;
         a.last_edge = 5000 + 13_000 * 9;
-        assert!(window(&a).unwrap_err().to_string().contains("before one period"));
+        assert!(
+            window(&a)
+                .unwrap_err()
+                .to_string()
+                .contains("before one period")
+        );
         a.first_edge = 123_500;
         a.cycles = 0;
         assert!(window(&a).is_err());
