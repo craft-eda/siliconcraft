@@ -11,6 +11,17 @@ use sc_replay::NetClass;
 
 use crate::common::{at, design, net, run, vcd};
 
+/// The counts of the cells are on by default: the replay of a design of a million cells with them
+/// fits the default memory and costs at most 3 times the nets alone at 8 threads (the design page
+/// has the measure).
+#[test]
+fn the_default_parameters_count_the_cells_within_the_default_memory() {
+    let p = sc_replay::Params::new("tb/dut", "clk");
+    assert!(p.counts);
+    assert_eq!(p.memory, 1 << 30);
+    assert_eq!(p.words, None);
+}
+
 const AND2: &str = "module top(input clk, input a, input b, output y);\n\
     sky130_fd_sc_hd__and2_1 u (.A(a), .B(b), .X(y));\nendmodule\n";
 

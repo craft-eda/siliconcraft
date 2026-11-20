@@ -318,6 +318,10 @@ fn every_class_of_part_that_is_not_counted_has_its_code_with_the_count_and_the_f
         vec![7],
         "u_reg, as a position of the instances"
     );
+    // The pin parts of the buffer and the inverter on the clock are no parts of them (their pulse
+    // parts are): four parts of the other kind, and none in the class `pin`.
+    assert_eq!(c.other_kind, 4);
+    assert_eq!(c.folds[sc_replay::plan::PartClass::Pin.index()].count, 0);
 }
 
 #[test]
