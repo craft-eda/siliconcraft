@@ -167,5 +167,7 @@ mod tests {
         assert_eq!(unpacked_name("u.id.state_q[3]"), None);
         assert_eq!(unpacked_name("u.a.b[0]"), None);
         assert_eq!(unpacked_name("clk"), None);
+        // A leaf that only starts with the name of its scope is no element of it.
+        assert_eq!(unpacked_name("u.id.imd_val_q.imd_val_q_d"), None);
     }
 }

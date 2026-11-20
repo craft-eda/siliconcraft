@@ -49,10 +49,29 @@ pub fn sky130() -> &'static LibSet {
 
 /// A snapshot of the Verilog `v` (top module `top`) on the sky130 library.
 pub fn design(v: &str) -> Snapshot {
+    design_on(v, sky130())
+}
+
+/// The sky130 library set with `edit` applied to its library (a cell with its function removed or
+/// rewritten).
+pub fn edited_lib(edit: impl FnOnce(&mut sc_db::library::Library)) -> LibSet {
+    let base = sky130();
+    let mut lib = (*base.libs[0].library).clone();
+    edit(&mut lib);
+    let loaded = LoadedLib {
+        path: "edited".to_owned(),
+        digest: [1; 32],
+        library: Arc::new(lib),
+    };
+    LibSet::from_libraries("tt", vec![loaded]).unwrap()
+}
+
+/// A snapshot of the Verilog `v` (top module `top`) on `libs`.
+pub fn design_on(v: &str, libs: &LibSet) -> Snapshot {
     let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "t.v").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
-    t.set_libs(sky130().clone()).unwrap();
+    t.set_libs(libs.clone()).unwrap();
     sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
     let _ = t.commit("t");
     db.snapshot()
@@ -74,7 +93,13 @@ pub fn vcd(signals: &[(&str, &[u8])]) -> String {
         writeln!(s, "#{}", 10 * k + 2).unwrap();
         for (i, (_, v)) in signals.iter().enumerate() {
             let id = char::from(34 + u8::try_from(i).unwrap());
-            writeln!(s, "{}{id}", v.get(k).copied().unwrap_or(0)).unwrap();
+            // 2 is an unknown value.
+            let c = match v.get(k).copied().unwrap_or(0) {
+                0 => '0',
+                2 => 'x',
+                _ => '1',
+            };
+            writeln!(s, "{c}{id}").unwrap();
         }
         writeln!(s, "#{}\n1!\n#{}\n0!", 10 * k + 5, 10 * k + 8).unwrap();
     }
