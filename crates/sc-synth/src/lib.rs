@@ -69,8 +69,8 @@ pub use map::{
     cut_aig, cut_dump, cut_matches, distinct, enumerate, enumerate_priced, enumerate_slot_nodes,
     enumerate_timed, enumerate_timed_slots, fs_of_ps, import, is_buffer, map_design,
     map_design_live, map_design_with, map_seq, map_seq_build, map_seq_cuts, map_seq_priced,
-    map_seq_within, next_names, no_buffer, reg_name, same_structure, scalar_ports, splice,
-    take_clock_gates, uninstantiated, write,
+    map_seq_within, next_names, no_buffer, same_structure, scalar_ports, splice, take_clock_gates,
+    uninstantiated, write,
 };
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,

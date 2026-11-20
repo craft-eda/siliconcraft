@@ -13,7 +13,7 @@
 //! - the constants as the constant nets of the module (`synth.insert_ties` follows).
 //!
 //! A flop, latch or clock gate instance is the element name with `_reg` put after it with its
-//! trailing selectors cut off, then the selectors again (see [`reg_name`]).
+//! trailing selectors cut off, then the selectors again (see [`sc_core::reg_name::make`]).
 //!
 //! Every literal that a pin reads is looked up in the nets the cover makes. A literal with no
 //! net is `SYN0501`: it means the demands given to the cover and the pins written differ.
@@ -88,8 +88,6 @@ impl NetlistStats {
             + self.tri_cells
     }
 }
-
-pub use sc_core::reg_name::make as reg_name;
 
 /// The pins of a tri-state cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1175,7 +1173,14 @@ impl Mw<'_> {
                 .ok()
                 .map(|i| cover.flop_qn[i]);
             let cell = twin.map_or(b.cell, |t| t.twin);
-            let inst = self.add_cell(txn, &reg_name(&name), false, cell, region, stats)?;
+            let inst = self.add_cell(
+                txn,
+                &sc_core::reg_name::make(&name),
+                false,
+                cell,
+                region,
+                stats,
+            )?;
             let master = self.libs.master(cell);
             let bound = self.libs.master(b.cell);
             let by_name = |idx: u16| -> Result<u16, Diagnostic> {
@@ -1341,7 +1346,7 @@ mod tests {
             ("a\\[3\\]", "a\\[3\\]_reg"),
             ("a\\[3]", "a\\[3]_reg"),
         ] {
-            assert_eq!(reg_name(from), to, "{from}");
+            assert_eq!(sc_core::reg_name::make(from), to, "{from}");
         }
     }
 

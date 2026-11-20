@@ -24,7 +24,7 @@ use sc_synth::codes::{
 };
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,
-    map_design, map_seq, map_seq_build, map_seq_priced, reg_name, take_clock_gates, write,
+    map_design, map_seq, map_seq_build, map_seq_priced, take_clock_gates, write,
 };
 
 use crate::common;
@@ -301,7 +301,7 @@ fn seq_instance_names() {
         ("a\\[3\\]", "a\\[3\\]_reg"),
         ("a\\[3]", "a\\[3]_reg"),
     ] {
-        assert_eq!(reg_name(from), to, "{from}");
+        assert_eq!(sc_core::reg_name::make(from), to, "{from}");
     }
     let (db, out) = mapped(&design());
     let snap = db.snapshot();

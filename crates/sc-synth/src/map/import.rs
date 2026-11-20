@@ -7,7 +7,7 @@
 //! `sc_check::check_comb`, paired by `sc_bit::name_key` ([`check_netlist`]). Sign-off is the
 //! external checker; this is a check of our own work.
 //!
-//! What an instance becomes follows the names of the writer (`netlist::reg_name`, `g<k>`,
+//! What an instance becomes follows the names of the writer (`sc_core::reg_name::make`, `g<k>`,
 //! `<port>_tri`):
 //!
 //! - a flop, latch or clock gate named `<element>_reg<selectors>` (a `_` more after `_reg` for a
@@ -3123,7 +3123,7 @@ pub(crate) fn compare_netlist(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::netlist::reg_name;
+    use sc_core::reg_name::make as reg_name;
 
     #[test]
     fn a_bad_partition_is_syn0535_and_not_a_counterexample_fault() {

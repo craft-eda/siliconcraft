@@ -25,9 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_bit::{BModuleId, BPortId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind};
 use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
+use sc_core::reg_name::make as reg_name;
 use sc_db::library::{FnVar, Function, PinDirection};
 use sc_db::{Design, LibSet, MasterRef, PortDir};
-use sc_synth::{SeqMap, reg_name};
+use sc_synth::SeqMap;
 
 type Res<T> = Result<T, String>;
 
