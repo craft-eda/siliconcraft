@@ -368,7 +368,6 @@ fn has_async(m: &Master) -> bool {
     m.seq
         .as_ref()
         .is_some_and(|s| s.clear.is_some() || s.preset.is_some())
-        && is_flop(m)
 }
 
 /// What the part `kind` of `m` reads, in no particular order.
@@ -970,4 +969,103 @@ pub fn pulses(
         }
     }
     tick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_core::id::LibCellId;
+    use sc_power::counted::{Var, cell_parts};
+
+    fn masters() -> Vec<(String, sc_db::library::Master)> {
+        let libs = crate::timing::design::sky130().unwrap();
+        (0..libs.cell_count())
+            .map(|i| {
+                let m = libs.master(LibCellId::new(i)).clone();
+                (m.name.clone(), m)
+            })
+            .collect()
+    }
+
+    /// The list of parts that the check makes from the Liberty groups equals the replay's for every
+    /// cell of the library: the kinds, the counts of each, and the parts that are skipped.
+    #[test]
+    fn the_check_lists_the_same_parts_as_the_replay_for_every_cell_of_the_library() {
+        let mut bad = Vec::new();
+        for (name, m) in masters() {
+            let mine = layout(&m);
+            let theirs = cell_parts(&m);
+            let same = mine.parts.len() == theirs.parts.len()
+                && mine
+                    .parts
+                    .iter()
+                    .zip(&theirs.parts)
+                    .all(|(a, b)| a.0 == b.kind && a.1 == b.items)
+                && mine.skipped.len() == theirs.skipped.len()
+                && mine.skipped.iter().zip(&theirs.skipped).all(|(a, b)| a.0 == b.0);
+            if !same {
+                bad.push(name);
+            }
+        }
+        assert!(bad.is_empty(), "{} cells differ: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+    }
+
+    /// A deterministic bit for (what, pin, cycle).
+    fn bit(seed: u64, what: u64, i: usize, t: usize) -> bool {
+        let mut z = seed
+            ^ what.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (i as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)
+            ^ (t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) & 8 != 0
+    }
+
+    /// The scalar count against the graph count on the same random values, for real cells: the two
+    /// implementations of the rules agree on every item of every part.
+    #[test]
+    fn the_scalar_count_equals_the_graph_count_on_random_values_for_real_cells() {
+        let n = 60;
+        let mut checked = 0usize;
+        for (name, m) in masters() {
+            let short = name.trim_start_matches("sky130_fd_sc_hd__");
+            if !["nand2_1", "nand3_1", "a21o_1", "a22oi_1", "mux2_1", "xor2_1", "xnor2_1", "or4_1", "maj3_1", "buf_1", "clkbuf_4", "inv_1", "clkinv_2", "dfxtp_1", "dfrtp_1", "dfxbp_1", "sdfxtp_1", "dfbbp_1", "dlclkp_1", "sdlclkp_1", "ha_1", "fa_1", "mux4_1", "a2111o_1"]
+                .contains(&short)
+            {
+                continue;
+            }
+            let cp = cell_parts(&m);
+            let l = layout(&m);
+            for seed in [1_u64, 2, 3] {
+                let pins: Vec<Option<Vec<bool>>> = (0..m.pins.len())
+                    .map(|i| Some((0..n).map(|t| bit(seed, 1, i, t)).collect()))
+                    .collect();
+                let ticks: Vec<Option<Vec<bool>>> = (0..m.pins.len())
+                    .map(|i| Some((0..n).map(|t| t > 0 && bit(seed, 2, i, t)).collect()))
+                    .collect();
+                let state: Vec<bool> = (0..n).map(|t| bit(seed, 3, 0, t)).collect();
+                let mut c = Cell {
+                    m: &m,
+                    pins,
+                    state: Some(state.clone()),
+                    ticks,
+                    n,
+                };
+                if gate_enable(&m).is_some() {
+                    c.state = c.gate_state();
+                }
+                let state = c.state.clone().unwrap();
+                for ((kind, items), part) in l.parts.iter().zip(&cp.parts) {
+                    let want = part.counts(n, |v, t| match v {
+                        Var::Pin(i) => c.pins[usize::from(i)].as_ref().unwrap()[t],
+                        Var::State => state[t],
+                        Var::Tick(i) => c.ticks[usize::from(i)].as_ref().unwrap()[t],
+                    });
+                    let got: Vec<u64> = items.iter().map(|&it| c.count(*kind, it)).collect();
+                    assert_eq!(got, want, "{name} seed {seed} part {kind:?}");
+                    checked += got.len();
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+    }
 }
