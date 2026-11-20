@@ -47,6 +47,7 @@ default-members = [
   "crates/sc-route",
   "crates/sc-saif",
   "crates/sc-sat",
+  "crates/sc-sim",
   "crates/sc-slang",
   "crates/sc-spef",
   "crates/sc-steiner",

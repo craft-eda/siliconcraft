@@ -1,0 +1,124 @@
+//! Hand cases: each primitive, the indexing of a truth table, one level after the other.
+
+use sc_sim::{BuildError, Builder, Edge, MAX_TABLE_INPUTS, Values};
+
+use crate::common::{Spec, build, check_lanes, run};
+
+#[test]
+fn each_primitive_with_each_complement_matches_direct_evaluation() {
+    for (ia, ib, ic) in (0..8).map(|m| (m & 1 == 1, m & 2 == 2, m & 4 == 4)) {
+        let specs = vec![
+            Spec::Input,
+            Spec::Input,
+            Spec::Input,
+            Spec::And((0, ia), (1, ib)),
+            Spec::Xor((0, ia), (1, ib)),
+            Spec::Mux((0, ic), (1, ia), (2, ib)),
+            Spec::Zero,
+        ];
+        let (g, ids, vals, rows) = run(&specs, 2, 5);
+        check_lanes(&specs, &g, &ids, &vals, &rows);
+    }
+}
+
+#[test]
+fn a_truth_table_is_indexed_by_input_i_at_bit_i_of_the_minterm() {
+    // Lane m of the inputs holds minterm m (input i is bit i of m), so lane m of the output
+    // must be bit m of the table.
+    for k in 0..=MAX_TABLE_INPUTS {
+        let tt: u64 = 0xA5C3_9E71_0F2D_B684 ^ (k as u64 * 0x1111_1111_1111_1111);
+        let mut specs: Vec<Spec> = (0..k).map(|_| Spec::Input).collect();
+        specs.push(Spec::Table(tt, (0..k).map(|i| (i, false)).collect()));
+        let (g, ids) = build(&specs);
+        let mut vals = Values::new(&g, 1).unwrap();
+        for i in 0..k {
+            let mut row = 0u64;
+            for m in 0..64usize {
+                row |= u64::from(m >> i & 1 == 1) << m;
+            }
+            vals.row_mut(g.slot(ids[i]))[0] = row;
+        }
+        g.evaluate(&mut vals);
+        let out = vals.row(g.slot(ids[k]))[0];
+        let mask = if k == 6 { u64::MAX } else { (1u64 << (1 << k)) - 1 };
+        for m in 0..(1usize << k) {
+            assert_eq!(out >> m & 1, tt >> m & 1, "k {k} minterm {m}");
+        }
+        // Lanes above the 2^k minterms repeat them: the high inputs are 0 there.
+        assert_eq!(out & mask, tt & mask, "k {k}");
+    }
+}
+
+#[test]
+fn a_table_of_two_inputs_is_not_symmetric() {
+    // 0b0100: output 1 only for input 1 = 1 and input 0 = 0 (minterm 2).
+    let specs = vec![
+        Spec::Input,
+        Spec::Input,
+        Spec::Table(0b0100, vec![(0, false), (1, false)]),
+    ];
+    let (g, ids) = build(&specs);
+    let mut vals = Values::new(&g, 1).unwrap();
+    vals.row_mut(g.slot(ids[0]))[0] = 0b1010;
+    vals.row_mut(g.slot(ids[1]))[0] = 0b1100;
+    g.evaluate(&mut vals);
+    assert_eq!(vals.row(g.slot(ids[2]))[0] & 0xF, 0b0100);
+}
+
+#[test]
+fn a_node_reads_the_level_before_it_and_the_levels_come_in_order() {
+    // A chain: each level reads the one before. Evaluated out of order the end is wrong.
+    let mut specs = vec![Spec::Input];
+    for i in 0..40 {
+        specs.push(Spec::Xor((i, i % 3 == 0), (0, false)));
+    }
+    let (g, ids, vals, rows) = run(&specs, 3, 9);
+    assert_eq!(g.depth(), 41);
+    check_lanes(&specs, &g, &ids, &vals, &rows);
+}
+
+#[test]
+fn nodes_added_in_a_scrambled_depth_order_get_levels_by_their_fanins() {
+    // Deep nodes are added before shallow ones that do not depend on them.
+    let specs = vec![
+        Spec::Input,
+        Spec::And((0, false), (0, true)),
+        Spec::Xor((1, false), (0, false)),
+        Spec::Xor((2, false), (0, true)),
+        Spec::Xor((0, false), (0, true)),
+        Spec::And((3, false), (4, false)),
+    ];
+    let (g, ids, vals, rows) = run(&specs, 1, 3);
+    assert_eq!(g.depth(), 5);
+    assert_eq!(g.width(1), 2);
+    check_lanes(&specs, &g, &ids, &vals, &rows);
+}
+
+#[test]
+fn refusals() {
+    let mut b = Builder::new();
+    let a = b.input().unwrap();
+    let e = Edge::new(a, false);
+    assert_eq!(
+        b.table(0, &[e; 7]),
+        Err(BuildError::TooManyInputs(7)),
+        "a table has at most 6 inputs"
+    );
+    let mut other = Builder::new();
+    other.input().unwrap();
+    let c = other.and(e, e).unwrap();
+    let missing = Edge::new(c, false);
+    assert_eq!(b.and(e, missing), Err(BuildError::UnknownFanin(c)));
+    let g = Builder::new().build();
+    assert!(g.is_empty());
+    assert!(Values::new(&b.build(), 0).is_none());
+}
+
+#[test]
+fn the_edge_keeps_node_and_complement() {
+    let mut b = Builder::new();
+    let a = b.input().unwrap();
+    let e = Edge::new(a, true);
+    assert_eq!((e.id(), e.inv()), (a, true));
+    assert!(!Edge::new(a, false).inv());
+}

@@ -25,6 +25,7 @@
 "sc-rcx-rules" = 1
 "sc-wave" = 1
 "sc-kernel" = 2
+"sc-sim" = 2
 "sc-io" = 2
 "sc-worker" = 2
 "sc-slang" = 2
@@ -88,6 +89,7 @@
 "sc-slang" = ["sc-worker"]
 "sc-libbuild" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]
+"sc-sim" = ["sc-kernel"]
 "sc-ctree" = ["sc-kernel"]
 "sc-buffer" = ["sc-steiner"]
 "sc-equiv" = [
