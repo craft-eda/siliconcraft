@@ -4,8 +4,13 @@
 //! `SC_REPLAY_TRACE` is `.../rtl-trace/loop_mem/trace.fst`; `SC_REPLAY_THREADS` is the thread
 //! count, 8 by default, and `SC_REPLAY_WORDS` the words per net, the default of the replay
 //! otherwise). Run alone, it prints wall time, CPU time, efficiency, the share of the time with at
-//! most one thread busy, peak memory and the load average:
+//! most one thread busy, peak memory and the load average, for each phase (the netlist, the trace,
+//! the pairing, the plan, and the whole replay, of which the sampling and the evaluation are what
+//! the phases before it do not take):
 //! `cargo nextest run --release -p sc-replay --run-ignored only --no-capture measure_replay`.
+//! `measure_replay_generated` does the same on a generated netlist of `SC_REPLAY_CELLS` cells
+//! (default 1000000) on `SC_REPLAY_INPUTS` inputs (default 1000) over `SC_REPLAY_CYCLES` cycles
+//! (default 4096).
 #![allow(
     clippy::unwrap_used,
     clippy::disallowed_methods,
@@ -120,15 +125,76 @@ fn load() -> String {
         .join(" ")
 }
 
+
+/// Runs `f` on `threads` threads and prints the phase: wall time, CPU time, efficiency, the
+/// share of the time with at most one thread busy, the peak RSS so far and the load.
+fn phase<T: Send>(name: &str, threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    let (cpu0, _) = usage();
+    let load0 = load();
+    let sampler = Sampler::start();
+    let start = std::time::Instant::now();
+    let r = run_at(threads, f).unwrap();
+    let wall = start.elapsed().as_secs_f64();
+    let one_busy = sampler.finish();
+    let (cpu1, hwm) = usage();
+    let cpu = cpu1 - cpu0;
+    println!(
+        "PHASE {name:<8} threads {threads:>2}: wall {wall:>8.3} s, cpu {cpu:>8.3} s, efficiency {:.2}, \
+         one thread busy {:>3.0} percent, peak RSS {hwm:.0} MiB, load before {load0}",
+        cpu / (wall * threads as f64),
+        100.0 * one_busy
+    );
+    r
+}
+
+/// The phases of one replay at `threads` threads, then the whole replay.
+fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads: usize) {
+    let nl = phase("netlist", threads, || sc_replay::Netlist::new(&snap.design).unwrap());
+    let trace = phase("trace", threads, || sc_replay::read_trace(wave, scope).unwrap());
+    let mut m = phase("pairing", threads, || {
+        sc_replay::map_names(&nl.flop_names(), &nl.other_seq(), &nl.port_names(), &trace.bits)
+    });
+    let toggles = phase("toggles", threads, || {
+        sc_replay::bit_toggles(wave, &trace.bits, &m.pending, None, None).unwrap()
+    });
+    m.split_unpaired(&trace.bits, &toggles);
+    let to_u32 = |v: usize| u32::try_from(v).unwrap();
+    let matches = sc_replay::plan::Matches {
+        flops: m.pairs.iter().map(|&(f, b)| (to_u32(f), to_u32(b))).collect(),
+        ports: m.port_pairs.iter().map(|&(f, b)| (to_u32(f), to_u32(b))).collect(),
+    };
+    let plan = phase("plan", threads, || sc_replay::Plan::new(&nl, clock, &matches).unwrap());
+    let words: Option<usize> = std::env::var("SC_REPLAY_WORDS")
+        .ok()
+        .map(|v| v.parse().unwrap());
+    let mut p = Params::new(scope, clock);
+    p.words = words;
+    let r = phase("replay", threads, || replay(&nl, wave, &p).unwrap());
+    println!(
+        "RESULT threads {threads}: nets {}, nodes {}, levels {}, cycles {}, words {}, bound {} MiB, simulated {:.3}",
+        nl.nets.len(),
+        plan.graph.len(),
+        plan.graph.depth(),
+        r.cycles,
+        r.words,
+        r.bound >> 20,
+        r.simulated_share()
+    );
+}
+
+fn threads_list() -> Vec<usize> {
+    std::env::var("SC_REPLAY_THREADS")
+        .unwrap_or_else(|_| "1,8,28".to_owned())
+        .split(',')
+        .map(|v| v.parse().unwrap())
+        .collect()
+}
+
 #[test]
 #[ignore = "needs the netlist and the trace of the rtl trace step"]
 fn measure_replay_ibex() {
     let netlist = std::env::var("SC_REPLAY_NETLIST").expect("SC_REPLAY_NETLIST");
     let trace = std::env::var("SC_REPLAY_TRACE").expect("SC_REPLAY_TRACE");
-    let threads: usize = std::env::var("SC_REPLAY_THREADS").map_or(8, |v| v.parse().unwrap());
-    let words: Option<usize> = std::env::var("SC_REPLAY_WORDS")
-        .ok()
-        .map(|v| v.parse().unwrap());
     let text = std::fs::read(&netlist).unwrap();
     let (parsed, _) = sc_verilog::read::read(&text, "netlist.v").unwrap();
     let mut db = Db::new();
@@ -138,27 +204,83 @@ fn measure_replay_ibex() {
     let _ = t.commit("t");
     let snap = db.snapshot();
     let wave = Wave::open(&trace).unwrap();
-    let mut p = Params::new("ibex_tb/dut", "clk_i");
-    p.words = words;
-    for round in 0..3 {
-        let (cpu0, _) = usage();
-        let load0 = load();
-        let sampler = Sampler::start();
-        let start = std::time::Instant::now();
-        let r = run_at(threads, || { let nl = sc_replay::Netlist::new(&snap.design).unwrap(); replay(&nl, &wave, &p).unwrap() }).unwrap();
-        let wall = start.elapsed().as_secs_f64();
-        let one_busy = sampler.finish();
-        let (cpu1, hwm) = usage();
-        let cpu = cpu1 - cpu0;
-        println!(
-            "replay threads {threads} round {round}: wall {wall:.3} s, cpu {cpu:.3} s, \
-             efficiency {:.2}, at most one thread busy {:.0} percent of the time, peak RSS \
-             {hwm:.0} MiB, cycles {}, words {}, nodes {}, load before {load0}",
-            cpu / (wall * threads as f64),
-            100.0 * one_busy,
-            r.cycles,
-            r.words,
-            r.plan.graph.len()
-        );
+    for threads in threads_list() {
+        for _ in 0..2 {
+            phases(&snap, &wave, "ibex_tb/dut", "clk_i", threads);
+        }
+    }
+}
+
+/// A generated netlist: `inputs` inputs, `cells` cells of two inputs each reading recent nets,
+/// and a VCD of `cycles` cycles of random inputs.
+#[test]
+#[ignore = "a measurement of a large generated design"]
+fn measure_replay_generated() {
+    use std::fmt::Write as _;
+    let env = |k: &str, d: usize| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+    let (cells, inputs, cycles) = (
+        env("SC_REPLAY_CELLS", 1_000_000),
+        env("SC_REPLAY_INPUTS", 1000),
+        env("SC_REPLAY_CYCLES", 4096),
+    );
+    let mut x = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut v = String::with_capacity(cells * 70);
+    v.push_str("module top(input clk");
+    for i in 0..inputs {
+        write!(v, ", input i{i}").unwrap();
+    }
+    v.push_str(");\n");
+    for k in 0..cells {
+        writeln!(v, "wire w{k};").unwrap();
+    }
+    let name = |n: usize| if n < inputs { format!("i{n}") } else { format!("w{}", n - inputs) };
+    let kinds = ["and2_1", "or2_1", "xor2_1", "nand2_1"];
+    for k in 0..cells {
+        let avail = inputs + k;
+        let pick = |r: &mut dyn FnMut() -> u64| {
+            if r() % 4 == 0 {
+                (r() % avail as u64) as usize
+            } else {
+                avail - 1 - (r() % avail.min(2000) as u64) as usize
+            }
+        };
+        let (a, b) = (pick(&mut next), pick(&mut next));
+        let kind = kinds[(next() % 4) as usize];
+        let out = if kind == "nand2_1" { "Y" } else { "X" };
+        writeln!(v, "sky130_fd_sc_hd__{kind} c{k} (.A({}), .B({}), .{out}(w{k}));", name(a), name(b)).unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (parsed, _) = sc_verilog::read::read(v.as_bytes(), "gen.v").unwrap();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(common::sky130().clone()).unwrap();
+    sc_io::verilog::load(&[parsed], Some("top"), &mut t).unwrap();
+    let _ = t.commit("t");
+    let snap = db.snapshot();
+    let mut s = String::from("$timescale 1ns $end\n$scope module tb $end\n$scope module dut $end\n$var wire 1 c clk $end\n");
+    for i in 0..inputs {
+        writeln!(s, "$var wire 1 s{i} i{i} $end").unwrap();
+    }
+    s.push_str("$upscope $end\n$upscope $end\n$enddefinitions $end\n#0\n0c\n");
+    for k in 0..cycles {
+        writeln!(s, "#{}", 10 * k + 2).unwrap();
+        for i in 0..inputs {
+            if k == 0 || next() % 4 == 0 {
+                writeln!(s, "{}s{i}", next() % 2).unwrap();
+            }
+        }
+        writeln!(s, "#{}\n1c\n#{}\n0c", 10 * k + 5, 10 * k + 8).unwrap();
+    }
+    writeln!(s, "#{}", 10 * cycles + 9).unwrap();
+    let wave = Wave::from_vcd_bytes(s.as_bytes()).unwrap();
+    drop(s);
+    for threads in threads_list() {
+        phases(&snap, &wave, "tb/dut", "clk", threads);
     }
 }
