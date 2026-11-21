@@ -151,6 +151,13 @@ fn notes(pass: &ClockGatePass<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
+fn note_of_notes(all: &[(String, String)], code: &str) -> Vec<String> {
+    all.iter()
+        .filter(|(c, _)| c == code)
+        .map(|(_, m)| m.clone())
+        .collect()
+}
+
 fn note_of(pass: &ClockGatePass<'_>, code: &str) -> Vec<String> {
     notes(pass)
         .into_iter()
@@ -538,6 +545,13 @@ fn the_result_is_the_same_at_any_thread_count() {
     let first = one(1);
     assert_eq!(first.1.gates, 300);
     assert_eq!(first.1.gated_bits, 9000);
+    // More than five names end in `, ...`.
+    assert_eq!(
+        note_of_notes(&first.2, "SYN1201"),
+        [
+            "module top: 9000 register bits share 300 new clock gates by their enable (r0_0, r0_1, r0_2, r0_3, r0_4, ...)"
+        ]
+    );
     for threads in [2, 8] {
         let again = one(threads);
         assert!(first.0.content_eq(&again.0), "{threads} threads");
@@ -562,4 +576,148 @@ fn the_take_notes_come_from_the_pass() {
         ]
     );
     assert_eq!(pass.report.rtl_gates_taken, 0);
+}
+
+/// The gate of a reset `r` that acts as `ctl` while the enable is `e`: the gate enable must be
+/// `e | r` for every control that does not imply `e`.
+fn reset_gate(make: impl FnOnce(&mut BitIr, BModuleId, Lit, Lit) -> Lit) {
+    let mut d = fx();
+    let (clk, e, r, m) = (d.clk, d.e, d.r, d.m);
+    let ctl = make(&mut d.ir, m, r, e);
+    for i in 0..3 {
+        d.flop_with(
+            &format!("s[{i}]"),
+            clk,
+            Some(e),
+            Some((ctl, SetReset::Reset)),
+        );
+    }
+    let (s, pass) = run(d.ir, 3);
+    let ors = pass
+        .record()
+        .lock()
+        .unwrap()
+        .ops
+        .iter()
+        .filter(|o| matches!(o, sc_synth::GateOp::Or { .. }))
+        .count();
+    assert_eq!(ors, 1);
+    let en = gates(&s.ir, m)[0].1.en.unwrap();
+    assert!(en.is_compl());
+    assert_eq!(s.ir.node_kind(en.node()), NodeKind::And);
+    let mut fanins = s.ir.fanins(en.node());
+    fanins.sort();
+    let mut want = [e.not(), ctl.not()];
+    want.sort();
+    assert_eq!(fanins, want);
+}
+
+#[test]
+fn a_reset_with_the_complement_of_the_enable_is_ored() {
+    reset_gate(|ir, m, r, e| ir.and(m, r, e.not(), None).unwrap());
+}
+
+#[test]
+fn a_complemented_and_reset_is_ored() {
+    reset_gate(|ir, m, r, e| ir.and(m, r, e, None).unwrap().not());
+}
+
+fn cell_chain(cells: &[(&str, &str, &str)], flops: u32) -> (Fx, Lit) {
+    let mut d = fx();
+    let (m, e) = (d.m, d.e);
+    let mut at = d.clk;
+    for (i, (name, a, y)) in cells.iter().enumerate() {
+        let c = cell(name);
+        let (_, outs) =
+            d.ir.fixed_cell(
+                m,
+                c,
+                &format!("u{i}"),
+                &[(pin_index(c, a), at)],
+                &[pin_index(c, y)],
+                None,
+            )
+            .unwrap();
+        at = outs[0];
+    }
+    d.bus("b", flops, at, Some(e));
+    (d, at)
+}
+
+#[test]
+fn a_clock_through_a_buffer_is_traced() {
+    let (d, buffered) = cell_chain(&[("buf_1", "A", "X")], 3);
+    let m = d.m;
+    let (s, pass) = run(d.ir, 3);
+    assert_eq!(pass.report.gates, 1);
+    assert_eq!(gates(&s.ir, m)[0].1.clk, Some(buffered));
+}
+
+#[test]
+fn a_clock_through_an_inverter_is_a_falling_edge() {
+    let (d, _) = cell_chain(&[("inv_1", "A", "Y")], 1);
+    let (_, pass) = run(d.ir, 1);
+    assert_eq!(pass.report.gates, 0);
+    assert_eq!(
+        note_of(&pass, "SYN1207"),
+        [
+            "module top: 1 register bits are on a falling or inverted clock, and the pass gates rising-edge flops only (b[0])"
+        ]
+    );
+}
+
+#[test]
+fn two_inverters_are_the_rising_edge_again() {
+    let (d, twice) = cell_chain(&[("inv_1", "A", "Y"), ("inv_1", "A", "Y")], 3);
+    let m = d.m;
+    let (s, pass) = run(d.ir, 3);
+    assert_eq!(pass.report.gates, 1);
+    assert_eq!(gates(&s.ir, m)[0].1.clk, Some(twice));
+}
+
+#[test]
+fn a_complemented_inverter_output_is_the_rising_edge() {
+    let mut d = fx();
+    let (m, e, clk) = (d.m, d.e, d.clk);
+    let c = cell("inv_1");
+    let (_, outs) =
+        d.ir.fixed_cell(
+            m,
+            c,
+            "u0",
+            &[(pin_index(c, "A"), clk)],
+            &[pin_index(c, "Y")],
+            None,
+        )
+        .unwrap();
+    d.bus("b", 3, outs[0].not(), Some(e));
+    let (s, pass) = run(d.ir, 3);
+    assert_eq!(pass.report.gates, 1);
+    assert_eq!(gates(&s.ir, m)[0].1.clk, Some(outs[0].not()));
+}
+
+#[test]
+fn a_group_that_spans_a_segment_boundary_stays_one_group() {
+    let build = || {
+        let mut d = fx();
+        let (clk, e, f) = (d.clk, d.e, d.f);
+        d.bus("big", 5000, clk, Some(e));
+        d.bus("small", 10, clk, Some(f));
+        d.ir
+    };
+    let one = |threads: usize| {
+        let ir = build();
+        sc_kernel::pool(threads).unwrap().install(|| {
+            let (s, pass) = run(ir, 1);
+            (s.ir, pass.report.clone())
+        })
+    };
+    let first = one(1);
+    assert_eq!(first.1.gates, 2);
+    assert_eq!(first.1.gated_bits, 5010);
+    for threads in [2, 8] {
+        let again = one(threads);
+        assert!(first.0.content_eq(&again.0), "{threads} threads");
+        assert_eq!(first.1, again.1, "{threads} threads");
+    }
 }

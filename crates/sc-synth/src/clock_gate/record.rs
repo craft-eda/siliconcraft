@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, SeqId};
 
-use crate::map::gates::{Taken, apply_takes};
+use crate::codes::SYN1216;
+
+use crate::map::gates::{TakenGate, apply_takes};
 
 /// The record the refinement reads, filled by the pass.
 pub type SharedRecord = Arc<Mutex<GateRecord>>;
@@ -18,7 +20,7 @@ pub type SharedRecord = Arc<Mutex<GateRecord>>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GateRecord {
     /// The latches in clock-gate form that became clock gates before the grouping.
-    pub takes: Vec<Taken>,
+    pub takes: Vec<TakenGate>,
     /// The edits, in the order they are applied.
     pub ops: Vec<GateOp>,
     /// The equalities and implications the edits rest on.
@@ -110,7 +112,7 @@ pub struct Relation {
 /// one `set_dff_controls` with every move). The refinement builds with it.
 ///
 /// # Errors
-/// The errors of the Bit IR edits, and `BIT0101` for an op that names a gate or an OR that the
+/// The errors of the Bit IR edits, and `SYN1216` for an op that names a gate or an OR that the
 /// record does not make.
 #[allow(
     dead_code,
@@ -122,7 +124,7 @@ pub(crate) fn apply_record(ir: &mut BitIr, record: &GateRecord) -> Result<(), Di
 }
 
 fn bad(what: String) -> Diagnostic {
-    Diagnostic::new(sc_bit::codes::BIT0101, what)
+    Diagnostic::new(SYN1216, what)
 }
 
 /// Applies `ops`: the OR and gate nodes are made one by one (one node per group: the serial part
@@ -166,4 +168,58 @@ pub(crate) fn apply_ops(ir: &mut BitIr, ops: &[GateOp]) -> Result<(), Diagnostic
         }
     }
     ir.set_dff_controls(&moves)
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_bit::DffSpec;
+
+    use super::*;
+
+    fn flop() -> (BitIr, BModuleId, SeqId, Lit) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let spec = DffSpec {
+            clk,
+            d: clk,
+            en: None,
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (seq, _) = ir.dff(m, spec, "q", None).unwrap();
+        (ir, m, seq, clk)
+    }
+
+    #[test]
+    fn a_move_behind_a_gate_that_is_not_made_is_syn1216() {
+        let (mut ir, _, seq, _) = flop();
+        let ops = [GateOp::Move {
+            seq,
+            gate: 0,
+            keep_en: false,
+            why: Why::Literal,
+        }];
+        let e = apply_ops(&mut ir, &ops).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1216");
+        assert_eq!(
+            e.message,
+            format!("{seq} moves behind gate 0, which is not made")
+        );
+    }
+
+    #[test]
+    fn a_gate_that_reads_an_or_that_is_not_made_is_syn1216() {
+        let (mut ir, m, seq, clk) = flop();
+        let ops = [GateOp::Gate {
+            m,
+            clk,
+            en: GateEn::Or(0),
+            name: "g".to_owned(),
+            origin_of: ir.seq_info(seq).node,
+        }];
+        let e = apply_ops(&mut ir, &ops).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1216");
+        assert_eq!(e.message, "the gate g reads OR 0, which is not made");
+    }
 }

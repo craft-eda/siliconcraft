@@ -10,23 +10,35 @@
 //! 1. Without a usable latch-based rising-edge clock-gate cell in the libraries every register
 //!    bit is in the class `NoLibraryGate` and the design is not touched.
 //! 2. Latches in clock-gate form become clock gates ([`take_clock_gates_with`]), so the
-//!    registers behind an RTL gate trace to a module input through it.
-//! 3. Every flop and latch bit of every module is looked at (`key::look`): chunks of
-//!    `CHUNK` registers run in parallel; the result of a chunk depends on the IR only.
-//! 4. Per module the keyed flops are sorted by `(key, register node)`, a total order, and cut
-//!    into groups. A group of at least `min_width` bits gets a gate; the others are counted.
-//! 5. The edits are made by `record::apply_ops`: one OR node for a group whose synchronous
+//!    registers behind an RTL gate trace to a module input through it. This call is the
+//!    existing take of the map and keeps its own cost (a pass over the latches and their
+//!    readers).
+//! 3. The sequential elements of the design are listed by row (`BitIr::seq_count`, not by a walk
+//!    of every node) in chunks of `CHUNK` rows that run in parallel. A chunk looks at each flop
+//!    and latch (`key::look`), counts the classes of the bits that stay as they are, and returns
+//!    the keyed flops and the element names that may clash with a gate name.
+//! 4. The counts are added in chunk order; the keyed flops are sorted by `(module, key, node)`,
+//!    a total order, with the kernel's parallel sort.
+//! 5. The sorted flops are cut into segments of about `CHUNK` entries with the cuts moved to
+//!    the next change of `(module, key)`, so no group is split. Segments run in parallel: a
+//!    group of at least `min_width` bits is a gate, the others are counted as `BelowWidth`.
+//! 6. The gates are numbered in module order by one walk over the gated groups, which gives
+//!    each its name and its record entries (the join of the segments).
+//! 7. The edits are made by `record::apply_ops`: one OR node for a group whose synchronous
 //!    control wins over its enable, one gate node per group, and one `set_dff_controls` for
 //!    every moved flop.
 //!
-//! Serial parts: the sort of keyed flops per module is the kernel's parallel sort; the creation
-//! of the gate and OR nodes and the one write of the moved flops are serial because the Bit IR
-//! is one arena whose node IDs follow creation order. That part is edit-sized: one node per
-//! group and one write per moved register, so it does not grow with the design but with the
-//! work the pass does.
+//! Serial parts, all in proportion to the work the pass does and not to the design: the walk of
+//! step 6 (one step per gated group, one record entry per moved flop), the concatenation of the
+//! chunk results (a copy of the keyed flops), the sums of steps 4 and 5 (one step per chunk) and
+//! the node creation and the one write of the moved flops in step 7, which are serial because
+//! the Bit IR is one arena whose node IDs follow creation order.
 //!
-//! Memory: the chunks hold `CHUNK` found registers each, so threads times `CHUNK` entries at
-//! once, plus one entry per keyed flop of the module that is being grouped.
+//! Memory: one chunk in flight per thread holds at most `CHUNK` rows of work; every chunk keeps
+//! its keyed flops (one entry of 40 bytes for each flop with a traced clock and an enable that
+//! is not constant) until the sort, so the bound is threads times `CHUNK` rows plus one entry
+//! per such flop of the design, plus the record (one entry per moved flop). Nothing is sized by
+//! the node count of the design.
 
 mod key;
 mod record;
@@ -47,7 +59,7 @@ use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
 use crate::runner::Pass;
 use crate::sweep::BitSubject;
-use key::{Found, Key, Outcome};
+use key::{Key, Outcome, Trace};
 
 /// The registers of one chunk of the parallel look.
 const CHUNK: usize = 4096;
@@ -150,15 +162,26 @@ impl Firsts {
     }
 }
 
-/// The class counts of one module while they are built.
+/// The class counts while they are built, by module (its ID) and class.
 #[derive(Default)]
-struct Counts(BTreeMap<GateClass, (u64, Firsts)>);
+struct Counts(BTreeMap<(u32, GateClass), (u64, Firsts)>);
 
 impl Counts {
-    fn add(&mut self, c: GateClass, n: NodeId, s: SeqId) {
-        let e = self.0.entry(c).or_default();
-        e.0 += 1;
-        e.1.add(n, s);
+    fn add(&mut self, module: u32, class: GateClass, node: NodeId, seq: SeqId) {
+        let entry = self.0.entry((module, class)).or_default();
+        entry.0 += 1;
+        entry.1.add(node, seq);
+    }
+
+    /// Adds the counts of `other`.
+    fn merge(&mut self, other: Counts) {
+        for (k, (bits, firsts)) in other.0 {
+            let e = self.0.entry(k).or_default();
+            e.0 += bits;
+            for (n, s) in firsts.0 {
+                e.1.add(n, s);
+            }
+        }
     }
 }
 
@@ -286,27 +309,24 @@ impl<'a> ClockGatePass<'a> {
         )
     }
 
-    fn finish_classes(&mut self, ir: &sc_bit::BitIr, per_module: Vec<(BModuleId, Counts, u32)>) {
-        for (m, counts, gates) in per_module {
-            if counts.0.is_empty() {
-                continue;
+    fn finish_classes(&mut self, ir: &sc_bit::BitIr, counts: Counts, gates: &BTreeMap<u32, u32>) {
+        let mut at: Option<u32> = None;
+        for ((m, class), (bits, firsts)) in counts.0 {
+            if at != Some(m) {
+                at = Some(m);
+                let module = ir.module_name(BModuleId::new(m)).to_owned();
+                self.report.classes.push((module, BTreeMap::new()));
+                self.gates_by_module
+                    .push(gates.get(&m).copied().unwrap_or(0));
             }
-            let classes = counts
+            let first = firsts
                 .0
-                .into_iter()
-                .map(|(c, (bits, firsts))| {
-                    let first = firsts
-                        .0
-                        .iter()
-                        .map(|&(_, s)| ir.str(ir.seq_name(s)).to_owned())
-                        .collect();
-                    (c, ClassCount { bits, first })
-                })
+                .iter()
+                .map(|&(_, s)| ir.str(ir.seq_name(s)).to_owned())
                 .collect();
-            self.report
-                .classes
-                .push((ir.module_name(m).to_owned(), classes));
-            self.gates_by_module.push(gates);
+            if let Some((_, classes)) = self.report.classes.last_mut() {
+                classes.insert(class, ClassCount { bits, first });
+            }
         }
     }
 }
@@ -325,6 +345,103 @@ impl Pass<BitSubject> for ClockGatePass<'_> {
         *self.record.lock().unwrap_or_else(PoisonError::into_inner) = record;
         result
     }
+}
+
+/// One keyed flop: the sort key is `(module, key, node)`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Keyed {
+    m: u32,
+    key: Key,
+    node: NodeId,
+    seq: SeqId,
+}
+
+impl Keyed {
+    fn same_group(&self, o: &Keyed) -> bool {
+        self.m == o.m && self.key == o.key
+    }
+}
+
+/// What one chunk of sequential element rows found.
+#[derive(Default)]
+struct Looked {
+    counts: Counts,
+    keyed: Vec<Keyed>,
+    /// `(module, name)` of the elements whose name starts like a new gate.
+    names: Vec<(u32, String)>,
+}
+
+/// The prefix of the names of the new gates.
+const GATE_PREFIX: &str = "clock_gate_";
+
+/// Looks at the element rows `lo..hi`.
+fn look_chunk(
+    ir: &sc_bit::BitIr,
+    libs: Option<&sc_db::LibSet>,
+    has_cell: bool,
+    lo: u32,
+    hi: u32,
+) -> Looked {
+    let mut out = Looked::default();
+    let mut cache: BTreeMap<sc_bit::Lit, Trace> = BTreeMap::new();
+    for i in lo..hi {
+        let seq = SeqId::new(i);
+        let Some((m, n)) = ir.seq_live(seq) else {
+            continue;
+        };
+        let name = ir.str(ir.seq_name(seq));
+        if name.starts_with(GATE_PREFIX) {
+            out.names.push((m.raw(), name.to_owned()));
+        }
+        if !matches!(ir.node_kind(n), NodeKind::Dff | NodeKind::Latch) {
+            continue;
+        }
+        if !has_cell {
+            out.counts.add(m.raw(), GateClass::NoLibraryGate, n, seq);
+            continue;
+        }
+        match key::look(ir, libs, &mut cache, n, seq) {
+            Outcome::Class(c) => out.counts.add(m.raw(), c, n, seq),
+            Outcome::Key(key) => out.keyed.push(Keyed {
+                m: m.raw(),
+                key,
+                node: n,
+                seq,
+            }),
+        }
+    }
+    out
+}
+
+/// A group of keyed flops that gets a gate: its place in the sorted array.
+struct Gated {
+    at: usize,
+    len: usize,
+}
+
+/// Cuts the sorted flops into groups. Groups of at least `min_width` flops are returned, the
+/// others are counted as `BelowWidth`; the flops of the gated groups are counted as `Grouped`.
+fn cut_groups(flops: &[Keyed], base: usize, min_width: usize) -> (Vec<Gated>, Counts) {
+    let mut gated = Vec::new();
+    let mut counts = Counts::default();
+    let mut start = 0;
+    while start < flops.len() {
+        let len = flops[start..].partition_point(|k| k.same_group(&flops[start]));
+        let class = if len < min_width {
+            GateClass::BelowWidth
+        } else {
+            gated.push(Gated {
+                at: base + start,
+                len,
+            });
+            GateClass::Grouped
+        };
+        for k in &flops[start..start + len] {
+            counts.add(k.m, class, k.node, k.seq);
+        }
+        start += len;
+    }
+    (gated, counts)
 }
 
 impl ClockGatePass<'_> {
@@ -347,173 +464,93 @@ impl ClockGatePass<'_> {
         let libs = subject.libs.clone();
         let ir = &subject.ir;
 
-        // The registers of each module, in node order.
-        let modules = ir.modules();
-        let regs: Vec<Vec<NodeId>> = modules
-            .iter()
-            .map(|&m| {
-                ir.nodes_of(m)
-                    .into_iter()
-                    .filter(|&n| matches!(ir.node_kind(n), NodeKind::Dff | NodeKind::Latch))
-                    .collect()
-            })
-            .collect();
+        // The look at the element rows, a chunk per task; the sums in chunk order.
+        let total = ir.seq_count();
+        let starts: Vec<u32> = (0..total).step_by(CHUNK).collect();
+        let looked = try_map(&starts, |_, &lo| {
+            let hi = lo
+                .saturating_add(u32::try_from(CHUNK).unwrap_or(u32::MAX))
+                .min(total);
+            Ok(look_chunk(ir, libs.as_deref(), has_cell, lo, hi))
+        })?;
+        let mut counts = Counts::default();
+        let mut names: BTreeSet<(u32, String)> = BTreeSet::new();
+        let mut keyed: Vec<Keyed> = Vec::with_capacity(looked.iter().map(|l| l.keyed.len()).sum());
+        for l in looked {
+            counts.merge(l.counts);
+            names.extend(l.names);
+            keyed.extend(l.keyed);
+        }
 
-        // The look at each register: one task per chunk of one module.
-        let chunks: Vec<(usize, &[NodeId])> = regs
-            .iter()
-            .enumerate()
-            .flat_map(|(i, r)| r.chunks(CHUNK).map(move |c| (i, c)))
-            .collect();
-        let found: Vec<Vec<Found>> = if has_cell {
-            try_map(&chunks, |_, &(_, c)| {
-                Ok(c.iter()
-                    .filter_map(|&n| key::look(ir, libs.as_deref(), n))
-                    .collect())
-            })?
-        } else {
-            // No gate cell: every bit is in one class, nothing is looked at.
-            try_map(&chunks, |_, &(_, c)| {
-                Ok(c.iter()
-                    .filter_map(|&n| {
-                        let s = ir.seq_of(n)?;
-                        Some((n, s, Outcome::Class(GateClass::NoLibraryGate)))
-                    })
-                    .collect())
-            })?
-        };
+        // The groups: a total order, then segments cut at the changes of `(module, key)`.
+        sort_by(&mut keyed, Ord::cmp);
+        let mut cuts = vec![0usize];
+        while let Some(&from) = cuts.last() {
+            let mut to = (from + CHUNK).min(keyed.len());
+            if to < keyed.len() {
+                let last = keyed[to - 1];
+                to = to - 1 + keyed[to - 1..].partition_point(|k| k.same_group(&last));
+            }
+            if to == from {
+                break;
+            }
+            cuts.push(to);
+        }
+        let segments: Vec<(usize, usize)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
+        let min_width = self.opts.min_width as usize;
+        let cut = try_map(&segments, |_, &(a, b)| {
+            Ok(cut_groups(&keyed[a..b], a, min_width))
+        })?;
 
-        // Per module: the classes, and the keyed flops to group.
-        let mut keyed: Vec<Vec<(Key, NodeId, SeqId)>> = vec![Vec::new(); modules.len()];
-        let mut counts: Vec<Counts> = modules.iter().map(|_| Counts::default()).collect();
-        for (&(mi, _), chunk) in chunks.iter().zip(found) {
-            for (n, s, outcome) in chunk {
-                match outcome {
-                    Outcome::Class(c) => counts[mi].add(c, n, s),
-                    Outcome::Key(k) => keyed[mi].push((k, n, s)),
+        // The join: gates are numbered in module order, one step per gated group.
+        let mut gates: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut ors = 0u32;
+        let mut gate_count = 0u32;
+        for (gated, c) in cut {
+            counts.merge(c);
+            for g in gated {
+                let first = keyed[g.at];
+                let m = BModuleId::new(first.m);
+                let index = gates.entry(first.m).or_insert(0);
+                let mut name = format!("{GATE_PREFIX}{index}");
+                *index += 1;
+                while !names.insert((first.m, name.clone())) {
+                    name.push('_');
                 }
+                let en = match first.key.srst {
+                    Some(srst) => {
+                        record.ops.push(GateOp::Or {
+                            m,
+                            en: first.key.en,
+                            srst,
+                        });
+                        ors += 1;
+                        GateEn::Or(ors - 1)
+                    }
+                    None => GateEn::Lit(first.key.en),
+                };
+                record.ops.push(GateOp::Gate {
+                    m,
+                    clk: first.key.clk,
+                    en,
+                    name,
+                    origin_of: first.node,
+                });
+                record
+                    .ops
+                    .extend(keyed[g.at..g.at + g.len].iter().map(|k| GateOp::Move {
+                        seq: k.seq,
+                        gate: gate_count,
+                        keep_en: false,
+                        why: Why::Literal,
+                    }));
+                gate_count += 1;
+                self.report.gated_bits += g.len as u64;
             }
         }
-
-        // Groups, gates and the edits.
-        let mut made = Made::default();
-        let mut gates_of: Vec<u32> = vec![0; modules.len()];
-        for (mi, &m) in modules.iter().enumerate() {
-            gates_of[mi] = group_module(
-                ir,
-                m,
-                &mut keyed[mi],
-                self.opts.min_width as usize,
-                &mut counts[mi],
-                record,
-                &mut made,
-            );
-        }
-        let gate_count = made.gates;
-        self.report.gated_bits = made.bits;
         self.report.gates = gate_count;
         self.report.groups = gate_count;
-
-        let per_module: Vec<(BModuleId, Counts, u32)> = modules
-            .iter()
-            .copied()
-            .zip(counts)
-            .zip(gates_of)
-            .map(|((m, c), g)| (m, c, g))
-            .collect();
-        self.finish_classes(ir, per_module);
+        self.finish_classes(ir, counts, &gates);
         apply_ops(&mut subject.ir, &record.ops)
     }
-}
-
-/// The names of the elements of module `m`.
-fn element_names(ir: &sc_bit::BitIr, m: BModuleId) -> BTreeSet<String> {
-    ir.nodes_of(m)
-        .into_iter()
-        .filter_map(|n| ir.seq_of(n))
-        .map(|s| ir.str(ir.seq_name(s)).to_owned())
-        .collect()
-}
-
-/// What the grouping made so far, over all modules.
-#[derive(Default)]
-struct Made {
-    /// The `Gate` ops.
-    gates: u32,
-    /// The `Or` ops.
-    ors: u32,
-    /// The register bits behind them.
-    bits: u64,
-}
-
-/// Sorts the keyed flops of module `m` by `(key, node)`, cuts them into groups, and records a
-/// gate (and an OR) for each group of at least `min_width` bits; the other bits are counted.
-/// Returns the gates of the module.
-fn group_module(
-    ir: &sc_bit::BitIr,
-    m: BModuleId,
-    flops: &mut [(Key, NodeId, SeqId)],
-    min_width: usize,
-    counts: &mut Counts,
-    record: &mut GateRecord,
-    made: &mut Made,
-) -> u32 {
-    if flops.is_empty() {
-        return 0;
-    }
-    sort_by(flops, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-    let mut names: Option<BTreeSet<String>> = None;
-    let mut start = 0;
-    let mut index = 0u32;
-    while start < flops.len() {
-        let key = flops[start].0;
-        let end = start + flops[start..].iter().take_while(|f| f.0 == key).count();
-        let group = &flops[start..end];
-        start = end;
-        if group.len() < min_width {
-            for &(_, n, s) in group {
-                counts.add(GateClass::BelowWidth, n, s);
-            }
-            continue;
-        }
-        let taken = names.get_or_insert_with(|| element_names(ir, m));
-        let mut name = format!("clock_gate_{index}");
-        while taken.contains(&name) {
-            name.push('_');
-        }
-        taken.insert(name.clone());
-        index += 1;
-        let en = match key.srst {
-            Some(srst) => {
-                record.ops.push(GateOp::Or {
-                    m,
-                    en: key.en,
-                    srst,
-                });
-                made.ors += 1;
-                GateEn::Or(made.ors - 1)
-            }
-            None => GateEn::Lit(key.en),
-        };
-        record.ops.push(GateOp::Gate {
-            m,
-            clk: key.clk,
-            en,
-            name,
-            origin_of: group[0].1,
-        });
-        let gate = made.gates;
-        made.gates += 1;
-        for &(_, n, s) in group {
-            counts.add(GateClass::Grouped, n, s);
-            record.ops.push(GateOp::Move {
-                seq: s,
-                gate,
-                keep_en: false,
-                why: Why::Literal,
-            });
-        }
-        made.bits += group.len() as u64;
-    }
-    index
 }

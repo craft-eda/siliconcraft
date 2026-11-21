@@ -407,6 +407,8 @@ pub const SYN1208: Code = Code::note("SYN1208");
 pub const SYN1209: Code = Code::note("SYN1209");
 /// The libraries have no usable clock-gate cell.
 pub const SYN1210: Code = Code::note("SYN1210");
+/// A clock gate record names a gate or an OR that it does not make.
+pub const SYN1216: Code = Code::error("SYN1216");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1341,7 +1343,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1203,
         summary: "register bits have no enable, so no gate stops their clock",
-        explanation: "Per module, the flops that `synth.clock_gate` leaves as they are because their enable is absent or a constant: they load on every clock edge, so a gate would never stop their clock. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops that `synth.clock_gate` leaves as they are because their enable is absent or a constant: an absent or constant 1 enable loads on every clock edge, so a gate would never stop their clock, and a constant 0 enable never loads, so the flop stays as it is. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1204,
@@ -1351,7 +1353,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1207,
         summary: "register bits are on a falling or inverted clock",
-        explanation: "Per module, the flops whose clock reaches a module input through an inversion, or that are clocked on the falling edge. The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops whose clock reaches a module input through an odd number of inversions (a complemented literal or an inverter anywhere on the path). The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1208,
@@ -1366,6 +1368,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1210,
         summary: "the libraries have no usable clock-gate cell",
-        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gate` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run. Severity: note.",
+        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gate` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run that has at least one register bit. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1216,
+        summary: "a clock gate record names a gate or an OR that it does not make",
+        explanation: "An edit of the record of `synth.clock_gate` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
     },
 ];

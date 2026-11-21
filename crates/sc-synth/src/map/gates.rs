@@ -21,7 +21,7 @@ use crate::matchlib::MatchLib;
 
 /// One latch in clock-gate form that became a clock gate.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Taken {
+pub struct TakenGate {
     /// The module.
     pub m: sc_bit::BModuleId,
     /// The latch that was replaced.
@@ -61,7 +61,7 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
 pub fn take_clock_gates_with(
     ir: &mut BitIr,
     lib: &MatchLib,
-) -> Result<(Vec<Diagnostic>, Vec<Taken>), Diagnostic> {
+) -> Result<(Vec<Diagnostic>, Vec<TakenGate>), Diagnostic> {
     let has_cell = lib.clock_gates().iter().any(|c| gate_shape(c).is_some());
     let mut latches: Vec<(sc_bit::BModuleId, NodeId)> = Vec::new();
     for m in ir.modules() {
@@ -77,7 +77,7 @@ pub fn take_clock_gates_with(
     let nodes: Vec<NodeId> = latches.iter().map(|&(_, n)| n).collect();
     let reads = ir.reads_of(&nodes);
     let mut out = Vec::new();
-    let mut takes: Vec<Taken> = Vec::new();
+    let mut takes: Vec<TakenGate> = Vec::new();
     for (&(m, n), (logic, other)) in latches.iter().zip(reads) {
         let Some(seq) = ir.seq_of(n) else { continue };
         let info = ir.seq_info(seq);
@@ -136,7 +136,7 @@ pub fn take_clock_gates_with(
             );
             continue;
         }
-        takes.push(Taken {
+        takes.push(TakenGate {
             m,
             latch: n,
             and: a,
@@ -155,7 +155,7 @@ pub fn take_clock_gates_with(
 ///
 /// # Errors
 /// The errors of the Bit IR edits.
-pub(crate) fn apply_takes(ir: &mut BitIr, takes: &[Taken]) -> Result<(), Diagnostic> {
+pub(crate) fn apply_takes(ir: &mut BitIr, takes: &[TakenGate]) -> Result<(), Diagnostic> {
     if takes.is_empty() {
         return Ok(());
     }

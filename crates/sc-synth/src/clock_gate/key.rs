@@ -4,6 +4,8 @@
 //! bit gets a class or a [`Key`]. The work is a pure function of the Bit IR and the libraries, so
 //! chunks of registers run in parallel and the result is the same at any thread count.
 
+use std::collections::BTreeMap;
+
 use sc_bit::{BitIr, CellId, Lit, NodeId, NodeKind, SeqId};
 use sc_db::LibSet;
 use sc_db::library::{GateEdge, Repeater};
@@ -26,16 +28,17 @@ pub(crate) enum Trace {
 
 /// Follows `clk` to a module input.
 ///
-/// A complemented literal and an inverter are inversions: with any of them the trace ends in
-/// `Falling` (the pass gates rising-edge registers only). A clock gate, a latch-based rising
+/// A complemented literal and an inverter are inversions, counted by parity: an odd number of
+/// them ends the trace in `Falling` (the pass gates rising-edge registers only), an even number
+/// is the rising edge of the root again. A clock gate, a latch-based rising
 /// library gate cell (through its clock pin, when the literal is its gated output) and a library
 /// buffer or inverter are passed; anything else is `NotTraced`.
-pub(crate) fn trace(ir: &BitIr, libs: Option<&LibSet>, clk: Lit) -> Trace {
+fn trace(ir: &BitIr, libs: Option<&LibSet>, clk: Lit) -> Trace {
     let mut l = clk;
     let mut inverted = false;
     for _ in 0..MAX_TRACE {
         if l.is_compl() {
-            inverted = true;
+            inverted = !inverted;
             l = l.not();
         }
         let n = l.node();
@@ -60,7 +63,7 @@ pub(crate) fn trace(ir: &BitIr, libs: Option<&LibSet>, clk: Lit) -> Trace {
                 let Some((next, inverts)) = through_cell(ir, libs, n) else {
                     return Trace::NotTraced;
                 };
-                inverted |= inverts;
+                inverted ^= inverts;
                 l = next;
             }
             _ => return Trace::NotTraced,
@@ -115,37 +118,42 @@ pub(crate) enum Outcome {
     Key(Key),
 }
 
-/// A register bit and what was found about it.
-pub(crate) type Found = (NodeId, SeqId, Outcome);
-
-/// Looks at the register `n`: its class, or its key. A flop with a clock that is traced, and
-/// an enable that is not constant, has a key.
-pub(crate) fn look(ir: &BitIr, libs: Option<&LibSet>, n: NodeId) -> Option<Found> {
-    let seq = ir.seq_of(n)?;
+/// Looks at the register `n` (element `seq`): its class, or its key. A flop with a clock that
+/// is traced, and an enable that is not constant, has a key. `cache` holds the traces of the
+/// clock literals of the chunk, so a chain is followed once per literal.
+pub(crate) fn look(
+    ir: &BitIr,
+    libs: Option<&LibSet>,
+    cache: &mut BTreeMap<Lit, Trace>,
+    n: NodeId,
+    seq: SeqId,
+) -> Outcome {
     let info = ir.seq_info(seq);
-    let outcome = if info.kind == NodeKind::Latch {
-        Outcome::Class(GateClass::Latch)
-    } else {
-        let clk = info.clk?;
-        match trace(ir, libs, clk) {
-            Trace::Falling => Outcome::Class(GateClass::FallingEdge),
-            Trace::NotTraced => Outcome::Class(GateClass::ClockNotTraced),
-            Trace::Traced => match info.en {
-                Some(en) if en != Lit::TRUE && en != Lit::FALSE => {
-                    // A synchronous control of the form `and(rst, en)` acts under the enable, so
-                    // the gate may stop it. Any other control wins over the enable and opens
-                    // the gate.
-                    let srst = info
-                        .sync_ctrl
-                        .map(|(r, _)| r)
-                        .filter(|&r| !under_enable(ir, r, en));
-                    Outcome::Key(Key { clk, en, srst })
-                }
-                _ => Outcome::Class(GateClass::NoEnable),
-            },
-        }
+    debug_assert_eq!(info.node, n);
+    if info.kind == NodeKind::Latch {
+        return Outcome::Class(GateClass::Latch);
+    }
+    let Some(clk) = info.clk else {
+        // A flop always has a clock; a row without one is counted, not skipped.
+        return Outcome::Class(GateClass::ClockNotTraced);
     };
-    Some((n, seq, outcome))
+    let traced = *cache.entry(clk).or_insert_with(|| trace(ir, libs, clk));
+    match traced {
+        Trace::Falling => Outcome::Class(GateClass::FallingEdge),
+        Trace::NotTraced => Outcome::Class(GateClass::ClockNotTraced),
+        Trace::Traced => match info.en {
+            Some(en) if en != Lit::TRUE && en != Lit::FALSE => {
+                // A synchronous control of the form `and(x, en)` acts under the enable, so the
+                // gate may stop it. Any other control wins over the enable and opens the gate.
+                let srst = info
+                    .sync_ctrl
+                    .map(|(r, _)| r)
+                    .filter(|&r| !under_enable(ir, r, en));
+                Outcome::Key(Key { clk, en, srst })
+            }
+            _ => Outcome::Class(GateClass::NoEnable),
+        },
+    }
 }
 
 /// Whether the control `r` is `and(x, en)`: a reset that is active only under the enable.
