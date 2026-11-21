@@ -219,6 +219,22 @@ fn hold_constant_certificates_are_accepted_by_both() {
     }
 }
 
+/// The certificates of the sign-off with held inputs (`scan_signoff.rs` of `sc-equiv`: a scan
+/// flop with the scan enable held at 0 and a shared port held at 0): both checkers accept them.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn held_input_certificates_are_accepted_by_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    for n in ["scan-ff", "scan-comb"] {
+        let failed = agree(
+            &fixture(&format!("{n}.model.aig")),
+            &fixture(&format!("{n}.witness.aig")),
+            tmp.path(),
+        );
+        assert!(failed.is_empty(), "{n}: {failed:?}");
+    }
+}
+
 /// Seeded wrong certificates of the search fixtures: every lemma dropped in turn, every
 /// witness latch with a negated next state, every constant witness reset flipped.
 #[test]

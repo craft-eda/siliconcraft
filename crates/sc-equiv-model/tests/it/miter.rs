@@ -42,6 +42,8 @@ fn spec(clock: ClockSpec, resets: &[(&str, Level)]) -> MiterSpec {
         resets: resets.iter().map(|(n, l)| ((*n).to_owned(), *l)).collect(),
         reset_steps: 1,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     }
 }
 
@@ -98,12 +100,12 @@ fn bad_names(a: &Aig) -> Vec<&str> {
     a.bads().iter().map(|(n, _)| n.as_str()).collect()
 }
 
-fn input_index(a: &Aig, name: &str) -> usize {
+pub(crate) fn input_index(a: &Aig, name: &str) -> usize {
     a.inputs().position(|(n, _)| n == name).unwrap()
 }
 
 /// Evaluates `aig` on steps given as (input name -> value) lists; returns, per step, the bads.
-fn bads_at(aig: &Aig, steps: &[&[(&str, bool)]]) -> Vec<Vec<bool>> {
+pub(crate) fn bads_at(aig: &Aig, steps: &[&[(&str, bool)]]) -> Vec<Vec<bool>> {
     let init = aig
         .latches()
         .iter()

@@ -75,7 +75,7 @@ use crate::blast::logic::G;
 use crate::blast::{Encoding, XLit};
 use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
-    EQV0335, EQV0339, EQV0340,
+    EQV0335, EQV0339, EQV0340, EQV0355, EQV0356, EQV0357, EQV0358, EQV0359, EQV0360,
 };
 use sc_core::hier_name::HierPath;
 
@@ -106,6 +106,75 @@ pub struct MiterSpec {
     /// bit. A gold bit is in at most one pair (`EQV0339`); both registers must have free starts
     /// (`EQV0340`). Without a clock there are no starts and they are unused.
     pub start_pairs: Vec<StartPair>,
+    /// The held inputs (test ports): each top input port, by the text of its name, is the given
+    /// constant in every step, in the sides that have the port. A port that both sides have is
+    /// held in both (one shared literal), so a constant never hides a difference by acting on one
+    /// side only. The port must be one bit wide, must not be the clock or a reset, and must be
+    /// an input of at least one side (`EQV0355` to `EQV0358`). A non-empty list (or a non-empty
+    /// `ignored_outputs`) also admits the inputs of impl that gold has not (see [`Held`]).
+    pub constants: Vec<(String, bool)>,
+    /// The outputs of impl that gold has not and the run leaves out of the comparison (a scan
+    /// out). A name that is not an output of impl only is `EQV0359`.
+    pub ignored_outputs: Vec<String>,
+}
+
+/// What the held inputs and the left out ports of a miter are, for the result of the run. Every
+/// list is in name order. Nothing here is a verdict: the miter proves the equivalence under the
+/// held inputs, and the run states them with its result.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Held {
+    /// The held inputs and the sides they act on.
+    pub constants: Vec<HeldInput>,
+    /// The outputs of impl that are not compared.
+    pub ignored_outputs: Vec<String>,
+    /// The inputs of impl that gold has not, that no constant holds, and that no bad of the miter
+    /// reads under the held inputs (checked on the finished graph, through the next-state
+    /// functions of the registers). They are free inputs of impl.
+    pub free_impl_inputs: Vec<String>,
+}
+
+impl Held {
+    /// Whether nothing is held, ignored or admitted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.constants.is_empty()
+            && self.ignored_outputs.is_empty()
+            && self.free_impl_inputs.is_empty()
+    }
+}
+
+/// A held input of a miter.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct HeldInput {
+    /// The port, by the text of its name.
+    pub port: String,
+    /// The value it is held at.
+    pub value: bool,
+    /// The sides that have the port.
+    pub on: HeldOn,
+}
+
+/// The sides on which a held input acts: the sides that have the port.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeldOn {
+    /// Both sides read the one constant.
+    Both,
+    /// Only gold has the port.
+    GoldOnly,
+    /// Only impl has the port.
+    ImplOnly,
+}
+
+impl HeldOn {
+    /// The word of a message and of the verdict record.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::GoldOnly => "gold",
+            Self::ImplOnly => "impl",
+        }
+    }
 }
 
 /// One bit of a register of the flattened design of one side: the register in the order of
@@ -206,6 +275,9 @@ pub struct Miter {
     /// design, in the register order of `reg_bits`: where a fact of the mapping
     /// (`crate::facts`) lands in each instance.
     pub gold_reg_origins: Vec<(ModuleId, u32)>,
+    /// The held inputs, the outputs left out and the free inputs of impl: what the equivalence
+    /// the miter proves is under (see [`Held`]).
+    pub held: Held,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -233,6 +305,36 @@ struct Paired {
     ins: Vec<usize>,
     /// The output ports: position in gold, position in impl.
     outs: Vec<(usize, usize)>,
+    /// The input ports of impl that gold has not, by name: the position in impl and whether a
+    /// constant holds the port.
+    impl_ins: Vec<(String, usize, bool)>,
+    /// The outputs of impl that gold has not and `MiterSpec::ignored_outputs` names.
+    ignored: Vec<String>,
+}
+
+/// The ports a spec holds or leaves out, by name.
+struct Admit<'a> {
+    constants: BTreeMap<&'a str, bool>,
+    ignored: BTreeSet<&'a str>,
+}
+
+impl<'a> Admit<'a> {
+    fn new(spec: &'a MiterSpec) -> Self {
+        Self {
+            constants: spec
+                .constants
+                .iter()
+                .map(|(n, v)| (n.as_str(), *v))
+                .collect(),
+            ignored: spec.ignored_outputs.iter().map(String::as_str).collect(),
+        }
+    }
+
+    /// Whether the spec asks for held inputs or left out outputs, which admits the inputs of
+    /// impl that gold has not (they are checked on the finished graph).
+    fn open(&self) -> bool {
+        !self.constants.is_empty() || !self.ignored.is_empty()
+    }
 }
 
 struct TopPort {
@@ -284,6 +386,7 @@ fn pair_ports(
     gold: &Model,
     imp: &Model,
     clock: Option<&str>,
+    admit: &Admit<'_>,
     diags: &mut Vec<Diagnostic>,
 ) -> Paired {
     let mut found = Paired::default();
@@ -303,6 +406,10 @@ fn pair_ports(
                 continue;
             }
             match i.get(name) {
+                // A held port of gold only: gold reads the constant.
+                None if dir == Dir::In && admit.constants.contains_key(name.as_str()) => {
+                    found.ins.push(gp.port);
+                }
                 None => diags.push(Diagnostic::new(
                     EQV0323,
                     format!("the {word} port `{name}` is in gold only"),
@@ -323,14 +430,111 @@ fn pair_ports(
                 }
             }
         }
-        for name in i.keys().filter(|n| !skip(n) && !g.contains_key(*n)) {
-            diags.push(Diagnostic::new(
-                EQV0323,
-                format!("the {word} port `{name}` is in impl only"),
-            ));
+        for (name, ip) in i.iter().filter(|(n, _)| !skip(n) && !g.contains_key(*n)) {
+            if dir == Dir::In && (admit.open() || admit.constants.contains_key(name.as_str())) {
+                let held = admit.constants.contains_key(name.as_str());
+                found.impl_ins.push((name.clone(), ip.port, held));
+            } else if dir == Dir::Out && admit.ignored.contains(name.as_str()) {
+                found.ignored.push(name.clone());
+            } else {
+                diags.push(Diagnostic::new(
+                    EQV0323,
+                    format!("the {word} port `{name}` is in impl only"),
+                ));
+            }
         }
     }
     found
+}
+
+/// The checks of the held inputs and of the left out outputs: each name once, a constant is not
+/// the clock or a reset, is an input of a side and one bit wide, and an ignored output is an
+/// output of impl that gold has not.
+fn check_admitted(
+    spec: &MiterSpec,
+    ins: [&BTreeMap<String, TopPort>; 2],
+    outs: [&BTreeMap<String, TopPort>; 2],
+    clock: Option<&str>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (name, _) in &spec.constants {
+        if !seen.insert(name) {
+            diags.push(Diagnostic::new(
+                EQV0355,
+                format!("the port `{name}` is named twice in `equiv.constants`"),
+            ));
+            continue;
+        }
+        if clock == Some(name.as_str()) || spec.resets.iter().any(|(r, _)| r == name) {
+            diags.push(Diagnostic::new(
+                EQV0356,
+                format!("the constant port `{name}` is the clock or a reset port"),
+            ));
+            continue;
+        }
+        let (g, i) = (ins[0].get(name), ins[1].get(name));
+        if g.is_none() && i.is_none() {
+            diags.push(Diagnostic::new(
+                EQV0357,
+                format!("the constant port `{name}` is an input of neither top module"),
+            ));
+            continue;
+        }
+        for (side, p) in [("gold", g), ("impl", i)] {
+            if let Some(p) = p.filter(|p| p.width != 1) {
+                diags.push(Diagnostic::new(
+                    EQV0358,
+                    format!(
+                        "the constant port `{name}` has {} bits in {side}, but a constant port \
+                         is one bit",
+                        p.width
+                    ),
+                ));
+            }
+        }
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for name in &spec.ignored_outputs {
+        if !seen.insert(name) {
+            diags.push(Diagnostic::new(
+                EQV0355,
+                format!("the port `{name}` is named twice in `equiv.ignore_outputs`"),
+            ));
+        } else if !outs[1].contains_key(name) || outs[0].contains_key(name) {
+            let why = if outs[0].contains_key(name) {
+                "gold has it too"
+            } else {
+                "impl has no such output"
+            };
+            diags.push(Diagnostic::new(
+                EQV0359,
+                format!("the ignored output `{name}` is not an output of impl only: {why}"),
+            ));
+        }
+    }
+}
+
+/// The variables of `aig` that some bad reads: through the gates and, at a latch, through its
+/// next-state literal.
+fn read_by_bads(aig: &Aig) -> Vec<bool> {
+    use sc_equiv_aig::aig::Node;
+    let mut seen = vec![false; usize::try_from(aig.num_vars()).unwrap_or(0) + 1];
+    let mut stack: Vec<u32> = aig.bads().iter().map(|(_, l)| l.var()).collect();
+    while let Some(v) = stack.pop() {
+        let Some(slot) = seen.get_mut(v as usize) else {
+            continue;
+        };
+        if std::mem::replace(slot, true) {
+            continue;
+        }
+        match aig.node(v) {
+            Some(Node::And(a, b)) => stack.extend([a.var(), b.var()]),
+            Some(Node::Latch(id)) => stack.extend(aig.latch(id).map(|l| l.next.var())),
+            Some(Node::Input(_)) | None => {}
+        }
+    }
+    seen
 }
 
 /// What the pairing needs of a cell pin.
@@ -581,8 +785,19 @@ pub fn build(
     };
     let gold_reg_origins = gn.reg_origins();
     let ins = [ports_by_name(gold, Dir::In), ports_by_name(imp, Dir::In)];
+    let admit = Admit::new(spec);
     let mut ports = Vec::new();
-    let paired = pair_ports(&ins, gold, imp, clock, &mut ports);
+    let paired = pair_ports(&ins, gold, imp, clock, &admit, &mut ports);
+    {
+        let outs = [ports_by_name(gold, Dir::Out), ports_by_name(imp, Dir::Out)];
+        check_admitted(
+            spec,
+            [&ins[0], &ins[1]],
+            [&outs[0], &outs[1]],
+            clock,
+            &mut ports,
+        );
+    }
     let mut cells = Vec::new();
     pair_cells(gn.cell_pins(), inn.cell_pins(), &mut cells);
     let mut resets = Vec::new();
@@ -615,6 +830,10 @@ pub fn build(
         let w = gtop.sigs[port.sig.index()].width;
         let level = levels.get(name.as_str()).copied();
         for i in 0..w {
+            if let Some(&v) = admit.constants.get(name.as_str()) {
+                shared.bind_top(&name, i, if v { Lit::TRUE } else { Lit::FALSE })?;
+                continue;
+            }
             let n = bit_name(&name, w, i);
             let raw = b.input(n);
             let lit = match (phase, level) {
@@ -623,6 +842,28 @@ pub fn build(
                 _ => raw,
             };
             shared.bind_top(&name, i, lit)?;
+        }
+    }
+
+    // The inputs of impl that gold has not: held at their constant, or free inputs that the
+    // finished graph is checked for (below).
+    let itop = &imp.modules[imp.top.index()];
+    let mut free_impl: Vec<(String, Vec<Lit>)> = Vec::new();
+    for (name, pi, held) in &paired.impl_ins {
+        let w = itop.sigs[itop.ports[*pi].sig.index()].width;
+        let mut lits = Vec::new();
+        for i in 0..w {
+            if *held {
+                let v = admit.constants.get(name.as_str()).copied().unwrap_or(false);
+                shared.bind_top(name, i, if v { Lit::TRUE } else { Lit::FALSE })?;
+            } else {
+                let lit = b.input(bit_name(name, w, i));
+                shared.bind_top(name, i, lit)?;
+                lits.push(lit);
+            }
+        }
+        if !*held {
+            free_impl.push((name.clone(), lits));
         }
     }
 
@@ -677,7 +918,6 @@ pub fn build(
     }
 
     let mut props = Props::default();
-    let itop = &imp.modules[imp.top.index()];
     {
         let mut g = G::new(&mut b);
         for &(gi, ii) in &paired.outs {
@@ -759,6 +999,42 @@ pub fn build(
         .map(|(_, (_, var))| Lit::new(var, false))
         .collect();
     let cover = cover.finish().map_err(|e| internal(&e))?;
+    if !free_impl.is_empty() {
+        let read = read_by_bads(&model);
+        let diags: Vec<Diagnostic> = free_impl
+            .iter()
+            .filter(|(_, lits)| lits.iter().any(|l| read[l.var() as usize]))
+            .map(|(name, _)| {
+                Diagnostic::new(
+                    EQV0360,
+                    format!(
+                        "the input port `{name}` is only in the implementation and a compared \
+                         output depends on it; hold it in `equiv.constants`"
+                    ),
+                )
+            })
+            .collect();
+        if !diags.is_empty() {
+            return Err(diags_cap(diags, "inputs of impl only"));
+        }
+    }
+    let held = Held {
+        constants: admit
+            .constants
+            .iter()
+            .map(|(&n, &value)| HeldInput {
+                port: n.to_owned(),
+                value,
+                on: match (ins[0].contains_key(n), ins[1].contains_key(n)) {
+                    (true, true) => HeldOn::Both,
+                    (true, false) => HeldOn::GoldOnly,
+                    _ => HeldOn::ImplOnly,
+                },
+            })
+            .collect(),
+        ignored_outputs: paired.ignored.clone(),
+        free_impl_inputs: free_impl.iter().map(|(n, _)| n.clone()).collect(),
+    };
     Ok(Miter {
         model,
         cover,
@@ -771,6 +1047,7 @@ pub fn build(
         start_inputs,
         gold_frees,
         gold_reg_origins,
+        held,
     })
 }
 

@@ -135,6 +135,8 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         engine: sc_equiv::run::Engine::Induct,
         checker: sc_equiv::run::Checker::Certifaiger,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
+        constants: vec![],
+        ignored_outputs: vec![],
     }
 }
 
@@ -245,6 +247,8 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         checker: f.checker,
         gold_mul: f.gold_mul,
         record: None,
+        constants: f.constants.clone(),
+        ignored_outputs: f.ignored_outputs.clone(),
     }
 }
 

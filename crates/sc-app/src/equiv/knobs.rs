@@ -4,6 +4,7 @@
 //! checker calls [`settings`] to read and check them, and [`default_notes`] for the notes that
 //! say which of them kept the value of its default. Nothing here depends on the design.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -84,6 +85,18 @@ sc_api::knobs! {
         /// ripple-carry adders, for cross-checks). It changes the structure of the model, never
         /// its function.
         gold_mul: String = "dadda_bk", one_of("dadda_bk", "array"), proposed, experimental, semantic;
+        /// The input ports held at a constant in every step, `0` or `1`, in the sides that have
+        /// the port (test ports: scan enable, test mode). A port both sides have is held in
+        /// both, so a constant never acts on one side only. The result is the equivalence under
+        /// these values, and says so (`EQV0028`). The input ports that only the implementation
+        /// has are allowed when a constant holds them, or when no compared output depends on
+        /// them under the constants (`EQV0030`), else `EQV0360`. The default is the empty table.
+        constants: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("0", "1"), proposed, experimental, semantic;
+        /// The outputs of the implementation that gold does not have (a scan out) and that the
+        /// run leaves out of the comparison, each counted and named (`EQV0029`). An output
+        /// that both sides have is never left out: naming one is `EQV0359`. The default is the
+        /// empty list.
+        ignore_outputs: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
     }
 }
 
@@ -114,6 +127,10 @@ pub struct Settings {
     pub checker: Checker,
     /// The architecture of `*` in the gold model.
     pub gold_mul: MulArch,
+    /// The input ports held constant, in port name order.
+    pub constants: Vec<(String, bool)>,
+    /// The outputs of the implementation left out, in the order given.
+    pub ignored_outputs: Vec<String>,
 }
 
 /// Reads the knobs `equiv.*` and checks them.
@@ -175,6 +192,13 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         checker: Checker::from_name(&k.checker).unwrap_or_default(),
         // The knob accepts the two names only (`one_of`).
         gold_mul: MulArch::from_name(&k.gold_mul).unwrap_or_default(),
+        // The knob accepts the two values only (`one_of`).
+        constants: k
+            .constants
+            .iter()
+            .map(|(port, v)| (port.clone(), v == "1"))
+            .collect(),
+        ignored_outputs: k.ignore_outputs.clone(),
     })
 }
 
@@ -233,6 +257,10 @@ fn note_text(def: &KnobDef) -> String {
     let name = &def.name;
     match (name.as_str(), &def.default) {
         ("equiv.resets", _) => format!("`{name}` is empty: the design has no reset port"),
+        ("equiv.constants", _) => format!("`{name}` is empty: no input port is held constant"),
+        ("equiv.ignore_outputs", _) => {
+            format!("`{name}` is empty: every output of the implementation is compared")
+        }
         (_, KnobValue::Int(v)) => format!("`{name}` is {v}, the value of its default"),
         (_, KnobValue::Float(v)) => format!("`{name}` is {v}, the value of its default"),
         (_, other) => format!("`{name}` has the value of its default: {other:?}"),

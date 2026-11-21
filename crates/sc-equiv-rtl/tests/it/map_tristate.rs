@@ -59,6 +59,8 @@ fn none() -> MiterSpec {
         resets: vec![],
         reset_steps: 1,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     }
 }
 

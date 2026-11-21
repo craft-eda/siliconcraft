@@ -63,6 +63,8 @@ fn job(dir: &Path, case: &str, steps: u32, checker: Checker) -> NetlistJob {
         checker,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         record: None,
+        constants: vec![],
+        ignored_outputs: vec![],
     }
 }
 

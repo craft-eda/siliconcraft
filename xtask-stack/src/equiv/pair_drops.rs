@@ -281,6 +281,8 @@ pub fn analyse(
         resets: vec![("rst_ni".to_owned(), Level::Low)],
         reset_steps: 1,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     let m0 = build(gold, imp, &spec, &rules).map_err(|d| diags(&d))?;
     spec.start_pairs = start_pairs(&m0);

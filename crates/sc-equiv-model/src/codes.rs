@@ -133,6 +133,18 @@ pub const EQV0352: Code = Code::error("EQV0352");
 pub const EQV0353: Code = Code::error("EQV0353");
 /// An instance name is empty or has an empty part.
 pub const EQV0354: Code = Code::error("EQV0354");
+/// A port is named twice in the constants or in the ignored outputs of a miter.
+pub const EQV0355: Code = Code::error("EQV0355");
+/// A constant port is the clock or a reset port.
+pub const EQV0356: Code = Code::error("EQV0356");
+/// A constant port is an input of neither top module.
+pub const EQV0357: Code = Code::error("EQV0357");
+/// A constant port is wider than one bit.
+pub const EQV0358: Code = Code::error("EQV0358");
+/// An ignored output is not an output of the implementation only.
+pub const EQV0359: Code = Code::error("EQV0359");
+/// An input of the implementation only is free and a compared output depends on it.
+pub const EQV0360: Code = Code::error("EQV0360");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -651,6 +663,56 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0354,
         summary: "instance name has an empty part",
         explanation: "The name of an instance is empty, or the name of an instance of a netlist has an empty part (`/a`, `a//b`, `a/`). A netlist name is read as a path of instance names separated by `/`, and an empty part names nothing. The message names the instance. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0355,
+        summary: "port named twice in a list",
+        explanation: "A port is named twice in `equiv.constants` or in \
+                      `equiv.ignore_outputs`. The message names the port and the list. Name \
+                      each port once. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0356,
+        summary: "constant on the clock or a reset port",
+        explanation: "A constant (`equiv.constants`) names the clock port or a reset port of \
+                      the run. The clock is the step of the run and a reset is forced by the \
+                      reset phase, so neither can be held at a value of its own. The message \
+                      names the port. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0357,
+        summary: "constant on a port that is no input",
+        explanation: "A constant (`equiv.constants`) names a port that is an input of neither \
+                      the top module of gold nor the top module of the implementation, so \
+                      nothing would be held. The message names the port. Check the spelling \
+                      and that the port is an input, not an output. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0358,
+        summary: "constant on a port wider than one bit",
+        explanation: "A constant (`equiv.constants`) names an input port that has more than one \
+                      bit on one side. A constant is one value, 0 or 1, and the run does not \
+                      choose a value for each bit. The message names the port, the side and \
+                      the width. Hold the bits as ports of one bit each. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0359,
+        summary: "ignored output is not an output of the implementation only",
+        explanation: "An output named in the ignored outputs (`equiv.ignore_outputs`) is an \
+                      output of gold as well, or the implementation has no such output. Only \
+                      an output that gold has not may be left out of the comparison, so that \
+                      no output that both sides have is hidden by mistake. The message names \
+                      the port and which of the two it is. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0360,
+        summary: "input only in the implementation is read",
+        explanation: "An input port that only the implementation has is not held by \
+                      `equiv.constants`, and a compared output depends on it under the held \
+                      inputs. The designs would be compared for every value of the port, and \
+                      gold has no such port. The message names the port. Hold the port in \
+                      `equiv.constants`, or hold other ports so that it is not read (a scan \
+                      in is read only while the scan enable is 1). Severity: error.",
     },
     CodeInfo {
         code: EQV0349,

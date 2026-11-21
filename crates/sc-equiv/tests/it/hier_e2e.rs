@@ -127,6 +127,8 @@ fn miter(g: &Model, i: &Model) -> Aig {
         resets: vec![],
         reset_steps: 1,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     build(g, i, &spec, &Rules::exact())
         .unwrap_or_else(|d| panic!("{d:?}"))

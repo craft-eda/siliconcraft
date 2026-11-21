@@ -137,6 +137,8 @@ fn miter_n(g: &Model, i: &Model, clock: ClockSpec, resets: &[(&str, Level)], ste
         resets: resets.iter().map(|(n, l)| ((*n).to_owned(), *l)).collect(),
         reset_steps: steps,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"))
 }
@@ -423,6 +425,8 @@ fn gold_x_cell_input_is_vacuous_in_the_cover() {
         resets: vec![],
         reset_steps: 1,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     let mit = build(&g, &i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(find_trace(&mit.model), None);
@@ -675,6 +679,8 @@ fn miter_pairs(
                 inverted,
             })
             .collect(),
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     build(g, i, &spec, &Rules::exact())
 }

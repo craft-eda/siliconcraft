@@ -201,6 +201,8 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, checker: Checker, out: &Path) 
         checker,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         record: None,
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     std::fs::create_dir_all(out.join("run")).unwrap();
     let runner = ProcessRunner::from_env(Job::default())

@@ -11,8 +11,11 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_api::json::canonical_bytes;
 use serde_json::{Value, json};
 
-use crate::codes::{EQV0001, EQV0002, EQV0003, EQV0004, EQV0005, EQV0011, EQV0012};
+use crate::codes::{
+    EQV0001, EQV0002, EQV0003, EQV0004, EQV0005, EQV0011, EQV0012, EQV0028, EQV0029, EQV0030,
+};
 use crate::runner::ToolIdentity;
+use sc_equiv_model::miter::{Held, HeldOn};
 
 /// What a run established for one output bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +242,7 @@ pub struct Verdict {
     input_hashes: Vec<(String, String)>,
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
+    held: Held,
 }
 
 impl Verdict {
@@ -293,7 +297,22 @@ impl Verdict {
             input_hashes,
             model_hashes,
             tools,
+            held: Held::default(),
         }
+    }
+
+    /// The same verdict with the held inputs and the ports left out of the run: the equivalence
+    /// it states is under them, so the summary, the notes and `verdict.json` name them.
+    #[must_use]
+    pub fn with_held(mut self, held: Held) -> Self {
+        self.held = held;
+        self
+    }
+
+    /// The held inputs and the ports left out of the run.
+    #[must_use]
+    pub fn held(&self) -> &Held {
+        &self.held
     }
 
     /// The status of the run.
@@ -345,6 +364,11 @@ impl Verdict {
             "model_hashes": hashes_json(&self.model_hashes),
             "tools": self.tools.iter().map(tool_json).collect::<Vec<Value>>(),
         });
+        let mut value = value;
+        // Only a run with held inputs has the key, so the bytes of every other run stay.
+        if !self.held.is_empty() {
+            value["held"] = held_json(&self.held);
+        }
         String::from_utf8_lossy(&canonical_bytes(&value)).into_owned()
     }
 }
@@ -358,6 +382,34 @@ fn bit_json(b: &OutputBit) -> Value {
         "x_steps": b.x_steps,
         "sim_steps": b.sim_steps,
     })
+}
+
+fn held_json(h: &Held) -> Value {
+    json!({
+        "constants": h.constants.iter().map(|c| json!({
+            "port": c.port,
+            "value": u8::from(c.value),
+            "on": c.on.as_str(),
+        })).collect::<Vec<Value>>(),
+        "ignored_outputs": h.ignored_outputs,
+        "free_impl_inputs": h.free_impl_inputs,
+    })
+}
+
+/// `a=1 (both sides), b=0 (impl)`: the held inputs for a message.
+fn constants_text(h: &Held) -> String {
+    h.constants
+        .iter()
+        .map(|c| {
+            let on = match c.on {
+                HeldOn::Both => "both sides",
+                HeldOn::GoldOnly => "gold",
+                HeldOn::ImplOnly => "impl",
+            };
+            format!("{}={} ({on})", c.port, u8::from(c.value))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn counts_json(c: &Counts) -> Value {
@@ -436,15 +488,26 @@ fn summary_message(v: &Verdict) -> String {
         noun(c.refusals, "refusal", "refusals"),
     );
     let list = bit_list(&v.bits, v.status);
-    if list.is_empty() {
+    let head = if list.is_empty() {
         head
     } else {
         format!("{head}: {list}")
+    };
+    // The claim holds under the held inputs: the summary says so.
+    if v.held.constants.is_empty() {
+        head
+    } else {
+        format!("{head}; held constant: {}", constants_text(&v.held))
     }
 }
 
 /// The diagnostics of a verdict.
 ///
+/// `n` and the singular or the plural form of the words that follow it.
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// One summary (`EQV0001` to `EQV0005`, by status; none for an internal error), `EQV0012`
 /// for zero output bits, and one `EQV0011` per bit whose x rate is above `x_rate_limit`,
 /// given as numerator and denominator. A bit with no simulation steps has no rate and gives
@@ -459,6 +522,50 @@ pub fn diagnostics(verdict: &Verdict, x_rate_limit: (u64, u64)) -> Vec<Diagnosti
         out.push(Diagnostic::new(
             EQV0012,
             "the top module has no output bit to compare",
+        ));
+    }
+    let h = &verdict.held;
+    if !h.constants.is_empty() {
+        out.push(Diagnostic::new(
+            EQV0028,
+            format!(
+                "{} held constant in every step: {}",
+                counted(h.constants.len(), "input port is", "input ports are"),
+                constants_text(h)
+            ),
+        ));
+    }
+    if !h.ignored_outputs.is_empty() {
+        out.push(Diagnostic::new(
+            EQV0029,
+            format!(
+                "{} not compared: {}",
+                counted(
+                    h.ignored_outputs.len(),
+                    "output of impl only is",
+                    "outputs of impl only are"
+                ),
+                h.ignored_outputs.join(", ")
+            ),
+        ));
+    }
+    if !h.free_impl_inputs.is_empty() {
+        out.push(Diagnostic::new(
+            EQV0030,
+            format!(
+                "{} and {}: {}",
+                counted(
+                    h.free_impl_inputs.len(),
+                    "input of impl only is free",
+                    "inputs of impl only are free"
+                ),
+                if h.free_impl_inputs.len() == 1 {
+                    "no compared output depends on it"
+                } else {
+                    "no compared output depends on them"
+                },
+                h.free_impl_inputs.join(", ")
+            ),
         ));
     }
     let (num, den) = x_rate_limit;
@@ -522,6 +629,19 @@ mod tests {
 
     use super::*;
     use crate::codes::EQV0006;
+
+    #[test]
+    fn counts_use_the_singular_for_one() {
+        assert_eq!(
+            counted(1, "input port is", "input ports are"),
+            "1 input port is"
+        );
+        assert_eq!(
+            counted(2, "input port is", "input ports are"),
+            "2 input ports are"
+        );
+        assert_eq!(counted(0, "output is", "outputs are"), "0 outputs are");
+    }
 
     fn bit(port: &str, idx: &str, status: BitStatus, cover: CoverStatus) -> OutputBit {
         OutputBit {

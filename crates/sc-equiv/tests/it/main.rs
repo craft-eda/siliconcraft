@@ -14,6 +14,7 @@ mod net_run;
 mod net_wires;
 mod ric3_run;
 mod run;
+mod scan_signoff;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

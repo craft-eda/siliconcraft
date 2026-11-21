@@ -56,6 +56,12 @@ pub const EQV0025: Code = Code::error("EQV0025");
 pub const EQV0026: Code = Code::warning("EQV0026");
 /// Lines of the record file of `record` are ignored.
 pub const EQV0027: Code = Code::note("EQV0027");
+/// Input ports are held constant in the run.
+pub const EQV0028: Code = Code::note("EQV0028");
+/// Outputs of impl only are left out of the comparison.
+pub const EQV0029: Code = Code::note("EQV0029");
+/// Inputs of impl only are free and no compared output depends on them.
+pub const EQV0030: Code = Code::note("EQV0030");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -271,6 +277,30 @@ pub const CODES: &[CodeInfo] = &[
         summary: "lines of the record file are ignored",
         explanation: "Lines of the file named by `record` were not used: a first word that is no kind (`const` or `merge`), a name that is no register bit name, or a value or word count that does not fit the kind. The other lines are read. The message gives the count of each reason. An ignored line only costs a candidate, because every entry is proved like any other. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0028,
+        summary: "input ports held constant",
+        explanation: "The run holds input ports at a constant in every step (`equiv.constants`), \
+                      in the sides that have the port. A port that both sides have is held in \
+                      both. The result holds under these values only. The message gives the \
+                      count and each port with its value and its sides, in name order. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0029,
+        summary: "outputs of impl only are not compared",
+        explanation: "The run leaves outputs out of the comparison \
+                      (`equiv.ignore_outputs`). They are outputs that only the implementation \
+                      has, such as a scan out. The message gives the count and the names, in \
+                      name order. An output that both sides have is never left out. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0030,
+        summary: "inputs of impl only are free",
+        explanation: "The implementation has inputs that gold does not have. No constant \
+                      holds them and no compared output depends on them under the held \
+                      inputs, so they are left free. The message gives the count and the \
+                      names, in name order. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -299,7 +329,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 26);
+        assert_eq!(seen.len(), 29);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -327,6 +357,9 @@ mod tests {
             (EQV0025, Severity::Error),
             (EQV0026, Severity::Warning),
             (EQV0027, Severity::Note),
+            (EQV0028, Severity::Note),
+            (EQV0029, Severity::Note),
+            (EQV0030, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

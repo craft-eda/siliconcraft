@@ -42,6 +42,8 @@ fn miter(g: &Model, i: &Model, clk: &str, rst: (&str, Level)) -> Miter {
         resets: vec![(rst.0.to_owned(), rst.1)],
         reset_steps: 1,
         start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
     };
     build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"))
 }

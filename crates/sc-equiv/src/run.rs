@@ -149,6 +149,11 @@ pub struct FrontendJob {
     /// The architecture the gold model builds `*` in (`equiv.gold_mul`). It changes the
     /// structure of the gold model, never its function.
     pub gold_mul: MulArch,
+    /// The input ports held constant (`equiv.constants`, see `MiterSpec::constants`).
+    pub constants: Vec<(String, bool)>,
+    /// The outputs of the implementation left out (`equiv.ignore_outputs`, see
+    /// `MiterSpec::ignored_outputs`).
+    pub ignored_outputs: Vec<String>,
 }
 
 /// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
@@ -314,6 +319,11 @@ pub struct NetlistJob {
     /// The record of register facts that synthesis wrote (`equiv-record`), if any. Untrusted:
     /// its entries only become candidate lemmas, and its hash joins the input hashes.
     pub record: Option<PathBuf>,
+    /// The input ports held constant (`equiv.constants`, see `MiterSpec::constants`).
+    pub constants: Vec<(String, bool)>,
+    /// The outputs of the implementation left out (`equiv.ignore_outputs`, see
+    /// `MiterSpec::ignored_outputs`).
+    pub ignored_outputs: Vec<String>,
 }
 
 /// The implementation input of a run.
@@ -348,6 +358,8 @@ struct Params<'a> {
     checker: Checker,
     gold_mul: MulArch,
     record: Option<&'a Path>,
+    constants: &'a [(String, bool)],
+    ignored_outputs: &'a [String],
 }
 
 impl<'a> Params<'a> {
@@ -374,6 +386,8 @@ impl<'a> Params<'a> {
             checker: j.checker,
             gold_mul: j.gold_mul,
             record: None,
+            constants: &j.constants,
+            ignored_outputs: &j.ignored_outputs,
         }
     }
 
@@ -400,6 +414,8 @@ impl<'a> Params<'a> {
             checker: j.checker,
             gold_mul: j.gold_mul,
             record: j.record.as_deref(),
+            constants: &j.constants,
+            ignored_outputs: &j.ignored_outputs,
         }
     }
 }
@@ -671,6 +687,8 @@ struct State {
     /// The first difference of the wires of the two designs (`EQV0350`): the verdict is
     /// `different` whatever the logic check says.
     wire_diff: Option<Diagnostic>,
+    /// The held inputs and the ports left out of the miter, for the verdict.
+    held: sc_equiv_model::miter::Held,
 }
 
 /// A trace that shows a side-condition bad: the condition fires.
@@ -844,7 +862,8 @@ fn run(
         std::mem::take(&mut st.input_hashes),
         std::mem::take(&mut st.model_hashes),
         std::mem::take(&mut st.tools),
-    );
+    )
+    .with_held(std::mem::take(&mut st.held));
     // A refusal says so itself (`EQV0005` with its reasons); the summary of a verdict adds the
     // hint for an empty set of bits only when nothing was refused.
     let mut diagnostics = std::mem::take(&mut st.diags);
@@ -1495,6 +1514,8 @@ fn build_miters(
         resets: job.resets.to_vec(),
         reset_steps: job.reset_steps,
         start_pairs: vec![],
+        constants: job.constants.to_vec(),
+        ignored_outputs: job.ignored_outputs.to_vec(),
     };
     let mut m = match build(gold, imp, &spec, &cx.rules) {
         Ok(m) => m,
@@ -1520,6 +1541,9 @@ fn build_miters(
         };
         unpaired = Some(std::mem::replace(&mut m, paired));
     }
+    st.held = m.held.clone();
+    st.counts
+        .push(("held-constants".to_owned(), m.held.constants.len() as u64));
     flush_stats(cx, st);
     Some((m, unpaired))
 }
@@ -3239,6 +3263,7 @@ mod tests {
             start_inputs: std::collections::BTreeMap::new(),
             gold_frees: vec![],
             gold_reg_origins: vec![],
+            held: sc_equiv_model::miter::Held::default(),
         }
     }
 
