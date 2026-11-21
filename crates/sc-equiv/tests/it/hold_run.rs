@@ -181,3 +181,43 @@ fn hold_cert_fixtures_are_current() {
         }
     }
 }
+
+/// The run of `hold_async` with a record file `body` (after the header), proved with a fake
+/// certifaiger that accepts; returns the text of `stats.json` and `verdict.json`.
+fn with_record(body: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let rec = d.path().join("equiv-record");
+    std::fs::write(&rec, format!("equiv-record 1\n{body}")).unwrap();
+    let rn = runner(d.path(), "accept");
+    let mut j = job(d.path(), "hold_async", 1);
+    j.record = Some(rec);
+    let r = run_netlist(&j, &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().proved, r.verdict.counts().outputs);
+    (
+        std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap(),
+        std::fs::read_to_string(d.path().join("equiv/verdict.json")).unwrap(),
+    )
+}
+
+#[test]
+fn a_record_entry_for_the_removed_register_is_a_candidate_and_its_hash_is_an_input() {
+    let (stats, verdict) = with_record("const q_reg 0\n");
+    assert!(stats.contains("\"candidates-record-const\""), "{stats}");
+    assert!(stats.contains("\"record-entries\""), "{stats}");
+    assert!(verdict.contains("\"record\""), "{verdict}");
+}
+
+#[test]
+fn a_false_record_entry_is_refuted_and_the_verdict_is_unchanged() {
+    // The register holds 0, so the constant 1 is false: it is a candidate that the induction
+    // drops, and the proof of every output goes through.
+    let (stats, _) = with_record("const q_reg 1\nconst nothere_reg 1\nfrob\n");
+    assert!(stats.contains("\"candidates-record-const\""), "{stats}");
+    assert!(stats.contains("\"record-unknown-kind\""), "{stats}");
+}

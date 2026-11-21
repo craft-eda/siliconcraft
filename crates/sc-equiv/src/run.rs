@@ -66,7 +66,7 @@ use sc_equiv_search::cover::{CoverParams, Simulation};
 use sc_equiv_search::induct::{Induction, Progress, Row, StepCheck, induct_covered, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
-use sc_equiv_search::regpair::{register_pairs, seeds_with};
+use sc_equiv_search::regpair::{register_pairs, seeds_with_record};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
 use sc_equiv_search::xrate::x_rate;
@@ -311,6 +311,9 @@ pub struct NetlistJob {
     /// The architecture the gold model builds `*` in (`equiv.gold_mul`). It changes the
     /// structure of the gold model, never its function.
     pub gold_mul: MulArch,
+    /// The record of register facts that synthesis wrote (`equiv-record`), if any. Untrusted:
+    /// its entries only become candidate lemmas, and its hash joins the input hashes.
+    pub record: Option<PathBuf>,
 }
 
 /// The implementation input of a run.
@@ -344,6 +347,7 @@ struct Params<'a> {
     engine: Engine,
     checker: Checker,
     gold_mul: MulArch,
+    record: Option<&'a Path>,
 }
 
 impl<'a> Params<'a> {
@@ -369,6 +373,7 @@ impl<'a> Params<'a> {
             engine: j.engine,
             checker: j.checker,
             gold_mul: j.gold_mul,
+            record: None,
         }
     }
 
@@ -394,6 +399,7 @@ impl<'a> Params<'a> {
             engine: j.engine,
             checker: j.checker,
             gold_mul: j.gold_mul,
+            record: j.record.as_deref(),
         }
     }
 }
@@ -650,6 +656,8 @@ struct State {
     counts: Vec<(String, u64)>,
     /// The text of `register-unmatched.txt`, set when the candidates of a netlist run are made.
     register_unmatched: Option<String>,
+    /// The record file of the run (`equiv-record`), read with the netlist.
+    record: Option<sc_equiv_search::record::Record>,
     sat_calls: u64,
     /// The gold start checks of the claims (`claim_refuted`): how many ran, the work units
     /// they used, how many stopped on their work budget or on the hang guard, and their wall
@@ -1182,6 +1190,21 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
             };
             let src = read_input(st, path)?;
             st.input_hashes.push(("netlist".to_owned(), hash(&src)));
+            if let Some(rp) = job.record {
+                let text = read_input(st, rp)?;
+                st.input_hashes.push(("record".to_owned(), hash(&text)));
+                let rec = sc_equiv_search::record::parse(&text);
+                for (name, n) in [
+                    ("record-entries", rec.notes.entries),
+                    ("record-unknown-kind", rec.notes.unknown_kind),
+                    ("record-bad-name", rec.notes.bad_name),
+                    ("record-bad-value", rec.notes.bad_value),
+                    ("record-bad-header", usize::from(rec.notes.bad_header)),
+                ] {
+                    st.counts.push((name.to_owned(), n as u64));
+                }
+                st.record = Some(rec);
+            }
             let p = cx.live.phase("gold");
             let gold = load_gold(cx, st, Some(&cells))?;
             drop(p);
@@ -1856,13 +1879,15 @@ fn lemma_candidates(
     rtl: &[Candidate],
 ) -> (Vec<Candidate>, usize, Vec<Candidate>) {
     if matches!(job.imp, ImplSrc::Netlist(_)) {
-        let s = seeds_with(
+        let record = st.as_deref().and_then(|s| s.record.clone());
+        let s = seeds_with_record(
             &r.aig,
             &r.names,
             &r.rails,
             (job.sim_rounds, SIM_STEPS, job.seed),
             job.sim_scope,
             rtl,
+            record.as_ref(),
         );
         for (name, n) in [
             ("candidates-names", s.names),
@@ -1881,6 +1906,16 @@ fn lemma_candidates(
             ("register-ambiguous-names", s.reg_stats.ambiguous_names),
         ] {
             if let Some(st) = st.as_deref_mut() {
+                st.counts.push((name.to_owned(), n as u64));
+            }
+        }
+        if let Some(st) = st.as_deref_mut().filter(|st| st.record.is_some()) {
+            for (name, n) in [
+                ("candidates-record-const", s.record_const),
+                ("candidates-record-merge", s.record_merge),
+                ("record-unpaired", s.record_unpaired),
+                ("candidates-holds-in-record", s.record_holds),
+            ] {
                 st.counts.push((name.to_owned(), n as u64));
             }
         }

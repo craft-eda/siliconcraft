@@ -1,0 +1,240 @@
+//! The record of register facts that synthesis writes (`equiv-record`), as candidate lemmas.
+//!
+//! The file is untrusted input. It only proposes candidates, like the names of
+//! `sc_core::reg_name`: every candidate is proved by the induction like any other, and a wrong
+//! entry is refuted and dropped. The reader never panics on content, allocates by no count read
+//! from the file (it holds one entry per line it has read, bounded by the size of the file),
+//! and classifies every construct: an unknown kind, a bad name, a bad value and a line of
+//! another shape are counted notes, never a failure.
+//!
+//! Format (the reference page `formats/equiv-record`): the first line is the version header
+//! `equiv-record 1`; each further line is blank, a comment that starts with `#`, or one entry:
+//! `const <name> <0|1>` or `merge <name> <name> <same|inverted>`. A name is the flop bit as the
+//! netlist names its instance (`q_reg[3]`, `u0/q_reg`). Names are paired to the register bits of
+//! the gold side with the keys of [`crate::regpair`], and one that no bit or several bits claim
+//! is counted in `unpaired`. `O(entries)` expected, one hash lookup per name.
+
+use std::collections::HashMap;
+
+use sc_core::reg_name::{Key, keys as flop_keys, split};
+use sc_equiv_aig::{Aig, NameTable, Side};
+
+use crate::regpair::gold_keys;
+use crate::sim::Candidate;
+
+/// The first line of the file.
+pub const HEADER: &str = "equiv-record 1";
+
+/// What the reader did with the constructs of the file.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct RecordNotes {
+    /// Entries read: a `const` or a `merge` line that has a valid shape, names and values.
+    pub entries: usize,
+    /// Lines whose first word is no kind.
+    pub unknown_kind: usize,
+    /// Entries with a name that is no register bit name (empty, a range selector, no identifier).
+    pub bad_name: usize,
+    /// Entries with a value that is not `0`, `1`, `same` or `inverted`, or a wrong word count.
+    pub bad_value: usize,
+    /// Comment lines.
+    pub comments: usize,
+    /// Whether the first line is not the version header: the whole file is then ignored.
+    pub bad_header: bool,
+}
+
+/// One entry of the file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Entry {
+    /// The register bit holds the value.
+    Const(String, bool),
+    /// The two register bits are equal (`true`) or opposite (`false`).
+    Merge(String, String, bool),
+}
+
+/// The entries of a record file and the counts of what was classified.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Record {
+    /// The entries, in file order.
+    pub entries: Vec<Entry>,
+    /// The counts.
+    pub notes: RecordNotes,
+}
+
+/// A name that can stand for a register bit.
+fn name_ok(s: &str) -> bool {
+    split(s).is_some()
+}
+
+/// Reads `bytes`. Never fails: what is wrong is counted in [`Record::notes`].
+#[must_use]
+pub fn parse(bytes: &[u8]) -> Record {
+    let text = String::from_utf8_lossy(bytes);
+    let mut rec = Record::default();
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some(HEADER) {
+        rec.notes.bad_header = true;
+        return rec;
+    }
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            rec.notes.comments += 1;
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        match w.first().copied() {
+            Some("const") => {
+                if w.len() != 3 {
+                    rec.notes.bad_value += 1;
+                } else if !name_ok(w[1]) {
+                    rec.notes.bad_name += 1;
+                } else {
+                    match w[2] {
+                        "0" => rec.entries.push(Entry::Const(w[1].to_owned(), false)),
+                        "1" => rec.entries.push(Entry::Const(w[1].to_owned(), true)),
+                        _ => rec.notes.bad_value += 1,
+                    }
+                }
+            }
+            Some("merge") => {
+                if w.len() != 4 {
+                    rec.notes.bad_value += 1;
+                } else if !name_ok(w[1]) || !name_ok(w[2]) {
+                    rec.notes.bad_name += 1;
+                } else {
+                    match w[3] {
+                        "same" => {
+                            rec.entries
+                                .push(Entry::Merge(w[1].to_owned(), w[2].to_owned(), true));
+                        }
+                        "inverted" => {
+                            rec.entries
+                                .push(Entry::Merge(w[1].to_owned(), w[2].to_owned(), false));
+                        }
+                        _ => rec.notes.bad_value += 1,
+                    }
+                }
+            }
+            _ => rec.notes.unknown_kind += 1,
+        }
+    }
+    rec.notes.entries = rec.entries.len();
+    rec
+}
+
+/// The candidates of a record and the counts of its pairing.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct RecordSeeds {
+    /// The constants of the register bits, in file order.
+    pub consts: Vec<Candidate>,
+    /// The equalities and complements of two register bits, in file order.
+    pub merges: Vec<Candidate>,
+    /// Entries whose names no single gold register bit claims.
+    pub unpaired: usize,
+}
+
+/// The gold register bit that a record name stands for: the keys of its flop name are tried as
+/// the pairing of registers tries them; a name that more than one bit claims gives none.
+fn find(
+    gold: &HashMap<Key, (u32, sc_equiv_aig::LatchId)>,
+    name: &str,
+) -> Option<sc_equiv_aig::LatchId> {
+    let k = split(name)?;
+    let (n, id) = flop_keys(&k).find_map(|k| gold.get(&k).copied())?;
+    (n == 1).then_some(id)
+}
+
+/// Pairs the entries of `rec` with the gold register bits of `names` and turns them into
+/// candidates. `O(names + entries)`.
+#[must_use]
+pub fn seeds_of(rec: &Record, aig: &Aig, names: &NameTable) -> RecordSeeds {
+    let mut gold: HashMap<Key, (u32, sc_equiv_aig::LatchId)> = HashMap::new();
+    for (id, side, name) in names.iter() {
+        if side != Side::Gold {
+            continue;
+        }
+        for k in gold_keys(names, id, name) {
+            gold.entry(k).or_insert((0, id)).0 += 1;
+        }
+    }
+    let mut out = RecordSeeds::default();
+    for e in &rec.entries {
+        match e {
+            Entry::Const(n, v) => match find(&gold, n).and_then(|id| aig.latch_lit(id)) {
+                Some(l) => out.consts.push(Candidate::Const(l, *v)),
+                None => out.unpaired += 1,
+            },
+            Entry::Merge(a, b, same) => {
+                let la = find(&gold, a).and_then(|id| aig.latch_lit(id));
+                let lb = find(&gold, b).and_then(|id| aig.latch_lit(id));
+                match (la, lb) {
+                    (Some(x), Some(y)) if x != y => out.merges.push(if *same {
+                        Candidate::Equal(x, y)
+                    } else {
+                        Candidate::Inverse(x, y)
+                    }),
+                    _ => out.unpaired += 1,
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(body: &str) -> Record {
+        parse(format!("{HEADER}\n{body}").as_bytes())
+    }
+
+    #[test]
+    fn a_good_file_gives_its_entries_in_order() {
+        let r = rec("const q_reg[3] 1\nmerge a_reg b_reg inverted\n# c\n\nmerge a b same\n");
+        assert_eq!(
+            r.entries,
+            vec![
+                Entry::Const("q_reg[3]".into(), true),
+                Entry::Merge("a_reg".into(), "b_reg".into(), false),
+                Entry::Merge("a".into(), "b".into(), true),
+            ]
+        );
+        assert_eq!(r.notes.entries, 3);
+        assert_eq!(r.notes.comments, 1);
+    }
+
+    #[test]
+    fn a_wrong_header_ignores_the_file() {
+        for text in ["", "equiv-record 2\nconst q 1\n", "const q 1\n"] {
+            let r = parse(text.as_bytes());
+            assert!(r.notes.bad_header, "{text:?}");
+            assert_eq!(r.entries.len(), 0);
+        }
+    }
+
+    #[test]
+    fn each_malformed_construct_is_one_counted_note() {
+        let r = rec(
+            "frob q 1\nconst q 2\nconst [3] 1\nmerge a b maybe\nmerge a\nconst q\nmerge a. b same\nconst ok 0\n",
+        );
+        assert_eq!(r.notes.unknown_kind, 1);
+        // `const q 2`, `merge a b maybe`, `merge a`, `const q`.
+        assert_eq!(r.notes.bad_value, 4);
+        // `const [3] 1` and `merge a. b same`.
+        assert_eq!(r.notes.bad_name, 2);
+        assert_eq!(r.entries, vec![Entry::Const("ok".into(), false)]);
+    }
+
+    #[test]
+    fn bytes_that_are_no_text_do_not_panic() {
+        let mut b = HEADER.as_bytes().to_vec();
+        b.extend_from_slice(b"\nconst \xff\xfe 1\n\x00\x01\n");
+        let r = parse(&b);
+        assert!(r.entries.len() <= 1);
+        assert!(!r.notes.bad_header);
+    }
+}

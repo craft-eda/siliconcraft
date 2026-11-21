@@ -520,6 +520,37 @@ impl GoldBase {
             .unwrap_or_default()
     }
 
+    /// The flat names, on the golden side, of the register `reg` of module `module` and of
+    /// `rep` (empty for none), one pair for each occurrence; empty unless the golden side is
+    /// the flat body, and for a name that is no live flop (the record is untrusted).
+    #[must_use]
+    pub fn record_names(
+        &self,
+        module: &str,
+        flat_row: bool,
+        reg: &str,
+        rep: &str,
+    ) -> Vec<(String, String)> {
+        if self.occ.is_none() {
+            return Vec::new();
+        }
+        let label = |n: NodeId| self.ir.leaf_label(n).map(|l| l.0.to_owned());
+        self.targets(module, flat_row, reg, rep)
+            .map(|ts| {
+                ts.into_iter()
+                    .filter_map(|(_, n, r)| {
+                        let a = label(n)?;
+                        let b = match r {
+                            Some(r) => label(r)?,
+                            None => String::new(),
+                        };
+                        Some((a, b))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The golden modules and registers that a recorded name stands for: one for a module of a
     /// design kept as it is, one for each occurrence in the flat body. A row of the flat body
     /// (`flat`) holds flat names. Each target is (module, register, representative) with the

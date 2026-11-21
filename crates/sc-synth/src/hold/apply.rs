@@ -41,7 +41,7 @@ impl HoldRecord {
         }
     }
 
-    fn get(&self) -> Option<ProofSet> {
+    pub(super) fn get(&self) -> Option<ProofSet> {
         self.0.lock().ok().and_then(|g| g.clone())
     }
 }

@@ -186,6 +186,7 @@ fn instance_ops(ir: &sc_word::WordIr, modules: &[sc_word::WModuleId]) -> usize {
 /// Lowers and verifies the exchange of `done` and sets the `word` extension. `check` is the
 /// cancellation of the job: it runs before the lowering, before each module and before the
 /// commit, and a failed check returns its diagnostic and commits nothing.
+#[allow(clippy::too_many_lines, reason = "one command in phases")]
 fn finish(
     ctx: &mut Ctx,
     done: slang::Elaborated,
@@ -296,6 +297,7 @@ fn finish(
     }
     // The relations of an earlier run name registers of the old design.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
+    t.remove_extension(&sc_synth::EQUIV_RECORD);
     let _ = t.commit("synth.elaborate");
     for d in diags {
         ctx.env.emit(d);

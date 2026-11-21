@@ -8,6 +8,7 @@ mod cell_models;
 mod def;
 mod gds;
 mod lib;
+mod record;
 mod saif;
 mod sdc;
 mod spef;
@@ -49,6 +50,7 @@ pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     def::add(reg);
     gds::add(reg);
     lib::add(reg);
+    record::add(reg);
     saif::add(reg);
     sdc::add(reg);
     spef::add(reg);

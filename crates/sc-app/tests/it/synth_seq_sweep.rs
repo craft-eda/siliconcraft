@@ -178,3 +178,42 @@ fn a_two_state_register_without_a_reset_is_a_constant_only_after_the_reset_phase
     assert_eq!(count(&none.sweep, "merged"), 0);
     proved(&none);
 }
+
+#[test]
+fn the_record_file_names_the_merged_registers_as_their_flops() {
+    let reg = registry();
+    let rig = rig();
+    let mut knobs = vec![reset("rst", "high"), clock()];
+    knobs.extend(flat());
+    let mut c = flow_with(&reg, &rig, "seq_sweep_sync", &["synth.lower"], &knobs, None);
+    call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
+    call(&reg, &mut c, "synth.inline", json!({})).unwrap();
+    call(
+        &reg,
+        &mut c,
+        "synth.remove_unread",
+        json!({"flat_only": true}),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("equiv-record");
+    let w = call(
+        &reg,
+        &mut c,
+        "io.write_equiv_record",
+        json!({"out": out.to_string_lossy()}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("equiv-record 1"));
+    let merges: Vec<&str> = lines.filter(|l| l.starts_with("merge ")).collect();
+    assert_eq!(merges.len(), 4, "{text}");
+    for l in &merges {
+        let w: Vec<&str> = l.split(' ').collect();
+        assert!(w[1].contains("_reg") && w[2].contains("_reg"), "{l}");
+        assert!(w[3] == "same" || w[3] == "inverted", "{l}");
+    }
+    assert_eq!(w["entries"].as_u64(), Some(merges.len() as u64), "{w}");
+    assert_eq!(w["unnamed"].as_u64(), Some(0));
+}

@@ -142,6 +142,26 @@ impl HoldConstants {
         (pass, refinement)
     }
 
+    /// The claims of the last run that were proved and applied, by module and node, with their
+    /// value; empty when the pass only analysed.
+    #[must_use]
+    pub fn proven(&self) -> Vec<(BModuleId, NodeId, bool)> {
+        self.record
+            .get()
+            .map(|s| {
+                s.claims
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(m, cs)| {
+                        cs.iter().map(move |&(n, v)| {
+                            (BModuleId::new(u32::try_from(m).unwrap_or(0)), n, v)
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The notes of the last run: the table notes first, then one note per module and code.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {

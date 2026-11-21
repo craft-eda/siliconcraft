@@ -42,6 +42,11 @@ pub struct NetlistParams {
     pub netlist: String,
     /// The Liberty files of the cells of the netlist, at least one.
     pub liberty: Vec<String>,
+    /// The record of register facts that synthesis wrote (`io.write_equiv_record`), optional.
+    /// Its entries only propose candidate lemmas, each is proved like any other, and its hash is
+    /// one of the input hashes of the verdict.
+    #[serde(default)]
+    pub record: Option<String>,
     /// The modules of the RTL that stand for library cells: the `black_boxes` that
     /// `synth.elaborate` of the netlist took, whose cells the Liberty files hold.
     #[serde(default)]
@@ -78,7 +83,7 @@ impl Command<Ctx> for NetlistCmd {
             CommandKind::Query,
             Stability::Experimental,
             &["equiv", "worker"],
-            &["netlist", "liberty"],
+            &["netlist", "liberty", "record"],
         )
         .with_description(
             "Checks that the RTL of the design and a gate-level Verilog netlist compute the same value at every output bit of the top module after the reset phase, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent (kept in the design as `slang.bundle`). The netlist is read from the file and its cells from the Liberty files, by the checker's own mapping, not from the design. Both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools).\n\n\
@@ -230,6 +235,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         engine: set.engine,
         checker: set.checker,
         gold_mul: set.gold_mul,
+        record: p.record.as_ref().map(Into::into),
     };
     check(ctx, p, &job, runner.as_ref())
 }
@@ -347,6 +353,7 @@ endmodule
             top: "net_comb".into(),
             netlist: netlist.to_string_lossy().into_owned(),
             liberty: vec![liberty()],
+            record: None,
             black_boxes: Vec::new(),
             out_dir: dir.to_string_lossy().into_owned(),
         }

@@ -17,4 +17,5 @@ Layer 3, see `xtask/layers.toml`. The untrusted search: engines, candidate lemma
 
 - `nix develop -c cargo nextest run -p sc-equiv-search`
 - `rtl` turns a fact of the RTL mapping into its implicates of at most three literals (`template`, once per module fact) and puts them on the literals of an instance (`instantiate`); `seeds_with` adds them to the paired loop. They are candidates like any other.
+- `record` reads the record file `equiv-record` (std only, untrusted, never panics, no allocation by a count of the file, every construct classified in `RecordNotes`); `regpair::seeds_with_record` puts its candidates after the register pairs and before the simulation candidates. A wrong entry is refuted by the induction like any candidate.
 - Design pages: `design/equivalence-check/index.md`.

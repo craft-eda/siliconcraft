@@ -120,6 +120,7 @@ fn ibex_small_smoke() {
         gold_mul: env("SC_IBEX_GOLD_MUL").map_or_else(Default::default, |m| {
             sc_equiv::model::blast::mul::MulArch::from_name(&m).expect("SC_IBEX_GOLD_MUL")
         }),
+        record: None,
     };
     let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
         Ok(r) => Box::new(r),

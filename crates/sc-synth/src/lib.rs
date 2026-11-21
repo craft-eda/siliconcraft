@@ -22,6 +22,7 @@ pub mod check;
 pub mod clock_gate;
 pub mod codes;
 pub mod controls;
+pub mod equiv_record;
 pub mod hold;
 pub mod inline;
 pub mod knobs;
@@ -53,6 +54,7 @@ pub use controls::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,
     Unproven, holds::verify_holds, take_controls, take_controls_with, verify_controls,
 };
+pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 pub use hold::{Facts, HoldConstants, HoldInputs};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,

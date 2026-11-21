@@ -72,7 +72,7 @@ pub struct RegPairs {
 /// of its register when it has one (`NameTable::flat`, a register of a packed struct type or of two
 /// or more packed ranges (`mem_q[1][381]` is `mem_q[822]`),
 /// whose flops synthesis names by vector bit: `s_q_reg[6]` for `s_q[31:0].cause[6]`).
-fn gold_keys(names: &NameTable, id: LatchId, name: &str) -> Vec<Key> {
+pub(crate) fn gold_keys(names: &NameTable, id: LatchId, name: &str) -> Vec<Key> {
     let mut keys: Vec<Key> = split(name).into_iter().collect();
     if let Some(k) = names.flat(id).and_then(split)
         && !keys.contains(&k)
@@ -216,6 +216,18 @@ pub struct Seeds {
     /// (the target: a register that only holds its reset value, its flop removed), and of their
     /// x latches, in the paired loop.
     pub holds: usize,
+    /// The constants from the record (`equiv-record`), after pairing, before repeats are
+    /// dropped.
+    pub record_const: usize,
+    /// The equalities and complements from the record, after pairing, before repeats are
+    /// dropped.
+    pub record_merge: usize,
+    /// The entries of the record that were read.
+    pub record_entries: usize,
+    /// The entries of the record that no single gold register bit claims.
+    pub record_unpaired: usize,
+    /// How many of `holds` the record also proposes.
+    pub record_holds: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// The names of the registers it left unmatched.
@@ -331,6 +343,28 @@ pub fn seeds_with(
     scope: SimScope,
     rtl: &[Candidate],
 ) -> Seeds {
+    seeds_with_record(aig, names, rails, sim, scope, rtl, None)
+}
+
+/// [`seeds_with`] with the facts of a record file (`record`, [`crate::record`]): its
+/// candidates come first among the simulation candidates (after the register pairs and the x
+/// latches), without repeats; the simulation candidates stay, so an entry that is stale costs
+/// nothing.
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one list of candidate sources in their order, each commented"
+)]
+pub fn seeds_with_record(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    sim: (u32, u32, u64),
+    scope: SimScope,
+    rtl: &[Candidate],
+    record: Option<&crate::record::Record>,
+) -> Seeds {
+    let rec = record.map(|r| crate::record::seeds_of(r, aig, names));
     let by_name = crate::names::name_pairs(aig, names);
     let regs = register_pairs(aig, names, &|id| Some(names.is_inverted(id)));
     let simulated = candidates_in(aig, rails, sim.0, sim.1, sim.2, scope);
@@ -388,12 +422,24 @@ pub fn seeds_with(
     let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
     let holds = holds_of(aig, names, rails, &by_name, &regs, &simulated);
     let n_holds = holds.len();
+    let record_holds = rec.as_ref().map_or(0, |r| {
+        let have: std::collections::HashSet<Candidate> = r.consts.iter().copied().collect();
+        holds.iter().filter(|h| have.contains(h)).count()
+    });
+    let (record_const, record_merge, record_unpaired) = rec
+        .as_ref()
+        .map_or((0, 0, 0), |r| (r.consts.len(), r.merges.len(), r.unpaired));
+    let record_entries = record.map_or(0, |r| r.notes.entries);
+    let from_record: Vec<Candidate> = rec
+        .map(|r| r.consts.into_iter().chain(r.merges).collect())
+        .unwrap_or_default();
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
         .into_iter()
         .chain(regs.candidates)
         .chain(x_zeros)
+        .chain(from_record)
         .chain(reg_classes)
         .chain(excused.iter().copied())
         .chain(x_guards.iter().copied())
@@ -424,6 +470,11 @@ pub fn seeds_with(
         x_guards: x_guards.len(),
         rtl: n_rtl,
         holds: n_holds,
+        record_const,
+        record_merge,
+        record_entries,
+        record_unpaired,
+        record_holds,
         reg_stats: regs.stats,
         unmatched: regs.unmatched,
         paired,
@@ -1501,6 +1552,53 @@ mod tests {
         assert_eq!(s.candidates, c);
         assert_eq!((s.names, s.registers, s.sim), (1, 2, 0));
         assert_eq!(s.reg_stats.paired, 2);
+        assert_eq!(s.paired, 2);
+    }
+
+    #[test]
+    fn the_record_seeds_candidates_that_simulation_does_not_give() {
+        use crate::record::{HEADER, parse};
+        let d = design(&[false; 4]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "u.a[0]"),
+                (1, G, "u.b[0]"),
+                (2, G, "u.c[0]"),
+                (3, I, "w"),
+            ],
+        );
+        let none = seeds_with(&d.aig, &t, &RailMap::new(), (0, 0, 1), SimScope::Nodes, &[]);
+        assert!(
+            none.candidates.is_empty(),
+            "simulation proposes nothing here"
+        );
+        let rec = parse(
+            format!(
+                "{HEADER}\nmerge u.a_reg[0] u.b_reg[0] inverted\nconst u.c_reg[0] 1\nconst nothere_reg[0] 0\nmerge u.a_reg[0] u.a_reg[0] same\nfrob\n"
+            )
+            .as_bytes(),
+        );
+        let s = seeds_with_record(
+            &d.aig,
+            &t,
+            &RailMap::new(),
+            (0, 0, 1),
+            SimScope::Nodes,
+            &[],
+            Some(&rec),
+        );
+        let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
+        assert_eq!(
+            s.candidates,
+            vec![Candidate::Const(l(2), true), inv(&d, 0, 1)]
+        );
+        assert_eq!((s.record_const, s.record_merge), (1, 1));
+        // The unknown name and the merge of a bit with itself.
+        assert_eq!(s.record_unpaired, 2);
+        assert_eq!(s.record_entries, 4);
+        assert_eq!(rec.notes.unknown_kind, 1);
+        // The record comes in the paired part.
         assert_eq!(s.paired, 2);
     }
 }

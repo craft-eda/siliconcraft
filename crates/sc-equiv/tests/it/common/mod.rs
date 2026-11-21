@@ -244,6 +244,7 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         engine: f.engine,
         checker: f.checker,
         gold_mul: f.gold_mul,
+        record: None,
     }
 }
 

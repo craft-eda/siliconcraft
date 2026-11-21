@@ -6,6 +6,7 @@ pub mod excused;
 pub mod induct;
 pub mod names;
 pub mod prune;
+pub mod record;
 pub mod regpair;
 pub mod regreport;
 pub mod rtl;

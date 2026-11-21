@@ -227,6 +227,7 @@ fn commit(
     }
     // The relations of an earlier lowering name registers of the old Bit IR.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
+    t.remove_extension(&sc_synth::EQUIV_RECORD);
     let _ = t.commit("synth.lower");
     Ok(())
 }

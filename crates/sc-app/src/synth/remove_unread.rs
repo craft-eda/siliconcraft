@@ -15,9 +15,10 @@ use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::SYN0602;
 use sc_synth::{
-    BitRefinement, BitSubject, EquivPortKnobs, HierKnobs, HoldConstants, HoldInputs,
-    RegisterCorrespondence, RelationRow, RemoveUnread, SEQ_RELATIONS, SeqRelations, SynthKnobs,
-    TOPS, Tops, applied_in, run_pass, tops_in,
+    BitRefinement, BitSubject, EQUIV_RECORD, EquivPortKnobs, EquivRecord, HierKnobs, HoldConstants,
+    HoldInputs, RecordKind, RecordRow, RegisterCorrespondence, RelationKind, RelationRow,
+    RemoveUnread, SEQ_RELATIONS, SeqRelations, SynthKnobs, TOPS, Tops, applied_in, run_pass,
+    tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -107,14 +108,13 @@ pub struct SeqSweep {
     pub conflicts: u64,
 }
 
+/// The counts, the relations applied and the golden side of a run of the correspondence.
+type SeqRun = (SeqSweep, Vec<RelationRow>, Option<Arc<sc_synth::GoldBase>>);
+
 /// The register correspondence of `synth.seq_sweep`, through the runner, with its notes.
-fn seq_sweep(
-    ctx: &mut Ctx,
-    subject: &mut BitSubject,
-    flat: bool,
-) -> Result<(SeqSweep, Vec<RelationRow>), Diagnostic> {
+fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject, flat: bool) -> Result<SeqRun, Diagnostic> {
     if !SynthKnobs::from_values(&ctx.env.knobs)?.seq_sweep {
-        return Ok((SeqSweep::default(), Vec::new()));
+        return Ok((SeqSweep::default(), Vec::new(), None));
     }
     let inputs = hold_inputs(&ctx.env.knobs)?;
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
@@ -128,7 +128,7 @@ fn seq_sweep(
         seed: ctx.env.rng(TaskKey(3)).next_u64(),
     };
     let gold = super::golden_side::golden_side(ctx, &inputs)?;
-    let (mut pass, refinement) = RegisterCorrespondence::new(opts, gold, flat);
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts, gold.clone(), flat);
     run_pass(&mut ctx.env, &mut pass, subject, &refinement)?;
     let sum = |f: fn(&sc_synth::ModuleSweep) -> u32| -> u32 { pass.modules.iter().map(f).sum() };
     let out = SeqSweep {
@@ -153,7 +153,7 @@ fn seq_sweep(
         .design
         .ext::<SeqRelations>(&SEQ_RELATIONS)
         .map_or(0, SeqRelations::next_run);
-    Ok((out, pass.rows(run, flat)))
+    Ok((out, pass.rows(run, flat), Some(gold)))
 }
 
 /// The metrics of the register correspondence.
@@ -206,6 +206,8 @@ struct HoldCounts {
     listed: u32,
     none: u32,
     other: u32,
+    /// The claims proved and applied, by module and node.
+    proven: Vec<(sc_bit::BModuleId, sc_bit::NodeId, bool)>,
 }
 
 /// The hold step: the facts, the proof and the rewrite of `subject`, through the pass runner.
@@ -236,7 +238,49 @@ fn hold_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<HoldCounts, Diag
     for d in hold.notes() {
         ctx.env.emit(d);
     }
+    out.proven = hold.proven();
     Ok(out)
+}
+
+/// The register facts of this run for sign-off (`equiv_record`): the proved hold claims and the
+/// applied relations, named by flat register name on the golden side and expanded over the
+/// occurrences of their module. Without the golden side, or outside the flat body, nothing is
+/// recorded: the record is a hint, so a missing entry costs only a proof.
+fn record_entries(
+    bit: &BitIr,
+    gold: Option<&sc_synth::GoldBase>,
+    proven: &[(sc_bit::BModuleId, sc_bit::NodeId, bool)],
+    rows: &[RelationRow],
+    flat: bool,
+) -> Vec<RecordRow> {
+    let Some(gold) = gold else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for &(m, n, v) in proven {
+        let Some(label) = bit.leaf_label(n) else {
+            continue;
+        };
+        for (a, _) in gold.record_names(bit.module_name(m), flat, label.0, "") {
+            out.push(RecordRow {
+                kind: if v { RecordKind::One } else { RecordKind::Zero },
+                a,
+                b: String::new(),
+            });
+        }
+    }
+    for r in rows {
+        let kind = match r.kind {
+            RelationKind::Zero => RecordKind::Zero,
+            RelationKind::One => RecordKind::One,
+            RelationKind::Equal => RecordKind::Same,
+            RelationKind::Complement => RecordKind::Inverted,
+        };
+        for (a, b) in gold.record_names(&r.module, r.flat, &r.register, &r.rep) {
+            out.push(RecordRow { kind, a, b });
+        }
+    }
+    out
 }
 
 struct RemoveUnreadCmd;
@@ -386,7 +430,8 @@ command = "synth.remove_unread"
             HoldCounts::default()
         };
         let flat = p.flat_only;
-        let (seq, rows) = seq_sweep(ctx, &mut subject, flat)?;
+        let (seq, rows, gold) = seq_sweep(ctx, &mut subject, flat)?;
+        let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
         let out = UnreadRemoval {
@@ -455,6 +500,18 @@ command = "synth.remove_unread"
                 .cloned()
                 .unwrap_or_default();
             if let Err(e) = t.set_extension(Arc::new(old.appended(&rows))) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+        }
+        // The facts for sign-off, appended as one more batch of the record.
+        if !entries.is_empty() {
+            let old = snap
+                .design
+                .ext::<EquivRecord>(&EQUIV_RECORD)
+                .cloned()
+                .unwrap_or_default();
+            if let Err(e) = t.set_extension(Arc::new(old.appended(&entries))) {
                 drop(t);
                 return Err(Diagnostic::from(e));
             }
