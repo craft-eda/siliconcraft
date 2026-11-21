@@ -11,9 +11,94 @@ Test structures make the registers of a chip observable and controllable after m
 
 ## Scan chains
 
-<GuideSection id="scan-chains">
-Inserting scan and test logic.
+<GuideSection id="scan-chains" written>
+Putting the registers of a design into scan chains.
 </GuideSection>
+
+Scan chains are built in two steps. `synth.map` with `dft.scan` on maps
+each register to a scan cell, and `dft.insert` connects them. Run
+`design.uniquify` before the insertion, so each module is instantiated
+once.
+
+```toml
+[[step]]
+path = "map"
+command = "synth.map"
+knobs = { "dft.scan" = true }
+
+[[step]]
+path = "uniquify"
+command = "design.uniquify"
+
+[[step]]
+path = "insert"
+command = "dft.insert"
+knobs = { "dft.chains" = 4 }
+
+[[step]]
+path = "check"
+command = "dft.check"
+```
+
+`dft.check` before the insertion lists the registers that can be scanned
+and counts each one that cannot, by reason. After the insertion it checks
+the chains too, so it is the step that finds a chain that a later step
+broke.
+
+**Ports.** The insertion adds a scan enable port, `scan_en`, and a scan in
+and a scan out port for each chain, `scan_in_0` and `scan_out_0` for the
+first. The test mode port, `test_mode`, is added only when something needs
+it. Each port that is added is a note in the output of the step.
+
+To use other names, or a port that the RTL already has, name them in the
+parameters:
+
+```toml
+[[step]]
+path = "insert"
+command = "dft.insert"
+params = { scan_enable = "test_en", scan_in = ["si0", "si1"], scan_out = ["so0", "so1"] }
+knobs = { "dft.chains" = 2 }
+```
+
+A port that you name is used as it is. A port with a default name is used
+only when nothing reads it; if the design reads `scan_en`, the insertion
+takes `scan_en_1` and says so.
+
+**Chain count.** `dft.chains` is the number of chains for each clock and
+edge. With `dft.max_length` the insertion adds chains until none is
+longer. The chains of one clock differ in length by at most one register.
+
+A clock that runs both edges gives separate chains for the two edges. Set
+`dft.mix` to `edges` to put the falling-edge registers of a clock before
+its rising-edge registers in the same chains.
+
+**Shared ports.** A chain can use a port of the design instead of a port
+of its own, to save pins. Name one functional input for each chain as its
+scan in, and one functional output as its scan out:
+
+```toml
+params = { shared_scan_in = ["data_in0"], shared_scan_out = ["data_out0"] }
+```
+
+A multiplexer in front of a shared output passes the scan out in test and
+the function otherwise. Its select is the scan enable; set
+`shared_out_select = "test_mode"` to use the test mode.
+
+**Clock gates and resets.** The test pin of a clock gate that is tied off
+is wired to the scan enable (set `dft.gate_test_enable` to `test_mode` for
+the test mode). A gate whose test enable already comes from a port stays
+as it is. A reset or set that logic drives gets a gate on the test mode,
+so it cannot reset a chain while it shifts; set `dft.reset_fix` to `off`
+to leave it. Resets that come straight from an input are held inactive by
+the test protocol.
+
+**Reading the result.** The output of `dft.insert` lists each chain with
+its length, its clock and edge, its ports and the number of registers that
+invert the data, and counts the registers that are not scanned, by class.
+The notes name the ports that were added, the clock gates that were wired
+or kept, and the resets that were fixed. The design page has the method:
+[Scan insertion](/design/frontend-and-synthesis/scan-insertion/).
 
 ## Constraints in test mode
 

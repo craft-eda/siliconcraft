@@ -3,11 +3,15 @@
 
 pub mod codes;
 mod hook;
+pub mod insert;
 pub mod record;
 pub mod rules;
 
 pub use codes::CODES;
+pub use insert::{
+    ChainSummary, InsertOpts, InsertReport, Mix, TestSignal, existing_test_port, insert,
+};
 pub use record::{
     Chain, ChainCell, DomainKey, Edge, ModeValues, SCAN, ScanEnd, ScanRecord, TestPorts,
 };
-pub use rules::{GateTally, RuleOpts, RuleReport, TestConstants, UnscannedClass, check};
+pub use rules::{Control, GateTally, RuleOpts, RuleReport, TestConstants, UnscannedClass, check};

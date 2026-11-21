@@ -28,10 +28,10 @@
 //! The result is the same at any thread count: tasks are placed by item order.
 
 mod cone;
-mod model;
+pub(crate) mod model;
 mod propagate;
 mod trace;
-mod value;
+pub(crate) mod value;
 
 use std::collections::BTreeSet;
 
@@ -75,19 +75,21 @@ pub struct TestConstants {
 
 impl TestConstants {
     /// The constants of a record: the scan enable is 0, 1, 0 in functional, shift and capture
-    /// mode; the test mode port 0, 1, 1; a held port its recorded values, in capture the
-    /// shift value when none is recorded.
+    /// mode; the test mode port 0, 1, 1; a held port its recorded values (none in functional
+    /// mode: the port is left out), in capture the shift value when none is recorded.
     #[must_use]
     pub fn of_record(rec: &ScanRecord) -> TestConstants {
         let mut c = TestConstants::default();
-        let mut add = |p: PortId, f: bool, s: bool, cap: bool| {
-            c.functional.push((p, f));
+        let mut add = |p: PortId, f: Option<bool>, s: bool, cap: bool| {
+            if let Some(f) = f {
+                c.functional.push((p, f));
+            }
             c.shift.push((p, s));
             c.capture.push((p, cap));
         };
-        add(rec.ports.scan_enable, false, true, false);
+        add(rec.ports.scan_enable, Some(false), true, false);
         if let Some(t) = rec.ports.test_mode {
-            add(t, false, true, true);
+            add(t, Some(false), true, true);
         }
         for (p, v) in &rec.ports.held {
             add(*p, v.functional, v.shift, v.capture.unwrap_or(v.shift));
@@ -188,6 +190,26 @@ impl UnscannedClass {
     }
 }
 
+/// An asynchronous control of a flop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Control {
+    /// The asynchronous clear.
+    Clear,
+    /// The asynchronous preset.
+    Preset,
+}
+
+impl Control {
+    /// The word in messages.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Control::Clear => "clear",
+            Control::Preset => "preset",
+        }
+    }
+}
+
 /// The clock gates of the design by what they do in shift.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GateTally {
@@ -223,6 +245,16 @@ pub struct RuleReport {
     pub gates: GateTally,
     /// The questions the solver left open.
     pub undecided: usize,
+    /// The asynchronous controls that a flop gets from inside the design and that nothing
+    /// holds inactive: the flop and the control, sorted by flop. `dft.insert` forces them
+    /// inactive in test mode.
+    pub internal_async: Vec<(InstId, Control)>,
+    /// The top input ports that drive asynchronous controls, each with the value that holds
+    /// the controls it drives inactive; sorted by port. A port twice, with both values, is a
+    /// port that cannot be held.
+    pub held: Vec<(PortId, bool)>,
+    /// The clock gates whose test pin is tied to 0, sorted.
+    pub tied_gates: Vec<InstId>,
     /// The chains of the record that were checked.
     pub chains_checked: usize,
     /// The chain cells of the record that were checked.
@@ -258,6 +290,8 @@ struct Item {
 struct Flaw {
     flop: String,
     text: String,
+    inst: Option<InstId>,
+    control: Option<Control>,
 }
 
 struct FlopOut {
@@ -267,6 +301,8 @@ struct FlopOut {
     domain: Option<DomainKey>,
     internal: Vec<Flaw>,
     active: Vec<Flaw>,
+    /// The top ports that hold the controls inactive, with the value.
+    held: Vec<(PortId, bool)>,
     undecided: Vec<String>,
 }
 
@@ -314,6 +350,7 @@ fn check_flop(
         domain: None,
         internal: Vec::new(),
         active: Vec::new(),
+        held: Vec::new(),
         undecided: Vec::new(),
     };
     let Some(master) = master else {
@@ -365,11 +402,12 @@ fn check_flop(
         return Ok(out);
     }
     // The asynchronous controls, in shift and in capture.
-    let controls: Vec<(&str, &Function)> = [("clear", &seq.clear), ("preset", &seq.preset)]
-        .into_iter()
-        .filter_map(|(n, f)| f.as_ref().map(|f| (n, f)))
-        .collect();
-    let mut flagged: Vec<&str> = Vec::new();
+    let controls: Vec<(Control, &Function)> =
+        [(Control::Clear, &seq.clear), (Control::Preset, &seq.preset)]
+            .into_iter()
+            .filter_map(|(n, f)| f.as_ref().map(|f| (n, f)))
+            .collect();
+    let mut flagged: Vec<Control> = Vec::new();
     for (mode, vals) in [("shift", Some(shift)), ("capture", capture)] {
         let Some(vals) = vals else {
             continue;
@@ -400,11 +438,18 @@ fn check_flop(
 fn check_control(
     t: &mut Tracer<'_, '_>,
     out: &mut FlopOut,
-    (mode, which): (&str, &str),
-    (full, mi, _inst, master): (&str, usize, InstId, &sc_db::library::Master),
+    (mode, control): (&str, Control),
+    (full, mi, inst, master): (&str, usize, InstId, &sc_db::library::Master),
     nets: &[Option<usize>],
     f: &Function,
 ) -> Result<(), Diagnostic> {
+    let which = control.name();
+    let flaw = |text: String| Flaw {
+        flop: full.to_owned(),
+        text,
+        inst: Some(inst),
+        control: Some(control),
+    };
     let read = |t: &Tracer<'_, '_>, p: u16| -> V3 {
         nets.get(usize::from(p))
             .copied()
@@ -446,23 +491,19 @@ fn check_control(
     match v {
         V3::Zero => Ok(()),
         V3::One => {
-            out.active.push(Flaw {
-                flop: full.to_owned(),
-                text: format!("the {which} is active in {mode}"),
-            });
+            out.active
+                .push(flaw(format!("the {which} is active in {mode}")));
             Ok(())
         }
         V3::X => {
             // Held from outside when every pin of the control reaches a top input.
+            let mut ports: Vec<(u16, PortId, bool)> = Vec::new();
             for &p in &vars {
                 let Some(ix) = nets.get(usize::from(p)).copied().flatten() else {
-                    out.internal.push(Flaw {
-                        flop: full.to_owned(),
-                        text: format!(
-                            "an unconnected pin `{}` of its {which}",
-                            master.pins[usize::from(p)].name
-                        ),
-                    });
+                    out.internal.push(flaw(format!(
+                        "an unconnected pin `{}` of its {which}",
+                        master.pins[usize::from(p)].name
+                    )));
                     return Ok(());
                 };
                 if t.val(mi, ix) != V3::X {
@@ -470,15 +511,37 @@ fn check_control(
                 }
                 let net = t.m.mods[mi].nets[ix];
                 match t.trace(Kind::Control, mi, net)? {
-                    Traced::Port { .. } => {}
+                    Traced::Port { port, inverted } => ports.push((p, port, inverted)),
                     Traced::Stop(why) => {
-                        out.internal.push(Flaw {
-                            flop: full.to_owned(),
-                            text: format!("its {which} is driven by {why}"),
-                        });
+                        out.internal
+                            .push(flaw(format!("its {which} is driven by {why}")));
                         return Ok(());
                     }
                 }
+            }
+            // The values of the ports that make the control inactive: the first assignment
+            // (ports as bits, in pin order) under which the control function is 0.
+            let mut found = false;
+            if ports.len() <= 6 {
+                for bits in 0..(1u32 << ports.len()) {
+                    let at = |p: u16| match ports.iter().position(|e| e.0 == p) {
+                        Some(k) => V3::from_bool(bits >> k & 1 == 1),
+                        None => read(t, p),
+                    };
+                    if eval(f, &at) == V3::Zero {
+                        for (k, &(_, port, inv)) in ports.iter().enumerate() {
+                            out.held.push((port, (bits >> k & 1 == 1) ^ inv));
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if !found {
+                // No test value of the ports holds it: the insertion forces it inactive.
+                out.internal.push(flaw(format!(
+                    "its {which} is not held inactive by any value of the top inputs that drive it"
+                )));
             }
             Ok(())
         }
@@ -583,7 +646,7 @@ fn run(
                 Diagnostic::new(
                     SHARED_MODULE,
                     format!(
-                        "module `{}` is instantiated {} times; run `synth.uniquify`, the flops of the module are checked in the context of its first instance `{}`",
+                        "module `{}` is instantiated {} times; run `design.uniquify`, the flops of the module are checked in the context of its first instance `{}`",
                         design.name(*design.modules.name.get(md.id.raw())),
                         md.instances,
                         m.paths[k],
@@ -655,8 +718,10 @@ fn run(
     let mut scan: Vec<(DomainKey, String, String, InstId)> = Vec::new();
     let mut internal: Vec<Flaw> = Vec::new();
     let mut active: Vec<Flaw> = Vec::new();
+    let mut held: Vec<(PortId, bool)> = Vec::new();
     for o in flop_out {
         undecided.extend(o.undecided);
+        held.extend(o.held);
         internal.extend(o.internal);
         active.extend(o.active);
         match (o.class, o.domain) {
@@ -755,9 +820,14 @@ fn run(
                 "the cell has no test pin and its enable is not 1"
             }
         };
+        if state == GateState::TiedOff {
+            report.tied_gates.push(inst);
+        }
         closed.push(Flaw {
             flop: m.full_name(mi, inst),
             text: why.to_owned(),
+            inst: Some(inst),
+            control: None,
         });
     }
     report.gates = tally;
@@ -785,6 +855,17 @@ fn run(
             &closed,
         ));
     }
+    report.tied_gates.sort_unstable();
+    held.sort_unstable();
+    held.dedup();
+    report.held = held;
+    let mut ia: Vec<(InstId, Control)> = internal
+        .iter()
+        .filter_map(|f| f.inst.zip(f.control))
+        .collect();
+    ia.sort_unstable();
+    ia.dedup();
+    report.internal_async = ia;
     report.violations.extend(aggregate(
         ASYNC_INTERNAL,
         "asynchronous controls are driven from inside the design and not held",
@@ -919,6 +1000,7 @@ fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
     for c in &rec.chains {
         let (mut gone, mut pin_gone, mut clock) = (Vec::new(), Vec::new(), Vec::new());
         let mut pin_open = Vec::new();
+        let mut seen_rising = false;
         let connected = |p: sc_core::id::PinId| {
             (*d.pins.net.get(p.raw())).is_some_and(|n| n.raw() < d.nets.len() && d.nets.is_alive(n))
         };
@@ -939,9 +1021,25 @@ fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
             } else if !connected(cell.si) || !connected(cell.so) {
                 pin_open.push((pos, name.clone()));
             }
+            // A chain of a rising domain may start with falling-edge cells of the same clock
+            // (`dft.mix = edges`): falling-edge cells come first, so the data a falling-edge
+            // cell hands on is stable at the rising edge that the next cell captures on.
             let ok = dom
                 .binary_search_by_key(&cell.inst, |e| e.0)
-                .is_ok_and(|i| dom[i].1 == c.domain);
+                .is_ok_and(|i| {
+                    let d = dom[i].1;
+                    if d.clock != c.domain.clock {
+                        return false;
+                    }
+                    match (d.edge, c.domain.edge) {
+                        (Edge::Rising, Edge::Rising) => {
+                            seen_rising = true;
+                            true
+                        }
+                        (Edge::Falling, Edge::Rising) => !seen_rising,
+                        (a, b) => a == b,
+                    }
+                });
             if !ok {
                 clock.push((pos, name));
             }

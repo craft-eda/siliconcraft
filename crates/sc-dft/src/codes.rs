@@ -1,5 +1,5 @@
-//! The diagnostic codes of this crate. Range `DFT00xx`: the chain record and the scan rule
-//! check.
+//! The diagnostic codes of this crate. Range `DFT00xx`: the chain record, the scan rule check
+//! and the insertion of the chains.
 
 use std::fmt::Write as _;
 
@@ -53,6 +53,51 @@ pub const NOT_IN_CHAIN: Code = Code::error("DFT0022");
 /// A cell is in the chains more than once.
 pub const CELL_TWICE: Code = Code::error("DFT0023");
 
+/// The scan enable port did not exist and was created.
+pub const SE_CREATED: Code = Code::note("DFT0024");
+/// The test mode port did not exist and was created.
+pub const TM_CREATED: Code = Code::note("DFT0025");
+/// Scan in ports were created.
+pub const IN_CREATED: Code = Code::note("DFT0026");
+/// Scan out ports were created.
+pub const OUT_CREATED: Code = Code::note("DFT0027");
+/// A port with a default name existed as an unread input and is used.
+pub const PORT_REUSED: Code = Code::note("DFT0028");
+/// A default port name was taken, another name is used.
+pub const PORT_RENAMED: Code = Code::note("DFT0029");
+/// Mixed clocks are not offered.
+pub const MIX_CLOCKS: Code = Code::error("DFT0030");
+/// The design has a scan record already.
+pub const ALREADY_SCANNED: Code = Code::error("DFT0031");
+/// No flop can be scanned.
+pub const NO_FLOPS: Code = Code::error("DFT0032");
+/// The rule check found a violation that the insertion does not fix.
+pub const BLOCKED: Code = Code::error("DFT0033");
+/// A port named for the insertion cannot be used.
+pub const BAD_PORT: Code = Code::error("DFT0034");
+/// The number of named scan ports is not the number of chains.
+pub const PORT_COUNT: Code = Code::error("DFT0035");
+/// Dedicated and shared scan ports were both named for one end.
+pub const PORTS_BOTH: Code = Code::error("DFT0036");
+/// The libraries have no cell the insertion needs.
+pub const NO_CELL: Code = Code::error("DFT0037");
+/// An asynchronous control cannot be forced inactive.
+pub const CANNOT_HOLD: Code = Code::error("DFT0038");
+/// A port is needed at both values.
+pub const HELD_CONFLICT: Code = Code::error("DFT0039");
+/// The test enables of the clock gates, rewired or kept.
+pub const GATES_DONE: Code = Code::note("DFT0040");
+/// Asynchronous controls forced inactive in test mode.
+pub const RESETS_FIXED: Code = Code::note("DFT0041");
+/// Ports that hold asynchronous controls inactive in test.
+pub const RESETS_HELD: Code = Code::note("DFT0042");
+/// A scannable flop has neither a scan cell nor a multiplexer.
+pub const NO_MUX: Code = Code::error("DFT0043");
+/// The design is not as the insertion needs it.
+pub const INTERNAL: Code = Code::error("DFT0044");
+/// A flop without a scan cell has an output with no function and none that shows its state.
+pub const NO_STATE_FUNCTION: Code = Code::error("DFT0045");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -78,7 +123,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SHARED_MODULE,
         summary: "a module is instantiated more than once",
-        explanation: "A chain cell is one instance of a cell in one module, so the rule check needs each module that holds flops to be instantiated once. The message names the module and the number of its instances. Run `synth.uniquify` first. The flops of the module are checked in the context of its first instance. Severity: error.",
+        explanation: "A chain cell is one instance of a cell in one module, so the rule check needs each module that holds flops to be instantiated once. The message names the module and the number of its instances. Run `design.uniquify` first. The flops of the module are checked in the context of its first instance. Severity: error.",
     },
     CodeInfo {
         code: ASYNC_INTERNAL,
@@ -169,6 +214,116 @@ pub const CODES: &[CodeInfo] = &[
         code: CELL_TWICE,
         summary: "a cell is in the chains more than once",
         explanation: "An instance is named at two places of the chains of the record, in one chain or in two. The message gives the number and the first names. Severity: error.",
+    },
+    CodeInfo {
+        code: SE_CREATED,
+        summary: "the scan enable port was created",
+        explanation: "No port of the top module has the name given for the scan enable (or the default `scan_en`), so `dft.insert` added an input port with that name. The message names the port. Severity: note.",
+    },
+    CodeInfo {
+        code: TM_CREATED,
+        summary: "the test mode port was created",
+        explanation: "Something in the design reads the test mode (a reset fix, a clock gate test enable or the select of a shared scan out set to the test mode) and no port of the top module has the name given for it (or the default `test_mode`), so `dft.insert` added an input port with that name. The message names the port and what reads it. Severity: note.",
+    },
+    CodeInfo {
+        code: IN_CREATED,
+        summary: "scan in ports were created",
+        explanation: "Each chain has a dedicated scan in port. `dft.insert` added the input ports listed in the message, with the names given in `scan_in` or the default `scan_in_<n>`. Severity: note.",
+    },
+    CodeInfo {
+        code: OUT_CREATED,
+        summary: "scan out ports were created",
+        explanation: "Each chain has a dedicated scan out port. `dft.insert` added the output ports listed in the message, with the names given in `scan_out` or the default `scan_out_<n>`. Severity: note.",
+    },
+    CodeInfo {
+        code: PORT_REUSED,
+        summary: "an input port with a default name is used",
+        explanation: "A port of the top module already has the default name of a test port and nothing reads it, so `dft.insert` uses it instead of adding one. Name the port in the parameter of the command to say that you mean it. The message names the port and its role. Severity: note.",
+    },
+    CodeInfo {
+        code: PORT_RENAMED,
+        summary: "a default port name is taken, another name is used",
+        explanation: "A port, net or cell of the top module has the default name of a test port and it is not an unread input, so `dft.insert` adds the port under another name (the default with `_` and a number). The message names both. Name the port in the parameter of the command to choose it. Severity: note.",
+    },
+    CodeInfo {
+        code: MIX_CLOCKS,
+        summary: "mixed clocks are not offered",
+        explanation: "`dft.mix` is `clocks`: chains that cross clock domains with lockup latches are not offered. Use `none` (one chain set per clock and edge) or `edges` (the falling-edge cells of one clock before its rising-edge cells). Severity: error.",
+    },
+    CodeInfo {
+        code: ALREADY_SCANNED,
+        summary: "the design has a scan record already",
+        explanation: "The design holds a scan chain record, so the chains are inserted. `dft.insert` does not run twice on a design. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_FLOPS,
+        summary: "no flop can be scanned",
+        explanation: "The rule check found no scannable flop, so there is nothing to put in a chain. The classes of the flops that are not scanned are in the notes of `dft.check`. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCKED,
+        summary: "a rule violation that the insertion does not fix",
+        explanation: "The rule check found a violation that `dft.insert` cannot fix (only an asynchronous control driven from inside the design is fixed). The message names the code of the first violation; run `dft.check` for all of them. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_PORT,
+        summary: "a named test port cannot be used",
+        explanation: "A port named in a parameter of `dft.insert` is not a scalar port of the top module with the direction its role needs (an input for scan enable, test mode and a shared scan in; an output for a shared scan out), or a new port has the name of a net or cell. The message names the port and the role. Severity: error.",
+    },
+    CodeInfo {
+        code: PORT_COUNT,
+        summary: "the number of named scan ports is not the number of chains",
+        explanation: "A list of scan in or scan out ports (dedicated or shared) names a port per chain, and its length is not the number of chains that `dft.chains` and `dft.max_length` give. The message gives both numbers. Severity: error.",
+    },
+    CodeInfo {
+        code: PORTS_BOTH,
+        summary: "dedicated and shared scan ports are both named",
+        explanation: "The scan in (or the scan out) ports are named both as dedicated ports (`scan_in`, `scan_out`) and as shared functional ports (`shared_scan_in`, `shared_scan_out`). Name one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_CELL,
+        summary: "the libraries have no cell the insertion needs",
+        explanation: "`dft.insert` needs a usable inverter, a 2-input AND cell, a 2-input OR cell or a 2-input multiplexer (or an AND-OR cell) from the libraries and there is none. The message names the cell and what needs it. Severity: error.",
+    },
+    CodeInfo {
+        code: CANNOT_HOLD,
+        summary: "an asynchronous control cannot be forced inactive",
+        explanation: "No value of any pin of the asynchronous set or reset function of a flop makes it inactive, so `dft.reset_fix` cannot force it inactive in test mode. The message names the flop. Severity: error.",
+    },
+    CodeInfo {
+        code: HELD_CONFLICT,
+        summary: "a port is needed at both values",
+        explanation: "Asynchronous controls of two flops hang on one top input and one needs it at 0 and the other at 1 to be inactive, so no test value holds both. The message names the port. Severity: error.",
+    },
+    CodeInfo {
+        code: GATES_DONE,
+        summary: "the test enables of the clock gates",
+        explanation: "The count of the clock gates whose test enable `dft.insert` wired to the test signal (it was tied to 0) and of those it kept (the enable is open in shift, driven from a port, or the cell has no test pin). The message gives both counts and the test signal. Severity: note.",
+    },
+    CodeInfo {
+        code: RESETS_FIXED,
+        summary: "asynchronous controls forced inactive in test mode",
+        explanation: "The asynchronous set or reset of the flops listed was driven from inside the design. `dft.insert` put a gate on the test mode in front of each so it is inactive in test. The message gives the number of controls and of gates. Severity: note.",
+    },
+    CodeInfo {
+        code: RESETS_HELD,
+        summary: "ports hold asynchronous controls inactive in test",
+        explanation: "The asynchronous controls of some flops come from top inputs. The test protocol holds these ports at the value that makes the controls inactive; the record lists them. The message names the ports and the values. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_MUX,
+        summary: "a flop has neither a scan cell nor a multiplexer",
+        explanation: "A scannable flop has no scan cell and no multiplexer of the test-ready mapping in front of its data pin. Map the design with `dft.scan` on before the insertion. The message names the flop. Severity: error.",
+    },
+    CodeInfo {
+        code: INTERNAL,
+        summary: "the design is not as the insertion needs it",
+        explanation: "An instance, module or pin that the rule check reported is not where the insertion looks for it (a module the top does not reach, a port the plan named that has no net, a test pin that does not resolve). The message says which. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_STATE_FUNCTION,
+        summary: "a flop output has no function, so the state pin is not known",
+        explanation: "A scannable flop has no scan cell, so its scan out is the output that shows the stored value. The library gives that output a function of the state for the cells it knows; this cell has an output with no function and no output with one, so the pin that shows the state is not guessed. The message names the flop and the output. The design is unchanged. Severity: error.",
     },
 ];
 

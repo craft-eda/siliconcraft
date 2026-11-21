@@ -8,6 +8,7 @@ use sc_synth::{NoScanTwin, ScanMap};
 use crate::registry::Registry;
 
 mod check;
+mod insert;
 
 sc_api::knobs! {
     /// Knobs of the design for test steps.
@@ -26,6 +27,16 @@ sc_api::knobs! {
         /// the timing see it, and the flop keeps its place among the scan flops; `exclude` leaves it a plain flop
         /// and counts it.
         no_scan_twin: String = "mux", one_of("mux", "exclude"), proposed, experimental, semantic;
+        /// The number of scan chains of each domain (a clock port and its edge) that `dft.insert` builds. With `dft.max_length` also set, the count is a lower bound and the length an upper bound.
+        chains: i64 = 1, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The most flops in one scan chain, 0 for no limit. The chain count of a domain grows to keep the chains within it.
+        max_length: i64 = 0, range(0, 1_000_000_000), proposed, experimental, semantic;
+        /// How `dft.insert` forms the domains: `none` gives each clock port and edge its own chains; `edges` puts the falling-edge flops of one clock before its rising-edge flops in the same chains; `clocks` is not offered (error `DFT0030`).
+        mix: String = "none", one_of("none", "edges", "clocks"), proposed, experimental, semantic;
+        /// The signal that the test pin of a clock gate takes when `dft.insert` wires a tied test pin: the scan enable, or the test mode.
+        gate_test_enable: String = "scan_enable", one_of("scan_enable", "test_mode"), proposed, experimental, semantic;
+        /// What `dft.insert` does with an asynchronous set or reset that is driven from inside the design: `hold_inactive` puts a gate on the test mode in front of it so it is inactive in test; `off` leaves it, and the rule check then fails.
+        reset_fix: String = "hold_inactive", one_of("hold_inactive", "off"), proposed, experimental, semantic;
     }
 }
 
@@ -33,6 +44,7 @@ sc_api::knobs! {
 pub(crate) fn add_all(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, DftKnobs::defs());
     check::add(reg);
+    insert::add(reg);
 }
 
 /// The test-ready mapping `synth.map` runs with, or `None` when `dft.scan` is off.

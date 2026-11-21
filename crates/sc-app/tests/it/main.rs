@@ -6,6 +6,7 @@ mod command_rollback;
 mod common;
 mod cts_build;
 mod dft_check;
+mod dft_insert;
 mod execute;
 mod finish_decap_lef;
 mod finish_fillers;

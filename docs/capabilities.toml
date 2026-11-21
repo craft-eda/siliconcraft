@@ -627,11 +627,12 @@ note = "`dft.check` traces the clock of each flop to a top input in test mode, c
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
-name = "Scan and test insertion"
-need = "Scan chain insertion"
-reference = "dft"
-status = "planned"
-issues = [231]
+name = "Scan chain stitching"
+need = "Stitch the scannable flops into balanced scan chains with scan enable, scan ports and test enables of clock gates"
+reference = "dft.insert"
+status = "done"
+issues = [1461]
+note = "`dft.insert` builds single-clock chains per domain, with the falling-edge cells before the rising-edge cells when asked, across module boundaries, with dedicated or shared scan ports, and writes the chain record"
 
 [[capability]]
 guide = "synthesis/equivalence-checking#checks-inside-the-tool"

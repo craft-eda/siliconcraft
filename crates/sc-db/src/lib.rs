@@ -25,6 +25,7 @@ pub mod hierarchy;
 pub mod journal;
 pub mod library;
 pub mod libset;
+pub mod names;
 pub mod overlay;
 pub mod parasitics;
 pub mod pin_point;
@@ -54,6 +55,7 @@ pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatte
 pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
+pub use names::{Names, NotScanned};
 pub use overlay::{
     DesignPlacement, OverlayPin, OverlayPlace, OverlayRow, PLACE_LOG_LEN, PlacementOverlay,
     PlacementView,

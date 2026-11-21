@@ -247,6 +247,12 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// The module row of module `m`, if the top reaches it.
+    pub(crate) fn row_of(&self, m: ModuleId) -> Option<usize> {
+        let k = *self.mod_of.get(m.raw() as usize)?;
+        (k != NONE).then_some(k as usize)
+    }
+
     /// The master of a library cell instance.
     pub(crate) fn master(&self, inst: InstId) -> Option<&'a Master> {
         if inst.raw() >= self.d.insts.len() {

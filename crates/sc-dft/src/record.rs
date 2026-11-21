@@ -33,7 +33,7 @@ pub static SCAN: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "scan.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the record: the test ports (scan enable, optional test mode, held ports sorted by port, each with its value in the functional, shift and optional capture mode), the chains (name, clock port and falling-edge flag of the domain, partition, scan in and scan out ends, and the cells in chain order, each with its instance, scan in pin, scan out pin, inversion and fixed flag) and the inserted instances sorted. A row that is gone is the ID 4294967295. The reader checks the format byte, that encoding the decoded value gives the same bytes, that chain names are unique and not empty, that every chain has a cell, and that the held ports and the inserted instances are sorted without repeats.",
+        doc: "A format byte (1), then the postcard encoding of the record: the test ports (scan enable, optional test mode, held ports sorted by port, each with its optional value in the functional mode (none: the port is free), its value in shift and its optional value in capture), the chains (name, clock port and falling-edge flag of the domain, partition, scan in and scan out ends, and the cells in chain order, each with its instance, scan in pin, scan out pin, inversion and fixed flag) and the inserted instances sorted. A row that is gone is the ID 4294967295. The reader checks the format byte, that encoding the decoded value gives the same bytes, that chain names are unique and not empty, that every chain has a cell, and that the held ports and the inserted instances are sorted without repeats.",
     }],
     load,
 };
@@ -41,8 +41,9 @@ pub static SCAN: ExtensionDef = ExtensionDef {
 /// The value a test port takes in each mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModeValues {
-    /// The value in functional mode.
-    pub functional: bool,
+    /// The value in functional mode (`None`: the port is free in functional mode, as a held
+    /// asynchronous reset is; the test protocol holds it in test only).
+    pub functional: Option<bool>,
     /// The value while a chain shifts.
     pub shift: bool,
     /// The value while the capture clock pulses, if it differs from a held value (`None`: the
@@ -124,7 +125,9 @@ impl ChainCell {
 pub struct Chain {
     /// The name, unique in the record.
     pub name: String,
-    /// The domain of its cells.
+    /// The domain of its cells. A chain of a rising domain may start with falling-edge cells
+    /// of the same clock (`dft.mix = edges`), never have one after a rising-edge cell; a chain
+    /// of only falling-edge cells has a falling domain.
     pub domain: DomainKey,
     /// The partition the chain belongs to (the chains that a reorder may repartition).
     pub partition: String,

@@ -11,5 +11,6 @@
 
 mod common;
 mod hook;
+mod insert;
 mod record;
 mod rules;

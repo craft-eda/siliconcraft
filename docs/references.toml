@@ -3046,4 +3046,3 @@ authors = ["The OpenROAD Project"]
 title = "Design for Test"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/master/src/dft/README.md"
 note = "Commands scan_replace, execute_dft_plan and scan_opt."
-uncited = true

@@ -592,7 +592,7 @@ fn hierarchy_is_followed_and_a_shared_module_is_an_error() {
     assert_eq!(code(&r.violations[0]), "DFT0005");
     assert_eq!(
         r.violations[0].message,
-        "module `sub` is instantiated 2 times; run `synth.uniquify`, the flops of the module are checked in the context of its first instance `u0`"
+        "module `sub` is instantiated 2 times; run `design.uniquify`, the flops of the module are checked in the context of its first instance `u0`"
     );
     assert_eq!(r.scannable.len(), 1);
 }

@@ -53,6 +53,14 @@ fn table(vars: &[u16], bits: u64) -> Function {
     }
 }
 
+/// The stored value: a function of the state variable alone.
+fn state() -> Function {
+    Function::TruthTable {
+        vars: vec![FnVar::State(0)],
+        bits: 0b10,
+    }
+}
+
 fn arc(from: u16, to: u16, sense: Sense) -> TimingArc {
     TimingArc {
         from,
@@ -144,11 +152,21 @@ fn repeater(name: &str, bits: u64) -> Master {
 /// RESET_B), `sdfxtp_1` (scan flop: SCD, SCE), `dlxtp_1` (latch), `dlclkp_1` (clock gate with
 /// no test pin), `sdlclkp_1` (clock gate with the test pin SCE), `ram_1` (a macro).
 fn cells() -> Vec<Master> {
-    let mut dff = master("dfxtp_1", vec![clock("CLK"), input("D"), output("Q", None)]);
+    let mut dff = master(
+        "dfxtp_1",
+        vec![clock("CLK"), input("D"), output("Q", Some(state()))],
+    );
     let mut s = seq(SeqKind::Flop);
     s.clocked_on = Some(table(&[0], 0b10));
     s.next_state = Some(table(&[ix(&dff, "D")], 0b10));
     dff.seq = Some(s);
+
+    // A flop whose output says nothing about the state: the pin that shows it is not known.
+    let mut dfu = master("dfu_1", vec![clock("CLK"), input("D"), output("Q", None)]);
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[0], 0b10));
+    s.next_state = Some(table(&[ix(&dfu, "D")], 0b10));
+    dfu.seq = Some(s);
 
     let mut dfr = master(
         "dfrtp_1",
@@ -156,7 +174,7 @@ fn cells() -> Vec<Master> {
             clock("CLK"),
             input("D"),
             input("RESET_B"),
-            output("Q", None),
+            output("Q", Some(state())),
         ],
     );
     let mut s = seq(SeqKind::Flop);
@@ -197,6 +215,76 @@ fn cells() -> Vec<Master> {
         source: ScanSource::TestCell,
     });
     sdf.seq = Some(s);
+
+    // A scan flop that has only the complement output: a chain through it inverts.
+    let mut sdn = master(
+        "sdfqn_1",
+        vec![
+            clock("CLK"),
+            input("D"),
+            input("SCD"),
+            input("SCE"),
+            output("QN", None),
+        ],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&sdn, "CLK")], 0b10));
+    let (d, scd, sce) = (ix(&sdn, "D"), ix(&sdn, "SCD"), ix(&sdn, "SCE"));
+    s.next_state = Some(table(&[d, scd, sce], bits));
+    s.scan = Some(ScanRoles {
+        scan_in: scd,
+        scan_enable: sce,
+        enable_active_high: true,
+        scan_out: ix(&sdn, "QN"),
+        inverted: true,
+        functional_next_state: table(&[d], 0b10),
+        source: ScanSource::TestCell,
+    });
+    sdn.seq = Some(s);
+
+    // The falling-edge twin of the scan flop.
+    let mut sdf_n = master(
+        "sdfxtn_1",
+        vec![
+            clock("CLK"),
+            input("D"),
+            input("SCD"),
+            input("SCE"),
+            output("Q", None),
+        ],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&sdf_n, "CLK")], 0b01));
+    let (d, scd, sce) = (ix(&sdf_n, "D"), ix(&sdf_n, "SCD"), ix(&sdf_n, "SCE"));
+    s.next_state = Some(table(&[d, scd, sce], bits));
+    s.scan = Some(ScanRoles {
+        scan_in: scd,
+        scan_enable: sce,
+        enable_active_high: true,
+        scan_out: ix(&sdf_n, "Q"),
+        inverted: false,
+        functional_next_state: table(&[d], 0b10),
+        source: ScanSource::TestCell,
+    });
+    sdf_n.seq = Some(s);
+
+    // A multiplexer: X = S ? A1 : A0.
+    let mut mux = master(
+        "mux2_1",
+        vec![input("A0"), input("A1"), input("S"), output("X", None)],
+    );
+    let mut mb = 0u64;
+    for row in 0..8u64 {
+        let want = if row >> 2 & 1 == 1 {
+            row >> 1 & 1
+        } else {
+            row & 1
+        };
+        mb |= want << row;
+    }
+    let (a0, a1, sel) = (ix(&mux, "A0"), ix(&mux, "A1"), ix(&mux, "S"));
+    let xo = ix(&mux, "X");
+    mux.pins[usize::from(xo)].function = Some(table(&[a0, a1, sel], mb));
 
     let mut lat = master(
         "dlxtp_1",
@@ -257,8 +345,12 @@ fn cells() -> Vec<Master> {
         gate2("and2_1", 0b1000),
         gate2("or2_1", 0b1110),
         dff,
+        dfu,
         dfr,
         sdf,
+        sdn,
+        sdf_n,
+        mux,
         lat,
         icg,
         sicg,
@@ -315,12 +407,17 @@ pub const PORTS: [&str; 5] = ["clk", "scan_en", "test_mode", "rst_n", "d"];
 
 impl World {
     pub fn new() -> World {
+        World::with(&PORTS)
+    }
+
+    /// A world whose top module has the input ports `ports`.
+    pub fn with(ports: &[&str]) -> World {
         let mut db = Db::new();
         let mut t = db.begin();
         t.set_libs(libset()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        for n in PORTS {
+        for n in ports {
             let net = t.add_net(n, top).unwrap();
             let p = t.add_port(top, n, None, PortDir::Input).unwrap();
             t.connect_port(p, Some(net)).unwrap();
@@ -407,7 +504,7 @@ pub fn record(w: &World, cells: &[InstId]) -> sc_dft::ScanRecord {
             held: vec![(
                 w.port("rst_n"),
                 ModeValues {
-                    functional: true,
+                    functional: None,
                     shift: true,
                     capture: None,
                 },
