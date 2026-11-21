@@ -1,7 +1,7 @@
 //! Taking inserted buffers out again: the trees of buffers that a repair step put in
 //! (`InstOrigin::Repair`) collapse onto the net of the driver above them.
 //!
-//! [`inserted`] lists the marked buffers. [`plan`] groups a set of them into trees by root (the
+//! [`candidates`] lists the buffers a [`Scope`] allows. [`plan`] groups a set of them into trees by root (the
 //! input net of the topmost buffer of the set) and makes, per tree in parallel, the edit: the
 //! buffers go, the nets they drive go, and every other pin on those nets moves to the root net.
 //! A tree is kept whole when that edit would not keep the function or cannot be made (see
@@ -11,18 +11,18 @@
 //!
 //! Memory: the set, the input net of each member, and per task the nets and pins of one tree;
 //! the plan of all trees (the size of the edit). The one pass over a design table is the list of
-//! marked instances ([`inserted`]), in fixed blocks in parallel, and the list of routed nets when
+//! candidate instances ([`candidates`]), in fixed blocks in parallel, and the list of routed nets when
 //! the design has routing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::{InstId, NetId, PinId, SegId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Master, PinDirection};
 use sc_db::{Design, InstOrigin, LibSet, MasterRef, Op, PlaceStatus, Txn};
 
-use crate::codes::REMOVAL_CHECK;
+use crate::codes::{REMOVAL_CHECK, REMOVAL_CHECK_ALL};
 use crate::edit::buffer_pins;
 use crate::segment::Hier;
 
@@ -45,6 +45,11 @@ pub enum Keep {
     Loop,
     /// A member, the root net or a net a member drives is `dont_touch`.
     DontTouch,
+    /// A net of the tree is on the clock network ([`Scope::All`] only).
+    Clock,
+    /// A buffer, a pin of one or a net of the tree is named by a constraint command
+    /// ([`Scope::All`] only).
+    Constrained,
 }
 
 impl Keep {
@@ -60,8 +65,42 @@ impl Keep {
             Keep::Fixed => "a buffer of the tree is fixed",
             Keep::Loop => "the buffers drive each other in a loop",
             Keep::DontTouch => "a buffer or a net of the tree is dont_touch",
+            Keep::Clock => "a net of the tree is on the clock network",
+            Keep::Constrained => "a buffer, a pin or a net of the tree is named by a constraint",
         }
     }
+}
+
+/// A constraint command that names an object, as the note of a kept tree writes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Named {
+    /// The command, such as `set_false_path`.
+    pub command: String,
+    /// Where it is: the file and the line, or the byte offset when the file cannot be read.
+    pub at: String,
+}
+
+/// What a removal of every buffer reads besides the netlist: the nets of the clock network and
+/// the objects the constraints name. The caller makes it from the timer and the stored
+/// constraints; this crate reads it and runs no timer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Guard {
+    /// The nets on the clock network, by the clock propagation of the timer.
+    pub clock_nets: BTreeSet<NetId>,
+    /// The instances a constraint names: the cell itself or one of its pins.
+    pub named_insts: BTreeMap<InstId, Named>,
+    /// The nets a constraint names.
+    pub named_nets: BTreeMap<NetId, Named>,
+}
+
+/// Which buffers a removal may take out.
+#[derive(Clone, Copy, Debug)]
+pub enum Scope<'g> {
+    /// The buffers a repair step inserted (marked `Repair`): today's rule.
+    Marked,
+    /// Every plain buffer by its Liberty function that is not marked `Hold`, has no Liberty
+    /// `dont_touch` and is not kept by the [`Guard`].
+    All(&'g Guard),
 }
 
 /// The removal of one tree.
@@ -86,6 +125,8 @@ pub struct Kept {
     pub insts: Vec<InstId>,
     /// Why.
     pub why: Keep,
+    /// The constraint command for [`Keep::Constrained`].
+    pub named: Option<Named>,
 }
 
 /// The removal of a set of inserted buffers.
@@ -119,6 +160,7 @@ impl RemovePlan {
                     root: Some(t.root),
                     insts: t.insts,
                     why: Keep::DontTouch,
+                    named: None,
                 });
             }
         }
@@ -145,20 +187,43 @@ impl RemovePlan {
     }
 }
 
-/// The instance rows of one block of [`inserted`]: `BLOCK` rows each.
+/// The instance rows of one block of [`candidates`]: `BLOCK` rows each.
 pub const BLOCK: u32 = 1 << 16;
 
-/// The live instances of block `b` (rows `b * BLOCK ..`) marked as inserted by a repair step,
-/// ascending. The caller maps the blocks `0..d.insts.len().div_ceil(BLOCK)` in parallel and
-/// joins them in block order.
+/// The live instances of block `b` (rows `b * BLOCK ..`) that `scope` allows a removal to take
+/// out, ascending: under [`Scope::Marked`] the ones marked as inserted by a repair step; under
+/// [`Scope::All`] every plain buffer by its Liberty function (one input, one output, no other
+/// connected pin) that is not marked `Hold` and has no Liberty `dont_touch`. The caller maps the
+/// blocks `0..d.insts.len().div_ceil(BLOCK)` in parallel and joins them in block order.
 #[must_use]
-pub fn inserted(d: &Design, b: u32) -> Vec<InstId> {
+pub fn candidates(d: &Design, libs: &LibSet, b: u32, scope: Scope<'_>) -> Vec<InstId> {
     let len = d.insts.len();
     let lo = b.saturating_mul(BLOCK).min(len);
     (lo..lo.saturating_add(BLOCK).min(len))
         .map(InstId::new)
-        .filter(|&i| d.insts.is_alive(i) && d.insts.origin_of(i) == InstOrigin::Repair)
+        .filter(|&i| d.insts.is_alive(i) && allowed(d, libs, i, scope))
         .collect()
+}
+
+/// Whether `scope` allows the removal of instance `i` (live).
+fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>) -> bool {
+    match scope {
+        Scope::Marked => d.insts.origin_of(i) == InstOrigin::Repair,
+        Scope::All(_) => {
+            d.insts.origin_of(i) != InstOrigin::Hold
+                && !dont_touch(d, libs, i)
+                && member_pins(d, libs, i).is_some()
+        }
+    }
+}
+
+/// Whether the cell of instance `i` has the Liberty `dont_touch`, as far as the library keeps
+/// it: it keeps the flag for the cells it keeps I/O data of ([`sc_db::library::MasterIo`]).
+fn dont_touch(d: &Design, libs: &LibSet, i: InstId) -> bool {
+    match *d.insts.master.get(i.raw()) {
+        MasterRef::LibCell(c) => libs.master(c).io.as_ref().is_some_and(|io| io.dont_touch),
+        MasterRef::Module(_) => false,
+    }
 }
 
 /// The input and output pin of a member, `None` when it is no plain buffer or has another
@@ -199,6 +264,9 @@ pub struct Grouping<'h, 'a> {
     set: Vec<InstId>,
     pins: Vec<Option<(PinId, PinId)>>,
     routed: &'h BTreeSet<NetId>,
+    /// Buffers [`Scope::All`] left out of the set because their own net or the guard keeps
+    /// them: each stays as a leaf of the tree above it and a root of its own.
+    excluded: Vec<Kept>,
     /// The trees: root net and the members (indices into `set`).
     roots: Vec<(NetId, Vec<usize>)>,
     /// Members with no input net.
@@ -242,11 +310,13 @@ impl Grouping<'_, '_> {
                 Err(k) => out.kept.push(k),
             }
         }
+        out.kept.extend(self.excluded);
         for k in self.lone {
             out.kept.push(Kept {
                 root: None,
                 insts: vec![self.set[k]],
                 why: Keep::NotBuffer,
+                named: None,
             });
         }
         if !self.loops.is_empty() {
@@ -254,6 +324,7 @@ impl Grouping<'_, '_> {
                 root: None,
                 insts: self.loops.iter().map(|&k| self.set[k]).collect(),
                 why: Keep::Loop,
+                named: None,
             });
         }
         out
@@ -309,18 +380,62 @@ pub fn group_of<'h, 'a>(
     routed: &'h BTreeSet<NetId>,
     origin: InstOrigin,
 ) -> Grouping<'h, 'a> {
+    group_with(hier, set, routed, Scope::Marked, origin)
+}
+
+/// [`group`] for the buffers `scope` allows: under [`Scope::Marked`] the ones marked `origin`;
+/// under [`Scope::All`] every plain buffer that is not marked `Hold` and has no Liberty
+/// `dont_touch` (`origin` is not read), and a tree that is on the clock network or named by a
+/// constraint stays ([`Keep::Clock`], [`Keep::Constrained`]).
+#[must_use]
+pub fn group_with<'h, 'a>(
+    hier: &'h Hier<'a>,
+    set: &[InstId],
+    routed: &'h BTreeSet<NetId>,
+    scope: Scope<'h>,
+    origin: InstOrigin,
+) -> Grouping<'h, 'a> {
     let d = hier.design;
     let libs = hier.libs;
     let mut set: Vec<InstId> = set
         .iter()
         .copied()
         .filter(|&i| {
-            i.raw() < d.insts.len() && d.insts.is_alive(i) && d.insts.origin_of(i) == origin
+            i.raw() < d.insts.len()
+                && d.insts.is_alive(i)
+                && match scope {
+                    Scope::Marked => d.insts.origin_of(i) == origin,
+                    Scope::All(_) => allowed(d, libs, i, scope),
+                }
         })
         .collect();
     set.sort_unstable();
     set.dedup();
-    let pins: Vec<Option<(PinId, PinId)>> = set.iter().map(|&i| member_pins(d, libs, i)).collect();
+    let mut pins: Vec<Option<(PinId, PinId)>> =
+        set.iter().map(|&i| member_pins(d, libs, i)).collect();
+    // Under `All` a buffer is a member only when its own net passes the rules a tree checks as
+    // a whole under `Marked`, and the guard keeps neither it nor its net. Any other buffer
+    // stays, as a leaf of the tree above and the root of its own.
+    let mut excluded: Vec<Kept> = Vec::new();
+    if let Scope::All(g) = scope {
+        let mut keep = vec![true; set.len()];
+        for k in 0..set.len() {
+            let Some((_, z)) = pins[k] else { continue };
+            if let Some((why, named)) = exclusion(hier, routed, g, set[k], z) {
+                keep[k] = false;
+                excluded.push(Kept {
+                    root: net_of(d, z),
+                    insts: vec![set[k]],
+                    why,
+                    named,
+                });
+            }
+        }
+        let mut it = keep.iter();
+        set.retain(|_| *it.next().unwrap_or(&true));
+        let mut it = keep.iter();
+        pins.retain(|_| *it.next().unwrap_or(&true));
+    }
     // The member that drives a net, through the output pin it has: the parent of a member is
     // the member whose output pin is on its input net.
     let mut driver_of: BTreeMap<NetId, usize> = BTreeMap::new();
@@ -366,12 +481,58 @@ pub fn group_of<'h, 'a>(
     Grouping {
         hier,
         routed,
+        excluded,
         set,
         pins,
         roots: roots.into_iter().collect(),
         lone,
         loops,
     }
+}
+
+/// Why a plain buffer `i` (output pin `z`) cannot be a member of a tree under [`Scope::All`]: its
+/// own net carries a port, has routing, is constant or has another driver, the buffer is fixed,
+/// the net is on the clock network, or the constraints name the buffer or the net. The input net
+/// is not read: it stays as the root net.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "d the design, g the guard, i the buffer, z its output pin, n its net, c a command"
+)]
+fn exclusion(
+    hier: &Hier<'_>,
+    routed: &BTreeSet<NetId>,
+    g: &Guard,
+    i: InstId,
+    z: PinId,
+) -> Option<(Keep, Option<Named>)> {
+    let d = hier.design;
+    if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed {
+        return Some((Keep::Fixed, None));
+    }
+    let n = net_of(d, z)?;
+    if !hier.ports_of(n).is_empty() {
+        return Some((Keep::Port, None));
+    }
+    if routed.contains(&n) {
+        return Some((Keep::Routed, None));
+    }
+    if d.nets.constant_of(n).is_some() {
+        return Some((Keep::Constant, None));
+    }
+    if hier
+        .pins_of(n)
+        .iter()
+        .any(|&p| p != z && hier.pin_drives(d, p) != Some(false))
+    {
+        return Some((Keep::OtherDriver, None));
+    }
+    if g.clock_nets.contains(&n) {
+        return Some((Keep::Clock, None));
+    }
+    g.named_insts
+        .get(&i)
+        .or_else(|| g.named_nets.get(&n))
+        .map(|c| (Keep::Constrained, Some(c.clone())))
 }
 
 /// The nets with a live route segment or via, ascending; empty for a design without routing.
@@ -411,6 +572,7 @@ fn plan_tree(
         root: Some(root),
         insts: ks.iter().map(|&k| set[k]).collect(),
         why,
+        named: None,
     };
     let mut t = Tree {
         root,
@@ -501,9 +663,9 @@ pub fn apply_cells(txn: &mut Txn<'_>, plan: &RemovePlan) -> Result<(), Diagnosti
     clippy::needless_pass_by_value,
     reason = "callers hand over a built message"
 )]
-fn fail(check: &str, why: String) -> Diagnostic {
+fn fail_code(code: Code, check: &str, why: String) -> Diagnostic {
     Diagnostic::new(
-        REMOVAL_CHECK,
+        code,
         format!("self-check ({check}) of the buffer removal failed: {why}"),
     )
     .with_payload(serde_json::json!({ "check": check }))
@@ -547,8 +709,12 @@ pub struct Removed {
 /// from (the design of `hier`). It reads the operation log and both designs, never a plan:
 ///
 /// - (a) The log holds only `Connect`, `DeleteInst` and `DeleteNets`; a bulk transaction fails.
-/// - (b) Every deleted instance was marked `Repair` in `before`, is a buffer by its Liberty
-///   function and had no connected pin besides its input and output.
+/// - (b) Under [`Scope::Marked`]: every deleted instance was marked `Repair` in `before`, is a
+///   buffer by its Liberty function and had no connected pin besides its input and output.
+///   Under [`Scope::All`]: every deleted instance is a buffer by its Liberty function, had no
+///   connected pin besides its input and output, was not marked `Hold`, has no Liberty
+///   `dont_touch`, is not named by a constraint, and the net it drives is not on the clock network
+///   or named by a constraint ([`Guard`]).
 /// - (c) Every moved pin was on a net that a deleted buffer drove, does not drive (by the
 ///   direction of its library pin, or of the port of a module instance) and is now on the net
 ///   reached from its old net by walking up through the deleted buffers (the input net of the
@@ -559,21 +725,22 @@ pub struct Removed {
 /// The cost is the log and the walks (bounded by the deleted buffers).
 ///
 /// # Errors
-/// `OPT0040` naming the check and the object.
-pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
-    check(hier, txn, true, InstOrigin::Repair)
+/// `OPT0040` (scope marked) or `OPT0094` (scope all) naming the check and the object.
+pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>, scope: Scope<'_>) -> Result<Removed, Diagnostic> {
+    check(hier, txn, true, scope, InstOrigin::Repair)
 }
 
 /// [`verify`] of a removal of buffers marked `origin` (the nets are deleted).
 ///
 /// # Errors
-/// `OPT0040` naming the check and the object.
+/// `OPT0040` (scope marked) or `OPT0094` (scope all) naming the check and the object.
 pub fn verify_of(
     hier: &Hier<'_>,
     txn: &Txn<'_>,
+    scope: Scope<'_>,
     origin: InstOrigin,
 ) -> Result<Removed, Diagnostic> {
-    check(hier, txn, true, origin)
+    check(hier, txn, true, scope, origin)
 }
 
 /// [`verify`] of a removal made by [`apply_cells`]: (d) is that no net was deleted and that
@@ -582,9 +749,13 @@ pub fn verify_of(
 /// the pins of those nets.
 ///
 /// # Errors
-/// `OPT0040` naming the check and the object.
-pub fn verify_cells(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
-    check(hier, txn, false, InstOrigin::Repair)
+/// `OPT0040` (scope marked) or `OPT0094` (scope all) naming the check and the object.
+pub fn verify_cells(
+    hier: &Hier<'_>,
+    txn: &Txn<'_>,
+    scope: Scope<'_>,
+) -> Result<Removed, Diagnostic> {
+    check(hier, txn, false, scope, InstOrigin::Repair)
 }
 
 /// [`verify`] with the nets deleted (`deleted_nets`) or left with no pin.
@@ -593,9 +764,16 @@ fn check(
     hier: &Hier<'_>,
     txn: &Txn<'_>,
     deleted_nets: bool,
+    scope: Scope<'_>,
     origin: InstOrigin,
 ) -> Result<Removed, Diagnostic> {
     let (before, libs) = (hier.design, hier.libs);
+    // `OPT0040` is the check of the repair scope, `OPT0094` the check of every buffer.
+    let code = match scope {
+        Scope::Marked => REMOVAL_CHECK,
+        Scope::All(_) => REMOVAL_CHECK_ALL,
+    };
+    let fail = |check: &str, why: String| fail_code(code, check, why);
     let Some(ops) = txn.ops() else {
         return Err(fail("a", "the edit is a bulk transaction".to_owned()));
     };
@@ -632,11 +810,26 @@ fn check(
     let mut up: BTreeMap<NetId, Option<NetId>> = BTreeMap::new();
     for &i in &deleted {
         let name = before.name(*before.insts.name.get(i.raw()));
-        if before.insts.origin_of(i) != origin {
-            return Err(fail(
-                "b",
-                format!("the deleted instance `{name}` was not inserted by a repair step"),
-            ));
+        match scope {
+            Scope::Marked if before.insts.origin_of(i) != origin => {
+                return Err(fail(
+                    "b",
+                    format!("the deleted instance `{name}` was not inserted by a repair step"),
+                ));
+            }
+            Scope::All(_) if before.insts.origin_of(i) == InstOrigin::Hold => {
+                return Err(fail(
+                    "b",
+                    format!("the deleted instance `{name}` is a buffer of the hold repair"),
+                ));
+            }
+            Scope::All(_) if dont_touch(before, libs, i) => {
+                return Err(fail(
+                    "b",
+                    format!("the deleted instance `{name}` has the Liberty dont_touch"),
+                ));
+            }
+            _ => {}
         }
         let MasterRef::LibCell(c) = *before.insts.master.get(i.raw()) else {
             return Err(fail(
@@ -655,6 +848,34 @@ fn check(
                 "b",
                 format!("the deleted buffer `{name}` had another connected pin"),
             ));
+        }
+        if let Scope::All(g) = scope {
+            if let Some(n) = g.named_insts.get(&i) {
+                return Err(fail(
+                    "b",
+                    format!(
+                        "the deleted buffer `{name}` is named by `{}` ({})",
+                        n.command, n.at
+                    ),
+                ));
+            }
+            if let Some(net) = z {
+                if g.clock_nets.contains(&net) {
+                    return Err(fail(
+                        "b",
+                        format!("the deleted buffer `{name}` is on the clock network"),
+                    ));
+                }
+                if let Some(n) = g.named_nets.get(&net) {
+                    return Err(fail(
+                        "b",
+                        format!(
+                            "the net of the deleted buffer `{name}` is named by `{}` ({})",
+                            n.command, n.at
+                        ),
+                    ));
+                }
+            }
         }
         if let Some(z) = z {
             up.insert(z, a);

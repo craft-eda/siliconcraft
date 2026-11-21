@@ -422,7 +422,7 @@ fn try_once(
         drop(txn);
         return Err(e);
     }
-    if let Err(e) = sc_opt::remove::verify_cells(hier, &txn) {
+    if let Err(e) = sc_opt::remove::verify_cells(hier, &txn, sc_opt::remove::Scope::Marked) {
         drop(txn);
         return Err(e);
     }

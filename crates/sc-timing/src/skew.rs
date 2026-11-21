@@ -219,6 +219,24 @@ impl ClockNetworkTimer {
         &self.t.res
     }
 
+    /// The clock network, as [`Timer::clock_net`]: a caller that needs to know which pins are
+    /// on it, and no data time, reads it from this timer.
+    #[must_use]
+    pub fn clock_net(&self) -> &crate::cons::clocks::ClockNet {
+        self.t.clock_net()
+    }
+
+    /// The objects the constraints of `snap` name ([`Timer::named_objects`]).
+    ///
+    /// # Errors
+    /// As [`Timer::named_objects`].
+    pub fn named_objects(
+        &self,
+        snap: &sc_db::Snapshot,
+    ) -> Result<Vec<crate::cons::named::NamedBy>, crate::cons::named::Unresolved> {
+        self.t.named_objects(snap)
+    }
+
     /// The clock of the constraints with this name.
     #[must_use]
     pub fn clock(&self, name: &str) -> Option<ClockId> {

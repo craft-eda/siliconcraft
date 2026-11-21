@@ -1737,3 +1737,53 @@ fn a_when_condition_matches_up_to_spaces() {
     let e = PackedLib::build_corner(&base, &corner_of(&base, libs, "ff"), &job).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0804");
 }
+
+/// What `Timer::named_objects` says about `extra`, constraints added after the timer was built.
+fn named(extra: &str) -> Result<Vec<crate::cons::named::NamedBy>, crate::cons::named::Unresolved> {
+    let mut db = design(scaled("tt", 1.0));
+    add_sdc(&mut db, "default");
+    let t = new_timer(&db, &k()).unwrap();
+    let (cmds, _) = sc_io::sdc::read(extra.as_bytes(), "x.sdc").unwrap();
+    let mut x = db.begin();
+    x.add_constraints("x.sdc", "default", cmds).unwrap();
+    let _ = x.commit("extra");
+    t.named_objects(&db.snapshot())
+}
+
+#[test]
+fn a_query_that_finds_nothing_or_cannot_be_read_is_unresolved() {
+    // A query that matches nothing is an error, as in the timer.
+    let e = named("set_false_path -through [get_pins nothing*/Y]\n").unwrap_err();
+    assert_eq!(e.command, "set_false_path");
+    assert!(e.message.contains("TIM0201"), "{}", e.message);
+    // So is a query with a flag the timer does not read.
+    let e = named("set_false_path -through [get_pins -regexp {u_.*/Y}]\n").unwrap_err();
+    assert!(e.message.contains("TIM0202"), "{}", e.message);
+}
+
+#[test]
+fn a_bare_name_may_find_nothing_of_a_kind_and_a_port_query_names_no_buffer() {
+    // A bare name is read once for each kind: it finds the pin and not the cell or the net.
+    let v = named("set_false_path -through u_inv/Y\n").unwrap();
+    assert_eq!((v.len(), v[0].pins.len(), v[0].cells.len()), (1, 1, 0));
+    // A query of ports gives the wrong kind for each of the three kinds, which is no error.
+    assert_eq!(
+        named("set_false_path -through [get_ports din]\n")
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn a_clock_filter_finds_the_register_outputs_through_the_clocks_of_the_timer() {
+    // `all_registers -clock clk` needs the clocks the timer resolved: the nets of the register
+    // outputs are `n_q1` (the flop and the inverter) and `n_o` (the second flop).
+    let v = named(
+        "set_false_path -through [get_cells -of_objects \
+         [get_nets -of_objects [all_registers -clock clk -output_pins]]]\n",
+    )
+    .unwrap();
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].cells.len(), 3, "{v:?}");
+}

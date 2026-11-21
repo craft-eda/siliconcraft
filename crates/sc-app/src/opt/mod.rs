@@ -27,6 +27,7 @@ mod recover;
 pub mod reference;
 mod remap_timing;
 mod remove;
+mod remove_guard;
 mod repair;
 mod source;
 mod timing_repair;

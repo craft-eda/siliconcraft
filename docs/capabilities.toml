@@ -1240,6 +1240,15 @@ issues = [78, 851]
 note = "`opt.buffer` builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations; `opt.repair_design` repairs on a placement."
 
 [[capability]]
+guide = "placement/buffering-and-repair#buffering"
+name = "Removal of every plain buffer with a keep set"
+need = "Take buffers out before rebuffering"
+reference = "rsz remove_buffers"
+status = "done"
+issues = [78]
+note = "`opt.remove_buffers` with `scope = \"all\"` takes out every plain buffer of the netlist, not only the ones a repair step inserted. It keeps hold buffers, buffers on a net with a port, routing or a constant, buffers on the clock network, buffers a constraint names (the objects of every constraint command are found by the resolver of the timer) and cells with the Liberty `dont_touch` of the cells the library keeps it for; constraints with `set_dont_touch` or `set_size_only` refuse the scope, since the timer ignores them. The edit has its own independent check."
+
+[[capability]]
 guide = "synthesis/mapping#sizing-and-buffering"
 name = "Load-aware sizing in the mapper and a light size and buffer pass"
 need = "Early sizing for estimation"

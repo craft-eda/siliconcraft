@@ -41,6 +41,7 @@ mod drc;
 mod ideal;
 mod io;
 pub mod log;
+pub mod named;
 pub mod paths;
 mod query;
 mod rel;
@@ -489,20 +490,16 @@ struct Env<'a> {
     topo: Option<&'a GraphInput>,
 }
 
-/// One walk over the commands in file order, with the clock network `net` if there is one.
-fn walk<'a>(
+/// A resolver over `e` that has walked no command.
+fn make_cx<'a>(
     e: Env<'a>,
     net: Option<&'a ClockNet>,
     only_clocks: bool,
     only_case: bool,
-) -> (Cx<'a>, Resolved) {
-    let mut diags = Vec::new();
-    let units = units::Units::scan(e.cons, &mut diags);
-    if only_case {
-        // `resolve` reports the units.
-        diags.clear();
-    }
-    let mut cx = Cx {
+    diags: Vec<Diagnostic>,
+    units: units::Units,
+) -> Cx<'a> {
+    Cx {
         cons: e.cons,
         src: e.src,
         g: e.g,
@@ -543,7 +540,23 @@ fn walk<'a>(
         hier_ix: std::collections::BTreeMap::new(),
         hier_use: query::HierUse::Net,
         topo_ix: None,
-    };
+    }
+}
+
+/// One walk over the commands in file order, with the clock network `net` if there is one.
+fn walk<'a>(
+    e: Env<'a>,
+    net: Option<&'a ClockNet>,
+    only_clocks: bool,
+    only_case: bool,
+) -> (Cx<'a>, Resolved) {
+    let mut diags = Vec::new();
+    let units = units::Units::scan(e.cons, &mut diags);
+    if only_case {
+        // `resolve` reports the units.
+        diags.clear();
+    }
+    let mut cx = make_cx(e, net, only_clocks, only_case, diags, units);
     let mut r = Resolved::default();
     for k in &e.cons.cmds {
         cx.command(k, &mut r);

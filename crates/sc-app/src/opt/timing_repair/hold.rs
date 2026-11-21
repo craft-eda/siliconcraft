@@ -1115,7 +1115,7 @@ fn remove_surplus(
         drop(txn);
         return Err(e);
     }
-    if let Err(e) = remove::verify_of(&hier, &txn, InstOrigin::Hold) {
+    if let Err(e) = remove::verify_of(&hier, &txn, remove::Scope::Marked, InstOrigin::Hold) {
         drop(txn);
         return Err(e);
     }

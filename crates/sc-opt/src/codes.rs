@@ -86,6 +86,8 @@ pub const NO_IO_PLACE: Code = Code::error("OPT0073");
 pub const KEPT_TREES: Code = Code::note("OPT0039");
 /// The independent check of a removal failed.
 pub const REMOVAL_CHECK: Code = Code::error("OPT0040");
+/// The independent check of a removal of every buffer (`scope = "all"`) failed.
+pub const REMOVAL_CHECK_ALL: Code = Code::error("OPT0094");
 /// The design has no inserted buffer.
 pub const NO_INSERTED: Code = Code::note("OPT0041");
 /// `opt.repair_design` does not read `opt.buffer.topology`.
@@ -176,6 +178,18 @@ pub const DONT_TOUCH_BLOCKED: Code = Code::note("OPT0090");
 pub const DONT_TOUCH_EDIT: Code = Code::error("OPT0091");
 /// A step that rebuilds a whole structure has to change a `set_dont_touch` object.
 pub const DONT_TOUCH_REBUILD: Code = Code::error("OPT0092");
+/// Trees of buffers that a removal of every buffer keeps: on the clock network.
+pub const KEPT_CLOCK: Code = Code::note("OPT0108");
+/// Trees of buffers that a removal of every buffer keeps: named by a constraint.
+pub const KEPT_CONSTRAINED: Code = Code::note("OPT0109");
+/// A constraint query that the resolver of the timer cannot answer for the removal of every buffer.
+pub const QUERY_UNSUPPORTED: Code = Code::error("OPT0116");
+/// Buffers that a removal of every buffer keeps by a rule of the netlist.
+pub const KEPT_BUFFERS: Code = Code::note("OPT0095");
+/// Buffers that a removal of every buffer keeps: no plain buffer, or no input net.
+pub const KEPT_NOT_PLAIN: Code = Code::note("OPT0102");
+/// Buffers that a removal of every buffer keeps: they drive each other in a loop.
+pub const KEPT_LOOP: Code = Code::note("OPT0103");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -411,6 +425,41 @@ pub const CODES: &[CodeInfo] = &[
         code: REMOVAL_CHECK,
         summary: "self-check of a removal failed",
         explanation: "The independent check of a removal of inserted buffers found an edit it does not allow: an operation other than a connection, an instance deletion or a net deletion; a deleted instance that was not inserted by a repair step, is no buffer by function or had another connected pin; a moved pin that drives, did not come from a deleted net, or did not go to the net that its old net reached through the deleted buffers; or a deleted constant net. The message names the check and the object. The command changes nothing. Severity: error.",
+    },
+    CodeInfo {
+        code: REMOVAL_CHECK_ALL,
+        summary: "self-check of a removal of every buffer failed",
+        explanation: "The independent check of a removal of every buffer (`scope = \"all\"`) found an edit it does not allow: an operation other than a connection, an instance deletion or a net deletion; a deleted instance that is no buffer by function, had another connected pin, is a buffer of the hold repair, has the Liberty `dont_touch`, is named by a constraint or drives a net that is on the clock network or named by a constraint; a moved pin that drives, did not come from a deleted net, or did not go to the net that its old net reached through the deleted buffers; or a deleted constant net. `OPT0040` is the same check of the removal of inserted buffers. The message names the check and the object. The command changes nothing. Severity: error.",
+    },
+    CodeInfo {
+        code: KEPT_CLOCK,
+        summary: "buffer trees kept: on the clock network",
+        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a buffer when the net it drives is on the clock network by the clock propagation of the timer (`OPT0095` has the netlist rules). The note gives the count of buffers and names the first. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT_CONSTRAINED,
+        summary: "buffer trees kept: named by constraints",
+        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a buffer when it, a pin of it, or the net it drives is named by a constraint command that the constraints keep, such as a path exception, `set_case_analysis`, `set_load`, a design-rule limit or `set_ideal_network`. The objects are found by the resolver of the timer. The note gives the count of buffers and names the first with the command and its line in the constraint file. Severity: note.",
+    },
+    CodeInfo {
+        code: QUERY_UNSUPPORTED,
+        summary: "constraint query not supported by the removal of every buffer",
+        explanation: "`opt.remove_buffers` with `scope = \"all\"` finds the objects the constraints name with the resolver of the timer. A query that the resolver reports as an error (`-regexp` or `-nocase`, a spent lookup budget, or any other) leaves open which buffers the command names. The message names the command, its line and what the resolver said. The command changes nothing; write the query with wildcard patterns, or use `scope = \"marked\"`. Severity: error.",
+    },
+    CodeInfo {
+        code: KEPT_BUFFERS,
+        summary: "buffers kept by a rule of the netlist",
+        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a buffer on its own when the net it drives carries a port, has routing, is constant or has another driver or a bidirectional pin, or when the buffer is fixed (`OPT0108` and `OPT0109` are the clock network and the constraints, `OPT0102` and `OPT0103` cells that are no plain buffer and loops). One note per reason gives the count of buffers and names the first. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT_NOT_PLAIN,
+        summary: "buffers kept: no plain buffer or no input net",
+        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a cell of its candidates that is no plain buffer: it has a connected pin besides its input and output, or its input pin is not connected to a net. One note gives the count of cells and names the first. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT_LOOP,
+        summary: "buffers kept: they drive each other in a loop",
+        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps buffers that drive each other in a loop, since no net outside the loop could take over their sinks. One note gives the count of buffers and names the first. Severity: note.",
     },
     CodeInfo {
         code: NO_INSERTED,
@@ -654,6 +703,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 84);
+        assert_eq!(CODES.len(), 91);
     }
 }

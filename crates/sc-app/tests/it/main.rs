@@ -35,6 +35,7 @@ mod opt_dont_touch;
 mod opt_edit;
 mod opt_place_changed;
 mod opt_remap_timing;
+mod opt_remove;
 mod opt_repair;
 mod opt_repair_design;
 mod opt_repair_hold;

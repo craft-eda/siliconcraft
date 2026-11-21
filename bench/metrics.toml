@@ -13767,3 +13767,91 @@ ignore = true
 [[metric]]
 key = "trees.vg_work"
 ignore = true
+
+[[metric]]
+key = "buffer.removal.buffers_by_origin.*"
+stage = "synth"
+label = "buffer: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.removal.buffers_by_origin.*"
+stage = "placement"
+label = "drc_coarse: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.removal.buffers_by_origin.*"
+stage = "placement"
+label = "repair: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.removal.buffers_by_origin.*"
+stage = "cts"
+label = "repair_again: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.removal.buffers_by_origin.*"
+stage = "cts"
+label = "repair_fourth: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.removal.buffers_by_origin.*"
+stage = "cts"
+label = "repair_last: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.removal.buffers_by_origin.*"
+stage = "placement"
+label = "repair_legal: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.removal.buffers_by_origin.*"
+stage = "cts"
+label = "repair_third: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.removal.buffers_by_origin.*"
+stage = "placement"
+label = "trees: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.removal.buffers_by_origin.*"
+stage = "synth"
+label = "trees_logical: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "unbuffer.buffers_by_origin.*"
+stage = "placement"
+label = "unbuffer: buffers taken out, by origin"
+unit = ""
+digits = 0
+better = "none"

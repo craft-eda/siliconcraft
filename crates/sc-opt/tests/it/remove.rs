@@ -64,7 +64,7 @@ fn with_tree() -> (Flat, Design) {
 }
 
 fn marked(d: &Design) -> Vec<InstId> {
-    remove::inserted(d, 0)
+    remove::candidates(d, d.libs.as_deref().unwrap(), 0, remove::Scope::Marked)
 }
 
 fn plan_of(f: &Flat) -> (Design, RemovePlan) {
@@ -96,7 +96,7 @@ fn run(
     let mut t = f.w.db.begin();
     remove::apply(&mut t, plan).unwrap();
     mutate(&mut t);
-    remove::verify(&hier, &t)
+    remove::verify(&hier, &t, remove::Scope::Marked)
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn a_tree_of_inserted_buffers_collapses_onto_its_root() {
     let hier = Hier::new(&d, &libs).unwrap();
     let mut txn = f.w.db.begin();
     remove::apply(&mut txn, &plan).unwrap();
-    let r = remove::verify(&hier, &txn).unwrap();
+    let r = remove::verify(&hier, &txn, remove::Scope::Marked).unwrap();
     assert_eq!((r.buffers, r.moved, r.nets), (3, 3, 3));
     let _ = txn.commit("remove");
     // The netlist is the one before the tree, and nothing is marked.
@@ -343,9 +343,12 @@ fn a_removal_of_the_cells_alone_leaves_its_nets_with_no_pin() {
     let hier = Hier::new(&d, &libs).unwrap();
     let mut txn = f.w.db.begin();
     remove::apply_cells(&mut txn, &plan).unwrap();
-    let r = remove::verify_cells(&hier, &txn).unwrap();
+    let r = remove::verify_cells(&hier, &txn, remove::Scope::Marked).unwrap();
     assert_eq!((r.buffers, r.moved, r.nets), (3, 3, 0));
-    assert_eq!(check_of(&remove::verify(&hier, &txn).unwrap_err()), "d");
+    assert_eq!(
+        check_of(&remove::verify(&hier, &txn, remove::Scope::Marked).unwrap_err()),
+        "d"
+    );
     let _ = txn.commit("remove cells");
     let mut txn = f.w.db.begin();
     txn.delete_nets(&plan.nets()).unwrap();
@@ -364,7 +367,7 @@ fn the_cell_check_refuses_a_net_left_with_a_pin_or_deleted() {
     let mut txn = f.w.db.begin();
     remove::apply_cells(&mut txn, &plan).unwrap();
     txn.delete_nets(&nets).unwrap();
-    let e = remove::verify_cells(&hier, &txn).unwrap_err();
+    let e = remove::verify_cells(&hier, &txn, remove::Scope::Marked).unwrap_err();
     assert_eq!(check_of(&e), "d");
     assert!(e.message.contains("was deleted"), "{}", e.message);
     drop(txn);
@@ -374,7 +377,7 @@ fn the_cell_check_refuses_a_net_left_with_a_pin_or_deleted() {
     t.moves.retain(|&p| *d.pins.net.get(p.raw()) != Some(last));
     let mut txn = f.w.db.begin();
     remove::apply_cells(&mut txn, &plan).unwrap();
-    let e = remove::verify_cells(&hier, &txn).unwrap_err();
+    let e = remove::verify_cells(&hier, &txn, remove::Scope::Marked).unwrap_err();
     assert_eq!(check_of(&e), "d");
     assert!(e.message.contains("keeps the pin"), "{}", e.message);
 }
