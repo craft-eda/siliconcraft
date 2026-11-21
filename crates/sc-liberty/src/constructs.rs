@@ -111,7 +111,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "critical_area_table", "clear_condition", "clock_condition", "ff_bank", "latch_bank",
         "fpga_condition", "generated_clock",
         "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition");
-    Ignored("cell", "test data lost"; "test_cell");
+    Supported("cell", "the scan roles of the flops come from the test cell"; "test_cell");
     Ignored("cell", "soft error rate data lost"; "soft_error_rate");
     Supported("cell", ""; "leakage_power", "cell_leakage_power");
     Ignored("cell", "power data lost"; "power_cell_type",
@@ -124,7 +124,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "power data lost"; "power_down_function",
         "alive_during_power_up", "antenna_diode_related_power_pins", "permit_power_down", "alive_during_partial_power_down", "pg_function",
         "power_gating_pin");
-    Ignored("pin", "pin attribute lost"; "related_bias_pin", "signal_type",
+    Ignored("pin", "pin attribute lost"; "related_bias_pin",
         "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
         "isolation_cell_enable_pin", "level_shifter_data_pin",
         "min_capacitance", "always_on", "internal_node", "state_function",
@@ -150,6 +150,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "resistive_function", "resistive_0_function", "resistive_1_function");
     Error("pin", "the reference names this group without describing it"; "input_signal_swing",
         "output_signal_swing", "pin_capacitance");
+    Supported("pin", "the scan roles of the flops come from the test roles of the pins";
+        "signal_type");
     Ignored("pin", "test data lost"; "test_output_only");
     Ignored("timing", "timing attribute lost"; "sdf_cond", "sim_opt",
         "violation_delay_degrade_pct", "related_output_pin", "clock_gating_flag",
@@ -312,10 +314,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("preset_condition", "data of a dropped group lost"; "input", "required_condition");
     Ignored("retention_condition", "power data lost"; "power_down_function");
     Ignored("retention_condition", "data of a dropped group lost"; "required_condition");
-    Ignored("test_cell", "data of a dropped group lost"; "ff", "ff_bank", "latch", "latch_bank",
-        "pin", "statetable");
-    Ignored("test_cell.pin", "data of a dropped group lost"; "statetable", "function",
-        "signal_type", "test_output_only");
+    Supported("test_cell", ""; "ff", "pin");
+    Ignored("test_cell", "data of a dropped group lost"; "ff_bank", "latch", "latch_bank",
+        "statetable");
+    Supported("test_cell.pin", ""; "function", "signal_type", "direction");
+    Ignored("test_cell.pin", "data of a dropped group lost"; "statetable", "test_output_only");
     Error("model", "model groups hold cell data, which would be lost; write a cell group";
         "cell_name", "short");
     Ignored("pin", "current model lost"; "fall_current_slope_after_threshold",

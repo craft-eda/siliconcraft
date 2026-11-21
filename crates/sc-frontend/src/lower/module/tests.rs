@@ -1073,6 +1073,7 @@ fn icg_set() -> LibSet {
             clear_preset_var1: None,
             clear_preset_var2: None,
             clock_gate: None,
+            scan: None,
         });
         lat.arcs = vec![
             arc(1, ArcKind::Combinational),
@@ -1102,6 +1103,7 @@ fn icg_set() -> LibSet {
                 test_pin: None,
                 obs_pin: None,
             }),
+            scan: None,
         });
         ngt.arcs = vec![
             arc(0, ArcKind::Combinational),

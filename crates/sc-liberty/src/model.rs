@@ -303,6 +303,9 @@ pub struct Cell {
     pub seq: Option<Seq>,
     /// The cell has a `statetable` group (ignored, but recorded).
     pub has_statetable: bool,
+    /// The `test_cell` group: the cell as it works in test mode, with the roles of its test
+    /// pins (Reference Manual R-2020.09, p218 to p222).
+    pub test_cell: Option<TestCell>,
     /// The cell group.
     pub span: Span,
 }
@@ -423,6 +426,79 @@ pub struct Seq {
     pub span: Span,
 }
 
+/// A `test_cell` group (Reference Manual R-2020.09, p218 to p222): the `ff` group the cell has
+/// in test mode and the test role of its pins. Groups the reader does not use (`ff_bank`,
+/// `latch`, `latch_bank`, `statetable`, `bus`, `bundle`) are ignored with a note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestCell {
+    /// The `ff` group of the test cell.
+    pub ff: Option<Seq>,
+    /// The `pin` groups, in file order.
+    pub pins: Vec<TestPin>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `pin` group of a [`TestCell`] (Reference Manual R-2020.09, p219 to p222).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestPin {
+    /// The pin name.
+    pub name: String,
+    /// `direction`.
+    pub direction: Option<String>,
+    /// `function`: for an output, the state variable it shows (`IQ`, `IQ_N`).
+    pub function: Option<Spanned<String>>,
+    /// `signal_type`.
+    pub signal_type: Option<Spanned<SignalType>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A value of `signal_type` (Reference Manual R-2020.09, p274): the test role of a pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalType {
+    /// `test_scan_in`.
+    TestScanIn,
+    /// `test_scan_in_inverted`.
+    TestScanInInverted,
+    /// `test_scan_out`.
+    TestScanOut,
+    /// `test_scan_out_inverted`.
+    TestScanOutInverted,
+    /// `test_scan_enable`.
+    TestScanEnable,
+    /// `test_scan_enable_inverted`.
+    TestScanEnableInverted,
+    /// `test_scan_clock`.
+    TestScanClock,
+    /// `test_scan_clock_a`.
+    TestScanClockA,
+    /// `test_scan_clock_b`.
+    TestScanClockB,
+    /// `test_clock`.
+    TestClock,
+}
+
+impl SignalType {
+    /// The value for the text of a Liberty file, `None` when it is not a value of the reference.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "test_scan_in" => Self::TestScanIn,
+            "test_scan_in_inverted" => Self::TestScanInInverted,
+            "test_scan_out" => Self::TestScanOut,
+            "test_scan_out_inverted" => Self::TestScanOutInverted,
+            "test_scan_enable" => Self::TestScanEnable,
+            "test_scan_enable_inverted" => Self::TestScanEnableInverted,
+            "test_scan_clock" => Self::TestScanClock,
+            "test_scan_clock_a" => Self::TestScanClockA,
+            "test_scan_clock_b" => Self::TestScanClockB,
+            "test_clock" => Self::TestClock,
+            _ => return None,
+        })
+    }
+}
+
 /// A pin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pin {
@@ -458,6 +534,8 @@ pub struct Pin {
     pub clock_gate_out_pin: Option<bool>,
     /// `function`.
     pub function: Option<Spanned<String>>,
+    /// `signal_type`: the test role of the pin (Reference Manual R-2020.09, p274).
+    pub signal_type: Option<Spanned<SignalType>>,
     /// `three_state`.
     pub three_state: Option<Spanned<String>>,
     /// `is_pad`: the pin is the pad (Reference Manual R-2020.09, p255).

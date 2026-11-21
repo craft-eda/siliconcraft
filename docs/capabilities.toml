@@ -600,6 +600,15 @@ note = "`place.split_ties`: one tie cell per driven instance or port, on an unpl
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
+name = "Scan cells from the library"
+need = "Know the scan in, scan enable and scan out pins of each scan flop"
+reference = "dft scan_replace"
+status = "done"
+issues = [1458]
+note = "The Liberty reader reads `test_cell` and `signal_type`; the compiled library holds the scan roles of each scan flop, from the test cell or found by function"
+
+[[capability]]
+guide = "synthesis/test-insertion#scan-chains"
 name = "Scan and test insertion"
 need = "Scan chain insertion"
 reference = "dft"

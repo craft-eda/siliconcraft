@@ -17,6 +17,7 @@ mod pads;
 mod physical;
 mod power;
 mod route;
+pub mod scan;
 mod synthetic;
 mod techrc;
 mod units;

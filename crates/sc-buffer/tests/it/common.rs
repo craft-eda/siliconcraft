@@ -114,6 +114,7 @@ fn cells() -> Vec<Master> {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     let mut v = vec![
         gate1("BUF1", 2.0, "X", 0b10),

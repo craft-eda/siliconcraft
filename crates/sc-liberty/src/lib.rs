@@ -12,13 +12,14 @@ pub mod scan;
 
 pub use codes::{
     CODES, LIB0001, LIB0002, LIB0003, LIB0004, LIB0005, LIB0006, LIB0007, LIB0008, LIB0009,
-    LIB0010, LIB0011, LIB0012, LIB0013, LIB0014, LIB0015, LIB0016,
+    LIB0010, LIB0011, LIB0012, LIB0013, LIB0014, LIB0015, LIB0016, LIB0017,
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{
     Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, InternalPower, LeakageGroup, Library,
-    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template,
-    Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange, WireLoadSelection,
+    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, SignalType, Table, TableKind,
+    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange,
+    WireLoadSelection,
 };
 pub use read::read;
 

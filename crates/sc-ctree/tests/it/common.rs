@@ -139,6 +139,7 @@ fn cells() -> Vec<Master> {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     let mut icg = master(
         "ICG",
@@ -168,6 +169,7 @@ fn cells() -> Vec<Master> {
             test_pin: None,
             obs_pin: None,
         }),
+        scan: None,
     });
     let mut and2 = master(
         "AND2",

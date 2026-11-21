@@ -144,6 +144,7 @@ fn latch_master() -> Master {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     m
 }

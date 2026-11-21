@@ -4,13 +4,14 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
-    LIB0014, LIB0015, LIB0016,
+    LIB0014, LIB0015, LIB0016, LIB0017,
 };
 use crate::constructs;
 use crate::model::{
     Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, InternalPower, LeakageGroup, Library,
-    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template,
-    Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange, WireLoadSelection,
+    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, SignalType, Table, TableKind,
+    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange,
+    WireLoadSelection,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -44,6 +45,8 @@ enum Frame {
     Type(BusType),
     PgPin(PgPin),
     Seq(Seq),
+    TestCell(TestCell),
+    TestPin(TestPin),
     Timing(Timing),
     Table(TableKind, Table),
     /// A `rise_power`, `fall_power` or `power` table: the group name and the table.
@@ -75,6 +78,8 @@ impl Frame {
                 SeqKind::Ff => "ff",
                 SeqKind::Latch => "latch",
             },
+            Frame::TestCell(_) => "test_cell",
+            Frame::TestPin(_) => "test_cell.pin",
             Frame::Timing(_) => "timing",
             Frame::Table(..) => "table",
             Frame::PowerTable(name, _) => name,
@@ -97,6 +102,8 @@ impl Frame {
             Frame::Type(x) => &mut x.span,
             Frame::PgPin(x) => &mut x.span,
             Frame::Seq(x) => &mut x.span,
+            Frame::TestCell(x) => &mut x.span,
+            Frame::TestPin(x) => &mut x.span,
             Frame::Timing(x) => &mut x.span,
             Frame::Table(_, x) | Frame::PowerTable(_, x) => &mut x.span,
             Frame::Leakage(x) => &mut x.span,
@@ -531,6 +538,35 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     Ok(())
 }
 
+/// The value of `signal_type`; a word that is not in the reference is `LIB0017`.
+fn signal_type(v: &Value<'_>) -> Res<Spanned<SignalType>> {
+    let t = spanned(v)?;
+    match SignalType::parse(&t.value) {
+        Some(s) => Ok(Spanned {
+            value: s,
+            span: t.span,
+        }),
+        None => Err(Problem {
+            code: LIB0017,
+            why: format!(
+                "`{}` is not a value of `signal_type` (Reference Manual R-2020.09, p274)",
+                t.value
+            ),
+        }),
+    }
+}
+
+fn test_pin_attr(p: &mut TestPin, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "direction" => p.direction = Some(text(v)?),
+        "function" => p.function = Some(spanned(v)?),
+        "signal_type" => p.signal_type = Some(signal_type(v)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
 fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     let v = simple(stmt)?;
     match name {
@@ -549,6 +585,7 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
         "clock_gate_obs_pin" => p.clock_gate_obs_pin = Some(boolean(v)?),
         "clock_gate_out_pin" => p.clock_gate_out_pin = Some(boolean(v)?),
         "function" => p.function = Some(spanned(v)?),
+        "signal_type" => p.signal_type = Some(signal_type(v)?),
         "three_state" => p.three_state = Some(spanned(v)?),
         "is_pad" => p.is_pad = boolean(v)?,
         "drive_current" => p.drive_current = Some(num(v)?),
@@ -638,6 +675,8 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Bus(x) => bus_attr(x, name, stmt, span),
         Frame::Type(x) => type_attr(x, name, stmt),
         Frame::Seq(x) => seq_attr(x, name, stmt),
+        Frame::TestPin(x) => test_pin_attr(x, name, stmt),
+        Frame::TestCell(_) => Err(Problem::bad("unexpected statement shape")),
         Frame::Timing(x) => timing_attr(x, name, stmt),
         Frame::Table(_, x) | Frame::PowerTable(_, x) => table_attr(x, name, stmt),
         Frame::Leakage(x) => leakage_attr(x, name, stmt),
@@ -716,6 +755,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         clock_gate_obs_pin: None,
         clock_gate_out_pin: None,
         function: None,
+        signal_type: None,
         three_state: None,
         is_pad: false,
         drive_current: None,
@@ -851,6 +891,19 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             pg_pins: Vec::new(),
             seq: None,
             has_statetable: false,
+            test_cell: None,
+            span,
+        }),
+        ("cell", "test_cell") => Frame::TestCell(TestCell {
+            ff: None,
+            pins: Vec::new(),
+            span,
+        }),
+        ("test_cell", "pin") => Frame::TestPin(TestPin {
+            name: one_arg(args)?,
+            direction: None,
+            function: None,
+            signal_type: None,
             span,
         }),
         ("cell" | "bus" | "bundle", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
@@ -861,7 +914,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             is_pad: false,
             span,
         }),
-        ("cell", "ff" | "latch") => {
+        ("cell", "ff" | "latch") | ("test_cell", "ff") => {
             let [a, b] = args else {
                 return Err(Problem::bad("expected two state variable names"));
             };
@@ -1039,6 +1092,10 @@ impl<'f> Reader<'f> {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm for each pair of parent and child group"
+    )]
     fn end(&mut self, span: Span) {
         let Some(mut frame) = self.stack.pop() else {
             return;
@@ -1089,6 +1146,42 @@ impl<'f> Reader<'f> {
                     );
                 } else {
                     c.seq = Some(s);
+                }
+            }
+            (Frame::Cell(c), Frame::TestCell(t)) => {
+                if c.test_cell.is_some() {
+                    let at = t.span;
+                    self.error(
+                        LIB0007,
+                        "a cell can have only one `test_cell` group".to_owned(),
+                        at,
+                    );
+                } else {
+                    c.test_cell = Some(t);
+                }
+            }
+            (Frame::TestCell(t), Frame::Seq(s)) => {
+                if t.ff.is_some() {
+                    let at = s.span;
+                    self.error(
+                        LIB0007,
+                        "a `test_cell` group can have only one `ff` group".to_owned(),
+                        at,
+                    );
+                } else {
+                    t.ff = Some(s);
+                }
+            }
+            (Frame::TestCell(t), Frame::TestPin(p)) => {
+                if t.pins.iter().any(|q| q.name == p.name) {
+                    let at = p.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `test_cell` group has the pin `{}` twice", p.name),
+                        at,
+                    );
+                } else {
+                    t.pins.push(p);
                 }
             }
             (Frame::Pin(p), Frame::Timing(t)) => p.timing.push(t),

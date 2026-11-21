@@ -991,6 +991,7 @@ va_parameters	library	2020.09	UG1 p569, timing_based_variation Group
 function	test_cell.pin	2020.09	RM p220, function Attribute	
 signal_type	test_cell.pin	2020.09	RM p220, signal_type Attribute	
 test_output_only	test_cell.pin	2020.09	RM p222, test_output_only Attribute	
+direction	test_cell.pin	extra	given by the pin groups of the test cells in published libraries; kept so that the reader takes it and does not report it as unknown	
 variable_1	critical_area_lut_template	2020.09	RM p25, critical_area_lut_template Group	
 index_1	critical_area_lut_template	2020.09	RM p25, critical_area_lut_template Group	
 ground_input_voltage_range	pin	2020.09	UG1 p419, ground_input_voltage_range Attribute	

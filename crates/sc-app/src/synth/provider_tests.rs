@@ -228,6 +228,7 @@ fn libs_with(inv4: bool) -> LibSet {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     let inv = master(
         "INV",

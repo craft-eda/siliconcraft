@@ -163,7 +163,7 @@ library (seq) {
       clear_preset_var1 : H;
       clear_preset_var2 : L;
     }
-    pin (D) { direction : input; capacitance : 1; }
+    pin (D) { direction : input; capacitance : 1; signal_type : "test_scan_in"; }
     pin (CLK) { direction : input; clock : "true"; capacitance : 1; }
     pin (Q) {
       direction : output;
@@ -173,6 +173,11 @@ library (seq) {
         rise_constraint (t) { values ("1, 2"); }
         fall_constraint (t) { values ("1, 2"); }
       }
+    }
+    test_cell () {
+      ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; }
+      pin (D) { direction : input; signal_type : "test_scan_in"; }
+      pin (Q) { direction : output; function : "IQ"; signal_type : "test_scan_out"; }
     }
   }
   cell (LAT) {

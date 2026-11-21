@@ -420,6 +420,14 @@ pub const LB0128: Code = Code::warning("LB0128");
 /// (note).
 pub const LB0129: Code = Code::note("LB0129");
 
+/// A flop found to be a scan flop by function, because its cell has no `signal_type` scan role
+/// (note, folded per file).
+pub const LB0130: Code = Code::note("LB0130");
+
+/// The test roles of a cell do not match the cell: incomplete, a pin the cell does not have, or
+/// a function that disagrees (error).
+pub const LB0131: Code = Code::error("LB0131");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1467,6 +1475,25 @@ pub const CODES: &[CodeInfo] = &[
                       input-slew term. The message names the first such arc; the count is in \
                       the payload. Severity: note.",
     },
+    CodeInfo {
+        code: LB0130,
+        summary: "scan flop found by function",
+        explanation: "A flop has no `signal_type` scan role on its pins and no `test_cell` \
+                      group, but its next state is a multiplexer of a data input and a scan in \
+                      pin on a scan enable pin. The library build takes it as a scan flop and \
+                      stores the pins it found. The message names the first such cell; the \
+                      count is the number of cells in the file. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0131,
+        summary: "test roles of a cell do not match the cell",
+        explanation: "The `signal_type` roles of the pins of a cell (or of its `test_cell` \
+                      group) do not describe a scan flop: a role is missing, two pins have the \
+                      same role, a pin with a role is not an input or output pin of the cell, \
+                      or the next state of the cell disagrees with the roles or with the \
+                      `next_state` of the test cell. The message names the cell and the pin. \
+                      The build fails. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1482,9 +1509,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0129 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 128);
-        for n in (1..=129).filter(|&n| n != 111) {
+        // LB0001 to LB0131 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 130);
+        for n in (1..=131).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

@@ -175,6 +175,7 @@ fn unusable_cells_are_not_picked() {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     let mut three_state = tie("c_tri", 0.1);
     for p in &mut three_state.pins {

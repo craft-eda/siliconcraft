@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. The Liberty reader: a statement scanner (`scan.rs`), the parse model (`model.rs`), the typed reader (`read.rs`), function expressions (`expr.rs`), the construct table (`constructs.rs`), the inventory of the published references (`data/liberty-inventory.tsv`) and the codes `LIB0001` to `LIB0014` (`codes.rs`). It has no database: `sc-libbuild` maps the parse model into library data.
+Layer 1, see `xtask/layers.toml`. The Liberty reader: a statement scanner (`scan.rs`), the parse model (`model.rs`), the typed reader (`read.rs`), function expressions (`expr.rs`), the construct table (`constructs.rs`), the inventory of the published references (`data/liberty-inventory.tsv`) and the codes `LIB0001` to `LIB0017` (`codes.rs`). It has no database: `sc-libbuild` maps the parse model into library data.
 
 - Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, `MAX_DEPTH`, the construct table helpers) and `sc-text` (`Num`), and on `winnow`. It does not depend on `sc-io`, not even as a dev-dependency (layer 2): the tests take the kit paths from `sc-testdata` (dev-dependency). The checker crates (`sc-equiv-*`) may use this crate.
 - Codes use the prefix `LIB`, in `CODES`.
@@ -20,6 +20,7 @@ Layer 1, see `xtask/layers.toml`. The Liberty reader: a statement scanner (`scan
 - Liberty `type`, `bus` and `bundle` groups are read (`Library.types`, `Cell.buses`, `bus_naming_style` at library and cell level); the reader does not expand them, `sc-libbuild` does. A `bus` or `bundle` takes the rows of `pin` for every name it has no row of its own for (`constructs::find`; Reference Manual p129-130 and p136-138). Tests on the efabless sky130 SRAM macros read their files unmodified (`tests/it/sram_macros.rs`, needs `SC_SKY130_SRAM`).
 - Liberty `wire_load` groups, `default_wire_load`, `default_wire_load_mode` and `wire_load_selection` groups are read (`Library.wire_loads`, `default_wire_load`, `default_wire_load_mode`, `wire_load_selections`); `fanout_length` takes two to five numbers and keeps the fanout and the length, and its fanouts must increase (`LIB0013`); `default_wire_load_mode` is `top`, `segmented` or `enclosed` (`LIB0014`); `pulling_resistance_unit` is read. `wire_load_table`, `interconnect_delay` and the `k_*` wire factors are ignored (`LIB0005`).
 - Library design rules: `default_max_transition`, `default_max_capacitance`, `default_max_fanout`, `default_fanout_load` and the pin attributes `max_fanout` and `fanout_load` are read (they reach `Library::design_rules` and `MasterPin` through `sc-libbuild`).
+- `test_cell` (its `ff` and `pin` groups with `function`, `signal_type`, `test_output_only`, `direction`) and `signal_type` and `test_output_only` of a cell pin are read (`Cell.test_cell`, `Pin.signal_type`); a `signal_type` word outside Reference Manual R-2020.09 p274 is `LIB0017`. The other groups of a `test_cell` are ignored with a note. `sc-libbuild` (`scan.rs`) turns them into scan roles.
 
 ## Recurring mistakes
 

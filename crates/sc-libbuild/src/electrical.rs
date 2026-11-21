@@ -10,8 +10,9 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
     ArcKind, ClearPresetValue, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master,
-    MasterPin, Nldm, PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole,
-    Table, TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
+    MasterPin, Nldm, PinDirection, PinThresholds, PinUse, ScanSource, Sense, SeqKind, Sequential,
+    SpecialRole, Table, TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange,
+    WireLoadSelection, WireLoads,
 };
 use sc_format::{Span, Spanned};
 use sc_liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
@@ -21,7 +22,7 @@ use sc_text::num::Num;
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127, LB0128,
+    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127, LB0128, LB0130,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -613,6 +614,32 @@ fn functions(
     }
     m.seq = seq;
     clock_gate(env, cell, pins, index, m, ctx);
+    scan_step(env, cell, m, ctx);
+}
+
+/// Stores the scan roles of a flop (`scan.rs`).
+fn scan_step(env: &Env<'_>, cell: &Cell, m: &mut Master, ctx: &mut Ctx) {
+    let Some(seq) = m.seq.as_ref() else { return };
+    match crate::scan::scan_roles(env.file, cell, m, seq) {
+        Ok(Some(roles)) => {
+            if roles.source == ScanSource::Function {
+                ctx.fold(
+                    LB0130,
+                    env.file,
+                    &format!(
+                        "cell {}: scan roles found by function, the cell has no scan role on its pins",
+                        cell.name
+                    ),
+                    Some(cell.span.loc(env.file)),
+                );
+            }
+            if let Some(s) = m.seq.as_mut() {
+                s.scan = Some(roles);
+            }
+        }
+        Ok(None) => {}
+        Err(d) => ctx.push(d),
+    }
 }
 
 /// The special purposes a cell declares: its Liberty attributes for isolation, level shifting,
@@ -886,6 +913,7 @@ fn clock_gate(
             test_pin: pins.test,
             obs_pin: pins.obs,
         }),
+        scan: None,
     });
 }
 
@@ -965,6 +993,7 @@ fn sequential(
         clear_preset_var1,
         clear_preset_var2,
         clock_gate: None,
+        scan: None,
     })
 }
 
@@ -2752,6 +2781,36 @@ pub(crate) mod tests {
                 bits: 0b10
             })
         );
+    }
+
+    const SDF_LEF: &str = "MACRO SDF\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN D\n DIRECTION INPUT ;\n USE SIGNAL ;\n END D\n PIN SI\n DIRECTION INPUT ;\n USE SIGNAL ;\n END SI\n PIN SE\n DIRECTION INPUT ;\n USE SIGNAL ;\n END SE\n PIN CLK\n DIRECTION INPUT ;\n USE CLOCK ;\n END CLK\n PIN Q\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Q\nEND SDF\n";
+
+    /// A flop with a mux in front of `D` and a `test_cell` whose `next_state` is `test_next`.
+    fn scan_cell(next: &str, test_next: &str) -> (Vec<Master>, Vec<Diagnostic>) {
+        let pins = "pin (D) { direction : input; capacitance : 1; } pin (SI) { direction : input; capacitance : 1; } pin (SE) { direction : input; capacitance : 1; } pin (CLK) { direction : input; capacitance : 1; clock : true; } pin (Q) { direction : output; function : \"IQ\"; }";
+        let roles = "pin (D) { direction : input; } pin (SI) { direction : input; signal_type : \"test_scan_in\"; } pin (SE) { direction : input; signal_type : \"test_scan_enable\"; } pin (Q) { direction : output; function : \"IQ\"; signal_type : \"test_scan_out\"; }";
+        let cell = format!(
+            "cell (SDF) {{ ff (IQ, IQN) {{ clocked_on : \"CLK\"; next_state : \"{next}\"; }} {pins} test_cell () {{ ff (IQ, IQN) {{ clocked_on : \"CLK\"; next_state : \"{test_next}\"; }} {roles} }} }}"
+        );
+        run(NS_PF, &cell, SDF_LEF)
+    }
+
+    #[test]
+    fn a_test_cell_that_disagrees_with_the_function_is_an_error() {
+        let (m, d) = scan_cell("(D&!SE)|(SI&SE)", "!D");
+        let e = d.iter().find(|d| d.code().as_str() == "LB0131").unwrap();
+        assert_eq!(e.severity(), Severity::Error);
+        assert!(e.message.contains("cell SDF"), "{}", e.message);
+        assert!(e.message.contains("`SE`"), "{}", e.message);
+        assert!(e.message.contains("test_cell"), "{}", e.message);
+        assert!(m[0].seq.as_ref().unwrap().scan.is_none());
+        let (m, d) = scan_cell("(D&!SE)|(SI&SE)", "D");
+        assert!(d.iter().all(|d| d.code().as_str() != "LB0131"), "{d:?}");
+        let r = m[0].seq.as_ref().unwrap().scan.as_ref().unwrap();
+        assert_eq!((r.scan_in, r.scan_enable, r.scan_out), (4, 3, 2));
+        let (_, d) = scan_cell("D&SI", "D");
+        let e = d.iter().find(|d| d.code().as_str() == "LB0131").unwrap();
+        assert!(e.message.contains("`SI`"), "{}", e.message);
     }
 
     #[test]

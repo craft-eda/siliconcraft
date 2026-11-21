@@ -149,6 +149,7 @@ fn seq(kind: SeqKind, clock: u16, data: u16) -> Sequential {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     }
 }
 

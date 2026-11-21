@@ -112,6 +112,14 @@ latch has both functions, that the pin indices are in range, distinct and of the
 a latch-free cell and `precontrol` and `postcontrol` with a latch, and that observability logic
 comes with test control.
 
+A flop that is a scan flop has `scan` (`ScanRoles`): `scan_in`, `scan_enable` and `scan_out` are pin
+indices (inputs, inputs, an output, all distinct), `enable_active_high` is the active level of scan
+enable, `inverted` says that the scan out shows the complement of the scan in value, and
+`functional_next_state` is the next state at the inactive level of scan enable. `source` is
+`TestCell` (roles from `signal_type` on the pins, `test_cell` first) or `Function` (found by
+simulating the next state; the lib build notes it with `LB0130`). `validate` checks that only a flop
+has `scan`, the indices and directions, and the function.
+
 # I/O cells
 
 A master has `io` (`MasterIo`) when its LEF class has a kept subclass (`PAD INPUT`, `PAD OUTPUT`,

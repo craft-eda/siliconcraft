@@ -217,6 +217,7 @@ fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Mast
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     m
 }
@@ -257,6 +258,7 @@ fn clock_gate() -> sc_db::library::Master {
             test_pin: None,
             obs_pin: None,
         }),
+        scan: None,
     });
     m
 }
@@ -438,6 +440,7 @@ fn latch_with(name: &str, dq: Nldm) -> sc_db::library::Master {
         clear_preset_var1: None,
         clear_preset_var2: None,
         clock_gate: None,
+        scan: None,
     });
     m
 }

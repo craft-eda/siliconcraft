@@ -382,6 +382,7 @@ mod tests {
                 test_pin: None,
                 obs_pin: None,
             }),
+            scan: None,
         });
         m
     }

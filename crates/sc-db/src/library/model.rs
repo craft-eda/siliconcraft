@@ -675,6 +675,43 @@ pub struct Sequential {
     pub clear_preset_var2: Option<ClearPresetValue>,
     /// The clock-gating description. `Some` exactly when `kind` is [`SeqKind::ClockGate`].
     pub clock_gate: Option<ClockGate>,
+    /// The scan roles of a scan flop. `None` for a flop that is not a scan flop, and always for
+    /// a latch or a clock gate.
+    pub scan: Option<ScanRoles>,
+}
+
+/// The scan roles of a scan flop: the pins that shift a chain and the next state the flop has
+/// when it does not shift. The pin indices are indices into the master's pins.
+///
+/// The flop shifts when the scan enable pin has its active level: it then stores the scan in
+/// pin, or its complement when the flop is `inverted`. `functional_next_state` is the next
+/// state at the other level of scan enable, so the flop as a plain flop is found by it.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct ScanRoles {
+    /// Index of the scan in pin.
+    pub scan_in: u16,
+    /// Index of the scan enable pin.
+    pub scan_enable: u16,
+    /// The scan enable pin is active at 1 (false: active at 0).
+    pub enable_active_high: bool,
+    /// Index of the scan out pin: the output that shows the state (or its complement).
+    pub scan_out: u16,
+    /// The scan out pin shows the complement of the scan in value: a chain through it flips
+    /// the value at this flop.
+    pub inverted: bool,
+    /// The next state with scan enable inactive: the function of the flop as a plain flop.
+    pub functional_next_state: Function,
+    /// Where the roles come from.
+    pub source: ScanSource,
+}
+
+/// Where the [`ScanRoles`] of a flop come from.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScanSource {
+    /// The `test_cell` group and the `signal_type` of the pins of the Liberty cell.
+    TestCell,
+    /// Found by simulating the next state of the flop: no `test_cell` group in the cell.
+    Function,
 }
 
 /// The value of a state variable while `clear` and `preset` are both active: the Liberty

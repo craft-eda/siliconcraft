@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use super::intern::ArcInterner;
 use super::model::{
     Aig, ClockGate, DelayKind, Fit, FnVar, Function, GateTest, InputRole, Library, Master,
-    MasterPin, Nldm, PinDirection, PinThresholds, SeqKind, Sequential, Shape, Table, Thresholds,
+    MasterPin, Nldm, PinDirection, PinThresholds, ScanRoles, SeqKind, Sequential, Shape, Table,
+    Thresholds,
 };
 
 /// The format version. The format is not stable and stays at 1.
@@ -568,16 +569,20 @@ fn check_clock_gate(
     Ok(())
 }
 
-fn check_seq(s: &Sequential, pins: &[MasterPin], field: Arguments<'_>) -> Result<(), LibraryError> {
+fn check_seq(
+    s: &Sequential,
+    master_pins: &[MasterPin],
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
     if (s.kind == SeqKind::ClockGate) != s.clock_gate.is_some() {
         return Err(invalid(format!(
             "{field}: clock gate description and kind disagree"
         )));
     }
     if let Some(g) = &s.clock_gate {
-        check_clock_gate(g, pins, format_args!("{field}.clock_gate"))?;
+        check_clock_gate(g, master_pins, format_args!("{field}.clock_gate"))?;
     }
-    let pins = pins.len();
+    let pins = master_pins.len();
     if s.kind != SeqKind::ClockGate && (s.clocked_on.is_none() || s.next_state.is_none()) {
         return Err(invalid(format!(
             "{field}: a flop or latch needs clocked_on and next_state"
@@ -607,6 +612,45 @@ fn check_seq(s: &Sequential, pins: &[MasterPin], field: Arguments<'_>) -> Result
         pins,
         true,
         format_args!("{field}.preset"),
+    )?;
+    if let Some(r) = &s.scan {
+        check_scan(r, s.kind, master_pins, format_args!("{field}.scan"))?;
+    }
+    Ok(())
+}
+
+fn check_scan(
+    r: &ScanRoles,
+    kind: SeqKind,
+    pins: &[MasterPin],
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    if kind != SeqKind::Flop {
+        return Err(invalid(format!("{field}: only a flop has scan roles")));
+    }
+    let roles = [
+        (r.scan_in, PinDirection::Input, "scan_in"),
+        (r.scan_enable, PinDirection::Input, "scan_enable"),
+        (r.scan_out, PinDirection::Output, "scan_out"),
+    ];
+    let mut used: Vec<u16> = Vec::new();
+    for (i, dir, name) in roles {
+        let Some(p) = pins.get(usize::from(i)) else {
+            return Err(invalid(format!("{field}.{name}: pin index out of range")));
+        };
+        if p.direction != dir {
+            return Err(invalid(format!("{field}.{name}: wrong pin direction")));
+        }
+        if used.contains(&i) {
+            return Err(invalid(format!("{field}.{name}: pin has two roles")));
+        }
+        used.push(i);
+    }
+    check_function(
+        &r.functional_next_state,
+        pins.len(),
+        true,
+        format_args!("{field}.functional_next_state"),
     )
 }
 
@@ -2157,8 +2201,96 @@ mod tests {
                 test_pin: Some(3),
                 obs_pin: Some(4),
             }),
+            scan: None,
         });
         l
+    }
+
+    /// A flop with scan roles: scan in `YA` (2), scan enable `YB` (3), scan out `YC` (4).
+    fn scan_lib() -> Library {
+        let mut l = gate_lib();
+        let var = |p| Function::TruthTable {
+            vars: vec![FnVar::Pin(p)],
+            bits: 0b10,
+        };
+        l.masters[0].seq = Some(Sequential {
+            kind: SeqKind::Flop,
+            clocked_on: Some(var(0)),
+            next_state: Some(var(5)),
+            clear: None,
+            preset: None,
+            clocked_on_also: None,
+            clear_preset_var1: None,
+            clear_preset_var2: None,
+            clock_gate: None,
+            scan: Some(ScanRoles {
+                scan_in: 2,
+                scan_enable: 3,
+                enable_active_high: true,
+                scan_out: 4,
+                inverted: false,
+                functional_next_state: var(5),
+                source: super::super::model::ScanSource::TestCell,
+            }),
+        });
+        l
+    }
+
+    #[test]
+    fn scan_roles_round_trip() {
+        let l = scan_lib();
+        l.validate().unwrap();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back.masters[0].seq, l.masters[0].seq);
+    }
+
+    #[test]
+    fn validate_rejects_bad_scan_roles() {
+        type Mutation = (&'static str, fn(&mut Sequential), &'static str);
+        let cases: Vec<Mutation> = vec![
+            (
+                "range",
+                |s| s.scan.as_mut().unwrap().scan_in = 99,
+                "scan.scan_in: pin index out of range",
+            ),
+            (
+                "scan in is an output",
+                |s| s.scan.as_mut().unwrap().scan_in = 4,
+                "scan.scan_in: wrong pin direction",
+            ),
+            (
+                "scan out is an input",
+                |s| s.scan.as_mut().unwrap().scan_out = 2,
+                "scan.scan_out: wrong pin direction",
+            ),
+            (
+                "two roles",
+                |s| s.scan.as_mut().unwrap().scan_enable = 2,
+                "scan.scan_enable: pin has two roles",
+            ),
+            (
+                "a latch",
+                |s| s.kind = SeqKind::Latch,
+                "only a flop has scan roles",
+            ),
+            (
+                "function out of range",
+                |s| {
+                    s.scan.as_mut().unwrap().functional_next_state = Function::TruthTable {
+                        vars: vec![FnVar::Pin(99)],
+                        bits: 0b10,
+                    }
+                },
+                "scan.functional_next_state",
+            ),
+        ];
+        for (name, f, tail) in cases {
+            let mut l = scan_lib();
+            f(l.masters[0].seq.as_mut().unwrap());
+            let e = l.validate().unwrap_err().to_string();
+            assert!(e.contains(tail), "{name}: {e}");
+        }
     }
 
     #[test]

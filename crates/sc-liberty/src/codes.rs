@@ -34,6 +34,8 @@ pub const LIB0014: Code = Code::error("LIB0014");
 pub const LIB0015: Code = Code::error("LIB0015");
 /// A Liberty `internal_power` group that gives the same power table twice (error).
 pub const LIB0016: Code = Code::error("LIB0016");
+/// A Liberty `signal_type` value that is not in the published reference (error).
+pub const LIB0017: Code = Code::error("LIB0017");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -158,6 +160,18 @@ pub const CODES: &[CodeInfo] = &[
                       does not choose between two. The message names the table. Severity: \
                       error.",
     },
+    CodeInfo {
+        code: LIB0017,
+        summary: "Liberty signal_type value not in the reference",
+        explanation: "The `signal_type` attribute of a pin has a word that is not one of the \
+                      values the Liberty Reference Manual lists (R-2020.09, p274): \
+                      `test_scan_in`, `test_scan_in_inverted`, `test_scan_out`, \
+                      `test_scan_out_inverted`, `test_scan_enable`, \
+                      `test_scan_enable_inverted`, `test_scan_clock`, `test_scan_clock_a`, \
+                      `test_scan_clock_b` and `test_clock`. The role of the pin decides how a \
+                      scan chain goes through the cell, so the reader does not guess one. The \
+                      message names the word. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -175,6 +189,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 16);
+        assert_eq!(CODES.len(), 17);
     }
 }

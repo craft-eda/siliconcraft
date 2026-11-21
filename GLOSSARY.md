@@ -184,23 +184,24 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 
 ## Domain terms
 
-| Drive class | The repeater cell whose output resistance is nearest that of a net's driver: the row of the buffered-net model its first segment is read from. |
 | Term | Definition |
 |---|---|
 | Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). |
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
 | BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
+| Capture | The step of a scan test where the flops take their functional next state for one clock, so the logic between them is tested. It follows a shift. |
 | Ceff | Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net. | `sc_timing::wire::ceff` |
 | Clock group | A list of clocks in a `set_clock_groups`. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds. |
+| Clock tree record | The extension `ctree` of a design: the clock trees with the role, parent, place and routing rule of each node, and the user data of clock tree synthesis. |
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
 | CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
 | CTS | Clock tree synthesis. |
-| Clock tree record | The extension `ctree` of a design: the clock trees with the role, parent, place and routing rule of each node, and the user data of clock tree synthesis. |
 | Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |
 | DEF | Design Exchange Format: placed and routed design data. |
 | Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. |
 | DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. Bottom up, each merge keeps the merging region of all points that balance its two subtrees; top down, each region is reduced to its point nearest the parent. | `sc_cts::dme` |
+| Drive class | The repeater cell whose output resistance is nearest that of a net's driver: the row of the buffered-net model its first segment is read from. |
 | Driving-point waveform | The voltage at the output pin of a gate that drives an RC load: in the Ceff model, the ramp of the Thevenin gate model behind its resistance into the pi model. The driver slew scales the table slew at `Ceff` by its slew over that of the same ramp on `Ceff`. | `sc_timing::wire::ceff` |
 | Elmore delay | The first moment of the impulse response of a node of an RC tree, `sum_k R_ki C_k`; the time constant of its one-pole approximation. | `sc_timing::wire::elmore` |
 | Endpoint | A timing path end: a register data pin or a primary output. |
@@ -215,6 +216,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Legalisation | Snapping a global placement to rows and sites without overlap. |
 | Level clustering | A clock tree built level by level: sinks clustered under electrical limits, each cluster driven by one buffer, the buffers clustered again up to the root (Han, Kahng, Li, 2020); in `cts.build` each cluster is a DME subtree. | `sc_cts::LevelCluster` |
 | Liberty | The text format for cell timing, power and function characterisation (`.lib`). |
+| Lockup latch | A latch between two scan flops on different clocks or clock edges. It holds the shifted value for half a clock, so a skew between the two clocks cannot lose or repeat a bit. |
 | Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. |
 | Macro | A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle. |
 | Merging region | The points of a subtree's root that keep the subtree balanced: a Manhattan arc, a rectangle in the rotated coordinates `x + y`, `x - y`. | `sc_cts::Trr` |
@@ -232,10 +234,17 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. |
 | Prim-Dijkstra | A spanning tree that adds the pin and tree node that minimise `alpha * path length + distance`: Prim's tree at `alpha = 0`, Dijkstra's shortest-path tree at `alpha = 1`. |
 | Propagated clock | A clock whose latency at a clock pin is the delay of its network (buffers, inverters, gates and wires) from its source, with the slew the network gives, instead of the latency of the constraints; `set_propagated_clock` or `timing.clocks = propagated`. An ideal clock has the latency of the constraints and slew 0. |
+| Scan cell | A flop with a multiplexer in front of its data input: it takes the functional data, or the scan in value when scan enable is active. |
+| Scan chain | Scan cells connected in a row, the scan out of each one to the scan in of the next, so a test can shift values into and out of the flops. |
+| Scan DEF | The `SCANCHAINS` section of a DEF file: the order of the scan cells of each chain and the pins where it starts and ends. |
+| Scan enable | The signal that selects the scan in value of a scan cell instead of its functional data. It is active while a chain shifts. |
 | SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
+| Shift | The step of a scan test where a chain moves its values one cell on each clock, with scan enable active. |
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
+| STIL | Standard Test Interface Language (IEEE 1450): a text format for the signals, scan structures and procedures of a test. |
 | Tapping point | The point on the wire between two merged subtrees that gives both the same Elmore delay (Tsay, 1993); outside the wire, a detour lengthens the wire to the faster side. | `sc_cts::merge::split` |
+| Test mode | A state of the design, held by a port, in which test logic is active and some functional paths are blocked. |
 | Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |

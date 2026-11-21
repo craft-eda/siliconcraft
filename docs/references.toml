@@ -3006,3 +3006,45 @@ authors = ["The OpenROAD Project"]
 title = "OpenROAD: gate resizer, setup repair policy, src/rsz/src/policy/SetupLegacyBase.hh and SetupLegacyPolicy.cc"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/src/policy/SetupLegacyPolicy.cc"
 note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. SetupLegacyBase.hh: decreasing_slack_max_passes_ = 50 (and initial_decreasing_slack_max_passes_ = 6). SetupLegacyPolicy.cc, the loop of one endpoint: a pass that does not improve the endpoint slack counts one decreasing-slack pass and the next pass is limited to a single repair; an improving pass sets the count to 0 and saves a checkpoint; when the count passes decreasing_slack_max_passes_ the best checkpoint is restored (restoreEndpointState) and the endpoint is left; the loop also ends at config_.max_passes."
+
+[wang06]
+authors = ["Laung-Terng Wang", "Cheng-Wen Wu", "Xiaoqing Wen"]
+title = "VLSI Test Principles and Architectures: Design for Testability"
+publisher = "Morgan Kaufmann"
+year = 2006
+note = "ISBN 978-0-12-370597-6. Chapter 2: scan cell designs, scan architectures and scan design rules."
+uncited = true
+
+[stil1450]
+authors = ["IEEE"]
+title = "IEEE Standard Test Interface Language (STIL) for Digital Test Vector Data"
+edition = "IEEE Std 1450-1999"
+publisher = "IEEE"
+year = 1999
+note = "Superseded by IEEE Std 1450-2023."
+uncited = true
+
+[hirech98]
+authors = ["M. Hirech", "J. Beausang", "X. Gu"]
+title = "A new approach to scan chain reordering using physical design information"
+venue = "Proceedings of the International Test Conference"
+pages = "348-355"
+year = 1998
+doi = "10.1109/TEST.1998.743173"
+uncited = true
+
+[gupta05]
+authors = ["P. Gupta", "A. B. Kahng", "S. Mantik"]
+title = "Routing-aware scan chain ordering"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "10(3)"
+pages = "546-560"
+year = 2005
+uncited = true
+
+[openroad-dft]
+authors = ["The OpenROAD Project"]
+title = "Design for Test"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/master/src/dft/README.md"
+note = "Commands scan_replace, execute_dft_plan and scan_opt."
+uncited = true

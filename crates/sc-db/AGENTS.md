@@ -8,6 +8,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-mmap`, its same-layer exception. O
 - Design pages: `design/floorplan/routing-tracks.md` (the track rule), `design/platform/hierarchy-record.md`, `design/platform/names-and-buses.mdx`, `design/platform/instance-pin-lists.mdx`, `design/platform/route-segments.mdx`, `design/library-and-delay/library-sets.md`, `design/timing/constraint-model.md`.
 
 - `Sequential` stores `clear_preset_var1` and `clear_preset_var2` (`ClearPresetValue`, from the Liberty `ff` or `latch` group); `None` when the group gives none, so a reader never invents a value. They sit after `clocked_on_also`.
+- `Sequential.scan` (`ScanRoles`, `ScanSource`) is the last field of `Sequential`: the scan pins of a scan flop and its next state with scan enable inactive. The library format version stays 1; the postcard bytes of a library with a flop change by one byte per flop.
 
 ## Invariants
 
