@@ -48,7 +48,7 @@ use sc_db::{Design, LibSet, MasterRef, PortDir};
 use sc_kernel::{Job, try_map};
 use sc_sat::BatSolver;
 
-use super::gates::expand_clock_gates;
+use super::gates::{expand_clock_gates, read_gates_as_enables};
 use super::netlist::{TriShape, tri_shape};
 use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
 use super::units;
@@ -2140,6 +2140,9 @@ pub(crate) struct Compared {
     /// The register bits of the Word IR that the netlist lacks and nothing reads
     /// ([`drop_unread`]); always 0 for [`Pass::Map`].
     pub unread: u64,
+    /// The register bits of the netlist side whose clock was a gated clock, read as the enable
+    /// of the flop (`read_gates_as_enables`).
+    pub gated_registers: u64,
     /// The check units the outputs were split into (one per module that fits the target).
     pub units: u64,
     /// The gates of the cones of the largest unit, both sides.
@@ -2962,7 +2965,15 @@ pub(crate) fn compare_netlist(
     // that the mapping took as a clock gate pairs with the latch of its read-back.
     expand_clock_gates(&mut gold).map_err(|e| vec![e])?;
     let replaced = expand_clock_gates(&mut imp).map_err(|e| vec![e])?;
-    let nets = renamed_nets(nets, &replaced);
+    // A gated clock is read as the enable of its flops on both sides, so a gate that the
+    // insertion of clock gates added pairs with the enable of the flops in the frozen Word IR.
+    read_gates_as_enables(&mut gold).map_err(|e| vec![e])?;
+    done.gated_registers = read_gates_as_enables(&mut imp).map_err(|e| vec![e])?;
+    let mut nets = renamed_nets(nets, &replaced);
+    // The literal of a net that the rewrite removed is no hint.
+    for module in nets.values_mut() {
+        module.retain(|_, l| imp.is_alive(l.node()));
+    }
     let mut failures: Vec<Diagnostic> = Vec::new();
     let mut blanked = Blanked::new();
     if pass == Pass::Check {

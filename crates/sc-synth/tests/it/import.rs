@@ -599,11 +599,19 @@ fn every_input_pin_of_every_element_is_compared() {
             r,
             &format!("pin {name} of {inst} moved and nothing noticed"),
         );
-        assert_eq!(
-            errs[0].code().as_str(),
-            "CHK0001",
-            "{inst}.{name}: {errs:?}"
-        );
+        // The clock of the flop on the gate cg moved off it: the gate no longer
+        // gates a flop of the netlist, so its latch stays, while the Word IR side read the gate
+        // as the enable of the flop and removed it; the latch has no partner.
+        let (code, text) = if inst == "sset_en_reg[1]" && name == "CLK" {
+            (
+                "CHK0101",
+                "cut input `cg#Q` of the second circuit has no partner in the first",
+            )
+        } else {
+            ("CHK0001", "")
+        };
+        assert_eq!(errs[0].code().as_str(), code, "{inst}.{name}: {errs:?}");
+        assert!(errs[0].message.contains(text), "{inst}.{name}: {errs:?}");
     }
 }
 

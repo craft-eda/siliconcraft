@@ -41,6 +41,9 @@ pub struct Checked {
     pub outputs: u64,
     /// The register bits of the frozen Word IR that the netlist lacks and that nothing reads.
     pub unread: u64,
+    /// The register bits of the netlist whose clock was a gated clock (a clock gate, or the
+    /// latch and AND of one): the comparison read the gate as an enable of the flop.
+    pub gated_registers: u64,
     /// The check units the outputs were split into: one per module whose cones fit the
     /// target (`UNIT_COST`), more for a larger one. 0 under a work budget (each module is
     /// checked whole).
@@ -82,10 +85,20 @@ impl PartialEq for Checked {
                 .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
                 .collect()
         };
-        (self.modules, self.registers, self.outputs, self.unread)
-            == (o.modules, o.registers, o.outputs, o.unread)
-            && (self.units, self.largest_unit, self.duplicated, self.nodes)
-                == (o.units, o.largest_unit, o.duplicated, o.nodes)
+        (
+            self.modules,
+            self.registers,
+            self.outputs,
+            self.unread,
+            self.gated_registers,
+        ) == (
+            o.modules,
+            o.registers,
+            o.outputs,
+            o.unread,
+            o.gated_registers,
+        ) && (self.units, self.largest_unit, self.duplicated, self.nodes)
+            == (o.units, o.largest_unit, o.duplicated, o.nodes)
             && (self.held, self.hold_rounds, self.unproved) == (o.held, o.hold_rounds, o.unproved)
             && notes(self) == notes(o)
     }
@@ -467,6 +480,7 @@ fn check_golden_mode(
         registers: c.registers,
         outputs: c.outputs,
         unread: c.unread,
+        gated_registers: c.gated_registers,
         units: c.units,
         largest_unit: c.largest_unit,
         duplicated: c.duplicated,

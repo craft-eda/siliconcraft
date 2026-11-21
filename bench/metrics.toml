@@ -1794,6 +1794,14 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "check.gated_registers"
+stage = "synth"
+label = "check: gated registers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "check.outputs_proved"
 stage = "synth"
 label = "check: outputs proved"

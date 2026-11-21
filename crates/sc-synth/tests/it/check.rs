@@ -39,23 +39,23 @@ pub(crate) fn opts(conflicts: u64) -> CheckOpts {
     }
 }
 
-fn value(ir: &WordIr, op: OpId) -> ValueId {
+pub(crate) fn value(ir: &WordIr, op: OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
-fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+pub(crate) fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
     let op = ir
         .add_op(m, OpSpec::Input { name, width }, None, None)
         .unwrap();
     value(ir, op)
 }
 
-fn output(ir: &mut WordIr, m: WModuleId, name: &str, v: ValueId) {
+pub(crate) fn output(ir: &mut WordIr, m: WModuleId, name: &str, v: ValueId) {
     ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
         .unwrap();
 }
 
-fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+pub(crate) fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
     let op = ir
         .add_op(m, OpSpec::Nary { kind, args }, None, None)
         .unwrap();
