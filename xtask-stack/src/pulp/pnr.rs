@@ -185,6 +185,14 @@ const PLACED_TREE_STEPS: [(&str, &str); 4] = [
     ("trees_verilog", "io.write_verilog"),
 ];
 
+/// The steps the order `placed` has for the timing rebuffer (`opt.rebuffer`): the first after
+/// `trees_verilog` (the coarse placement, before the second global placement), the second after
+/// `repair` and before `timing_gp`. Both read the timer ([`TIMED_STEPS`]).
+const REBUFFER_STEPS: [(&str, &str); 2] = [
+    ("rebuffer_coarse", "opt.rebuffer"),
+    ("rebuffer_final", "opt.rebuffer"),
+];
+
 /// The step knobs of `drc_coarse`, besides the timer knobs: rules only, no recovery.
 const DRC_COARSE_KNOBS: &str = "\"opt.buffer.mode\" = \"drc\", \"opt.buffer.recover\" = false, ";
 
@@ -282,7 +290,7 @@ const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 16] = [
+const TIMED_STEPS: [&str; 18] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
@@ -299,6 +307,8 @@ const TIMED_STEPS: [&str; 16] = [
     "drc",
     "trees",
     "drc_coarse",
+    "rebuffer_coarse",
+    "rebuffer_final",
 ];
 
 /// The step knobs of the first global placement (`global_first`). It only gives the pin
@@ -679,6 +689,17 @@ fn place_steps(
             v.insert(at + 1, (step, TIMING_COMMAND));
         }
     }
+    // After the timing steps are in, so that `rebuffer_final` comes before `timing_gp`.
+    if order == BufferOrder::Placed {
+        for (after, step) in [
+            ("trees_verilog", REBUFFER_STEPS[0]),
+            ("repair", REBUFFER_STEPS[1]),
+        ] {
+            if let Some(at) = v.iter().position(|(p, _)| *p == after) {
+                v.insert(at + 1, step);
+            }
+        }
+    }
     if matches!(macros, MacroFlow::Manual | MacroFlow::Auto) {
         let at = v
             .iter()
@@ -788,6 +809,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         Some("cts")
     } else if named(&PLACE_STEPS)
         || named(&PLACED_TREE_STEPS)
+        || named(&REBUFFER_STEPS)
         || named(&PDN_STEPS)
         || named(&HALO_STEPS)
         || named(&MANUAL_MACRO_STEPS)
@@ -1041,17 +1063,30 @@ pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
     }
 }
 
-/// Refuses `--buffer-order placed` where it has no meaning: with `--record` (a measurement until
-/// it is the default), outside the PULP corpus, with the flow of ORFS and with `--front-summary`
-/// (which runs no flow).
+/// The order of a run: the one given, else `placed` for our flow on the PULP corpus on sky130
+/// (the three-design front measurement of the change that made it the default), else
+/// `synthesis`.
+pub(crate) fn resolve_order(
+    given: Option<BufferOrder>,
+    corpus: Corpus,
+    flow: Flow,
+    kit: Kit,
+    front_summary: bool,
+) -> BufferOrder {
+    given.unwrap_or(
+        if corpus == Corpus::Pulp && flow == Flow::Ours && kit == Kit::Sky130 && !front_summary {
+            BufferOrder::Placed
+        } else {
+            BufferOrder::Synthesis
+        },
+    )
+}
+
+/// Refuses `--buffer-order placed` where it has no meaning: outside the PULP corpus, with the
+/// flow of ORFS and with `--front-summary` (which runs no flow).
 pub(crate) fn check_buffer_order(o: &Options, front_summary: bool) -> Result<()> {
     if o.buffer_order != BufferOrder::Placed {
         return Ok(());
-    }
-    if o.record {
-        bail!(
-            "--record does not take --buffer-order placed: the placed order is a measurement until it is the default"
-        );
     }
     if o.corpus != Corpus::Pulp {
         bail!("--buffer-order placed runs on the PULP corpus only");
@@ -2054,6 +2089,9 @@ fn back_steps_with(
             }
             "opt.repair_timing" => serde_json::json!({"legalize_changed": path != "timing_gp"}),
             "opt.buffer_trees" => serde_json::json!({"select": "stage"}),
+            "opt.remove_buffers" if fp.buffer_order == BufferOrder::Placed => {
+                serde_json::json!({"scope": "all"})
+            }
             "opt.repair_design" if path == "drc_coarse" => {
                 serde_json::json!({"legalize_changed": false})
             }
@@ -6895,9 +6933,100 @@ mod tests {
     }
 
     #[test]
-    fn the_placed_order_runs_unbuffer_trees_drc_and_the_netlist_between_the_pins_and_the_second_placement()
+    fn rebuffer_puts_the_steps_at_the_reference_slots() {
+        for macros in [MacroFlow::None, MacroFlow::Mixed] {
+            for v in [
+                steps_timed(true, true, macros, true, &TIMING_STEPS, BufferOrder::Placed),
+                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed),
+            ] {
+                let at = |n: &str| v.iter().position(|p| *p == n).unwrap_or(usize::MAX);
+                assert_eq!(at("rebuffer_coarse"), at("trees_verilog") + 1, "{macros:?}");
+                assert_eq!(at("global"), at("rebuffer_coarse") + 1, "{macros:?}");
+                assert_eq!(at("rebuffer_final"), at("repair") + 1, "{macros:?}");
+                assert_eq!(at("timing_gp"), at("rebuffer_final") + 1, "{macros:?}");
+            }
+        }
+        // Without the timing step the final rebuffer still follows the repair.
+        let v = steps_timed(
+            false,
+            false,
+            MacroFlow::None,
+            false,
+            &[],
+            BufferOrder::Placed,
+        );
+        let at = |n: &str| v.iter().position(|p| *p == n).unwrap();
+        assert_eq!(at("rebuffer_final"), at("repair") + 1);
+        assert_eq!(at("legalize"), at("rebuffer_final") + 1);
+        for (step, command) in REBUFFER_STEPS {
+            assert_eq!(stage_of(step), Some("placement"), "{step}");
+            assert!(TIMED_STEPS.contains(&step), "{step}");
+            assert!(all_step_commands().contains(&(step, command)), "{step}");
+        }
+        // The step text: the command, the timer knobs of the timed steps.
+        let knobs =
+            "knobs = { \"timing.wire\" = \"steiner\", \"timing.delay_calc\" = \"correlate\" }\n";
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &placed_fp(),
+            &tap(),
+            None,
+            None,
+            knobs,
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        for n in ["rebuffer_coarse", "rebuffer_final"] {
+            let s = t["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(n))
+                .unwrap_or_else(|| panic!("{n}: {text}"));
+            assert_eq!(s["command"].as_str(), Some("opt.rebuffer"));
+            assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("steiner"));
+        }
+    }
+
+    #[test]
+    fn rebuffer_sets_unbuffer_scope_all() {
+        let scope = |fp: &FloorplanRecord| {
+            let text = back_steps_timed(
+                Path::new("/x/s.sdc"),
+                fp,
+                &tap(),
+                None,
+                None,
+                "",
+                &TIMING_STEPS,
+            )
+            .unwrap();
+            let t: toml::Value = toml::from_str(&text).unwrap();
+            let s = t["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some("unbuffer"))
+                .unwrap_or_else(|| panic!("{text}"))
+                .clone();
+            s["params"]
+                .get("scope")
+                .and_then(|v| v.as_str().map(str::to_owned))
+        };
+        assert_eq!(scope(&placed_fp()).as_deref(), Some("all"));
+    }
+
+    #[test]
+    fn the_placed_order_runs_unbuffer_trees_drc_the_netlist_and_the_rebuffer_between_the_pins_and_the_second_placement()
      {
-        const NEW: [&str; 4] = ["unbuffer", "trees", "drc_coarse", "trees_verilog"];
+        const NEW: [&str; 5] = [
+            "unbuffer",
+            "trees",
+            "drc_coarse",
+            "trees_verilog",
+            "rebuffer_coarse",
+        ];
         for macros in [
             MacroFlow::None,
             MacroFlow::Mixed,
@@ -6922,7 +7051,7 @@ mod tests {
                 for (k, n) in NEW.iter().enumerate() {
                     assert_eq!(at(n), pins + 1 + k, "{macros:?} {n}: {v:?}");
                 }
-                assert_eq!(at("global"), pins + 5, "{macros:?}: {v:?}");
+                assert_eq!(at("global"), pins + 6, "{macros:?}: {v:?}");
                 assert_eq!(at("global_first") + 1, pins, "{macros:?}: {v:?}");
             }
             // The default order has none of them.
@@ -7080,8 +7209,8 @@ mod tests {
     }
 
     #[test]
-    fn the_placed_order_is_refused_with_record() {
-        let mut o = Options {
+    fn the_placed_order_is_not_refused_with_record() {
+        let o = Options {
             variants: Vec::new(),
             max_cells: 1,
             max_size: "1".into(),
@@ -7108,14 +7237,7 @@ mod tests {
             rtl_trace: None,
             summary: None,
         };
-        let e = run(Path::new("/nonexistent"), &o).unwrap_err();
-        assert!(
-            e.to_string()
-                .contains("--record does not take --buffer-order placed"),
-            "{e}"
-        );
-        // The default order is not refused by this rule.
-        o.buffer_order = BufferOrder::Synthesis;
+        // The placed order is the default of the PULP corpus on sky130: a record takes it.
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(!e.to_string().contains("--buffer-order"), "{e}");
     }
@@ -7361,6 +7483,29 @@ mod tests {
         off.rtl_trace = None;
         load_rtl_traces(&mut off, root).unwrap();
         assert!(off.rtl_trace.is_none());
+    }
+
+    #[test]
+    fn the_default_order_is_placed_for_our_flow_on_pulp_sky130() {
+        use BufferOrder::{Placed, Synthesis};
+        let r = |c, f, k, s| resolve_order(None, c, f, k, s);
+        assert_eq!(r(Corpus::Pulp, Flow::Ours, Kit::Sky130, false), Placed);
+        assert_eq!(r(Corpus::Pulp, Flow::Ours, Kit::Asap7, false), Synthesis);
+        assert_eq!(r(Corpus::Pulp, Flow::Orfs, Kit::Sky130, false), Synthesis);
+        assert_eq!(
+            r(Corpus::RtlBench, Flow::Ours, Kit::Sky130, false),
+            Synthesis
+        );
+        assert_eq!(r(Corpus::Pulp, Flow::Ours, Kit::Sky130, true), Synthesis);
+        // A given order wins.
+        let g = resolve_order(
+            Some(Synthesis),
+            Corpus::Pulp,
+            Flow::Ours,
+            Kit::Sky130,
+            false,
+        );
+        assert_eq!(g, Synthesis);
     }
 
     #[test]

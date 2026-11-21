@@ -1255,7 +1255,7 @@ need = "Timing-driven buffering on a placement, then area recovery"
 reference = "rsz rebuffer"
 status = "in-progress"
 issues = [78]
-note = "`opt.rebuffer` takes the removable buffers out of every net on the committed placement and rebuilds each tree for the best required time at its driver, from the last level of the timing graph to the first, then gives back part of that time for less buffer width; the old tree is kept where it wins. The nets of a level are worked in parallel, and the strip and the build are two checked transactions. The corpus placement flow runs it after the trees and again after the repair when it uses the placed buffer order, which is not the default order."
+note = "`opt.rebuffer` takes the removable buffers out of every net on the committed placement and rebuilds each tree for the best required time at its driver, from the last level of the timing graph to the first, then gives back part of that time for less buffer width; the old tree is kept where it wins. The nets of a level are worked in parallel, and the strip and the build are two checked transactions. The corpus placement flow runs it after the trees and again after the repair in the placed buffer order, which is the default order of the corpus flow on the PULP corpus on sky130."
 
 [[capability]]
 guide = "synthesis/mapping#sizing-and-buffering"

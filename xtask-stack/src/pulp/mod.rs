@@ -292,14 +292,15 @@ pub enum Action {
         /// other than `all` is refused with `--record`.
         #[arg(long, value_name = "LIST", default_value = "all")]
         timing_steps: String,
-        /// Where the buffer trees of the high-fanout nets are built: `synthesis` (default; the
-        /// trial placement of `opt.buffer` in synthesis) or `placed` (synthesis ends with the
-        /// logical trees; after the first placement and the pins the flow takes them out,
-        /// builds the trees of the nets that one stage of the largest buffer cannot carry,
-        /// repairs the design rules once and writes `trees.v`, then places again). A
-        /// measurement: `placed` is refused with `--record`.
-        #[arg(long, value_enum, default_value_t = pnr::BufferOrder::Synthesis)]
-        buffer_order: pnr::BufferOrder,
+        /// Where the buffer trees of the high-fanout nets are built: `synthesis` (the trial
+        /// placement of `opt.buffer` in synthesis) or `placed` (synthesis ends with the logical
+        /// trees; after the first placement and the pins the flow takes every removable buffer
+        /// out, builds the trees of the nets that one stage of the largest buffer cannot carry,
+        /// repairs the design rules once, writes `trees.v`, rebuffers every net for timing and
+        /// places again; a second rebuffer follows the repair). The default is `placed` for our
+        /// flow on the PULP corpus on sky130, else `synthesis`.
+        #[arg(long, value_enum)]
+        buffer_order: Option<pnr::BufferOrder>,
         /// After the result file, write a Markdown summary (counts per status, newly ok, no
         /// longer ok) against the previous run to this file.
         #[arg(long, value_name = "FILE")]
@@ -658,7 +659,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     .transpose()?,
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
-                buffer_order: *buffer_order,
+                buffer_order: pnr::resolve_order(
+                    *buffer_order,
+                    *corpus,
+                    *flow,
+                    *kit,
+                    *front_summary,
+                ),
                 rtl_trace: rtl_trace.then(Vec::new),
                 summary: summary.clone(),
             };

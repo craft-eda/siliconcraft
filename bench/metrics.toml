@@ -13855,3 +13855,247 @@ label = "unbuffer: buffers taken out, by origin"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.roots"
+stage = "placement"
+label = "rebuffer_coarse: roots"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.rebuffered"
+stage = "placement"
+label = "rebuffer_coarse: rebuffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.kept"
+stage = "placement"
+label = "rebuffer_coarse: kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.skipped_above_dp_sinks"
+stage = "placement"
+label = "rebuffer_coarse: skipped above dp_sinks"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "rebuffer_coarse.buffers_out"
+stage = "placement"
+label = "rebuffer_coarse: buffers out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.buffers_in"
+stage = "placement"
+label = "rebuffer_coarse: buffers in"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.area_delta_um2"
+stage = "placement"
+label = "rebuffer_coarse: area delta"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.area_delta_sites"
+stage = "placement"
+label = "rebuffer_coarse: area delta sites"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.vg_work"
+ignore = true
+
+[[metric]]
+key = "rebuffer_coarse.vg_work_max"
+ignore = true
+
+[[metric]]
+key = "rebuffer_coarse.recover_capped"
+ignore = true
+
+[[metric]]
+key = "rebuffer_coarse.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "rebuffer_coarse.model_diff_worst_ps"
+stage = "placement"
+label = "rebuffer_coarse: model difference worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.model_diff_median_ps"
+stage = "placement"
+label = "rebuffer_coarse: model difference median"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.latch_leaves"
+stage = "placement"
+label = "rebuffer_coarse: latch leaves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.over_cap_drivers"
+stage = "placement"
+label = "rebuffer_coarse: drivers over their capacitance limit"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "rebuffer_final.roots"
+stage = "placement"
+label = "rebuffer_final: roots"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.rebuffered"
+stage = "placement"
+label = "rebuffer_final: rebuffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.kept"
+stage = "placement"
+label = "rebuffer_final: kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.skipped_above_dp_sinks"
+stage = "placement"
+label = "rebuffer_final: skipped above dp_sinks"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "rebuffer_final.buffers_out"
+stage = "placement"
+label = "rebuffer_final: buffers out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.buffers_in"
+stage = "placement"
+label = "rebuffer_final: buffers in"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.area_delta_um2"
+stage = "placement"
+label = "rebuffer_final: area delta"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.area_delta_sites"
+stage = "placement"
+label = "rebuffer_final: area delta sites"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.vg_work"
+ignore = true
+
+[[metric]]
+key = "rebuffer_final.vg_work_max"
+ignore = true
+
+[[metric]]
+key = "rebuffer_final.recover_capped"
+ignore = true
+
+[[metric]]
+key = "rebuffer_final.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "rebuffer_final.model_diff_worst_ps"
+stage = "placement"
+label = "rebuffer_final: model difference worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.model_diff_median_ps"
+stage = "placement"
+label = "rebuffer_final: model difference median"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.latch_leaves"
+stage = "placement"
+label = "rebuffer_final: latch leaves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.over_cap_drivers"
+stage = "placement"
+label = "rebuffer_final: drivers over their capacitance limit"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "*.levels"
+ignore = true
+
+[[metric]]
+key = "*.above"
+ignore = true
+
+[[metric]]
+key = "*.top_gains"
+ignore = true
+
+[[metric]]
+key = "*.work_decades"
+ignore = true
