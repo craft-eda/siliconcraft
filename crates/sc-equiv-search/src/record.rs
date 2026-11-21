@@ -10,7 +10,8 @@
 //! Format (the reference page `formats/equiv-record`): the first line is the version header
 //! `equiv-record 1`; each further line is blank, a comment that starts with `#`, or one entry:
 //! `const <name> <0|1>` or `merge <name> <name> <same|inverted>`. A name is the flop bit as the
-//! netlist names its instance (`q_reg[3]`, `u0/q_reg`). Names are paired to the register bits of
+//! netlist names its instance (`q_reg[3]`, `u0/q_reg`); a `/` between instances reads as the `.` of
+//! the gold names. Names are paired to the register bits of
 //! the gold side with the keys of [`crate::regpair`], and one that no bit or several bits claim
 //! is counted in `unpaired`. `O(entries)` expected, one hash lookup per name.
 
@@ -142,7 +143,8 @@ fn find(
     gold: &HashMap<Key, (u32, sc_equiv_aig::LatchId)>,
     name: &str,
 ) -> Option<sc_equiv_aig::LatchId> {
-    let k = split(name)?;
+    // The gold names separate instances with `.`, the netlist paths with `/`.
+    let k = split(&name.replace('/', "."))?;
     let (n, id) = flop_keys(&k).find_map(|k| gold.get(&k).copied())?;
     (n == 1).then_some(id)
 }

@@ -1598,6 +1598,18 @@ mod tests {
         assert_eq!(s.record_unpaired, 2);
         assert_eq!(s.record_entries, 4);
         assert_eq!(rec.notes.unknown_kind, 1);
+        // A netlist path with `/` between instances pairs with the dotted gold name.
+        let by_path = parse(format!("{HEADER}\nconst u/c_reg[0] 1\n").as_bytes());
+        let p = seeds_with_record(
+            &d.aig,
+            &t,
+            &RailMap::new(),
+            (0, 0, 1),
+            SimScope::Nodes,
+            &[],
+            Some(&by_path),
+        );
+        assert_eq!(p.candidates, vec![Candidate::Const(l(2), true)]);
         // The record comes in the paired part.
         assert_eq!(s.paired, 2);
     }
