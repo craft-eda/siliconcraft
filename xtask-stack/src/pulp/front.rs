@@ -1177,7 +1177,7 @@ Path Type: max
     #[test]
     fn the_judge_reads_back_the_source_pins_of_each_generated_clock() {
         let sdc = "create_clock -name clk -period 5 p\n\
-                   create_generated_clock -name clk_slow -source [get_ports a] -divide_by 8 \\\n  [get_pins -hierarchical *clk_slow*/Q]\n";
+                   create_generated_clock -name clk_slow -source [get_ports a] -divide_by 8 \\\n  [get_pins -of_objects [get_nets -hierarchical *clk_slow] -filter \"name == Q\"]\n";
         let names = generated_clocks(sdc).unwrap();
         assert_eq!(names, ["clk_slow"]);
         let j = Judge {

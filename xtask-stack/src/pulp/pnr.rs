@@ -6094,7 +6094,10 @@ mod tests {
                 text.contains("create_generated_clock -name clk_slow"),
                 "{mode:?}: {text}"
             );
-            assert!(text.contains("*clk_slow*/Q]"), "{mode:?}: {text}");
+            assert!(
+                text.contains("[get_nets -hierarchical *clk_slow]"),
+                "{mode:?}: {text}"
+            );
             std::fs::remove_file(&kept).unwrap();
         }
     }

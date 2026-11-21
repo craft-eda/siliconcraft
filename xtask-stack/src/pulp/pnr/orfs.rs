@@ -564,7 +564,10 @@ mod tests {
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
         );
-        assert!(text.contains("*clk_slow*/Q]"), "{text}");
+        assert!(
+            text.contains("[get_nets -hierarchical *clk_slow]"),
+            "{text}"
+        );
         let text = kept_sdc_text(tmp.path(), &v, Kit::Asap7, &kit, None, true).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
         // A plain run (no front mode) reads the package file as it is, as our full flow does.

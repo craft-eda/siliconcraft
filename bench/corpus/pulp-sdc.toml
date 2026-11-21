@@ -12,14 +12,15 @@ kits = ["sky130"]
 reason = """the package file does not define clk_slow, the divided clock (by 8, as slink_tx_clk is) \
 of the toggle flop clk_slow_reg of the physical transmit layer, which clocks the 16 data_lo_q and \
 data_hi_q flops; without it the placed judge refuses the design with unclocked register pins. The \
-pin pattern is the leaf name clk_slow* because our netlist names the flop clk_slow_reg inside its \
-hierarchy and the Yosys netlist of the reference flow names it clk_slow$_DFFE_PN0P_ in one flat name. \
+pin is the pin Q on the net clk_slow (a name filter, which OpenSTA and our reader share; the buffers of a clock tree drive nets of the same ending through X), because the flop is named clk_slow_reg in our \
+netlist, clk_slow$_DFFE_PN0P_ in the ORFS netlist and has no name of that kind in the Yosys netlist \
+of the reference script, where only its output net is called clk_slow. \
 There is no entry for asap7: its flops with a reset have the output QN only, and QN is the net clk_slow \
 in our netlist but its inverse in the Yosys netlist (through a buffer and an inverter), so one line \
 would give the two flows different clock phases and compare different constraints"""
 sdc = '''
 create_generated_clock -name clk_slow -source [get_ports clk_sl_i] -divide_by 8 \
-  [get_pins -hierarchical *clk_slow*/Q]
+  [get_pins -of_objects [get_nets -hierarchical *clk_slow] -filter "name == Q"]
 set_clock_groups -asynchronous \
   -group [get_clocks clk_slow] \
   -group [get_clocks clk_reg] \

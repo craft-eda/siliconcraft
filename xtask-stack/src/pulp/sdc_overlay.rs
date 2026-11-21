@@ -154,7 +154,9 @@ mod tests {
         assert!(text.starts_with(PKG), "{text}");
         assert!(text.contains("-divide_by 8"), "{text}");
         assert!(
-            text.contains("[get_pins -hierarchical *clk_slow*/Q]"),
+            text.contains(
+                "[get_pins -of_objects [get_nets -hierarchical *clk_slow] -filter \"name == Q\"]"
+            ),
             "{text}"
         );
         // asap7 has no entry: QN is the net in our netlist and its inverse in the reference one.
