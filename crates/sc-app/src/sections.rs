@@ -31,6 +31,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_frontend::rtl::RTL,
         &sc_word::WORD,
         &sc_word::WORD_GOLDEN,
+        &sc_synth::CLOCK_GATE_RUN,
         &sc_synth::LIT_NETS,
         &sc_synth::MAP_RECORD,
         &sc_synth::SEQ_RELATIONS,
@@ -62,6 +63,7 @@ mod tests {
             [
                 "activity",
                 "bit",
+                "clock_gate_run",
                 "ctree",
                 "groute",
                 "hier",

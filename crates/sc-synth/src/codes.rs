@@ -411,6 +411,12 @@ pub const SYN1210: Code = Code::note("SYN1210");
 pub const SYN1211: Code = Code::error("SYN1211");
 /// Relations the clock gate pass applied were not proved again within the budget.
 pub const SYN1212: Code = Code::warning("SYN1212");
+/// The design holds no Bit IR for the clock gate step.
+pub const SYN1213: Code = Code::error("SYN1213");
+/// The design holds no library set for the clock gate step.
+pub const SYN1214: Code = Code::error("SYN1214");
+/// The clock gate step is off.
+pub const SYN1215: Code = Code::note("SYN1215");
 /// A clock gate record names a gate or an OR that it does not make.
 pub const SYN1216: Code = Code::error("SYN1216");
 
@@ -1383,6 +1389,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1212,
         summary: "relations the clock gate pass applied were not proved again",
         explanation: "The self-check of `synth.clock_gate` proves again each equality or implication the pass recorded, on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1213,
+        summary: "the design holds no Bit IR for the clock gate step",
+        explanation: "`synth.clock_gate` needs the Bit IR that `synth.lower` makes, and the design holds none. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1214,
+        summary: "the design holds no library set for the clock gate step",
+        explanation: "`synth.clock_gate` reads the clock-gate cells of the libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1215,
+        summary: "the clock gate step is off",
+        explanation: "The knob `synth.clock_gate.enable` is off, so `synth.clock_gate` gates no register and leaves the design as it is. The output reports `enabled: false` and zero counts. Severity: note.",
     },
     CodeInfo {
         code: SYN1216,

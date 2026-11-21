@@ -297,6 +297,7 @@ impl Refinement<BitSubject> for ClockGateRefinement {
         env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let _phase = env.live.phase("self_check");
         self.open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

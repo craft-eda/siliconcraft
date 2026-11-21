@@ -474,6 +474,7 @@ impl Ours {
                 serde_json::json!({"flat_only": true}),
             ),
             ("opt", "synth.logic_opt", serde_json::json!({})),
+            ("clock_gate", "synth.clock_gate", serde_json::json!({})),
             ("map", "synth.map", serde_json::json!({})),
             ("ties", "synth.insert_ties", serde_json::json!({})),
             ("check", "synth.check", serde_json::json!({})),
@@ -832,6 +833,8 @@ mod tests {
         let pos = |c: &str| order.iter().position(|x| *x == c).unwrap();
         assert!(pos("synth.lower") < pos("synth.remove_unread"));
         assert!(pos("synth.remove_unread") < pos("synth.logic_opt"));
+        assert!(pos("synth.logic_opt") < pos("synth.clock_gate"));
+        assert!(pos("synth.clock_gate") < pos("io.read_sdc"));
         assert!(pos("io.read_sdc") < pos("synth.map"));
         assert!(pos("synth.map") < pos("synth.insert_ties"));
         assert!(pos("synth.insert_ties") < pos("design.uniquify"));

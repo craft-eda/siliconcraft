@@ -43,17 +43,20 @@
 mod check;
 mod key;
 mod prove;
+mod ran;
 mod record;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_bit::{BModuleId, NodeId, NodeKind, SeqId};
 use sc_check::CheckOpts;
 use sc_kernel::{Env, sort_by, try_map};
 
 pub use check::ClockGateRefinement;
+pub use ran::{CLOCK_GATE_RUN, GateRun};
 use record::apply_ops;
 pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, SharedRecord, Why};
 
@@ -125,6 +128,11 @@ pub struct GateReport {
     pub gated_bits: u64,
     /// The latches in clock-gate form that became clock gates.
     pub rtl_gates_taken: u32,
+    /// The take notes (`SYN0419` to `SYN0422`) the run raised; 0 when the libraries have no
+    /// clock-gate cell, because the take does not run then.
+    pub take_notes: u32,
+    /// Whether the take of the RTL gates ran.
+    pub take_ran: bool,
     /// The solver calls (none until implications are asked).
     pub solver_calls: u64,
     /// Per module (module order) and class; a module without register bits is left out.
@@ -342,12 +350,12 @@ impl Pass<BitSubject> for ClockGatePass<'_> {
         "clock_gate"
     }
 
-    fn run(&mut self, subject: &mut BitSubject, _env: &mut Env) -> Result<(), Diagnostic> {
+    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.report = GateReport::default();
         self.gates_by_module.clear();
         self.take_notes.clear();
         let mut record = GateRecord::default();
-        let result = self.build(subject, &mut record);
+        let result = self.build(subject, &mut record, &env.live);
         *self.record.lock().unwrap_or_else(PoisonError::into_inner) = record;
         result
     }
@@ -451,10 +459,15 @@ fn cut_groups(flops: &[Keyed], base: usize, min_width: usize) -> (Vec<Gated>, Co
 }
 
 impl ClockGatePass<'_> {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass in phases: take, keys, group, apply"
+    )]
     fn build(
         &mut self,
         subject: &mut BitSubject,
         record: &mut GateRecord,
+        live: &Live,
     ) -> Result<(), Diagnostic> {
         let has_cell = self
             .lib
@@ -462,13 +475,17 @@ impl ClockGatePass<'_> {
             .iter()
             .any(|c| gate_shape(c).is_some());
         if has_cell {
+            let _take = live.phase("take");
             let (notes, takes) = take_clock_gates_with(&mut subject.ir, self.lib)?;
+            self.report.take_notes = u32::try_from(notes.len()).unwrap_or(u32::MAX);
+            self.report.take_ran = true;
             self.take_notes = notes;
             self.report.rtl_gates_taken = u32::try_from(takes.len()).unwrap_or(u32::MAX);
             record.takes = takes;
         }
         let libs = subject.libs.clone();
         let ir = &subject.ir;
+        let keys = live.phase("keys");
 
         // The look at the element rows, a chunk per task; the sums in chunk order.
         let total = ir.seq_count();
@@ -490,6 +507,8 @@ impl ClockGatePass<'_> {
 
         // The groups: a total order, then segments cut at the changes of `(module, key)`.
         sort_by(&mut keyed, Ord::cmp);
+        drop(keys);
+        let group = live.phase("group");
         let mut cuts = vec![0usize];
         while let Some(&from) = cuts.last() {
             let mut to = (from + CHUNK).min(keyed.len());
@@ -557,6 +576,8 @@ impl ClockGatePass<'_> {
         self.report.gates = gate_count;
         self.report.groups = gate_count;
         self.finish_classes(ir, counts, &gates);
+        drop(group);
+        let _apply = live.phase("apply");
         apply_ops(&mut subject.ir, &record.ops)
     }
 }

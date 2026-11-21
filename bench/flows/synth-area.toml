@@ -33,6 +33,11 @@ command = "synth.logic_opt"
 params = {}
 
 [[step]]
+path = "clock_gate"
+command = "synth.clock_gate"
+params = {}
+
+[[step]]
 path = "constraints"
 command = "io.read_sdc"
 params = { files = ["in/design.sdc"] }

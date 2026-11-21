@@ -68,6 +68,7 @@ mod script;
 mod sink_rtl;
 mod stream;
 mod synth_check;
+mod synth_clock_gate;
 mod synth_inline;
 mod synth_keep_boundary;
 mod synth_logic_opt;

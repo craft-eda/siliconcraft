@@ -3,7 +3,7 @@ title: Frontend and synthesis
 description: From RTL to the Word IR, the Bit IR, and the reference flow for comparison.
 ---
 
-This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR, `synth.remove_unread` removes the registers that nothing reads and `synth.logic_opt` optimises it. The reference synthesis and the pinned designs give the benchmarks something to compare with.
+This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR, `synth.remove_unread` removes the registers that nothing reads and `synth.logic_opt` optimises it and `synth.clock_gate` puts clock gates in front of registers that share an enable. The reference synthesis and the pinned designs give the benchmarks something to compare with.
 
 ```mermaid
 flowchart LR
@@ -14,6 +14,7 @@ flowchart LR
   word -->|"synth.lower"| bit["Bit IR"]
   bit -->|"synth.remove_unread"| bit2["Bit IR, unread registers removed"]
   bit2 -->|"synth.logic_opt"| abc["ABC worker"]
+  abc -->|"synth.clock_gate"| gated["Bit IR, clock gates"]
   sat["SAT solving"] -.->|"equivalence, sweeping"| bit
   src --> ref["Reference synthesis"]
   ref -->|"gate-level netlists"| pin["Pinned designs"]
@@ -36,6 +37,7 @@ flowchart LR
 11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): jobs, the ABC worker, the check of its answers and the splice.
 12. [Unread registers](/design/frontend-and-synthesis/unread-registers/): the removal of registers that nothing reads, its self-check and how `synth.check` accounts for it.
 13. [Timing-driven synthesis](/design/frontend-and-synthesis/timing-driven/): slack and wire models, mapping with timing, sizing and buffering, logic and datapath by slack, their verification and extension points.
-14. [Simulation kernel](/design/frontend-and-synthesis/simulation-kernel/): the bit-parallel evaluation that the self-checks and the replay of a trace share.
+14. [Clock gating](/design/frontend-and-synthesis/clock-gating/): the step that puts clock gates in front of registers that share an enable, its self-check and its classes.
+15. [Simulation kernel](/design/frontend-and-synthesis/simulation-kernel/): the bit-parallel evaluation that the self-checks and the replay of a trace share.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

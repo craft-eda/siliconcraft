@@ -1280,6 +1280,7 @@ fn section_registry_has_rtl() {
         [
             "activity",
             "bit",
+            "clock_gate_run",
             "ctree",
             "groute",
             "hier",

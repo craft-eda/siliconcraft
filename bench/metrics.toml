@@ -586,6 +586,70 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_gate.gates"
+stage = "synth"
+label = "clock_gate: clock gates made"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.groups"
+stage = "synth"
+label = "clock_gate: groups gated"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.gated_bits"
+stage = "synth"
+label = "clock_gate: register bits gated"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.mean_bits_per_gate"
+stage = "synth"
+label = "clock_gate: register bits per gate"
+unit = ""
+digits = 1
+better = "none"
+
+[[metric]]
+key = "clock_gate.rtl_gates_taken"
+stage = "synth"
+label = "clock_gate: RTL gates taken"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.solver_calls"
+stage = "synth"
+label = "clock_gate: solver calls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.reproof_undecided"
+stage = "synth"
+label = "clock_gate: relations not proved again"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.classes.*"
+stage = "synth"
+label = "clock_gate: register bits by class"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "opt.jobs"
 stage = "synth"
 label = "opt: jobs"

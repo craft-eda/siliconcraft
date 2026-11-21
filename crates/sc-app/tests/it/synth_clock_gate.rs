@@ -1,0 +1,313 @@
+//! `synth.clock_gate`: the contract, what the command commits, its notes and how it fails, and
+//! the flow with `synth.lower`, `synth.map` and `synth.check` (needs `SC_SKY130_HD`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code; literals read best as a, b, e"
+)]
+
+use std::sync::Arc;
+
+use sc_api::command::CommandKind;
+use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::Registry;
+use sc_bit::{BIT, BitIr, DffSpec, SeqId};
+use sc_db::Db;
+use sc_kernel::Ctx;
+use serde_json::{Value, json};
+
+use crate::synth_check::{call as call_any, emitted, flow_with, rig};
+use crate::synth_map::{registry, sky130};
+
+fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("synth.clock_gate.enable".into(), KnobValue::Bool(on));
+    knobs.insert("synth.clock_gate.min_width".into(), KnobValue::Int(3));
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    if libs {
+        t.set_libs(sky130().clone()).unwrap();
+    }
+    if let Some(b) = bit {
+        t.set_extension(Arc::new(b)).unwrap();
+    }
+    let _ = t.commit("setup");
+    c
+}
+
+fn step(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(c, json!({}))
+}
+
+fn gate(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
+    step(reg, c, "synth.clock_gate")
+}
+
+fn bit_of(c: &Ctx) -> BitIr {
+    c.db.snapshot().design.ext::<BitIr>(&BIT).cloned().unwrap()
+}
+
+/// Four flops `a[0..4]` and one `b[0]`, all on clock `clk` with enable `e`.
+fn design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let e = ir.add_input(m, "e", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let names = ["a[0]", "a[1]", "a[2]", "a[3]", "b[0]"];
+    for (i, name) in names.into_iter().enumerate() {
+        let spec = DffSpec {
+            clk,
+            d,
+            en: Some(e),
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (_, q) = ir.dff(m, spec, name, None).unwrap();
+        ir.add_output(m, "q", u32::try_from(i).unwrap(), q).unwrap();
+    }
+    ir
+}
+
+/// `design` with a latch in clock-gate form whose output is also an output port, so the take
+/// refuses it (`SYN0419`), and three flops behind its AND.
+fn refused_gate() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let f = ir.add_input(m, "f", 0).unwrap();
+    let e = ir.add_input(m, "e", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let (_, q) = ir.latch(m, clk.not(), f, "cg_lat", None).unwrap();
+    let g = ir.and(m, clk, q, None).unwrap();
+    ir.add_output(m, "lq", 0, q).unwrap();
+    for i in 0..3 {
+        let spec = DffSpec {
+            clk: g,
+            d,
+            en: Some(e),
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (_, r) = ir.dff(m, spec, &format!("r[{i}]"), None).unwrap();
+        ir.add_output(m, "r", i, r).unwrap();
+    }
+    ir
+}
+
+fn codes(d: &[Diagnostic], code: &str) -> Vec<String> {
+    d.iter()
+        .filter(|d| d.code().as_str() == code)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn the_contract_is_the_table_row() {
+    let reg = registry();
+    let m = reg.command("synth.clock_gate").unwrap().meta();
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "synth.clock_gate")
+        .unwrap();
+    assert_eq!(m.requires, row.requires);
+    assert_eq!(m.requires, [Fact::Bit, Fact::Library]);
+    assert_eq!(m.provides, [] as [Fact; 0]);
+    assert_eq!(m.invalidates, [Fact::Netlist]);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable && m.cancellable);
+    assert_eq!(m.knobs, ["synth", "check", "sat"]);
+}
+
+#[test]
+fn the_step_gates_registers_and_commits() {
+    let reg = registry();
+    let ir = design();
+    let mut c = ctx(&reg, true, Some(ir.clone()), true);
+    let before = c.db.snapshot().epoch;
+    let out = gate(&reg, &mut c).unwrap();
+    assert_eq!(out["enabled"], true, "{out}");
+    assert_eq!(out["gates"], 1, "{out}");
+    assert_eq!(out["gated_bits"], 5, "{out}");
+    assert_eq!(out["classes"]["grouped"], 5, "{out}");
+    assert_eq!(out["reproof_undecided"], 0, "{out}");
+    assert_ne!(c.db.snapshot().epoch, before);
+    let (diags, metrics) = c.env.events.take_sorted();
+    let diags: Vec<Diagnostic> = diags.into_iter().map(|(_, _, d)| d).collect();
+    assert_eq!(
+        codes(&diags, "SYN1201"),
+        [
+            "module top: 5 register bits share 1 new clock gates by their enable (a[0], a[1], a[2], a[3], b[0])"
+        ]
+    );
+    let gates = metrics
+        .iter()
+        .find(|m| m.name == "synth.clock_gate.gates")
+        .unwrap();
+    assert!((gates.value - 1.0).abs() < f64::EPSILON);
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "synth.clock_gate.bits_grouped")
+    );
+    assert!(!bit_of(&c).content_eq(&ir));
+    c.db.undo().unwrap();
+    assert!(bit_of(&c).content_eq(&ir));
+}
+
+#[test]
+fn with_the_knob_off_the_step_changes_nothing_with_syn1215() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()), false);
+    let before = c.db.snapshot().epoch;
+    let out = gate(&reg, &mut c).unwrap();
+    assert_eq!(out["enabled"], false, "{out}");
+    assert_eq!(out["gates"], 0);
+    assert_eq!(out["classes"]["grouped"], 0);
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(
+        codes(&emitted(&mut c), "SYN1215"),
+        ["synth.clock_gate.enable is off, so the step changed nothing"]
+    );
+}
+
+#[test]
+fn without_a_bit_ir_the_step_fails_with_syn1213() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, None, true);
+    let before = c.db.snapshot().epoch;
+    let e = gate(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1213");
+    assert_eq!(
+        e.message,
+        "the design holds no Bit IR: run `synth.lower` first"
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn without_a_library_the_step_fails_with_syn1214() {
+    let reg = registry();
+    let mut c = ctx(&reg, false, Some(design()), true);
+    let before = c.db.snapshot().epoch;
+    let e = gate(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1214");
+    assert_eq!(
+        e.message,
+        "the design holds no library set: run `lib.load` first"
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn a_second_run_adds_no_gate() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()), true);
+    assert_eq!(gate(&reg, &mut c).unwrap()["gates"], 1);
+    let after_first = bit_of(&c);
+    let second = gate(&reg, &mut c).unwrap();
+    assert_eq!(second["gates"], 0, "{second}");
+    // The five gated flops have a gate output as their clock and no enable.
+    assert_eq!(second["classes"]["no_enable"], 5, "{second}");
+    assert!(bit_of(&c).content_eq(&after_first));
+}
+
+/// The take notes reach the diagnostics of the step.
+#[test]
+fn the_take_notes_are_emitted_by_the_step() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(refused_gate()), true);
+    gate(&reg, &mut c).unwrap();
+    assert_eq!(
+        codes(&emitted(&mut c), "SYN0419"),
+        [
+            "module top: latch cg_lat gates a clock, but its output has 1 other readers, so it stays a latch and an AND"
+        ]
+    );
+}
+
+/// The step reports the refused gate; the take of the map raises nothing again.
+#[test]
+fn a_refused_gate_gives_one_syn0419_over_the_step_and_the_map() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(refused_gate()), true);
+    gate(&reg, &mut c).unwrap();
+    step(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(codes(&emitted(&mut c), "SYN0419").len(), 1);
+    // Without the step the map reports it, as before.
+    let mut c = ctx(&reg, true, Some(refused_gate()), true);
+    step(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(codes(&emitted(&mut c), "SYN0419").len(), 1);
+}
+
+fn enables(ir: &BitIr, base: &str) -> Vec<bool> {
+    (0..ir.seq_count())
+        .map(SeqId::new)
+        .filter(|&s| ir.seq_live(s).is_some() && ir.str(ir.seq_name(s)).starts_with(base))
+        .map(|s| ir.seq_info(s).en.is_some())
+        .collect()
+}
+
+#[test]
+fn the_lowering_keeps_the_enable_with_gating_on() {
+    let reg = registry();
+    let r = rig();
+    let flow = |on: bool| {
+        let c = flow_with(
+            &reg,
+            &r,
+            "ff_async_reset",
+            &["synth.lower"],
+            &[("synth.clock_gate.enable", KnobValue::Bool(on))],
+            None,
+        );
+        bit_of(&c)
+    };
+    // The register `q` has an asynchronous reset and an enable, and no sky130 flop has both.
+    let on = enables(&flow(true), "q[");
+    assert_eq!(on.len(), 8);
+    assert!(on.iter().all(|&e| e), "{on:?}");
+    let off = enables(&flow(false), "q[");
+    assert_eq!(off.len(), 8);
+    assert!(off.iter().all(|&e| !e), "{off:?}");
+}
+
+/// An ungated register that keeps its enable runs through the flow and proves.
+#[test]
+fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
+    let reg = registry();
+    let r = rig();
+    let mut c = flow_with(
+        &reg,
+        &r,
+        "ff_async_reset",
+        &["synth.lower"],
+        &[
+            ("synth.clock_gate.enable", KnobValue::Bool(true)),
+            // `q` has 8 bits: below the width, so no gate takes it.
+            ("synth.clock_gate.min_width", KnobValue::Int(9)),
+            ("hier.mode", KnobValue::Str("keep".into())),
+        ],
+        None,
+    );
+    let out = call_any(&reg, &mut c, "synth.clock_gate", json!({})).unwrap();
+    assert_eq!(out["gates"], 0, "{out}");
+    assert_eq!(out["classes"]["below_width"], 8, "{out}");
+    let mapped = call_any(&reg, &mut c, "synth.map", json!({})).unwrap();
+    let cells = mapped["by_cell"].as_object().unwrap();
+    assert!(
+        cells.keys().all(|k| !k.contains("lclkp")),
+        "no clock gate: {cells:?}"
+    );
+    assert_eq!(cells["sky130_fd_sc_hd__dfrtp_1"], 8, "{cells:?}");
+    assert_eq!(cells["sky130_fd_sc_hd__mux2_1"], 8, "{cells:?}");
+    let _ = emitted(&mut c);
+    let checked = call_any(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(checked["registers"], 16, "{checked}");
+}

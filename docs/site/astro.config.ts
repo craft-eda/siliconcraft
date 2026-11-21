@@ -176,6 +176,7 @@ export default defineConfig({
                 "design/frontend-and-synthesis/bit-lowering",
                 "design/frontend-and-synthesis/multiplier-architecture",
                 "design/frontend-and-synthesis/unread-registers",
+                "design/frontend-and-synthesis/clock-gating",
                 "design/frontend-and-synthesis/register-correspondence",
                 "design/frontend-and-synthesis/logic-optimisation",
                 "design/frontend-and-synthesis/technology-mapping",

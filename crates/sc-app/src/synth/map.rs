@@ -19,8 +19,8 @@ use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
-    CostKind, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
-    StoredLitNets, SynthKnobs, check_netlist_with, map_design_live,
+    CLOCK_GATE_RUN, CostKind, DontUse, GateRun, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib,
+    ProviderKnobs, StoredLitNets, SynthKnobs, check_netlist_with, map_design_live,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -640,6 +640,8 @@ command = "synth.map"
             multi_output: map.multi_output == "on",
             cost_model: CostKind::parse(&map.cost_model)
                 .expect("the knob registry keeps map.cost_model in its one_of list"),
+            // The step reported the notes of the take; the map takes without raising them again.
+            takes_reported: design.ext::<GateRun>(&CLOCK_GATE_RUN).is_some(),
         };
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));

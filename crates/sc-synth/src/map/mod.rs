@@ -75,6 +75,9 @@ pub struct MapOpts {
     pub multi_output: bool,
     /// The price of the cover and of the cut ranking (`map.cost_model`).
     pub cost_model: CostKind,
+    /// `synth.clock_gate` already reported the notes of the latches in clock-gate form that stay
+    /// latches (`SYN0419` to `SYN0422`): the take of the clock gates raises none of them again.
+    pub takes_reported: bool,
 }
 
 impl Default for MapOpts {
@@ -85,6 +88,7 @@ impl Default for MapOpts {
             node_limit: MAX_NODES,
             multi_output: true,
             cost_model: CostKind::default(),
+            takes_reported: false,
         }
     }
 }
@@ -390,7 +394,10 @@ pub(crate) fn seq_stage(
     live: &Live,
 ) -> Result<SeqStage, Vec<Diagnostic>> {
     let mut work = ir.clone();
-    let notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
+    let mut notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
+    if opts.takes_reported {
+        notes.clear();
+    }
     progress(0, steps);
     let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live)?;
     Ok(SeqStage {

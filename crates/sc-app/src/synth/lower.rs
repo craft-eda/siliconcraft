@@ -16,8 +16,9 @@ use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check_live;
 use sc_synth::{
-    DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, check_propagation,
-    kept_in, lower_live, propagate_port_constants, tops_in, word_ids_of,
+    ClockGateKnobs, DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops,
+    carriers_for_gating, check_propagation, kept_in, lower_live, propagate_port_constants, tops_in,
+    word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -176,6 +177,8 @@ fn commit(ctx: &mut Ctx, bit: BitIr, tops: Tops) -> Result<(), Diagnostic> {
     }
     // The relations of an earlier lowering name registers of the old Bit IR.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
+    // The report of the clock gate step names latches of the old Bit IR.
+    t.remove_extension(&sc_synth::CLOCK_GATE_RUN);
     let _ = t.commit("synth.lower");
     Ok(())
 }
@@ -214,7 +217,7 @@ impl Command<Ctx> for LowerCmd {
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
-            The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` is 0 (`SYN0102`, one note per module), except that a `mux` takes the other arm at a bit where one arm is don't care (`SYN0129`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. The enable and the synchronous reset of a register stay controls of its flops where a usable flop of the library can carry them, so `synth.map` chooses how to build them; a control that no flop can carry goes into the data, where the logic optimisation sees it. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
+            The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` is 0 (`SYN0102`, one note per module), except that a `mux` takes the other arm at a bit where one arm is don't care (`SYN0129`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. The enable and the synchronous reset of a register stay controls of its flops where a usable flop of the library can carry them, so `synth.map` chooses how to build them; a control that no flop can carry goes into the data, where the logic optimisation sees it. With `synth.clock_gate.enable` on, every enable stays on its flop, whether or not a flop of the library carries it, so `synth.clock_gate` reads it as a literal and `synth.map` builds the enable of a flop that no gate takes. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
             After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`synth.elaborate` records them) gets no constants on its inputs. The pass checks itself: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and, with `synth.self_check`, each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
             With `synth.self_check` on, which is the default, the result (before that propagation) is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
         )
@@ -296,14 +299,16 @@ command = "synth.lower"
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
+        // With clock gating on, every register enable stays on its flop, so the step reads it
+        // as a literal; the map builds the enable of a flop that no gate takes.
+        let carriers = ClockGateKnobs::from_values(&ctx.env.knobs)?
+            .enable
+            .then(|| carriers_for_gating(&lib));
         let mut lowered = match lower_live(
             word,
             libs,
             &lib,
-            &LowerOpts {
-                datapath,
-                carriers: None,
-            },
+            &LowerOpts { datapath, carriers },
             &|d, n| ctx.env.live.progress(d, n),
             &ctx.env.live,
         ) {

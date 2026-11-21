@@ -556,9 +556,9 @@ guide = "synthesis/clock-gating#inferring-clock-gates"
 name = "Clock gate inference"
 need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
-status = "planned"
+status = "in-progress"
 issues = [209]
-note = "OpenROAD inserts clock gates with `cgt`. Here the clock-gate cell kind exists in the library. Clock-gate cell kind exists in the library"
+note = "`synth.clock_gate` puts one library clock gate in front of every group of at least `synth.clock_gate.min_width` rising-edge flops that share a clock and an enable literal, after taking the RTL gates in latch form. It is off by default (`synth.clock_gate.enable`). Every other register bit is counted in a named class with its own note, the result is checked by a self-check of the recorded edits, and `synth.map` binds the gates to library cells. Sharing of equal or implied enables is not done."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"
@@ -2588,7 +2588,7 @@ name = "Multi-style clock gating with merge, expand and collapse"
 need = "Infer clock gates from enable logic, sequential behaviour and activity, including self-gating, then merge, expand or collapse them."
 reference = "cgt (simpler: per-register enable conditions proved by ABC, at least 10 registers per gate, no activity analysis, sequential or self gating)"
 status = "planned"
-issues = [209]
+issues = [1454]
 own = true
 note = "Expected impact: medium to high for dynamic power. Own design."
 

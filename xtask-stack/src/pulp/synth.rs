@@ -1,7 +1,7 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
 //! The flow: `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`,
-//! `synth.remove_unread`, `synth.logic_opt`, `io.read_sdc` (the SDC of the variant, which
+//! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `io.read_sdc` (the SDC of the variant, which
 //! `synth.map` requires), `synth.map` (for area), `design.uniquify`,
 //! `synth.insert_ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
@@ -171,12 +171,13 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
 /// [`DRC_KNOBS`]); the count on the trial placement is in the output of `opt.buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
-const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
+const BACK_STEPS: [(&str, &str, &[Buffering]); 17] = [
     ("lower", "synth.lower", ALL),
     ("sweep", "synth.remove_unread", ALL),
     ("inline", "synth.inline", ALL),
     ("sweep_flat", "synth.remove_unread", ALL),
     ("opt", "synth.logic_opt", ALL),
+    ("clock_gate", "synth.clock_gate", ALL),
     ("constraints", "io.read_sdc", ALL),
     ("map", "synth.map", ALL),
     ("uniquify", "design.uniquify", BUFFERED),
@@ -202,7 +203,7 @@ pub(crate) fn back_steps_of(mode: Buffering) -> Vec<(&'static str, &'static str)
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 19] = [
+pub(crate) const STEPS: [&str; 20] = [
     "load",
     "read",
     "elaborate",
@@ -211,6 +212,7 @@ pub(crate) const STEPS: [&str; 19] = [
     "inline",
     "sweep_flat",
     "opt",
+    "clock_gate",
     "constraints",
     "map",
     "uniquify",
@@ -226,7 +228,7 @@ pub(crate) const STEPS: [&str; 19] = [
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 13] = [
+const LEGACY_STEPS: [&str; 14] = [
     "load",
     "read",
     "elaborate",
@@ -235,6 +237,7 @@ const LEGACY_STEPS: [&str; 13] = [
     "inline",
     "sweep_flat",
     "opt",
+    "clock_gate",
     "constraints",
     "map",
     "ties",
@@ -2896,8 +2899,9 @@ mod tests {
                     // `synth.remove_unread` joined the flow has no `sweep`.
                     let mode = recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str()));
                     let mut expected = steps_of(mode);
-                    // A file from before the remap step has no `remap`.
-                    for step in ["sweep", "inline", "sweep_flat", "remap"] {
+                    // A file from before the remap step has no `remap`, and a file from before
+                    // `synth.clock_gate` has no `clock_gate`.
+                    for step in ["sweep", "inline", "sweep_flat", "remap", "clock_gate"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
                         }
@@ -3626,6 +3630,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             assert_eq!(at("inline"), at("sweep") + 1, "{mode:?}");
             assert_eq!(at("sweep_flat"), at("inline") + 1, "{mode:?}");
             assert_eq!(at("opt"), at("sweep_flat") + 1, "{mode:?}");
+            assert_eq!(at("clock_gate"), at("opt") + 1, "{mode:?}");
+            assert_eq!(at("constraints"), at("clock_gate") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
             let sweep = text
                 .find("synth.remove_unread")
