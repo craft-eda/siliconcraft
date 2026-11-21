@@ -5,10 +5,10 @@ use std::cmp::{Ordering, Reverse};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BufferCell, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId};
+use sc_core::id::{InstId, LibCellId, NetId, PortId};
 
 use super::dirs::{Dir, Dirs};
-use super::stage::{CellData, Class, Env, Limits, Stage};
+use super::stage::{CellData, Class, Env, Limits, NetRef, Stage};
 
 /// Fixed point units of time: femtoseconds per picosecond.
 pub const FS_PER_PS: i64 = 1000;
@@ -89,6 +89,72 @@ pub struct Claims {
     pub read_nets: Vec<NetId>,
 }
 
+/// The shares of its limits that a net uses, each as a fraction of `limit_share` times the limit:
+/// the load over the capacitance limit, and the worst slew over the smaller of the transition
+/// limit and the transition limit of the sinks. A limit that is not finite counts 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shares {
+    /// The load over the capacitance limit.
+    pub cap: f64,
+    /// The worst slew over the transition limit.
+    pub slew: f64,
+}
+
+impl Shares {
+    /// The shares of a stage estimate under `lim`.
+    #[must_use]
+    pub fn of(lim: &Limits, est: StageEst, sink_trans: f64, share: f64) -> Shares {
+        let part = |v: f64, l: f64| {
+            let l = l * share;
+            if l.is_finite() && l > 0.0 { v / l } else { 0.0 }
+        };
+        Shares {
+            cap: part(est.load_ff, lim.max_cap_ff),
+            slew: part(est.worst_slew_ps, lim.max_trans_ps.min(sink_trans)),
+        }
+    }
+}
+
+/// What a resize puts on a net in front of one of its input pins, as the shares of the limits
+/// the net uses now and with the new input pins. The load and the slew are kept apart: a caller
+/// that commits several resizes loading the same net adds their rises of each, and drops a
+/// resize that takes either above 1 (the slew is taken to grow with the load, the sum is its
+/// estimate). Each resize was judged alone against the net as it is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FanLoad {
+    /// The model's handle of the driver of the net (one per net).
+    pub driver: u32,
+    /// The shares of the net now.
+    pub before: Shares,
+    /// The shares with the new input pins.
+    pub after: Shares,
+}
+
+impl FanLoad {
+    /// The rise of the load share, never below 0.
+    #[must_use]
+    pub fn rise_cap(&self) -> f64 {
+        (self.after.cap - self.before.cap).max(0.0)
+    }
+
+    /// The rise of the slew share, never below 0.
+    #[must_use]
+    pub fn rise_slew(&self) -> f64 {
+        (self.after.slew - self.before.slew).max(0.0)
+    }
+
+    /// Whether the new pins leave the net acceptable: each share is at or below 1, or no higher
+    /// than it is now (a resize that does not add to a net already over its limit is not
+    /// blocked by it), and the estimate is finite.
+    #[must_use]
+    pub fn accepts(&self, est: StageEst) -> bool {
+        let ok = |before: f64, after: f64| after <= before || after <= 1.0;
+        est.load_ff.is_finite()
+            && ok(self.before.cap, self.after.cap)
+            && ok(self.before.slew, self.after.slew)
+    }
+}
+
 /// One proposed move with its figures.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
@@ -104,6 +170,9 @@ pub struct Candidate {
     pub score: i64,
     /// The claims.
     pub claims: Claims,
+    /// What a resize puts on the nets in front of its input pins (the path pin first, then the
+    /// side pins, one per net); empty for a split or a stage without a stage in front.
+    pub fanin: Vec<FanLoad>,
 }
 
 /// The score: the gain in fs over (1 + the added area in sites), the gain per area of Fishburn's
@@ -161,8 +230,8 @@ fn within(lim: &Limits, est: StageEst, fanout: f64, sink_trans: f64, share: f64)
         && fanout <= lim.max_fanout
 }
 
-/// A stage seen by the model: its estimate and the delay on the path, the larger over the two
-/// edges of the cell delay plus the wire delay to the path sink.
+/// A stage seen by the model: its estimate and the delay on the path: the cell delay plus the wire
+/// delay to the path sink on the edge of the path (the larger over the two edges without one).
 struct Probe {
     est: StageEst,
     path_ps: f64,
@@ -170,6 +239,10 @@ struct Probe {
 
 /// The probe of the stage of a driver; `None` when the model has no delay for the cell on either
 /// edge (no arc to the output), so the cell cannot be judged and is not proposed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the stage and the edge it is read on"
+)]
 fn probe(
     model: &dyn StageModel,
     cell: LibCellId,
@@ -178,10 +251,14 @@ fn probe(
     at: Point,
     sinks: &[StageSink],
     path_sink: usize,
+    edge: Option<usize>,
 ) -> Result<Option<Probe>, Diagnostic> {
     let d = model.driver_stage_detail(cell, out_pin, driver, at, sinks)?;
     let mut path = f64::NAN;
     for e in 0..2 {
+        if edge.is_some_and(|k| k != e) {
+            continue;
+        }
         let wire = d.sink[e]
             .get(path_sink)
             .map_or(0.0, |w| w.delay_ps)
@@ -220,8 +297,9 @@ fn all_sinks(s: &Stage) -> Vec<StageSink> {
 /// gain of a resize is the delay change of the stage (the model's estimate with the new cell at
 /// its pin place) plus the delay change of the fan-in stage from the new pin capacitance; the
 /// gain of a split is the delay change of the driver stage with the moved sinks replaced by the
-/// buffer input. Each delay is the larger over the two edges of the cell delay plus the wire
-/// delay to the path sink (the arc of the path pin is not told apart). A cell the model has no
+/// buffer input. Each delay is the cell delay plus the wire delay to the path sink on the edge of the
+/// path at that stage ([`Stage::edge`], [`FanIn::edge`]); a stage without an edge takes the larger
+/// over the two (the arc of the path pin is not told apart). A cell the model has no
 /// delay for is not proposed. A split is dropped when a moved sink, with the delay of the new
 /// buffer, would end below the slack of the path.
 ///
@@ -239,24 +317,28 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         "the site area is positive"
     );
     let sinks = all_sinks(s);
-    let Some(now) = probe(env.model, s.cell, s.out_pin, s.driver, s.at, &sinks, s.crit)? else {
+    let Some(now) = probe(
+        env.model, s.cell, s.out_pin, s.driver, s.at, &sinks, s.crit, s.edge,
+    )?
+    else {
         return Ok(Vec::new());
     };
     let d_cur = now.path_ps;
     let fan_cur = match &s.fanin {
         Some(f) => {
-            let Some(p) = probe(
-                env.model, f.cell, f.out_pin, f.driver, f.at, &f.sinks, f.pin,
-            )?
-            else {
+            let drv = (f.cell, f.out_pin, f.driver, f.port);
+            let Some(p) = probe_net(env, drv, f.at, &f.sinks, f.pin, f.edge)? else {
                 return Ok(Vec::new());
             };
             debug_assert!(f.pin < f.sinks.len(), "the fan-in path pin is a sink");
-            Some(p.path_ps)
+            Some(p)
         }
         None => None,
     };
     let fanout: f64 = s.sinks.iter().map(|k| k.fanout).sum();
+    let Some(side_cur) = sides_now(s, env)? else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
 
     let ups = env.sizes.larger(s.cell).map(|c| (c, Dir::Up));
@@ -269,7 +351,7 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
             continue;
         };
         let Some(new) = probe(
-            env.model, cand, s.out_pin, s.driver, cd.out_at, &sinks, s.crit,
+            env.model, cand, s.out_pin, s.driver, cd.out_at, &sinks, s.crit, s.edge,
         )?
         else {
             continue;
@@ -283,9 +365,13 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         ) {
             continue;
         }
-        let Some(fan) = fanin_gain(s, env, &cd, fan_cur)? else {
+        let Some((fan, mut load)) = fanin_gain(s, env, cand, &cd, fan_cur.as_ref())? else {
             continue;
         };
+        let Some(sides) = side_loads(s, env, cand, &side_cur)? else {
+            continue;
+        };
+        load.extend(sides);
         let gain = d_cur - new.path_ps + fan;
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
@@ -308,9 +394,23 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
             area_fp: area,
             score: score(gain_fs, area),
             claims: claims(s),
+            fanin: load,
         });
     }
 
+    splits(s, env, &cur.limits, d_cur, &mut out)?;
+    out.sort_by(rank);
+    Ok(out)
+}
+
+/// The splits of the non-critical sinks of a stage behind each buffer of the list, added to `out`.
+fn splits(
+    s: &Stage,
+    env: &Env<'_>,
+    cur_limits: &Limits,
+    d_cur: f64,
+    out: &mut Vec<Candidate>,
+) -> Result<(), Diagnostic> {
     let moved: Vec<u32> = s
         .sinks
         .iter()
@@ -320,42 +420,145 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         .collect();
     if !moved.is_empty() {
         for b in env.buffers {
-            if let Some(c) = split(s, env, &cur.limits, &moved, b, d_cur)? {
+            if let Some(c) = split(s, env, cur_limits, &moved, b, d_cur)? {
                 out.push(c);
             }
         }
     }
-    out.sort_by(rank);
-    Ok(out)
+    Ok(())
 }
 
-/// The gain on the fan-in stage when the driver gets the input pin of `cd` (`old` is its path
-/// delay now): 0 without a fan-in stage; `None` when the fan-in stage cannot be judged or the
-/// larger pin would break its limits.
+/// The estimate of a net in front of an input pin of the driver, with its driver (a cell or an
+/// input port): the stage, and for a cell the delay to sink `path_sink`; a port gives no delay.
+/// `None` when the model cannot judge it.
+fn probe_net(
+    env: &Env<'_>,
+    drv: (LibCellId, u16, u32, Option<PortId>),
+    at: Point,
+    sinks: &[StageSink],
+    path_sink: usize,
+    edge: Option<usize>,
+) -> Result<Option<Probe>, Diagnostic> {
+    let (cell, out_pin, driver, port) = drv;
+    match port {
+        Some(p) => Ok(env
+            .cells
+            .port_estimate(p, at, sinks)?
+            .map(|est| Probe { est, path_ps: 0.0 })),
+        None => probe(env.model, cell, out_pin, driver, at, sinks, path_sink, edge),
+    }
+}
+
+/// The estimate of the stage in front of each side input now; `None` when one cannot be judged.
+fn sides_now(s: &Stage, env: &Env<'_>) -> Result<Option<Vec<StageEst>>, Diagnostic> {
+    let mut out = Vec::with_capacity(s.sides.len());
+    for sd in &s.sides {
+        let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
+        let Some(p) = probe_net(env, drv, sd.at, &sd.sinks, 0, None)? else {
+            return Ok(None);
+        };
+        out.push(p.est);
+    }
+    Ok(Some(out))
+}
+
+/// `sinks` with the pins `pins` (index in `sinks`, pin of the cell) at the capacitance of the
+/// same pins of `cand`, and the smallest transition limit of those pins; `None` when `cand` has no
+/// data for one.
+fn with_pins(
+    s: &Stage,
+    env: &Env<'_>,
+    net: NetRef,
+    cand: LibCellId,
+    pins: &[(usize, u16)],
+    sinks: &mut [StageSink],
+) -> Option<f64> {
+    let mut lim = f64::INFINITY;
+    for &(i, pin) in pins {
+        let d = env.cells.pin_data(s, net, cand, pin)?;
+        if let Some(k) = sinks.get_mut(i) {
+            k.cap_ff = d.cap_ff;
+        }
+        lim = lim.min(d.max_trans_ps);
+    }
+    Some(lim)
+}
+
+/// What the new cell `cand` puts on the nets of the side input pins: each side net, with the
+/// pins of the driver at the capacitance of the same pin of `cand`, acceptable by
+/// [`FanLoad::accepts`] and with its slews within the transition limits of the new pins at the
+/// share ([`FanLoad`]). `None` when a side net is not acceptable or `cand` has no data for a pin;
+/// `cur` is the estimate of each side now.
+fn side_loads(
+    s: &Stage,
+    env: &Env<'_>,
+    cand: LibCellId,
+    cur: &[StageEst],
+) -> Result<Option<Vec<FanLoad>>, Diagnostic> {
+    let mut out = Vec::with_capacity(s.sides.len());
+    for (i, (sd, now)) in s.sides.iter().zip(cur).enumerate() {
+        let mut sinks = sd.sinks.clone();
+        let Some(pin_trans) = with_pins(s, env, NetRef::Side(i), cand, &sd.pins, &mut sinks) else {
+            return Ok(None);
+        };
+        let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
+        let Some(est) = probe_net(env, drv, sd.at, &sinks, 0, None)?.map(|p| p.est) else {
+            return Ok(None);
+        };
+        let at = |e: StageEst| Shares::of(&sd.limits, e, sd.sink_trans_ps, env.limit_share);
+        let load = FanLoad {
+            driver: sd.driver,
+            before: at(*now),
+            after: at(est),
+        };
+        if !load.accepts(est) || est.worst_slew_ps > pin_trans * env.limit_share {
+            return Ok(None);
+        }
+        out.push(load);
+    }
+    Ok(Some(out))
+}
+
+/// The gain on the fan-in stage when the driver becomes `cand` with the data `cd` for the path
+/// pin (`old` is its probe now) and the shares of the limits of the fan-in net before and after
+/// ([`FanLoad`]): no gain and no load without a fan-in stage; `None` when the fan-in stage cannot
+/// be judged or the new pins would break its limits ([`FanLoad::accepts`], the transition limits
+/// of the new pins at the share). The pins of the driver tied to the same net count as well.
 fn fanin_gain(
     s: &Stage,
     env: &Env<'_>,
+    cand: LibCellId,
     cd: &CellData,
-    old: Option<f64>,
-) -> Result<Option<f64>, Diagnostic> {
+    old: Option<&Probe>,
+) -> Result<Option<(f64, Vec<FanLoad>)>, Diagnostic> {
     let (Some(f), Some(old)) = (&s.fanin, old) else {
-        return Ok(Some(0.0));
+        return Ok(Some((0.0, Vec::new())));
     };
     let mut fs = f.sinks.clone();
     if let Some(p) = fs.get_mut(f.pin) {
         p.cap_ff = cd.in_cap_ff;
     }
-    let Some(fe) = probe(env.model, f.cell, f.out_pin, f.driver, f.at, &fs, f.pin)? else {
+    let Some(tie_trans) = with_pins(s, env, NetRef::Path, cand, &f.ties, &mut fs) else {
         return Ok(None);
     };
-    // The larger input pin loads every sink of the fan-in net: its slews stay within the
-    // limits of the net and of the new input pin.
-    if !within(&f.limits, fe.est, 0.0, f.sink_trans_ps, env.limit_share)
-        || fe.est.worst_slew_ps > cd.in_max_trans_ps * env.limit_share
+    let drv = (f.cell, f.out_pin, f.driver, f.port);
+    let Some(fe) = probe_net(env, drv, f.at, &fs, f.pin, f.edge)? else {
+        return Ok(None);
+    };
+    let at = |e: StageEst| Shares::of(&f.limits, e, f.sink_trans_ps, env.limit_share);
+    let load = FanLoad {
+        driver: f.driver,
+        before: at(old.est),
+        after: at(fe.est),
+    };
+    // The new input pins load every sink of the fan-in net: its slews stay within the limits of
+    // the net and of the new pins.
+    if !load.accepts(fe.est)
+        || fe.est.worst_slew_ps > cd.in_max_trans_ps.min(tie_trans) * env.limit_share
     {
         return Ok(None);
     }
-    Ok(Some(old - fe.path_ps))
+    Ok(Some((old.path_ps - fe.path_ps, vec![load])))
 }
 
 fn split(
@@ -411,7 +614,7 @@ fn split(
         cap_ff: b.in_cap_ff,
     });
     let Some(np) = probe(
-        env.model, s.cell, s.out_pin, s.driver, s.at, &kept, kept_crit,
+        env.model, s.cell, s.out_pin, s.driver, s.at, &kept, kept_crit, s.edge,
     )?
     else {
         return Ok(None);
@@ -460,6 +663,7 @@ fn split(
         area_fp: area,
         score: score(gain_fs, area),
         claims: claims(s),
+        fanin: Vec::new(),
     }))
 }
 

@@ -1,8 +1,9 @@
 //! The input of the candidate generator: one stage of a path and what it needs to know.
 
-use sc_buffer::{BufferCell, Sizes, StageModel, StageSink};
+use sc_api::diag::Diagnostic;
+use sc_buffer::{BufferCell, Sizes, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId};
+use sc_core::id::{InstId, LibCellId, NetId, PortId};
 
 /// What kind of stage this is. Only [`Class::Data`] gets candidates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,9 @@ impl Limits {
 /// capacitance of the resized cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FanIn {
+    /// The input port that drives the net, when it is not a cell: `cell` and `out_pin` are then
+    /// unused, the stage is read with [`Cells::port_estimate`] and gives no gain.
+    pub port: Option<PortId>,
     /// The cell of its driver.
     pub cell: LibCellId,
     /// Its output pin.
@@ -68,6 +72,39 @@ pub struct FanIn {
     pub sinks: Vec<StageSink>,
     /// The index in `sinks` of the path pin of the stage's driver.
     pub pin: usize,
+    /// The other input pins of the stage's driver on this net: the index in `sinks` and the
+    /// index of the input pin among the pins of the cell.
+    pub ties: Vec<(usize, u16)>,
+    /// Its limits.
+    pub limits: Limits,
+    /// The smallest transition limit of its sinks in ps (`f64::INFINITY` for none).
+    pub sink_trans_ps: f64,
+    /// The edge (0 rise, 1 fall) its output has on the path, which is the edge at the path pin
+    /// of the stage's driver; `None` for the worse of the two.
+    pub edge: Option<usize>,
+}
+
+/// The stage that feeds a side input of the driver: an input pin that is not on the path. A
+/// resize changes the capacitance of that pin too, which the stage in front of it carries. Pins
+/// of the driver on the same net are one side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side {
+    /// The input port that drives the net, when it is not a cell: `cell` and `out_pin` are then
+    /// unused ([`FanIn::port`]).
+    pub port: Option<PortId>,
+    /// The cell of the driver of the net.
+    pub cell: LibCellId,
+    /// Its output pin.
+    pub out_pin: u16,
+    /// The model's handle of its driver pin (one per net).
+    pub driver: u32,
+    /// Where its output pin is.
+    pub at: Point,
+    /// Its load pins.
+    pub sinks: Vec<StageSink>,
+    /// The pins of the driver of the stage on this net: the index in `sinks` and the index of
+    /// the input pin among the pins of the cell.
+    pub pins: Vec<(usize, u16)>,
     /// Its limits.
     pub limits: Limits,
     /// The smallest transition limit of its sinks in ps (`f64::INFINITY` for none).
@@ -107,6 +144,11 @@ pub struct Stage {
     pub sink_trans_ps: f64,
     /// The stage in front of the path pin, if it has a cell.
     pub fanin: Option<FanIn>,
+    /// The stages in front of the other input pins of the driver that have a cell, one per net
+    /// and not the net of the path pin.
+    pub sides: Vec<Side>,
+    /// The edge (0 rise, 1 fall) of the output pin on the path; `None` for the worse of the two.
+    pub edge: Option<usize>,
     /// The only cells the driver may become (a repair buffer stays within the buffer list);
     /// `None` for any.
     pub restrict: Option<Vec<LibCellId>>,
@@ -127,11 +169,44 @@ pub struct CellData {
     pub limits: Limits,
 }
 
+/// An input net of a stage whose driver is not the stage's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetRef {
+    /// The net in front of the path pin ([`Stage::fanin`]).
+    Path,
+    /// The net of side `i` of [`Stage::sides`].
+    Side(usize),
+}
+
+/// An input pin of a cell as a load on a net.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinData {
+    /// The input capacitance in fF.
+    pub cap_ff: f64,
+    /// The transition limit of the pin in ps (`f64::INFINITY` for none).
+    pub max_trans_ps: f64,
+}
+
 /// The cell data of the library, as the caller reads it from the timer.
 pub trait Cells: Sync {
     /// The data of `cell` as the driver of `stage`; `None` when the cell has no data (it is not
     /// proposed).
     fn data(&self, stage: &Stage, cell: LibCellId) -> Option<CellData>;
+    /// Input pin `pin` (an index among the pins of the cell) of `cell` as a load on `net` of
+    /// `stage`, with the transition limit that the net's limits give it; `None` when the cell
+    /// has no such pin (a driver that gets it is not proposed).
+    fn pin_data(&self, stage: &Stage, net: NetRef, cell: LibCellId, pin: u16) -> Option<PinData>;
+    /// The stage of an input port that drives `sinks` from `at`, as the check computes it; `None`
+    /// when the port is not in the timing graph.
+    ///
+    /// # Errors
+    /// What the timer reports.
+    fn port_estimate(
+        &self,
+        port: PortId,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<Option<StageEst>, Diagnostic>;
 }
 
 /// The parts every stage shares.

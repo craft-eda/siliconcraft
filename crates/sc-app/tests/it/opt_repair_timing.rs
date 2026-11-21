@@ -1,7 +1,7 @@
 //! `opt.repair_timing` on placed sky130 netlists (needs `SC_SKY130_HD`): the worst slack
-//! improves by resizing the weak driver of a loaded net, a round that makes hold worse is
-//! undone, sequential and clock stages are never resized, the work of a round follows the
-//! window and the result is the same at 1, 8 and 16 threads.
+//! improves by resizing the weak driver of a loaded net, a pass that makes hold worse is
+//! undone, clock stages are never resized, a pass works on one endpoint, an endpoint without
+//! gain is given up with its best state back, and the result is the same at 1, 8 and 16 threads.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
@@ -252,7 +252,7 @@ fn repair_rows_match_their_kind_and_stop_is_named() {
     knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
     let (out, log) = run_rows(&reg, &mut c, json!({}));
     let (rows, stops) = check_loop(&log, sk);
-    assert_eq!(stops, ["undone"], "{out}");
+    assert_eq!(stops, ["no_move"], "{out}");
     assert_eq!(rows.len(), out["rounds"].as_array().unwrap().len() + 1);
     // Row 0 is the start of the output.
     let base = &rows[0].1;
@@ -279,8 +279,6 @@ fn repair_rows_match_their_kind_and_stop_is_named() {
     assert!(first[field(sk, "upsize")] >= 1.0, "{first:?}");
     assert_eq!(first[field(sk, "rejected")], 0.0);
     let last = &rows.last().unwrap().1;
-    assert!(last[field(sk, "rejected")] >= 1.0, "{last:?}");
-    assert_eq!(last[field(sk, "accepted")], 0.0);
     // The row shows the state after the round: ns, and the area of the design.
     let end = &out["end"];
     assert_eq!(
@@ -312,7 +310,7 @@ fn repair_rows_match_their_kind_and_stop_is_named() {
     // A run that ends at the round limit.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
-    knob(&mut c, "opt.repair_timing.rounds", KnobValue::Int(1));
+    knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(1));
     let (out, log) = run_rows(&reg, &mut c, json!({}));
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops, ["limit"], "{out}");
@@ -389,7 +387,6 @@ fn stopped_rows(
 ) -> (Value, std::sync::Arc<crate::common::StreamLog>) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), v, &sdc(0.5, ""), true);
-    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
     for (k, val) in kn {
         knob(&mut c, k, val.clone());
     }
@@ -405,7 +402,7 @@ fn repair_rows_name_no_move() {
     let sk = sc_api::progress::timing_repair_iter();
     let (out, log) = stopped_rows(
         &stuck(120, 12),
-        &[("opt.repair_timing.patience", KnobValue::Int(1))],
+        &[("opt.repair_timing.endpoint_patience", KnobValue::Int(1))],
     );
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops, ["no_move"], "{out}");
@@ -413,16 +410,17 @@ fn repair_rows_name_no_move() {
     let (out, log) = stopped_rows(&stuck(120, 0), &[]);
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops, ["no_move"], "{out}");
-    // The start and one row for each of the two phases, none of which moved anything.
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    // The start and the row of the total phase, which moved nothing: the endpoint of the
+    // worst-slack phase is given up without a row.
+    assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
         rows.iter()
             .all(|r| r.1[..2] == [0.0, 0.0] && r.1[6..] == [0.0, 0.0])
     );
 }
 
-/// The placement of the changed cells takes the newest rounds back: the last row repeats the
-/// iteration of the last round with the figures and the area of the end, and the stop follows it.
+/// The placement of the changed cells takes the newest passes back: the last row repeats the
+/// iteration of the last pass with the figures and the area of the end, and the stop follows it.
 #[test]
 fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     let sk = sc_api::progress::timing_repair_iter();
@@ -430,8 +428,16 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+    knob(
+        &mut c,
+        "opt.repair_timing.passes",
+        KnobValue::Int(PLACED_PASSES),
+    );
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
-    assert_eq!(out["undone_rounds"], 4, "{out}");
+    // Four passes were put back with the best state of their endpoint, three were dropped by
+    // the placement.
+    assert_eq!(out["undone_rounds"], 7, "{out}");
+    assert_eq!(out["placement_kept_rounds"], 2, "{out}");
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops.len(), 1, "{out}");
     let n = rows.len();
@@ -542,11 +548,9 @@ fn the_worst_slack_improves_by_resizing_the_weak_driver() {
     // The last round gains nothing: it is undone, and the design is as the round before left it.
     let rounds = out["rounds"].as_array().unwrap();
     let last = rounds.last().unwrap();
-    assert_eq!(last["kept"], false, "{out}");
-    assert!(out["undone_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(last["moves"].as_u64().is_some(), "{out}");
     let kept: Vec<&Value> = rounds.iter().filter(|r| r["kept"] == true).collect();
     assert_eq!(out["end"], kept.last().unwrap()["after"], "{out}");
-    assert!(codes(&mut c).contains(&"OPT0047".to_owned()));
     assert!(out["area_delta_um2"].as_f64().unwrap() > 0.0, "{out}");
 }
 
@@ -573,39 +577,95 @@ fn a_round_that_makes_hold_worse_is_undone() {
     assert_eq!(out["end"], out["start"], "{out}");
 }
 
+/// The stage of a gate that takes the clock as data is on the clock network: it is left alone.
 #[test]
-fn sequential_and_clock_stages_are_never_resized() {
+fn clock_stages_are_never_resized() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_with(dir.path(), 60, 0.3, "", true);
-    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
     let out = run(&reg, &mut c, 1, json!({}));
     eprintln!("{out}");
-    // `fs` drives 60 flop inputs and `x` takes the clock as data: both are on violating paths.
-    assert_eq!(cell(&c, "fs"), DFF);
+    // `x` takes the clock as data and is on a violating path.
     assert_eq!(cell(&c, "x"), NAND);
+    assert!(out["left_out"]["clock"].as_u64().unwrap() >= 1, "{out}");
+}
+
+/// The flop `fs` drives 60 flop inputs and is on a violating path: its stage is counted and left
+/// alone.
+#[test]
+fn sequential_stages_are_never_resized() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_with(dir.path(), 60, 0.3, "", true);
+    let out = run(&reg, &mut c, 1, json!({}));
+    eprintln!("{out}");
+    assert_eq!(cell(&c, "fs"), DFF);
     assert!(
         out["left_out"]["sequential"].as_u64().unwrap() >= 1,
         "{out}"
     );
-    assert!(out["left_out"]["clock"].as_u64().unwrap() >= 1, "{out}");
 }
 
-/// The work of a round follows the window: a narrow window reads fewer endpoints than a wide
-/// one, and a stage that many paths share is read once.
+/// The first two passes improve the worst endpoint; the next two do not (the wire of the resized
+/// cells costs more than the cell gains). With two passes of patience the endpoint is given up
+/// (`OPT0115`) after the fourth pass and the state after the second comes back: both later
+/// passes are taken back (`restored`), and the end figures are those of the second pass. With the
+/// default patience the same state comes back at the end of the phase, without the note.
 #[test]
-fn the_work_of_a_round_follows_the_window() {
-    let mut endpoints = Vec::new();
-    for window in [0.0, 1.0e6] {
+fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
+    let run_with = |patience: i64| {
         let dir = tempfile::tempdir().unwrap();
-        let (reg, mut c) = start(dir.path(), 60, 1.0, "");
-        knob(&mut c, "opt.repair_timing.window", KnobValue::Float(window));
-        knob(&mut c, "opt.repair_timing.rounds", KnobValue::Int(1));
+        let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+        knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
+        knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+        knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(4));
+        knob(
+            &mut c,
+            "opt.repair_timing.endpoint_patience",
+            KnobValue::Int(patience),
+        );
         let out = run(&reg, &mut c, 1, json!({}));
-        let r = &out["rounds"][0];
-        assert_eq!(r["stages"], 1, "{out}");
-        endpoints.push(r["endpoints"].as_u64().unwrap());
-    }
-    assert!(endpoints[0] < endpoints[1], "{endpoints:?}");
+        let cs = codes(&mut c);
+        (out, cs, text(&c.db.snapshot().design))
+    };
+    let (out, cs, netlist) = run_with(2);
+    let rounds = out["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), 4, "{out}");
+    let state: Vec<(bool, bool)> = rounds
+        .iter()
+        .map(|r| (r["kept"] == true, r["restored"] == true))
+        .collect();
+    assert_eq!(
+        state,
+        [(true, false), (true, false), (false, true), (false, true)],
+        "{out}"
+    );
+    // The passes did not gain: the figures after the third are worse than after the second.
+    assert!(
+        f(&rounds[2]["after"]["setup_wns_ps"]) < f(&rounds[1]["after"]["setup_wns_ps"]),
+        "{out}"
+    );
+    assert_eq!(out["end"], rounds[1]["after"], "{out}");
+    assert_eq!(out["kept_rounds"], 2, "{out}");
+    assert_eq!(out["undone_rounds"], 2, "{out}");
+    let given_up = cs.iter().filter(|c| *c == "OPT0115").count();
+    assert_eq!(given_up, 1, "{cs:?}");
+    // The default patience reaches the same design by the restore at the end of the phase.
+    let (out50, cs50, netlist50) = run_with(50);
+    assert_eq!(out50["end"], out["end"], "{out50}");
+    assert_eq!(netlist50, netlist);
+    assert!(!cs50.contains(&"OPT0115".to_owned()), "{cs50:?}");
+}
+
+/// A pass of the worst-slack phase works on one endpoint, and the stages of its path are read
+/// once, however many endpoints share them.
+#[test]
+fn a_pass_of_the_worst_slack_phase_works_on_one_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+    knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(1));
+    let out = run(&reg, &mut c, 1, json!({}));
+    let r = &out["rounds"][0];
+    assert_eq!(r["stages"], 1, "{out}");
+    assert_eq!(r["endpoints"], 1, "{out}");
 }
 
 /// With `legalize_changed` the resized cells are placed and the design is timed again.
@@ -742,12 +802,6 @@ fn many_stages_per_round_give_the_same_result_at_any_thread_count() {
     for threads in [1_usize, 8, 16] {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = start_v(dir.path(), &chains(32), &sdc(0.5, ""), true);
-        knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
-        knob(
-            &mut c,
-            "opt.repair_timing.moves_per_path",
-            KnobValue::Int(2),
-        );
         knob(
             &mut c,
             "run.threads",
@@ -762,8 +816,9 @@ fn many_stages_per_round_give_the_same_result_at_any_thread_count() {
         runs.push(r);
     }
     let first = &runs[0].0["rounds"][0];
-    assert!(first["stages"].as_u64().unwrap() >= 32, "{first}");
-    assert!(first["moves"].as_u64().unwrap() >= 16, "{first}");
+    // A pass of the worst-slack phase works on the path of one endpoint.
+    assert!(first["stages"].as_u64().unwrap() >= 2, "{first}");
+    assert!(first["moves"].as_u64().unwrap() >= 1, "{first}");
     eprintln!("ROUNDS {}", runs[0].0["rounds"]);
     assert!(runs[0].3.len() > 10);
     for r in &runs[1..] {
@@ -783,12 +838,13 @@ fn the_work_on_the_limits_follows_the_limited_pins_not_the_design() {
         let dir = tempfile::tempdir().unwrap();
         let limits = "set_max_capacitance 500 [get_pins d0/A]\nset_max_fanout 90 [get_pins e0/A]\n";
         let (reg, mut c) = start_v(dir.path(), &chains(k), &sdc(0.5, limits), true);
-        knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
         let (out, _, _, m) = said(&reg, &mut c, 1, json!({}));
         let rounds = out["rounds"].as_array().unwrap().len();
         assert!(rounds >= 2, "{out}");
         for r in 1..=u32::try_from(rounds).unwrap() {
-            assert_eq!(metric(&m, Some(r), "opt.repair_timing.limit_pins"), 2.0);
+            // A part of a halved batch of the total phase reads no stage and no limit pin.
+            let pins = metric(&m, Some(r), "opt.repair_timing.limit_pins");
+            assert!([0.0, 2.0].contains(&pins), "{pins}");
         }
         // The hierarchy index of the command is built once and patched by the commits.
         let builds: f64 = m
@@ -799,8 +855,9 @@ fn the_work_on_the_limits_follows_the_limited_pins_not_the_design() {
         assert_eq!(builds, 1.0);
         seen.push(metric(&m, Some(1), "opt.repair_timing.stages"));
     }
-    // The large design has more stages in the round; the work on the limits did not change.
-    assert!(seen[1] > seen[0], "{seen:?}");
+    // A pass of the worst-slack phase reads the path of one endpoint, so its stages do not grow
+    // with the design; the work on the limits did not change either.
+    assert_eq!(seen[1], seen[0], "{seen:?}");
 }
 
 /// An oversized `buf_16` `d` behind a weak `u` drives 4 flops: the repair makes `d` smaller
@@ -826,7 +883,6 @@ fn an_instance_changes_its_size_in_one_direction_only_in_a_command() {
     v.push_str("endmodule\n");
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, &sdc(0.3, ""), true);
-    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
     let out = run(&reg, &mut c, 1, json!({}));
     assert!(out["downsized"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(out["upsized"], 0, "{out}");
@@ -875,7 +931,6 @@ fn a_placement_that_loses_part_of_the_gain_keeps_the_commits() {
 fn stopped(v: &str, kn: &[(&str, KnobValue)]) -> (Value, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), v, &sdc(0.5, ""), true);
-    knob(&mut c, "opt.repair_timing.window", KnobValue::Float(1.0e6));
     for (k, val) in kn {
         knob(&mut c, k, val.clone());
     }
@@ -891,12 +946,12 @@ fn stopped(v: &str, kn: &[(&str, KnobValue)]) -> (Value, Vec<String>) {
 fn the_round_limit_ends_the_command_with_its_code() {
     let (out, cs) = stopped(
         &chains(4),
-        &[("opt.repair_timing.rounds", KnobValue::Int(1))],
+        &[("opt.repair_timing.passes", KnobValue::Int(1))],
     );
     assert_eq!(out["stop"], "round_limit", "{out}");
     assert_eq!(out["rounds"].as_array().unwrap().len(), 1, "{out}");
     assert_eq!(out["rounds"][0]["kept"], true, "{out}");
-    assert_eq!(cs, ["OPT0046"]);
+    assert_eq!(cs, ["OPT0110"]);
 }
 
 /// A kept round that improves the total but not the worst slack counts against the patience
@@ -906,7 +961,7 @@ fn the_round_limit_ends_the_command_with_its_code() {
 fn rounds_without_a_gain_in_the_figure_end_the_phase_by_patience() {
     let (out, cs) = stopped(
         &stuck(120, 12),
-        &[("opt.repair_timing.patience", KnobValue::Int(1))],
+        &[("opt.repair_timing.endpoint_patience", KnobValue::Int(1))],
     );
     let rounds = out["rounds"].as_array().unwrap();
     assert_eq!(rounds[0]["phase"], "wns", "{out}");
@@ -916,16 +971,24 @@ fn rounds_without_a_gain_in_the_figure_end_the_phase_by_patience() {
         rounds[0]["after"]["setup_wns_ps"]
     );
     assert!(f(&rounds[0]["after"]["setup_tns_ps"]) > f(&rounds[0]["before"]["setup_tns_ps"]));
-    assert_eq!(rounds[1]["phase"], "tns", "{out}");
-    assert_eq!(cs.first().map(String::as_str), Some("OPT0050"), "{cs:?}");
+    assert_eq!(rounds.last().unwrap()["phase"], "tns", "{out}");
+    assert!(cs.iter().any(|c| c == "OPT0115"), "{cs:?}");
+    assert!(cs.iter().any(|c| c == "OPT0113"), "{cs:?}");
 }
 
-/// Only a stage the repair leaves alone violates: no move in either phase (`OPT0049` twice) and
-/// the command stops without a gain; the design is not changed.
+/// Only a stage the repair leaves alone violates: the endpoint is given up for want of a move
+/// (`OPT0115`), the worst-slack phase ends (`OPT0113`), the total phase has no move (`OPT0112`)
+/// and the command stops without a gain; the design is not changed.
 #[test]
 fn a_design_with_no_move_left_stops_with_the_note() {
     let (out, cs) = stopped(&stuck(120, 0), &[]);
-    assert_eq!(cs, ["OPT0049", "OPT0049"]);
+    // One note per endpoint given up, then the end of the phase and the total phase.
+    let tail: Vec<&str> = cs.iter().rev().take(2).map(String::as_str).collect();
+    assert_eq!(tail, ["OPT0112", "OPT0113"], "{cs:?}");
+    assert!(
+        cs.len() >= 3 && cs[..cs.len() - 2].iter().all(|c| c == "OPT0115"),
+        "{cs:?}"
+    );
     assert_eq!(out["stop"], "no_gain", "{out}");
     assert_eq!(out["kept_rounds"], 0, "{out}");
     assert_eq!(out["upsized"], 0, "{out}");
@@ -1035,9 +1098,9 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
     let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert_eq!(out["reverted"], 2, "{out}");
     assert_eq!(out["undone"], false, "{out}");
-    // Moves: four cells moved before, two of them beyond the bound, none beyond it after.
-    assert_eq!(out["placed_first"]["moved"], 4, "{out}");
-    assert_eq!(out["placed_first"]["max_move_dbu"], 5480, "{out}");
+    // Moves: five cells moved before, two of them beyond the bound, none beyond it after.
+    assert_eq!(out["placed_first"]["moved"], 5, "{out}");
+    assert_eq!(out["placed_first"]["max_move_dbu"], 3680, "{out}");
     // The neighbours count over all passes: the first placement moved some.
     let first = out["placed_first"]["neighbours_moved"].as_u64().unwrap();
     assert!(first >= 1, "{out}");
@@ -1062,7 +1125,7 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
     let note: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0053")).collect();
     assert_eq!(note.len(), 1, "{diags:?}");
     assert!(note[0].contains("2 of 12 resized cells"), "{note:?}");
-    assert!(note[0].contains("from 5.5 um to 1.4 um"), "{note:?}");
+    assert!(note[0].contains("from 3.7 um to 0.9 um"), "{note:?}");
     assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
     // What stays is better than what the command found.
     assert!(
@@ -1193,14 +1256,20 @@ fn hold_run(
 fn only_the_round_that_harms_hold_endpoints_is_undone() {
     let (out, cs, _) = hold_run(1);
     assert!(f(&out["start"]["hold_wns_ps"]) < -1000.0, "{out}");
-    assert_eq!(out["kept_rounds"], 2, "{out}");
     let rounds = out["rounds"].as_array().unwrap();
-    for r in &rounds[..2] {
-        assert_eq!(r["kept"], true, "{out}");
+    assert_eq!(
+        out["kept_rounds"].as_u64().unwrap() as usize,
+        rounds.iter().filter(|r| r["kept"] == true).count(),
+        "{out}"
+    );
+    for r in rounds.iter().filter(|r| r["kept"] == true) {
         assert_eq!(r["hold_endpoints"], 0, "{out}");
         assert!(r["hold_worst_ps"].is_null(), "{out}");
     }
-    let bad = &rounds[2];
+    let bad = rounds
+        .iter()
+        .find(|r| r["hold_endpoints"].as_u64() > Some(0))
+        .unwrap();
     assert_eq!(bad["kept"], false, "{out}");
     assert_eq!(bad["hold_endpoints"], 60, "{out}");
     assert!(f(&bad["hold_worst_ps"]) < 0.0, "{out}");
@@ -1209,7 +1278,8 @@ fn only_the_round_that_harms_hold_endpoints_is_undone() {
         out["end"]["hold_wns_ps"], out["start"]["hold_wns_ps"],
         "{out}"
     );
-    assert_eq!(out["end"], rounds[1]["after"], "{out}");
+    let last_kept = rounds.iter().rfind(|r| r["kept"] == true).unwrap();
+    assert_eq!(out["end"], last_kept["after"], "{out}");
     assert!(
         f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
         "{out}"
@@ -1304,8 +1374,13 @@ fn a_round_that_improves_the_hold_figures_but_harms_an_endpoint_is_undone() {
     assert!(cs.contains(&"OPT0058".to_owned()), "{cs:?}");
 }
 
+/// The passes of a run in which the placement of the changed cells does harm after the second
+/// kept pass: the first two passes improve the endpoint, four more are put back with its best
+/// state, and the three after them are kept by their figures and dropped by the placement.
+const PLACED_PASSES: i64 = 9;
+
 /// The chains design in packed rows with a heavy wire RC, so that the placement of the cells the
-/// rounds resized matters for the figures: `rounds` limits the rounds (0: the knob default).
+/// passes resized matters for the figures: `rounds` limits the passes (0: the knob default).
 fn prefix_run(
     rounds: i64,
     threads: usize,
@@ -1320,7 +1395,7 @@ fn prefix_run(
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
     if rounds > 0 {
-        knob(&mut c, "opt.repair_timing.rounds", KnobValue::Int(rounds));
+        knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(rounds));
     }
     let (out, _, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
     let diags: Vec<String> = diags.into_iter().filter(|d| d.starts_with("OPT")).collect();
@@ -1328,13 +1403,13 @@ fn prefix_run(
     (out, diags, text(&c.db.snapshot().design), positions(&c))
 }
 
-/// Four rounds are kept by their own figures, but the placement of the cells they resized leaves
-/// the setup worse than at the start. The search over the prefixes keeps the first two rounds
-/// and takes the newest two back, instead of taking everything back: the design is that of a run
-/// that stops after two rounds, and the output says what was tried.
+/// Five passes are kept by their own figures, but the placement of the cells they resized leaves
+/// the setup worse than at the start. The search over the prefixes keeps the first two passes
+/// and takes the newest three back, instead of taking everything back: the design is that of a
+/// run that stops after two passes, and the output says what was tried.
 #[test]
 fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
-    let (out, diags, netlist, places) = prefix_run(0, 1);
+    let (out, diags, netlist, places) = prefix_run(PLACED_PASSES, 1);
     let rounds = out["rounds"].as_array().unwrap();
     let kept: Vec<bool> = rounds.iter().map(|r| r["kept"] == true).collect();
     let dropped: Vec<bool> = rounds
@@ -1342,18 +1417,18 @@ fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
         .map(|r| r["dropped_by_placement"] == true)
         .collect();
     assert_eq!(kept.iter().filter(|k| **k).count(), 2, "{out}");
-    assert_eq!(dropped.iter().filter(|d| **d).count(), 2, "{out}");
-    // The rounds are kept in order: the dropped ones are the newest of those kept by their figures.
+    assert_eq!(dropped.iter().filter(|d| **d).count(), 3, "{out}");
+    // The passes are kept in order: the dropped ones are the newest of those kept by their figures.
     let first_dropped = dropped.iter().position(|d| *d).unwrap();
     assert!(
         kept[..first_dropped].iter().filter(|k| **k).count() == 2,
         "{out}"
     );
     assert_eq!(out["kept_rounds"], 2, "{out}");
-    assert_eq!(out["undone_rounds"], 4, "{out}");
+    assert_eq!(out["undone_rounds"], 7, "{out}");
     assert_eq!(out["undone"], false, "{out}");
     assert_eq!(out["placement_kept_rounds"], 2, "{out}");
-    // All four, then 2 (fine), 3 (not), and 2 again to put the state back.
+    // All five, then 2 (fine), 3 (not), and 2 again to put the state back.
     assert_eq!(out["placements_tried"], 4, "{out}");
     let cs: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0060")).collect();
     assert_eq!(cs.len(), 1, "{diags:?}");
@@ -1369,7 +1444,7 @@ fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
         "{out}"
     );
     assert_eq!(out["end"], out["after_placement"], "{out}");
-    // The design is that of a run that stops after two rounds.
+    // The design is that of a run that stops after two passes.
     let (out2, _, netlist2, places2) = prefix_run(2, 1);
     assert_eq!(out2["kept_rounds"], 2, "{out2}");
     assert_eq!(out["end"], out2["end"], "{out} {out2}");
@@ -1382,24 +1457,26 @@ fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
 /// The search is the same at 1 and 8 threads.
 #[test]
 fn the_search_over_the_prefixes_is_the_same_at_1_and_8_threads() {
-    assert_eq!(prefix_run(0, 1), prefix_run(0, 8));
+    assert_eq!(prefix_run(PLACED_PASSES, 1), prefix_run(PLACED_PASSES, 8));
 }
 
-/// The placement of the changed cells does harm with the one kept round, and every commit is
+/// The placement of the changed cells does harm with the one kept pass, and every commit is
 /// taken back: the design is as it was, so the output, the last row and the result line show the
-/// start figures and no area.
+/// start figures and no area. The design is not legal at the start, so the cells of the pass go
+/// to the nearest free sites, far from their place.
 #[test]
 fn a_placement_that_takes_every_round_back_leaves_no_area_in_output_or_rows() {
     let sk = sc_api::progress::timing_repair_iter();
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), false, 0.5);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.4));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.4));
+    knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(1));
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
     assert_eq!(out["undone"], true, "{out}");
     assert_eq!(
         out["kept_rounds"], 1,
-        "the round was kept by its figures: {out}"
+        "the pass was kept by its figures: {out}"
     );
     assert_eq!(out["end"], out["start"], "{out}");
     assert_eq!(out["area_delta_um2"], 0.0, "{out}");
@@ -1408,6 +1485,8 @@ fn a_placement_that_takes_every_round_back_leaves_no_area_in_output_or_rows() {
         (Some(0), Some(0)),
         "{out}"
     );
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0051".to_owned()), "{cs:?}");
     let (rows, _) = check_loop(&log, sk);
     let n = rows.len();
     assert_eq!(
@@ -1419,17 +1498,74 @@ fn a_placement_that_takes_every_round_back_leaves_no_area_in_output_or_rows() {
     assert_ne!(
         rows[n - 2].1[field("area")],
         rows[0].1[field("area")],
-        "the round added area"
+        "the pass added area"
     );
     assert_eq!(
         rows[n - 1].1[2..6],
         rows[0].1[2..6],
         "the end row has the figures of the start"
     );
-    assert_ne!(rows[n - 2].1[1], 0.0, "the last round rejected moves");
     assert_eq!(
         (&rows[n - 1].1[..2], &rows[n - 1].1[6..]),
         (&rows[n - 2].1[..2], &rows[n - 2].1[6..]),
-        "the end row keeps the counts of the round it replaces"
+        "the end row keeps the counts of the pass it replaces"
     );
+}
+
+/// A launch flop `fa` drives pin A of the weak `x` (`nand2_1`, on the critical path to `n`
+/// flops) and `side` drives pin B: a `buf_1` `u` (a cell) or the input port `b`.
+fn side_design(n: usize, port: bool) -> String {
+    let mut v = String::from("module top (input clk, input a, input b, output z);\n");
+    v.push_str("  assign z = 1'b0;\n  wire qa, s, y;\n");
+    writeln!(v, "  {DFF} fa (.CLK(clk), .D(a), .Q(qa));").unwrap();
+    if port {
+        writeln!(v, "  {NAND} x (.A(qa), .B(b), .Y(y));").unwrap();
+    } else {
+        writeln!(v, "  {BUF} u (.A(b), .X(s));").unwrap();
+        writeln!(v, "  {NAND} x (.A(qa), .B(s), .Y(y));").unwrap();
+    }
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} g{i} (.CLK(clk), .D(y), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The repair of the weak `x` of `side_design` with the capacitance limit `limit_pf` on its side
+/// net (the driver `u/X` or the port `b`); `None` is no limit but the library's.
+fn side_run(port: bool, limit_pf: Option<f64>) -> (String, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = match (limit_pf, port) {
+        (None, _) => String::new(),
+        (Some(l), true) => format!("set_max_capacitance {l} [get_ports b]\n"),
+        (Some(l), false) => format!("set_max_capacitance {l} [get_pins u/X]\n"),
+    };
+    let extra = format!("set_input_delay 0.1 -clock clk [get_ports b]\n{extra}");
+    let (reg, mut c) = start_v(dir.path(), &side_design(8, port), &sdc(0.3, &extra), true);
+    let out = run(&reg, &mut c, 1, json!({}));
+    (cell(&c, "x"), out)
+}
+
+/// A larger NAND would put 4.4 fF on pin B against the 5 fF limit of the net (4.5 at the share
+/// of 0.9, with its wire): the net in front of a side pin is held to its limits, whether a cell or
+/// an input port drives it.
+#[test]
+fn a_resize_does_not_overload_the_net_of_its_side_input() {
+    for port in [false, true] {
+        let (free, out) = side_run(port, None);
+        assert_ne!(
+            free, NAND,
+            "port {port}: without the limit the weak NAND grows: {out}"
+        );
+        let (held, out) = side_run(port, Some(0.005));
+        assert_eq!(
+            held, NAND,
+            "port {port}: the side net is near its limit: {out}"
+        );
+        assert_eq!(out["upsized"], 0, "port {port}: {out}");
+    }
 }

@@ -17,7 +17,8 @@ mod dirs;
 mod stage;
 
 pub use cand::{
-    AREA_UNIT, Candidate, Claims, FS_PER_PS, Kind, Move, best, candidates, rank, score,
+    AREA_UNIT, Candidate, Claims, FS_PER_PS, FanLoad, Kind, Move, Shares, best, candidates, rank,
+    score,
 };
 pub use dirs::{Dir, Dirs};
-pub use stage::{CellData, Cells, Class, Env, FanIn, Limits, Sink, Stage};
+pub use stage::{CellData, Cells, Class, Env, FanIn, Limits, NetRef, PinData, Side, Sink, Stage};

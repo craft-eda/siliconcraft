@@ -1169,7 +1169,7 @@ pub(super) fn body(
             ));
         }
         Some(r) => r,
-        None => u32::try_from(rk.rounds).unwrap_or(u32::MAX),
+        None => u32::try_from(rk.hold_rounds).unwrap_or(u32::MAX),
     };
     let snap0 = ctx.db.snapshot();
     let Some(libs0) = snap0.design.libs.as_deref() else {
@@ -1393,6 +1393,7 @@ pub(super) fn body(
             setup_endpoints: 0,
             setup_worst_ps: None,
             dropped_by_placement: false,
+            restored: false,
             before: f0.out(),
             after: f0.out(),
         };

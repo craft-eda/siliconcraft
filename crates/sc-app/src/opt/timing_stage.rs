@@ -5,10 +5,13 @@
 //! of a round are read in parallel, one unit per stage. The cost of a stage is its net (the
 //! sinks, their slack and the limits of the net) and the net of its fan-in stage.
 
-use sc_core::id::{InstId, LibCellId, NetId};
+use sc_api::diag::Diagnostic;
+use sc_buffer::{StageEst, StageSink};
+use sc_core::geom::Point;
+use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
-use sc_opt::setup::{CellData, Cells, Class, FanIn, Limits, Sink, Stage};
+use sc_opt::setup::{CellData, Cells, Class, FanIn, Limits, NetRef, PinData, Side, Sink, Stage};
 use sc_timing::drc::{DrcIndex, DrcReady, GenericLimits, NetKind, NetLimits, SinkLimit};
 use sc_timing::path::PointKind;
 use sc_timing::types::{El, VertexId};
@@ -32,6 +35,15 @@ pub(super) fn pins(path: &Path) -> Vec<VertexId> {
         .iter()
         .filter(|p| p.kind == PointKind::Pin)
         .map(|p| p.vertex)
+        .collect()
+}
+
+/// The edge (0 rise, 1 fall) at each pin of a path, parallel to [`pins`].
+pub(super) fn edges(path: &Path) -> Vec<usize> {
+    path.points
+        .iter()
+        .filter(|p| p.kind == PointKind::Pin)
+        .map(|p| p.rf.idx())
         .collect()
 }
 
@@ -113,6 +125,8 @@ pub(super) struct Extra {
     /// The generic limits of the net in front of the path pin (what a larger input pin must
     /// meet), `None` without a fan-in stage.
     pub fan_generic: Option<GenericLimits>,
+    /// The generic limits of the net of each side input, parallel to `Stage::sides`.
+    pub side_generic: Vec<GenericLimits>,
 }
 
 /// The result of reading one stage.
@@ -128,7 +142,14 @@ pub(super) enum Read {
 impl Reader<'_> {
     /// Reads the stage `rq` of `path` with the index `id`.
     #[allow(clippy::too_many_lines, reason = "one read of a stage in order")]
-    pub(super) fn stage(&self, id: u32, path: &Path, pv: &[VertexId], rq: Req) -> Read {
+    pub(super) fn stage(
+        &self,
+        id: u32,
+        path: &Path,
+        pv: &[VertexId],
+        pe: &[usize],
+        rq: Req,
+    ) -> Read {
         let d = self.design;
         let (Some((inst, out)), Some((_, inp))) = (
             self.leaf(pv[rq.output], PinDirection::Output),
@@ -151,6 +172,9 @@ impl Reader<'_> {
         // The nets on the input pins: a resize changes the load on each of them.
         let mut in_nets: Vec<NetId> = Vec::new();
         let mut in_flats: Vec<u32> = Vec::new();
+        // The input pins that are not the path pin: the graph net, the vertex and the pin of
+        // the cell.
+        let mut side_pins: Vec<(u32, u32, u16)> = Vec::new();
         for q in d.pins_of(inst) {
             let Some(lp) = self.tr.leaf_pin(sc_timing::Scenario(0), q, self.at) else {
                 continue;
@@ -167,6 +191,9 @@ impl Reader<'_> {
                     return Read::Left(Class::Clock);
                 }
                 in_flats.push(f);
+                if lp.lib_pin != inp.lib_pin {
+                    side_pins.push((f, lp.vertex, lp.lib_pin));
+                }
             }
         }
         in_nets.sort_unstable();
@@ -209,7 +236,18 @@ impl Reader<'_> {
         else {
             return Read::Shape;
         };
-        let (fanin, fan_generic) = self.fanin(pv, rq);
+        let path_net = self.tr.vertex_net(pv[rq.input]);
+        let tie_pins: Vec<(u32, u16)> = side_pins
+            .iter()
+            .filter(|p| Some(p.0) == path_net)
+            .map(|p| (p.1, p.2))
+            .collect();
+        let (fanin, fan_generic) = self.fanin(pv, rq, &tie_pins, pe.get(rq.input).copied());
+        // A net in front of an input pin that the timer cannot describe blocks the resize: its
+        // limits would go unchecked.
+        let Some((sides, side_generic)) = self.sides(&side_pins, path_net) else {
+            return Read::Shape;
+        };
         let stage = Stage {
             id,
             class: Class::Data,
@@ -226,6 +264,8 @@ impl Reader<'_> {
             slack_ps: path.slack,
             sink_trans_ps: sink_trans(&nl),
             fanin,
+            sides,
+            edge: pe.get(rq.output).copied(),
             restrict: None,
         };
         Read::Stage(Box::new((
@@ -235,25 +275,111 @@ impl Reader<'_> {
                 in_flats,
                 nl,
                 fan_generic,
+                side_generic,
             },
         )))
     }
 
-    /// The stage in front of the path pin: the driver of the net the input pin is on.
-    fn fanin(&self, pv: &[VertexId], rq: Req) -> (Option<FanIn>, Option<GenericLimits>) {
-        if rq.input == 0 {
-            return (None, None);
+    /// The stages in front of the side input pins `pins` (graph net, vertex, pin of the cell),
+    /// one per net, leaving out the net of the path pin `path_net`, with the generic limits of
+    /// each net. A net can be driven by a cell or by an input port. `None` when a net cannot be
+    /// described: no driver, no place or a pin of the driver that is not a sink of it.
+    fn sides(
+        &self,
+        pins: &[(u32, u32, u16)],
+        path_net: Option<u32>,
+    ) -> Option<(Vec<Side>, Vec<GenericLimits>)> {
+        let mut nets: Vec<u32> = pins.iter().map(|p| p.0).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        let mut out = Vec::new();
+        let mut generic = Vec::new();
+        for f in nets.into_iter().filter(|&f| Some(f) != path_net) {
+            let ns = self.drc.net_stage(f, self.at)?;
+            let nl = self.drc.net_limits(self.ix, f)?;
+            let at = ns.at?;
+            let mine: Vec<(usize, u16)> = pins
+                .iter()
+                .filter(|p| p.0 == f)
+                .map(|&(_, v, lib_pin)| {
+                    ns.sink_vertex
+                        .iter()
+                        .position(|&sv| sv == v)
+                        .map(|i| (i, lib_pin))
+                })
+                .collect::<Option<_>>()?;
+            let (port, cell, out_pin, lim) = self.driver_of(f, &ns, &nl)?;
+            out.push(Side {
+                port,
+                cell,
+                out_pin,
+                driver: nl.driver.0,
+                at,
+                sinks: ns.sinks,
+                pins: mine,
+                limits: lim,
+                sink_trans_ps: sink_trans(&nl),
+            });
+            generic.push(nl.generic);
         }
-        let (vin, z) = (pv[rq.input], pv[rq.input - 1]);
-        let Some((_, zp)) = self.leaf(z, PinDirection::Output) else {
-            return (None, None);
-        };
+        Some((out, generic))
+    }
+
+    /// The driver of net `f` as a stage in front of an input pin: its input port, its cell and
+    /// output pin, and its limits. A port has no cell (the cell is a placeholder) and the
+    /// limits of the net's driver pin; `None` when the net has no driver.
+    fn driver_of(
+        &self,
+        f: u32,
+        ns: &sc_timing::stage::NetStage,
+        nl: &NetLimits,
+    ) -> Option<(Option<PortId>, LibCellId, u16, Limits)> {
+        if let Some((_, cell, out_pin)) = ns.driver {
+            return Some((
+                None,
+                cell,
+                out_pin,
+                limits(
+                    self.drc.pin_limits(&nl.driver_sdc, cell, out_pin),
+                    self.fallback,
+                ),
+            ));
+        }
+        let port = self.tr.net_driver_port(f)?;
+        let cap = nl.cap.map_or(f64::INFINITY, |l| l.0);
+        let trans = nl
+            .driver_transition
+            .iter()
+            .flatten()
+            .map(|l| l.0)
+            .fold(f64::INFINITY, f64::min);
+        Some((
+            Some(port),
+            LibCellId::new(0),
+            0,
+            Limits {
+                max_cap_ff: cap,
+                max_trans_ps: trans,
+                max_fanout: f64::INFINITY,
+            },
+        ))
+    }
+
+    /// The stage in front of the path pin: the driver of the net the input pin is on, a cell
+    /// that the path goes through or an input port. `tie_pins` are the other input pins of the
+    /// driver (vertex, pin of the cell) that are on the same net. No stage when the net cannot
+    /// be described or a cell drives it that the path does not go through.
+    fn fanin(
+        &self,
+        pv: &[VertexId],
+        rq: Req,
+        tie_pins: &[(u32, u16)],
+        edge: Option<usize>,
+    ) -> (Option<FanIn>, Option<GenericLimits>) {
+        let vin = pv[rq.input];
         let Some(fan_flat) = self.tr.vertex_net(vin) else {
             return (None, None);
         };
-        if self.tr.vertex_net(z) != Some(fan_flat) {
-            return (None, None);
-        }
         let (Some(fns), Some(fnl)) = (
             self.drc.net_stage(fan_flat, self.at),
             self.drc.net_limits(self.ix, fan_flat),
@@ -263,23 +389,48 @@ impl Reader<'_> {
         let Some(pin) = fns.sink_vertex.iter().position(|&v| v == vin.0) else {
             return (None, None);
         };
-        let Some(at) = zp.at.or(fns.at) else {
+        let Some(at) = fns.at else {
             return (None, None);
         };
-        let lim = limits(
-            self.drc.driver_limits(&fnl, zp.cell, zp.lib_pin),
-            self.fallback,
-        );
+        let Some((port, cell, out_pin, lim)) = self.driver_of(fan_flat, &fns, &fnl) else {
+            return (None, None);
+        };
+        if port.is_none() {
+            // A cell drives the net: the path must go through it for its delay to count.
+            let on_path = rq.input > 0
+                && self
+                    .leaf(pv[rq.input - 1], PinDirection::Output)
+                    .is_some_and(|(_, zp)| zp.cell == cell && zp.lib_pin == out_pin)
+                && self.tr.vertex_net(pv[rq.input - 1]) == Some(fan_flat);
+            if !on_path {
+                return (None, None);
+            }
+        }
+        let ties: Option<Vec<(usize, u16)>> = tie_pins
+            .iter()
+            .map(|&(v, lib_pin)| {
+                fns.sink_vertex
+                    .iter()
+                    .position(|&sv| sv == v)
+                    .map(|i| (i, lib_pin))
+            })
+            .collect();
+        let Some(ties) = ties else {
+            return (None, None);
+        };
         (
             Some(FanIn {
-                cell: zp.cell,
-                out_pin: zp.lib_pin,
-                driver: z.0,
+                port,
+                cell,
+                out_pin,
+                driver: fnl.driver.0,
                 at,
                 sinks: fns.sinks,
                 pin,
+                ties,
                 limits: lim,
                 sink_trans_ps: sink_trans(&fnl),
+                edge,
             }),
             Some(fnl.generic),
         )
@@ -293,6 +444,41 @@ pub(super) struct StageCells<'a> {
 }
 
 impl Cells for StageCells<'_> {
+    fn pin_data(&self, _stage: &Stage, net: NetRef, cell: LibCellId, pin: u16) -> Option<PinData> {
+        let rd = self.rd;
+        let cap_ff = rd.tr.pin_cap_ff(sc_timing::Scenario(0), cell, pin)?;
+        let generic = match net {
+            NetRef::Path => self.extra.fan_generic.as_ref(),
+            NetRef::Side(i) => self.extra.side_generic.get(i),
+        };
+        let max_trans_ps = generic.map_or(f64::INFINITY, |g| {
+            rd.drc
+                .pin_limits(g, cell, pin)
+                .max_transition
+                .unwrap_or(f64::INFINITY)
+        });
+        Some(PinData {
+            cap_ff,
+            max_trans_ps,
+        })
+    }
+
+    fn port_estimate(
+        &self,
+        port: PortId,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<Option<StageEst>, Diagnostic> {
+        let tr = &self.rd.tr;
+        tr.port_stage_estimate(
+            sc_timing::Scenario(0),
+            port,
+            at,
+            sinks,
+            !tr.has_wire_model(),
+        )
+    }
+
     fn data(&self, stage: &Stage, cell: LibCellId) -> Option<CellData> {
         let rd = self.rd;
         let m = rd.libs.master(cell);

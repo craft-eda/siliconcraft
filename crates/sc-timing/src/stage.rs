@@ -242,6 +242,19 @@ impl Timer {
         (d != crate::graph::NONE).then_some(VertexId(d))
     }
 
+    /// The top-level input port that drives net `n` of the graph; `None` when a cell drives it,
+    /// nothing does, or the source has no ports.
+    #[must_use]
+    pub fn net_driver_port(&self, n: u32) -> Option<PortId> {
+        let d = self.net_driver(n)?;
+        if self.info[d.0 as usize].cell.is_some() {
+            return None;
+        }
+        let src = self.graph.vertex_src[d.0 as usize].0;
+        let base = self.src.as_netlist()?.pin_base();
+        src.checked_sub(base).map(PortId::new)
+    }
+
     /// The number of nets of the graph.
     #[must_use]
     pub fn net_count(&self) -> u32 {

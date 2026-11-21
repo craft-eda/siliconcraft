@@ -2,13 +2,13 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{BufferCell, Sizes, StageDetail, StageModel, StageSink};
+use sc_buffer::{BufferCell, Sizes, StageDetail, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId};
+use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::LibSet;
 use sc_opt::setup::{
-    AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, Kind, Limits, Move, Sink,
-    Stage, best, candidates, rank, score,
+    AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, FanLoad, Kind, Limits,
+    Move, NetRef, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score,
 };
 
 use crate::common::{cell, libset};
@@ -20,6 +20,8 @@ struct Linear {
     params: Vec<(LibCellId, f64, f64)>,
     /// A cell with no delay on either edge (no arc).
     no_arc: Option<LibCellId>,
+    /// The delay of the falling edge is this many times that of the rising edge.
+    fall_x: f64,
 }
 
 impl Linear {
@@ -27,6 +29,7 @@ impl Linear {
         let p = |n: &str, d0, res| (cell(libs, n), d0, res);
         Linear {
             no_arc: None,
+            fall_x: 1.0,
             params: vec![
                 p("INV1", 10.0, 2.0),
                 p("INV2", 12.0, 1.0),
@@ -56,7 +59,9 @@ impl StageModel for Linear {
         } else {
             d0 + res * load
         };
-        Ok(StageDetail::uniform(load, delay, load, sinks.len()))
+        let mut d = StageDetail::uniform(load, delay, load, sinks.len());
+        d.delay_ps[1] *= self.fall_x;
+        Ok(d)
     }
 
     fn driver_stage_detail(
@@ -79,6 +84,28 @@ struct Lib {
 impl Cells for Lib {
     fn data(&self, _s: &Stage, c: LibCellId) -> Option<CellData> {
         self.data.iter().find(|d| d.0 == c).map(|d| d.1)
+    }
+
+    fn pin_data(&self, _s: &Stage, _net: NetRef, c: LibCellId, _pin: u16) -> Option<PinData> {
+        self.data.iter().find(|d| d.0 == c).map(|d| PinData {
+            cap_ff: d.1.in_cap_ff,
+            max_trans_ps: d.1.in_max_trans_ps,
+        })
+    }
+
+    fn port_estimate(
+        &self,
+        _port: PortId,
+        _at: Point,
+        sinks: &[StageSink],
+    ) -> Result<Option<StageEst>, Diagnostic> {
+        // A port with a drive of 1 ps/fF: the slew is the load.
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        Ok(Some(StageEst {
+            load_ff: load,
+            delay_ps: 0.0,
+            worst_slew_ps: load,
+        }))
     }
 }
 
@@ -131,6 +158,8 @@ fn stage(libs: &LibSet, drv: &str, sinks: Vec<Sink>) -> Stage {
         slack_ps: -10.0,
         sink_trans_ps: f64::INFINITY,
         fanin: None,
+        sides: Vec::new(),
+        edge: None,
         restrict: None,
     }
 }
@@ -138,6 +167,8 @@ fn stage(libs: &LibSet, drv: &str, sinks: Vec<Sink>) -> Stage {
 /// A fan-in `BUF1` with two load pins: the path pin (capacitance `pin`) and one of 2 fF.
 fn fanin(libs: &LibSet, pin: f64) -> FanIn {
     FanIn {
+        port: None,
+        ties: Vec::new(),
         cell: cell(libs, "BUF1"),
         out_pin: 1,
         driver: 0,
@@ -155,6 +186,7 @@ fn fanin(libs: &LibSet, pin: f64) -> FanIn {
         pin: 0,
         limits: Limits::NONE,
         sink_trans_ps: f64::INFINITY,
+        edge: None,
     }
 }
 
@@ -236,6 +268,27 @@ fn upsize_gain_includes_the_fanin_and_the_score_is_gain_per_area() {
     assert_eq!(c.claims.inst, InstId::new(5));
     assert_eq!(c.claims.write_nets, [NetId::new(3)]);
     assert_eq!(c.claims.read_nets, [NetId::new(1), NetId::new(2)]);
+}
+
+#[test]
+fn the_gain_is_read_on_the_edge_of_the_path() {
+    let mut f = fix(Limits::NONE, &[]);
+    f.model.fall_x = 3.0;
+    let gain = |edge: Option<usize>, fan_edge: Option<usize>| {
+        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+        s.edge = edge;
+        let mut fi = fanin(&f.libs, 1.0);
+        fi.edge = fan_edge;
+        s.fanin = Some(fi);
+        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs
+    };
+    // Rising: the 4 ps of the test above. Falling at the stage, rising in front: 3 * 10 ps of
+    // the stage less the 6 ps of the fan-in. Both falling: 3 times the rising gain. No edge: the
+    // larger delay of each stage.
+    assert_eq!(gain(Some(0), Some(0)), 4000);
+    assert_eq!(gain(Some(1), Some(0)), 24000);
+    assert_eq!(gain(Some(1), Some(1)), 12000);
+    assert_eq!(gain(None, None), 12000);
 }
 
 #[test]
@@ -511,4 +564,178 @@ fn candidates_do_not_depend_on_the_visiting_order() {
     assert!(one.iter().any(|v| !v.is_empty()));
     assert_eq!(one, run(8));
     assert_eq!(one, run(16));
+}
+
+#[test]
+fn a_resize_reports_the_shares_of_the_fanin_limits_it_uses() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    let mut fi = fanin(&f.libs, 1.0);
+    // The fan-in net carries 3 fF now and 5 fF with the INV2 pin (3 fF); its capacitance limit
+    // is 10 fF, 9 fF at the share of 0.9, and the slew (the load here) is limited to 20 ps,
+    // 18 ps at the share.
+    fi.limits = Limits {
+        max_cap_ff: 10.0,
+        max_trans_ps: 20.0,
+        ..Limits::NONE
+    };
+    s.fanin = Some(fi);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    let FanLoad {
+        driver,
+        before,
+        after,
+    } = c[0].fanin[0];
+    assert_eq!(driver, 0);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    // The load and the slew are two shares, not their maximum.
+    assert!(
+        near(before.cap, 3.0 / 9.0) && near(before.slew, 3.0 / 18.0),
+        "{before:?}"
+    );
+    assert!(
+        near(after.cap, 5.0 / 9.0) && near(after.slew, 5.0 / 18.0),
+        "{after:?}"
+    );
+    // A stage without a fan-in has none.
+    s.fanin = None;
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c[0].fanin, []);
+}
+
+/// A `BUF1` in front of a side input: the pin of the driver (capacitance `pin`) and one of 2 fF.
+fn side(libs: &LibSet, pin: f64, max_cap: f64) -> Side {
+    Side {
+        port: None,
+        cell: cell(libs, "BUF1"),
+        out_pin: 1,
+        driver: 4,
+        at: AT,
+        sinks: vec![
+            StageSink {
+                at: AT,
+                cap_ff: pin,
+            },
+            StageSink {
+                at: AT,
+                cap_ff: 2.0,
+            },
+        ],
+        pins: vec![(0, 1)],
+        limits: Limits {
+            max_cap_ff: max_cap,
+            ..Limits::NONE
+        },
+        sink_trans_ps: f64::INFINITY,
+    }
+}
+
+#[test]
+fn a_larger_input_pin_must_not_break_the_net_of_a_side_input() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    // The side net carries 1 + 2 = 3 fF now and 3 + 2 = 5 fF with the INV2 pin (3 fF); at the
+    // share 0.9 a limit of 10 fF allows 9 fF, a limit of 5 fF allows 4.5 fF.
+    s.sides = vec![side(&f.libs, 1.0, 10.0)];
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    let l = c[0].fanin[0];
+    assert_eq!(l.driver, 4);
+    assert!((l.before.cap - 3.0 / 9.0).abs() < 1e-12 && (l.after.cap - 5.0 / 9.0).abs() < 1e-12);
+    s.sides = vec![side(&f.libs, 1.0, 5.0)];
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn a_side_net_over_its_limits_does_not_block_a_resize_that_does_not_load_it_more() {
+    let f = fix(Limits::NONE, &[]);
+    // The side net carries 3 fF now against 4.5 fF allowed (limit 5 fF at the share 0.9): INV2
+    // would make it 5 fF, a rise above the limit, so the upsize is refused. The downsize of
+    // INV2 to INV1 takes the pin from 3 fF to 1 fF: the net is over its limit of 3 fF at the
+    // share (limit 3 fF -> 2.7) before, still over after, but not higher.
+    let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0)]);
+    // The fan-in (path pin 3 fF) gains 6 ps from the smaller pin, so the downsize wins.
+    s.fanin = Some(fanin(&f.libs, 3.0));
+    s.sides = vec![side(&f.libs, 3.0, 3.0)];
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
+    let l = c[0].fanin[1];
+    assert!(l.before.cap > 1.0 && l.after.cap < l.before.cap, "{l:?}");
+}
+
+#[test]
+fn the_pins_tied_to_the_path_net_count() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    let mut fi = fanin(&f.libs, 1.0);
+    fi.limits = Limits {
+        max_cap_ff: 6.0,
+        ..Limits::NONE
+    };
+    s.fanin = Some(fi.clone());
+    // The net carries 3 fF; the INV2 pin makes it 5 fF, within 5.4 fF.
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    // A second pin of the driver on the net (the 2 fF sink) takes 3 fF as well: 6 fF, over 5.4.
+    fi.ties = vec![(1, 1)];
+    s.fanin = Some(fi);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn a_larger_pin_must_meet_the_transition_limit_of_the_new_cell_on_a_side_net() {
+    // The side net's slew (its load) is 5 ps with INV2; INV2's pin allows 5 ps, 4.5 at the share.
+    let libs = libset();
+    let mut f = fix(Limits::NONE, &[]);
+    let mut s = stage(&libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    s.sides = vec![side(&libs, 1.0, f64::INFINITY)];
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    f.lib.data[1].1.in_max_trans_ps = 5.0;
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn an_input_port_that_drives_the_path_net_or_a_side_net_is_held_to_its_limits() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    // The port drives the net of the path pin: 1 + 2 = 3 fF now, 5 fF with INV2, and its
+    // capacitance limit of 5 fF allows 4.5 fF at the share.
+    let mut fi = fanin(&f.libs, 1.0);
+    fi.port = Some(PortId::new(0));
+    fi.limits = Limits {
+        max_cap_ff: 5.0,
+        ..Limits::NONE
+    };
+    s.fanin = Some(fi.clone());
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    fi.limits.max_cap_ff = 10.0;
+    s.fanin = Some(fi);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    // A port gives no delay, so the gain is the stage's own: 10 ps.
+    assert_eq!((c.len(), c[0].gain_fs), (1, 10_000));
+    // The same on a side net.
+    s.fanin = None;
+    let mut sd = side(&f.libs, 1.0, 5.0);
+    sd.port = Some(PortId::new(1));
+    s.sides = vec![sd];
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn the_shares_of_a_net_are_kept_apart() {
+    let lim = Limits {
+        max_cap_ff: 10.0,
+        max_trans_ps: 100.0,
+        max_fanout: f64::INFINITY,
+    };
+    let est = StageEst {
+        load_ff: 2.0,
+        delay_ps: 0.0,
+        worst_slew_ps: 50.0,
+    };
+    let sh = Shares::of(&lim, est, 40.0, 1.0);
+    assert_eq!((sh.cap, sh.slew), (0.2, 1.25));
+    let inf = Shares::of(&Limits::NONE, est, f64::INFINITY, 0.9);
+    assert_eq!((inf.cap, inf.slew), (0.0, 0.0));
 }

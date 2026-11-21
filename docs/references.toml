@@ -3000,3 +3000,9 @@ venue = "Proceedings of the 45th annual Design Automation Conference"
 pages = "654-657"
 year = 2008
 doi = "10.1145/1391469.1391637"
+
+[openroad-rsz-setup-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: gate resizer, setup repair policy, src/rsz/src/policy/SetupLegacyBase.hh and SetupLegacyPolicy.cc"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/src/policy/SetupLegacyPolicy.cc"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. SetupLegacyBase.hh: decreasing_slack_max_passes_ = 50 (and initial_decreasing_slack_max_passes_ = 6). SetupLegacyPolicy.cc, the loop of one endpoint: a pass that does not improve the endpoint slack counts one decreasing-slack pass and the next pass is limited to a single repair; an improving pass sets the count to 0 and saves a checkpoint; when the count passes decreasing_slack_max_passes_ the best checkpoint is restored (restoreEndpointState) and the endpoint is left; the loop also ends at config_.max_passes."
