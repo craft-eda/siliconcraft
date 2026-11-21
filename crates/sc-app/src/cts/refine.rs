@@ -87,6 +87,7 @@ fn rcell(
             out_max_trans: f64::INFINITY,
             in_off: sc_timing::stage::pin_offset(m, usize::from(bt.in_pin)),
             out_off: sc_timing::stage::pin_offset(m, usize::from(bt.out_pin)),
+            width_sites: 0,
         },
         out_pin: bt.out_pin,
         usable,

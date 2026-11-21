@@ -22,7 +22,7 @@ use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
 use crate::prop::fwd::sink_hop;
 use crate::source::SrcPin;
 use crate::timer::Timer;
-use crate::types::{El, Rf, Scenario, VertexId};
+use crate::types::{El, Rf, Scenario, TagId, VertexId};
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
@@ -427,6 +427,24 @@ impl Timer {
         sinks: &[StageSink],
         lumped: bool,
     ) -> Result<Option<StageEst>, Diagnostic> {
+        Ok(self
+            .port_stage_detail(sc, port, at, sinks, lumped)?
+            .map(|d| d.est()))
+    }
+
+    /// The detail of the stage of top-level input port `port`: what [`Timer::port_stage_estimate`]
+    /// takes the maxima of, per edge and per sink.
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
+    pub fn port_stage_detail(
+        &self,
+        sc: Scenario,
+        port: PortId,
+        at: Point,
+        sinks: &[StageSink],
+        lumped: bool,
+    ) -> Result<Option<StageDetail>, Diagnostic> {
         let s = usize::from(self.one_scenario(sc)?);
         let Some(v) = self.port_vertex(port) else {
             return Ok(None);
@@ -446,9 +464,48 @@ impl Timer {
                 .collect()
         };
         let calc = self.stage_calc_in(s, StageWire::of(lumped))?;
-        Ok(Some(
-            calc.detail_with(thr.as_ref(), at, sinks, drive)?.est(),
-        ))
+        Ok(Some(calc.detail_with(thr.as_ref(), at, sinks, drive)?))
+    }
+
+    /// The driving cell of top-level input port `port` (`set_driving_cell`): the library cell
+    /// and its output pin, `None` when the port has none (`set_driving_cell`) or is no vertex.
+    #[must_use]
+    pub fn port_driving_cell(&self, port: PortId) -> Option<(LibCellId, u16)> {
+        let v = self.port_vertex(port)?;
+        self.driving_cell(VertexId(v), Rf::Rise)
+    }
+
+    /// The tag that a path of tag `tag` has at vertex `v` for the edge `rf` there, in scenario
+    /// `sc` (`prop::exc::Stepper`): the same tag unless `v` is a `-through` pin of an exception
+    /// the path is in. `None` when the tag does not exist in the scenario or the scenario is not
+    /// one scenario.
+    #[must_use]
+    pub fn step_tag(&self, sc: Scenario, tag: TagId, v: VertexId, rf: Rf) -> Option<TagId> {
+        let s = usize::from(self.one_scenario(sc).ok()?);
+        crate::prop::exc::Stepper {
+            res: &self.res,
+            tags: &self.sv[s].tags,
+        }
+        .at(tag, v.0 as usize, rf)
+    }
+
+    /// The stage model of this timer on the wire `wire`, with the input slews `inputs` for the
+    /// stages of drivers: [`StageCalc`] and the stage of a top-level input port.
+    ///
+    /// # Errors
+    /// As [`Timer::stage_calc`].
+    pub fn placed_stage<'a>(
+        &'a self,
+        sc: Scenario,
+        wire: StageWire,
+        inputs: &'a DriverInputs<'a>,
+    ) -> Result<PlacedStage<'a>, Diagnostic> {
+        Ok(PlacedStage {
+            calc: self.stage_calc(sc, wire)?.with_inputs(inputs),
+            timer: self,
+            sc,
+            lumped: matches!(wire, StageWire::Lumped),
+        })
     }
 
     /// The vertex of top-level port `port`, by its ID: one array read. `None` when the source is
@@ -859,5 +916,81 @@ impl sc_buffer::StageModel for StageCalc<'_> {
 
     fn wire_rc(&self) -> (f64, f64) {
         self.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
+    }
+
+    fn load_axis(&self, cell: LibCellId) -> Vec<f64> {
+        use sc_db::library::{ArcKind, TableVar};
+        let Some(c) = self.lib.cells.get(cell.raw() as usize) else {
+            return Vec::new();
+        };
+        let mut pts = Vec::new();
+        for arc in &self.lib.arcs[c.arcs.start as usize..c.arcs.end as usize] {
+            if arc.kind != ArcKind::Combinational {
+                continue;
+            }
+            for t in arc.delay.iter().flatten() {
+                for (var, r) in [(t.var1, &t.i1), (t.var2, &t.i2)] {
+                    if var == Some(TableVar::LoadFf) {
+                        pts.extend_from_slice(&self.lib.data[r.start as usize..r.end as usize]);
+                    }
+                }
+            }
+        }
+        pts.sort_by(f64::total_cmp);
+        pts.dedup();
+        pts
+    }
+}
+
+/// The stage model of a timer for the buffering of placed nets: [`StageCalc`] with the input
+/// slews of the drivers, and the stage of a top-level input port as the design-rule check gives
+/// it ([`Timer::port_stage_detail`]), for the root of a tree of stages that is a port. Made by
+/// [`Timer::placed_stage`]; it reads what it borrows, so it can run in parallel.
+#[derive(Clone, Copy)]
+pub struct PlacedStage<'a> {
+    calc: StageCalc<'a>,
+    timer: &'a Timer,
+    sc: Scenario,
+    lumped: bool,
+}
+
+impl sc_buffer::StageModel for PlacedStage<'_> {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        sc_buffer::StageModel::stage_detail(&self.calc, cell, at, sinks, in_slew_ps)
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        sc_buffer::StageModel::driver_stage_detail(&self.calc, cell, out_pin, driver, at, sinks)
+    }
+
+    fn port_stage_detail(
+        &self,
+        port: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        self.timer
+            .port_stage_detail(self.sc, PortId::new(port), at, sinks, self.lumped)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        sc_buffer::StageModel::wire_rc(&self.calc)
+    }
+
+    fn load_axis(&self, cell: LibCellId) -> Vec<f64> {
+        sc_buffer::StageModel::load_axis(&self.calc, cell)
     }
 }

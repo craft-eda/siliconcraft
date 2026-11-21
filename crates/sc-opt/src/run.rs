@@ -533,6 +533,7 @@ impl Builder<'_> {
             buffers: &input.buffers,
             knobs: &knobs,
             prune_by_cost: true,
+            in_slew_ps: None,
         };
         let out = vg.solve(source, &shape, terms, extra)?;
         self.vg_work += out.work;

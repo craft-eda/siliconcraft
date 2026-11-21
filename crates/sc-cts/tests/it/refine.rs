@@ -125,6 +125,7 @@ fn rcell(id: u32, area: f64) -> RCell {
             out_max_trans: f64::INFINITY,
             in_off: Point { x: 0, y: 0 },
             out_off: Point { x: 0, y: 0 },
+            width_sites: 0,
         },
         out_pin: 1,
         usable: true,

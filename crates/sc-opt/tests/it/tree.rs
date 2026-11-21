@@ -90,6 +90,7 @@ pub(crate) fn buffers(w: &World) -> Vec<BufferCell> {
         out_max_trans: f64::INFINITY,
         in_off: Point { x: 0, y: 0 },
         out_off: Point { x: 0, y: 0 },
+        width_sites: 0,
     };
     vec![b("BUF1", 2.0, 4.0), b("BUF2", 3.0, 8.0)]
 }

@@ -1513,6 +1513,12 @@ title = "OpenROAD: gate resizer, user guide"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/README.md"
 note = "src/rsz/README.md at commit 6556255d82c707820dd400e9b8cf331b378b735e: remove_buffers removes buffers inserted by synthesis, recommended before repair_design so that there is more flexibility in buffering nets; without instances all buffers except those associated with dont-touch, fixed cell or direct input port to output port feedthrough buffering. repair_design inserts buffers on nets to repair max slew, max capacitance and max fanout violations, and on long wires to reduce RC delay; it also resizes gates to normalize slews. Use estimate_parasitics -placement before repair_design."
 
+[openroad-rsz-source]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: gate resizer, source code of Resizer.cc and Rebuffer.cc"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/src/Resizer.cc"
+note = "src/rsz/src/Resizer.cc at commit 6556255d82c707820dd400e9b8cf331b378b735e: findBufferTargetSlews (the target slew of the buffers, from each buffer driving a multiple of its input capacitance), findFastBuffers (the buffers that another buffer does not outmatch) and bufferSizeOutmatched (the delay of a buffer is ignored above a load of 20 times the smaller input capacitance, and the extra input capacitance of the better buffer is charged at the drive resistance of the weakest buffer); src/rsz/src/Rebuffer.cc at the same commit: the rebuffer of every net, with the relaxation of the target slack of the area recovery."
+
 [openroad-dpl]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed placement, user guide"
@@ -2574,6 +2580,39 @@ venue = "IEEE Journal of Solid-State Circuits, vol. 31, no. 3"
 pages = "437-447"
 year = 1996
 doi = "10.1109/4.494206"
+
+[alpert00]
+authors = ["C. J. Alpert", "R. G. Gandham", "J. L. Neves", "S. T. Quay"]
+title = "Buffer library selection"
+venue = "Proceedings 2000 International Conference on Computer Design (ICCD)"
+pages = "221-226"
+year = 2000
+doi = "10.1109/ICCD.2000.878289"
+uncited = true
+
+[shi03]
+authors = ["Weiping Shi", "Zhuo Li"]
+title = "An O(nlogn) time algorithm for optimal buffer insertion"
+venue = "Proceedings of the 40th Design Automation Conference (DAC)"
+pages = "580-585"
+year = 2003
+doi = "10.1145/775832.775980"
+
+[shi04]
+authors = ["Weiping Shi", "Zhuo Li", "C. J. Alpert"]
+title = "Complexity analysis and speedup techniques for optimal buffer insertion with minimum cost"
+venue = "Asia and South Pacific Design Automation Conference (ASP-DAC)"
+pages = "609-614"
+year = 2004
+doi = "10.1109/ASPDAC.2004.1337664"
+
+[li05]
+authors = ["Zhuo Li", "C. N. Sze", "Charles J. Alpert", "Jiang Hu", "Weiping Shi"]
+title = "Making fast buffer insertion even faster via approximation techniques"
+venue = "Asia and South Pacific Design Automation Conference (ASP-DAC)"
+pages = "13-18"
+year = 2005
+doi = "10.1109/ASPDAC.2005.1466121"
 
 [hu07]
 authors = [

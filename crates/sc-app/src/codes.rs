@@ -1638,6 +1638,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_cts::CODES],
         },
         CrateCodes {
+            krate: "sc-buffer",
+            about: "The shared buffering: stage trees (`BUF`).",
+            codes: &[sc_buffer::CODES],
+        },
+        CrateCodes {
             krate: "sc-steiner",
             about: "The Steiner tree builder (`STN`).",
             codes: &[sc_steiner::CODES],

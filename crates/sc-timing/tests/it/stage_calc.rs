@@ -404,3 +404,22 @@ fn a_stage_of_a_cell_that_is_not_a_buffer_is_tim0606() {
         .unwrap_err();
     assert_eq!(err.code().as_str(), "TIM0606");
 }
+
+/// The load axis of a buffer is the load axis of its delay tables: ascending, without repeats.
+#[test]
+fn the_load_axis_of_a_buffer_is_ascending_and_not_empty() {
+    let t = timer("correlate");
+    let calc = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::of(true))
+        .unwrap();
+    for b in buffers(&t) {
+        let axis = StageModel::load_axis(&calc, b);
+        assert!(axis.len() >= 2, "{b:?}");
+        assert!(axis.windows(2).all(|w| w[0] < w[1]), "{axis:?}");
+    }
+    // A cell id outside the library has none.
+    assert_eq!(
+        StageModel::load_axis(&calc, LibCellId::new(u32::MAX - 1)),
+        Vec::<f64>::new()
+    );
+}

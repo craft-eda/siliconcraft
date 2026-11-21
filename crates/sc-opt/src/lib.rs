@@ -31,7 +31,7 @@ pub mod setup;
 pub mod tree;
 pub mod verify;
 
-pub use buffers::usable_buffers;
+pub use buffers::{site_widths, usable_buffers, width_in_sites};
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
 pub use guard::{Blocked, Fix, Guard, Object};

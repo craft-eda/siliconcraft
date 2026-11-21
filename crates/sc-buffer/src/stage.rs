@@ -149,9 +149,43 @@ pub trait StageModel: Sync {
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic>;
 
+    /// The detail of the stage of a top-level input port `port` (the model's handle of the port)
+    /// driving `sinks` from `at`, with the drive the design-rule check gives the port; `None`
+    /// for a model that has no ports, or a port that is no vertex of its graph. The root of a
+    /// tree of stages that is a port is timed by this (`tree::evaluate`).
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn port_stage_detail(
+        &self,
+        _port: u32,
+        _at: Point,
+        _sinks: &[StageSink],
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        Ok(None)
+    }
+
     /// The wire as `(kOhm, fF)` per database unit, for the Elmore delays of the dynamic
     /// program; `(0, 0)` for a lumped model.
     fn wire_rc(&self) -> (f64, f64);
+
+    /// A lower bound `r >= 0` of the slope of the delay of `cell` over its load, such that for
+    /// every load `l` the delay of the stage is at least `r * l` and the load of a stage is at
+    /// least the sum of the pin capacitances on it: the smallest `dDelay/dLoad` over every
+    /// adjacent pair of load indices, every slew index and both edges of its tables, a negative
+    /// slope counting as 0. `Some` only for a model with no wire (`wire_rc() == (0, 0)`) whose
+    /// stage delay is a plain table lookup; `None` for every other model, which switches the
+    /// preslack prune of the recover mode off (`vg::Recover::r_min_of`).
+    fn min_load_slope(&self, _cell: LibCellId) -> Option<f64> {
+        None
+    }
+
+    /// The points of the load axis of the delay tables of the buffer arc of `cell` (a
+    /// combinational arc), in fF, ascending and without repeats; empty for a model without
+    /// such tables. The delay-pruned buffer list reads them (`choose::fast_buffers`).
+    fn load_axis(&self, _cell: LibCellId) -> Vec<f64> {
+        Vec::new()
+    }
 
     /// The estimate: [`StageDetail::est`] of [`StageModel::stage_detail`].
     ///
@@ -215,6 +249,9 @@ pub struct BufferCell {
     pub in_off: Point,
     /// Where the output pin is from the place of the cell, as `in_off`.
     pub out_off: Point,
+    /// The width of the cell in placement sites: its cost in the recover mode of the dynamic
+    /// program. 0 where the caller does not use that mode.
+    pub width_sites: u32,
 }
 
 fn shift(at: Point, off: Point) -> Point {

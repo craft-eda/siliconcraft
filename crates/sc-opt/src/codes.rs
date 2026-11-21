@@ -196,6 +196,10 @@ pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
 /// A buffer was left out: its library cell has no area.
 pub const SKIP_BUFFER_AREA: Code = Code::note("OPT0030");
 
+/// A buffer was left out of the cost list of the least-area buffering: its width is not a whole
+/// number of placement sites.
+pub const SKIP_BUFFER_SITES: Code = Code::note("OPT0096");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -502,6 +506,16 @@ pub const CODES: &[CodeInfo] = &[
                       names the cell. Severity: note.",
     },
     CodeInfo {
+        code: SKIP_BUFFER_SITES,
+        summary: "buffer left out: its width is not a whole number of sites",
+        explanation: "The least-area buffering of a required-time floor costs a buffer by its \
+                      width in placement sites, an integer. A cell of the buffer list has no \
+                      site, a site of no width, or a width that is not a whole number of its \
+                      site widths, so it has no such cost and is not used by that buffering. \
+                      The message names the cell, its width and the site width in database \
+                      units. Severity: note.",
+    },
+    CodeInfo {
         code: TIMING_ROUND_LIMIT,
         summary: "timing repair stopped at the round limit",
         explanation: "`opt.repair_timing` ran `opt.repair_timing.rounds` rounds and setup violations are left. The message gives the limit and the worst slack, the total negative slack and the violating endpoints left. Raise the knob to let it continue. Severity: warning.",
@@ -703,6 +717,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 91);
+        assert_eq!(CODES.len(), 92);
     }
 }

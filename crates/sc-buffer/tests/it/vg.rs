@@ -13,7 +13,7 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::vg::{Extra, Shape, Solution, Source, Vg};
+use sc_buffer::vg::{Extra, Recover, Shape, Solution, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
@@ -73,6 +73,7 @@ fn buf(id: u32, area: f64, max_cap: f64, max_trans: f64) -> BufferCell {
         out_max_trans: max_trans,
         in_off: Point { x: 0, y: 0 },
         out_off: Point { x: 0, y: 0 },
+        width_sites: 0,
     }
 }
 
@@ -156,6 +157,7 @@ fn two_sinks_by_hand() {
         buffers: &bufs,
         knobs: &k,
         prune_by_cost: true,
+        in_slew_ps: None,
     };
     let out = vg
         .solve(
@@ -395,6 +397,7 @@ fn run(case: &Case, by_cost: bool) -> (Option<f64>, Option<f64>) {
         buffers: &bufs,
         knobs: &k,
         prune_by_cost: by_cost,
+        in_slew_ps: None,
     };
     let got = vg
         .solve(Source::Driver(d), &shape, &case.terms, &Extra::default())
@@ -448,6 +451,7 @@ fn nothing_fits_gives_no_solution() {
         buffers: &bufs,
         knobs: &k,
         prune_by_cost: true,
+        in_slew_ps: None,
     };
     let out = vg
         .solve(
@@ -484,6 +488,7 @@ fn the_work_counter_on_a_size_sweep() {
                 buffers: &bufs,
                 knobs: &k,
                 prune_by_cost: true,
+                in_slew_ps: None,
             };
             let out = vg
                 .solve(
@@ -526,6 +531,7 @@ fn a_buffer_at_the_entry_serves_sinks_on_top_of_the_driver() {
         buffers: &bufs,
         knobs: &k,
         prune_by_cost: true,
+        in_slew_ps: None,
     };
     // The driver takes 2 fF: three sinks need the buffer.
     let s = vg
@@ -653,6 +659,7 @@ fn the_open_capacitance_of_a_child_terminal_has_the_wire_inside_it() {
         buffers: &bufs,
         knobs: &k,
         prune_by_cost: true,
+        in_slew_ps: None,
     };
     let s = vg
         .solve(
@@ -735,6 +742,7 @@ fn every_stage_of_the_program_starts_and_ends_at_buffer_pins() {
             buffers: &bufs,
             knobs: &k,
             prune_by_cost: true,
+            in_slew_ps: None,
         };
         let out = vg.solve(source, &shape, &terms, &Extra::default()).unwrap();
         assert!(out.sol.is_some());
@@ -761,4 +769,721 @@ fn every_stage_of_the_program_starts_and_ends_at_buffer_pins() {
         }
     }
     assert!(entry[0] > 0 && entry[1] > entry[0], "{entry:?}");
+}
+
+/// The cost and full modes on fixed nets, pinned: `opt.buffer` and `opt.buffer_trees` run
+/// these paths, and the recover mode must not change them. The numbers were taken from the
+/// code before the recover mode was added.
+#[test]
+fn the_existing_modes_are_pinned() {
+    let m = Lin {
+        d0: vec![3.0, 1.0],
+        rc: (0.002, 0.001),
+    };
+    let bufs = [
+        buf(0, 2.0, 30.0, f64::INFINITY),
+        buf(1, 3.0, 60.0, f64::INFINITY),
+    ];
+    let lut = Lut::load().unwrap();
+    let mut rows = Vec::new();
+    for full in [true, false] {
+        let k = knobs(full, 500);
+        let terms = [
+            term(0, 9000, 0, 1.0, 0.0),
+            term(1, 6000, 3000, 2.0, 40.0),
+            term(2, 2000, 7000, 1.5, -20.0),
+            term(3, 8000, 8000, 1.0, 10.0),
+        ];
+        let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+        let vg = Vg {
+            model: &m,
+            buffers: &bufs,
+            knobs: &k,
+            prune_by_cost: true,
+            in_slew_ps: None,
+        };
+        let out = vg
+            .solve(
+                Source::Driver(driver(if full { 40.0 } else { 3.0 }, f64::INFINITY)),
+                &shape,
+                &terms,
+                &Extra::default(),
+            )
+            .unwrap();
+        let s = out.sol.unwrap();
+        let list: Vec<String> = bufs_of(&s)
+            .iter()
+            .map(|(p, b)| format!("{},{},{b}", p.x, p.y))
+            .collect();
+        rows.push(format!(
+            "{full} work={} cand={} cost={:?} q={:?} bufs={}",
+            out.work,
+            out.candidates,
+            s.cost,
+            s.q,
+            list.join(";")
+        ));
+    }
+    assert_eq!(
+        rows,
+        [
+            "true work=504 cand=43 cost=53.0 q=-92.44999999999997 bufs=1000,0,1;2000,0,1;3000,0,1;\
+             3000,7000,1;4000,0,1;4000,7000,1;5000,0,1;5000,7000,1;6000,0,1;6000,1000,1;\
+             6000,2500,1;6000,3500,1;6000,4500,1;6000,5500,1;6000,7000,1;6000,7500,0;\
+             6000,8000,0;6500,0,0;7000,0,0",
+            "false work=180 cand=43 cost=2.0 q=-531.55 bufs=0,0,0",
+        ]
+    );
+}
+
+// ---- Recover mode ----
+
+/// A table-like model without wire, with a kink: the delay of a cell is `d0 + s1 * min(load,
+/// knee) + s2 * max(load - knee, 0)`. The slope of the delay over the load is `s1` below the knee
+/// and `s2` above it.
+struct Kink {
+    d0: Vec<f64>,
+    drv: f64,
+    s1: f64,
+    s2: f64,
+    knee: f64,
+    /// The slope that `min_load_slope` reports.
+    report: Option<f64>,
+    /// The unit RC of the wire.
+    rc: (f64, f64),
+}
+
+impl Kink {
+    fn delay(&self, d0: f64, load: f64) -> f64 {
+        d0 + self.s1 * load.min(self.knee) + self.s2 * (load - self.knee).max(0.0)
+    }
+}
+
+impl StageModel for Kink {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        _at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        Ok(StageDetail::uniform(
+            load,
+            self.delay(self.d0[cell.raw() as usize], load),
+            0.5 * load,
+            sinks.len(),
+        ))
+    }
+
+    fn driver_stage_detail(
+        &self,
+        _cell: LibCellId,
+        _out_pin: u16,
+        _driver: u32,
+        _at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        Ok(StageDetail::uniform(
+            load,
+            self.delay(self.drv, load),
+            0.5 * load,
+            sinks.len(),
+        ))
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.rc
+    }
+
+    fn min_load_slope(&self, _cell: LibCellId) -> Option<f64> {
+        self.report
+    }
+}
+
+fn kink() -> Kink {
+    Kink {
+        d0: vec![3.0, 1.0],
+        drv: 0.0,
+        s1: 0.3,
+        s2: 1.0,
+        knee: 2.0,
+        report: Some(0.3),
+        rc: (0.0, 0.0),
+    }
+}
+
+const WIDTHS: [u32; 2] = [2, 3];
+
+fn rec_bufs() -> [BufferCell; 2] {
+    let mut b = [
+        buf(0, 2.0, 3.0, f64::INFINITY),
+        buf(1, 3.0, 5.0, f64::INFINITY),
+    ];
+    for (x, w) in b.iter_mut().zip(WIDTHS) {
+        x.width_sites = w;
+    }
+    b
+}
+
+struct OpenQ {
+    sinks: Vec<StageSink>,
+    fanout: f64,
+    mt: f64,
+    sites: u64,
+    q: f64,
+}
+
+fn closed_q(m: &Kink, b: &BufferCell, w: u32, at: Point, o: &OpenQ) -> Option<OpenQ> {
+    let pins: f64 = o.sinks.iter().map(|s| s.cap_ff).sum();
+    if pins > b.out_max_cap || o.fanout > b.out_max_fanout {
+        return None;
+    }
+    let e = m.estimate(b.cell, at, &o.sinks, 0.0).unwrap();
+    if e.load_ff > b.out_max_cap || e.worst_slew_ps > b.out_max_trans.min(o.mt) {
+        return None;
+    }
+    Some(OpenQ {
+        sinks: vec![StageSink {
+            at,
+            cap_ff: b.in_cap_ff,
+        }],
+        fanout: b.in_fanout,
+        mt: b.in_max_trans,
+        sites: o.sites + u64::from(w),
+        q: o.q - e.delay_ps,
+    })
+}
+
+fn eval_q(
+    m: &Kink,
+    bufs: &[BufferCell],
+    shape: &Shape,
+    terms: &[Term],
+    sl: &[(u32, Point)],
+    assign: &[usize],
+    v: u32,
+) -> Option<OpenQ> {
+    let vi = v as usize;
+    let mut acc: Option<OpenQ> = None;
+    if (1..=shape.n).contains(&vi) {
+        let t = &terms[vi - 1];
+        acc = Some(OpenQ {
+            sinks: vec![StageSink {
+                at: t.at,
+                cap_ff: t.cap_ff,
+            }],
+            fanout: t.fanout,
+            mt: t.max_trans,
+            sites: 0,
+            q: t.q_ps,
+        });
+    }
+    for &c in &shape.children[vi] {
+        let mut o = eval_q(m, bufs, shape, terms, sl, assign, c)?;
+        for (k, (n, at)) in sl.iter().enumerate() {
+            if *n == c && !(shape.is_steiner(c) && *at == shape.nodes[c as usize]) && assign[k] > 0
+            {
+                let b = assign[k] - 1;
+                o = closed_q(m, &bufs[b], WIDTHS[b], *at, &o)?;
+            }
+        }
+        acc = Some(match acc {
+            None => o,
+            Some(mut a) => {
+                a.sinks.extend(o.sinks);
+                a.fanout += o.fanout;
+                a.mt = a.mt.min(o.mt);
+                a.sites += o.sites;
+                a.q = a.q.min(o.q);
+                a
+            }
+        });
+    }
+    let mut o = acc?;
+    if v == 0 || shape.is_steiner(v) {
+        for (k, (n, at)) in sl.iter().enumerate() {
+            if *n == v && *at == shape.nodes[vi] && assign[k] > 0 {
+                let b = assign[k] - 1;
+                o = closed_q(m, &bufs[b], WIDTHS[b], *at, &o)?;
+            }
+        }
+    }
+    Some(o)
+}
+
+/// Every assignment of buffers to slots that meets the limits: (sites, root q).
+fn all_roots(
+    m: &Kink,
+    bufs: &[BufferCell],
+    shape: &Shape,
+    terms: &[Term],
+    step: i64,
+) -> Vec<(u64, f64)> {
+    let sl = slots(shape, step);
+    let nb = bufs.len() + 1;
+    let total = nb.pow(sl.len() as u32);
+    let d = driver(4.0, f64::INFINITY);
+    let mut out = Vec::new();
+    for code in 0..total {
+        let mut c = code;
+        let assign: Vec<usize> = (0..sl.len())
+            .map(|_| {
+                let a = c % nb;
+                c /= nb;
+                a
+            })
+            .collect();
+        let Some(o) = eval_q(m, bufs, shape, terms, &sl, &assign, 0) else {
+            continue;
+        };
+        let e = m
+            .estimate_driver(d.cell, d.out_pin, d.pin, shape.nodes[0], &o.sinks)
+            .unwrap();
+        if e.load_ff <= d.max_cap && e.worst_slew_ps <= d.max_trans.min(o.mt) {
+            out.push((o.sites, o.q - e.delay_ps));
+        }
+    }
+    out
+}
+
+/// The cheapest root at or above the floor, the larger q among equals.
+fn best_at(roots: &[(u64, f64)], floor: f64) -> Option<(u64, f64)> {
+    roots
+        .iter()
+        .copied()
+        .filter(|r| r.1 >= floor)
+        .min_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)))
+}
+
+struct RecCase {
+    case: Case,
+    floor: f64,
+    want: Option<(u64, f64)>,
+}
+
+/// The floors of a net, from its best required time: tight, a little below, well below, and one
+/// that nothing reaches.
+const SLACKS: [f64; 4] = [0.1, 1.0, 6.0, -1.0];
+
+/// The nets of `cases` with random required times and a floor of the best required time minus
+/// 0.1 ps: a few buffers fewer than the fastest tree.
+fn rec_cases() -> Vec<RecCase> {
+    let m = kink();
+    let bufs = rec_bufs();
+    let lut = Lut::load().unwrap();
+    let mut r = Rng(11);
+    let mut out = Vec::new();
+    for mut case in cases() {
+        for t in &mut case.terms {
+            t.q_ps = r.next(40) as f64;
+            t.cap_ff = 1.5;
+        }
+        let k = knobs(false, case.step);
+        let shape = Shape::new(Point { x: 0, y: 0 }, &case.terms, &k, lut);
+        let roots = all_roots(&m, &bufs, &shape, &case.terms, case.step);
+        let qmax = roots.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
+        for slack in SLACKS {
+            let floor = qmax - slack;
+            let want = best_at(&roots, floor);
+            out.push(RecCase {
+                case: Case {
+                    terms: case.terms.clone(),
+                    step: case.step,
+                },
+                floor,
+                want,
+            });
+        }
+    }
+    out
+}
+
+fn solve_rec(
+    m: &Kink,
+    rc: &RecCase,
+    r_min: Option<f64>,
+    quadratic: bool,
+    by_cost: bool,
+) -> (Option<(u64, f64)>, u64) {
+    let bufs = rec_bufs();
+    let k = knobs(false, rc.case.step);
+    let shape = Shape::new(
+        Point { x: 0, y: 0 },
+        &rc.case.terms,
+        &k,
+        Lut::load().unwrap(),
+    );
+    let vg = Vg {
+        model: m,
+        buffers: &bufs,
+        knobs: &k,
+        prune_by_cost: by_cost,
+        in_slew_ps: None,
+    };
+    let out = vg
+        .solve_recover(
+            Source::Driver(driver(4.0, f64::INFINITY)),
+            &shape,
+            &rc.case.terms,
+            &Extra::default(),
+            &Recover {
+                floor: rc.floor,
+                r_min,
+                quadratic,
+                work_cap: None,
+                q_res_ps: 0.0,
+                c_res_ff: 0.0,
+                max_sites: None,
+                product_join: false,
+            },
+        )
+        .unwrap();
+    (out.sol.map(|s| (s.sites, s.q)), out.work)
+}
+
+fn same(a: Option<(u64, f64)>, b: Option<(u64, f64)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.0 == y.0 && (x.1 - y.1).abs() < 1e-9,
+        _ => false,
+    }
+}
+
+#[test]
+fn recover_finds_the_least_cost_at_or_above_the_floor() {
+    let m = kink();
+    let cs = rec_cases();
+    let mut buffered = 0;
+    for (i, c) in cs.iter().enumerate() {
+        let (got, _) = solve_rec(&m, c, None, false, true);
+        assert!(same(got, c.want), "case {i}: {got:?} vs {:?}", c.want);
+        if c.want.is_some_and(|w| w.0 > 0) {
+            buffered += 1;
+        }
+    }
+    assert!(buffered >= 5, "only {buffered} cases need a buffer");
+}
+
+/// The mutation: dominance by capacitance and required time only drops a cheaper solution.
+#[test]
+fn a_dominance_without_the_cost_fails_the_brute_force() {
+    let m = kink();
+    let n = rec_cases()
+        .iter()
+        .filter(|c| !same(solve_rec(&m, c, None, false, false).0, c.want))
+        .count();
+    assert!(n > 0);
+}
+
+#[test]
+fn the_sweep_equals_the_quadratic_keep() {
+    let m = kink();
+    for (i, c) in rec_cases().iter().enumerate() {
+        let sweep = solve_rec(&m, c, None, false, true).0;
+        let quad = solve_rec(&m, c, None, true, true).0;
+        assert!(same(sweep, quad), "case {i}: {sweep:?} vs {quad:?}");
+    }
+}
+
+#[test]
+fn the_preslack_prune_keeps_the_optimum_with_a_nonlinear_table() {
+    let m = kink();
+    let bufs = rec_bufs();
+    let r = Recover::r_min_of(&m, LibCellId::new(0), &bufs);
+    assert_eq!(r, Some(0.3));
+    for (i, c) in rec_cases().iter().enumerate() {
+        let on = solve_rec(&m, c, r, false, true).0;
+        assert!(same(on, c.want), "case {i}: {on:?} vs {:?}", c.want);
+    }
+}
+
+/// The mutation: twice the true bound drops a solution that reaches the floor.
+#[test]
+fn twice_the_slope_bound_fails_the_brute_force() {
+    let m = kink();
+    let n = rec_cases()
+        .iter()
+        .filter(|c| !same(solve_rec(&m, c, Some(0.6), false, true).0, c.want))
+        .count();
+    assert!(n > 0);
+}
+
+#[test]
+fn the_preslack_prune_removes_work() {
+    let m = kink();
+    let (mut off, mut on) = (0, 0);
+    for c in &rec_cases() {
+        off += solve_rec(&m, c, None, false, true).1;
+        on += solve_rec(&m, c, Some(0.3), false, true).1;
+    }
+    assert!(on < off, "{on} vs {off}");
+}
+
+#[test]
+fn a_model_with_wire_turns_the_prune_off() {
+    let m = Lin {
+        d0: vec![1.0],
+        rc: (0.002, 0.001),
+    };
+    // The default of the trait: no slope.
+    assert_eq!(m.min_load_slope(LibCellId::new(0)), None);
+    assert_eq!(
+        Recover::r_min_of(&m, LibCellId::new(0), &[buf(0, 2.0, 5.0, 100.0)]),
+        None
+    );
+    // A model that gives a slope but has a wire: no bound either.
+    let mut k = kink();
+    assert_eq!(
+        Recover::r_min_of(&k, LibCellId::new(0), &rec_bufs()),
+        Some(0.3)
+    );
+    k.rc = (0.002, 0.001);
+    assert_eq!(Recover::r_min_of(&k, LibCellId::new(0), &rec_bufs()), None);
+}
+
+#[test]
+fn a_negative_slope_turns_the_prune_off() {
+    let mut m = kink();
+    m.report = Some(-0.1);
+    assert_eq!(Recover::r_min_of(&m, LibCellId::new(0), &rec_bufs()), None);
+    m.report = Some(0.0);
+    assert_eq!(
+        Recover::r_min_of(&m, LibCellId::new(0), &rec_bufs()),
+        Some(0.0)
+    );
+}
+
+/// Larger nets with a wire and three buffers: the sweep and the quadratic comparison give the
+/// same least cost and required time at the root, at several floors.
+#[test]
+fn the_sweep_equals_the_quadratic_keep_on_large_nets_with_wire() {
+    let m = Lin {
+        d0: vec![3.0, 1.0, 2.0],
+        rc: (0.002, 0.001),
+    };
+    let bufs = [
+        buf(0, 2.0, 12.0, f64::INFINITY),
+        buf(1, 3.0, 24.0, f64::INFINITY),
+        buf(2, 4.0, 20.0, 40.0),
+    ];
+    let widths = [2_u32, 3, 4];
+    let mut bufs = bufs;
+    for (b, w) in bufs.iter_mut().zip(widths) {
+        b.width_sites = w;
+    }
+    let lut = Lut::load().unwrap();
+    let mut r = Rng(5);
+    let mut compared = 0;
+    for _ in 0..12 {
+        let n = 8 + r.next(4) as u32;
+        let terms: Vec<Term> = (0..n)
+            .map(|i| {
+                term(
+                    i,
+                    r.next(12_000) as i32,
+                    r.next(12_000) as i32,
+                    1.0 + r.next(3) as f64,
+                    r.next(60) as f64,
+                )
+            })
+            .collect();
+        let k = knobs(true, 2000);
+        let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+        let vg = Vg {
+            model: &m,
+            buffers: &bufs,
+            knobs: &k,
+            prune_by_cost: true,
+            in_slew_ps: None,
+        };
+        let src = Source::Driver(driver(30.0, f64::INFINITY));
+        let Some(best) = vg
+            .solve(src, &shape, &terms, &Extra::default())
+            .unwrap()
+            .sol
+        else {
+            continue;
+        };
+        for slack in [0.0, 5.0, 20.0, 80.0] {
+            let go = |quadratic| {
+                vg.solve_recover(
+                    src,
+                    &shape,
+                    &terms,
+                    &Extra::default(),
+                    &Recover {
+                        floor: best.q - slack,
+                        r_min: None,
+                        quadratic,
+                        work_cap: None,
+                        q_res_ps: 0.0,
+                        c_res_ff: 0.0,
+                        max_sites: None,
+                        product_join: false,
+                    },
+                )
+                .unwrap()
+                .sol
+                .map(|s| (s.sites, s.q))
+            };
+            let (a, b) = (go(false), go(true));
+            assert!(same(a, b), "slack {slack}: {a:?} vs {b:?}");
+            compared += 1;
+        }
+    }
+    assert!(compared >= 24);
+}
+
+/// A net with no limit that a pin capacitance or a fanout can reach, so the join of recover mode
+/// takes the frontier merge: the same least cost and required time as the product of the two
+/// sets, with less work.
+#[test]
+fn a_frontier_join_equals_the_full_product_on_random_sets() {
+    let m = Lin {
+        d0: vec![3.0, 1.0, 2.0],
+        rc: (0.002, 0.001),
+    };
+    let mut bufs = [
+        buf(0, 2.0, 1.0e6, f64::INFINITY),
+        buf(1, 3.0, 1.0e6, f64::INFINITY),
+        buf(2, 4.0, 1.0e6, f64::INFINITY),
+    ];
+    for (b, w) in bufs.iter_mut().zip([2_u32, 3, 4]) {
+        b.width_sites = w;
+    }
+    let lut = Lut::load().unwrap();
+    let mut r = Rng(20_251_121);
+    let (mut compared, mut less_work) = (0, 0);
+    for _ in 0..16 {
+        let n = 6 + r.next(5) as u32;
+        let terms: Vec<Term> = (0..n)
+            .map(|i| {
+                term(
+                    i,
+                    r.next(12_000) as i32,
+                    r.next(12_000) as i32,
+                    1.0 + r.next(3) as f64,
+                    r.next(60) as f64,
+                )
+            })
+            .collect();
+        let k = knobs(true, 2000);
+        let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+        let vg = Vg {
+            model: &m,
+            buffers: &bufs,
+            knobs: &k,
+            prune_by_cost: true,
+            in_slew_ps: None,
+        };
+        let src = Source::Driver(driver(1.0e6, f64::INFINITY));
+        let Some(best) = vg
+            .solve(src, &shape, &terms, &Extra::default())
+            .unwrap()
+            .sol
+        else {
+            continue;
+        };
+        for slack in [0.0, 5.0, 20.0, 80.0] {
+            let go = |product_join| {
+                let o = vg
+                    .solve_recover(
+                        src,
+                        &shape,
+                        &terms,
+                        &Extra::default(),
+                        &Recover {
+                            floor: best.q - slack,
+                            r_min: None,
+                            quadratic: false,
+                            work_cap: None,
+                            q_res_ps: 0.0,
+                            c_res_ff: 0.0,
+                            max_sites: None,
+                            product_join,
+                        },
+                    )
+                    .unwrap();
+                (o.sol.map(|s| (s.sites, s.q)), o.work)
+            };
+            let ((a, wa), (b, wb)) = (go(false), go(true));
+            assert!(same(a, b), "slack {slack}: {a:?} vs {b:?}");
+            assert!(wa <= wb, "the frontier does more work: {wa} vs {wb}");
+            less_work += usize::from(wa < wb);
+            compared += 1;
+        }
+    }
+    assert!(compared >= 32);
+    // The frontier merge is in use: it saves work on most nets.
+    assert!(less_work * 2 >= compared, "{less_work} of {compared}");
+}
+
+/// A run past its work cap gives up with no solution (the caller then keeps the timing tree or
+/// the old one); with no cap the same run finds one.
+#[test]
+fn a_run_past_its_work_cap_gives_no_solution() {
+    let m = Lin {
+        d0: vec![3.0, 1.0, 2.0],
+        rc: (0.002, 0.001),
+    };
+    let mut bufs = [
+        buf(0, 2.0, 1.0e6, f64::INFINITY),
+        buf(1, 3.0, 1.0e6, f64::INFINITY),
+    ];
+    for (b, w) in bufs.iter_mut().zip([2_u32, 3]) {
+        b.width_sites = w;
+    }
+    let terms: Vec<Term> = (0..8)
+        .map(|i| {
+            term(
+                i,
+                (i as i32) * 1500,
+                ((i as i32) * 700) % 5000,
+                2.0,
+                10.0 * f64::from(i),
+            )
+        })
+        .collect();
+    let k = knobs(true, 2000);
+    let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, Lut::load().unwrap());
+    let vg = Vg {
+        model: &m,
+        buffers: &bufs,
+        knobs: &k,
+        prune_by_cost: true,
+        in_slew_ps: None,
+    };
+    let src = Source::Driver(driver(1.0e6, f64::INFINITY));
+    let best = vg
+        .solve(src, &shape, &terms, &Extra::default())
+        .unwrap()
+        .sol
+        .unwrap();
+    let go = |cap| {
+        vg.solve_recover(
+            src,
+            &shape,
+            &terms,
+            &Extra::default(),
+            &Recover {
+                floor: best.q - 30.0,
+                r_min: None,
+                quadratic: false,
+                work_cap: cap,
+                q_res_ps: 0.0,
+                c_res_ff: 0.0,
+                max_sites: None,
+                product_join: false,
+            },
+        )
+        .unwrap()
+    };
+    let free = go(None);
+    assert!(free.sol.is_some() && free.work > 10);
+    let capped = go(Some(5));
+    assert!(capped.sol.is_none(), "{:?}", capped.work);
+    assert!(capped.work > 5);
+    assert!(capped.work < free.work, "the run stops at the cap");
 }

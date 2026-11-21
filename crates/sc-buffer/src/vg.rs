@@ -32,13 +32,53 @@
 //! among the solutions that meet the limits (ties: the larger required time); with
 //! [`BuildKnobs::full`] the largest required time at the driver (ties: the lower area).
 //!
-//! Work: at every candidate each solution is tried with each buffer, and at every join the pairs
-//! of solutions are merged, so the work grows with the candidates times the solutions kept
-//! at each, and with the product of the sets at a join. [`Out::work`] counts them. Memory: the solutions of one node and the
-//! decision arena of the net, by candidates and solutions of the net only.
+//! Recover mode ([`Vg::solve_recover`], after \[@lillis96\] and the minimum-cost buffering of
+//! \[@shi04\]): the least cost among the solutions whose required time at the driver input is at
+//! least a floor. The cost is an integer, the width of the buffers in placement sites (`BufferCell::width_sites`), so the
+//! comparison is exact. A solution carries three numbers that decide what it can become:
+//! open capacitance, required time and cost. It is dropped when another is no worse in all of
+//! open capacitance, pin capacitance, fanout, transition limit, required time and cost. The
+//! quadratic comparison of the other modes is replaced by sort and sweep: the solutions are
+//! grouped by (fanout, transition limit), sorted by (cost, capacitance, required time down,
+//! index), and swept with a staircase over the capacitance that holds the largest required time
+//! seen at or below each capacitance. A solution is dropped when the staircase holds a required
+//! time at least as large at a capacitance no larger, with no larger pin capacitance; when the
+//! entry has larger pin capacitance the solution stays, so the sweep never drops a solution
+//! that is not dominated, and keeps some that are.
+//!
+//! Optionally the preslack prune of \[@alpert07; @shi03\] drops a solution whose required time
+//! minus `r_min` times its open capacitance is below the floor, where `r_min` is a lower bound of
+//! the slope of any stage delay over its load ([`StageModel::min_load_slope`]); a model with a
+//! wire gives none and the prune is off.
+//!
+//! Bound of the recover mode. The cost of a solution is at most `C_max` = (candidates of the net)
+//! times (the largest buffer width in sites), so there are at most `C_max + 1` cost values; with
+//! `Recover::max_sites` (the width of a tree known to meet the floor) a partial solution above
+//! that width is dropped, since the cost only grows going up the tree. After the sweep a node
+//! keeps, per class and cost value, one solution for each step of the capacitance staircase, a
+//! step being a distinct open capacitance: at most `C_max + 1` times the distinct capacitances
+//! per class, plus the solutions kept only because the staircase entry had a larger pin
+//! capacitance, which have no bound here. Two cuts make the sets small. The first is exact:
+//! when the sums of the pin capacitance and of the fanout over every terminal of the net cannot
+//! reach the largest limit of any stage, neither decides anything and neither is compared. The
+//! second is a resolution (`Recover::q_res_ps`, `c_res_ff`; a tolerance prune of the kind of the
+//! approximations of \[@li05\], with values of our own): a solution within that much of a
+//! kept one of no larger cost and capacitance is dropped; the final tree is judged again by the
+//! exact model of a tree, so the resolution costs at most a part of the relaxation. So there is
+//! no closed bound; the work is measured, and a run past `Recover::work_cap` gives up with no
+//! solution (the work is a count, so the answer does not depend on the host).
+//!
+//! The work of a net is what [`Out::work`] counts: at a candidate the kept solutions times the
+//! buffers (stage estimates); at a join, when the pins and the fanout are not compared and every
+//! solution has one transition limit, the frontier merge (the solutions of both sets times the
+//! frontier of (capacitance, width) of the other side, not their product), else the product of
+//! the two child sets; the sweep adds O(n log n) per node with n the solutions before the prune.
+//! Memory: the solutions of one node and the decision arena of the net, by the candidates and
+//! solutions of the net only.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_core::id::LibCellId;
 use sc_steiner::{Lut, steiner};
 
 use crate::stage::{BufferCell, BuildKnobs, DriverIn, StageEst, StageModel, StageSink, Term};
@@ -124,6 +164,8 @@ pub struct Solution {
     pub cost: f64,
     /// The required time at the driver input in ps.
     pub q: f64,
+    /// The width of the buffers in placement sites (recover mode; 0 in the other modes).
+    pub sites: u64,
 }
 
 impl Solution {
@@ -297,6 +339,8 @@ struct Sol {
     /// Required time in ps at this place.
     q: f64,
     cost: f64,
+    /// The width of the buffers in sites (recover mode).
+    sites: u64,
     /// Pin capacitance of the open sinks.
     pins: f64,
     fanout: f64,
@@ -313,6 +357,8 @@ pub enum Dominance {
     /// Cost: the limits do not depend on the required time, so the least cost needs only the
     /// cost; equal ones keep the larger required time.
     CapCost,
+    /// Required time and cost (the cost in sites): recover mode.
+    Recover,
 }
 
 /// The numbers of a solution that decide what it can still become.
@@ -327,11 +373,12 @@ struct Key {
 }
 
 impl Key {
-    fn of(s: &Sol) -> Self {
+    /// The key of `s`; in recover mode (`sites`) the cost is the width in sites.
+    fn of(s: &Sol, sites: bool) -> Self {
         Key {
             c: s.c,
             q: s.q,
-            cost: s.cost,
+            cost: if sites { sites_f(s.sites) } else { s.cost },
             pins: s.pins,
             fanout: s.fanout,
             mt: s.mt,
@@ -349,6 +396,7 @@ impl Key {
             && match dom {
                 Dominance::CapRequired => self.q >= k.q,
                 Dominance::CapCost => self.cost <= k.cost,
+                Dominance::Recover => self.q >= k.q && self.cost <= k.cost,
             }
     }
 }
@@ -371,6 +419,82 @@ fn keep(keys: &[Key], dom: Dominance) -> Vec<usize> {
             kept.push(i);
         }
     }
+    kept
+}
+
+/// A staircase key: a capacitance ordered by `total_cmp`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cap(f64);
+impl Eq for Cap {}
+impl PartialOrd for Cap {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Cap {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// The indices, in ascending order, of the solutions that the sweep of recover mode keeps: sort
+/// and sweep in place of the quadratic [`keep`]. Within a class (equal fanout and transition
+/// limit) the solutions are sorted by (cost, capacitance, required time down, index) and a
+/// staircase over the capacitance holds, for the capacitances of the entries kept so far, the
+/// largest required time and the pin capacitance of that entry. A solution is dropped when the
+/// last entry at or below its capacitance has a required time no smaller and a pin capacitance
+/// no larger; it never drops a solution that [`keep`] with [`Dominance::Recover`] keeps, except
+/// in favour of one that dominates it. Cost: O(n log n) for n solutions.
+fn sweep(keys: &[Key], q_res: f64, c_res: f64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&keys[a], &keys[b]);
+        x.fanout
+            .total_cmp(&y.fanout)
+            .then(y.mt.total_cmp(&x.mt))
+            .then(x.cost.total_cmp(&y.cost))
+            .then(x.c.total_cmp(&y.c))
+            .then(y.q.total_cmp(&x.q))
+            .then(a.cmp(&b))
+    });
+    let mut kept: Vec<usize> = Vec::new();
+    // The staircase: capacitance to (required time, pin capacitance); the required time grows
+    // with the capacitance.
+    let mut stairs: std::collections::BTreeMap<Cap, (f64, f64)> = std::collections::BTreeMap::new();
+    let mut class: Option<(f64, f64)> = None;
+    for i in order {
+        let k = &keys[i];
+        if class.is_none_or(|(f, m)| f.total_cmp(&k.fanout).is_ne() || m.total_cmp(&k.mt).is_ne()) {
+            class = Some((k.fanout, k.mt));
+            stairs.clear();
+        }
+        let hit = stairs
+            .range(..=Cap(k.c + c_res))
+            .next_back()
+            .map(|(_, v)| *v);
+        if let Some((q, pins)) = hit
+            && q + q_res >= k.q
+            && pins <= k.pins
+        {
+            continue;
+        }
+        kept.push(i);
+        if hit.is_none_or(|(q, _)| q < k.q) {
+            // Entries above this capacitance that it beats in required time are dropped from
+            // the staircase (their pin capacitance may be smaller: a later solution they would
+            // have dropped is kept, which is safe).
+            let above: Vec<Cap> = stairs
+                .range(Cap(k.c)..)
+                .take_while(|(_, v)| v.0 <= k.q)
+                .map(|(c, _)| *c)
+                .collect();
+            for c in above {
+                stairs.remove(&c);
+            }
+            stairs.insert(Cap(k.c), (k.q, k.pins));
+        }
+    }
+    kept.sort_unstable();
     kept
 }
 
@@ -441,6 +565,11 @@ pub fn critical_len(
     Ok(weakest)
 }
 
+#[allow(clippy::cast_precision_loss, reason = "site counts are far below 2^53")]
+fn sites_f(n: u64) -> f64 {
+    n as f64
+}
+
 /// The dynamic program.
 pub struct Vg<'a> {
     /// The stage model.
@@ -452,9 +581,71 @@ pub struct Vg<'a> {
     /// `false` is a wrong prune (by required time where the cost is the objective), for the
     /// tests of the tests.
     pub prune_by_cost: bool,
+    /// The input slew in ps at which the stage of a buffer is timed. `None`: the transition
+    /// limit of its input pin ([`Vg::in_slew`]), the assumption of the cluster builder. A caller
+    /// that wants the delay of a buffer at the slew a real stage gives it (the timing pass of
+    /// `opt.rebuffer`: the target slew of the buffer list) sets it.
+    pub in_slew_ps: Option<f64>,
+}
+
+/// The recover mode: the least cost, in placement sites, among the solutions whose required
+/// time at the driver input is at least `floor`.
+#[derive(Clone, Copy, Debug)]
+pub struct Recover {
+    /// The floor on the required time at the driver input in ps, in the frame of the terminals.
+    pub floor: f64,
+    /// The lower bound of the slope of a stage delay over its load for the preslack prune
+    /// ([`Recover::r_min_of`]); `None` switches the prune off.
+    pub r_min: Option<f64>,
+    /// The quadratic comparison in place of the sweep, the reference of the tests.
+    pub quadratic: bool,
+    /// The most work units of the run: past it the run gives up and returns no solution (the
+    /// work is a count, so the answer does not depend on the speed of the host). `None` is no
+    /// cap.
+    pub work_cap: Option<u64>,
+    /// The resolution of the required time in ps: a solution whose required time is at most
+    /// this much above that of a kept one of no larger cost and capacitance is dropped. 0 is
+    /// the exact comparison.
+    pub q_res_ps: f64,
+    /// The resolution of the open capacitance in fF, as `q_res_ps`.
+    pub c_res_ff: f64,
+    /// A width in sites that a solution is known to reach at the floor (the width of a tree
+    /// that meets it): the cost only grows going up the tree, so a partial solution above it
+    /// cannot lead to a better answer and is dropped. `None` is no bound.
+    pub max_sites: Option<u64>,
+    /// The product of the two sets at a join in place of the frontier merge, the reference of the
+    /// tests (the answer is the same, the work larger).
+    pub product_join: bool,
+}
+
+impl Recover {
+    /// The `r_min` of the buffers and the driver cell: the smallest
+    /// [`StageModel::min_load_slope`] of them. `None` when the model has a wire, or a cell has
+    /// no slope or a negative one.
+    #[must_use]
+    pub fn r_min_of(
+        model: &dyn StageModel,
+        driver: LibCellId,
+        buffers: &[BufferCell],
+    ) -> Option<f64> {
+        // A model with a wire has stage delays that are no plain lookup of the pin load.
+        if model.wire_rc() != (0.0, 0.0) {
+            return None;
+        }
+        let mut r = f64::INFINITY;
+        for c in std::iter::once(driver).chain(buffers.iter().map(|b| b.cell)) {
+            let s = model.min_load_slope(c)?;
+            if s.is_nan() || s < 0.0 {
+                return None;
+            }
+            r = r.min(s);
+        }
+        r.is_finite().then_some(r)
+    }
 }
 
 struct Run {
+    rec: Option<Recover>,
     arena: Vec<Node>,
     work: u64,
     candidates: u64,
@@ -463,6 +654,28 @@ struct Run {
     /// The largest pin capacitance and fanout of any stage the net may have.
     cap_bound: f64,
     fo_bound: f64,
+    /// Whether the pin capacitance and the fanout of a solution can reach a limit at all: the
+    /// sums over every terminal of the net against the largest limit of any stage. When they
+    /// cannot, no stage of this net ever breaks the limit on them, so they decide nothing and
+    /// are left out of the dominance comparison (an exact reduction, not a heuristic).
+    track_pins: bool,
+    track_fo: bool,
+}
+
+/// Whether a recover run is past its work cap.
+fn over_cap(run: &Run) -> bool {
+    run.rec
+        .and_then(|r| r.work_cap)
+        .is_some_and(|cap| run.work > cap)
+}
+
+/// The result of a run that gave up at its work cap.
+fn given_up(run: &Run) -> Out {
+    Out {
+        sol: None,
+        work: run.work,
+        candidates: run.candidates,
+    }
 }
 
 impl Vg<'_> {
@@ -488,6 +701,11 @@ impl Vg<'_> {
         }
     }
 
+    /// The input slew of the stage of buffer `b`: [`Vg::in_slew_ps`] or the limit of its pin.
+    fn slew_of(&self, b: &BufferCell) -> f64 {
+        self.in_slew_ps.unwrap_or_else(|| Self::in_slew(b))
+    }
+
     /// The estimate of the stage of buffer `b` at `at` over the open part of `s`, `None` when
     /// it breaks a limit.
     fn buffer_stage(
@@ -506,7 +724,7 @@ impl Vg<'_> {
         run.work += 1;
         let est = self
             .model
-            .estimate(b.cell, b.out_at(at), &s.open, Self::in_slew(b))?;
+            .estimate(b.cell, b.out_at(at), &s.open, self.slew_of(b))?;
         Ok((est.load_ff <= k.share * b.out_max_cap
             && est.worst_slew_ps <= k.share * b.out_max_trans.min(s.mt))
         .then_some(est))
@@ -538,10 +756,12 @@ impl Vg<'_> {
                 });
                 let trace = u32::try_from(run.arena.len() - 1).unwrap_or(NONE);
                 let cost = all[i].cost + b.area_um2;
+                let sites = all[i].sites + run.rec.map_or(0, |_| u64::from(b.width_sites));
                 all.push(Sol {
                     c: b.in_cap_ff,
                     q,
                     cost,
+                    sites,
                     pins: b.in_cap_ff,
                     fanout: b.in_fanout,
                     mt: b.in_max_trans,
@@ -553,10 +773,53 @@ impl Vg<'_> {
                 });
             }
         }
-        let keys: Vec<Key> = all.iter().map(Key::of).collect();
-        let kept = keep(&keys, self.dominance());
+        let keys: Vec<Key> = all.iter().map(|s| Key::of(s, run.rec.is_some())).collect();
+        let kept = self.prune(&keys, run);
         let mut slots: Vec<Option<Sol>> = all.into_iter().map(Some).collect();
         Ok(kept.into_iter().filter_map(|i| slots[i].take()).collect())
+    }
+
+    /// The indices of the solutions to keep: the quadratic comparison of the mode, or in recover
+    /// mode the preslack prune, then the sweep (the quadratic comparison when asked for, and by
+    /// required time alone for the wrong prune of the tests).
+    fn prune(&self, keys: &[Key], run: &Run) -> Vec<usize> {
+        let slim: Vec<Key>;
+        let keys = if run.track_pins && run.track_fo {
+            keys
+        } else {
+            slim = keys
+                .iter()
+                .map(|k| Key {
+                    pins: if run.track_pins { k.pins } else { 0.0 },
+                    fanout: if run.track_fo { k.fanout } else { 0.0 },
+                    ..*k
+                })
+                .collect();
+            &slim
+        };
+        let Some(rec) = run.rec else {
+            return keep(keys, self.dominance());
+        };
+        let alive: Vec<usize> = (0..keys.len())
+            .filter(|&i| {
+                // Stage delays and wire delays are not negative, so the required time at the
+                // driver input is at most the required time here: below the floor is dead.
+                keys[i].q >= rec.floor
+                    && rec.max_sites.is_none_or(|m| keys[i].cost <= sites_f(m))
+                    && rec
+                        .r_min
+                        .is_none_or(|r| keys[i].q - r * keys[i].c >= rec.floor)
+            })
+            .collect();
+        let sub: Vec<Key> = alive.iter().map(|&i| keys[i]).collect();
+        let kept = if !self.prune_by_cost {
+            keep(&sub, Dominance::CapRequired)
+        } else if rec.quadratic {
+            keep(&sub, Dominance::Recover)
+        } else {
+            sweep(&sub, rec.q_res_ps, rec.c_res_ff)
+        };
+        kept.into_iter().map(|j| alive[j]).collect()
     }
 
     /// Moves every solution `d` database units up a wire.
@@ -575,30 +838,113 @@ impl Vg<'_> {
         }
     }
 
-    /// The solutions of the join of `a` and `b`.
-    fn join(&self, a: &[Sol], b: &[Sol], run: &mut Run) -> Vec<Sol> {
-        let mut keys = Vec::with_capacity(a.len() * b.len());
-        let mut pairs = Vec::with_capacity(a.len() * b.len());
-        for (i, x) in a.iter().enumerate() {
-            for (j, y) in b.iter().enumerate() {
+    /// Whether the join of recover mode can use the frontier merge ([`Vg::frontier_pairs`]):
+    /// the pin capacitance and the fanout cannot reach a limit on this net and every solution
+    /// of both sides has the same transition limit, so a pair is compared by open capacitance,
+    /// required time and cost alone.
+    fn frontier_join_ok(&self, a: &[Sol], b: &[Sol], run: &Run) -> bool {
+        if run.rec.is_none_or(|r| r.product_join)
+            || run.track_pins
+            || run.track_fo
+            || !self.prune_by_cost
+        {
+            return false;
+        }
+        let Some(m) = a.first().map(|s| s.mt) else {
+            return false;
+        };
+        a.iter().chain(b).all(|s| s.mt.total_cmp(&m).is_eq())
+    }
+
+    /// The candidates of a join in recover mode, without the product of the two sets. The
+    /// required time of a pair is the smaller of the two, so with the solutions of both sides
+    /// taken in order of falling required time, a solution `x` is paired only with the
+    /// solutions of the other side already seen (a required time no smaller than its own),
+    /// and of those only with the ones no other of them beats in both open capacitance and
+    /// cost: any other pair is dominated by the pair with such a one (same required time,
+    /// no larger capacitance and cost). The frontier of (capacitance, cost) is kept sorted, so
+    /// the work is the solutions of both sets times the frontier, not their product.
+    fn frontier_pairs(a: &[Sol], b: &[Sol], run: &mut Run) -> (Vec<Key>, Vec<(usize, usize)>) {
+        // (required time, side, index) by falling required time, ties by side and index.
+        let mut order: Vec<(f64, bool, usize)> = a
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.q, false, i))
+            .chain(b.iter().enumerate().map(|(i, s)| (s.q, true, i)))
+            .collect();
+        order.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+        // Per side the frontier: indices by rising capacitance, falling width.
+        let mut fr: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        let mut keys = Vec::new();
+        let mut pairs = Vec::new();
+        for (_, side, i) in order {
+            if over_cap(run) {
+                break;
+            }
+            let (own, other) = if side { (b, a) } else { (a, b) };
+            let x = &own[i];
+            for &j in &fr[usize::from(!side)] {
                 run.work += 1;
-                let pins = x.pins + y.pins;
-                let fanout = x.fanout + y.fanout;
-                if pins > run.cap_bound || fanout > run.fo_bound {
-                    continue;
-                }
+                let y = &other[j];
                 keys.push(Key {
                     c: x.c + y.c,
-                    q: x.q.min(y.q),
-                    cost: x.cost + y.cost,
-                    pins,
-                    fanout,
-                    mt: x.mt.min(y.mt),
+                    q: x.q,
+                    cost: sites_f(x.sites + y.sites),
+                    pins: x.pins + y.pins,
+                    fanout: x.fanout + y.fanout,
+                    mt: x.mt,
                 });
-                pairs.push((i, j));
+                pairs.push(if side { (j, i) } else { (i, j) });
+            }
+            let f = &mut fr[usize::from(side)];
+            let beaten = f
+                .iter()
+                .any(|&k| own[k].c <= x.c && own[k].sites <= x.sites);
+            if !beaten {
+                f.retain(|&k| !(x.c <= own[k].c && x.sites <= own[k].sites));
+                let at = f.partition_point(|&k| own[k].c < x.c);
+                f.insert(at, i);
             }
         }
-        let kept = keep(&keys, self.dominance());
+        (keys, pairs)
+    }
+
+    /// The solutions of the join of `a` and `b`.
+    fn join(&self, a: &[Sol], b: &[Sol], run: &mut Run) -> Vec<Sol> {
+        let (keys, pairs) = if self.frontier_join_ok(a, b, run) {
+            Self::frontier_pairs(a, b, run)
+        } else {
+            let mut keys = Vec::with_capacity(a.len() * b.len());
+            let mut pairs = Vec::with_capacity(a.len() * b.len());
+            for (i, x) in a.iter().enumerate() {
+                if over_cap(run) {
+                    break;
+                }
+                for (j, y) in b.iter().enumerate() {
+                    run.work += 1;
+                    let pins = x.pins + y.pins;
+                    let fanout = x.fanout + y.fanout;
+                    if pins > run.cap_bound || fanout > run.fo_bound {
+                        continue;
+                    }
+                    keys.push(Key {
+                        c: x.c + y.c,
+                        q: x.q.min(y.q),
+                        cost: if run.rec.is_some() {
+                            sites_f(x.sites + y.sites)
+                        } else {
+                            x.cost + y.cost
+                        },
+                        pins,
+                        fanout,
+                        mt: x.mt.min(y.mt),
+                    });
+                    pairs.push((i, j));
+                }
+            }
+            (keys, pairs)
+        };
+        let kept = self.prune(&keys, run);
         kept.into_iter()
             .map(|k| {
                 let (x, y) = (&a[pairs[k].0], &b[pairs[k].1]);
@@ -608,7 +954,8 @@ impl Vg<'_> {
                 Sol {
                     c: keys[k].c,
                     q: keys[k].q,
-                    cost: keys[k].cost,
+                    cost: x.cost + y.cost,
+                    sites: x.sites + y.sites,
                     pins: x.pins + y.pins,
                     fanout: x.fanout + y.fanout,
                     mt: x.mt.min(y.mt),
@@ -650,7 +997,7 @@ impl Vg<'_> {
                 };
                 let est = self
                     .model
-                    .estimate(b.cell, b.out_at(entry), &open, Self::in_slew(b))?;
+                    .estimate(b.cell, b.out_at(entry), &open, self.slew_of(b))?;
                 let ok = est.load_ff <= (k.share * b.out_max_cap).min(b.in_cap_ff * k.gain)
                     && fanout <= k.share * b.out_max_fanout.min(k.max_fanout)
                     && est.worst_slew_ps <= k.share * b.out_max_trans.min(mt);
@@ -667,14 +1014,26 @@ impl Vg<'_> {
         entry: Point,
         root: &[Sol],
         extra: &Extra,
+        rec: Option<&Recover>,
     ) -> Result<Option<(usize, f64)>, Diagnostic> {
         let mut best: Option<(usize, f64)> = None;
         for (i, s) in root.iter().enumerate() {
             let Some(q) = self.root_stage(source, entry, s, extra)? else {
                 continue;
             };
+            if rec.is_some_and(|r| q < r.floor) {
+                continue;
+            }
             let better = match best {
                 None => true,
+                // Recover mode: the least cost in sites, then the larger required time, then
+                // the lower arena index.
+                Some((j, bq)) if rec.is_some() => root[j]
+                    .sites
+                    .cmp(&s.sites)
+                    .then(q.total_cmp(&bq))
+                    .then(s.trace.cmp(&root[j].trace).reverse())
+                    .is_gt(),
                 Some((j, bq)) => {
                     let ord = if self.knobs.full {
                         q.total_cmp(&bq).then(root[j].cost.total_cmp(&s.cost))
@@ -702,6 +1061,36 @@ impl Vg<'_> {
         terms: &[Term],
         extra: &Extra,
     ) -> Result<Out, Diagnostic> {
+        self.run(source, shape, terms, extra, None)
+    }
+
+    /// Solves the net in recover mode: the least cost in sites among the solutions with a
+    /// required time at the driver input of at least `rec.floor`, ties to the larger required
+    /// time, then the lower arena index. The terminals' `q_ps` count whatever `knobs.full` is.
+    /// `Out::sol` is `None` when no solution reaches the floor within the limits.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn solve_recover(
+        &self,
+        source: Source,
+        shape: &Shape,
+        terms: &[Term],
+        extra: &Extra,
+        rec: &Recover,
+    ) -> Result<Out, Diagnostic> {
+        self.run(source, shape, terms, extra, Some(*rec))
+    }
+
+    #[allow(clippy::too_many_lines, reason = "the steps of one run in order")]
+    fn run(
+        &self,
+        source: Source,
+        shape: &Shape,
+        terms: &[Term],
+        extra: &Extra,
+        rec: Option<Recover>,
+    ) -> Result<Out, Diagnostic> {
         let (rw, cw) = self.model.wire_rc();
         let k = self.knobs;
         let mut cap_bound = self
@@ -719,6 +1108,7 @@ impl Vg<'_> {
             fo_bound = fo_bound.max(k.share * d.max_fanout.min(k.max_fanout));
         }
         let mut run = Run {
+            rec,
             arena: Vec::new(),
             work: 0,
             candidates: 0,
@@ -726,6 +1116,10 @@ impl Vg<'_> {
             cw,
             cap_bound,
             fo_bound,
+            track_pins: terms.iter().map(|t| t.cap_ff).sum::<f64>()
+                + extra.sinks.iter().map(|x| x.cap_ff).sum::<f64>()
+                > cap_bound,
+            track_fo: terms.iter().map(|t| t.fanout).sum::<f64>() + extra.fanout > fo_bound,
         };
         let mut sets: Vec<Option<Vec<Sol>>> = vec![None; shape.nodes.len()];
         for &v in &shape.post {
@@ -738,8 +1132,9 @@ impl Vg<'_> {
                     .push(Node::Leaf(u32::try_from(vi - 1).unwrap_or(NONE)));
                 acc = Some(vec![Sol {
                     c: t.cap_ff,
-                    q: if k.full { t.q_ps } else { 0.0 },
+                    q: if k.full || rec.is_some() { t.q_ps } else { 0.0 },
                     cost: 0.0,
+                    sites: 0,
                     pins: t.cap_ff,
                     fanout: t.fanout,
                     mt: t.max_trans,
@@ -764,12 +1159,18 @@ impl Vg<'_> {
                     Self::wire(&mut s, t - at, &run);
                     at = t;
                     s = self.with_buffers(s, pt, &mut run)?;
+                    if over_cap(&run) {
+                        return Ok(given_up(&run));
+                    }
                 }
                 Self::wire(&mut s, total - at, &run);
                 acc = Some(match acc {
                     None => s,
                     Some(a) => self.join(&a, &s, &mut run),
                 });
+                if over_cap(&run) {
+                    return Ok(given_up(&run));
+                }
             }
             // A buffer may sit on a Steiner point and at the entry (behind the driver).
             if (vi == 0 || shape.is_steiner(v))
@@ -781,10 +1182,11 @@ impl Vg<'_> {
         }
         let root = sets[0].take().unwrap_or_default();
         let sol = self
-            .best_root(source, shape.nodes[0], &root, extra)?
+            .best_root(source, shape.nodes[0], &root, extra, rec.as_ref())?
             .map(|(i, q)| Solution {
                 root: root[i].trace,
                 cost: root[i].cost,
+                sites: root[i].sites,
                 q,
                 arena: std::mem::take(&mut run.arena),
             });

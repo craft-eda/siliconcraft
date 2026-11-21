@@ -76,3 +76,49 @@ fn a_list_that_the_filters_empty_is_opt0001() {
         errs[0].message
     );
 }
+
+#[test]
+fn the_width_in_sites_is_exact_or_none() {
+    use sc_core::geom::Point;
+    use sc_core::id::SiteId;
+    use sc_db::library::{Site, SiteClass, Symmetry};
+    use sc_opt::width_in_sites;
+
+    let libs = libset();
+    let mut m = libs.master(cell(&libs, "BUF1")).clone();
+    let sites = [Site {
+        name: "unit".into(),
+        class: SiteClass::Core,
+        size: Point { x: 460, y: 2720 },
+        symmetry: Symmetry::default(),
+    }];
+    // No site: none.
+    assert_eq!(width_in_sites(&m, &sites), None);
+    m.site = Some(SiteId::new(0));
+    m.size.x = 460 * 5;
+    assert_eq!(width_in_sites(&m, &sites), Some(5));
+    // Not a whole number of sites, and no width: none.
+    m.size.x = 460 * 5 + 1;
+    assert_eq!(width_in_sites(&m, &sites), None);
+    m.size.x = 0;
+    assert_eq!(width_in_sites(&m, &sites), None);
+    // A site that is not in the list.
+    m.size.x = 460;
+    m.site = Some(SiteId::new(3));
+    assert_eq!(width_in_sites(&m, &sites), None);
+}
+
+#[test]
+fn a_cell_without_a_site_is_left_out_with_opt0090() {
+    use sc_opt::site_widths;
+
+    // The test library has no sites: every buffer is left out, in order, each with a note.
+    let libs = libset();
+    let cells = [cell(&libs, "BUF2"), cell(&libs, "BUF1")];
+    let (kept, notes) = site_widths(&libs, &cells);
+    assert!(kept.is_empty());
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].code().as_str(), "OPT0096");
+    assert!(notes[0].message.contains("`BUF2`"), "{}", notes[0].message);
+    assert!(notes[1].message.contains("`BUF1`"), "{}", notes[1].message);
+}

@@ -1116,6 +1116,7 @@ fn split_net(
             buffers: b,
             knobs,
             prune_by_cost: true,
+            in_slew_ps: None,
         }
         .solve(source, &shape, &terms, &Extra::default())
     };

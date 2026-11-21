@@ -171,6 +171,7 @@ fn bufcell(libs: &LibSet, name: &str, max_cap: f64) -> BufferCell {
         out_max_trans: f64::INFINITY,
         in_off: AT,
         out_off: AT,
+        width_sites: 0,
     }
 }
 

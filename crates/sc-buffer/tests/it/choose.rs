@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::choose::{Stage, by_area, largest, pick};
+use sc_buffer::choose::{Stage, by_area, fast_buffers, largest, pick};
 use sc_buffer::cluster::Cx;
 use sc_buffer::{BufferCell, BuildKnobs, StageDetail, StageModel, StageSink};
 use sc_core::geom::Point;
@@ -62,6 +62,7 @@ fn cells() -> Vec<BufferCell> {
         out_max_trans: 100.0,
         in_off: Point { x: 0, y: 0 },
         out_off: Point { x: 0, y: 0 },
+        width_sites: 0,
     };
     vec![
         c(0, 2.0, 1.0, 20.0),
@@ -137,4 +138,124 @@ fn a_broken_limit_of_the_small_buffer_picks_the_big_one() {
         slew_per_ff: [10.0, 0.5, 0.2],
     };
     assert_eq!(picked(&slow, 4.0, 3), 1, "slew");
+}
+
+/// Delay `d0[cell] + k[cell] * load`, no wire.
+struct Lin5 {
+    d0: [f64; 5],
+    k: [f64; 5],
+    /// The load axis of every cell.
+    axis: Vec<f64>,
+}
+
+impl StageModel for Lin5 {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        _at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let c = cell.raw() as usize;
+        Ok(StageDetail::uniform(
+            load,
+            self.d0[c] + self.k[c] * load,
+            0.0,
+            sinks.len(),
+        ))
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        _out_pin: u16,
+        _driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail(cell, at, sinks, 0.0)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+
+    fn load_axis(&self, _cell: LibCellId) -> Vec<f64> {
+        self.axis.clone()
+    }
+}
+
+/// The stack rule of the `OpenROAD` resizer, with `R_max` the largest slope of a delay (here
+/// 1.0, of `B0`): sorted by input capacitance `B0` (1), `B1`, `B3`, `B4` (4, by ID), `B2` (8).
+/// `B1` against `B0`: `B0` is slower at the first load, so `B1` is kept. `B0` against `B1` has
+/// the penalty 1.0 * (4 - 1) = 3, which `B1` does not make up at load 1 (3.2 + 3 > 6), so `B0`
+/// stays. `B3` and `B4` are outmatched by `B1`. `B2` is slower than `B1` below a load of 30 but
+/// faster above it, so neither outmatches the other.
+#[test]
+fn fast_buffers_drops_a_dominated_buffer_and_keeps_the_rest() {
+    let mut b = cells();
+    // B3: the input of B1 and a larger delay at every load: dominated. B4: a copy of B1.
+    let mut b3 = b[1].clone();
+    b3.cell = LibCellId::new(3);
+    b3.name = "B3".into();
+    let mut b4 = b[1].clone();
+    b4.cell = LibCellId::new(4);
+    b4.name = "B4".into();
+    b.push(b3);
+    b.push(b4);
+    let m = Lin5 {
+        // B0 is slow and small, B1 fast with a larger input, B2 the slowest at light load but
+        // the best at heavy load.
+        d0: [5.0, 3.0, 6.0, 4.0, 3.0],
+        k: [1.0, 0.2, 0.1, 0.3, 0.2],
+        axis: vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0],
+    };
+    // B0 is not outmatched: B1 is faster but has a larger input capacitance.
+    assert_eq!(fast_buffers(&m, &b, 1.0).unwrap(), [0, 1, 2]);
+    // The list order does not matter.
+    let rev: Vec<BufferCell> = b.iter().rev().cloned().collect();
+    let got = fast_buffers(&m, &rev, 1.0).unwrap();
+    let ids: Vec<u32> = got.iter().map(|&i| rev[i].cell.raw()).collect();
+    assert_eq!(ids, [2, 1, 0]);
+}
+
+/// With no load axis nothing is tested, nothing outmatches anything and every buffer stays.
+#[test]
+fn fast_buffers_keeps_everything_when_no_load_is_tested() {
+    let mut b = cells();
+    let mut b3 = b[1].clone();
+    b3.cell = LibCellId::new(3);
+    b.push(b3);
+    let m = Lin5 {
+        d0: [5.0, 3.0, 6.0, 3.0, 3.0],
+        k: [1.0, 0.2, 0.1, 0.2, 0.2],
+        axis: Vec::new(),
+    };
+    assert_eq!(fast_buffers(&m, &b, 1.0).unwrap(), [0, 1, 2, 3]);
+    // The same cells with a short axis: the copy of `B1` goes, and so does `B2`, which `B1`
+    // outmatches at the loads up to 4.
+    let m = Lin5 {
+        axis: vec![1.0, 2.0, 4.0],
+        ..m
+    };
+    assert_eq!(fast_buffers(&m, &b, 1.0).unwrap(), [0, 1]);
+}
+
+/// A share of 0 is no limit; with buffers of no capacitance limit it must not make the limit
+/// NaN (0 times infinity), which no load meets, so that nothing is tested and every buffer stays.
+#[test]
+fn a_share_of_zero_with_no_capacitance_limit_tests_the_loads() {
+    let mut b = cells();
+    for c in &mut b {
+        c.out_max_cap = f64::INFINITY;
+    }
+    let m = Lin5 {
+        d0: [5.0, 3.0, 6.0, 3.0, 3.0],
+        k: [1.0, 0.2, 0.1, 0.2, 0.2],
+        axis: vec![1.0, 2.0, 4.0],
+    };
+    let none = fast_buffers(&m, &b, 0.0).unwrap();
+    assert_eq!(none, fast_buffers(&m, &b, 1.0).unwrap());
+    assert!(none.len() < b.len(), "{none:?}");
 }

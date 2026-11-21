@@ -232,6 +232,7 @@ impl Source<'_> {
                     // The logical topology puts every pin at the driver.
                     in_off: if logical { Point::default() } else { b.in_off },
                     out_off: if logical { Point::default() } else { b.out_off },
+                    width_sites: 0,
                 }
             })
             .collect()

@@ -217,6 +217,7 @@ pub(super) fn buffer_cells(
             out_max_trans: value(o.max_transition.map(|l| l.value)),
             in_off: offset(m, t.in_pin),
             out_off: offset(m, t.out_pin),
+            width_sites: 0,
         });
     }
     (out, notes)

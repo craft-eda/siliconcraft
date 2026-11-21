@@ -3,12 +3,12 @@
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
-use sc_db::library::Master;
+use sc_db::library::{Master, Site};
 use sc_synth::DontUse;
 
 use crate::edit::buffer_pins;
 
-use crate::codes::{NO_BUFFER, NOT_A_BUFFER, NOT_A_CELL};
+use crate::codes::{NO_BUFFER, NOT_A_BUFFER, NOT_A_CELL, SKIP_BUFFER_SITES};
 
 /// Why a buffer is left out of the list, if it is.
 fn excluded(m: &Master, dont_use: &DontUse) -> Option<&'static str> {
@@ -102,4 +102,45 @@ pub fn usable_buffers(
         )]);
     }
     Ok(out)
+}
+
+/// The width of `m` in placement sites: its width over the width of its site, when the site
+/// exists, has a width and divides the width of the cell exactly; `None` otherwise.
+#[must_use]
+pub fn width_in_sites(m: &Master, sites: &[Site]) -> Option<u32> {
+    let site = sites.get(m.site?.index())?;
+    let (w, sw) = (i64::from(m.size.x), i64::from(site.size.x));
+    if w <= 0 || sw <= 0 || w % sw != 0 {
+        return None;
+    }
+    u32::try_from(w / sw).ok()
+}
+
+/// The cost of each buffer of `cells` for the least-area buffering of a floor: its width in
+/// sites. The cells that have none are left out, each with a note `OPT0096` that names the cell;
+/// the order of `cells` is kept.
+#[must_use]
+pub fn site_widths(libs: &LibSet, cells: &[LibCellId]) -> (Vec<(LibCellId, u32)>, Vec<Diagnostic>) {
+    let mut kept = Vec::new();
+    let mut notes = Vec::new();
+    for &c in cells {
+        let m = libs.master(c);
+        if let Some(w) = width_in_sites(m, libs.sites()) {
+            kept.push((c, w));
+        } else {
+            let sw = m
+                .site
+                .and_then(|s| libs.sites().get(s.index()))
+                .map_or_else(|| "no site".to_owned(), |s| s.size.x.to_string());
+            notes.push(Diagnostic::new(
+                SKIP_BUFFER_SITES,
+                format!(
+                    "buffer `{}` left out of the cost list: its width {} is not a whole \
+                     number of sites (site width {sw})",
+                    m.name, m.size.x
+                ),
+            ));
+        }
+    }
+    (kept, notes)
 }
