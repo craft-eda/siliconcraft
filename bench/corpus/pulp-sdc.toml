@@ -1,0 +1,27 @@
+# Constraint lines the corpus appends to the constraint file of a variant of the package, written
+# by hand as corpus data (`xtask-stack/src/pulp/sdc_overlay.rs` reads this file). The package
+# file stays as it is; every consumer of the rendered file (the synthesis and placement runs of
+# our flow, the ORFS run and the placed judge) gets the lines after it, once. The lines are taken
+# verbatim by the renderer (units and clock periods are converted as for the package file), so
+# they carry no absolute times. Each entry names the variant, the reason and the lines. A variant
+# that is not in the manifest stops the run.
+
+[[overlay]]
+variant = "serial_link.default"
+kits = ["sky130"]
+reason = """the package file does not define clk_slow, the divided clock (by 8, as slink_tx_clk is) \
+of the toggle flop clk_slow_reg of the physical transmit layer, which clocks the 16 data_lo_q and \
+data_hi_q flops; without it the placed judge refuses the design with unclocked register pins. The \
+pin pattern is the leaf name clk_slow* because our netlist names the flop clk_slow_reg inside its \
+hierarchy and the Yosys netlist of the reference flow names it clk_slow$_DFFE_PN0P_ in one flat name. \
+There is no entry for asap7: its flops with a reset have the output QN only, and QN is the net clk_slow \
+in our netlist but its inverse in the Yosys netlist (through a buffer and an inverter), so one line \
+would give the two flows different clock phases and compare different constraints"""
+sdc = '''
+create_generated_clock -name clk_slow -source [get_ports clk_sl_i] -divide_by 8 \
+  [get_pins -hierarchical *clk_slow*/Q]
+set_clock_groups -asynchronous \
+  -group [get_clocks clk_slow] \
+  -group [get_clocks clk_reg] \
+  -group [get_clocks slink_rcv_clk]
+'''

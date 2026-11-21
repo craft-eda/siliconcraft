@@ -280,6 +280,9 @@ pub(crate) struct Judge {
 const MARK_CLK: &str = "SC_FRONT_CLK ";
 const MARK_HOLD: &str = "SC_FRONT_HOLD ";
 const MARK_CLOCKS: &str = "SC_FRONT_CLOCKS ";
+/// The line the judge prints for each generated clock of the constraints: its name and the
+/// number of pins it is defined on.
+const MARK_GENCLK: &str = "SC_FRONT_GENCLK ";
 /// The line `check_setup -no_clock` of `OpenSTA` prints for register and latch clock pins that
 /// no clock reaches: `Warning: There are 12 unclocked register/latch pins.`
 const UNCLOCKED_TEXT: &str = "unclocked register/latch pin";
@@ -290,7 +293,7 @@ impl Judge {
     /// The Tcl of the judge: the files, the constraint text `sdc` at its own period, ideal
     /// clocks, the placement parasitics, the clock-network cells, the hold buffers and the setup
     /// paths. Recovery and removal checks are off: they are not endpoints.
-    pub(crate) fn script(&self, def: &Path, sdc: &Path) -> String {
+    pub(crate) fn script(&self, def: &Path, sdc: &Path, generated: &[String]) -> String {
         let mut t = crate::cts_compare::or_read_io(&self.files, def, sdc, false);
         t.push_str(
             "set sta_recovery_removal_checks_enabled 0\n\
@@ -311,6 +314,14 @@ impl Judge {
                    puts \"SC_FRONT_CLK $name [[$inst getMaster] getName]\"\n      \
                    break\n    }\n  }\n}\n",
         );
+        // The source pins of each generated clock of the constraints: a clock that sits on no pin
+        // or on several is not the clock the constraint file means.
+        for c in generated {
+            let _ = writeln!(
+                t,
+                "set n 0\ncatch {{ set n [llength [get_property [get_clocks {c}] sources]] }}\nputs \"{MARK_GENCLK}{c} $n\""
+            );
+        }
         let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
         // One query per (launch clock, launch edge, capture clock, capture edge): the worst
         // path per endpoint of that pair, so no count of paths of another pair can push it out.
@@ -341,14 +352,72 @@ impl Judge {
         sdc: &Path,
         libs: &LibCells,
     ) -> Result<Judged> {
+        let text = std::fs::read_to_string(sdc)
+            .with_context(|| format!("cannot read {}", sdc.display()))?;
+        let generated = generated_clocks(&text)?;
         let (_, log) = crate::route_detailed::openroad(
             &self.openroad,
             work,
             "front-judge",
-            &self.script(def, sdc),
+            &self.script(def, sdc, &generated),
         )?;
+        check_generated(&log, &generated)?;
         parse_judge_output(&log, libs)
     }
+}
+
+/// The names of the generated clocks that the constraint text creates (`create_generated_clock
+/// -name N`, the name made of letters, digits and underscores). A command continues on the next
+/// line after a backslash.
+///
+/// # Errors
+/// A `create_generated_clock` without a name of that form: the judge cannot read back its pins.
+pub(crate) fn generated_clocks(sdc: &str) -> Result<Vec<String>> {
+    let joined = sdc.replace("\\\n", " ");
+    let mut out = Vec::new();
+    for l in joined.lines() {
+        let mut w = l.split_whitespace();
+        if w.next() != Some("create_generated_clock") {
+            continue;
+        }
+        let mut prev = "";
+        let mut found = false;
+        for t in w {
+            if prev == "-name" && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                out.push(t.to_owned());
+                found = true;
+            }
+            prev = t;
+        }
+        if !found {
+            bail!("a create_generated_clock without a plain `-name` in the constraints: `{l}`");
+        }
+    }
+    Ok(out)
+}
+
+/// Requires that each generated clock in `expected` is defined on exactly one pin, as the judge
+/// read back (`SC_FRONT_GENCLK name count`).
+///
+/// # Errors
+/// A clock with another count, or one the log does not report.
+pub(crate) fn check_generated(log: &str, expected: &[String]) -> Result<()> {
+    for name in expected {
+        let n = log
+            .lines()
+            .filter_map(|l| l.strip_prefix(MARK_GENCLK))
+            .filter_map(|r| r.split_once(' '))
+            .find(|(c, _)| c == name)
+            .map(|(_, n)| n.trim().parse::<u64>());
+        match n {
+            Some(Ok(1)) => {}
+            Some(Ok(n)) => bail!(
+                "the generated clock {name} is defined on {n} pins, not 1: its pin pattern in the constraint file (bench/corpus/pulp-sdc.toml) does not match one pin of this netlist"
+            ),
+            _ => bail!("the judge did not report the pins of the generated clock {name}"),
+        }
+    }
+    Ok(())
 }
 
 /// The judge's output: the markers and the path text between them.
@@ -1090,7 +1159,7 @@ Path Type: max
                 time_unit_ns: 1.0,
             },
         };
-        let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"));
+        let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"), &[]);
         // One query per (launch clock, launch edge, capture clock, capture edge), each with the
         // worst path per endpoint: no count that another pair could exhaust.
         assert!(s.contains("foreach launch [all_clocks]"), "{s}");
@@ -1103,6 +1172,50 @@ Path Type: max
             s.contains("if {[llength [all_clocks]] > 0} { check_setup -no_clock }"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn the_judge_reads_back_the_source_pins_of_each_generated_clock() {
+        let sdc = "create_clock -name clk -period 5 p\n\
+                   create_generated_clock -name clk_slow -source [get_ports a] -divide_by 8 \\\n  [get_pins -hierarchical *clk_slow*/Q]\n";
+        let names = generated_clocks(sdc).unwrap();
+        assert_eq!(names, ["clk_slow"]);
+        let j = Judge {
+            openroad: PathBuf::from("/x/openroad"),
+            files: crate::cts_compare::OrFiles {
+                lefs: vec![],
+                libertys: vec![],
+                set_rc: PathBuf::from("/x/setRC.tcl"),
+                time_unit_ns: 1.0,
+            },
+        };
+        let s = j.script(Path::new("/x/a.def"), Path::new("/x/a.sdc"), &names);
+        assert!(
+            s.contains("get_property [get_clocks clk_slow] sources"),
+            "{s}"
+        );
+        assert!(check_generated("SC_FRONT_GENCLK clk_slow 1\n", &names).is_ok());
+        for bad in [
+            "SC_FRONT_GENCLK clk_slow 0\n",
+            "SC_FRONT_GENCLK clk_slow 2\n",
+            "nothing\n",
+        ] {
+            let e = check_generated(bad, &names).unwrap_err().to_string();
+            assert!(e.contains("clk_slow"), "{e}");
+        }
+        assert_eq!(
+            generated_clocks("create_clock -name c -period 1 p\n")
+                .unwrap()
+                .len(),
+            0
+        );
+        // The name on the continuation line is found; a clock with no name is an error.
+        let split = "create_generated_clock -source [get_ports a] \\\n  -name g2 [get_pins x/Q]\n";
+        assert_eq!(generated_clocks(split).unwrap(), ["g2"]);
+        let e = generated_clocks("create_generated_clock -source a [get_pins x/Q]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("-name"), "{e}");
     }
 
     #[test]

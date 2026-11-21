@@ -196,6 +196,32 @@ fn job_for(
     })
 }
 
+/// The constraint text of a run of ORFS: the file of the package with the overlay of the corpus
+/// for `kit`, in the units of the kit and at the period of the run.
+fn kept_sdc_text(
+    pkg: &Path,
+    v: &Variant,
+    kit: Kit,
+    buffering: &BufferingKit,
+    period: Option<&Period>,
+    overlay: bool,
+) -> Result<String> {
+    let dir = v.package_dir(pkg)?;
+    let file = dir.join("asap7/default.sdc");
+    // The same condition as our flow (`pnr::prepare`): a plain run without a front mode reads the
+    // package file as it is, so a plain comparison constrains the same clocks on both sides.
+    let package = if overlay {
+        crate::pulp::sdc_overlay::package_sdc(&file, &v.id, kit)?
+    } else {
+        std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?
+    };
+    crate::pulp::timing::kit_sdc(
+        &package,
+        &buffering.sdc_units(kit),
+        period.filter(|p| p.in_sdc).map(|p| p.ps),
+    )
+}
+
 /// One run of ORFS for `v` at `period` (none: the period of the constraint file of the
 /// package), judged when the sweep has a judge. The row says why when a stage fails.
 fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str>) -> Row {
@@ -213,11 +239,13 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
         .into_owned();
     let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>)> {
         std::fs::create_dir_all(&work)?;
-        let dir = v.package_dir(env.pkg)?;
-        let text = crate::pulp::timing::kit_sdc(
-            &read(&dir.join("asap7/default.sdc"))?,
-            &env.buffering.sdc_units(env.o.kit),
-            period.filter(|p| p.in_sdc).map(|p| p.ps),
+        let text = kept_sdc_text(
+            env.pkg,
+            v,
+            env.o.kit,
+            env.buffering,
+            period,
+            env.o.front.measures(),
         )?;
         let sdc = work.join(super::KEPT_SDC);
         std::fs::write(&sdc, &text)?;
@@ -488,6 +516,61 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_orfs_constraint_text_has_the_overlay_of_its_kit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("serial_link/variants/default/asap7");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("default.sdc"),
+            "set clk_period 500\ncreate_clock -name clk_sl -period $clk_period [get_ports clk_sl_i]\n",
+        )
+        .unwrap();
+        let v = crate::pulp::manifest::Variant {
+            id: "serial_link.default".into(),
+            base: None,
+            design: "D".into(),
+            description: "d".into(),
+            top: "t".into(),
+            size: "20k".into(),
+            cells: 20_000,
+            period: "1.0 ns".into(),
+            asap7_period_ps: Some(500),
+            sky130_period_ps: None,
+            sky130_period_source: None,
+            sky130_min_ps: None,
+            sky130_min_source: None,
+            orfs_min_ps: None,
+            orfs_min_source: None,
+            pnr_relaxed_ps: None,
+            pnr_relaxed_source: None,
+            technologies: vec![],
+            slang_args: vec![],
+            macros: vec![],
+            targets: vec!["pnr".into()],
+        };
+        let kit = BufferingKit {
+            buffers: vec![],
+            site: String::new(),
+            io_layers: crate::pulp::kit::IoLayers::default(),
+            wire: crate::place_eval::WireRc::default(),
+            tap: None,
+            reference: None,
+            place_density: 0.6,
+        };
+        let text = kept_sdc_text(tmp.path(), &v, Kit::Sky130, &kit, None, true).unwrap();
+        assert!(
+            text.contains("create_generated_clock -name clk_slow"),
+            "{text}"
+        );
+        assert!(text.contains("*clk_slow*/Q]"), "{text}");
+        let text = kept_sdc_text(tmp.path(), &v, Kit::Asap7, &kit, None, true).unwrap();
+        assert!(!text.contains("clk_slow"), "{text}");
+        // A plain run (no front mode) reads the package file as it is, as our full flow does.
+        let text = kept_sdc_text(tmp.path(), &v, Kit::Sky130, &kit, None, false).unwrap();
+        assert!(!text.contains("clk_slow"), "{text}");
+    }
 
     fn job(kit: crate::ref_pnr::Kit, stop: Option<&'static str>) -> FullJob {
         FullJob {

@@ -2257,8 +2257,17 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
     // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads the copy of the
     // constraint file with the reference driving cell and load and the units of the kit.
+    //
+    // The overlay of the corpus (`pulp-sdc.toml`) is read by the front runs only: with it the
+    // clock tree step of the full flow fails on the design that has one (#1444), so the full
+    // flow reads the package file as it is until that is fixed.
+    let package = if env.o.front.measures() {
+        super::sdc_overlay::package_sdc(&sdc, &v.id, env.o.kit)?
+    } else {
+        read(&sdc)?
+    };
     let text = timing::kit_sdc(
-        &read(&sdc)?,
+        &package,
         &env.buffering_kit.sdc_units(env.o.kit),
         sdc_period_ps,
     )?;
@@ -5690,6 +5699,138 @@ mod tests {
         v.sky130_period_ps = None;
         let e = v.period_ps(Kit::Sky130, None).unwrap_err();
         assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one flow file and its checks")]
+    fn the_front_runs_of_the_pnr_flow_read_the_overlay_and_the_full_flow_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        let dir = pkg.join("serial_link/variants/default");
+        std::fs::create_dir_all(dir.join("asap7")).unwrap();
+        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
+        std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
+        std::fs::write(
+            dir.join("asap7/default.sdc"),
+            "set clk_period 500\ncreate_clock -name m -period $clk_period a\n",
+        )
+        .unwrap();
+        let logs = tmp.path().join("logs");
+        let kit = BufferingKit {
+            buffers: vec![],
+            site: String::new(),
+            io_layers: crate::pulp::kit::IoLayers::default(),
+            wire: crate::place_eval::WireRc::default(),
+            tap: None,
+            reference: None,
+            place_density: 0.6,
+        };
+        let tap = TapKit {
+            master: "t".into(),
+            distance_um: 1.0,
+            endcap_master: None,
+            fill_masters: Vec::new(),
+            decap_masters: Vec::new(),
+            gds: None,
+        };
+        let areas = BTreeMap::new();
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: Some(1),
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
+            stop_after: None,
+            front: FrontMode::Off,
+            front_at: Vec::new(),
+            flow: Flow::Ours,
+            keep_steps: Vec::new(),
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+            timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
+            summary: None,
+        };
+        let env = Env {
+            tag: None,
+            front: None,
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/sc"),
+            sclibs: &[],
+            pkg: &pkg,
+            logs: &logs,
+            dont_use: &[],
+            buffering_kit: &kit,
+            place_density: 0.6,
+            tracks: &[],
+            tap: &tap,
+            cts: None,
+            route: None,
+            pdn: None,
+            areas: &areas,
+            o: &o,
+            budgets: &budget::Budgets::load().unwrap(),
+            mem_cap_mib: 1024,
+            timer_knobs: "",
+            equiv: &BTreeMap::new(),
+        };
+        let v = crate::pulp::manifest::Variant {
+            id: "serial_link.default".into(),
+            base: None,
+            design: "D".into(),
+            description: "d".into(),
+            top: "t".into(),
+            size: "20k".into(),
+            cells: 20_000,
+            period: "1.0 ns".into(),
+            asap7_period_ps: Some(500),
+            sky130_period_ps: None,
+            sky130_period_source: None,
+            sky130_min_ps: None,
+            sky130_min_source: None,
+            orfs_min_ps: None,
+            orfs_min_source: None,
+            pnr_relaxed_ps: None,
+            pnr_relaxed_source: None,
+            technologies: vec![],
+            slang_args: vec![],
+            macros: vec![],
+            targets: vec!["pnr".into()],
+        };
+        // The later steps of the preparation may fail in this stub environment; the constraint
+        // copy is written before them.
+        let kept = logs.join("serial_link.default").join(KEPT_SDC);
+        // The full flow (no front) reads the package file as it is (#1444).
+        let _ = prepare(&env, &v, Some(8000));
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert!(!text.contains("clk_slow"), "{text}");
+        std::fs::remove_file(&kept).unwrap();
+        // Every front mode reads the overlay.
+        for mode in [FrontMode::Front, FrontMode::MinSearch, FrontMode::FrontAt] {
+            let front = Options {
+                front: mode,
+                ..o.clone()
+            };
+            let env_front = Env { o: &front, ..env };
+            let _ = prepare(&env_front, &v, Some(8000));
+            let text = std::fs::read_to_string(&kept).unwrap();
+            assert!(
+                text.contains("create_generated_clock -name clk_slow"),
+                "{mode:?}: {text}"
+            );
+            assert!(text.contains("*clk_slow*/Q]"), "{mode:?}: {text}");
+            std::fs::remove_file(&kept).unwrap();
+        }
     }
 
     fn step(name: &str, status: Status) -> StepRow {

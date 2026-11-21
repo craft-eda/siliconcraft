@@ -1489,7 +1489,6 @@ fn run_timing(
     v: &Variant,
     libs: &FlowLibs,
     work: &Path,
-    sdc: &Path,
     spent: (f64, f64),
     period_ps: Option<u64>,
 ) -> (Vec<StepRow>, TimingRow) {
@@ -1510,8 +1509,9 @@ fn run_timing(
     let design_period_ns =
         period_ps.map(|ps| f64::from(u32::try_from(ps).unwrap_or(u32::MAX)) / 1000.0);
     let units = env.buffering_kit.sdc_units(env.o.kit);
-    let timed = std::fs::read_to_string(sdc)
-        .map_err(anyhow::Error::from)
+    // The package file with the overlay of the corpus, or its failure as a failed timing step.
+    let timed = variant_sdc(env, v, work)
+        .and_then(|sdc| std::fs::read_to_string(sdc).map_err(anyhow::Error::from))
         .and_then(|t| {
             std::fs::write(
                 work.join("timing.sdc"),
@@ -1826,10 +1826,20 @@ fn pulp_job_and_sdc(
     // not have it (`TIM0205`). A kit with a reference cell reads the constraint file with the
     // driving cell and the load of that cell and the other values in the units of the kit, as
     // the timing steps do, in every buffering mode, so the baselines read the same constraints.
-    let sdc = if env.buffering_kit.reference.is_some() || sdc_period_ps.is_some() {
+    let sdc = if env.buffering_kit.reference.is_some()
+        || sdc_period_ps.is_some()
+        || super::sdc_overlay::has(&v.id, env.o.kit)?
+    {
         let copy = work.join("buffering.sdc");
         let units = env.buffering_kit.sdc_units(env.o.kit);
-        std::fs::write(&copy, timing::kit_sdc(&read(&sdc)?, &units, sdc_period_ps)?)?;
+        std::fs::write(
+            &copy,
+            timing::kit_sdc(
+                &super::sdc_overlay::package_sdc(&sdc, &v.id, env.o.kit)?,
+                &units,
+                sdc_period_ps,
+            )?,
+        )?;
         copy
     } else {
         sdc
@@ -2082,7 +2092,7 @@ fn read_equiv(env: &Env, work: &Path) -> Option<EquivRow> {
 }
 
 /// Copies the netlist of the flow and the constraint file it read (`buffering.sdc` when the kit
-/// has a reference cell, else the file of the package) next to the trial placement in
+/// has a reference cell or the variant an overlay, else the file of the package) next to the trial placement in
 /// `SIGNOFF_DIR`, before `clean` deletes `out/`. A file the flow did not write is left out and
 /// named on the output.
 fn keep_signoff(env: &Env, v: &Variant, work: &Path) {
@@ -2091,7 +2101,13 @@ fn keep_signoff(env: &Env, v: &Variant, work: &Path) {
     let sdc = if copy.is_file() {
         copy
     } else {
-        variant_sdc(env, v)
+        match variant_sdc(env, v, work) {
+            Ok(p) => p,
+            Err(e) => {
+                println!("{}: no constraint file to keep: {e:#}", v.id);
+                return;
+            }
+        }
     };
     for (from, to) in [
         (work.join("out/netlist.v"), "netlist.v"),
@@ -2116,15 +2132,26 @@ fn clean(work: &Path) {
     let _ = std::fs::remove_dir_all(work.join("out"));
 }
 
-/// The constraint file of the variant in the package.
-fn variant_sdc(env: &Env, v: &Variant) -> PathBuf {
+/// The constraint file of the variant in the package; with an overlay of the corpus
+/// (`pulp-sdc.toml`) the copy of the package file with the overlay in `work`.
+fn variant_sdc(env: &Env, v: &Variant, work: &Path) -> Result<PathBuf> {
     let id = v.base.as_deref().unwrap_or(&v.id);
     let (family, name) = id.split_once('.').unwrap_or((id, ""));
-    env.pkg
+    let file = env
+        .pkg
         .join(family)
         .join("variants")
         .join(name)
-        .join("asap7/default.sdc")
+        .join("asap7/default.sdc");
+    if !super::sdc_overlay::has(&v.id, env.o.kit)? {
+        return Ok(file);
+    }
+    let copy = work.join("package.sdc");
+    std::fs::write(
+        &copy,
+        super::sdc_overlay::package_sdc(&file, &v.id, env.o.kit)?,
+    )?;
+    Ok(copy)
 }
 
 /// Runs one variant through the steps and makes its row. A harness error (the file list, the
@@ -2191,20 +2218,12 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 // Timed only when the flow itself ended well. A timing failure is recorded in
                 // `timing.steps` and does not change the status of the row.
                 if totals.is_some() && failed.is_none() && env.o.corpus == Corpus::Pulp {
-                    let sdc = variant_sdc(env, v);
                     let spent = (
                         steps.iter().map(|s| s.cpu_s).sum(),
                         steps.iter().map(|s| s.wall_s).sum(),
                     );
-                    let (rows, t) = run_timing(
-                        env,
-                        v,
-                        &libs,
-                        &work,
-                        &sdc,
-                        spent,
-                        period.as_ref().map(|p| p.ps),
-                    );
+                    let (rows, t) =
+                        run_timing(env, v, &libs, &work, spent, period.as_ref().map(|p| p.ps));
                     steps.extend(rows);
                     timing = Some(t);
                 }
@@ -4173,7 +4192,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("w");
         std::fs::create_dir_all(work.join("out")).unwrap();
-        let sdc = tmp.path().join("d.sdc");
+        let sdc = tmp.path().join("a/variants/x/asap7/default.sdc");
+        std::fs::create_dir_all(sdc.parent().unwrap()).unwrap();
         std::fs::write(
             &sdc,
             "set clk_period 5\ncreate_clock -name c -period $clk_period p\n",
@@ -4238,15 +4258,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             ],
             black_boxes: None,
         };
-        let (rows, t) = run_timing(
-            &env,
-            &broken_variant("a.x"),
-            &libs,
-            &work,
-            &sdc,
-            (0.0, 0.0),
-            None,
-        );
+        let (rows, t) = run_timing(&env, &broken_variant("a.x"), &libs, &work, (0.0, 0.0), None);
         let steps: Vec<&str> = rows.iter().map(|r| r.step.as_str()).collect();
         assert_eq!(steps, ["timing_estimate", "timing_correlate"]);
         assert!(rows.iter().all(|r| r.status == Status::Error));
@@ -4264,7 +4276,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             &broken_variant("a.x"),
             &libs,
             &work,
-            &sdc,
             (0.0, 0.0),
             Some(8000),
         );
@@ -4272,6 +4283,138 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(design.contains("set clk_period 8\n"), "{design}");
         assert_flows_read_the_view(&work);
         assert!(rows.iter().any(|r| r.step == "timing_correlate_design"));
+    }
+
+    /// Runs `f` on a package with `serial_link.default` (a file list and a constraint file
+    /// without the clock `clk_slow`) and the environment of a flow on `kit`, in `tmp`.
+    fn with_serial_link<R>(tmp: &Path, kit: Kit, f: impl FnOnce(&Env, &Variant, &Path) -> R) -> R {
+        let dir = tmp.join("serial_link/variants/default");
+        std::fs::create_dir_all(dir.join("asap7")).unwrap();
+        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
+        std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
+        std::fs::write(
+            dir.join("asap7/default.sdc"),
+            "set clk_period 500\ncreate_clock -name clk_sl -period $clk_period [get_ports clk_sl_i]\n",
+        )
+        .unwrap();
+        let work = tmp.join("w");
+        std::fs::create_dir_all(work.join("out")).unwrap();
+        let o = Options {
+            corpus: Corpus::Pulp,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: Some(10),
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit,
+            buffering: Buffering::Off,
+            threads: 8,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: false,
+            keep_netlist: false,
+        };
+        let areas = BTreeMap::new();
+        let env = Env {
+            cpu_limit_s: 10,
+            root: tmp,
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/sc"),
+            sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
+            libertys: &[PathBuf::from("/nonexistent/lib.lib")],
+            pkg: tmp,
+            logs: tmp,
+            dont_use: &[],
+            buffering_kit: &BufferingKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
+                wire: crate::place_eval::WireRc::default(),
+                tap: None,
+                reference: None,
+                place_density: 0.6,
+            },
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+            opensta: None,
+        };
+        f(&env, &broken_variant("serial_link.default"), &work)
+    }
+
+    fn assert_clk_slow(text: &str, kit: Kit) {
+        if kit == Kit::Asap7 {
+            assert!(!text.contains("clk_slow"), "{kit:?}: {text}");
+            return;
+        }
+        assert!(
+            text.contains("create_generated_clock -name clk_slow"),
+            "{kit:?}: {text}"
+        );
+        assert!(text.contains("*clk_slow*/Q]"), "{kit:?}: {text}");
+    }
+
+    #[test]
+    fn the_flow_constraint_copy_of_the_synthesis_has_the_overlay_of_its_kit() {
+        for kit in [Kit::Sky130, Kit::Asap7] {
+            let tmp = tempfile::tempdir().unwrap();
+            let text = with_serial_link(tmp.path(), kit, |env, v, work| {
+                let (_, sdc) = pulp_job_and_sdc(env, v, None, work).unwrap();
+                std::fs::read_to_string(sdc).unwrap()
+            });
+            assert_clk_slow(&text, kit);
+        }
+    }
+
+    #[test]
+    fn the_timing_steps_read_the_overlay_of_their_kit() {
+        for kit in [Kit::Sky130, Kit::Asap7] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (text, design) = with_serial_link(tmp.path(), kit, |env, v, work| {
+                let libs = FlowLibs {
+                    sclibs: vec![PathBuf::from("/nonexistent/lib.sclib")],
+                    libertys: vec![PathBuf::from("/nonexistent/lib.lib")],
+                    black_boxes: None,
+                };
+                let _ = run_timing(env, v, &libs, work, (0.0, 0.0), Some(8000));
+                (
+                    std::fs::read_to_string(work.join("timing.sdc")).unwrap(),
+                    std::fs::read_to_string(work.join("timing-design.sdc")).unwrap(),
+                )
+            });
+            assert_clk_slow(&text, kit);
+            assert_clk_slow(&design, kit);
+        }
+    }
+
+    #[test]
+    fn a_failed_overlay_is_a_failed_timing_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rows, t) = with_serial_link(tmp.path(), Kit::Sky130, |env, v, work| {
+            // No constraint file in the package: the read fails like any other.
+            std::fs::remove_file(
+                env.pkg
+                    .join("serial_link/variants/default/asap7/default.sdc"),
+            )
+            .unwrap();
+            let libs = FlowLibs {
+                sclibs: vec![],
+                libertys: vec![],
+                black_boxes: None,
+            };
+            run_timing(env, v, &libs, work, (0.0, 0.0), None)
+        });
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].step, "timing");
+        assert_eq!(rows[0].status, Status::Error);
+        assert_eq!(t.first_failure().unwrap().0, "timing");
     }
 
     #[test]

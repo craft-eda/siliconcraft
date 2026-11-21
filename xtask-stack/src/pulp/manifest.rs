@@ -825,6 +825,10 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             e.variant
         );
     }
+    super::sdc_overlay::check_variants(
+        &super::sdc_overlay::overlays()?,
+        &variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+    )?;
     Ok(Manifest { variant: variants })
 }
 
