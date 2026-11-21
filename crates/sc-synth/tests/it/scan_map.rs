@@ -34,7 +34,7 @@ use common::fixture::{asap7_libs, cell, libs, match_lib, new_db, new_db_with};
 
 /// What a pin of a cell is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum On {
+pub(crate) enum On {
     Const(bool),
     Net(String),
     Open,
@@ -42,9 +42,9 @@ enum On {
 
 /// The cells of a design: instance name to its master name (without the library prefix) and the
 /// net of each pin by pin name.
-type Cells = BTreeMap<String, (String, BTreeMap<String, On>)>;
+pub(crate) type Cells = BTreeMap<String, (String, BTreeMap<String, On>)>;
 
-fn cells_of(d: &Design, libs: &LibSet) -> Cells {
+pub(crate) fn cells_of(d: &Design, libs: &LibSet) -> Cells {
     let mut out: Cells = BTreeMap::new();
     for i in 0..d.insts.name.len() {
         if !*d.insts.alive.get(i) {
@@ -99,7 +99,7 @@ fn masters(c: &Cells, prefix: &str) -> Vec<String> {
 
 /// `width` flops `q[i]` on `clk` with data `d[i]`; with `rst` an asynchronous reset to 0, with
 /// `en` an enable.
-fn register(width: u32, rst: bool, en: bool) -> BitIr {
+pub(crate) fn register(width: u32, rst: bool, en: bool) -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let clk = ir.add_input(m, "clk", 0).unwrap();
@@ -126,12 +126,12 @@ fn register(width: u32, rst: bool, en: bool) -> BitIr {
     clippy::unnecessary_wraps,
     reason = "the options of `MapOpts::scan` are an `Option`; the tests pass it on"
 )]
-fn scan(twin: NoScanTwin, exclude: &[&str]) -> Option<ScanMap> {
+pub(crate) fn scan(twin: NoScanTwin, exclude: &[&str]) -> Option<ScanMap> {
     let exclude: Vec<String> = exclude.iter().map(|s| (*s).to_owned()).collect();
     Some(ScanMap::new(&exclude, twin).unwrap())
 }
 
-fn map_in(
+pub(crate) fn map_in(
     ir: &BitIr,
     lib: &MatchLib,
     libs: &LibSet,
@@ -154,7 +154,7 @@ fn map(ir: &BitIr, scan: Option<ScanMap>) -> (Cells, Mapped) {
 }
 
 /// The ASAP7 library without the scan cells filtered out by the `SDF*` pattern of the corpus kit.
-fn asap7_lib() -> &'static MatchLib {
+pub(crate) fn asap7_lib() -> &'static MatchLib {
     static M: OnceLock<MatchLib> = OnceLock::new();
     M.get_or_init(|| {
         let globs = ["*x1p*_ASAP7*", "*xp*_ASAP7*"].map(str::to_owned);
@@ -168,7 +168,7 @@ fn note<'a>(out: &'a Mapped, code: &Code) -> &'a Diagnostic {
     found[0]
 }
 
-fn on(c: &Cells, inst: &str, pin: &str) -> On {
+pub(crate) fn on(c: &Cells, inst: &str, pin: &str) -> On {
     c[inst].1[pin].clone()
 }
 

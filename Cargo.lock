@@ -5608,6 +5608,7 @@ dependencies = [
  "sc-check",
  "sc-core",
  "sc-db",
+ "sc-dft",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",

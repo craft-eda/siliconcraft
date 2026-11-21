@@ -57,7 +57,7 @@ use super::units;
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
     SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0530, SYN0533, SYN0535, SYN0540, SYN0541,
-    SYN0542, SYN0543,
+    SYN0542, SYN0543, SYN1307, SYN1308, SYN1309,
 };
 use crate::matchlib::{
     CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of, qn_pin_of,
@@ -435,6 +435,28 @@ struct Imp<'a> {
     /// With `Some`, the literal of each net of each module that is not inlined, by Bit IR
     /// module and net ([`NetLits`]).
     nets: Option<NetLits>,
+    /// The nets of module input ports that are constant in functional mode (the scan record's
+    /// constants): such a port is read as the constant, so a scan cell sees its scan enable at
+    /// the inactive value.
+    test: Option<&'a TestMode>,
+    /// Per module: the ports that only carry test signals and that the netlist side leaves out
+    /// (see [`TestMode`]).
+    ignored: BTreeMap<u32, Vec<PortRow>>,
+}
+
+/// The scan record read in functional mode: what the import does with the test signals.
+///
+/// A module input port that is constant in functional mode reads as the constant. A port that
+/// only carries test signals (`test_ports`) and that the Bit IR the netlist was written from
+/// does not have is left out of the Bit IR: an input reads as its constant, or as 0 for scan
+/// data; an output is not made, so the nets it drives have no driver and anything that reads
+/// them is `SYN0515`. The two sides then have the same ports. This is trusted bookkeeping: the
+/// resolution of the inserted cells (`SYN1307`) and the external sign-off cover it.
+pub(crate) struct TestMode {
+    consts: BTreeMap<u32, bool>,
+    /// The cells that only the constants make constant, by instance: the nets they drive.
+    cells: BTreeMap<u32, Vec<(u32, bool)>>,
+    ports: BTreeSet<u32>,
 }
 
 /// The literal of each net that the import read, by Bit IR module and net. A literal of a
@@ -458,6 +480,58 @@ fn renamed_nets(mut nets: NetLits, replaced: &[(Lit, Lit)]) -> NetLits {
     nets
 }
 
+/// The constants of the ports in functional mode when the design holds a scan record: the nets
+/// of module input ports that are constant (scan enable 0, test mode 0, a held port with a
+/// functional value), by net. Every cell that the record names as inserted must resolve under
+/// them (`SYN1307` otherwise). `None` without a record: the import is then what it was.
+///
+/// The resolution is trusted bookkeeping: the proof against the golden side and the external
+/// sign-off cover it.
+fn functional_consts(design: &Design) -> Result<Option<TestMode>, Vec<Diagnostic>> {
+    let Some(rec) = sc_dft::ScanRecord::of(design) else {
+        return Ok(None);
+    };
+    let Some(libs) = design.libs.as_deref() else {
+        return Ok(None);
+    };
+    let mode = sc_dft::functional::functional_mode(design, libs, rec).map_err(|e| vec![e])?;
+    if !mode.unresolved.is_empty() {
+        return Err(mode
+            .unresolved
+            .iter()
+            .map(|u| {
+                Diagnostic::new(
+                    if u.port {
+                        SYN1309
+                    } else if u.gone {
+                        SYN1308
+                    } else {
+                        SYN1307
+                    },
+                    if u.port {
+                        format!("test {}: {}", u.name, u.why)
+                    } else {
+                        format!(
+                            "inserted scan cell `{}` does not resolve in functional mode: {}",
+                            u.name, u.why
+                        )
+                    },
+                )
+                .with_payload(serde_json::json!({ "cell": u.name }))
+            })
+            .collect());
+    }
+    Ok(Some(TestMode {
+        consts: mode.net_consts.iter().map(|&(n, b)| (n.raw(), b)).collect(),
+        cells: mode
+            .const_cells
+            .iter()
+            .map(|(i, o)| (i.raw(), o.iter().map(|&(n, b)| (n.raw(), b)).collect()))
+            .collect(),
+        ports: mode.test_ports.iter().map(|p| p.raw()).collect(),
+    }))
+}
+
 /// Builds the Bit IR of the design below `top`.
 ///
 /// Each module reachable from `top` becomes a Bit IR module of the same name. A flop, latch or
@@ -479,7 +553,7 @@ pub fn import(
     top: ModuleId,
     flatten: bool,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
-    import_one(d, top, flatten, None, false)
+    import_one(d, top, flatten, (None, None), false)
         .map(|(ir, m, _)| (ir, m))
         .map_err(|e| vec![e])
 }
@@ -488,7 +562,7 @@ fn import_one(
     d: &Design,
     top: ModuleId,
     flatten: bool,
-    hints: Option<&Hints>,
+    (hints, test): (Option<&Hints>, Option<&TestMode>),
     keep_nets: bool,
 ) -> Res<(BitIr, BModuleId, NetLits)> {
     let Some(libs) = d.libs.as_deref() else {
@@ -514,6 +588,8 @@ fn import_one(
         active: BTreeSet::new(),
         holders: Vec::new(),
         nets: keep_nets.then(BTreeMap::new),
+        test,
+        ignored: BTreeMap::new(),
     };
     let bm = imp.module(top)?;
     imp.ir.resolve_placeholders(&imp.holders)?;
@@ -542,6 +618,7 @@ impl Imp<'_> {
         let d = self.d;
         let mut order: BTreeMap<String, usize> = BTreeMap::new();
         let mut rows: Vec<(usize, PortRow)> = Vec::new();
+        let mut ignored: Vec<PortRow> = Vec::new();
         for &p in &self.ix.ports[dm.index()] {
             let id = sc_core::id::PortId::new(p);
             let name = d.name(*d.ports.name.get(p)).to_owned();
@@ -561,6 +638,26 @@ impl Imp<'_> {
             };
             let next = order.len();
             let first = *order.entry(name.clone()).or_insert(next);
+            // A port of test signals that the Bit IR lacks is left out.
+            if self.test.is_some_and(|t| t.ports.contains(&p))
+                && dir != PortDir::Inout
+                && self.gold_ports(dm).is_some_and(|g| {
+                    !g.iter().any(|(n, b, gd)| {
+                        *n == name
+                            && *b == bit_u32
+                            && (*gd == BitPortDir::In) == (dir == PortDir::Input)
+                    })
+                })
+            {
+                ignored.push(PortRow {
+                    name,
+                    bit,
+                    bit_u32,
+                    dir,
+                    net: d.ports.net_of(id),
+                });
+                continue;
+            }
             rows.push((
                 first,
                 PortRow {
@@ -573,6 +670,9 @@ impl Imp<'_> {
             ));
         }
         self.take_aliases(dm, &mut rows);
+        if !ignored.is_empty() {
+            self.ignored.insert(dm.raw(), ignored);
+        }
         // The order of the Bit IR the netlist was written from, when it is known; else the
         // order of the first appearance of the name and ascending bits.
         let hint_pos: Option<BTreeMap<(String, u32, bool), usize>> = self
@@ -905,6 +1005,34 @@ impl Imp<'_> {
             }
             if let Some(net) = p.net {
                 let what = format!("input port {}", p.name);
+                // A port that is constant in functional mode reads as the constant; the Bit IR
+                // module keeps the port, so an instance still connects to it.
+                let lit = match self.test.and_then(|t| t.consts.get(&net.raw())) {
+                    Some(true) => Lit::TRUE,
+                    Some(false) => Lit::FALSE,
+                    None => lit,
+                };
+                self.set_driver(&mut sc, net, Some(lit), what)?;
+            }
+        }
+
+        // The test ports the Bit IR lacks: an input reads as its constant (0 for scan data).
+        for p in self
+            .ignored
+            .get(&dm.raw())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter(|p| p.dir == PortDir::Input)
+        {
+            if let Some(net) = p.net {
+                let v = self
+                    .test
+                    .and_then(|t| t.consts.get(&net.raw()))
+                    .copied()
+                    .unwrap_or(false);
+                let lit = if v { Lit::TRUE } else { Lit::FALSE };
+                let what = format!("input port {}", p.name);
                 self.set_driver(&mut sc, net, Some(lit), what)?;
             }
         }
@@ -937,6 +1065,13 @@ impl Imp<'_> {
                         .iter()
                         .map(|p| (p.name.clone(), p.bit))
                         .chain(alias.iter().map(|(q, _)| q.clone()))
+                        .chain(
+                            self.ignored
+                                .get(&cm.raw())
+                                .into_iter()
+                                .flatten()
+                                .map(|p| (p.name.clone(), p.bit)),
+                        )
                         .collect();
                     let pinmap: BTreeMap<(String, Option<i32>), Option<NetId>> =
                         pins.into_iter().map(|(n, b, net)| ((n, b), net)).collect();
@@ -1157,6 +1292,16 @@ impl Imp<'_> {
                             f: cf,
                             nets: nets.clone(),
                         });
+                    } else if !rtl
+                        && let Some(outs) = self.test.and_then(|t| t.cells.get(&inst.raw()))
+                    {
+                        // A cell that only the functional constants make constant (a buffer on
+                        // the scan enable): its outputs are the constants, as with a tie cell.
+                        for &(net, value) in outs {
+                            let what = format!("instance {iname} (cell {})", master.name);
+                            let lit = if value { Lit::TRUE } else { Lit::FALSE };
+                            self.set_driver(&mut sc, NetId::new(net), Some(lit), what)?;
+                        }
                     } else {
                         let mut outs = Vec::new();
                         for (k, p) in master.pins.iter().enumerate() {
@@ -2920,8 +3065,15 @@ pub(crate) fn compare_netlist(
     };
     let hints = Hints::new(gold);
     let import_span = tracing::info_span!("phase", name = "import").entered();
-    let (mut imp, imp_top, nets) =
-        import_one(design, top, false, Some(&hints), cover.is_some()).map_err(|e| vec![e])?;
+    let func = functional_consts(design)?;
+    let (mut imp, imp_top, nets) = import_one(
+        design,
+        top,
+        false,
+        (Some(&hints), func.as_ref()),
+        cover.is_some(),
+    )
+    .map_err(|e| vec![e])?;
     drop(import_span);
     let base = gold.node_count();
     let Some(libs) = design.libs.as_deref() else {

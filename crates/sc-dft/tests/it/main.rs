@@ -10,7 +10,9 @@
 )]
 
 mod common;
+mod functional;
 mod hook;
 mod insert;
 mod record;
 mod rules;
+mod shift;

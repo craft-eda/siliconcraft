@@ -29,7 +29,7 @@
 
 mod cone;
 pub(crate) mod model;
-mod propagate;
+pub(crate) mod propagate;
 mod trace;
 pub(crate) mod value;
 
@@ -97,7 +97,7 @@ impl TestConstants {
         c
     }
 
-    fn sorted(list: &[(PortId, bool)]) -> Vec<(PortId, bool)> {
+    pub(crate) fn sorted(list: &[(PortId, bool)]) -> Vec<(PortId, bool)> {
         let mut v = list.to_vec();
         v.sort_by_key(|e| e.0);
         v.dedup_by_key(|e| e.0);

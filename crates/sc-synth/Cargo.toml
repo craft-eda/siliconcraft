@@ -19,6 +19,7 @@ sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
+sc-dft = { path = "../sc-dft" }
 sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
 sc-sat = { path = "../sc-sat" }

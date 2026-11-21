@@ -635,6 +635,15 @@ issues = [1461]
 note = "`dft.insert` builds single-clock chains per domain, with the falling-edge cells before the rising-edge cells when asked, across module boundaries, with dedicated or shared scan ports, and writes the chain record"
 
 [[capability]]
+guide = "synthesis/test-insertion#scan-chains"
+name = "Test-mode equivalence"
+need = "Prove that a scanned netlist computes the same function in functional mode and that every scan chain link shifts"
+reference = "dft.check"
+status = "in-progress"
+issues = [1462]
+note = "`synth.check` reads a netlist with a scan record in functional mode (test ports held, test ports left out of the comparison, every cell the insertion added resolved to a wire or a constant), and `dft.check` proves every link of every chain under the shift constants, with the recorded inversion, across module boundaries; the external sign-off does not hold the test ports yet"
+
+[[capability]]
 guide = "synthesis/equivalence-checking#checks-inside-the-tool"
 name = "Equivalence checking inside the tool (SAT sweeping)"
 need = "Prove each synthesis step"

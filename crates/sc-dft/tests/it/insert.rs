@@ -10,25 +10,33 @@ use sc_dft::{
 
 use crate::common::{World, add_cell};
 
-fn code(d: &Diagnostic) -> &str {
+pub(crate) fn code(d: &Diagnostic) -> &str {
     d.code().as_str()
 }
 
-fn has<'a>(ds: &'a [Diagnostic], c: &str) -> &'a Diagnostic {
+pub(crate) fn has<'a>(ds: &'a [Diagnostic], c: &str) -> &'a Diagnostic {
     ds.iter()
         .find(|d| code(d) == c)
         .unwrap_or_else(|| panic!("no {c} in {:?}", ds.iter().map(code).collect::<Vec<_>>()))
 }
 
 impl World {
-    fn const0(&mut self) {
+    pub(crate) fn const0(&mut self) {
         let mut t = self.db.begin();
         t.add_const_net(self.top, false).unwrap();
         let _ = t.commit("const");
     }
 
     /// A scan flop as `synth.map` leaves it: the scan in and the scan enable on constant 0.
-    fn sflop(&mut self, name: &str, cell: &str, clk: &str, d: &str, qpin: &str, q: &str) -> InstId {
+    pub(crate) fn sflop(
+        &mut self,
+        name: &str,
+        cell: &str,
+        clk: &str,
+        d: &str,
+        qpin: &str,
+        q: &str,
+    ) -> InstId {
         if self.try_net("<const0>").is_none() {
             self.const0();
         }
@@ -46,7 +54,7 @@ impl World {
     }
 
     /// A plain flop behind the multiplexer of the test-ready mapping.
-    fn pflop(
+    pub(crate) fn pflop(
         &mut self,
         name: &str,
         cell: &str,
@@ -69,7 +77,7 @@ impl World {
         self.cell(name, cell, &pins)
     }
 
-    fn try_net(&self, name: &str) -> Option<NetId> {
+    pub(crate) fn try_net(&self, name: &str) -> Option<NetId> {
         let d = self.db.snapshot().design;
         (0..d.nets.len())
             .map(NetId::new)
@@ -77,7 +85,7 @@ impl World {
     }
 
     /// The name of the net on pin `port` of `inst`.
-    fn net_name(&self, inst: InstId, port: &str) -> String {
+    pub(crate) fn net_name(&self, inst: InstId, port: &str) -> String {
         let d = self.db.snapshot().design;
         let pin = d
             .pins_of(inst)
@@ -92,17 +100,17 @@ impl World {
         self.db.name(*d.nets.name.get(n.raw())).to_owned()
     }
 
-    fn record(&self) -> ScanRecord {
+    pub(crate) fn record(&self) -> ScanRecord {
         ScanRecord::of(&self.db.snapshot().design).unwrap().clone()
     }
 
-    fn name_of(&self, inst: InstId) -> String {
+    pub(crate) fn name_of(&self, inst: InstId) -> String {
         let d = self.db.snapshot().design;
         self.db.name(*d.insts.name.get(inst.raw())).to_owned()
     }
 }
 
-fn consts(w: &World, o: &InsertOpts) -> TestConstants {
+pub(crate) fn consts(w: &World, o: &InsertOpts) -> TestConstants {
     let mut c = TestConstants::default();
     let d = w.db.snapshot().design;
     for (name, explicit, shift, cap) in [
@@ -128,7 +136,7 @@ fn consts(w: &World, o: &InsertOpts) -> TestConstants {
     c
 }
 
-fn rules(w: &World, o: &InsertOpts, threads: usize) -> RuleReport {
+pub(crate) fn rules(w: &World, o: &InsertOpts, threads: usize) -> RuleReport {
     let snap = w.db.snapshot();
     let d = &snap.design;
     check(
@@ -141,7 +149,11 @@ fn rules(w: &World, o: &InsertOpts, threads: usize) -> RuleReport {
     .unwrap()
 }
 
-fn run(w: &mut World, o: &InsertOpts, threads: usize) -> Result<InsertReport, Diagnostic> {
+pub(crate) fn run(
+    w: &mut World,
+    o: &InsertOpts,
+    threads: usize,
+) -> Result<InsertReport, Diagnostic> {
     let r = rules(w, o, threads);
     let snap = w.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
@@ -154,14 +166,14 @@ fn run(w: &mut World, o: &InsertOpts, threads: usize) -> Result<InsertReport, Di
 }
 
 /// The rule check after the insertion, with the constants of the record.
-fn after(w: &World) -> RuleReport {
+pub(crate) fn after(w: &World) -> RuleReport {
     let snap = w.db.snapshot();
     let d = &snap.design;
     let c = TestConstants::of_record(ScanRecord::of(d).unwrap());
     check(d, d.libs.as_deref().unwrap(), &c, &RuleOpts::default(), 1).unwrap()
 }
 
-fn clean(w: &World) -> RuleReport {
+pub(crate) fn clean(w: &World) -> RuleReport {
     let r = after(w);
     assert!(
         r.violations.is_empty(),
@@ -175,7 +187,7 @@ fn clean(w: &World) -> RuleReport {
 }
 
 /// `n` scan flops `f00`.. on `clk`, each from `d` and to its own `q<i>`.
-fn flops(w: &mut World, n: usize) -> Vec<InstId> {
+pub(crate) fn flops(w: &mut World, n: usize) -> Vec<InstId> {
     (0..n)
         .map(|i| {
             let q = format!("q{i}");
@@ -185,7 +197,7 @@ fn flops(w: &mut World, n: usize) -> Vec<InstId> {
         .collect()
 }
 
-fn names(w: &World, c: &sc_dft::Chain) -> Vec<String> {
+pub(crate) fn names(w: &World, c: &sc_dft::Chain) -> Vec<String> {
     c.cells.iter().map(|x| w.name_of(x.inst)).collect()
 }
 
@@ -743,7 +755,7 @@ fn the_test_mode_is_the_select_of_a_shared_scan_out_when_asked() {
 // ---- hierarchy --------------------------------------------------------------------------
 
 /// A leaf module `name` with ports `clk`, `d`, `q` and two scan flops in a row.
-fn leaf(w: &mut World, name: &str) -> ModuleId {
+pub(crate) fn leaf(w: &mut World, name: &str) -> ModuleId {
     let mut t = w.db.begin();
     let m = t.add_module(name);
     for (p, dir) in [
@@ -787,7 +799,14 @@ fn leaf(w: &mut World, name: &str) -> ModuleId {
     m
 }
 
-fn instance(w: &mut World, name: &str, m: ModuleId, clk: &str, d: &str, q: &str) -> InstId {
+pub(crate) fn instance(
+    w: &mut World,
+    name: &str,
+    m: ModuleId,
+    clk: &str,
+    d: &str,
+    q: &str,
+) -> InstId {
     let (cn, dn, qn) = (w.net(clk), w.net(d), w.net(q));
     let mut t = w.db.begin();
     let i = t.add_inst(name, w.top, MasterRef::Module(m)).unwrap();
@@ -799,7 +818,7 @@ fn instance(w: &mut World, name: &str, m: ModuleId, clk: &str, d: &str, q: &str)
     i
 }
 
-fn hier() -> World {
+pub(crate) fn hier() -> World {
     let mut w = World::new();
     w.nets(&["qa", "qb"]);
     let a = leaf(&mut w, "leaf_a");

@@ -40,6 +40,7 @@ mod regcorr;
 mod repeater;
 mod reuse;
 mod runner;
+mod scan_check;
 mod scan_map;
 mod scope;
 mod seq;

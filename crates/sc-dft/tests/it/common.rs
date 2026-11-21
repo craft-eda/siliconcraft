@@ -215,6 +215,9 @@ fn cells() -> Vec<Master> {
         source: ScanSource::TestCell,
     });
     sdf.seq = Some(s);
+    // The same flop with another drive: a resize within the scan family.
+    let mut sdf2 = sdf.clone();
+    sdf2.name = "sdfxtp_2".into();
 
     // A scan flop that has only the complement output: a chain through it inverts.
     let mut sdn = master(
@@ -348,6 +351,7 @@ fn cells() -> Vec<Master> {
         dfu,
         dfr,
         sdf,
+        sdf2,
         sdn,
         sdf_n,
         mux,

@@ -1,18 +1,19 @@
 ---
 title: Scan insertion
-description: The scan chain record, the scan rule check and the stitching of the chains, with the choices behind them.
+description: The scan chain record, the scan rule check, the stitching of the chains and the proofs of the result, with the choices behind them.
 ---
 
 ## Decision
 
-Scan insertion is a set of steps on the mapped netlist. This page covers three parts: the record that holds the chains, the rule check that says which flops can be scanned, and the stitching that builds the chains. All live in the crate `sc-dft`. The rules and the scan structures come from the scan design chapter of Wang, Wu and Wen [@wang06]: scan cells, scan architectures and scan design rules.
+Scan insertion is a set of steps on the mapped netlist. This page covers four parts: the record that holds the chains, the rule check that says which flops can be scanned, the stitching that builds the chains, and the proofs that the result computes the same function as before and that every link of every chain shifts. All live in the crate `sc-dft`. The rules and the scan structures come from the scan design chapter of Wang, Wu and Wen [@wang06]: scan cells, scan architectures and scan design rules.
 
 ```mermaid
 flowchart LR
   map["synth.map with dft.scan"] --> check["dft.check: rules and classes"]
   check --> insert["dft.insert: domains, chains, ports, test signals"]
   insert --> record["SCAN record: ports and chains"]
-  record --> check2["dft.check: rules and record"]
+  record --> check2["dft.check: rules, record, shift proof"]
+  record --> synthcheck["synth.check: functional mode"]
 ```
 
 ## The rules
@@ -51,7 +52,7 @@ The extension `scan` holds what the later steps and the proofs read:
 
 The record names design rows by ID, as the clock tree record does, and it is stored as one postcard section. The reader checks the format byte, that the decoded record encodes back to the same bytes, that chain names are unique, and that the lists are sorted; it never allocates by a count read from the file.
 
-A compaction renumbers the rows. A row that is gone stays as the ID `4294967295`, so the chain keeps its length and its order, and the next check names the chain and the position. The transaction hook follows `design.flatten`: the chain cells move to the new instances named `path/name`, found from the recorded hierarchy and the rows the flatten added. Every other edit leaves the record alone. A step that deletes a chain cell or a cell the insertion added, or disconnects a scan pin, is found by the next `dft.check` as an error naming the chain and the position, never as a silent hole. The check also refuses a scannable flop that is in no chain and a cell that is in the chains twice. Whether a link still carries the scan data is the work of the shift proof.
+A compaction renumbers the rows. A row that is gone stays as the ID `4294967295`, so the chain keeps its length and its order, and the next check names the chain and the position. The transaction hook follows `design.flatten`: the chain cells move to the new instances named `path/name`, found from the recorded hierarchy and the rows the flatten added. Every other edit leaves the record alone. A step that deletes a chain cell or a cell the insertion added, or disconnects a scan pin, is found by the next `dft.check` as an error naming the chain and the position, never as a silent hole. The check also refuses a scannable flop that is in no chain and a cell that is in the chains twice. Whether a link still carries the scan data is the work of the shift proof (see Proofs).
 
 ## Stitching
 
@@ -90,6 +91,33 @@ The analysis is read only and parallel: one task per segment (costed by its flop
 | Mixed clocks with lockup latches | A third value of `Mix`; the domain key and the record check name the latch. |
 | Another test signal for the multiplexer of a shared scan out | A new `TestSignal`; the signal distribution already handles any port. |
 | A different chain order inside a domain | The dealing in `insert/domain.rs`; the segments and links follow the order. |
+
+## Proofs
+
+### Decision
+
+Two proofs cover the scanned netlist. Neither trusts the stitching.
+
+**Functional mode** (`synth.check`, and the check inside `synth.map`). The netlist is read as the design without test: the scan enable, the test mode and the other test ports are held at their functional values, taken from the record, so a scan cell reads as its plain flop and a multiplexer of the test-ready mapping reads as a wire. The golden side does not change. The ports that only carry test signals do not exist on the golden side, so the import leaves them out: the scan in and scan out ports, the ports `dft.insert` punched through the hierarchy, and the test ports that are constants. They are found from the record, by following each scan in pin and each scan out port through ports and instance pins, so a port that a user added is never left out by its name. A left out input reads as its constant, or as 0 for scan data. Because 0 would hide a functional dependence, such an input may be read only by scan in pins, by the cells the insertion added and by test ports of child modules; any other reader is an error naming the port. The constants apply only to the ports that derive from the record's test constants, not to tie-offs of the design, and not to a module with several instances; a left out output is not made, so anything that reads a net it drives is an error. Then each cell that the record lists as added (multiplexers, select inverters, reset fixes, the output multiplexer of a shared scan out) is resolved under the functional constants in three-valued logic: it must give a constant, or a wire (its function over the inputs the constants leave open is one of them), or drive only scan in pins and scan out ports. A cell that does not is an error naming the cell. This resolution is bookkeeping that the check trusts. The external sign-off does not read the record and covers it. A design without a record is read as before.
+
+**Shift** (`dft.check`, after the insertion and after every step that edits a chain). A chain of `n` cells has `n + 1` links: the way into each cell, and the way from the last cell to the scan out port. Under the shift constants (scan enable 1, test mode 1, resets inactive) each link is proved in two parts. The data part: the net at the scan in pin of the cell carries the value of the scan out pin of the cell before (for the first cell the scan in port; at the end the scan out port carries the last cell). Buffers and multiplexers that the constants resolve may sit on the way; an inverter the record does not name makes the link differ, and the message says the value arrives inverted. The cell part: after a clock edge the scan out pin shows the value at the scan in pin, with the inversion the record names. The next state of the flop comes from the function of its library cell, so this proves that the cell takes its scan in pin when it shifts and that the recorded inversion is the one of the cell. A resize inside the scan family keeps both parts. A cut link, a swapped pin, a deleted cell and a wrong inversion each give an error that names the chain and the position.
+
+The proof of one link propagates the shift constants (three-valued, as in the rule check). Where the two sides are then the same literal the link is proved. Otherwise the cone below both sides is encoded as clauses (a known net is a constant, a port, a flop output and a net nothing drives are free variables, and a pin of a module is followed through its instance, so a link may cross any number of module boundaries) and the solver is asked whether the two can differ [@minisat03]. The budget is `sat.inproc_conflicts`, counted in conflicts. A refuted link fails the step. A link that is not decided (the budget, or a cone of more than 2048 cells) is a warning and a count, and never fails the step.
+
+### Evidence
+
+Tests on hand netlists and on the sky130 flow: every link of a stitched chain proves, through scan cells, through complement-only cells and through multiplexers, across modules and with a shared scan out; a buffer in a link and a resized flop still prove; an inverter in a link, a swapped pair of scan in pins, a scan out port that the last cell does not drive, a wrong recorded inversion and a flop whose scan enable is not the test signal are each refuted at the right position. A link that needs the solver (absorption, `q & (q | d)`) is proved with the normal budget and is undecided with a budget of 0. The report is the same at 1 and 8 threads. In functional mode the stitched netlist has the registers of the netlist without scan and proves; a multiplexer whose select is moved onto a functional net is an error naming the cell.
+
+### Scale
+
+The links are proved in parallel, costliest first (the cost is the size of the module of the cell, which bounds the cone and is only a sort key). The index of a cone is a hash map of its own nets, never an array of the design. Memory is the threads times the clauses of the largest cone (at most 2048 cells), plus one byte per net for the constants. The serial part is one read of the record per link, to list the links in record order; it is the size of the record. The cells of the record are resolved in parallel, and the readers of an output that needs them come from two parallel scans of the pin and port tables that keep only the rows on those nets. The results are read in record order, so they are the same at any thread count.
+
+### What would change it
+
+- A chain across clock domains, which needs lockup latches and a proof over both clock phases.
+- A measured cost of the proof on a design with millions of links would turn the cone limit into a size that is measured per design, or share one solver per module.
+- A design whose scan data runs through logic that the constants do not resolve (a buffer tree from a repair step is fine; a gate is not) would need the trace of the test ports to follow that logic.
+- A resolved cell that the external sign-off finds wrong would move the resolution from bookkeeping into a proof.
 
 ## What would change it
 

@@ -97,6 +97,12 @@ pub const NO_MUX: Code = Code::error("DFT0043");
 pub const INTERNAL: Code = Code::error("DFT0044");
 /// A flop without a scan cell has an output with no function and none that shows its state.
 pub const NO_STATE_FUNCTION: Code = Code::error("DFT0045");
+/// The scan data does not pass a link of a chain as recorded.
+pub const SHIFT_LINK_REFUTED: Code = Code::error("DFT0046");
+/// A chain cell does not take its scan in pin with the recorded inversion.
+pub const SHIFT_CELL_REFUTED: Code = Code::error("DFT0047");
+/// A link of a chain is not decided within the budget.
+pub const SHIFT_UNDECIDED: Code = Code::warning("DFT0048");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -324,6 +330,21 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_STATE_FUNCTION,
         summary: "a flop output has no function, so the state pin is not known",
         explanation: "A scannable flop has no scan cell, so its scan out is the output that shows the stored value. The library gives that output a function of the state for the cells it knows; this cell has an output with no function and no output with one, so the pin that shows the state is not guessed. The message names the flop and the output. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SHIFT_LINK_REFUTED,
+        summary: "the scan data does not pass a link of a chain",
+        explanation: "The shift proof, under the shift constants, found that the net at the scan in pin of a chain cell does not carry the value of the scan out pin of the previous cell (the first cell: of the scan in port; the end of the chain: the scan out port does not carry the scan out pin of the last cell). A swapped pin, a cut link, an inverter or logic in the link causes it. The message names the chain and the positions, counted from 0, and says whether the value arrives inverted. Severity: error.",
+    },
+    CodeInfo {
+        code: SHIFT_CELL_REFUTED,
+        summary: "a chain cell does not take its scan in pin as recorded",
+        explanation: "The shift proof, under the shift constants, found that the scan out pin of a chain cell after a clock edge does not show the value at its scan in pin with the inversion the record names: the cell does not shift, or the record has the wrong inversion. The message names the chain and the positions, counted from 0. Severity: error.",
+    },
+    CodeInfo {
+        code: SHIFT_UNDECIDED,
+        summary: "a link of a chain is not decided",
+        explanation: "The shift proof could not decide a link: the solver used its budget of `sat.inproc_conflicts` conflicts, the cone is larger than the limit, or the library gives the cell no function the proof can read. The link is neither proved nor refuted and is counted. The message names the chain and the positions, counted from 0. Severity: warning.",
     },
 ];
 

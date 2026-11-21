@@ -90,6 +90,12 @@ pub struct Checked {
     pub chains: u64,
     /// The chain cells of the record that were checked.
     pub chain_cells: u64,
+    /// The links of the chains the shift proof covered: one more than the cells of each chain.
+    pub links: u64,
+    /// The links proved.
+    pub links_proved: u64,
+    /// The links the budget did not decide (`DFT0048`).
+    pub links_undecided: u64,
 }
 
 struct CheckCmd;
@@ -119,6 +125,7 @@ impl Command<Ctx> for CheckCmd {
         .with_description(
             "Checks the design against the scan design rules and counts every flop that is not scanned. With the test ports at their test values (scan enable 1 and test mode 1 while a chain shifts, scan enable 0 and test mode 1 while the capture clock pulses), it checks for each flop that is not left out by `dft.exclude` (and, with `dft.no_scan_twin = exclude`, that has a scan cell) that its clock traces back to a top input through buffers, inverters, clock gates that are open in shift and logic that is transparent under the test constants (the flop is otherwise counted as `uncontrollable_clock`, `DFT0012`), and that its asynchronous set and reset are inactive and held from outside (`DFT0006`, `DFT0007`). Where the propagation of the constants leaves a net on a clock or control path unknown, the solver decides whether it is constant within `sat.inproc_conflicts` conflicts; a query it cannot decide is the warning `DFT0010` and a count. Latches (`DFT0015`) and macros (`DFT0014`) are counted. Each class of unscanned flops has its own code and gives its count and its first names. The clock gates are counted by what their test pin does (`DFT0016`); with a scan record in the design a gate that is not open in shift is `DFT0009`.\n\n\
             The test constants are those of the scan record when the design has one. Before the insertion they come from the ports of the top module named by the parameters `scan_enable` and `test_mode` (defaults `scan_en` and `test_mode`); a port that is not there is a note (`DFT0019`) and the check runs without a value for it. With a scan record the command also checks the chains: a cell that was deleted is `DFT0001`, a scan pin that is gone `DFT0002`, a port that is gone `DFT0003`, a cell whose clock does not reach the clock port and edge of its chain `DFT0004`, a scan pin without a net `DFT0020`, a cell that the insertion added and that was deleted `DFT0021`, a scannable flop in no chain `DFT0022` and a cell in the chains twice `DFT0023`; the first four of these name the chain and the position (counted from 0).\n\n\
+            With a scan record the command then proves every link of every chain under the shift constants (scan enable 1, test mode 1, resets inactive). A chain of `n` cells has `n + 1` links: the way into each cell, and the way from the last cell to the scan out port. Each link has two parts: the scan in pin of the cell carries the value at the scan out pin of the previous cell (the first cell: the scan in port; the end: the scan out port carries the last cell), with buffers and multiplexers that the constants resolve on the way, and the cell, when it takes a clock edge, shows the value at its scan in pin at its scan out pin with the inversion the record names. The proof follows nets across module boundaries and uses the solver where the constants leave logic in the link, within `sat.inproc_conflicts` conflicts. A link whose data does not arrive is `DFT0046`, a cell that does not take its scan in pin as recorded is `DFT0047`; both fail the command and name the chain and the position (counted from 0). A link the solver does not decide is the warning `DFT0048` and a count; it does not fail the command. The result counts the links, the proved links and the undecided links.\n\n\
             A module that is instantiated more than once is `DFT0005` (run `design.uniquify`), and a combinational loop `DFT0008`. Any rule that is broken fails the command; the classes and the gates are notes and do not. The command changes nothing in the design. The result is the same at any thread count.",
         )
         .with_examples(const { &[
@@ -169,11 +176,12 @@ command = "dft.check"
             "DFT0001", "DFT0002", "DFT0003", "DFT0004", "DFT0005", "DFT0006", "DFT0007",
             "DFT0008", "DFT0009", "DFT0010", "DFT0011", "DFT0012", "DFT0013", "DFT0014",
             "DFT0015", "DFT0016", "DFT0017", "DFT0018", "DFT0019", "DFT0020", "DFT0021", "DFT0022",
-            "DFT0023", "SYN1305",
+            "DFT0023", "DFT0046", "DFT0047", "DFT0048", "SYN1305",
         ])
         .with_phases(&["check"])
     }
 
+    #[allow(clippy::too_many_lines, reason = "one query in the order of its steps")]
     fn run(&self, ctx: &mut Ctx, params: CheckParams) -> Result<Checked, Diagnostic> {
         let k = DftKnobs::from_values(&ctx.env.knobs)?;
         let sat = SatKnobs::from_values(&ctx.env.knobs)?;
@@ -236,6 +244,23 @@ command = "dft.check"
         if !report.violations.is_empty() {
             return Err(fail(ctx, report.violations, "the scan rule check"));
         }
+        // With a record, every link of every chain under the shift constants.
+        let shift = match ScanRecord::of(design) {
+            Some(rec) => {
+                ctx.env.job.check()?;
+                Some(sc_dft::shift::prove(design, libs, rec, opts.conflicts, 0)?)
+            }
+            None => None,
+        };
+        if let Some(sh) = &shift {
+            for w in sh.warnings() {
+                ctx.env.emit(w);
+            }
+            let errors = sh.errors();
+            if !errors.is_empty() {
+                return Err(fail(ctx, errors, "the shift proof"));
+            }
+        }
         let unscanned: Vec<UnscannedOut> = report
             .classes
             .iter()
@@ -265,6 +290,9 @@ command = "dft.check"
             undecided: report.undecided as u64,
             chains: report.chains_checked as u64,
             chain_cells: report.cells_checked as u64,
+            links: shift.as_ref().map_or(0, |s| s.links as u64),
+            links_proved: shift.as_ref().map_or(0, |s| s.proved as u64),
+            links_undecided: shift.as_ref().map_or(0, |s| s.undecided.len() as u64),
         })
     }
 }

@@ -2,10 +2,12 @@
 //! rule check. See the design page `design/frontend-and-synthesis/scan-insertion`.
 
 pub mod codes;
+pub mod functional;
 mod hook;
 pub mod insert;
 pub mod record;
 pub mod rules;
+pub mod shift;
 
 pub use codes::CODES;
 pub use insert::{

@@ -459,6 +459,12 @@ pub const SYN1304: Code = Code::error("SYN1304");
 pub const SYN1305: Code = Code::error("SYN1305");
 /// Patterns of `dft.exclude` that match no flop.
 pub const SYN1306: Code = Code::note("SYN1306");
+/// A cell that `dft.insert` added does not resolve in functional mode.
+pub const SYN1307: Code = Code::error("SYN1307");
+/// A cell that `dft.insert` added is gone or is no library cell the top reaches.
+pub const SYN1308: Code = Code::error("SYN1308");
+/// A port that only carries test signals is read by functional logic.
+pub const SYN1309: Code = Code::error("SYN1309");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1539,5 +1545,20 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1306,
         summary: "patterns of `dft.exclude` match no flop",
         explanation: "With `dft.scan` on, `synth.map` matches each pattern of `dft.exclude` against the instance name of every flop within its module (such as `q_reg[5]`). Some patterns match no flop of any module, so they leave nothing out. The message gives the count and the patterns. One note for the design. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1307,
+        summary: "an inserted scan cell does not resolve in functional mode",
+        explanation: "The design holds a scan record, so `synth.check` and the check of `synth.map` read the netlist in functional mode: the scan enable, the test mode and the other test ports at their functional values. Every cell the record lists as added by `dft.insert` (multiplexers, reset fixes, the output multiplexer of a shared scan out) must reduce under those values to a constant or a wire, or drive only scan in pins and scan out ports. This cell does not: an output is read by something else. The message names the cell and the first such reader. The check does not run. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1308,
+        summary: "an inserted scan cell is gone or unreadable",
+        explanation: "The scan record lists a cell that `dft.insert` added, but the design has no such instance, or the instance is not a library cell in a module the top reaches, so it cannot be resolved in functional mode. The message names the cell. The check does not run. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1309,
+        summary: "functional logic reads a port that only carries test signals",
+        explanation: "With a scan record, the netlist side of the check leaves out the ports that only carry test signals (scan in, the ports punched through the hierarchy). An input of this kind carries live scan data in functional mode, so it may be read only by scan in pins, cells that `dft.insert` added and test ports of child modules. Here something else reads it, so leaving the port out would hide the dependence. The message names the port and the first reader. The check does not run. Severity: error.",
     },
 ];
