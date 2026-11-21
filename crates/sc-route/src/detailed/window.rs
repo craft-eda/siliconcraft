@@ -577,8 +577,7 @@ impl NetView<'_> {
         self.prices.short
     }
 
-    /// The price of the minimum area at the node, leaving with the area state `k`
-    /// ([`NetView::area_state`]).
+    /// The price of the minimum area at the node, leaving with the area state `k`.
     #[inline]
     fn overhead(&self, l: usize, i: u32, c: u32, k: u32) -> u64 {
         let g = &self.g.grids[l];
