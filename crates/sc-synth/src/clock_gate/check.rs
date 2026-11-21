@@ -16,10 +16,15 @@
 //!    open answer is a warning (`SYN1212`) and a count, and keeps the result: the pass applies
 //!    only relations it proved itself, and this is a second check.
 //!
+//! Only the Bit IR is compared (`BitSubject::regions`, `tops` and `kept` are not): the pass does
+//! not touch them.
+//!
 //! Cost and parallel work: the clone and `content_eq` of check 3 are a pass over the design, as
-//! the comparison of every other refinement; check 4 runs in chunks of `CHUNK` records in
-//! parallel (results are the first failure of each chunk, taken in chunk order); check 5 runs one
-//! query per relation in parallel, started by falling cone size. The serial parts are check 2
+//! the comparison of every other refinement (the clone is dropped before check 4 builds the
+//! input with the takes applied, when there are takes, so the peak is one clone); check 4 runs in chunks of `CHUNK` records in
+//! parallel (results are the first failure of each chunk, taken in chunk order); check 5 sizes the
+//! cones in parallel and then runs one query per relation in parallel, started by falling cone
+//! size. The serial parts are check 2
 //! (one step per RTL gate taken, edit-sized) and the merge of the verdicts (one step per
 //! relation). Memory: the clone of the input, plus threads times the largest pair cone for the
 //! queries (`prove`), plus one verdict per relation. The output is the same at any thread
@@ -65,6 +70,11 @@ impl ClockGateRefinement {
     /// A check of the result against `record`, with the options of the re-proof.
     #[must_use]
     pub fn new(record: SharedRecord, reproof: CheckOpts) -> ClockGateRefinement {
+        // The text of `SYN1212` names the conflicts of one query, so there is no escalation.
+        let reproof = CheckOpts {
+            escalation: 0,
+            ..reproof
+        };
         ClockGateRefinement {
             record,
             reproof,
@@ -171,7 +181,11 @@ fn in_gate_form(ir: &BitIr, t: &TakenGate) -> bool {
         return false;
     };
     let info = ir.seq_info(seq);
-    if info.en != Some(t.clk.not()) {
+    if info.en != Some(t.clk.not())
+        || info.async_ctrl.is_some()
+        || info.sync_ctrl.is_some()
+        || ir.node_module(t.and) != Some(t.m)
+    {
         return false;
     }
     let q = Lit::new(t.latch, false);
@@ -186,21 +200,23 @@ fn in_gate_form(ir: &BitIr, t: &TakenGate) -> bool {
     }
 }
 
-/// The relation `i` of the record in module `m`, when it has the kind.
+/// The record entry `i` in module `m` (a relation of another module is none).
 fn relation(rec: &GateRecord, i: u32, m: BModuleId) -> Option<&Relation> {
     rec.relations.get(i as usize).filter(|r| r.m == m)
 }
 
-/// Check 4 for the move `seq` behind the gate of `after`: the reason it fails, or none.
-/// `mid` is the input with the takes applied.
-fn move_failure(
-    rec: &GateRecord,
-    mid: &BitIr,
-    after: &BitIr,
-    seq: SeqId,
-    why: Why,
-) -> Option<String> {
-    let name = reg_name(mid, seq);
+/// What check 4 found for one move: the reason it fails, or the relation it uses.
+type MoveResult = Result<Option<u32>, String>;
+
+/// Check 4 for the move `seq` behind the gate of `after`. `mid` is the input with the takes
+/// applied; the OR node of a gate enable is made by the pass, so it is read in `after` (its
+/// fanins are literals of `mid`, which keep their IDs there).
+///
+/// The "gate has a test enable" reason and the "gate clock" reason for a clock that is no gate
+/// are defence in depth: check 3 makes the result the replay of the record, and the replay
+/// always moves a flop behind a new gate made with `te = 0`, so no recorded edit reaches them.
+fn move_failure(rec: &GateRecord, mid: &BitIr, after: &BitIr, seq: SeqId, why: Why) -> MoveResult {
+    let name = || reg_name(mid, seq);
     let old: SeqInfo = mid.seq_info(seq);
     let new: SeqInfo = after.seq_info(seq);
     let gate = new
@@ -210,44 +226,67 @@ fn move_failure(
         .map(|s| after.seq_info(s))
         .filter(|g| g.kind == NodeKind::ClockGate);
     let Some(gate) = gate else {
-        return Some(format!(
-            "register {name}: the gate clock is not its old clock"
+        return Err(format!(
+            "register {}: the gate clock is not its old clock",
+            name()
         ));
     };
     if gate.data != Lit::FALSE {
-        return Some(format!("register {name}: the gate has a test enable"));
+        return Err(format!("register {}: the gate has a test enable", name()));
     }
     if gate.clk != old.clk {
-        return Some(format!(
-            "register {name}: the gate clock is not its old clock"
+        return Err(format!(
+            "register {}: the gate clock is not its old clock",
+            name()
         ));
     }
-    let wrong = || format!("register {name}: the enable along its new clock is not its old enable");
-    let (Some(en0), Some(gate_en), Some((m, _))) = (old.en, gate.en, mid.seq_live(seq)) else {
-        return Some(wrong());
+    let wrong = || {
+        format!(
+            "register {}: the enable along its new clock is not its old enable",
+            name()
+        )
     };
-    // The enable the gate has to pass, and the enable the flop keeps.
-    let (target, own) = match why {
-        Why::Literal => (en0, None),
+    let (Some(en0), Some(gate_en), Some((m, _))) = (old.en, gate.en, mid.seq_live(seq)) else {
+        return Err(wrong());
+    };
+    // The enable the gate has to pass, the enable the flop keeps and the relation used.
+    let (target, own, used) = match why {
+        Why::Literal => (en0, None, None),
         Why::Equal(i) => match relation(rec, i, m) {
-            Some(r) if r.kind == RelKind::Equal && r.a == en0 => (r.b, None),
-            Some(r) if r.kind == RelKind::Equal && r.b == en0 => (r.a, None),
-            _ => return Some(wrong()),
+            Some(r) if r.kind == RelKind::Equal && r.a == en0 => (r.b, None, Some(i)),
+            Some(r) if r.kind == RelKind::Equal && r.b == en0 => (r.a, None, Some(i)),
+            _ => return Err(wrong()),
         },
         Why::Implied(i) => match relation(rec, i, m) {
-            Some(r) if r.kind == RelKind::Implies && r.a == en0 => (r.b, Some(en0)),
-            _ => return Some(wrong()),
+            Some(r) if r.kind == RelKind::Implies && r.a == en0 => (r.b, Some(en0), Some(i)),
+            _ => return Err(wrong()),
         },
     };
     // A synchronous control wins over the enable, so the gate also passes it unless it acts
     // under the enable only.
     let passes = match old.sync_ctrl {
         Some((r, _)) => {
-            is_or_of(mid, gate_en, target, r) || (gate_en == target && under_enable(mid, r, en0))
+            is_or_of(after, gate_en, target, r) || (gate_en == target && under_enable(mid, r, en0))
         }
         None => gate_en == target,
     };
-    (!passes || new.en != own).then(wrong)
+    if !passes || new.en != own {
+        return Err(wrong());
+    }
+    Ok(used)
+}
+
+/// Whether the literal is a node of module `m` (or the constant).
+fn lit_in(ir: &BitIr, l: Lit, m: BModuleId) -> bool {
+    l.node().raw() == 0 || (l.node().raw() < ir.node_count() && ir.node_module(l.node()) == Some(m))
+}
+
+/// What check 4 found in one chunk of moves: the first failure, and the first register and
+/// gate (index among the gates of the record) that uses each relation.
+#[derive(Default)]
+struct Chunk {
+    failure: Option<String>,
+    uses: BTreeMap<u32, (SeqId, u32)>,
 }
 
 impl Refinement<BitSubject> for ClockGateRefinement {
@@ -288,7 +327,12 @@ impl Refinement<BitSubject> for ClockGateRefinement {
         }
         // 3. The record applied to the input is the result, element by element and node by node.
         let mut expect = before.ir.clone();
-        apply_record(&mut expect, &rec)?;
+        if let Err(e) = apply_record(&mut expect, &rec) {
+            return Err(fail(&format!(
+                "the record cannot be applied to the input: {}",
+                e.message
+            )));
+        }
         if !expect.content_eq(&after.ir) {
             return Err(fail("the result is not the input with the recorded edits"));
         }
@@ -301,52 +345,128 @@ impl Refinement<BitSubject> for ClockGateRefinement {
             apply_takes(&mut x, &rec.takes)?;
             Cow::Owned(x)
         };
-        let moves: Vec<(SeqId, Why)> = rec
+        let gate_names: Vec<&str> = rec
             .ops
             .iter()
             .filter_map(|op| match op {
-                GateOp::Move { seq, why, .. } => Some((*seq, *why)),
+                GateOp::Gate { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let moves: Vec<(SeqId, u32, Why)> = rec
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                GateOp::Move { seq, gate, why, .. } => Some((*seq, *gate, *why)),
                 _ => None,
             })
             .collect();
         let starts: Vec<usize> = (0..moves.len()).step_by(CHUNK).collect();
         let found = try_map(&starts, |_, &lo| {
             let hi = (lo + CHUNK).min(moves.len());
-            Ok(moves[lo..hi]
-                .iter()
-                .find_map(|&(seq, why)| move_failure(&rec, &mid, &after.ir, seq, why)))
+            let mut chunk = Chunk::default();
+            for &(seq, gate, why) in &moves[lo..hi] {
+                match move_failure(&rec, &mid, &after.ir, seq, why) {
+                    Err(reason) => {
+                        chunk.failure = Some(reason);
+                        break;
+                    }
+                    Ok(Some(i)) => {
+                        chunk.uses.entry(i).or_insert((seq, gate));
+                    }
+                    Ok(None) => {}
+                }
+            }
+            Ok(chunk)
         })?;
-        if let Some(reason) = found.into_iter().flatten().next() {
-            return Err(fail(&reason));
+        let mut uses: BTreeMap<u32, (SeqId, u32)> = BTreeMap::new();
+        for chunk in found {
+            if let Some(reason) = chunk.failure {
+                return Err(fail(&reason));
+            }
+            for (i, u) in chunk.uses {
+                uses.entry(i).or_insert(u);
+            }
         }
-        // 5. Each relation is proved again.
-        let job = &env.job;
+        self.reprove(&after.ir, &rec, (&uses, &gate_names), &env.job)?;
+        Ok(Vec::new())
+    }
+}
+
+impl ClockGateRefinement {
+    /// Check 5: each relation is proved again. `uses` and `gate_names` name the register and
+    /// gate that use a relation (from check 4).
+    fn reprove(
+        &self,
+        after: &BitIr,
+        rec: &GateRecord,
+        (uses, gate_names): (&BTreeMap<u32, (SeqId, u32)>, &[&str]),
+        job: &sc_kernel::Job,
+    ) -> Result<(), Diagnostic> {
+        // 5. Each relation is proved again. Its literals are checked first: a literal outside
+        // its module would not be a cone.
+        for r in &rec.relations {
+            if !lit_in(after, r.a, r.m) || !lit_in(after, r.b, r.m) {
+                return Err(fail(&format!(
+                    "a recorded relation names a literal that is not in module {}",
+                    after.module_name(r.m)
+                )));
+            }
+        }
+        let text = |i: usize, r: &Relation| {
+            let base = relation_text(after, r);
+            match u32::try_from(i).ok().and_then(|i| uses.get(&i)) {
+                Some(&(seq, gate)) => format!(
+                    "{base}, used by register {} behind {}",
+                    reg_name(after, seq),
+                    gate_names.get(gate as usize).copied().unwrap_or("?")
+                ),
+                None => base,
+            }
+        };
+        // The costs first, in parallel: `try_map_costed` calls its cost function serially.
+        let costs = try_map(&rec.relations, |_, r| Ok(cone_cost(after, r)))?;
+        let order: Vec<usize> = (0..rec.relations.len()).collect();
         let verdicts = try_map_costed(
-            &rec.relations,
-            |r| cone_cost(&after.ir, r),
-            |_, r| {
+            &order,
+            |&i| costs[i],
+            |_, &i| {
+                let r = &rec.relations[i];
                 let child = job.child(None);
-                prove(&after.ir, r, &self.reproof, &child).map(|(v, _)| v)
+                match prove(after, r, &self.reproof, &child) {
+                    Ok((v, _)) => Ok(v),
+                    // The verifier refuses a loop through logic, so a cone with a loop cannot
+                    // be built from a verified Bit IR; this keeps the code of the check.
+                    Err(e) if e.code().as_str() == "SYN0912" => Ok(Verdict::Loop),
+                    Err(e) => Err(e),
+                }
             },
         )?;
         let mut open: BTreeMap<u32, Open> = BTreeMap::new();
-        for (r, v) in rec.relations.iter().zip(verdicts) {
+        for (i, (r, v)) in rec.relations.iter().zip(verdicts).enumerate() {
             match v {
                 Verdict::Holds => {}
+                Verdict::Loop => {
+                    return Err(fail(&format!(
+                        "relation {} in module {}: its cone has a loop",
+                        text(i, r),
+                        after.module_name(r.m)
+                    )));
+                }
                 Verdict::Refuted(why) => {
                     return Err(fail(&format!(
                         "relation {} in module {} does not hold: {why}",
-                        relation_text(&after.ir, r),
-                        after.ir.module_name(r.m)
+                        text(i, r),
+                        after.module_name(r.m)
                     )));
                 }
                 Verdict::Undecided => {
                     open.entry(r.m.raw())
                         .and_modify(|o| o.count += 1)
                         .or_insert_with(|| Open {
-                            name: after.ir.module_name(r.m).to_owned(),
+                            name: after.module_name(r.m).to_owned(),
                             count: 1,
-                            first: relation_text(&after.ir, r),
+                            first: text(i, r),
                         });
                 }
             }
@@ -355,6 +475,266 @@ impl Refinement<BitSubject> for ClockGateRefinement {
             .open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = open.into_values().collect();
-        Ok(Vec::new())
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::unwrap_used,
+    reason = "tests; literals read best as e, f, r, s"
+)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use sc_bit::{DffSpec, SetReset};
+
+    use super::super::record::GateEn;
+    use super::*;
+
+    struct Fx {
+        ir: BitIr,
+        m: BModuleId,
+        clk: Lit,
+        e: Lit,
+        f: Lit,
+        r: Lit,
+        s: Lit,
+    }
+
+    fn fx() -> Fx {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let mut input = |n: &str| ir.add_input(m, n, 0).unwrap();
+        let (clk, e, f, r, s) = (input("clk"), input("e"), input("f"), input("r"), input("s"));
+        Fx {
+            ir,
+            m,
+            clk,
+            e,
+            f,
+            r,
+            s,
+        }
+    }
+
+    impl Fx {
+        fn flop(&mut self, name: &str, en: Lit, sync: Option<Lit>) -> SeqId {
+            let spec = DffSpec {
+                clk: self.clk,
+                d: self.s,
+                en: Some(en),
+                async_ctrl: None,
+                sync_ctrl: sync.map(|l| (l, SetReset::Reset)),
+            };
+            self.ir.dff(self.m, spec, name, None).unwrap().0
+        }
+    }
+
+    fn gate(fx: &Fx, en: GateEn, name: &str, origin: SeqId) -> GateOp {
+        GateOp::Gate {
+            m: fx.m,
+            clk: fx.clk,
+            en,
+            name: name.to_owned(),
+            origin_of: fx.ir.seq_info(origin).node,
+        }
+    }
+
+    /// The reason of the check of `rec` applied to a copy of the input of `fx`.
+    fn verdict(fx: Fx, rec: GateRecord) -> Result<(), String> {
+        let before = subject(fx.ir);
+        let mut after = before.clone();
+        apply_record(&mut after.ir, &rec).unwrap();
+        let check = ClockGateRefinement::new(
+            Arc::new(Mutex::new(rec)),
+            sc_check::CheckOpts {
+                sim_words: 4,
+                budget: sc_sat::Budget::conflicts(1000),
+                escalation: 0,
+                members: 1,
+                local: false,
+                seed: 7,
+            },
+        );
+        check
+            .check(&before, &after, &Env::default(), 0)
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
+
+    fn subject(ir: BitIr) -> BitSubject {
+        BitSubject {
+            ir,
+            regions: sc_db::DpRegionTable::default(),
+            libs: None,
+            tops: vec![],
+            kept: vec![],
+        }
+    }
+
+    const WRONG_EN: &str =
+        "pass clock_gate: register q: the enable along its new clock is not its old enable";
+
+    fn mv(seq: SeqId, gate: u32, keep_en: bool, why: Why) -> GateOp {
+        GateOp::Move {
+            seq,
+            gate,
+            keep_en,
+            why,
+        }
+    }
+
+    #[test]
+    fn an_or_gate_with_the_wrong_reset_fails() {
+        let mut d = fx();
+        let (e, f, r) = (d.e, d.f, d.r);
+        let q = d.flop("q", e, Some(r));
+        let m = d.m;
+        let rec = GateRecord {
+            ops: vec![
+                GateOp::Or { m, en: e, srst: f },
+                gate(&d, GateEn::Or(0), "g", q),
+                mv(q, 0, false, Why::Literal),
+            ],
+            ..GateRecord::default()
+        };
+        assert_eq!(verdict(d, rec), Err(WRONG_EN.to_owned()));
+    }
+
+    #[test]
+    fn the_or_gate_with_the_right_reset_passes() {
+        let mut d = fx();
+        let (e, r) = (d.e, d.r);
+        let q = d.flop("q", e, Some(r));
+        let m = d.m;
+        let rec = GateRecord {
+            ops: vec![
+                GateOp::Or { m, en: e, srst: r },
+                gate(&d, GateEn::Or(0), "g", q),
+                mv(q, 0, false, Why::Literal),
+            ],
+            ..GateRecord::default()
+        };
+        assert_eq!(verdict(d, rec), Ok(()));
+    }
+
+    #[test]
+    fn an_implied_move_that_drops_the_own_enable_fails() {
+        let mut d = fx();
+        let (e, s, m) = (d.e, d.s, d.m);
+        let both = d.ir.and(m, e, s, None).unwrap();
+        let q = d.flop("q", both, None);
+        let rec = GateRecord {
+            ops: vec![
+                gate(&d, GateEn::Lit(e), "g", q),
+                mv(q, 0, false, Why::Implied(0)),
+            ],
+            relations: vec![Relation {
+                m,
+                kind: RelKind::Implies,
+                a: both,
+                b: e,
+            }],
+            ..GateRecord::default()
+        };
+        assert_eq!(verdict(d, rec), Err(WRONG_EN.to_owned()));
+    }
+
+    #[test]
+    fn an_equality_written_the_other_way_round_passes() {
+        let mut d = fx();
+        let (e, s, m) = (d.e, d.s, d.m);
+        let t = d.ir.xor(m, e, s, None).unwrap();
+        let same = d.ir.xor(m, t, s, None).unwrap();
+        let q = d.flop("q", same, None);
+        let rec = GateRecord {
+            ops: vec![
+                gate(&d, GateEn::Lit(e), "g", q),
+                mv(q, 0, false, Why::Equal(0)),
+            ],
+            relations: vec![Relation {
+                m,
+                kind: RelKind::Equal,
+                a: e,
+                b: same,
+            }],
+            ..GateRecord::default()
+        };
+        assert_eq!(verdict(d, rec), Ok(()));
+    }
+
+    #[test]
+    fn a_flop_moved_twice_is_judged_by_the_last_gate() {
+        let mut d = fx();
+        let (e, f) = (d.e, d.f);
+        let q = d.flop("q", e, None);
+        let rec = GateRecord {
+            ops: vec![
+                gate(&d, GateEn::Lit(e), "g0", q),
+                gate(&d, GateEn::Lit(f), "g1", q),
+                mv(q, 0, false, Why::Literal),
+                mv(q, 1, false, Why::Literal),
+            ],
+            ..GateRecord::default()
+        };
+        assert_eq!(verdict(d, rec), Err(WRONG_EN.to_owned()));
+    }
+
+    #[test]
+    fn a_relation_that_is_in_no_module_fails_before_it_is_proved() {
+        let mut d = fx();
+        let (e, m) = (d.e, d.m);
+        let q = d.flop("q", e, None);
+        let far = Lit::new(sc_bit::NodeId::new(9999), false);
+        let rec = GateRecord {
+            ops: vec![
+                gate(&d, GateEn::Lit(e), "g", q),
+                mv(q, 0, false, Why::Literal),
+            ],
+            relations: vec![Relation {
+                m,
+                kind: RelKind::Implies,
+                a: far,
+                b: e,
+            }],
+            ..GateRecord::default()
+        };
+        assert_eq!(
+            verdict(d, rec),
+            Err(
+                "pass clock_gate: a recorded relation names a literal that is not in module top"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_relation_no_move_uses_is_proved_and_named_by_its_literals() {
+        let mut d = fx();
+        let (e, f, m) = (d.e, d.f, d.m);
+        let q = d.flop("q", e, None);
+        let rec = GateRecord {
+            ops: vec![
+                gate(&d, GateEn::Lit(e), "g", q),
+                mv(q, 0, false, Why::Literal),
+            ],
+            relations: vec![Relation {
+                m,
+                kind: RelKind::Implies,
+                a: f,
+                b: e,
+            }],
+            ..GateRecord::default()
+        };
+        assert_eq!(
+            verdict(d, rec),
+            Err(format!(
+                "pass clock_gate: relation {} -> {} in module top does not hold: a counterexample over 2 free signals",
+                f.node(),
+                e.node()
+            ))
+        );
     }
 }

@@ -19,6 +19,7 @@ use sc_kernel::Job;
 use sc_sat::BatSolver;
 
 use super::record::{RelKind, Relation};
+use crate::codes::SYN1211;
 use crate::hold::prove::{Cone, konst};
 
 /// The answer to one query.
@@ -30,6 +31,8 @@ pub(crate) enum Verdict {
     Refuted(String),
     /// The solver used its budget without an answer.
     Undecided,
+    /// The cone of the relation is on a loop through logic.
+    Loop,
 }
 
 /// The number of nodes in the cone of the two literals of `rel` (the leaves count), to order
@@ -50,10 +53,12 @@ pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
 
 /// Whether `rel` holds over the cone of its two literals in `ir`, registers and ports free:
 /// `a & !b` (implication) or `a ^ b` (equality) against 0, with a fresh solver and the budget of
-/// `opts`. The second value is the number of output queries asked.
+/// `opts`. The second value is the number of output queries asked (one per call, which is not
+/// a count of solver calls).
 ///
 /// # Errors
-/// `SYN0912` for a cone on a loop through logic, and the errors of the check and of the Bit IR
+/// `SYN0912` for a cone on a loop through logic (the caller maps it to its own reason), `SYN1211`
+/// when the check gives no answer for the output, and the errors of the check and of the Bit IR
 /// edits.
 pub(crate) fn prove(
     ir: &BitIr,
@@ -97,7 +102,13 @@ pub(crate) fn prove(
         Some(OutStatus::Differs(cex)) => {
             Verdict::Refuted(format!("a counterexample over {} free signals", cex.len()))
         }
-        _ => Verdict::Undecided,
+        Some(OutStatus::Undecided) => Verdict::Undecided,
+        None => {
+            return Err(Diagnostic::new(
+                SYN1211,
+                "pass clock_gate: the re-proof of a relation gave no answer for its output",
+            ));
+        }
     };
     Ok((verdict, u64::from(rep.asked)))
 }

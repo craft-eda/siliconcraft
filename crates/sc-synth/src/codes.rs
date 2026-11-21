@@ -1377,12 +1377,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1211,
         summary: "the clock gate result does not refine its input",
-        explanation: "The self-check of `synth.clock_gate` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, the gate has a test enable, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, or the pass changed the Bit IR and recorded nothing. The message names the first reason and the register or relation. The pass is a bug. The IR is as it was before the pass. Severity: error.",
+        explanation: "The self-check of `synth.clock_gate` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, the record cannot be applied to the input, the pass changed the Bit IR and recorded nothing, or a relation has no cone to prove (a literal outside its module, or a cone on a loop). The message names the first reason and the register or relation. This is a fault of the pass. The IR is as it was before the pass. Severity: error.",
     },
     CodeInfo {
         code: SYN1212,
         summary: "relations the clock gate pass applied were not proved again",
-        explanation: "The self-check of `synth.clock_gate` proves again each equality or implication the pass applied, on the input, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
+        explanation: "The self-check of `synth.clock_gate` proves again each equality or implication the pass recorded, on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
     },
     CodeInfo {
         code: SYN1216,

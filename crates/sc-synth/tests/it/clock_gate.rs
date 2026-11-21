@@ -8,13 +8,17 @@
 
 use std::sync::{Arc, OnceLock};
 
+use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SeqId, SeqInfo, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_sat::Budget;
-use sc_synth::runner::{Pass, Subject};
-use sc_synth::{BitSubject, ClockGateOpts, ClockGatePass, DontUse, GateClass, MatchLib};
+use sc_synth::runner::{Subject, run_pass};
+use sc_synth::{
+    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, DontUse, GateClass, MatchLib,
+    SynthKnobs,
+};
 
 use super::common::fixture::{cell, libs, match_lib, pin_index};
 
@@ -29,8 +33,13 @@ pub(crate) fn reproof(conflicts: u64) -> CheckOpts {
     }
 }
 
+/// An environment with the default knobs, which `run_pass` needs.
 pub(crate) fn env() -> Env {
-    Env::default()
+    let mut env = Env::default();
+    for d in SynthKnobs::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env
 }
 
 /// The library without any clock-gate cell.
@@ -64,7 +73,10 @@ fn run_with(
             reproof: reproof(1000),
         },
     );
-    pass.run(&mut s, &mut env()).unwrap();
+    // Every pass test is also a self-check test: the result goes through the refinement.
+    let check = ClockGateRefinement::new(pass.record(), reproof(1000));
+    run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
+    assert_eq!(check.undecided(), 0);
     let verified = s.verify();
     assert!(verified.is_empty(), "{verified:#?}");
     (s, pass)
@@ -115,7 +127,7 @@ impl Fx {
         self.flop_with(name, clk, en, None)
     }
 
-    fn flop_with(
+    pub(crate) fn flop_with(
         &mut self,
         name: &str,
         clk: Lit,

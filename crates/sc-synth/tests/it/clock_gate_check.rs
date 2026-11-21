@@ -8,7 +8,7 @@
 )]
 
 use sc_api::knob::Knobs;
-use sc_bit::{BModuleId, BitIr, Lit};
+use sc_bit::{BModuleId, BitIr, Lit, SetReset};
 use sc_kernel::Env;
 use sc_synth::SynthKnobs;
 use sc_synth::runner::{Pass, PassReport, run_pass};
@@ -323,7 +323,7 @@ fn a_recorded_equality_that_does_not_hold_fails() {
     assert_eq!(
         msg,
         format!(
-            "pass clock_gate: relation {} == {} in module top does not hold: a counterexample over 2 free signals",
+            "pass clock_gate: relation {} == {}, used by register b[0] behind clock_gate_0 in module top does not hold: a counterexample over 2 free signals",
             both.node(),
             e.node()
         )
@@ -367,7 +367,7 @@ fn a_recorded_implication_that_does_not_hold_fails() {
     assert_eq!(
         msg,
         format!(
-            "pass clock_gate: relation {} -> {} in module top does not hold: a counterexample over 2 free signals",
+            "pass clock_gate: relation {} -> {}, used by register b[0] behind clock_gate_0 in module top does not hold: a counterexample over 2 free signals",
             s.node(),
             e.node()
         )
@@ -434,10 +434,11 @@ fn open_run(conflicts: u64) -> Run {
     open_run_n(6, conflicts)
 }
 
+/// `n` is 6: the re-proof of the commutativity of an 8 x 8 product is not decided within 200000
+/// conflicts (measured), a 6 x 6 one is decided within 20000 and is open at 1000.
 fn open_run_n(n: u32, conflicts: u64) -> Run {
     let mut d = fx();
-    let (clk, m) = (d.clk, d.m);
-    let _ = m;
+    let clk = d.clk;
     let (e1, e2) = product_enable(&mut d, n);
     d.bus("g", 3, clk, Some(e2));
     d.flop("c[0]", clk, Some(e1));
@@ -486,3 +487,59 @@ fn an_implication_the_reproof_does_not_decide_is_a_warning_and_a_count() {
     assert_eq!(r.check.undecided(), 0);
     assert_eq!(r.check.notes().len(), 0);
 }
+
+/// Flops `s[0..3]` with enable `e` and a synchronous reset `ctl(r, e)`.
+fn reset_fixture(ctl: impl FnOnce(&mut BitIr, BModuleId, Lit, Lit) -> Lit) -> Run {
+    let mut d = fx();
+    let (clk, e, r, m) = (d.clk, d.e, d.r, d.m);
+    let c = ctl(&mut d.ir, m, r, e);
+    for i in 0..3 {
+        d.flop_with(&format!("s[{i}]"), clk, Some(e), Some((c, SetReset::Reset)));
+    }
+    go(d.ir, 3, 1000, keep())
+}
+
+#[test]
+fn a_reset_that_wins_over_the_enable_passes_its_self_check() {
+    // The OR of enable and reset is made by the pass, so the check reads it in the result.
+    let r = reset_fixture(|_, _, r, _| r);
+    r.result.as_ref().unwrap();
+    assert_eq!(r.gate.inner.report.gates, 1);
+}
+
+#[test]
+fn a_reset_under_the_enable_passes_its_self_check() {
+    let r = reset_fixture(|ir, m, r, e| ir.and(m, r, e, None).unwrap());
+    r.result.as_ref().unwrap();
+    assert_eq!(r.gate.inner.report.gates, 1);
+}
+
+#[test]
+fn a_record_that_cannot_be_applied_is_syn1211() {
+    let r = go(
+        shared().ir,
+        3,
+        1000,
+        Box::new(|_, rec| {
+            for op in &mut rec.lock().unwrap().ops {
+                if let GateOp::Move { gate, .. } = op {
+                    *gate = 7;
+                }
+            }
+        }),
+    );
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert!(
+        msg.starts_with("pass clock_gate: the record cannot be applied to the input: "),
+        "{msg}"
+    );
+    assert!(
+        msg.ends_with("moves behind gate 7, which is not made"),
+        "{msg}"
+    );
+}
+
+// A loop in the cone of a relation (the `its cone has a loop` reason) cannot be tested: the Bit
+// IR makes every gate from existing fanins and the verifier refuses a loop through logic, so no
+// verified Bit IR has a cone with a loop to hand to the check.
