@@ -29,6 +29,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
     }
     knobs.insert("synth.clock_gate.enable".into(), KnobValue::Bool(on));
     knobs.insert("synth.clock_gate.min_width".into(), KnobValue::Int(3));
+    knobs.insert("synth.clock_gate.implication".into(), KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -441,6 +442,7 @@ fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {
         &[
             ("synth.clock_gate.enable", KnobValue::Bool(true)),
             ("synth.clock_gate.min_width", KnobValue::Int(min_width)),
+            ("synth.clock_gate.implication", KnobValue::Bool(true)),
             ("hier.mode", KnobValue::Str("keep".into())),
         ],
         None,

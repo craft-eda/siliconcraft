@@ -265,16 +265,16 @@ sc_api::knobs! {
         /// gate takes keeps its enable and is built as any enable register. An enable that no
         /// library flop carries is then built as logic after the logic optimisation, which did
         /// not see it (`SYN0130`). Off, the lowering and the netlist are as without the pass.
-        enable: bool = false, any, proposed, experimental, semantic;
+        enable: bool = true, any, measured("ibex.minimal on sky130, replay power after CTS, widths 1 to 4, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The fewest register bits of a group that get a gate of their own. The published
         /// reference points are 0 (every group) and 10 registers, in the published sources of two
         /// clock gating tools (see the design page).
-        min_width: i64 = 1, range(1, 1_000_000), proposed, experimental, semantic;
+        min_width: i64 = 4, range(1, 1_000_000), measured("ibex.minimal on sky130, replay power after CTS, widths 1 to 4, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// Share gates by implication: a group below `min_width` whose enable implies the enable
         /// of a gated group of the same clock joins that gate and keeps its own enable. Each
         /// implication is proved by SAT. Groups whose enables are equal functions share one gate
         /// whatever this value is.
-        implication: bool = true, any, proposed, experimental, semantic;
+        implication: bool = false, any, measured("ibex.minimal and snitch_cluster.minimal on sky130, gated bits and step CPU with the knob on and off, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The SAT conflicts the pass spends on one equality or implication between two enables.
         /// A relation that is not decided is not applied (`SYN1205`, `SYN1206`).
         implication_conflicts: i64 = 1000, range(1, 1_000_000_000), proposed, experimental, semantic;
@@ -320,13 +320,24 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_gate_knobs_are_off_and_proposed() {
+    fn the_clock_gate_knobs_have_measured_defaults() {
+        assert_eq!(by("synth.clock_gate.enable").default, KnobValue::Bool(true));
+        assert_eq!(by("synth.clock_gate.min_width").default, KnobValue::Int(4));
         assert_eq!(
-            by("synth.clock_gate.enable").default,
+            by("synth.clock_gate.implication").default,
             KnobValue::Bool(false)
         );
-        assert_eq!(by("synth.clock_gate.min_width").default, KnobValue::Int(1));
-        for n in ["synth.clock_gate.enable", "synth.clock_gate.min_width"] {
+        for n in [
+            "synth.clock_gate.enable",
+            "synth.clock_gate.min_width",
+            "synth.clock_gate.implication",
+        ] {
+            assert!(matches!(by(n).provenance, Provenance::Measured(_)), "{n}");
+        }
+        for n in [
+            "synth.clock_gate.implication_conflicts",
+            "synth.clock_gate.max_candidates",
+        ] {
             assert!(matches!(by(n).provenance, Provenance::Proposed), "{n}");
         }
         assert!(

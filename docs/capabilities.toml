@@ -558,7 +558,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`synth.clock_gate` puts one library clock gate in front of every group of at least `synth.clock_gate.min_width` rising-edge flops that share a clock and an enable, after taking the RTL gates in latch form. Groups whose enables are equal functions share one gate, and with `synth.clock_gate.implication` a group below the width joins the gate of an enable it implies and keeps its own enable. Each equality and implication is proved by SAT, and one that is not decided is not applied. It is off by default (`synth.clock_gate.enable`). Every other register bit is counted in a named class with its own note, the result is checked by a self-check of the recorded edits, and `synth.map` binds the gates to library cells."
+note = "`synth.clock_gate` puts one library clock gate in front of every group of at least `synth.clock_gate.min_width` rising-edge flops that share a clock and an enable, after taking the RTL gates in latch form. Groups whose enables are equal functions share one gate, and with `synth.clock_gate.implication` a group below the width joins the gate of an enable it implies and keeps its own enable. Each equality and implication is proved by SAT, and one that is not decided is not applied. It is on by default (`synth.clock_gate.enable`). Every other register bit is counted in a named class with its own note, the result is checked by a self-check of the recorded edits, and `synth.map` binds the gates to library cells."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"

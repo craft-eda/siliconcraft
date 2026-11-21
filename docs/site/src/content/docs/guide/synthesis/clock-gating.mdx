@@ -16,24 +16,28 @@ Finding registers that can share a gated clock.
 </GuideSection>
 
 `synth.clock_gate` puts one clock gate in front of the registers that share
-a clock and an enable. It is off by default. Turn it on with a knob in the
-`[knobs]` table of the flow file, and run the step after `synth.logic_opt`
-and before `synth.map`:
-
-The help of the command has a complete flow. The two lines that matter are
-the knob and the step:
+a clock and an enable. It is on by default: add the step after
+`synth.logic_opt` and before `synth.map`, and it runs.
 
 ```toml
-[knobs]
-"synth.clock_gate.enable" = true
-"synth.clock_gate.min_width" = 4
-
 [[step]]
 path = "clock_gate"
 command = "synth.clock_gate"
 ```
 
-With the knob on and a usable clock-gate cell in the library,
+To turn it off, set the knob in the `[knobs]` table of the flow file. The
+step then changes nothing, and the lowering is as it is without the pass. A
+flow that has no gating step still keeps the enables on the flops while the
+knob is on, so turn the knob off in such a flow:
+
+```toml
+[knobs]
+"synth.clock_gate.enable" = false
+```
+
+The help of the command has a complete flow.
+
+With the knob on (the default) and a usable clock-gate cell in the library,
 `synth.lower` keeps the enable of every register on its flop. A register
 that no gate takes still gets its enable from the mapper. Where no library
 flop carries the enable (a register with an asynchronous reset and an
@@ -52,9 +56,11 @@ effort for one proof, and `synth.clock_gate.max_candidates` is how many
 gates a small group asks about. A proof that is not decided is not used, and
 the step names those registers in a note.
 
-`min_width` is the fewest register bits that share a gate. A gate costs
-area and a clock tree level, so a small group may not pay. Try a few widths
-and compare the power.
+`min_width` is the fewest register bits that share a gate. It is 4 by
+default. A gate costs area and a clock tree level, so a small group may not
+pay. Try other widths and compare the power. Sharing by implication is off
+by default; turn it on with `synth.clock_gate.implication` when you want to
+gate the few extra bits it finds.
 
 The step prints one note per module and class. Read them to see where the
 registers went. A register is gated, has no enable, or is in a group below

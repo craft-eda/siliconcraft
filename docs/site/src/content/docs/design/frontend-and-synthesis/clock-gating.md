@@ -5,7 +5,7 @@ description: How synth.clock_gate puts clock gates in front of registers that sh
 
 ## Decision
 
-`synth.clock_gate` runs on the Bit IR after `synth.logic_opt` and before `synth.map`. It puts one clock gate in front of every group of rising-edge flops that share a clock and an enable. The method is the one of the published clock gating of Yosys: the enable the RTL already has becomes the enable of a gate, and a group is every set of flops with the same clock and enable of at least `synth.clock_gate.min_width` bits [@yosys-clockgate]. Gates are shared in two ways. Groups whose enables are equal functions, written as different literals, share one gate (S1, by equal function). A group below the width whose enable implies the enable of a gated group of the same clock joins that gate and keeps its own enable (S2, by implication; `synth.clock_gate.implication`). Every equality and implication is proved by SAT, and the pass applies only a relation it proved. The step is off by default (`synth.clock_gate.enable`). The defaults (off, `min_width` 1, implication on, 1000 conflicts, 8 candidates) are proposed, not measured.
+`synth.clock_gate` runs on the Bit IR after `synth.logic_opt` and before `synth.map`. It puts one clock gate in front of every group of rising-edge flops that share a clock and an enable. The method is the one of the published clock gating of Yosys: the enable the RTL already has becomes the enable of a gate, and a group is every set of flops with the same clock and enable of at least `synth.clock_gate.min_width` bits [@yosys-clockgate]. Gates are shared in two ways. Groups whose enables are equal functions, written as different literals, share one gate (S1, by equal function). A group below the width whose enable implies the enable of a gated group of the same clock joins that gate and keeps its own enable (S2, by implication; `synth.clock_gate.implication`). Every equality and implication is proved by SAT, and the pass applies only a relation it proved. The step is on by default (`synth.clock_gate.enable`) with `min_width` 4 and the implication sharing (S2) off. These three defaults are measured (see Evidence). The other two knobs, `implication_conflicts` (1000) and `max_candidates` (8), are proposed values that no measurement has tested. The equality proof of S1 uses `implication_conflicts` too, so its value stays as it is.
 
 The step runs after the logic optimisation so that enables of equal function are already one literal in most cases. It runs on the Bit IR, where every register bit is a node with its clock and enable, and not on the Word IR, whose registers are vectors and whose state ops are paired by name with the golden copy.
 
@@ -50,9 +50,65 @@ A second run of the step on its own output with the same knobs gates nothing. Th
 
 The element rows are listed by row (`BitIr::seq_count`) and keyed in chunks of 4096 rows that run in parallel. The keyed flops are sorted by (module, key, node), a total order, so the output is the same at any thread count. Groups are cut at the changes of the key in parallel segments. The groups of one family are next to each other in that order, so a family is found by a binary search. Sharing is parallel by group, pair and task: signatures in chunks of 64 groups (many small tasks), the classes by a parallel sort on (family, signature, group), the equality proofs and the implication proofs by `try_map_costed` with the cone sizes computed in parallel, and the classes counted per group in chunks. Only a family with at least two groups is simulated. The search of a small group for implied enables costs at most 32 binary searches over the gated enables of its family, plus the scan limit, plus one proof per candidate, so the product of small and gated groups is never made; the index of the gated groups sorted by ones is built once, in parallel, with one entry per gated group. The later rounds of the equality merge work on the refuted groups only. The take of the RTL gates is serial over the design: a scan of the nodes of every module for latches and one `BitIr::reads_of` over the latches found. It is the take that `synth.map` always ran, so the step adds no cost to a flow: the take of the map then finds no latch left that it can take, and scans for latches only. The serial parts of the pass itself are edit-sized: the merge of the proof answers (one step per proof or per joined group), the numbering of gates (one step per gated group), the node creation (one gate and at most one OR per group, serial because the Bit IR is one arena whose node IDs follow creation order) and one batched write of the moved flops. The arrays are sized by the registers of the pass, not by the nodes of the design. Memory is the threads times one chunk, plus one entry per keyed flop, one per group (with its 32-byte signature) and one record entry per moved flop, plus, for the sharing, the threads times the union cone of the enables of one signature chunk and the threads times the largest pair cone with one solver per proof. The self-check sizes the cones of the relations in parallel and runs one query per relation in parallel.
 
+## Evidence
+
+**Inputs.** Design `pulp/ibex.minimal` on sky130 (`sky130_fd_sc_hd`), programs `loop_mem` and `muldiv` replayed from an RTL trace. The flow is `cargo xtask bench corpus pnr --variant ibex.minimal --rtl-trace --threads 8 --cpu-limit 30000`, one run for each setting, on the stack at commit `b78e54296f`. Power is the replay power after clock tree synthesis and after routing. The box was shared with another user (load average 1 to 17 during the runs), so wall times are not comparable between runs; CPU time and counts are. The synthesis runs of S2 and the parallel figures ran with `--cpu-limit 20000` (the default limit timed out in earlier sweeps).
+
+**Replay power (mW), `min_width` sweep.** "Off" is `synth.clock_gate.enable` off. The sum is `loop_mem` plus `muldiv` after clock tree synthesis.
+
+| Setting | loop_mem (CTS) | muldiv (CTS) | Sum (CTS) | loop_mem (routed) | muldiv (routed) |
+|---|---|---|---|---|---|
+| off | 12.796 | 13.599 | 26.396 | 12.810 | 13.623 |
+| w1 | 4.830 | 5.715 | 10.544 | 4.838 | 5.725 |
+| w2 | 4.850 | 5.737 | 10.587 | 4.855 | 5.745 |
+| w3 | 4.748 | 5.599 | 10.347 | 4.757 | 5.608 |
+| w4 | 4.748 | 5.599 | 10.347 | 4.757 | 5.608 |
+
+Widths 3 and 4 give the same netlist and so the same power. A tie takes the larger width, so the default is 4: fewer small groups for the same power. Widths 8 and 16 were not measured.
+
+**Timing (ns), after the timing repair of the clock tree stage and after routing.**
+
+| Setting | WNS after CTS | TNS after CTS | WNS routed | TNS routed |
+|---|---|---|---|---|
+| off | -6.001 | -4795.79 | -6.00 | -4738.59 |
+| w1 | -5.058 | -1891.55 | -5.06 | -1882.96 |
+| w2 | -5.467 | -2218.62 | -5.47 | -2210.41 |
+| w4 | -3.999 | -1261.18 | -4.40 | -1264.96 |
+
+The target period is 13 ns, chosen for the flow without gating, so every row misses it; the rows compare the settings with each other.
+
+**Area and cells.** After mapping, the area falls from 116110 um2 (off) to 102374 um2 (w4), and the placed design from 14055 cells (off) to 11136 (w1), 11148 (w2) and 11166 (w3 and w4). The gates remove the enable multiplexers in front of the flops and the logic that fed them. The clock tree has more work: 299 buffers (off) and 1087 (w4) after clock tree synthesis, and the modelled skew is 170.84 ps (off) and 418.80 ps (w4). Gating the clock is a cost on the clock tree, and the power win above includes it.
+
+**Checks.** `synth.check` is ok in every run. The sign-off (`--equiv`, EQV0004) of the smoke run gives 134 proved, 0 different and 260 undecided of 394 bits for both off and `min_width` 1, and the same counts for w4 with S2 on; undecided bits are tracked and do not block (see the project rules).
+
+**The simulated share of the replay.** The replay reports the share of nets it simulated: 0.980 (off) and 0.912 (w1), counted in nets, not in power. Off, 15312 of 15617 nets are simulated; with w1, 12150 of 13321. The difference is the nets of class clock (301 off, 1167 on): gating adds clock trees with their own buffers, and every gated clock net, gate output and tree buffer is in that class. These nets are not estimated. Each has a pulse row computed per cycle from the simulated enable pins (rising-edge registers: the clock tick and the previous enable), so the clock network and register power on gated nets come from exact zero-delay toggle counts. The classes "latch" and "clock" that the replay does not count are 0 in both runs, so every gate enable is followed. The enable nets are ordinary combinational nets and stay simulated. The replay is zero delay: glitches and the latch timing of the gate are not modelled, the same for both settings. Nets on the probability model carry less than 0.001 mW in every group.
+
+**S2 (implication sharing), on against off, `min_width` 4, `--threads 8`.**
+
+| Design | Gated bits, on | Gated bits, off | Joined by S2 | Area, on / off (um2) | Step CPU, on / off |
+|---|---|---|---|---|---|
+| ibex.minimal | 1784 | 1782 | 2 (0.1 %) | 105809 / 105734 | 2.3 s / 1.7 s |
+| snitch_cluster.minimal | 36562 | 36547 | 15 (0.04 %) | 9502789 / 9502260 | 99.4 s / 72.0 s |
+
+S2 adds 35 to 40 % to the CPU of the step and a little area for a few bits, so it is off. Its power effect was not measured.
+
+**Parallel figures of the step.** On ibex (8 threads), CPU 1.7 s over 0.5 s wall is 0.43 of 8 threads; the share phase has efficiency 0.62 and the one-thread part is 13 % of its wall time (a step this short is dominated by its fixed parts). On snitch_cluster.minimal (209966 flops, the largest of the five by register bits), S2 on: wall 14.2 s, CPU 99.4 s, efficiency 0.88 of 8 threads; the share phase has efficiency 0.95 and 1.9 % of its wall time on one thread; grouping and applying take 0.002 s each. S2 off: 10.2 s wall, 72.0 s CPU, efficiency 0.88, 1.3 % on one thread. Peak memory of the step: 113 MiB (ibex, 8 threads), 61 MiB (ibex, 1 thread), 602 MiB (snitch, S2 on) and 620 MiB (snitch, S2 off). The output is the same at 1 and 8 threads. The `synth.check` of snitch takes 359 s wall, 1053 s CPU and 3.5 GiB with S2 on, and 300 s and 924 s with S2 off.
+
+**Not measured.**
+
+- Area and best period of the flow on the five designs of the corpus (only `ibex.minimal` has power and timing after clock tree synthesis).
+- asap7. The numbers are sky130 only.
+- The budget sweep of `implication_conflicts` and `max_candidates`, so both keep their proposed values.
+- `min_width` 8 and 16.
+- The slack of the gate enable paths.
+- Scale against main (the cost of the knob on the other steps of a large flow).
+
 ## What would change it
 
-- The defaults of `enable`, `min_width`, `implication`, `implication_conflicts` and `max_candidates` change when replay power after clock tree synthesis, area and timing are measured on the designs of the benchmark set, with the run "knob on, nothing gated" against "knob off" for the cost of the enables that stay on flops.
+- `enable` turns off by default if the power win does not hold on the other designs of the corpus or on asap7, or if the area and best period of those designs get worse. The enables that no gate takes stay on the flops as multiplexers, so a design with few large enable groups loses; a run "knob on, nothing gated" against "knob off" would show that cost. A flow that fails timing after clock tree synthesis because of the gates (the skew above) points to clock tree work on gated trees (#385) and not to the default.
+- `min_width` changes when widths 8 and 16, or another design, give a lower power sum than 4.
+- `implication` turns on if a measurement shows that the extra gated bits lower power by more than the 35 to 40 % CPU of the step and the area cost justify; the share of bits it gates (0.04 to 0.1 %) is the number to beat.
+- `implication_conflicts` and `max_candidates` change when the budget sweep shows a design where more conflicts or candidates gate more bits.
 - Searched gating conditions per register, proved by simulation and SAT, would find conditions the RTL does not write [@hurst-dac2008; @openroad-cgt].
 
 ## Extension points
