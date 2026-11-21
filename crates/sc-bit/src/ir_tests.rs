@@ -906,6 +906,24 @@ fn set_dff_controls_refuses_an_element_out_of_range_with_db0002() {
 }
 
 #[test]
+fn seq_count_and_seq_live_walk_the_elements_of_every_module() {
+    let (mut ir, m, [clk, g, _]) = base();
+    let a = plain_dff(&mut ir, m, clk, "a");
+    let b = plain_dff(&mut ir, m, clk, "b");
+    let o = ir.add_module("o");
+    let x = ir.add_input(o, "x", 0).unwrap();
+    let c = plain_dff(&mut ir, o, x, "c");
+    let _ = g;
+    assert_eq!(ir.seq_count(), 3);
+    assert_eq!(ir.seq_live(a), Some((m, ir.seq_info(a).node)));
+    assert_eq!(ir.seq_live(c), Some((o, ir.seq_info(c).node)));
+    let node = ir.seq_info(b).node;
+    ir.kill_node(node).unwrap();
+    assert_eq!(ir.seq_count(), 3);
+    assert_eq!(ir.seq_live(b), None);
+}
+
+#[test]
 fn self_loop_dff_can_be_killed() {
     let (mut ir, m, [clk, _, _]) = base();
     let spec = DffSpec {

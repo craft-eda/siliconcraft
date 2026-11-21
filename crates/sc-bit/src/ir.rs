@@ -968,6 +968,28 @@ impl BitIr {
         Ok(())
     }
 
+    /// The number of sequential element rows, live or dead. Element `i` is `SeqId::new(i)`.
+    #[must_use]
+    pub fn seq_count(&self) -> u32 {
+        self.seqs.node.len()
+    }
+
+    /// The module and the node of element `seq` when its node is live, else `None`.
+    ///
+    /// # Panics
+    /// Panics when `seq` is not below [`BitIr::seq_count`].
+    #[must_use]
+    pub fn seq_live(&self, seq: SeqId) -> Option<(BModuleId, NodeId)> {
+        let node = *self.seqs.node.get(seq.raw());
+        if !*self.nodes.alive.get(node) {
+            return None;
+        }
+        Some((
+            BModuleId::new(*self.nodes.module.get(node)),
+            NodeId::new(node),
+        ))
+    }
+
     /// Adds a multi-output cell node bound to the library cell `cell`. The inputs are in pin
     /// order; the outputs are new `cell_out` nodes with consecutive IDs, in pin order.
     ///
