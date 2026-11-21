@@ -3422,21 +3422,84 @@ fn ripped_of(
         .collect()
 }
 
-/// The wire length of the routes in DBU by layer, kept with the store.
-struct WireBy(Vec<u64>);
+/// The wire length of the routes in DBU by layer, kept with the store. It counts the metal of a
+/// net once where its wires lie over one another (the length of the union, as the stored wiring
+/// has it after the wires are cut at the junctions), so a net whose wires changed is marked
+/// (`touch`) and its length is taken again from its wires at `flush`: edit-sized work.
+struct WireBy {
+    by: Vec<u64>,
+    /// The length of each net per layer, as of the last flush (`nets * layers`).
+    per_net: Vec<u64>,
+    dirty: Vec<u32>,
+}
 
 impl WireBy {
-    fn add(&mut self, w: &RoutedWire) {
-        self.0[usize::from(w.layer)] += wire_len(w);
+    fn new(nets: usize, layers: usize) -> Self {
+        Self {
+            by: vec![0; layers],
+            per_net: vec![0; nets * layers],
+            dirty: Vec::new(),
+        }
     }
 
-    fn sub(&mut self, w: &RoutedWire) {
-        self.0[usize::from(w.layer)] -= wire_len(w);
+    fn touch(&mut self, net: u32) {
+        self.dirty.push(net);
+    }
+
+    /// Takes the length of every marked net again from its wires.
+    fn flush(&mut self, store: &[NetGeom]) {
+        let layers = self.by.len();
+        self.dirty.sort_unstable();
+        self.dirty.dedup();
+        for &net in &self.dirty {
+            let now = union_by_layer(&store[net as usize].wires, layers);
+            let old = &mut self.per_net[net as usize * layers..(net as usize + 1) * layers];
+            for l in 0..layers {
+                self.by[l] = self.by[l] - old[l] + now[l];
+                old[l] = now[l];
+            }
+        }
+        self.dirty.clear();
     }
 
     fn total(&self) -> u64 {
-        self.0.iter().sum()
+        self.by.iter().sum()
     }
+}
+
+/// The length of the union of the wires of a net per layer: runs on one line that overlap or
+/// touch count once.
+fn union_by_layer(wires: &[(RoutedWire, u32)], layers: usize) -> Vec<u64> {
+    let mut out = vec![0u64; layers];
+    // (layer, vertical, line, from, to)
+    let mut runs: Vec<(u8, bool, i32, i32, i32)> = Vec::with_capacity(wires.len());
+    for (w, _) in wires {
+        if w.a.x == w.b.x {
+            runs.push((w.layer, true, w.a.x, w.a.y.min(w.b.y), w.a.y.max(w.b.y)));
+        } else if w.a.y == w.b.y {
+            runs.push((w.layer, false, w.a.y, w.a.x.min(w.b.x), w.a.x.max(w.b.x)));
+        } else {
+            out[usize::from(w.layer)] += wire_len(w);
+        }
+    }
+    runs.sort_unstable();
+    let mut k = 0;
+    while k < runs.len() {
+        let (l, v, line, from, mut to) = runs[k];
+        let mut j = k + 1;
+        while j < runs.len()
+            && runs[j].0 == l
+            && runs[j].1 == v
+            && runs[j].2 == line
+            && runs[j].3 <= to
+        {
+            to = to.max(runs[j].4);
+            j += 1;
+        }
+        out[usize::from(l)] += u64::from(to.abs_diff(from));
+        k = j;
+    }
+    out
 }
 
 /// The vias of the routes by the routing layer below their cut, kept with the store.
@@ -3599,7 +3662,10 @@ impl Repair<'_> {
         let mut shapes: Vec<Shape> = fixed;
         let fixed_len = shapes.len() as u64;
         let mut store: Vec<NetGeom> = Vec::with_capacity(routes.len());
-        let (mut wire_dbu, mut n_vias) = (WireBy(vec![0; input.layers.len()]), ViaBy::new(input));
+        let (mut wire_dbu, mut n_vias) = (
+            WireBy::new(input.nets.len(), input.layers.len()),
+            ViaBy::new(input),
+        );
         if let Some(c) = &resumed {
             if c.fixed != fixed_len {
                 return Err(Diagnostic::new(
@@ -3624,7 +3690,7 @@ impl Repair<'_> {
                         };
                         g.wires.push((w, shapes.len() as u32));
                         shapes.push(wire_shape(kit, &w, id));
-                        wire_dbu.add(&w);
+                        wire_dbu.touch(*net);
                     }
                     Saved::Via((via, at)) => {
                         let v = RoutedVia {
@@ -3649,7 +3715,7 @@ impl Repair<'_> {
             for w in &r.wires {
                 g.wires.push((*w, shapes.len() as u32));
                 shapes.push(wire_shape(kit, w, id));
-                wire_dbu.add(w);
+                wire_dbu.touch(k as u32);
             }
             for v in &r.vias {
                 g.vias.push((*v, shapes.len() as u32));
@@ -3719,6 +3785,7 @@ impl Repair<'_> {
                 }));
             report.iterations.pop();
         }
+        wire_dbu.flush(&store);
         if !fresh0 {
             report
                 .iterations
@@ -3727,11 +3794,11 @@ impl Repair<'_> {
         let env = (self.live, self.rows, track);
         if !fresh0 {
             let at = done as usize;
-            send_row(env, o.iterations, &report.iterations[at], &wire_dbu.0);
+            send_row(env, o.iterations, &report.iterations[at], &wire_dbu.by);
             on_iter(&IterDone {
                 iter: &report.iterations[at],
                 row: done,
-                wire_by: &wire_dbu.0,
+                wire_by: &wire_dbu.by,
                 vias_by: &n_vias.by,
                 clip_size: 0,
                 pops: 0,
@@ -4199,7 +4266,7 @@ impl Repair<'_> {
                         let g = &mut store[net as usize];
                         for w in wires {
                             if let Some(s) = it.next() {
-                                wire_dbu.add(&w);
+                                wire_dbu.touch(net);
                                 g.wires.push((w, s));
                             }
                         }
@@ -4255,6 +4322,7 @@ impl Repair<'_> {
             }
             changed.sort_unstable();
             changed.dedup();
+            wire_dbu.flush(&store);
             let mut it = count(cur.per_rule, k, wire_dbu.total(), n_vias.total());
             it.mode = stat.mode;
             it.flow = stat.flow;
@@ -4271,7 +4339,7 @@ impl Repair<'_> {
             it.most_tries = stat.most_tries;
             it.moved = stat.moved;
             let total = it.violations;
-            send_row(env, o.iterations, &it, &wire_dbu.0);
+            send_row(env, o.iterations, &it, &wire_dbu.by);
             report.iterations.push(it);
             report.pops.push(pops_it);
             report.busy_ns.push(busy_it);
@@ -4280,7 +4348,7 @@ impl Repair<'_> {
                 on_iter(&IterDone {
                     iter: it,
                     row: k,
-                    wire_by: &wire_dbu.0,
+                    wire_by: &wire_dbu.by,
                     vias_by: &n_vias.by,
                     clip_size: size,
                     pops: pops_it,
@@ -4626,9 +4694,10 @@ fn rip_edit(
             let id = input.nets[p.net as usize].id;
             let g = &mut store[p.net as usize];
             remove.extend_from_slice(&p.remove_wires);
-            take_ids(&mut g.wires, &p.remove_wires, |w| {
-                wire_dbu.sub(&w.0);
-            });
+            if !p.remove_wires.is_empty() {
+                wire_dbu.touch(p.net);
+            }
+            take_ids(&mut g.wires, &p.remove_wires, |_| {});
             take_ids(&mut g.vias, &p.remove_vias, |v| {
                 n_vias.sub(&v.0);
                 let n = input.vias[v.0.via as usize].pieces.len() as u32;
@@ -4662,7 +4731,7 @@ fn rip_edit(
             for w in &p.keep {
                 if let Some(s) = it.next() {
                     g.wires.push((*w, s));
-                    wire_dbu.add(w);
+                    wire_dbu.touch(p.net);
                 }
             }
         }
@@ -4790,6 +4859,31 @@ impl TileIndex {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wires_over_one_another_count_their_union_once_per_layer() {
+        use super::{RoutedWire, union_by_layer};
+        use sc_core::geom::Point;
+        let w = |layer, a: (i32, i32), b: (i32, i32)| {
+            (
+                RoutedWire {
+                    layer,
+                    a: Point { x: a.0, y: a.1 },
+                    b: Point { x: b.0, y: b.1 },
+                },
+                0u32,
+            )
+        };
+        let wires = [
+            w(0, (0, 5), (100, 5)),
+            w(0, (40, 5), (60, 5)),
+            w(0, (90, 5), (150, 5)),
+            w(0, (200, 5), (210, 5)),
+            w(1, (7, 0), (7, 30)),
+            w(1, (7, 30), (7, 10)),
+        ];
+        assert_eq!(union_by_layer(&wires, 2), vec![150 + 10, 30]);
+    }
+
     use super::Prices;
     use sc_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Tech, Violation};
