@@ -1556,6 +1556,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names, reason = "the fixture names")]
     fn the_record_seeds_candidates_that_simulation_does_not_give() {
         use crate::record::{HEADER, parse};
         let d = design(&[false; 4]);
@@ -1600,7 +1601,7 @@ mod tests {
         assert_eq!(rec.notes.unknown_kind, 1);
         // A netlist path with `/` between instances pairs with the dotted gold name.
         let by_path = parse(format!("{HEADER}\nconst u/c_reg[0] 1\n").as_bytes());
-        let p = seeds_with_record(
+        let pathed = seeds_with_record(
             &d.aig,
             &t,
             &RailMap::new(),
@@ -1609,7 +1610,7 @@ mod tests {
             &[],
             Some(&by_path),
         );
-        assert_eq!(p.candidates, vec![Candidate::Const(l(2), true)]);
+        assert_eq!(pathed.candidates, vec![Candidate::Const(l(2), true)]);
         // The record comes in the paired part.
         assert_eq!(s.paired, 2);
     }
