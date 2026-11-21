@@ -1933,6 +1933,7 @@ mod tests {
             ("activity", "The activity of the nets read by"),
             ("bit", "The Bit IR"),
             ("ctree", "The clock tree record"),
+            ("equiv_record", "The register facts that synthesis applied"),
             ("groute", "The global route of `route.global`"),
             ("hier", "The recorded hierarchy"),
             ("lit_nets", "The literal table of the mapping"),
@@ -1959,7 +1960,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 16);
+        assert_eq!(page.matches("### Extension `").count(), 17);
     }
 
     #[test]
