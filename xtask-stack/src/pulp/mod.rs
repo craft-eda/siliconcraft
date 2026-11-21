@@ -337,13 +337,16 @@ pub enum Action {
         /// `bench/results/corpus/pulp/front-<kit>/`. Runs no flow.
         #[arg(long)]
         front_summary: bool,
-        /// Replay the RTL trace of `ibex.minimal` (sky130 only) on our netlist: after the power
-        /// step of the routed design, per program (`loop_mem`, `muldiv`) a `power.replay` and a
-        /// `power.report` (`replay_route_<program>`, `power_route_<program>`), then a second run
-        /// of the same flow that stops at the clock tree with the same two steps per program
-        /// (`replay_cts_<program>`, `power_cts_<program>`). The `power` row stays the vectorless
-        /// one. Needs the traces of `bench timing-correlate --design ibex.minimal --rtl-trace`.
-        /// A measurement: `--record` is refused.
+        /// Replay the RTL trace of `ibex.minimal` (sky130 only) on our netlist, in the same run:
+        /// at the end of the flow, per program (`loop_mem`, `muldiv`), a `power.replay` and a
+        /// `power.report` on the routed design (`replay_route_<program>`, `power_route_<program>`,
+        /// after the vectorless `power` step, which stays as it is) and on the design after the
+        /// clock tree (`replay_cts_<program>`, `power_cts_<program>`, from the checkpoint of
+        /// `timing_cts`). A flop of our netlist that the trace does not pair fails its replay
+        /// step; the summary has the power per stage, program, group and part. A failed step
+        /// ends the run and keeps the results before it; the kept checkpoints are that of the
+        /// last step and `power`. A measurement: `--record` is refused. Needs the traces of
+        /// `bench timing-correlate --design ibex.minimal --rtl-trace`.
         #[arg(long, conflicts_with = "front_summary")]
         rtl_trace: bool,
     },
@@ -618,7 +621,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             front_summary,
             rtl_trace,
         } => {
-            let options = pnr::Options {
+            let mut options = pnr::Options {
                 corpus: *corpus,
                 variants: nightly::pnr_variants(root, variants, *nightly)?,
                 max_cells: manifest::parse_cells(max_size)?,
@@ -656,26 +659,16 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
                 buffer_order: *buffer_order,
-                rtl_trace: rtl_trace.then_some(pnr::RtlStage::Route),
+                rtl_trace: rtl_trace.then(Vec::new),
                 summary: summary.clone(),
             };
             pnr::check_buffer_order(&options, *front_summary)?;
             pnr::check_rtl_trace(&options)?;
+            pnr::load_rtl_traces(&mut options, root)?;
             if *front_summary {
                 pnr::front_summary(root, &options)
             } else {
-                pnr::run_flow(root, &options)?;
-                if *rtl_trace {
-                    // The same flow again, stopped after the replay at the clock tree; the
-                    // steps before it are those of the first run.
-                    let cts = pnr::Options {
-                        rtl_trace: Some(pnr::RtlStage::Cts),
-                        stop_after: Some(pnr::RTL_CTS_LAST.to_owned()),
-                        ..options
-                    };
-                    pnr::run_flow(root, &cts)?;
-                }
-                Ok(())
+                pnr::run_flow(root, &options).map(|_| ())
             }
         }
         Action::PnrDeterminism {
