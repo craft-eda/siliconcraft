@@ -122,6 +122,65 @@ pub fn hex_words(bin: &[u8]) -> String {
     out
 }
 
+/// The programs of the testbench that the replay on our own netlist (`bench corpus pnr
+/// --rtl-trace`) reads, in step order.
+pub(crate) const PROGRAMS: [&str; 2] = ["loop_mem", "muldiv"];
+
+/// The command that builds the traces.
+pub(crate) const BUILD_COMMAND: &str = "bench timing-correlate --design ibex.minimal --rtl-trace";
+
+/// The clock of the design in the trace, the `clock` of `power.replay`.
+pub(crate) const REPLAY_CLOCK: &str = super::rtl_exact::CLOCK;
+
+/// The scope of the design in the trace, the `scope` of `power.replay`.
+pub(crate) const REPLAY_SCOPE: &str = SCOPE;
+
+/// A built trace of one program: the parameters of its `power.replay`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Trace {
+    /// The program.
+    pub program: String,
+    /// The FST of the RTL run.
+    pub fst: PathBuf,
+    /// The first tick of the window: the release of the reset (`begin` of `power.replay`).
+    pub begin: u64,
+}
+
+/// The traces of [`PROGRAMS`] below `root`, each with the release of its reset.
+///
+/// # Errors
+/// A missing trace (the message names the command that builds it) or one that has no reset
+/// release.
+pub(crate) fn traces(root: &Path) -> Result<Vec<Trace>> {
+    traces_with(root, |fst| {
+        let wave = Wave::open(fst).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        reset_release(&wave)
+    })
+}
+
+/// [`traces`] with the reader of the release of the reset given.
+fn traces_with(root: &Path, begin: impl Fn(&Path) -> Result<u64>) -> Result<Vec<Trace>> {
+    let work = root.join("out/timing").join(DESIGN).join("rtl-trace");
+    PROGRAMS
+        .iter()
+        .map(|p| {
+            let fst = work.join(p).join("trace.fst");
+            if !fst.is_file() {
+                bail!(
+                    "no RTL trace of `{p}` at {}: run `cargo xtask {BUILD_COMMAND}` first",
+                    fst.display()
+                );
+            }
+            let begin = begin(&fst).with_context(|| format!("the trace {}", fst.display()))?;
+            Ok(Trace {
+                program: (*p).to_owned(),
+                fst,
+                begin,
+            })
+        })
+        .collect()
+}
+
 /// The memory in MB of the line `... allocated N MB` that Verilator prints at the end of a run.
 #[must_use]
 pub fn allocated_mb(out: &str) -> Option<u64> {
@@ -680,6 +739,42 @@ mod tests {
         ] {
             assert_eq!(run_problems(&format!("{clean}{bad}\n")), vec![bad]);
         }
+    }
+
+    #[test]
+    fn a_missing_trace_names_the_command_that_builds_it() {
+        let root = std::env::temp_dir().join(format!("sc-rtl-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let e = traces(&root).unwrap_err().to_string();
+        assert!(e.contains("no RTL trace of `loop_mem`"), "{e}");
+        assert!(
+            e.contains("bench timing-correlate --design ibex.minimal --rtl-trace"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_traces_are_the_fst_and_the_begin_of_each_program_in_order() {
+        let root = std::env::temp_dir().join(format!("sc-rtl-trace-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("out/timing/ibex.minimal/rtl-trace");
+        for p in PROGRAMS {
+            std::fs::create_dir_all(work.join(p)).unwrap();
+            std::fs::write(work.join(p).join("trace.fst"), b"x").unwrap();
+        }
+        let got = traces_with(&root, |f| {
+            Ok(if f.to_string_lossy().contains("muldiv") {
+                7
+            } else {
+                3
+            })
+        })
+        .unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].program.as_str(), got[0].begin), ("loop_mem", 3));
+        assert_eq!((got[1].program.as_str(), got[1].begin), ("muldiv", 7));
+        assert_eq!(got[1].fst, work.join("muldiv/trace.fst"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

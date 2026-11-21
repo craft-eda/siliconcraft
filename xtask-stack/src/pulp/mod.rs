@@ -337,6 +337,15 @@ pub enum Action {
         /// `bench/results/corpus/pulp/front-<kit>/`. Runs no flow.
         #[arg(long)]
         front_summary: bool,
+        /// Replay the RTL trace of `ibex.minimal` (sky130 only) on our netlist: after the power
+        /// step of the routed design, per program (`loop_mem`, `muldiv`) a `power.replay` and a
+        /// `power.report` (`replay_route_<program>`, `power_route_<program>`), then a second run
+        /// of the same flow that stops at the clock tree with the same two steps per program
+        /// (`replay_cts_<program>`, `power_cts_<program>`). The `power` row stays the vectorless
+        /// one. Needs the traces of `bench timing-correlate --design ibex.minimal --rtl-trace`.
+        /// A measurement: `--record` is refused.
+        #[arg(long, conflicts_with = "front_summary")]
+        rtl_trace: bool,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -607,6 +616,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             front_at,
             min_search,
             front_summary,
+            rtl_trace,
         } => {
             let options = pnr::Options {
                 corpus: *corpus,
@@ -646,13 +656,26 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
                 buffer_order: *buffer_order,
+                rtl_trace: rtl_trace.then_some(pnr::RtlStage::Route),
                 summary: summary.clone(),
             };
             pnr::check_buffer_order(&options, *front_summary)?;
+            pnr::check_rtl_trace(&options)?;
             if *front_summary {
                 pnr::front_summary(root, &options)
             } else {
-                pnr::run_flow(root, &options).map(|_| ())
+                pnr::run_flow(root, &options)?;
+                if *rtl_trace {
+                    // The same flow again, stopped after the replay at the clock tree; the
+                    // steps before it are those of the first run.
+                    let cts = pnr::Options {
+                        rtl_trace: Some(pnr::RtlStage::Cts),
+                        stop_after: Some(pnr::RTL_CTS_LAST.to_owned()),
+                        ..options
+                    };
+                    pnr::run_flow(root, &cts)?;
+                }
+                Ok(())
             }
         }
         Action::PnrDeterminism {
@@ -689,6 +712,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_placer: None,
                 timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
                 buffer_order: pnr::BufferOrder::Synthesis,
+                rtl_trace: None,
                 summary: None,
             },
         )

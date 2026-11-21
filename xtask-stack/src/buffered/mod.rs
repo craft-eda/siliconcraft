@@ -388,6 +388,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: crate::pulp::pnr::BufferOrder::Synthesis,
+            rtl_trace: None,
             summary: None,
         },
     )

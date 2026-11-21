@@ -50,6 +50,9 @@ mod rtl_exact;
 mod rtl_sta;
 mod rtl_step;
 mod rtl_trace;
+#[cfg(test)]
+pub(crate) use rtl_trace::PROGRAMS as RTL_PROGRAMS;
+pub(crate) use rtl_trace::{REPLAY_CLOCK, REPLAY_SCOPE, Trace as RtlTrace, traces as rtl_traces};
 pub mod stages;
 pub mod stats;
 pub mod steiner;

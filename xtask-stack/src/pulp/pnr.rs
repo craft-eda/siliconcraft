@@ -405,6 +405,111 @@ const ROUTE_STEPS: [(&str, &str); 6] = [
 /// says it failed and the other results of the variant stay.
 const POWER_STEP: (&str, &str) = ("power", "power.report");
 
+/// Where `--rtl-trace` replays the RTL trace of `ibex.minimal` on our netlist. `power.replay`
+/// stores an annotation that a later `power.report` applies, so the steps change no other step:
+/// the vectorless `power` step stays as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RtlStage {
+    /// After the routed design: after [`POWER_STEP`], the end of the flow.
+    Route,
+    /// After the clock tree: after `timing_cts`; the run stops at [`RTL_CTS_LAST`].
+    Cts,
+}
+
+/// `power.replay` and `power.report` of each program after the power step (the order of
+/// `timing::RTL_PROGRAMS`).
+const RTL_ROUTE_STEPS: [(&str, &str); 4] = [
+    ("replay_route_loop_mem", "power.replay"),
+    ("power_route_loop_mem", "power.report"),
+    ("replay_route_muldiv", "power.replay"),
+    ("power_route_muldiv", "power.report"),
+];
+
+/// The same steps after `timing_cts`.
+const RTL_CTS_STEPS: [(&str, &str); 4] = [
+    ("replay_cts_loop_mem", "power.replay"),
+    ("power_cts_loop_mem", "power.report"),
+    ("replay_cts_muldiv", "power.replay"),
+    ("power_cts_muldiv", "power.report"),
+];
+
+/// The last step of the run of [`RtlStage::Cts`]: the report of the last program. The flow after
+/// it is not run.
+pub(crate) const RTL_CTS_LAST: &str = "power_cts_muldiv";
+
+impl RtlStage {
+    /// The step after which the replay steps go, and the steps.
+    fn steps(self) -> (&'static str, &'static [(&'static str, &'static str)]) {
+        match self {
+            RtlStage::Route => (POWER_STEP.0, &RTL_ROUTE_STEPS),
+            RtlStage::Cts => ("timing_cts", &RTL_CTS_STEPS),
+        }
+    }
+
+    /// `v` with the replay steps of the stage after their anchor step.
+    fn insert<T: Clone>(
+        self,
+        v: &mut Vec<T>,
+        path: impl Fn(&T) -> &str,
+        make: impl Fn((&'static str, &'static str)) -> T,
+    ) {
+        let (anchor, steps) = self.steps();
+        let at = v
+            .iter()
+            .position(|t| path(t) == anchor)
+            .map_or(v.len(), |k| k + 1);
+        v.splice(at..at, steps.iter().map(|s| make(*s)));
+    }
+}
+
+/// Whether `path` is a replay step of `--rtl-trace`.
+fn is_rtl_replay(path: &str) -> bool {
+    path.starts_with("replay_route_") || path.starts_with("replay_cts_")
+}
+
+/// Whether `path` is a power report of `--rtl-trace`.
+fn is_rtl_power(path: &str) -> bool {
+    path.starts_with("power_route_") || path.starts_with("power_cts_")
+}
+
+/// The program of a replay or report step of `--rtl-trace`.
+fn rtl_program(path: &str) -> Option<&str> {
+    ["replay_route_", "replay_cts_", "power_route_", "power_cts_"]
+        .iter()
+        .find_map(|p| path.strip_prefix(p))
+}
+
+/// Refuses `--rtl-trace` where it has no meaning: the traces and the testbench are those of
+/// `ibex.minimal` on sky130, and the replay is a measurement of our flow.
+pub(crate) fn check_rtl_trace(o: &Options) -> Result<()> {
+    if o.rtl_trace.is_none() {
+        return Ok(());
+    }
+    if o.kit != Kit::Sky130 {
+        bail!(
+            "--rtl-trace runs on sky130 only: the traces are those of the sky130 netlist of `ibex.minimal`"
+        );
+    }
+    if o.corpus != Corpus::Pulp || o.flow != Flow::Ours || o.front != FrontMode::Off {
+        bail!(
+            "--rtl-trace is for the whole flow of ours on the PULP corpus: drop --corpus, --flow, --front, --front-at and --min-search"
+        );
+    }
+    if o.variants != ["ibex.minimal"] {
+        bail!(
+            "--rtl-trace is for the variant `ibex.minimal` only: use --variant ibex.minimal alone"
+        );
+    }
+    if o.record {
+        bail!("--rtl-trace is a measurement: --record is refused");
+    }
+    if !o.timing().contains(&"timing_cts") {
+        bail!("--rtl-trace replays after `timing_cts`: add it to --timing-steps");
+    }
+    Ok(())
+}
+
 /// The macro halo steps, after the legalisation, for a variant with memory macros:
 /// `floorplan.macro_halos` fixes the placed macros and blocks the halo of the kit around each,
 /// the tap cells go in after it (they are fixed, so before the global placement they would cut
@@ -588,6 +693,13 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         _ => {}
     }
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
+    if is_rtl_replay(step) || is_rtl_power(step) {
+        return Some(if step.contains("_route_") {
+            "routing"
+        } else {
+            "cts"
+        });
+    }
     if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 || step == POWER_STEP.0 {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
@@ -742,14 +854,18 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
             env.o.buffer_order,
         );
     }
-    steps_timed(
+    let mut all = steps_timed(
         env.cts.is_some(),
         env.route.is_some(),
         macros,
         env.pdn.is_some(),
         &env.o.timing(),
         env.o.buffer_order,
-    )
+    );
+    if let Some(stage) = env.o.rtl_trace {
+        stage.insert(&mut all, |s| s, |(p, _)| p);
+    }
+    all
 }
 
 /// Every step of the flow with its command, over all kit and macro variants (the steps of the
@@ -975,6 +1091,9 @@ pub(crate) struct Options {
     pub timing_steps: Vec<String>,
     /// Where the buffer trees are built (`--buffer-order`).
     pub buffer_order: BufferOrder,
+    /// The replay of the RTL trace on our netlist (`--rtl-trace`): the point of the flow where it
+    /// runs. None: no replay.
+    pub rtl_trace: Option<RtlStage>,
     /// Write a Markdown summary against the previous run to this file.
     pub summary: Option<PathBuf>,
 }
@@ -1640,6 +1759,12 @@ pub(crate) struct FloorplanRecord {
     /// Where the buffer trees are built; the default order is left out of the file.
     #[serde(default, skip_serializing_if = "BufferOrder::is_default")]
     pub buffer_order: BufferOrder,
+    /// The point of the flow where the replay of the RTL trace runs; none: no replay steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtl_stage: Option<RtlStage>,
+    /// The traces the replay steps read, in the order of the programs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rtl_trace: Vec<crate::timing::RtlTrace>,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -1700,6 +1825,8 @@ impl FloorplanRecord {
             chip: None,
             front: false,
             buffer_order: BufferOrder::Synthesis,
+            rtl_stage: None,
+            rtl_trace: Vec::new(),
         }
     }
 }
@@ -1785,6 +1912,10 @@ fn back_steps_with(
             fp.buffer_order,
         )
     };
+    let mut steps_of_flow = steps_of_flow;
+    if let Some(stage) = fp.rtl_stage {
+        stage.insert(&mut steps_of_flow, |s| s.0, |s| s);
+    }
     for (path, command) in steps_of_flow {
         if FILL_STEPS.iter().any(|(p, _)| *p == path) && tap.fill_masters.is_empty() {
             continue;
@@ -1915,6 +2046,18 @@ fn back_steps_with(
                 },
             ),
             "io.write_guides" => serde_json::json!({"out": "out/design.guide"}),
+            "power.replay" => {
+                let trace = rtl_program(path)
+                    .and_then(|p| fp.rtl_trace.iter().find(|t| t.program == p))
+                    .with_context(|| format!("no RTL trace for the step `{path}`"))?;
+                serde_json::json!({
+                    "waveform": trace.fst.display().to_string(),
+                    "scope": crate::timing::REPLAY_SCOPE,
+                    "clock": crate::timing::REPLAY_CLOCK,
+                    "begin": trace.begin,
+                })
+            }
+            "power.report" if is_rtl_power(path) => serde_json::json!({"per_instance": false}),
             // Violations are results, as for `route.detailed`; the list is kept for the run.
             "route.antenna_check" => serde_json::json!({
                 "require": "report", "violations_out": "out/antenna-violations.tsv"
@@ -1925,7 +2068,7 @@ fn back_steps_with(
         if path == "timing_flat" {
             one += DRC_NO_WIRE_KNOBS;
         }
-        if TIMED_STEPS.contains(&path) {
+        if TIMED_STEPS.contains(&path) || is_rtl_power(path) {
             // Recovery in the first repair only: the later ones add few buffers, and its tries
             // are the larger part of their cost.
             let extra = match path {
@@ -1936,6 +2079,9 @@ fn back_steps_with(
                 }
                 // With a clock tree only: without one the clocks are ideal.
                 "timing_route" | "power" if cts.is_some() => {
+                    "\"timing.clocks\" = \"propagated\", ".to_owned()
+                }
+                p if is_rtl_power(p) && cts.is_some() => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 p if LAST_REPAIRS.contains(&p) => format!(
@@ -2283,6 +2429,10 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     fp.pdn = env.pdn.cloned();
     fp.front = env.o.front.measures();
     fp.buffer_order = env.o.buffer_order;
+    if let Some(stage) = env.o.rtl_trace {
+        fp.rtl_stage = Some(stage);
+        fp.rtl_trace = crate::timing::rtl_traces(env.root)?;
+    }
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;
     if !v.macros.is_empty() {
@@ -2707,10 +2857,12 @@ fn run_thread(
 /// Whether the flow ran to its end: the last step ran, or only the power step after it failed
 /// (a report of the finished design, so the netlist and the other results are complete).
 fn run_finished(all: &[&str], last_ok: Option<&str>, power_failed: bool) -> bool {
+    // The power step is the last of the flow, or the replay steps of `--rtl-trace` follow it.
+    let power = all.iter().position(|s| *s == POWER_STEP.0);
     last_ok == all.last().copied()
         || (power_failed
-            && all.last() == Some(&POWER_STEP.0)
-            && last_ok == all.len().checked_sub(2).map(|i| all[i]))
+            && power.is_some()
+            && last_ok == power.and_then(|i| i.checked_sub(1)).map(|i| all[i]))
 }
 
 /// The cell count of the netlist a finished run wrote.
@@ -4350,6 +4502,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            rtl_trace: None,
             summary: None,
         };
         assert_eq!(macro_placer(&o, "hier").as_deref(), Some("hier"));
@@ -5487,6 +5640,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            rtl_trace: None,
             summary: None,
         };
         let mut o = base();
@@ -5549,6 +5703,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            rtl_trace: None,
             summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
@@ -5619,6 +5774,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            rtl_trace: None,
             summary: None,
         };
         let env = Env {
@@ -5676,6 +5832,7 @@ mod tests {
         // `placed` and every step of the flow list is a step of the file.
         let placed = Options {
             buffer_order: BufferOrder::Placed,
+            rtl_trace: None,
             ..o.clone()
         };
         let env_placed = Env { o: &placed, ..env };
@@ -6487,6 +6644,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            rtl_trace: None,
             summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
@@ -6836,6 +6994,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Placed,
+            rtl_trace: None,
             summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
@@ -6848,6 +7007,197 @@ mod tests {
         o.buffer_order = BufferOrder::Synthesis;
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(!e.to_string().contains("--buffer-order"), "{e}");
+    }
+
+    fn rtl_traces() -> Vec<crate::timing::RtlTrace> {
+        crate::timing::RTL_PROGRAMS
+            .iter()
+            .zip([11_u64, 22])
+            .map(|(p, begin)| crate::timing::RtlTrace {
+                program: (*p).to_owned(),
+                fst: PathBuf::from(format!("/t/{p}/trace.fst")),
+                begin,
+            })
+            .collect()
+    }
+
+    fn rtl_flow(stage: Option<RtlStage>) -> Vec<toml::Value> {
+        let mut fp = placed_fp();
+        fp.rtl_stage = stage;
+        if stage.is_some() {
+            fp.rtl_trace = rtl_traces();
+        }
+        let knobs = "knobs = { \"timing.wire\" = \"steiner\" }\n";
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &fp,
+            &tap(),
+            Some(&cts_data()),
+            Some(&grid()),
+            knobs,
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        t["step"].as_array().unwrap().clone()
+    }
+
+    fn path_of(s: &toml::Value) -> &str {
+        s["path"].as_str().unwrap()
+    }
+
+    #[test]
+    fn the_rtl_trace_flag_adds_a_replay_and_a_report_per_program_after_the_power_step() {
+        let plain = rtl_flow(None);
+        let traced = rtl_flow(Some(RtlStage::Route));
+        // The power step is the last of the plain flow and is the same in the traced flow.
+        assert_eq!(path_of(plain.last().unwrap()), "power");
+        let at = plain.len() - 1;
+        assert_eq!(&traced[..=at], &plain[..]);
+        let tail: Vec<(&str, &str)> = traced[at + 1..]
+            .iter()
+            .map(|s| (path_of(s), s["command"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                ("replay_route_loop_mem", "power.replay"),
+                ("power_route_loop_mem", "power.report"),
+                ("replay_route_muldiv", "power.replay"),
+                ("power_route_muldiv", "power.report"),
+            ]
+        );
+        let replay = &traced[at + 1];
+        let p = replay["params"].as_table().unwrap();
+        assert_eq!(p["waveform"].as_str(), Some("/t/loop_mem/trace.fst"));
+        assert_eq!(p["scope"].as_str(), Some("ibex_tb/dut"));
+        assert_eq!(p["clock"].as_str(), Some("clk_i"));
+        assert_eq!(p["begin"].as_integer(), Some(11));
+        assert_eq!(
+            traced[at + 3]["params"]["begin"].as_integer(),
+            Some(22),
+            "the second program has its own window"
+        );
+        let report = &traced[at + 2];
+        assert_eq!(report["params"]["per_instance"].as_bool(), Some(false));
+        // The report sees the wires and clocks of the power step.
+        assert_eq!(report["knobs"], plain[at]["knobs"]);
+    }
+
+    #[test]
+    fn the_rtl_trace_steps_after_the_clock_tree_follow_timing_cts() {
+        let plain = rtl_flow(None);
+        let traced = rtl_flow(Some(RtlStage::Cts));
+        let at = plain
+            .iter()
+            .position(|s| path_of(s) == "timing_cts")
+            .unwrap();
+        assert_eq!(&traced[..=at], &plain[..=at]);
+        let got: Vec<&str> = traced[at + 1..at + 5].iter().map(path_of).collect();
+        assert_eq!(
+            got,
+            [
+                "replay_cts_loop_mem",
+                "power_cts_loop_mem",
+                "replay_cts_muldiv",
+                "power_cts_muldiv"
+            ]
+        );
+        assert_eq!(got[3], RTL_CTS_LAST);
+        // The rest of the flow follows unchanged.
+        assert_eq!(&traced[at + 5..], &plain[at + 1..]);
+        assert_eq!(
+            traced[at + 2]["knobs"]["timing.clocks"].as_str(),
+            Some("propagated")
+        );
+    }
+
+    #[test]
+    fn the_names_of_the_flow_take_the_same_steps_as_their_text() {
+        let mut names = steps(true, true);
+        RtlStage::Route.insert(&mut names, |s| s, |(p, _)| p);
+        assert_eq!(
+            &names[names.len() - 5..],
+            [
+                "power",
+                "replay_route_loop_mem",
+                "power_route_loop_mem",
+                "replay_route_muldiv",
+                "power_route_muldiv"
+            ]
+        );
+        let mut names = steps(true, true);
+        RtlStage::Cts.insert(&mut names, |s| s, |(p, _)| p);
+        let at = names.iter().position(|s| *s == "timing_cts").unwrap();
+        assert_eq!(names[at + 1], "replay_cts_loop_mem");
+        assert_eq!(names[at + 4], RTL_CTS_LAST);
+        // Every program of the traces has its steps.
+        for p in crate::timing::RTL_PROGRAMS {
+            for (steps, _) in [(RTL_ROUTE_STEPS, 0), (RTL_CTS_STEPS, 0)] {
+                assert_eq!(steps.iter().filter(|(s, _)| s.ends_with(p)).count(), 2);
+            }
+        }
+        assert_eq!(stage_of("replay_route_muldiv"), Some("routing"));
+        assert_eq!(stage_of("power_cts_loop_mem"), Some("cts"));
+    }
+
+    #[test]
+    fn a_failed_power_step_still_finishes_a_flow_with_replay_steps() {
+        let all = ["place_check", "power", "replay_route_loop_mem"];
+        assert!(run_finished(&all, Some("place_check"), true));
+        assert!(!run_finished(&all, Some("place_check"), false));
+        assert!(run_finished(&all, Some("replay_route_loop_mem"), false));
+    }
+
+    #[test]
+    fn the_rtl_trace_flag_is_refused_for_another_variant() {
+        let mk = |kit, variants: Vec<String>| Options {
+            variants,
+            max_cells: 1,
+            max_size: "1".into(),
+            cpu_limit_s: None,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            corpus: Corpus::Pulp,
+            stop_after: None,
+            front: FrontMode::Off,
+            front_at: Vec::new(),
+            flow: Flow::Ours,
+            keep_steps: Vec::new(),
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+            timing_steps: TIMING_STEPS.map(str::to_owned).to_vec(),
+            buffer_order: BufferOrder::Synthesis,
+            rtl_trace: Some(RtlStage::Route),
+            summary: None,
+        };
+        let one = vec!["ibex.minimal".to_owned()];
+        check_rtl_trace(&mk(Kit::Sky130, one.clone())).unwrap();
+        let e = check_rtl_trace(&mk(Kit::Sky130, vec!["cva6.default".into()])).unwrap_err();
+        assert!(e.to_string().contains("`ibex.minimal` only"), "{e}");
+        let e = check_rtl_trace(&mk(Kit::Sky130, Vec::new())).unwrap_err();
+        assert!(e.to_string().contains("`ibex.minimal` only"), "{e}");
+        let e = check_rtl_trace(&mk(Kit::Asap7, one.clone())).unwrap_err();
+        assert!(e.to_string().contains("sky130 only"), "{e}");
+        let mut o = mk(Kit::Sky130, one.clone());
+        o.record = true;
+        let e = check_rtl_trace(&o).unwrap_err();
+        assert!(e.to_string().contains("--record is refused"), "{e}");
+        let mut o = mk(Kit::Sky130, one);
+        o.timing_steps = vec!["timing_gp".into()];
+        let e = check_rtl_trace(&o).unwrap_err();
+        assert!(e.to_string().contains("timing_cts"), "{e}");
+        // Without the flag nothing is refused.
+        let mut o = mk(Kit::Asap7, Vec::new());
+        o.rtl_trace = None;
+        check_rtl_trace(&o).unwrap();
     }
 
     #[test]
@@ -6876,6 +7226,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: order,
+            rtl_trace: None,
             summary: None,
         };
         let placed = BufferOrder::Placed;
