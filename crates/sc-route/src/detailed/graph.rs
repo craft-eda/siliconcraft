@@ -82,6 +82,9 @@ pub(crate) struct LayerInfo {
     pub need: i32,
     /// The smallest track pitch along the wires (of the neighbouring layers).
     pub along_pitch: i32,
+    /// The smallest track pitch of the layer itself (`getPitch` of the reference); 0 when the
+    /// layer has fewer than two tracks.
+    pub layer_pitch: i32,
     /// True when the layer has wrong-way steps: it is no `LEF58_RECTONLY` layer, it has no
     /// line-end rules in use, it has a neighbour layer and the factor is above 0.
     pub wrong_way: bool,
@@ -112,6 +115,26 @@ pub(crate) struct Kit<'a> {
 }
 
 impl Kit<'_> {
+    /// `base`, the price of a via of the smallest pitch, for the via whose upper layer is `upper`
+    /// (`-1` is no layer: the base itself). The reference gives the via between two layers the
+    /// length `VIACOST` times the pitch of the upper layer (`FlexGridGraph::initGrid`,
+    /// `zHeights_`), so a via is dearer on the layers of a larger pitch.
+    #[inline]
+    pub fn via_scale(&self, base: u64, upper: usize) -> u64 {
+        match self.layers.get(upper) {
+            Some(l) if l.layer_pitch > 0 => base * l.layer_pitch as u64 / self.pitch.max(1) as u64,
+            _ => base,
+        }
+    }
+
+    /// The highest [`Self::via_scale`] of any via.
+    pub fn via_max(&self, base: u64) -> u64 {
+        (0..self.layers.len())
+            .map(|u| self.via_scale(base, u))
+            .max()
+            .unwrap_or(base)
+    }
+
     /// True when wires of layer `l` in the preferred direction must lie on its tracks
     /// (`LEF58_RIGHTWAYONGRIDONLY`): a line that is no track carries no such wire.
     #[inline]
@@ -2007,6 +2030,7 @@ mod tests {
             tracks: tracks.clone(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let xs: Vec<i32> = vec![0, 2000];
@@ -2091,6 +2115,7 @@ mod tests {
             tracks: tracks.clone(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let xs: Vec<i32> = vec![0, 2000];
@@ -2162,6 +2187,7 @@ mod tests {
             tracks: tracks.clone(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way,
         };
         let xs: Vec<i32> = vec![0, 2000];
@@ -2209,6 +2235,7 @@ mod tests {
             tracks: tracks.clone(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let xs: Vec<i32> = vec![0, 2000];
@@ -2453,6 +2480,7 @@ mod tests {
             tracks: tracks.clone(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let xs: Vec<i32> = vec![0, 2000];

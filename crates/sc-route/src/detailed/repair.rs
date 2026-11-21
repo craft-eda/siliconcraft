@@ -4920,6 +4920,7 @@ mod tests {
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         }
     }
@@ -7064,6 +7065,7 @@ mod queue_tests {
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let kit = Kit {
@@ -7443,6 +7445,7 @@ mod queue_tests {
                 tracks: vec![100],
                 need: 0,
                 along_pitch: 200,
+                layer_pitch: 200,
                 wrong_way: false,
             }],
             pairs: Vec::new(),
@@ -7667,6 +7670,7 @@ mod queue_tests {
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let kit = Kit {
@@ -7801,6 +7805,7 @@ mod queue_tests {
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let kit = Kit {
@@ -7904,6 +7909,7 @@ mod queue_tests {
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let kit = Kit {

@@ -88,6 +88,7 @@ pub(crate) fn kit<'a>(t: &'a Tech, i: &'a DetailedInput) -> Kit<'a> {
         tracks: i.layers[k].tracks.clone(),
         need: 0,
         along_pitch: 200,
+        layer_pitch: 200,
         wrong_way: false,
     };
     Kit {

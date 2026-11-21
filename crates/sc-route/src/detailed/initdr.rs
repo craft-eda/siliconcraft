@@ -524,6 +524,7 @@ mod tests {
             tracks: tracks.clone(),
             need: 0,
             along_pitch: 200,
+            layer_pitch: 200,
             wrong_way: false,
         };
         let pad = Rect {

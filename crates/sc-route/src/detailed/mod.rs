@@ -405,6 +405,7 @@ pub(crate) fn kit_of<'a>(
             tracks: x.tracks.clone(),
             need,
             along_pitch: along,
+            layer_pitch: pitch(&x.tracks),
             wrong_way: wanted && !end_rules && !wrong_rules,
         });
     }

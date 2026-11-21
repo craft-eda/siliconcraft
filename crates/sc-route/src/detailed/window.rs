@@ -5,7 +5,7 @@
 //! **Costs.** A wire step costs its length, in units of 1/16 of the smallest track pitch, times
 //! one plus the multiples of the flags it meets (the prices of the row of the table, see
 //! `Prices`), and the length again times `outside_guide` where its far end is outside the guide
-//! of the net on that layer. A via costs the length of four pitches plus the same prices of its
+//! of the net on that layer. A via costs the length of four pitches of its upper layer plus the same prices of its
 //! site. The search never leaves the box of the clip.
 //!
 //! **Minimum area.** Dr. CU searches over paths with a lower and an upper cost. Here the same
@@ -553,7 +553,16 @@ impl NetView<'_> {
     #[inline]
     fn layer_h_at(&self, a: &Aim, l: i64) -> u64 {
         let (lo, hi) = a.layers;
-        (lo - l).max(l - hi).max(0).unsigned_abs() * self.prices.via
+        // The vias between the layer and the nearest layer of the aim: the via below layer `k`
+        // (from `k - 1`, the pin level for `k = 0`) is as long as the pitch of layer `k`.
+        let via = |k: i64| self.kit.via_scale(self.prices.via, k as usize);
+        if l < lo {
+            (l + 1..=lo).map(via).sum()
+        } else if l > hi {
+            (hi + 1..=l).map(via).sum()
+        } else {
+            0
+        }
     }
 
     /// The pin node a state is, if it is one.
@@ -586,14 +595,15 @@ impl NetView<'_> {
     fn pin_via(&self, k: usize) -> u64 {
         let p = &self.g.pins.nodes[k];
         let m = &self.g.marks.pin[k];
+        let via = self.kit.via_scale(self.prices.via, usize::from(p.layer));
         let len = if p.off_grid {
-            self.prices.via * self.prices.off_track
+            via * self.prices.off_track
         } else {
-            self.prices.via
+            via
         };
         len + self.site(
             usize::from(p.layer),
-            self.prices.via,
+            via,
             m.short,
             m.space,
             self.extra.via(self.g.n_nodes as usize + k),
@@ -608,7 +618,13 @@ impl NetView<'_> {
         if a.line_layer == Some(l) {
             let d = a.line_gap(line);
             if d > 0 {
-                let via2 = 2 * self.prices.via;
+                let upper = (l + 1 < self.kit.layers.len()).then(|| l + 1);
+                let via = upper.map_or(self.kit.via_scale(self.prices.via, l), |u| {
+                    self.kit
+                        .via_scale(self.prices.via, l)
+                        .min(self.kit.via_scale(self.prices.via, u))
+                });
+                let via2 = 2 * via;
                 h += if self.kit.layers[l].wrong_way {
                     via2.min(self.prices.across.saturating_sub(1) * d)
                 } else {
@@ -1270,13 +1286,14 @@ impl SearchGraph for NetView<'_> {
                 let r = self.region[l + 1];
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
                     let up = &self.g.grids[l + 1];
-                    let mut cost = self.prices.via + self.overhead(l, i, c, ke);
+                    let via = self.kit.via_scale(self.prices.via, l + 1);
+                    let mut cost = via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(node) {
                         cost += self.blocked_via();
                     }
                     cost += self.site(
                         l,
-                        self.prices.via,
+                        via,
                         marks.via_short[node],
                         marks.via_space[node],
                         self.extra.via(node),
@@ -1284,7 +1301,7 @@ impl SearchGraph for NetView<'_> {
                     // A via where either line is no track pays the grid multiple of the row
                     // (`setGridCostU` of the grid graph).
                     if g.off_track[i as usize] || up.off_track[j as usize] {
-                        cost += self.prices.via * self.prices.off_track.saturating_sub(1);
+                        cost += via * self.prices.off_track.saturating_sub(1);
                     }
                     cost += self.gap(marks.via_gap[node]);
                     cost += self.cut_pair(marks.cut_at(node));
@@ -1293,7 +1310,7 @@ impl SearchGraph for NetView<'_> {
                         .map_or(0, |r| self.hop(l, r, Some(Second::Via(l + 1))));
                     cost += self.pad_end(node, cls, Leave::Via(true));
                     if !self.in_guide(l + 1, j, d) {
-                        cost += self.prices.off_guide_via;
+                        cost += self.kit.via_scale(self.prices.off_guide_via, l + 1);
                     }
                     let h = self.h_at(l + 1, up.pos_line[j as usize], up.pos_coord[d as usize]);
                     f(
@@ -1312,19 +1329,20 @@ impl SearchGraph for NetView<'_> {
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l - 1], j) {
                     let below = &self.g.grids[l - 1];
                     let site = below.node(j, d) as usize;
-                    let mut cost = self.prices.via + self.overhead(l, i, c, ke);
+                    let via = self.kit.via_scale(self.prices.via, l);
+                    let mut cost = via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(site) {
                         cost += self.blocked_via();
                     }
                     cost += self.site(
                         l,
-                        self.prices.via,
+                        via,
                         marks.via_short[site],
                         marks.via_space[site],
                         self.extra.via(site),
                     );
                     if g.off_track[i as usize] || below.off_track[j as usize] {
-                        cost += self.prices.via * self.prices.off_track.saturating_sub(1);
+                        cost += via * self.prices.off_track.saturating_sub(1);
                     }
                     cost += self.gap(marks.via_gap[site]);
                     cost += self.cut_pair(marks.cut_at(site));
@@ -1333,7 +1351,7 @@ impl SearchGraph for NetView<'_> {
                         .map_or(0, |r| self.hop(l, r, Some(Second::Via(l - 1))));
                     cost += self.pad_end(node, cls, Leave::Via(false));
                     if !self.in_guide(l - 1, j, d) {
-                        cost += self.prices.off_guide_via;
+                        cost += self.kit.via_scale(self.prices.off_guide_via, l);
                     }
                     let h = self.h_at(
                         l - 1,
@@ -1957,7 +1975,7 @@ pub(super) fn grow_tree(
         let root_pad = t[root].pad;
         let mut last = t[root].nodes[0];
         let mut first = true;
-        let ring = ring_for(16 + router.prices.via + router.prices.short);
+        let ring = ring_for(16 + router.kit.via_max(router.prices.via) + router.prices.short);
         loop {
             s.epoch += 1;
             let epoch = s.epoch;
@@ -2930,6 +2948,7 @@ mod tests {
                 tracks: tracks.clone(),
                 need: self.need,
                 along_pitch: 200,
+                layer_pitch: 200,
                 wrong_way: false,
             };
             let pad = rect(-50, -50, 50, 50);
@@ -4151,6 +4170,30 @@ mod tests {
         // A crossing on both tracks pays nothing extra.
         let (on_low, on_high) = (low(300, 500), high(300, 500));
         assert_eq!(via(3, on_high, on_low), via(1, on_high, on_low));
+    }
+
+    #[test]
+    fn a_via_is_as_long_as_four_pitches_of_its_upper_layer() {
+        // `FlexGridGraph::initGrid`: the height of a layer step is `VIACOST` times the pitch of the
+        // layer above, so a via to a layer of twice the pitch costs twice as much, both ways.
+        let fix = Fix::new(0);
+        let mut kit = fix.kit();
+        let cost = |kit: &Kit<'_>| {
+            let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+            super::force_point(kit, &mut uses, 0, Point { x: 300, y: 500 });
+            let mut g = WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+            g.terminal(kit, 0, Point { x: 300, y: 500 }, ME);
+            g.finish(kit);
+            let (low, high) = (node(&g, kit, 0, 300, 500), node(&g, kit, 1, 300, 500));
+            GRID_PRICES.with(|c| c.set(Some((1, 1, 64))));
+            let up = with_view(kit, &g, low, |v| edge_cost(v, high, low)).unwrap();
+            let down = with_view(kit, &g, high, |v| edge_cost(v, low, high)).unwrap();
+            GRID_PRICES.with(|c| c.set(None));
+            (up, down)
+        };
+        let (up, down) = cost(&kit);
+        kit.layers[1].layer_pitch = 400;
+        assert_eq!(cost(&kit), (2 * up, 2 * down));
     }
 
     #[test]
