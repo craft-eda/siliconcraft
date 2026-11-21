@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "sweep_id": "20261121T121436Z-synth-compare-sky130",
+  "target_id": "synth-compare-sky130",
+  "kit": "sky130",
+  "timer": "OpenSTA",
+  "constraints": "the corpus constraint file of the variant, clock periods 10 us, io delays 0, set_driving_cell and set_load as in the constraint file of abc in the reference script (library.sky130_hd.driving_cell and load_ff of bench/reference/synth.toml), no wires, OpenSTA on both netlists; the critical path is the longest setup path by delay (launch edge to endpoint) over the 20000 least-slack paths of each path group, so a half-cycle path of a clock gate latch does not stand for the design",
+  "threads": 8,
+  "siliconcraft_commit": "0ff948dd01b2f1a05ca213c50ac0d5edce39fc5c",
+  "siliconcraft_dirty": false,
+  "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
+  "yosys": "/nix/store/cfry5mn7l5qk6cy730gspaa51fahc108-yosys-0.70/bin/yosys",
+  "opensta": "/nix/store/wsi8ms4sj24whfxpayi9k4grpzys3w3w-opensta-3.1.0-b3e1b39/bin/sta",
+  "orfs": "/nix/store/s709p9ml7hdrwchr4c6l2qj0m2j6l351-source",
+  "machine": {
+    "host_id": "19e0dc15f27c736a",
+    "cpu_model": "AMD Ryzen 7 7700 8-Core Processor",
+    "cores": 16,
+    "mem_total_mib": 63413,
+    "kernel": "6.12.113+deb13-amd64"
+  },
+  "loadavg_start": "62.15 56.12 58.93",
+  "loadavg_end": "60.47 56.14 58.87",
+  "caveats": [
+    "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, fanout-of-4 load). The ORFS synthesis runs ABC under the platform constraint file (abc.constr: ABC_DRIVER_CELL sky130_fd_sc_hd__buf_1, ABC_LOAD_IN_FF 5 of the platform config.mk) and reads the corpus constraint text of the variant (the same copy as ours). Both netlists are timed under the evaluation constraint (driving cell and load of the Yosys reference script, io delays 0).",
+    "abc_speed.script ends in `buffer -c; upsize -c; dnsize -c`, so ABC buffers and sizes the ORFS netlist; ours has the buffer trees of opt.buffer and the copies of modules. The area of both counts every module instance.",
+    "abc_speed.script has no {D} term: ABC gets no clock period, so the ORFS netlist does not depend on the period; the period reaches the ORFS flow through its constraint file only.",
+    "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the equivalence check and the timing steps are not in it); the ORFS side is the whole stage 1_synth (canonicalize, the Yosys synthesis, the synth_odb step and the metrics), which includes the writing of its database."
+  ],
+  "rows": [
+    {
+      "design_id": "pulp/serial_link.default",
+      "top": "serial_link_synth",
+      "period_ps": 4800,
+      "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
+      "ours": {
+        "area_um2": 100831.70559997411,
+        "cells": 10553,
+        "flops": 2273,
+        "critical_path_ns": 4.408589,
+        "startpoint": "i_slink/i_serial_link_reg/field_storage.raw_mode_en.raw_mode_en.value_reg",
+        "endpoint": "i_slink/i_serial_link_data_link/gen_recv_reg[5].i_recv_reg/data_o_reg[0][9]/D",
+        "wall_s": 11.800000000000002
+      },
+      "reference": {
+        "area_um2": 101959.03680000201,
+        "cells": 8841,
+        "flops": 2178,
+        "critical_path_ns": 4.58922,
+        "startpoint": "i_slink.i_serial_link_reg.hwif_out[223]$_DFFE_PN0P_",
+        "endpoint": "i_slink.i_serial_link_data_link.i_flow_control_fifo.fifo_i.status_cnt_q[6]$_DFFE_PN0P_/D",
+        "wall_s": 14.847283609,
+        "wall_cached": true
+      },
+      "reference_label": "ORFS synthesis (stage 1_synth, abc_speed.script) of /nix/store/s709p9ml7hdrwchr4c6l2qj0m2j6l351-source",
+      "ratios": {
+        "area": 0.9889432929595126,
+        "critical_path": 0.9606401523570455,
+        "cells": 1.1936432530256758,
+        "wall": 0.7947581733299133
+      },
+      "ours_status": "ok",
+      "loadavg_start": "62.15 56.12 58.93",
+      "loadavg_end": "60.47 56.14 58.87"
+    }
+  ]
+}
