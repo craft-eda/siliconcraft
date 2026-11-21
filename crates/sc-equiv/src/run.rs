@@ -76,7 +76,7 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0025,
+    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0025, EQV0026, EQV0027,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -1133,6 +1133,48 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
     }
 }
 
+/// Reads the record file `rp` into `st`: its hash, the counts of what the reader did and one
+/// diagnostic for a file without the header (a warning, the whole file is ignored) or for lines
+/// that are ignored (a note). `None` after a refusal (recorded).
+fn read_record(st: &mut State, rp: &Path) -> Option<()> {
+    let text = read_input(st, rp)?;
+    st.input_hashes.push(("record".to_owned(), hash(&text)));
+    let rec = sc_equiv_search::record::parse(&text);
+    for (name, n) in [
+        ("record-entries", rec.notes.entries),
+        ("record-unknown-kind", rec.notes.unknown_kind),
+        ("record-bad-name", rec.notes.bad_name),
+        ("record-bad-value", rec.notes.bad_value),
+        ("record-bad-header", usize::from(rec.notes.bad_header)),
+    ] {
+        st.counts.push((name.to_owned(), n as u64));
+    }
+    let n = &rec.notes;
+    if n.bad_header {
+        st.diags.push(Diagnostic::new(
+            EQV0026,
+            format!(
+                "the record {} does not start with `{}` and is ignored",
+                rp.display(),
+                sc_equiv_search::record::HEADER
+            ),
+        ));
+    } else if n.unknown_kind + n.bad_name + n.bad_value > 0 {
+        st.diags.push(Diagnostic::new(
+            EQV0027,
+            format!(
+                "the record {} has lines that are ignored: {} with an unknown kind, {} with a bad name, {} with a bad value",
+                rp.display(),
+                n.unknown_kind,
+                n.bad_name,
+                n.bad_value
+            ),
+        ));
+    }
+    st.record = Some(rec);
+    Some(())
+}
+
 /// Reads and maps both designs. `None` after a refusal (already recorded).
 fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
     let job = cx.p;
@@ -1191,19 +1233,7 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
             let src = read_input(st, path)?;
             st.input_hashes.push(("netlist".to_owned(), hash(&src)));
             if let Some(rp) = job.record {
-                let text = read_input(st, rp)?;
-                st.input_hashes.push(("record".to_owned(), hash(&text)));
-                let rec = sc_equiv_search::record::parse(&text);
-                for (name, n) in [
-                    ("record-entries", rec.notes.entries),
-                    ("record-unknown-kind", rec.notes.unknown_kind),
-                    ("record-bad-name", rec.notes.bad_name),
-                    ("record-bad-value", rec.notes.bad_value),
-                    ("record-bad-header", usize::from(rec.notes.bad_header)),
-                ] {
-                    st.counts.push((name.to_owned(), n as u64));
-                }
-                st.record = Some(rec);
+                read_record(st, rp)?;
             }
             let p = cx.live.phase("gold");
             let gold = load_gold(cx, st, Some(&cells))?;
@@ -1879,7 +1909,7 @@ fn lemma_candidates(
     rtl: &[Candidate],
 ) -> (Vec<Candidate>, usize, Vec<Candidate>) {
     if matches!(job.imp, ImplSrc::Netlist(_)) {
-        let record = st.as_deref().and_then(|s| s.record.clone());
+        let record = st.as_deref_mut().and_then(|s| s.record.take());
         let s = seeds_with_record(
             &r.aig,
             &r.names,
@@ -1908,6 +1938,9 @@ fn lemma_candidates(
             if let Some(st) = st.as_deref_mut() {
                 st.counts.push((name.to_owned(), n as u64));
             }
+        }
+        if let Some(st) = st.as_deref_mut() {
+            st.record = record;
         }
         if let Some(st) = st.as_deref_mut().filter(|st| st.record.is_some()) {
             for (name, n) in [

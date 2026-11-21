@@ -13,7 +13,7 @@ use sc_bit::{BIT, BitIr};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::SYN0602;
+use sc_synth::codes::{SYN0602, SYN0608};
 use sc_synth::{
     BitRefinement, BitSubject, EQUIV_RECORD, EquivPortKnobs, EquivRecord, HierKnobs, HoldConstants,
     HoldInputs, RecordKind, RecordRow, RegisterCorrespondence, RelationKind, RelationRow,
@@ -376,7 +376,7 @@ command = "synth.remove_unread"
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
-            "SYN0605", "SYN0606", "SYN0607", "SYN0901", "SYN0902", "SYN0903", "SYN0904",
+            "SYN0605", "SYN0606", "SYN0607", "SYN0608", "SYN0901", "SYN0902", "SYN0903", "SYN0904",
             "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915",
             "SYN0916", "APP1002",
         ])
@@ -432,6 +432,18 @@ command = "synth.remove_unread"
         let flat = p.flat_only;
         let (seq, rows, gold) = seq_sweep(ctx, &mut subject, flat)?;
         let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
+        let facts = held.proven.len() + rows.len();
+        if facts > 0 && !gold.as_deref().is_some_and(sc_synth::GoldBase::is_flat) {
+            let why = if gold.is_none() {
+                "`synth.seq_sweep` is off"
+            } else {
+                "`hier.mode` is not `flat`"
+            };
+            ctx.env.emit(Diagnostic::new(
+                SYN0608,
+                format!("{facts} register facts are not recorded for sign-off: {why}"),
+            ));
+        }
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
         let out = UnreadRemoval {

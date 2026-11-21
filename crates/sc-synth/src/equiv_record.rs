@@ -3,8 +3,8 @@
 //!
 //! Every entry names registers of the golden side by their flat name (the path of the
 //! occurrence and the register name of the module), already expanded over the occurrences of
-//! the module that held them. `io.write_equiv_record` turns the names into flop names with
-//! `sc_core::reg_name::make` and writes the file `equiv-record`. The record is untrusted: a
+//! the module that held them. `io.write_equiv_record` writes them as they are to the file
+//! `equiv-record`. The record is untrusted: a
 //! reader takes an entry as a guess, and the loader checks the shape only.
 
 use std::sync::Arc;
@@ -124,10 +124,13 @@ impl EquivRecord {
     #[must_use]
     pub fn rows(&self) -> Vec<RecordRow> {
         (0..self.kind.len())
-            .map(|i| RecordRow {
-                kind: RecordKind::from_code(*self.kind.get(i)).unwrap_or(RecordKind::Zero),
-                a: self.text.get(2 * i).to_string(),
-                b: self.text.get(2 * i + 1).to_string(),
+            .filter_map(|i| {
+                // The loader and `appended` keep the codes valid; a bad one has no entry.
+                Some(RecordRow {
+                    kind: RecordKind::from_code(*self.kind.get(i))?,
+                    a: self.text.get(2 * i).to_string(),
+                    b: self.text.get(2 * i + 1).to_string(),
+                })
             })
             .collect()
     }

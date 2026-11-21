@@ -284,6 +284,8 @@ pub const SYN0605: Code = Code::error("SYN0605");
 pub const SYN0606: Code = Code::error("SYN0606");
 /// A pass that removes nodes removed one that the instance tree reads.
 pub const SYN0607: Code = Code::error("SYN0607");
+/// Register facts of the run cannot be recorded for sign-off.
+pub const SYN0608: Code = Code::note("SYN0608");
 
 /// Required times of tags with different exception states were collapsed at cut points.
 pub const SYN0701: Code = Code::note("SYN0701");
@@ -1109,6 +1111,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0607,
         summary: "a pass that removes nodes removed one that the instance tree reads",
         explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) runs the walk across the instance tree again on the input (outputs of the tops and cell pins are read, an instance input only when the callee reads it, an output bit of a callee only when an instance output of it is read) and a node the pass removed is not unread in it. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0608,
+        summary: "register facts cannot be recorded for sign-off",
+        explanation: "`synth.remove_unread` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side in the flat body to name their registers on: `synth.seq_sweep` is off, or `hier.mode` is not `flat`. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
     },
     CodeInfo {
         code: SYN0701,

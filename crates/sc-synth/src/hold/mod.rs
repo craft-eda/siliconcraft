@@ -151,12 +151,8 @@ impl HoldConstants {
             .map(|s| {
                 s.claims
                     .iter()
-                    .enumerate()
-                    .flat_map(|(m, cs)| {
-                        cs.iter().map(move |&(n, v)| {
-                            (BModuleId::new(u32::try_from(m).unwrap_or(0)), n, v)
-                        })
-                    })
+                    .zip(0u32..)
+                    .flat_map(|(cs, m)| cs.iter().map(move |&(n, v)| (BModuleId::new(m), n, v)))
                     .collect()
             })
             .unwrap_or_default()

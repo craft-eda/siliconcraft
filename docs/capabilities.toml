@@ -460,7 +460,7 @@ need = "Remove registers proven constant or equal; find constant, equal and oppo
 reference = "Yosys opt_dff, ABC scorr"
 status = "in-progress"
 issues = [208]
-note = "`synth.seq_sweep` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates."
+note = "`synth.seq_sweep` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates. `io.write_equiv_record` writes the applied facts by golden register name, and `equiv.netlist` takes them as candidate hints."
 
 [[capability]]
 guide = "preparing/macros-and-black-boxes#rtl-black-boxes"

@@ -9,15 +9,16 @@
 //!
 //! Format (the reference page `formats/equiv-record`): the first line is the version header
 //! `equiv-record 1`; each further line is blank, a comment that starts with `#`, or one entry:
-//! `const <name> <0|1>` or `merge <name> <name> <same|inverted>`. A name is the flop bit as the
-//! netlist names its instance (`q_reg[3]`, `u0/q_reg`); a `/` between instances reads as the `.` of
-//! the gold names. Names are paired to the register bits of
-//! the gold side with the keys of [`crate::regpair`], and one that no bit or several bits claim
+//! `const <name> <0|1>` or `merge <name> <name> <same|inverted>`. A name is the flat name of a
+//! register bit of the golden side (`q[3]`, `u0/q[3]`): a [`HierPath`] in `Form::Flat` whose
+//! last segment is the bit. It is read with the path API and paired by exact lookup of its
+//! dotted form in the gold keys of [`crate::regpair`]; one that no bit or several bits claim
 //! is counted in `unpaired`. `O(entries)` expected, one hash lookup per name.
 
 use std::collections::HashMap;
 
-use sc_core::reg_name::{Key, keys as flop_keys, split};
+use sc_core::hier_name::{Form, HierPath};
+use sc_core::reg_name::{Key, split};
 use sc_equiv_aig::{Aig, NameTable, Side};
 
 use crate::regpair::gold_keys;
@@ -61,9 +62,15 @@ pub struct Record {
     pub notes: RecordNotes,
 }
 
+/// The key of the gold register bit that the flat name `s` stands for: the path is parsed
+/// with the path API and spelled as the gold names are (`HierPath::display`).
+fn key_of(s: &str) -> Option<Key> {
+    split(&HierPath::parse(Form::Flat, s).ok()?.display())
+}
+
 /// A name that can stand for a register bit.
 fn name_ok(s: &str) -> bool {
-    split(s).is_some()
+    key_of(s).is_some()
 }
 
 /// Reads `bytes`. Never fails: what is wrong is counted in [`Record::notes`].
@@ -137,15 +144,13 @@ pub struct RecordSeeds {
     pub unpaired: usize,
 }
 
-/// The gold register bit that a record name stands for: the keys of its flop name are tried as
-/// the pairing of registers tries them; a name that more than one bit claims gives none.
+/// The gold register bit that a record name stands for, by exact lookup of its key; a name
+/// that more than one bit claims gives none.
 fn find(
     gold: &HashMap<Key, (u32, sc_equiv_aig::LatchId)>,
     name: &str,
 ) -> Option<sc_equiv_aig::LatchId> {
-    // The gold names separate instances with `.`, the netlist paths with `/`.
-    let k = split(&name.replace('/', "."))?;
-    let (n, id) = flop_keys(&k).find_map(|k| gold.get(&k).copied())?;
+    let (n, id) = gold.get(&key_of(name)?).copied()?;
     (n == 1).then_some(id)
 }
 
@@ -196,12 +201,12 @@ mod tests {
 
     #[test]
     fn a_good_file_gives_its_entries_in_order() {
-        let r = rec("const q_reg[3] 1\nmerge a_reg b_reg inverted\n# c\n\nmerge a b same\n");
+        let r = rec("const q[3] 1\nmerge u/a u/b inverted\n# c\n\nmerge a b same\n");
         assert_eq!(
             r.entries,
             vec![
-                Entry::Const("q_reg[3]".into(), true),
-                Entry::Merge("a_reg".into(), "b_reg".into(), false),
+                Entry::Const("q[3]".into(), true),
+                Entry::Merge("u/a".into(), "u/b".into(), false),
                 Entry::Merge("a".into(), "b".into(), true),
             ]
         );
@@ -221,12 +226,12 @@ mod tests {
     #[test]
     fn each_malformed_construct_is_one_counted_note() {
         let r = rec(
-            "frob q 1\nconst q 2\nconst [3] 1\nmerge a b maybe\nmerge a\nconst q\nmerge a. b same\nconst ok 0\n",
+            "frob q 1\nconst q 2\nconst [3] 1\nmerge a b maybe\nmerge a\nconst q\nmerge a//b c same\nconst ok 0\n",
         );
         assert_eq!(r.notes.unknown_kind, 1);
         // `const q 2`, `merge a b maybe`, `merge a`, `const q`.
         assert_eq!(r.notes.bad_value, 4);
-        // `const [3] 1` and `merge a. b same`.
+        // `const [3] 1` and `merge a//b c same`.
         assert_eq!(r.notes.bad_name, 2);
         assert_eq!(r.entries, vec![Entry::Const("ok".into(), false)]);
     }

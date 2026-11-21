@@ -180,7 +180,7 @@ fn a_two_state_register_without_a_reset_is_a_constant_only_after_the_reset_phase
 }
 
 #[test]
-fn the_record_file_names_the_merged_registers_as_their_flops() {
+fn the_record_file_names_the_merged_registers_as_the_golden_registers_and_the_reader_pairs_them() {
     let reg = registry();
     let rig = rig();
     let mut knobs = vec![reset("rst", "high"), clock()];
@@ -211,9 +211,34 @@ fn the_record_file_names_the_merged_registers_as_their_flops() {
     assert_eq!(merges.len(), 4, "{text}");
     for l in &merges {
         let w: Vec<&str> = l.split(' ').collect();
-        assert!(w[1].contains("_reg") && w[2].contains("_reg"), "{l}");
+        // The golden register bits of the source (`a[3:0]`, `b[3:0]`), not flop names.
+        assert!(
+            w[1].starts_with("a[") && w[2].starts_with("b[")
+                || w[1].starts_with("b[") && w[2].starts_with("a["),
+            "{l}"
+        );
         assert!(w[3] == "same" || w[3] == "inverted", "{l}");
     }
     assert_eq!(w["entries"].as_u64(), Some(merges.len() as u64), "{w}");
     assert_eq!(w["unnamed"].as_u64(), Some(0));
+    // The reader of sign-off pairs every entry with the gold register bits of the source, which
+    // the equivalence model names `a[0]` .. `b[3]`: a change of the separator or of the naming
+    // on either side leaves entries unpaired.
+    let rec = sc_equiv::search::record::parse(text.as_bytes());
+    assert_eq!(rec.notes.entries, merges.len(), "{text}");
+    let mut b = sc_equiv::aig::Aig::builder();
+    let mut names = sc_equiv::aig::NameTable::new();
+    for reg in ["a", "b"] {
+        for bit in 0..4 {
+            let id = b.latch(format!("{reg}{bit}"), sc_equiv::aig::Init::Zero);
+            let l = b.latch_lit(id);
+            b.set_next(id, l);
+            names.insert(id, sc_equiv::aig::Side::Gold, format!("{reg}[{bit}]"));
+        }
+    }
+    b.bad("never", sc_equiv::aig::Lit::FALSE);
+    let aig = b.finish().unwrap();
+    let seeds = sc_equiv::search::record::seeds_of(&rec, &aig, &names);
+    assert_eq!(seeds.unpaired, 0, "{text}");
+    assert_eq!(seeds.merges.len(), merges.len(), "{text}");
 }

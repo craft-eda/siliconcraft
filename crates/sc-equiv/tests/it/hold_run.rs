@@ -205,19 +205,75 @@ fn with_record(body: &str) -> (String, String) {
     )
 }
 
+/// The count `name` of `stats.json` (`None` when the run did not write it).
+fn count(stats: &str, name: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(stats).unwrap();
+    v["counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .map(|c| c["n"].as_u64().unwrap())
+}
+
 #[test]
 fn a_record_entry_for_the_removed_register_is_a_candidate_and_its_hash_is_an_input() {
-    let (stats, verdict) = with_record("const q_reg 0\n");
-    assert!(stats.contains("\"candidates-record-const\""), "{stats}");
-    assert!(stats.contains("\"record-entries\""), "{stats}");
+    // The record names the golden register `q` (the netlist has no flop for it).
+    let (stats, verdict) = with_record("const q 0\n");
+    assert_eq!(count(&stats, "record-entries"), Some(1), "{stats}");
+    assert_eq!(count(&stats, "candidates-record-const"), Some(1), "{stats}");
+    assert_eq!(count(&stats, "record-unpaired"), Some(0), "{stats}");
+    assert_eq!(
+        count(&stats, "candidates-holds-in-record"),
+        Some(1),
+        "{stats}"
+    );
+    assert_eq!(count(&stats, "lemmas"), Some(1), "{stats}");
     assert!(verdict.contains("\"record\""), "{verdict}");
 }
 
 #[test]
 fn a_false_record_entry_is_refuted_and_the_verdict_is_unchanged() {
     // The register holds 0, so the constant 1 is false: it is a candidate that the induction
-    // drops, and the proof of every output goes through.
-    let (stats, _) = with_record("const q_reg 1\nconst nothere_reg 1\nfrob\n");
-    assert!(stats.contains("\"candidates-record-const\""), "{stats}");
-    assert!(stats.contains("\"record-unknown-kind\""), "{stats}");
+    // drops, and the proof of every output goes through. The kept lemmas are those of the run
+    // with the true entry (`q` is 0): a kept false constant would add one. The certificate
+    // check of this test is a fake that accepts, so the count of kept lemmas is what tells.
+    let (stats, _) = with_record("const q 1\nconst nothere 1\nfrob\n");
+    assert_eq!(count(&stats, "candidates-record-const"), Some(1), "{stats}");
+    assert_eq!(count(&stats, "record-unpaired"), Some(1), "{stats}");
+    assert_eq!(count(&stats, "record-unknown-kind"), Some(1), "{stats}");
+    assert_eq!(count(&stats, "lemmas"), Some(1), "{stats}");
+    assert!(
+        count(&stats, "induct-paired-1-dropped").unwrap() >= 1,
+        "{stats}"
+    );
+}
+
+/// The codes of the run of `hold_async` with the record file `text`, header included.
+fn record_codes(text: &str) -> Vec<String> {
+    let d = tempfile::tempdir().unwrap();
+    let rec = d.path().join("equiv-record");
+    std::fs::write(&rec, text).unwrap();
+    let rn = runner(d.path(), "accept");
+    let mut j = job(d.path(), "hold_async", 1);
+    j.record = Some(rec);
+    let r = run_netlist(&j, &rn, &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    r.diagnostics
+        .iter()
+        .map(|x| x.code().as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_record_with_a_bad_header_or_ignored_lines_is_reported() {
+    let has = |codes: &[String], c: &str| codes.iter().any(|x| x == c);
+    let header = record_codes("const q 0\n");
+    assert!(has(&header, "EQV0026"), "{header:?}");
+    assert!(!has(&header, "EQV0027"), "{header:?}");
+    let lines = record_codes("equiv-record 1\nconst q 0\nfrob\nconst [1] 1\nconst q 2\n");
+    assert!(has(&lines, "EQV0027"), "{lines:?}");
+    assert!(!has(&lines, "EQV0026"), "{lines:?}");
+    let good = record_codes("equiv-record 1\nconst q 0\n");
+    assert!(!has(&good, "EQV0026") && !has(&good, "EQV0027"), "{good:?}");
 }

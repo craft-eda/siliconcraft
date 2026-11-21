@@ -52,6 +52,10 @@ pub const EQV0023: Code = Code::error("EQV0023");
 // obligations are gone.
 /// A side condition of gold is neither proved nor refuted.
 pub const EQV0025: Code = Code::error("EQV0025");
+/// The record file of `record` has no valid header and is ignored.
+pub const EQV0026: Code = Code::warning("EQV0026");
+/// Lines of the record file of `record` are ignored.
+pub const EQV0027: Code = Code::note("EQV0027");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -257,6 +261,16 @@ pub const CODES: &[CodeInfo] = &[
                       The message names the side condition and the instance. Raise the work \
                       budget of the induction or of the bounded search. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0026,
+        summary: "the record file has no valid header",
+        explanation: "The file named by `record` does not start with the line `equiv-record 1`, so it is not a record of this version and none of its lines is read. The run goes on without record candidates: the proof is not weaker, but the registers that synthesis removed are left to the simulation and the register pairing. Check that the file is the output of `io.write_equiv_record`. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0027,
+        summary: "lines of the record file are ignored",
+        explanation: "Lines of the file named by `record` were not used: a first word that is no kind (`const` or `merge`), a name that is no register bit name, or a value or word count that does not fit the kind. The other lines are read. The message gives the count of each reason. An ignored line only costs a candidate, because every entry is proved like any other. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -285,7 +299,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 24);
+        assert_eq!(seen.len(), 26);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -311,6 +325,8 @@ mod tests {
             (EQV0022, Severity::Note),
             (EQV0023, Severity::Error),
             (EQV0025, Severity::Error),
+            (EQV0026, Severity::Warning),
+            (EQV0027, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

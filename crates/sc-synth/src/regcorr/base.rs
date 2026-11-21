@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, NodeId};
+use sc_core::hier_name::{Form, HierPath};
 use sc_kernel::{Job, try_map, try_map_costed};
 use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
 
@@ -443,6 +444,13 @@ impl std::fmt::Debug for GoldBase {
 }
 
 impl GoldBase {
+    /// Whether the golden side is the flat body (`hier.mode = flat`), the only one whose
+    /// registers the record can name.
+    #[must_use]
+    pub fn is_flat(&self) -> bool {
+        self.occ.is_some()
+    }
+
     /// The base of `ir`. `occ` are the occurrences of the modules in the flat body when `ir` is
     /// one (`hier.mode = flat`), `kept` the keep boundaries (never swept).
     ///
@@ -508,21 +516,16 @@ impl GoldBase {
     /// for each occurrence (a test hook for the expansion of the check).
     #[must_use]
     pub fn flat_names(&self, module: &str, reg: &str) -> Vec<String> {
-        self.targets(module, false, reg, "")
-            .map(|ts| {
-                ts.into_iter()
-                    .filter_map(|(m, n, _)| {
-                        let _ = m;
-                        self.ir.leaf_label(n).map(|l| l.0.to_owned())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.name_pairs(module, false, reg, "")
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect()
     }
 
     /// The flat names, on the golden side, of the register `reg` of module `module` and of
-    /// `rep` (empty for none), one pair for each occurrence; empty unless the golden side is
-    /// the flat body, and for a name that is no live flop (the record is untrusted).
+    /// `rep` (empty for none), one pair for each occurrence ([`GoldBase::flat_names`] for two
+    /// registers); empty unless the golden side is the flat body, and for a name that is no live
+    /// flop (the record is untrusted).
     #[must_use]
     pub fn record_names(
         &self,
@@ -534,17 +537,28 @@ impl GoldBase {
         if self.occ.is_none() {
             return Vec::new();
         }
+        self.name_pairs(module, flat_row, reg, rep)
+    }
+
+    /// The labels of the flops that `reg` and `rep` stand for, one pair for each target
+    /// (the second is empty without `rep`).
+    fn name_pairs(
+        &self,
+        module: &str,
+        flat_row: bool,
+        reg: &str,
+        rep: &str,
+    ) -> Vec<(String, String)> {
         let label = |n: NodeId| self.ir.leaf_label(n).map(|l| l.0.to_owned());
         self.targets(module, flat_row, reg, rep)
             .map(|ts| {
                 ts.into_iter()
                     .filter_map(|(_, n, r)| {
-                        let a = label(n)?;
                         let b = match r {
                             Some(r) => label(r)?,
                             None => String::new(),
                         };
-                        Some((a, b))
+                        Some((label(n)?, b))
                     })
                     .collect()
             })
@@ -569,12 +583,14 @@ impl GoldBase {
         rep: &str,
     ) -> Result<Vec<(BModuleId, NodeId, Option<NodeId>)>, (Miss, String)> {
         let mut spots: Vec<(BModuleId, String, String)> = Vec::new();
-        let join = |p: &str, n: &str| {
-            if p.is_empty() || n.is_empty() {
-                n.to_owned()
-            } else {
-                format!("{p}/{n}")
+        // The flat name of the register `n` below the occurrence path `p`.
+        let join = |p: &str, n: &str| -> Result<String, (Miss, String)> {
+            if n.is_empty() {
+                return Ok(String::new());
             }
+            HierPath::parse(Form::Flat, p)
+                .map(|path| path.object(n))
+                .map_err(|e| (Miss::Place, format!("the occurrence path {p}: {e}")))
         };
         match &self.occ {
             Some(occ) => {
@@ -590,7 +606,7 @@ impl GoldBase {
                     match occ.get(module) {
                         Some(paths) if !paths.is_empty() => {
                             for p in paths {
-                                spots.push((m, join(p, reg), join(p, rep)));
+                                spots.push((m, join(p, reg)?, join(p, rep)?));
                             }
                         }
                         _ => {

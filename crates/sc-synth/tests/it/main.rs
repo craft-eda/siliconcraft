@@ -17,6 +17,7 @@ mod cover_optimal;
 mod cuts;
 mod delay;
 mod dump;
+mod equiv_record;
 mod flat_sweep;
 mod hold;
 mod import;

@@ -222,8 +222,6 @@ pub struct Seeds {
     /// The equalities and complements from the record, after pairing, before repeats are
     /// dropped.
     pub record_merge: usize,
-    /// The entries of the record that were read.
-    pub record_entries: usize,
     /// The entries of the record that no single gold register bit claims.
     pub record_unpaired: usize,
     /// How many of `holds` the record also proposes.
@@ -429,7 +427,6 @@ pub fn seeds_with_record(
     let (record_const, record_merge, record_unpaired) = rec
         .as_ref()
         .map_or((0, 0, 0), |r| (r.consts.len(), r.merges.len(), r.unpaired));
-    let record_entries = record.map_or(0, |r| r.notes.entries);
     let from_record: Vec<Candidate> = rec
         .map(|r| r.consts.into_iter().chain(r.merges).collect())
         .unwrap_or_default();
@@ -472,7 +469,6 @@ pub fn seeds_with_record(
         holds: n_holds,
         record_const,
         record_merge,
-        record_entries,
         record_unpaired,
         record_holds,
         reg_stats: regs.stats,
@@ -1576,7 +1572,7 @@ mod tests {
         );
         let rec = parse(
             format!(
-                "{HEADER}\nmerge u.a_reg[0] u.b_reg[0] inverted\nconst u.c_reg[0] 1\nconst nothere_reg[0] 0\nmerge u.a_reg[0] u.a_reg[0] same\nfrob\n"
+                "{HEADER}\nmerge u/a[0] u/b[0] inverted\nconst u/c[0] 1\nconst nothere[0] 0\nmerge u/a[0] u/a[0] same\nfrob\n"
             )
             .as_bytes(),
         );
@@ -1597,10 +1593,21 @@ mod tests {
         assert_eq!((s.record_const, s.record_merge), (1, 1));
         // The unknown name and the merge of a bit with itself.
         assert_eq!(s.record_unpaired, 2);
-        assert_eq!(s.record_entries, 4);
         assert_eq!(rec.notes.unknown_kind, 1);
-        // A netlist path with `/` between instances pairs with the dotted gold name.
-        let by_path = parse(format!("{HEADER}\nconst u/c_reg[0] 1\n").as_bytes());
+        // The flat name with `/` between instances pairs with the dotted gold name, and only the
+        // gold name itself: the name of a flop of the register (`u/c_reg[0]`) is no gold bit.
+        let flop = parse(format!("{HEADER}\nconst u/c_reg[0] 1\n").as_bytes());
+        let none = seeds_with_record(
+            &d.aig,
+            &t,
+            &RailMap::new(),
+            (0, 0, 1),
+            SimScope::Nodes,
+            &[],
+            Some(&flop),
+        );
+        assert_eq!((none.record_const, none.record_unpaired), (0, 1));
+        let by_path = parse(format!("{HEADER}\nconst u/c[0] 1\n").as_bytes());
         let pathed = seeds_with_record(
             &d.aig,
             &t,

@@ -13,22 +13,22 @@ The record is an untrusted input of the sign-off. An entry only proposes a candi
 
 The file is text, one entry on each line. The first line is the version header `equiv-record 1`; a file with another first line is ignored as a whole and counted. A blank line is skipped and a line that starts with `#` is a comment. Every other line is one entry. Words are separated by white space.
 
-A name is the flop of one register bit as the written netlist names its instance: `q_reg[3]`, `u_core/q_reg`, `mem_reg[2][7]`. It is the name that `sc_core::reg_name` builds, with the path of the instance in the flat body before it. The reader pairs it with the register bit of the golden side by the same rule as the register pairing of the check. A name that no bit or more than one bit claims is counted as unpaired.
+A name is the flat name of a register bit of the golden side, the register that synthesis removed or merged, which has no flop in the netlist: the register bit as the source declares it (`q[3]`, `mem[2][7]`, or `q` for a one-bit register), with the path of its instance in the flat body before it, separated by `/` (`u_core/q[3]`). It is built and read with the hierarchical name API of `sc_core::hier_name` in its flat form. The reader spells the path as the golden names are spelled, with `.` between instances, and looks the name up among the register bits of the golden side. A name that no bit or more than one bit claims is counted as unpaired.
 
 | Construct | Form | Meaning | Reader |
 |---|---|---|---|
-| Header | `equiv-record 1` | The version; the first line. | Another first line: the file is ignored, counted in `record-bad-header`. |
+| Header | `equiv-record 1` | The version; the first line. | Another first line: the file is ignored, counted in `record-bad-header` and reported as `EQV0026`. |
 | Comment | `# text` | Nothing. | Skipped. |
 | `const` | `const <name> <0\|1>` | The register bit holds the value after the reset phase. | Becomes the candidate that the bit is the constant. |
 | `merge` | `merge <name> <name> <same\|inverted>` | The first bit equals the second, or is its complement. | Becomes the candidate that the two bits are equal, or opposite. |
 | Unknown kind | any other first word | None. | Counted in `record-unknown-kind`. |
-| Bad name | a name that is empty, a range selector or has no identifier | None. | Counted in `record-bad-name`. |
+| Bad name | a name that is empty, has an empty path segment or is a range selector | None. | Counted in `record-bad-name`. |
 | Bad value | a value other than `0`, `1`, `same` or `inverted`, or a wrong number of words | None. | Counted in `record-bad-value`. |
 
-The counts of a run with a record are in `stats.json`: `record-entries` (entries read), the three counts above, `record-unpaired`, `candidates-record-const`, `candidates-record-merge` and `candidates-holds-in-record` (how many of the hold candidates, which simulation proposes for registers that no pair covers, the record proposes as well).
+Lines that are ignored for any of these three reasons are reported once as `EQV0027`, with the count of each. The counts of a run with a record are in `stats.json`: `record-entries` (entries read), the three counts above, `record-unpaired`, `candidates-record-const`, `candidates-record-merge` and `candidates-holds-in-record` (how many of the hold candidates, which simulation proposes for registers that no pair covers, the record proposes as well).
 
 ## Where the entries come from
 
-Each entry names registers of the flat body. A fact that holds for a module is written once for every occurrence of the module in the flat body, with the path of the occurrence in front of the name. Entries that cannot be named on one line are counted in `unnamed` of the output of `io.write_equiv_record` and left out.
+Each entry names registers of the golden side in the flat body. A fact that holds for a module is written once for every occurrence of the module in the flat body, with the path of the occurrence in front of the name. Entries that cannot be named on one line are counted in `unnamed` of the output of `io.write_equiv_record` and left out. Facts are recorded only in the flat body (`hier.mode = flat`) with `synth.seq_sweep` on; with facts and no such golden side, `synth.remove_unread` says so with `SYN0608`.
 
 The design page [Equivalence check](/design/equivalence-check/) says where the candidates of the record come in the order of the search.

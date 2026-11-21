@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
-use sc_core::reg_name::make;
 use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_synth::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
@@ -40,8 +39,7 @@ pub struct RecordWritten {
 }
 
 /// The text of the record and the counts: the header, then one line for each entry that can be
-/// named, in the order of the record, without repeats. A register is named as the netlist names
-/// its flop (`sc_core::reg_name::make`). `O(entries)`.
+/// named, in the order of the record, without repeats. A register is named by its flat name on the golden side. `O(entries)`.
 #[must_use]
 pub fn render(rows: &[RecordRow]) -> (String, u64, u64) {
     let nameable =
@@ -50,16 +48,9 @@ pub fn render(rows: &[RecordRow]) -> (String, u64, u64) {
     let mut seen: HashSet<(u8, String, String)> = HashSet::new();
     let (mut entries, mut unnamed) = (0u64, 0u64);
     for r in rows {
-        let (a, b) = (
-            make(&r.a),
-            if r.b.is_empty() {
-                String::new()
-            } else {
-                make(&r.b)
-            },
-        );
+        let (a, b) = (r.a.as_str(), r.b.as_str());
         let rel = matches!(r.kind, RecordKind::Same | RecordKind::Inverted);
-        if !nameable(&a) || (rel && !nameable(&b)) {
+        if !nameable(a) || (rel && !nameable(b)) {
             unnamed += 1;
             continue;
         }
@@ -69,7 +60,7 @@ pub fn render(rows: &[RecordRow]) -> (String, u64, u64) {
             RecordKind::Same => 2,
             RecordKind::Inverted => 3,
         };
-        if !seen.insert((tag, a.clone(), b.clone())) {
+        if !seen.insert((tag, a.to_owned(), b.to_owned())) {
             continue;
         }
         entries += 1;
@@ -99,8 +90,8 @@ impl Command<Ctx> for WriteRecordCmd {
             &[],
         )
         .with_description(
-            "Writes the register facts that `synth.remove_unread` applied (a register that holds a constant, a register equal to another or to its complement) as the file `equiv-record` (see the format reference), for the `record` parameter of `equiv.netlist`. Each register is named as the netlist names its flop. A register in a module that is instantiated several times is written once for each occurrence. The file is untrusted input of the sign-off: its entries only propose lemmas, and each is proved like any other.\n\n\
-            It changes no design state. A design with no record, because the register correspondence and the hold step did not run, gives a file with the header only. `unnamed` counts the entries left out because a name cannot be written on one line.",
+            "Writes the register facts that `synth.remove_unread` applied (a register that holds a constant, a register equal to another or to its complement) as the file `equiv-record` (see the format reference), for the `record` parameter of `equiv.netlist`. Each register is named by its flat name on the golden side (`/` between instances). A register in a module that is instantiated several times is written once for each occurrence. The file is untrusted input of the sign-off: its entries only propose lemmas, and each is proved like any other.\n\n\
+            It changes no design state. A design with no record gives a file with the header only: `synth.remove_unread` records facts only in the flat body (`hier.mode = flat`) with `synth.seq_sweep` on, and says so in a note (`SYN0608`) when it has facts it cannot name. `unnamed` counts the entries left out because a name cannot be written on one line.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -136,7 +127,7 @@ params = { out = "out/help/equiv-record" }
             ).with_worker(),
         ]})
         .with_see_also(&["synth.remove_unread", "equiv.netlist", "io.write_verilog"])
-        .with_diagnostics(&["VLG0201"])
+        .with_diagnostics(&["IO0002"])
         .with_outputs(&["out"])
     }
 
@@ -171,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn registers_are_named_as_their_flops_without_repeats() {
+    fn registers_are_written_by_their_golden_names_without_repeats() {
         let (t, n, u) = render(&[
             row(RecordKind::One, "u/q[3]", ""),
             row(RecordKind::One, "u/q[3]", ""),
@@ -181,7 +172,7 @@ mod tests {
         ]);
         assert_eq!(
             t,
-            "equiv-record 1\nconst u/q_reg[3] 1\nmerge a_reg b_reg[0] inverted\n"
+            "equiv-record 1\nconst u/q[3] 1\nmerge a b[0] inverted\n"
         );
         assert_eq!((n, u), (2, 2));
     }
