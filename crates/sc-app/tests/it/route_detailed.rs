@@ -361,8 +361,10 @@ fn the_metrics_by_layer_of_each_row_add_up_to_its_totals() {
             .value;
         let k = of(&format!("route.detailed.repair.{what}"), kept);
         // The stored vias of the pins' access count in the repair on their own layer too.
+        // The final routes are sorted and without duplicate wires: a patch that lies on metal
+        // of the net counts in the row and not in the result.
         if what == "wire_dbu" {
-            assert_eq!(k, fin);
+            assert!(fin <= k && (k - fin) * 100.0 <= k, "{k} of the row, {fin} final");
         }
     }
     let _ = out;

@@ -925,15 +925,11 @@ params = { }
         let effort = effort_of(&ctx.env.knobs)?;
         let last_row = last_row_of(effort, &knobs, &ctx.env.knobs);
         let o = DetailedOptions {
-            gap_cost: clamp(knobs.gap_cost),
             outside_guide: clamp(knobs.outside_guide),
-            min_area_cost: clamp(knobs.min_area_cost),
             wrong_way_factor: clamp(knobs.wrong_way_factor),
             access_points: knobs.access_points,
             access_cost: clamp(knobs.access_cost),
             repair_access: knobs.repair_access,
-            line_ends: knobs.line_ends,
-            gap_hops: knobs.gap_hops,
             iterations: last_row,
         };
         let units = sc_route::RowUnits {

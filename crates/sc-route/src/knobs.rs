@@ -165,19 +165,9 @@ sc_api::knobs! {
     /// Knobs of `route.detailed`. The prices are in cost units of one smallest track pitch of
     /// wire. Proposed: our own values, on the detailed routing page.
     pub struct RouteDetailedKnobs in "route.detailed" {
-        /// The price of a via whose pad would lie closer to metal of its own net than the
-        /// spacing of the layer asks of one owner without joining it (the vias at the two ends
-        /// of a short run, and a pad beside the net's earlier shapes), per layer in violation.
-        /// A rule check counts such a gap as a spacing violation although the shapes share a
-        /// net. The price is the conflict cost of Dr. CU (section IV-A) applied to the net's own
-        /// shapes. Proposed: our own value.
-        gap_cost: i64 = 128, range(0, 100_000), proposed, experimental, semantic;
         /// The extra cost of wire outside the guide, as a factor of its length (Dr. CU, section
         /// IV-A, "out-of-guide penalty"). Proposed: our own value.
         outside_guide: i64 = 1, range(0, 1000), proposed, experimental, semantic;
-        /// The price of a segment that cannot meet the minimum area (Dr. CU, section IV-B,
-        /// `w_minArea`). Proposed: our own value.
-        min_area_cost: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
         /// Switches wrong-way wire on a one-direction layer on (any value above 0) or off (0):
         /// the steps against the direction and the stubs from an off-track point to a track on a
         /// layer with steps. The price of a step is set by the table of the repair; off, the
@@ -199,17 +189,6 @@ sc_api::knobs! {
         /// clip, and the access via of the point is metal of the net, ripped and added with
         /// it. Needs `access_points`; off keeps the point of row 0 fixed.
         repair_access: bool = true, any, measured("ibex.minimal sky130 and ASAP7, docs/design/routing/detailed-routing"), experimental, semantic;
-        /// Price wire steps and via pads in the regions beyond the line ends and corners of
-        /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
-        /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.
-        line_ends: bool = true, any, proposed, experimental, semantic;
-        /// Also price inside one path the metal of a short run (the pad of the via it began at,
-        /// the wires of its steps and jogs, the pad of the via that leaves it or the access via of
-        /// the pin it stops at), not only a via beside the earlier shapes of its net: two of these
-        /// shapes that are apart and under the spacing of one owner cost twice the spacing price
-        /// of the iteration. It keeps two extra search states on a node and costs search time (1.1 to 1.3 times the CPU).
-        /// Proposed: our own choice.
-        gap_hops: bool = true, any, proposed, experimental, semantic;
         /// The last row of the table of the repair that runs (rows 0 to 64, one per iteration;
         /// row 0 makes the first routes); 0 runs row 0 only. The repair stops
         /// earlier on a clean state. The level `run.effort` sets the last row unless this knob was

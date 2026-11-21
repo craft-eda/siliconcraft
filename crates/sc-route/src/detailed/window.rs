@@ -121,10 +121,10 @@ impl Prices {
             via: 0,
             short: 0,
             space: 0,
-            gap: u64::from(o.gap_cost) * 16,
+            gap: 0,
             fixed: FIXED_ONE,
             hop: 0,
-            min_area: u64::from(o.min_area_cost) * 16,
+            min_area: 0,
             outside: u64::from(o.outside_guide),
             across: u64::from(o.wrong_way_factor),
             off_track: 1 + u64::from(o.wrong_way_factor),
@@ -4246,15 +4246,11 @@ mod tests {
     /// The options of the reference prices: only the wrong-way factor matters.
     fn options_with_factor(factor: u32) -> crate::detailed::DetailedOptions {
         crate::detailed::DetailedOptions {
-            gap_cost: 1,
             outside_guide: 1,
-            min_area_cost: 0,
             wrong_way_factor: factor,
             access_points: true,
             access_cost: 0,
             repair_access: false,
-            line_ends: true,
-            gap_hops: false,
             iterations: 7,
         }
     }

@@ -5728,15 +5728,11 @@ mod tests {
     /// Options with every price 1.
     pub(super) fn base_options() -> DetailedOptions {
         DetailedOptions {
-            gap_cost: 1,
             outside_guide: 0,
-            min_area_cost: 0,
             wrong_way_factor: 0,
             access_points: true,
             access_cost: 0,
             repair_access: false,
-            line_ends: true,
-            gap_hops: false,
             iterations: 7,
         }
     }

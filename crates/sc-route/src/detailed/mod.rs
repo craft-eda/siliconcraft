@@ -122,12 +122,8 @@ pub struct DetailedInput {
 )]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetailedOptions {
-    /// The price of a via whose pad faces metal of its own net across a gap under the spacing.
-    pub gap_cost: u32,
     /// The extra length factor of wire outside the guide.
     pub outside_guide: u32,
-    /// The price of a segment that cannot meet the minimum area.
-    pub min_area_cost: u32,
     /// The length factor of wrong-way wire on one-direction layers (steps against the direction
     /// and stubs from off-track points); 0 switches wrong-way wiring off.
     pub wrong_way_factor: u32,
@@ -138,10 +134,6 @@ pub struct DetailedOptions {
     /// Let the repair choose the point of a pin again when it rips a net in a window (needs
     /// `access_points`).
     pub repair_access: bool,
-    /// Mark the line-end and corner regions of shapes as spacing conflicts.
-    pub line_ends: bool,
-    /// Price the vias at the ends of a short run inside a path.
-    pub gap_hops: bool,
     /// The last row of the table of the repair that runs (`strategy::TABLE`); 0 runs row 0
     /// only.
     pub iterations: u32,
@@ -328,7 +320,7 @@ pub(crate) fn kit_of<'a>(
     options: &DetailedOptions,
     notes: &mut Vec<Diagnostic>,
 ) -> Result<Kit<'a>, Diagnostic> {
-    let (ends, hops) = (options.line_ends, options.gap_hops);
+    let (ends, hops) = (false, false);
     let mut layers = Vec::with_capacity(input.layers.len());
     let n = input.layers.len();
     for w in input.layers.windows(2) {

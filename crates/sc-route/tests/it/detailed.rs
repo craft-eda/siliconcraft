@@ -88,15 +88,11 @@ pub(crate) fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
 
 pub(crate) fn options() -> DetailedOptions {
     DetailedOptions {
-        gap_cost: 16,
         outside_guide: 1,
-        min_area_cost: 8,
         wrong_way_factor: 0,
         access_points: true,
         access_cost: 0,
         repair_access: true,
-        line_ends: true,
-        gap_hops: true,
         iterations: 0,
     }
 }
@@ -591,7 +587,6 @@ fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
 /// whose prices grow eightfold per iteration.
 pub(crate) fn cheap(iterations: u32) -> DetailedOptions {
     DetailedOptions {
-        gap_cost: 1,
         iterations,
         ..options()
     }
@@ -779,44 +774,38 @@ fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_mor
 fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_worse_than_row_0() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    for gap_hops in [false, true] {
-        let base = |iterations| DetailedOptions {
-            gap_hops,
-            ..cheap(iterations)
-        };
-        let r = pass(&i, &e, &base(8));
-        // The counts the repair reports are those of an engine of its routes.
-        assert_eq!(
-            r.repair.iterations[r.repair.best as usize].violations,
-            rules_of(&t, &i, &r).len() as u64,
-            "gap_hops {gap_hops}"
-        );
-        // No net is routed more often in a clip than the row allows.
-        for it in &r.repair.iterations[1..] {
-            let limit = TABLE[it.iteration as usize].maze_end_iter;
-            assert!(
-                it.most_tries <= limit,
-                "gap_hops {gap_hops}, row {}: a net was routed {} times of {limit}",
-                it.iteration,
-                it.most_tries
-            );
-        }
-        let most = r
-            .repair
-            .iterations
-            .iter()
-            .map(|x| x.most_tries)
-            .max()
-            .unwrap();
+    let base = cheap;
+    let r = pass(&i, &e, &base(8));
+    // The counts the repair reports are those of an engine of its routes.
+    assert_eq!(
+        r.repair.iterations[r.repair.best as usize].violations,
+        rules_of(&t, &i, &r).len() as u64
+    );
+    // No net is routed more often in a clip than the row allows.
+    for it in &r.repair.iterations[1..] {
+        let limit = TABLE[it.iteration as usize].maze_end_iter;
         assert!(
-            most > 1,
-            "gap_hops {gap_hops}: the queue routes a net again: {most}"
+            it.most_tries <= limit,
+            "row {}: a net was routed {} times of {limit}",
+            it.iteration,
+            it.most_tries
         );
-        // The repair keeps its best state, which is at most row 0.
-        let first = rules_of(&t, &i, &pass(&i, &e, &base(0))).len() as u64;
-        let best = r.repair.iterations[r.repair.best as usize].violations;
-        assert!(best <= first, "gap_hops {gap_hops}: {best} of {first}");
     }
+    let most = r
+        .repair
+        .iterations
+        .iter()
+        .map(|x| x.most_tries)
+        .max()
+        .unwrap();
+    assert!(
+        most > 1,
+        "the queue routes a net again: {most}"
+    );
+    // The repair keeps its best state, which is at most row 0.
+    let first = rules_of(&t, &i, &pass(&i, &e, &base(0))).len() as u64;
+    let best = r.repair.iterations[r.repair.best as usize].violations;
+    assert!(best <= first, "{best} of {first}");
 }
 
 #[test]
@@ -851,25 +840,6 @@ fn each_iteration_is_handed_over_when_it_ends_with_the_counts_of_the_report() {
     }
 }
 
-/// A net with pins on neighbouring rows of `m1`, pads 140 wide on tracks 200 apart and a spacing
-/// of 100: a via up at one row and a via down at the other, in one column, leave a gap of 60
-/// between the pads of one net, on `m1` and `m2`. The guide covers the die on all three layers, so
-/// every track is a choice.
-fn pins_on_neighbouring_rows(gap_cost: u32) -> (Tech, DetailedInput, DetailedResult) {
-    pins_at(gap_cost, [(300, 500), (1500, 700)])
-}
-
-/// As [`pins_on_neighbouring_rows`], with the pins at `pins`.
-fn pins_at(gap_cost: u32, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, DetailedResult) {
-    pins_with(
-        DetailedOptions {
-            gap_cost,
-            ..options()
-        },
-        pins,
-    )
-}
-
 /// As [`pins_on_neighbouring_rows`], with the options `o` and the pins at `pins`.
 fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, DetailedResult) {
     let mut n = net(
@@ -901,59 +871,12 @@ fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput,
 /// 4 around a terminal.
 fn defaults() -> DetailedOptions {
     DetailedOptions {
-        gap_cost: 128,
-        gap_hops: true,
         wrong_way_factor: 12,
         access_points: true,
         access_cost: 0,
         repair_access: true,
         ..options()
     }
-}
-
-#[test]
-fn without_a_price_the_pads_of_one_net_on_neighbouring_rows_leave_a_gap_under_the_spacing() {
-    let (t, i, r) = pins_with(
-        DetailedOptions {
-            gap_cost: 0,
-            gap_hops: false,
-            ..options()
-        },
-        [(300, 500), (1500, 700)],
-    );
-    let bad = rules_of(&t, &i, &r);
-    for layer in [0u16, 2] {
-        assert!(
-            bad.iter()
-                .any(|v| v.0 == Rule::MetalSpacing && v.1 == layer),
-            "layer {layer}: {bad:?}"
-        );
-    }
-}
-
-#[test]
-fn off_track_pins_route_with_the_gap_hops_on() {
-    // The heuristic handed with every edge is checked against the graph in the debug build: this
-    // run takes the hop states, the lines of off-track pins and the vias in one search. The
-    // pin at (310, 550) leaves along its own row, with no jog to a track.
-    let (t, i, r) = pins_at(64, [(310, 550), (1490, 950)]);
-    assert!(
-        r.routes[0].wires.iter().any(|w| w.layer == 0
-            && w.a.y == 550
-            && w.b.y == 550
-            && (w.a.x == 310 || w.b.x == 310)),
-        "{:?}",
-        r.routes[0]
-    );
-    assert_eq!(rules_of(&t, &i, &r), []);
-}
-
-#[test]
-fn a_price_on_the_gap_sends_the_vias_of_one_net_apart() {
-    let (t, i, r) = pins_on_neighbouring_rows(64);
-    assert_eq!(rules_of(&t, &i, &r), []);
-    // The way round costs vias and wire: the route is longer than the direct one of 1400.
-    assert!(length(&r.routes[0]) > 1400, "{:?}", r.routes[0]);
 }
 
 #[test]
@@ -1004,12 +927,6 @@ fn row_0_is_the_same_at_any_thread_count() {
     assert_eq!(one, at(8));
 }
 
-/// `m2` (vertical) with an end-of-line rule: ends under 150 wide, 100 ahead, 50 beside, and 300
-/// between two line ends.
-fn end_to_end_tech() -> Tech {
-    tech(|r| r[2].eol_spacing.push(end_rule()))
-}
-
 fn end_rule() -> sc_db::library::EolSpacing {
     sc_db::library::EolSpacing {
         space: 100,
@@ -1031,56 +948,6 @@ fn end_rule() -> sc_db::library::EolSpacing {
         parallel_edge: None,
         enclose_cut: None,
     }
-}
-
-/// Two pins of `m1` in one column, 800 apart, and a fixed `m2` shape `other` of another owner
-/// above the upper pad's place in that column: the direct route is a via up, `m2` and a via down.
-fn column_with(other: Rect, line_ends: bool) -> (Tech, DetailedInput, DetailedResult, Vec<Shape>) {
-    let i = input(1, vec![net(1, vec![term(500, 700, 0), term(500, 1500, 0)])]);
-    let t = end_to_end_tech();
-    let other = Shape {
-        layer: 2,
-        owner: Owner::Blockage(0),
-        rect: other,
-        class: Class::Fixed,
-    };
-    let e = store_of(t.clone(), vec![other]);
-    let r = pass(
-        &i,
-        &e,
-        &DetailedOptions {
-            line_ends,
-            ..options()
-        },
-    );
-    assert_eq!(r.opens, Vec::<u32>::new());
-    (t, i, r, vec![other])
-}
-
-#[test]
-fn a_via_pad_keeps_the_end_to_end_spacing_from_the_end_of_another_wire() {
-    // The wire above ends 200 over the pad: more than the end-of-line spacing (100), less than
-    // the spacing between two ends (300).
-    let other = rect(450, 1750, 550, 2050);
-    let (t, i, r, fixed) = column_with(other, true);
-    let bad = rules_with(&t, &i, &r, fixed);
-    assert_eq!(bad, [], "{:?}", r.routes[0]);
-    // The shape binds: the pass without the end marks routes into the violation.
-    let (t, i, r, fixed) = column_with(other, false);
-    assert_ne!(rules_with(&t, &i, &r, fixed), [], "{:?}", r.routes[0]);
-}
-
-#[test]
-fn the_end_of_a_via_pad_keeps_the_end_of_line_spacing_from_the_side_of_a_wide_shape() {
-    // The shape above is 300 wide, so it is no end: only the pad's end faces it, 50 away, on
-    // the side the route did not come from.
-    let other = rect(350, 1600, 650, 1900);
-    let (t, i, r, fixed) = column_with(other, true);
-    let bad = rules_with(&t, &i, &r, fixed);
-    assert_eq!(bad, [], "{:?}", r.routes[0]);
-    // The shape binds: the pass without the end marks routes into the violation.
-    let (t, i, r, fixed) = column_with(other, false);
-    assert_ne!(rules_with(&t, &i, &r, fixed), [], "{:?}", r.routes[0]);
 }
 
 /// The wires of a route against the direction of their layer (the layers alternate from
@@ -1133,43 +1000,6 @@ fn a_layer_with_rect_only_has_no_wrong_way_wire() {
     let t = rect_only(false);
     let r = pass(&i, &store_of(t, Vec::new()), &o);
     assert_eq!(wrong_way_wires(&i, &r.routes[0]), 1, "{:?}", r.routes[0]);
-}
-
-#[test]
-fn a_layer_with_line_end_rules_has_no_wrong_way_step_and_the_pass_says_so() {
-    let mut n = net(1, vec![term(300, 500, 0), term(1500, 700, 0)]);
-    n.wires = vec![(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)];
-    let i = input(1, vec![n]);
-    let t = end_to_end_tech();
-    let o = DetailedOptions {
-        wrong_way_factor: 3,
-        ..options()
-    };
-    let r = pass(&i, &store_of(t.clone(), Vec::new()), &o);
-    let notes: Vec<_> = r
-        .notes
-        .iter()
-        .map(|d| (d.code().as_str(), &d.message))
-        .collect();
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0].0, "RTE0037");
-    assert!(notes[0].1.contains("layer m2:"), "{notes:?}");
-    // `m1` has no end rules and keeps its wrong-way steps: the jog is on it.
-    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 1, "{:?}", r.routes[0]);
-    // With the factor 0 or without line ends there is nothing to say.
-    for o in [
-        DetailedOptions {
-            wrong_way_factor: 0,
-            ..o
-        },
-        DetailedOptions {
-            line_ends: false,
-            ..o
-        },
-    ] {
-        let r = pass(&i, &store_of(t.clone(), Vec::new()), &o);
-        assert_eq!(r.notes.len(), 0, "{:?}", r.notes);
-    }
 }
 
 /// The jog pins of the tests above on the layer rules `f` sets, the wrong-way factor 3: the
@@ -1744,7 +1574,6 @@ fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() 
     });
     let e = access_store(&t, &i);
     let free = DetailedOptions {
-        gap_cost: 0,
         ..options()
     };
     let first = pass(&i, &e, &free);
@@ -1784,7 +1613,6 @@ fn pad_block(x: i32, y: i32) -> Shape {
 /// may choose the points again.
 fn repairing(access: bool, iterations: u32) -> DetailedOptions {
     DetailedOptions {
-        gap_cost: 0,
         // A point other than the preferred one costs 10 pitches, so row 0 keeps the
         // preferred points and the repair moves a pin only when the price of the violation at
         // its via has grown past that.
@@ -2129,8 +1957,8 @@ fn the_counters_of_row_0_count_its_searches_and_graph() {
         (360, 360, 0)
     );
     assert_eq!((c.states.sum, c.states.max), (360, 360));
-    // The marks hold 5 words per node and 6 with the line ends; the records 16 bytes per state.
-    assert_eq!(c.marks_bytes.max, 360 * 11 * 4);
+    // The marks hold 5 words per node; the records 16 bytes per state.
+    assert_eq!(c.marks_bytes.max, 360 * 5 * 4);
     assert_eq!(c.record_bytes.max, 360 * 16);
     assert_eq!((c.refused, c.refused_same), (0, 0));
 }

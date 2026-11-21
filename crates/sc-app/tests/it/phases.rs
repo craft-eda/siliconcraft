@@ -377,13 +377,8 @@ fn detailed_route_records_its_phases() {
         serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
     )
     .unwrap();
-    // The end game runs only when the repair leaves violations; the price inside a path leaves
-    // none on this design, so it is off here, and free shorts and spacings without wrong-way steps
-    // leave some.
-    ctx.env.knobs.insert(
-        "route.detailed.gap_hops".to_owned(),
-        sc_api::knob::KnobValue::Bool(false),
-    );
+    // The end game runs only when the repair leaves violations; free shorts and spacings without
+    // wrong-way steps leave some.
     ctx.env.knobs.insert(
         "route.detailed.wrong_way_factor".to_owned(),
         sc_api::knob::KnobValue::Int(0),
