@@ -114,6 +114,30 @@ impl SeqCell {
     }
 }
 
+/// The 2-input multiplexer the test-ready mapping puts in front of the data pin of a flop that
+/// has no scan twin: the smallest usable cell whose single output is `sel ? hi : lo` over three
+/// signal inputs, else the smallest usable cell whose output is `(lo & sel_n) | (hi & sel)`
+/// over four (an AND-OR cell, for libraries with no multiplexer), where `sel_n` carries the
+/// complement of `sel`. All pins are indices in `Master::pins`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanMux {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The area in square microns.
+    pub area: f64,
+    /// The input taken while `sel` is 0: the data input of the flop.
+    pub lo: u16,
+    /// The input taken while `sel` is 1.
+    pub hi: u16,
+    /// The select input.
+    pub sel: u16,
+    /// The input that must carry the complement of `sel`, for an AND-OR cell; `None` for a
+    /// multiplexer.
+    pub sel_n: Option<u16>,
+    /// The output.
+    pub out: u16,
+}
+
 /// The cell with a complement output that replaces a flop whose stored value is read in both
 /// phases: the same flop and one more output, the complement of the stored value.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +191,11 @@ pub struct MatchLib {
     classes: BTreeMap<(u8, u64), Vec<Member>>,
     inverter: (LibCellId, f64),
     flops: Vec<SeqCell>,
+    /// The usable flops that are scan cells (`Sequential::scan`), smallest first; they are in
+    /// `flops` too.
+    scan_flops: Vec<SeqCell>,
+    /// The smallest usable 2-input multiplexer, for a flop without a scan twin.
+    scan_mux: Option<ScanMux>,
     latches: Vec<SeqCell>,
     clock_gates: Vec<SeqCell>,
     tristates: Vec<TriStateCell>,
@@ -593,6 +622,107 @@ impl Found {
     }
 }
 
+/// The scan cells among `flops`.
+fn scan_cells(flops: &[SeqCell]) -> Vec<SeqCell> {
+    flops
+        .iter()
+        .filter(|c| c.seq.scan.is_some())
+        .cloned()
+        .collect()
+}
+
+/// The roles `(sel, lo, hi)`, as variable positions, in which the truth table `bits` of three
+/// variables is `sel ? hi : lo`; the first in a fixed order.
+fn mux_roles(bits: u64) -> Option<(usize, usize, usize)> {
+    const ROLES: [(usize, usize, usize); 6] = [
+        (2, 0, 1),
+        (2, 1, 0),
+        (1, 0, 2),
+        (1, 2, 0),
+        (0, 1, 2),
+        (0, 2, 1),
+    ];
+    let bit = |r: u64, v: usize| (r >> v) & 1;
+    ROLES.into_iter().find(|&(s, lo, hi)| {
+        (0..8u64).all(|r| {
+            let want = if bit(r, s) == 1 {
+                bit(r, hi)
+            } else {
+                bit(r, lo)
+            };
+            (bits >> r) & 1 == want
+        })
+    })
+}
+
+/// The variable positions `(lo, sel_n, hi, sel)` in which the truth table `bits` of four variables
+/// is `(lo & sel_n) | (hi & sel)`; the first in a fixed order.
+fn and_or_roles(bits: u64) -> Option<(usize, usize, usize, usize)> {
+    const PAIRS: [[usize; 4]; 3] = [[0, 1, 2, 3], [0, 2, 1, 3], [0, 3, 1, 2]];
+    let bit = |r: u64, v: usize| (r >> v) & 1;
+    PAIRS.into_iter().find_map(|[a, b, c, d]| {
+        let ok = (0..16u64)
+            .all(|r| (bits >> r) & 1 == (bit(r, a) & bit(r, b)) | (bit(r, c) & bit(r, d)));
+        ok.then_some((a, b, c, d))
+    })
+}
+
+/// The smallest usable multiplexer (the class of `s ? b : a`), else the smallest usable AND-OR
+/// cell of two pairs (the class of `a&b | c&d`), by area then cell, with its pins.
+fn smallest_mux(libs: &LibSet, classes: &BTreeMap<(u8, u64), Vec<Member>>) -> Option<ScanMux> {
+    let native = classes
+        .get(&(3, canonical(0xCA, 3).0))
+        .into_iter()
+        .flatten()
+        .find_map(|mem| {
+            let m = libs.master(mem.cell);
+            let (out, vars) = comb_pins(m)?;
+            let (k, bits) = comb_function(m)?;
+            if k != 3 {
+                return None;
+            }
+            let (s, lo, hi) = mux_roles(bits)?;
+            Some(ScanMux {
+                cell: mem.cell,
+                area: mem.area,
+                lo: vars[lo],
+                hi: vars[hi],
+                sel: vars[s],
+                sel_n: None,
+                out,
+            })
+        });
+    if native.is_some() {
+        return native;
+    }
+    // The table of `(v0 & v1) | (v2 & v3)`.
+    let ao22: u64 = (0..16u64)
+        .filter(|r| ((r & 1) & (r >> 1 & 1)) | ((r >> 2 & 1) & (r >> 3 & 1)) == 1)
+        .fold(0, |acc, r| acc | (1 << r));
+    classes
+        .get(&(4, canonical(ao22, 4).0))
+        .into_iter()
+        .flatten()
+        .find_map(|mem| {
+            let m = libs.master(mem.cell);
+            let (out, vars) = comb_pins(m)?;
+            let (k, bits) = comb_function(m)?;
+            if k != 4 {
+                return None;
+            }
+            let (lo, sel_n, hi, sel) = and_or_roles(bits)?;
+            Some(ScanMux {
+                cell: mem.cell,
+                area: mem.area,
+                lo: vars[lo],
+                hi: vars[hi],
+                sel: vars[sel],
+                sel_n: Some(vars[sel_n]),
+                out,
+            })
+        })
+}
+
 /// The smallest usable buffer of the cells that have an area (area, then name).
 fn smallest_buffer(libs: &LibSet, areas: &[f64], d: &DontUse) -> Option<RegionBuffer> {
     let mut best: Option<(RegionBuffer, f64, &str)> = None;
@@ -702,8 +832,12 @@ impl MatchLib {
             .keys()
             .map(|&(k, canon)| (k, npn::signature(canon, k)))
             .collect();
+        let scan_flops = scan_cells(&f.flops);
+        let scan_mux = smallest_mux(libs, &f.classes);
         Ok(MatchLib {
             buffer,
+            scan_flops,
+            scan_mux,
             signatures,
             areas,
             multi: MultiIndex::new(multi),
@@ -930,6 +1064,19 @@ impl MatchLib {
     #[must_use]
     pub fn flops(&self) -> &[SeqCell] {
         &self.flops
+    }
+
+    /// The usable flops that are scan cells, smallest first. They are in [`MatchLib::flops`]
+    /// too; the plain mapping does not read them (their next state is a scan multiplexer).
+    #[must_use]
+    pub fn scan_flops(&self) -> &[SeqCell] {
+        &self.scan_flops
+    }
+
+    /// The smallest usable 2-input multiplexer, if the libraries have one.
+    #[must_use]
+    pub fn scan_mux(&self) -> Option<&ScanMux> {
+        self.scan_mux.as_ref()
     }
 
     /// The usable latches, smallest first.

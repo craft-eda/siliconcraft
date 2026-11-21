@@ -992,6 +992,38 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "map.scan_mapped"
+stage = "synth"
+label = "map: flops mapped to a scan cell"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scan_mux"
+stage = "synth"
+label = "map: flops with a scan multiplexer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scan_excluded_user"
+stage = "synth"
+label = "map: flops left plain by dft.exclude"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scan_no_twin"
+stage = "synth"
+label = "map: flops left plain with no scan cell"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "map.fixed_cells"
 stage = "synth"
 label = "map: fixed cells"

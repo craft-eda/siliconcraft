@@ -180,6 +180,7 @@ impl Registry {
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);
         crate::synth::add_all(&mut reg);
+        crate::dft::add_all(&mut reg);
         crate::hierarchy::add(&mut reg);
         crate::floorplan::add(&mut reg);
         crate::cts::add_all(&mut reg);

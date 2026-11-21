@@ -446,6 +446,19 @@ pub const SYN1215: Code = Code::note("SYN1215");
 pub const SYN1216: Code = Code::error("SYN1216");
 /// Register bits left ungated because the search for an implied enable ended at its limit.
 pub const SYN1217: Code = Code::note("SYN1217");
+/// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
+pub const SYN1301: Code = Code::note("SYN1301");
+/// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
+/// `exclude`.
+pub const SYN1302: Code = Code::note("SYN1302");
+/// Flops with no scan cell of their function that took a multiplexer in front of their data pin.
+pub const SYN1303: Code = Code::note("SYN1303");
+/// Flops need a scan multiplexer, and the libraries have no usable 2-input multiplexer.
+pub const SYN1304: Code = Code::error("SYN1304");
+/// An entry of `dft.exclude` is not a valid pattern.
+pub const SYN1305: Code = Code::error("SYN1305");
+/// Patterns of `dft.exclude` that match no flop.
+pub const SYN1306: Code = Code::note("SYN1306");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1496,5 +1509,35 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1216,
         summary: "a clock gate record names a gate or an OR that it does not make",
         explanation: "An edit of the record of `synth.clock_gate` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1301,
+        summary: "flops left plain because `dft.exclude` names them",
+        explanation: "With `dft.scan` on, `synth.map` maps a flop to a scan cell. A pattern of `dft.exclude` matches the instance name of these flops (the name the netlist gives them, such as `q_reg[5]`, within their module), so they map as plain flops and have no multiplexer. One note per module; the message gives the module, the count and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1302,
+        summary: "flops left plain because no scan cell has their function",
+        explanation: "With `dft.scan` on and `dft.no_scan_twin` set to `exclude`, a flop whose function (its asynchronous control) no scan cell of the libraries has maps as a plain flop, is not in a scan chain and has no multiplexer. One note per module; the message gives the module, the count and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1303,
+        summary: "flops got a scan multiplexer because no scan cell has their function",
+        explanation: "With `dft.scan` on and `dft.no_scan_twin` set to `mux`, a flop whose function no scan cell of the libraries has maps as a plain flop with a library 2-input multiplexer (or an AND-OR cell where the libraries have none) in front of its data pin. The multiplexer is a cell named `<flop>_scanmux` whose select and second input are the constant 0, so the mapping area and timing include it; It is a kept cell: the mapping steps do not change it. One note per module; the message gives the module, the count and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1304,
+        summary: "no usable multiplexer for flops without a scan cell",
+        explanation: "With `dft.scan` on and `dft.no_scan_twin` set to `mux`, flops that no scan cell of the libraries fits need a 2-input multiplexer in front of their data pin, and the libraries have no usable cell whose output is `s ? b : a` of three inputs or `a&b | c&d` of four (an AND-OR cell, which the mapping uses with the complement of the select on its own pin). Set `dft.no_scan_twin` to `exclude` or load a library with a multiplexer. The message gives the module, the count and the first names. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1305,
+        summary: "an entry of `dft.exclude` is not a valid pattern",
+        explanation: "An entry of the knob `dft.exclude` is empty or ends in a lone backslash. A pattern is an instance name pattern: `*` stands for any run of characters, `?` for one character and a backslash makes the next character plain. The message names the position and the text. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1306,
+        summary: "patterns of `dft.exclude` match no flop",
+        explanation: "With `dft.scan` on, `synth.map` matches each pattern of `dft.exclude` against the instance name of every flop within its module (such as `q_reg[5]`). Some patterns match no flop of any module, so they leave nothing out. The message gives the count and the patterns. One note for the design. Severity: note.",
     },
 ];

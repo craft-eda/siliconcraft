@@ -62,7 +62,7 @@ pub(crate) trait RegionRewrite: Sync {
         r: &NetRegion,
         times: &ModuleTimes,
         lib: &MatchLib,
-        opts: MapOpts,
+        opts: &MapOpts,
     ) -> Result<RegionCover, Diagnostic>;
 }
 
@@ -180,10 +180,10 @@ impl RegionRewrite for CriticalRemap<'_> {
         r: &NetRegion,
         times: &ModuleTimes,
         lib: &MatchLib,
-        opts: MapOpts,
+        opts: &MapOpts,
     ) -> Result<RegionCover, Diagnostic> {
         cover_region(
-            &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, &opts, &self.run,
+            &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, &self.run,
         )
     }
 }
@@ -249,10 +249,10 @@ impl RegionRewrite for AreaRemap<'_> {
         r: &NetRegion,
         times: &ModuleTimes,
         lib: &MatchLib,
-        opts: MapOpts,
+        opts: &MapOpts,
     ) -> Result<RegionCover, Diagnostic> {
         cover_region(
-            &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, &opts, &self.run,
+            &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, &self.run,
         )
     }
 }

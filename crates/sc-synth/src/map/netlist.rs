@@ -33,6 +33,7 @@ use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::cover::{Cover, Gate};
 use super::delay::ModuleTimes;
+use super::scan::MuxBind;
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
@@ -1274,19 +1275,68 @@ impl Mw<'_> {
                 NodeKind::Latch => stats.latches += 1,
                 _ => stats.clock_gates += 1,
             }
-            for p in &b.pins {
+            // The pins of the flop cell by name, before the multiplexer is written (it needs
+            // `self` mutably).
+            let targets = b
+                .pins
+                .iter()
+                .map(|p| Ok((by_name(p.pin)?, p)))
+                .collect::<Result<Vec<_>, Diagnostic>>()?;
+            let q_pin = by_name(b.q)?;
+            for (target, p) in targets {
                 let what = format!("element {name} pin {}", p.pin);
-                let net = self.net(txn, self.cover.driver(p.lit), &what)?;
-                self.pin(txn, inst, master, by_name(p.pin)?, net)?;
+                let mut net = self.net(txn, self.cover.driver(p.lit), &what)?;
+                if let Some(mb) = b.mux.as_ref().filter(|mb| mb.data_pin == p.pin) {
+                    // The name the flop instance got, which a clash may have changed.
+                    let reg = txn
+                        .name(*txn.design().insts.name.get(inst.raw()))
+                        .to_owned();
+                    net = self.scan_mux(txn, &reg, mb, net, region, stats)?;
+                }
+                self.pin(txn, inst, master, target, net)?;
             }
             let q = self.net(txn, Lit::new(n, false), &format!("element {name}"))?;
-            self.pin(txn, inst, master, by_name(b.q)?, q)?;
+            self.pin(txn, inst, master, q_pin, q)?;
             if let Some(t) = twin {
                 let qn = self.net(txn, comp, &format!("element {name}"))?;
                 self.pin(txn, inst, master, t.qn_pin, qn)?;
             }
         }
         Ok(())
+    }
+
+    /// The multiplexer of the test-ready mapping in front of the data pin of the flop `reg`: a
+    /// cell `<reg>_scanmux` that takes `data` on its first input and the constant 0 on its select
+    /// and second input, so it passes `data`. Returns the net of its output.
+    fn scan_mux(
+        &mut self,
+        txn: &mut Txn<'_>,
+        reg: &str,
+        mb: &MuxBind,
+        data: NetId,
+        region: Option<DpRegionId>,
+        stats: &mut NetlistStats,
+    ) -> Result<NetId, Diagnostic> {
+        let name = format!("{reg}_scanmux");
+        let inst = self.add_cell(txn, &name, false, mb.mux.cell, region, stats)?;
+        let master = self.libs.master(mb.mux.cell);
+        let out = self.make_net(txn, &format!("{reg}_scanmux_x"))?;
+        let zero = self.net(txn, Lit::FALSE, &format!("element {reg}"))?;
+        let mut pins = vec![
+            (mb.mux.lo, data),
+            (mb.mux.hi, zero),
+            (mb.mux.sel, zero),
+            (mb.mux.out, out),
+        ];
+        // An AND-OR cell takes the complement of the select on its own pin: 1 for a select of 0.
+        if let Some(sel_n) = mb.mux.sel_n {
+            let one = self.net(txn, Lit::TRUE, &format!("element {reg}"))?;
+            pins.push((sel_n, one));
+        }
+        for (pin, net) in pins {
+            self.pin(txn, inst, master, pin, net)?;
+        }
+        Ok(out)
     }
 
     fn gates(&mut self, txn: &mut Txn<'_>, stats: &mut NetlistStats) -> Result<(), Diagnostic> {

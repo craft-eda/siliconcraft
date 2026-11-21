@@ -60,17 +60,17 @@ fn two_leaves() -> BitIr {
     ir
 }
 
-fn mapped(ir: &BitIr, opts: MapOpts) -> Db {
+fn mapped(ir: &BitIr, opts: &MapOpts) -> Db {
     let mut db = new_db();
     let mut t = db.begin();
-    map_design(ir, match_lib(), libs(), &opts, &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
+    map_design(ir, match_lib(), libs(), opts, &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     db
 }
 
 /// The mapped `two_leaves`, flattened into `top`.
 fn flat() -> Db {
-    let mut db = mapped(&two_leaves(), MapOpts::default());
+    let mut db = mapped(&two_leaves(), &MapOpts::default());
     let mut t = db.begin();
     sc_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
@@ -125,7 +125,7 @@ fn opts() -> CheckOpts {
 
 #[test]
 fn region_gates_of_a_flat_netlist_are_the_mapper_cells_by_leaf_name() {
-    let before = mapped(&two_leaves(), MapOpts::default());
+    let before = mapped(&two_leaves(), &MapOpts::default());
     let bd = before.snapshot();
     let leaf = (0..bd.design.modules.len())
         .map(ModuleId::new)
@@ -291,7 +291,7 @@ fn adder_design() -> Db {
     let z = ir.and(m, s, e, None).unwrap();
     ir.add_output(m, "z", 0, z).unwrap();
     ir.add_output(m, "co", 0, co).unwrap();
-    mapped(&ir, MapOpts::default())
+    mapped(&ir, &MapOpts::default())
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn one_and() -> Db {
     let b = ir.add_input(m, "b", 0).unwrap();
     let y = ir.and(m, a, b, None).unwrap();
     ir.add_output(m, "y", 0, y).unwrap();
-    mapped(&ir, MapOpts::default())
+    mapped(&ir, &MapOpts::default())
 }
 
 #[test]
@@ -1031,7 +1031,7 @@ fn both_phases() -> Db {
     let y = ir.and(m, a, b, None).unwrap();
     ir.add_output(m, "y1", 0, y).unwrap();
     ir.add_output(m, "y2", 0, y.not()).unwrap();
-    mapped(&ir, MapOpts::default())
+    mapped(&ir, &MapOpts::default())
 }
 
 #[test]

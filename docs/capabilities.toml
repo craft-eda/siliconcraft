@@ -609,6 +609,15 @@ note = "The Liberty reader reads `test_cell` and `signal_type`; the compiled lib
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
+name = "Test-ready mapping"
+need = "Map flops to scan cells before the chains are stitched, so area and timing see the real cell"
+reference = "dft scan_replace"
+status = "done"
+issues = [1459]
+note = "`synth.map` with `dft.scan` on maps each flop to a scan cell with its scan enable and scan in held inactive, or to a plain flop with a multiplexer, or leaves it plain, and counts each class; the import and `synth.check` read a scan cell with an inactive enable as the plain flop"
+
+[[capability]]
+guide = "synthesis/test-insertion#scan-chains"
 name = "Scan and test insertion"
 need = "Scan chain insertion"
 reference = "dft"

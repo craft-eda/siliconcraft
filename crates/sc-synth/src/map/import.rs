@@ -50,7 +50,9 @@ use sc_sat::BatSolver;
 
 use super::gates::{expand_clock_gates, read_gates_as_enables};
 use super::netlist::{TriShape, tri_shape};
-use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
+use super::seq::{
+    FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape, scan_shape,
+};
 use super::units;
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
@@ -192,6 +194,9 @@ fn seq_shape(cell: LibCellId, m: &Master) -> Result<SeqShape, String> {
         setup_ps: Vec::new(),
     };
     match seq.kind {
+        SeqKind::Flop if seq.scan.is_some() => scan_shape(&sc).map(SeqShape::Flop).ok_or_else(|| {
+            "it is a scan flop whose next state with the scan enable inactive has no clock pin, no data, enable and synchronous control pins or no output for the stored value, or it has a second clock condition, or a control that is not one pin".to_owned()
+        }),
         SeqKind::Flop => flop_shape(&sc).map(SeqShape::Flop).ok_or_else(|| {
             "it is a flop without a clock pin, a next state of data, enable and synchronous control pins and an output for the stored value, or with a second clock condition, or with a control that is not one pin".to_owned()
         }),
@@ -209,6 +214,12 @@ pub(super) fn is_gate_name(name: &str) -> bool {
     name.strip_prefix('g')
         .map(|r| r.trim_end_matches('_'))
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `name` is `<flop>_scanmux`, with `_` after it for a name clash: the multiplexer of
+/// the test-ready mapping, logic like a gate.
+pub(super) fn is_scan_mux_name(name: &str) -> bool {
+    name.trim_end_matches('_').ends_with("_scanmux")
 }
 
 /// Whether `name` is `<port>_tri`, with `_` after it for a name clash.
@@ -1033,7 +1044,7 @@ impl Imp<'_> {
                     let logic = element.is_some()
                         || (!rtl && tie_outputs(master).is_some())
                         || tri.is_some()
-                        || (!is_seq && !rtl && is_gate_name(&iname));
+                        || (!is_seq && !rtl && (is_gate_name(&iname) || is_scan_mux_name(&iname)));
                     if logic
                         && let Some((_, _, Some(net))) = pins
                             .iter()
@@ -1123,7 +1134,8 @@ impl Imp<'_> {
                             shape,
                             nets,
                         });
-                    } else if !is_seq && !rtl && is_gate_name(&iname) {
+                    } else if !is_seq && !rtl && (is_gate_name(&iname) || is_scan_mux_name(&iname))
+                    {
                         let cf = self
                             .comb_of(cell)
                             .map_err(|why| unreadable(&sc, &iname, master, &why))?;
@@ -1448,6 +1460,24 @@ impl Imp<'_> {
                     }
                     None => None,
                 };
+                // A scan cell reads as its plain flop while the scan enable holds its inactive
+                // value; a live enable is a flop the Bit IR cannot hold.
+                if let Some(sp) = s.scan {
+                    let se = self.pin_lit(sc, &w.inst, master, &w.nets, sp.se.pin)?;
+                    let inactive = if sp.se.high { Lit::FALSE } else { Lit::TRUE };
+                    if se != inactive {
+                        return Err(unreadable(
+                            sc,
+                            &w.inst,
+                            master,
+                            &format!(
+                                "its scan enable pin {} is not held at its inactive value {}, so the cell shifts and is no plain flop",
+                                master.pins[usize::from(sp.se.pin)].name,
+                                u8::from(inactive == Lit::TRUE)
+                            ),
+                        ));
+                    }
+                }
                 let spec = DffSpec {
                     clk,
                     d,

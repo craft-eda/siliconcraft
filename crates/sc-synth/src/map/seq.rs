@@ -49,8 +49,9 @@ use super::cuts::{Cuts, enumerate_priced_with, priced_in};
 use super::engine::body::Body;
 use super::engine::cands::Matchers;
 use super::engine::pass::forward;
+use super::scan::{MuxBind, NoScanTwin, ScanCounts, ScanMap, ScanMode, ScanNames, ScanPins};
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
-use crate::matchlib::{FlopTwin, MatchLib, SeqCell};
+use crate::matchlib::{FlopTwin, MatchLib, ScanMux, SeqCell};
 
 /// The literal that drives one input pin of a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +97,10 @@ pub struct SeqBinding {
     pub pins: Vec<PinBind>,
     /// The output pin that carries the stored value, the value of the node of the element.
     pub q: u16,
+    /// The multiplexer the test-ready mapping puts in front of the data pin (`pins` has the
+    /// literal of the data pin, which the multiplexer takes in). `None` for every cell without
+    /// one.
+    pub mux: Option<MuxBind>,
 }
 
 /// How the flops of a module with an enable or a synchronous control were built, in bits.
@@ -137,6 +142,11 @@ pub struct SeqMap {
     pub notes: Vec<Diagnostic>,
     /// How the flops with controls were built.
     pub builds: BuildCounts,
+    /// What the test-ready mapping did to the flops of the module.
+    pub scan: ScanCounts,
+    /// The patterns of `dft.exclude` that matched a flop of the module, one entry per pattern
+    /// (empty without the test-ready mapping).
+    pub exclude_hits: Vec<bool>,
 }
 
 impl SeqMap {
@@ -411,6 +421,9 @@ pub(crate) struct FlopShape {
     pub(crate) preset: Option<Level>,
     /// The setup time of each input pin, in ps.
     pub(crate) setup_ps: Vec<(u16, f64)>,
+    /// For a scan cell, its scan pins: `sync` and the controls are those of the cell as a plain
+    /// flop (its next state with the scan enable inactive).
+    pub(crate) scan: Option<ScanPins>,
 }
 
 impl FlopShape {
@@ -422,7 +435,33 @@ impl FlopShape {
     }
 }
 
+/// The shape of a plain flop. A scan cell has none: its next state is a scan multiplexer
+/// ([`scan_shape`] reads it as the flop it is when it does not shift).
 pub(crate) fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
+    if c.seq.scan.is_some() {
+        return None;
+    }
+    shape_of(c, c.seq.next_state.as_ref()?, None)
+}
+
+/// The shape of a scan cell as the flop it is while its scan enable is inactive: the
+/// `functional_next_state` of its roles, and its scan pins.
+pub(crate) fn scan_shape(c: &SeqCell) -> Option<FlopShape> {
+    let r = c.seq.scan.as_ref()?;
+    shape_of(
+        c,
+        &r.functional_next_state,
+        Some(ScanPins {
+            si: r.scan_in,
+            se: Level {
+                pin: r.scan_enable,
+                high: r.enable_active_high,
+            },
+        }),
+    )
+}
+
+fn shape_of(c: &SeqCell, next: &Function, scan: Option<ScanPins>) -> Option<FlopShape> {
     let s = &c.seq;
     // A second clock condition (a two-stage flip-flop) is not read: no guess of one edge.
     if s.clocked_on_also.is_some() {
@@ -440,10 +479,11 @@ pub(crate) fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
         q: c.q_pin?,
         qn: c.qn_pin,
         clk: level_of(s.clocked_on.as_ref()?)?,
-        sync: sync_fn_of(s.next_state.as_ref()?)?,
+        sync: sync_fn_of(next)?,
         clear: opt(&s.clear)?,
         preset: opt(&s.preset)?,
         setup_ps: c.setup_ps.clone(),
+        scan,
     })
 }
 
@@ -522,6 +562,7 @@ enum Plan {
     /// A register and the flops whose asynchronous part fits it.
     Dff {
         shapes: Vec<usize>,
+        mode: ScanMode,
     },
     Latch {
         shape: usize,
@@ -575,14 +616,38 @@ fn async_fits(info: &SeqInfo, s: &FlopShape) -> bool {
     }
 }
 
-fn plan_dff(info: &SeqInfo, sh: &Shapes) -> Result<Vec<usize>, String> {
-    let fit: Vec<usize> = (0..sh.flops.len())
-        .filter(|i| async_fits(info, &sh.flops[*i]))
-        .collect();
+/// The flops a register may take and how the test-ready mapping treats it. Without the options
+/// every plain flop whose asynchronous part fits. With them, a register that `dft.exclude` names
+/// takes a plain flop; any other takes the scan cells that fit, or when none does a plain flop
+/// (with a multiplexer, or left out, as `dft.no_scan_twin` says).
+fn plan_dff(info: &SeqInfo, excluded: bool, sh: &Shapes) -> Result<(Vec<usize>, ScanMode), String> {
+    let fits = |scan: bool| -> Vec<usize> {
+        (0..sh.flops.len())
+            .filter(|&i| sh.flops[i].scan.is_some() == scan && async_fits(info, &sh.flops[i]))
+            .collect()
+    };
+    let plain = |mode| plain_plan(info, sh, fits(false)).map(|f| (f, mode));
+    let Some(cfg) = &sh.scan else {
+        return plain(ScanMode::Off);
+    };
+    if excluded {
+        return plain(ScanMode::User);
+    }
+    let scan = fits(true);
+    if !scan.is_empty() {
+        return Ok((scan, ScanMode::Scan));
+    }
+    plain(match cfg.map.no_scan_twin {
+        NoScanTwin::Mux => ScanMode::Mux,
+        NoScanTwin::Exclude => ScanMode::NoTwin,
+    })
+}
+
+fn plain_plan(info: &SeqInfo, sh: &Shapes, fit: Vec<usize>) -> Result<Vec<usize>, String> {
     if !fit.is_empty() {
         return Ok(fit);
     }
-    let n = sh.flops.len();
+    let n = sh.flops.iter().filter(|f| f.scan.is_none()).count();
     Err(match info.async_ctrl {
         _ if n == 0 => "the libraries have no usable flop with a next state of data, enable and synchronous control pins, a clock pin and an output for the stored value".into(),
         Some((_, SetReset::Reset)) => format!(
@@ -760,6 +825,10 @@ struct Build {
     enable_data: bool,
     sync_pin: bool,
     sync_data: bool,
+    /// A multiplexer of the test-ready mapping stands in front of the data pin.
+    mux: bool,
+    /// The area of that multiplexer, in square microns; 0 without one.
+    extra: f64,
 }
 
 /// The build of the register `info` seen as `v` on flop `s`, by the ladder of the module
@@ -788,6 +857,8 @@ fn build_dff(
         enable_data: false,
         sync_pin: false,
         sync_data: false,
+        mux: false,
+        extra: 0.0,
     };
     let pin = |out: &mut Build, p: u16, lit: Lit, ctl: bool| {
         if ctl {
@@ -910,6 +981,11 @@ fn build_dff(
             }
             None => pin(&mut out, cp.level.pin, tie(cp.level), true),
         }
+    }
+    // A scan cell does not shift: its scan enable is inactive and its scan in is 0.
+    if let Some(sp) = s.scan {
+        pin(&mut out, sp.si, Lit::FALSE, false);
+        pin(&mut out, sp.se.pin, tie(sp.se), false);
     }
     out.pins = sort_pins(out.pins);
     Ok(out)
@@ -1121,7 +1197,7 @@ impl Pricer<'_> {
         for (l, bases) in &b.logic {
             logic += self.marginal(*l, bases);
         }
-        s.area + f64::from(b.inv) * inv_area + logic
+        s.area + b.extra + f64::from(b.inv) * inv_area + logic
     }
 
     fn delay(&self, b: &Build) -> f64 {
@@ -1359,6 +1435,16 @@ impl SeqPending {
                 area: s.area,
                 pins: b.pins.clone(),
                 q: s.q,
+                mux: self
+                    .shapes
+                    .scan
+                    .as_ref()
+                    .and_then(|c| c.mux)
+                    .filter(|_| b.mux)
+                    .map(|mux| MuxBind {
+                        mux,
+                        data_pin: s.sync.d,
+                    }),
             });
         }
         out
@@ -1401,8 +1487,36 @@ pub fn map_seq_build(
     lib: &MatchLib,
     limit: u32,
 ) -> Result<SeqPending, Vec<Diagnostic>> {
+    map_seq_build_scan(ir, m, lib, limit, None)
+}
+
+/// As [`map_seq_build`], with the test-ready mapping when `scan` is given: a flop takes a scan
+/// cell (scan enable inactive, scan in 0), or, when no scan cell fits, a plain flop behind a
+/// multiplexer, or a plain flop left out, as `ScanMap::no_scan_twin` says; `ScanMap::exclude`
+/// names flops that stay plain. The flops left out and the multiplexers are counted in notes
+/// (`SYN1301` to `SYN1303`) and in the counts of the result. With `None` it is [`map_seq_build`]
+/// as it was.
+///
+/// # Errors
+/// As [`map_seq_build`]; `SYN1304` when flops need a multiplexer and the libraries have none.
+pub fn map_seq_build_scan(
+    ir: &mut BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    limit: u32,
+    scan: Option<&ScanMap>,
+) -> Result<SeqPending, Vec<Diagnostic>> {
+    let mut flops: Vec<FlopShape> = lib.flops().iter().filter_map(flop_shape).collect();
+    let scan = scan.map(|map| {
+        flops.extend(lib.scan_flops().iter().filter_map(scan_shape));
+        ScanCfg {
+            map: map.clone(),
+            mux: lib.scan_mux().copied(),
+        }
+    });
     let shapes = Shapes {
-        flops: lib.flops().iter().filter_map(flop_shape).collect(),
+        flops,
+        scan,
         latches: lib.latches().iter().filter_map(latch_shape).collect(),
         gates: lib.clock_gates().iter().filter_map(gate_shape).collect(),
         usable_gates: lib.clock_gates().len(),
@@ -1410,10 +1524,13 @@ pub fn map_seq_build(
         or_area: lib.estimate().and2_um2.unwrap_or(0.0),
     };
     let module = ir.module_name(m).to_owned();
-    let plans = plan_all(ir, m, &shapes, &module)?;
+    let (plans, names) = plan_all(ir, m, &shapes, &module)?;
     reserve(ir.node_count(), &plans, limit.min(MAX_NODES)).map_err(|d| vec![d])?;
     let dl = lib.delays();
     let mut map = SeqMap::default();
+    map.notes.extend(names.notes(&module));
+    map.scan = names.counts();
+    map.exclude_hits.clone_from(&names.hits);
     let mut made = BTreeMap::new();
     let mut regs: Vec<(SeqId, Vec<Build>)> = Vec::new();
     for (seq, plan) in &plans {
@@ -1429,15 +1546,29 @@ pub fn map_seq_build(
             made,
         };
         let bound = match plan {
-            Plan::Dff { shapes: fit } => {
+            Plan::Dff { shapes: fit, mode } => {
                 let seen = views(b.ir, &info);
+                let mux = if *mode == ScanMode::Mux {
+                    shapes.scan.as_ref().and_then(|c| c.mux)
+                } else {
+                    None
+                };
                 let mut builds = Vec::new();
                 for &i in fit {
                     for v in &seen {
-                        builds.push(
-                            build_dff(&mut b, &info, v, i, &shapes.flops[i], dl)
-                                .map_err(|d| vec![d])?,
-                        );
+                        let mut bd = build_dff(&mut b, &info, v, i, &shapes.flops[i], dl)
+                            .map_err(|d| vec![d])?;
+                        if let Some(mx) = mux {
+                            // The multiplexer adds its area and one delay to the data path.
+                            bd.mux = true;
+                            bd.extra = mx.area;
+                            if let Some(path) = bd.paths.first_mut() {
+                                for x in &mut path.1 {
+                                    x.1 += dl.mux_ps;
+                                }
+                            }
+                        }
+                        builds.push(bd);
                     }
                 }
                 regs.push((*seq, builds));
@@ -1571,7 +1702,10 @@ fn reserve(count: u32, plans: &[(SeqId, Plan)], limit: u32) -> Result<(), Diagno
 /// The shapes of the usable cells and the prices that choose among them.
 #[derive(Debug)]
 struct Shapes {
+    /// The plain flops, then with the test-ready mapping the scan cells (`scan.is_some()`).
     flops: Vec<FlopShape>,
+    /// The test-ready mapping, when it is on.
+    scan: Option<ScanCfg>,
     latches: Vec<LatchShape>,
     gates: Vec<GateShape>,
     /// The number of usable clock gates of any kind, for the message of `SYN0403`.
@@ -1580,28 +1714,48 @@ struct Shapes {
     or_area: f64,
 }
 
+/// The plan of every element of a module and the classes of its flops.
+type Planned = (Vec<(SeqId, Plan)>, ScanNames);
+
+/// The options of the test-ready mapping and the multiplexer they may use.
+#[derive(Debug)]
+struct ScanCfg {
+    map: ScanMap,
+    mux: Option<ScanMux>,
+}
+
 /// Chooses a cell for every latch and clock gate and the candidate flops of every register,
-/// or reports every element that has none.
+/// or reports every element that has none. Also the flops of each class of the test-ready
+/// mapping, for its notes.
 fn plan_all(
     ir: &BitIr,
     m: BModuleId,
     sh: &Shapes,
     module: &str,
-) -> Result<Vec<(SeqId, Plan)>, Vec<Diagnostic>> {
+) -> Result<Planned, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut plans = Vec::new();
+    let mut names = ScanNames::default();
     for n in ir.nodes_of(m) {
         let Some(seq) = ir.seq_of(n) else { continue };
         let info = ir.seq_info(seq);
         let name = ir.str(ir.seq_name(seq));
         match info.kind {
-            NodeKind::Dff => match plan_dff(&info, sh) {
-                Ok(shapes) => plans.push((seq, Plan::Dff { shapes })),
+            NodeKind::Dff => {
+                let reg = sc_core::reg_name::make(name);
+                let excluded = sh.scan.as_ref().is_some_and(|c| names.hit(&c.map, &reg));
+                match plan_dff(&info, excluded, sh) {
+                Ok((shapes, mode)) => {
+                    let has_mux = sh.scan.as_ref().is_some_and(|c| c.mux.is_some());
+                    names.add(mode, &reg, has_mux);
+                    plans.push((seq, Plan::Dff { shapes, mode }));
+                }
                 Err(why) => errors.push(Diagnostic::new(
                     SYN0404,
                     format!("module {module}: no usable flop for register {name}: {why}"),
                 )),
-            },
+                }
+            }
             NodeKind::Latch => {
                 match plan_latch(info.en.unwrap_or(Lit::FALSE), &sh.latches, sh.inv_area) {
                     Some(shape) => plans.push((seq, Plan::Latch { shape })),
@@ -1627,8 +1781,9 @@ fn plan_all(
             },
         }
     }
+    errors.extend(names.error(module));
     if errors.is_empty() {
-        Ok(plans)
+        Ok((plans, names))
     } else {
         Err(errors)
     }
@@ -1670,6 +1825,7 @@ fn bind_one(
         area,
         pins,
         q,
+        mux: None,
     })
 }
 
@@ -1707,8 +1863,20 @@ mod tests {
     fn reserve_checks_the_node_limit_before_any_edit() {
         // Two registers, a latch and a clock gate need up to 7 + 7 + 0 + 1 nodes.
         let plans = [
-            (SeqId::new(0), Plan::Dff { shapes: vec![0] }),
-            (SeqId::new(1), Plan::Dff { shapes: vec![0] }),
+            (
+                SeqId::new(0),
+                Plan::Dff {
+                    shapes: vec![0],
+                    mode: ScanMode::Off,
+                },
+            ),
+            (
+                SeqId::new(1),
+                Plan::Dff {
+                    shapes: vec![0],
+                    mode: ScanMode::Off,
+                },
+            ),
             (SeqId::new(2), Plan::Latch { shape: 0 }),
             (
                 SeqId::new(3),

@@ -181,6 +181,7 @@ fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
             stats,
             notes,
             builds: sc_synth::BuildCounts::default(),
+            scan: sc_synth::ScanCounts::default(),
             pairs: sc_synth::map::multi::PairStats::default(),
             exact: Default::default(),
         },

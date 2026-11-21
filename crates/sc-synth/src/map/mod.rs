@@ -24,6 +24,7 @@ pub mod multi;
 pub mod net_region;
 pub mod netlist;
 mod objective;
+pub mod scan;
 pub mod scope;
 pub mod seq;
 mod timed;
@@ -47,21 +48,22 @@ pub use engine::{
 pub use gates::take_clock_gates;
 pub use import::{NetlistChecked, check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{NetlistStats, demand_caps, scalar_ports, uninstantiated, write};
+pub use scan::{MuxBind, NoScanTwin, ScanCounts, ScanMap};
 pub use scope::{
     Critical, Region, RegionCover, RegionRun, Spliced, TimerError, cover_region, critical_epsilon,
     is_buffer, next_names, no_buffer, splice,
 };
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,
-    SeqPending, carriers, carriers_for_gating, map_seq, map_seq_build, map_seq_cuts,
-    map_seq_priced, map_seq_within,
+    SeqPending, carriers, carriers_for_gating, map_seq, map_seq_build, map_seq_build_scan,
+    map_seq_cuts, map_seq_priced, map_seq_within,
 };
 pub use timed::DelayInputs;
 
 use crate::matchlib::{FlopTwin, MatchLib};
 
 /// The options of [`map_design`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct MapOpts {
     /// The most inputs of a cut (2 to 6).
     pub cut_size: u8,
@@ -75,6 +77,8 @@ pub struct MapOpts {
     pub multi_output: bool,
     /// The price of the cover and of the cut ranking (`map.cost_model`).
     pub cost_model: CostKind,
+    /// The test-ready mapping (`dft.scan`): flops map to scan cells. `None` maps as without it.
+    pub scan: Option<ScanMap>,
 }
 
 impl Default for MapOpts {
@@ -85,6 +89,7 @@ impl Default for MapOpts {
             node_limit: MAX_NODES,
             multi_output: true,
             cost_model: CostKind::default(),
+            scan: None,
         }
     }
 }
@@ -98,6 +103,8 @@ pub struct Mapped {
     pub notes: Vec<Diagnostic>,
     /// How the flops with an enable or a synchronous control were built, over all modules.
     pub builds: BuildCounts,
+    /// What the test-ready mapping did to the flops, over all modules (all 0 without it).
+    pub scan: ScanCounts,
     /// The pairs found over all modules, when `MapOpts::multi_output` is on.
     pub pairs: multi::PairStats,
     /// What the two exact passes of the area covers did when they ran in rounds (a pool of more
@@ -201,7 +208,7 @@ pub fn map_design_live(
         early,
     } = {
         let _p = live.phase("flops");
-        seq_stage(ir, &modules, lib, *opts, progress, steps, live)?
+        seq_stage(ir, &modules, lib, opts, progress, steps, live)?
     };
     let mut merged = SeqMap {
         notes,
@@ -227,7 +234,7 @@ pub fn map_design_live(
         let (cover, stats, exact) = area_cover(
             work_ref,
             m,
-            *opts,
+            opts,
             lib,
             &demands,
             &seq::flop_twins(work_ref, m, map, lib),
@@ -262,12 +269,24 @@ pub fn map_design_live(
             (m, c)
         })
         .collect();
+    let mut hits: Vec<bool> = Vec::new();
     for map in maps {
+        for (i, h) in map.exclude_hits.iter().enumerate() {
+            if hits.len() <= i {
+                hits.resize(i + 1, false);
+            }
+            hits[i] |= *h;
+        }
         merged.notes.extend(map.notes);
         merged.builds.add(&map.builds);
+        merged.scan.add(&map.scan);
         merged.bindings.extend(map.bindings);
     }
     merged.bindings.sort_by_key(|b| b.seq.raw());
+    // The patterns of `dft.exclude` that no flop of any module matched.
+    merged
+        .notes
+        .extend(opts.scan.as_ref().and_then(|m| m.unmatched_note(&hits)));
     let mut stats = {
         let _p = live.phase("write");
         write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?
@@ -278,6 +297,7 @@ pub fn map_design_live(
         stats,
         notes,
         builds: merged.builds,
+        scan: merged.scan,
         pairs,
         exact,
     })
@@ -293,7 +313,7 @@ pub fn map_design_live(
 fn area_cover(
     ir: &BitIr,
     m: BModuleId,
-    opts: MapOpts,
+    opts: &MapOpts,
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
     flop_qn: &[(u32, FlopTwin)],
@@ -348,7 +368,7 @@ fn count_taken(stats: &mut multi::PairStats, cover: &Cover, lib: &MatchLib) {
 fn area_cuts<C: CostModel>(
     ir: &BitIr,
     m: BModuleId,
-    opts: MapOpts,
+    opts: &MapOpts,
     lib: &MatchLib,
     cost: &C,
     chunk_cost: u64,
@@ -384,7 +404,7 @@ pub(crate) fn seq_stage(
     ir: &BitIr,
     modules: &[BModuleId],
     lib: &MatchLib,
-    opts: MapOpts,
+    opts: &MapOpts,
     progress: &(dyn Fn(u64, u64) + Sync),
     steps: u64,
     live: &Live,
@@ -463,7 +483,7 @@ fn map_seq_windows(
     work: &mut BitIr,
     modules: &[BModuleId],
     lib: &MatchLib,
-    opts: MapOpts,
+    opts: &MapOpts,
     progress: &(dyn Fn(u64, u64) + Sync),
     steps: u64,
     live: &Live,
@@ -478,7 +498,7 @@ fn map_seq_windows(
         // of the module only).
         let mut pending: Vec<(SeqPending, Vec<NodeId>)> = Vec::with_capacity(end - start);
         for (i, &m) in modules.iter().enumerate().take(end).skip(start) {
-            match map_seq_build(work, m, lib, opts.node_limit) {
+            match map_seq_build_scan(work, m, lib, opts.node_limit, opts.scan.as_ref()) {
                 Ok(p) => {
                     let nodes = work.nodes_of(m);
                     pending.push((p, nodes));

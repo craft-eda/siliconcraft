@@ -166,6 +166,7 @@ fn contract_and_knobs() {
         [
             "map",
             "synth",
+            "dft",
             "hier",
             "check",
             "sat",

@@ -553,6 +553,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         node_limit: sc_bit::MAX_NODES,
         multi_output: map.multi_output == "on",
         cost_model: sc_synth::CostKind::parse(&map.cost_model).unwrap_or(sc_synth::CostKind::Area),
+        scan: None,
     };
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
@@ -592,7 +593,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &mut t,
             &lib,
             &critical,
-            opts,
+            &opts,
             bound,
             checks.as_ref(),
         );
@@ -855,7 +856,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &mut t,
             &lib,
             &area,
-            opts,
+            &opts,
             bound,
             checks.as_ref(),
         );

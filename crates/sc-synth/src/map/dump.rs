@@ -59,7 +59,7 @@ pub fn cut_dump(
     let modules = ir.modules();
     let SeqStage {
         work, maps, early, ..
-    } = seq_stage(ir, &modules, lib, *opts, &|_, _| {}, 1, &Live::none())?;
+    } = seq_stage(ir, &modules, lib, opts, &|_, _| {}, 1, &Live::none())?;
     if let Some(e) = early {
         return Err(e);
     }

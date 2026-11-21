@@ -527,7 +527,7 @@ struct Prepared {
 struct Wave<'a> {
     libs: &'a sc_db::LibSet,
     lib: &'a MatchLib,
-    opts: MapOpts,
+    opts: &'a MapOpts,
     rw: &'a dyn RegionRewrite,
     checks: Option<&'a CheckOpts>,
     live: &'a sc_api::live::Live,
@@ -722,7 +722,7 @@ pub(crate) fn rewrite_round(
     t: &mut sc_db::Txn<'_>,
     lib: &MatchLib,
     rw: &dyn RegionRewrite,
-    opts: MapOpts,
+    opts: &MapOpts,
     region_cost: u64,
     checks: Option<&CheckOpts>,
 ) -> Result<Planned, Vec<Diagnostic>> {
@@ -885,7 +885,7 @@ pub(crate) fn plan(
     bit: &BitIr,
     lib: &MatchLib,
     map: &MapKnobs,
-    opts: MapOpts,
+    opts: &MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Planned, Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];

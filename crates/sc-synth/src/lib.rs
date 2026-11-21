@@ -71,20 +71,21 @@ pub use map::{
     AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
     CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
     DelayInputs, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, MinArea, ModIndex,
-    ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax, RoundStats,
-    SeqBinding, SeqMap, SeqPending, Site, Spliced, TimerError, carriers, carriers_for_gating,
-    check_netlist, check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover,
-    cover_demands, cover_groups, cover_passes, cover_region, cover_timed, cover_timed_groups,
-    critical_epsilon, cut_aig, cut_dump, cut_matches, distinct, enumerate, enumerate_priced,
-    enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots, fs_of_ps, import, is_buffer,
-    map_design, map_design_live, map_design_with, map_seq, map_seq_build, map_seq_cuts,
+    ModuleTimes, MuxBind, NetlistStats, NoScanTwin, PinBind, Priced, Region, RegionCover,
+    RegionRun, Relax, RoundStats, ScanCounts, ScanMap, SeqBinding, SeqMap, SeqPending, Site,
+    Spliced, TimerError, carriers, carriers_for_gating, check_netlist, check_netlist_units,
+    check_netlist_with, copy_nets_by_name, copy_origins, cover, cover_demands, cover_groups,
+    cover_passes, cover_region, cover_timed, cover_timed_groups, critical_epsilon, cut_aig,
+    cut_dump, cut_matches, distinct, enumerate, enumerate_priced, enumerate_slot_nodes,
+    enumerate_timed, enumerate_timed_slots, fs_of_ps, import, is_buffer, map_design,
+    map_design_live, map_design_with, map_seq, map_seq_build, map_seq_build_scan, map_seq_cuts,
     map_seq_priced, map_seq_within, next_names, no_buffer, same_structure, scalar_ports, splice,
     take_clock_gates, uninstantiated, write,
 };
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
-    RegionBuffer, best_tie, tie_cell, tie_output, usable,
+    RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use progress::{CheckProgress, LiveProgress};

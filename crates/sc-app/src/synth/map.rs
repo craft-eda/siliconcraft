@@ -29,6 +29,7 @@ use super::rtl::contract;
 use super::scoped;
 use super::stats::{NetlistStats, netlist_stats};
 use crate::builtin::fail;
+use crate::dft::DftKnobs;
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -82,6 +83,20 @@ pub struct Mapping {
     /// The number of clock gates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock_gates: Option<u32>,
+    /// With `dft.scan` on: the flops mapped to a scan cell. Absent with `dft.scan` off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_mapped: Option<u32>,
+    /// With `dft.scan` on: the flops with no scan cell that took a multiplexer in front of the
+    /// data pin (`SYN1303`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_mux: Option<u32>,
+    /// With `dft.scan` on: the flops that `dft.exclude` left plain (`SYN1301`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_excluded_user: Option<u32>,
+    /// With `dft.scan` on: the flops with no scan cell that stayed plain because
+    /// `dft.no_scan_twin` is `exclude` (`SYN1302`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_no_twin: Option<u32>,
     /// The number of library cells that the RTL instantiates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed_cells: Option<u32>,
@@ -279,6 +294,10 @@ fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
         flops: None,
         latches: None,
         clock_gates: None,
+        scan_mapped: None,
+        scan_mux: None,
+        scan_excluded_user: None,
+        scan_no_twin: None,
         fixed_cells: None,
         tri_cells: None,
         instances: 0,
@@ -329,7 +348,7 @@ fn run_scoped(
     bit: &BitIr,
     lib: &MatchLib,
     map: &MapKnobs,
-    opts: MapOpts,
+    opts: &MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
     let mut t = ctx.db.begin();
@@ -462,6 +481,10 @@ fn record(ctx: &mut Ctx, out: &Mapping) {
         ("flop_complements", out.flop_complements),
         ("latches", out.latches),
         ("clock_gates", out.clock_gates),
+        ("scan_mapped", out.scan_mapped),
+        ("scan_mux", out.scan_mux),
+        ("scan_excluded_user", out.scan_excluded_user),
+        ("scan_no_twin", out.scan_no_twin),
         ("fixed_cells", out.fixed_cells),
         ("tri_cells", out.tri_cells),
     ] {
@@ -507,6 +530,7 @@ impl Command<Ctx> for MapCmd {
             &[
                 "map",
                 "synth",
+                "dft",
                 "hier",
                 "check",
                 "sat",
@@ -525,7 +549,8 @@ impl Command<Ctx> for MapCmd {
             Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port, unless the RTL declares a range for it (`logic [0:0] q`), which stays the vector bit `q[0]`. The module that no other module instantiates is the top; with several such modules the top stays unset and the warning `SYN0513` names them. The self-check below needs a top, so with several such modules the command fails with `SYN0518` while `synth.self_check` is on, and succeeds with `SYN0513` and no top when it is off.\n\n\
             With `synth.self_check` on, which is the default, the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`sc_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming `synth.map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`, `SYN0540` (a net with `inout` pins that logic reads or drives) or `SYN0541`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output that is not decided within these budgets is not a failure: it is a `CHK0002` warning, the netlist is committed, the warning `SYN0542` gives the count and the step reports the outputs proved, unproved and different. This is a check of our own work; sign-off is the external checker.\n\n\
             With `map.scope = critical` or `noncritical` the command remaps part of the netlist in place (read from the netlist as it is now, so it works after `design.flatten`, a resize or a buffer step). It times the netlist with the timing provider and takes the slack of each gate at its output. The selector `map.critical` picks the critical gates: `slack` those below `map.critical_slack` ps, `wns_range` (the default) those within an epsilon of the worst slack, none when the worst slack is met, and the epsilon is `map.critical_range` times the magnitude of the worst slack (no timer error is measured; the note is `SYN0461` when the knob is given and `SYN0465` when it is not); `percent_cells` takes the `map.critical_percent` percent of gates with the worst slack. `critical` remaps those gates plus `map.scope_halo` levels of the gates that feed them; `noncritical` remaps the other gates. A gate is a library cell named `g<k>` (after the last `/` of a flattened name) whose Liberty function is a truth table, not a buffer, not a tie cell and not a cell the RTL instantiated; a buffer is a leaf of a region, and a gate that was resized or swapped is read as it is now. A region is a connected set of these gates, cut into parts of at most `map.region_cost` where it is larger; it is the logic those gates compute; it is covered for delay and then for area under the arrival at its inputs and the required time at its outputs from the provider, and spliced in one transaction: its gates are deleted, the nets read outside keep their IDs (an output the cover makes equal to a leaf, to another output, to the complement of one of them or to a constant is driven by a buffer, the smallest usable buffer by area and then name; a region that needs a buffer when the libraries have no usable one is left as it is, warning `SYN0431`), new gates continue the names `g<k>` of the module, and every other instance keeps its ID and name. A scope with no gate changes nothing, keeps the epoch and says so in the note `SYN0414`. With `synth.self_check` each region is read from the netlist again after its splice, before the commit, and compared with the region before it on random patterns (`SYN0429`); no output is proved. The output adds the gates replaced and made and the worst gate slack before and after; the counts of flops, latches, clock gates, fixed and tri-state cells are absent, as the splice does not change them.\n\n\
-            The command fails on any error and leaves the design as it was. It does not change the Bit IR. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
+            With `dft.scan` on, the flops map to scan cells of the libraries, so the area and the timing of the mapping are those of the scan cell that a scan chain uses: the scan enable pin is held at its inactive value, the scan in pin at 0, and the rest of the cell is the flop it would be without the scan part. Only the flops `dft.exclude` does not name are mapped this way. A flop that no scan cell of the libraries fits (one with an asynchronous control that no scan cell has) follows `dft.no_scan_twin`: with `mux`, which is the default, it maps as a plain flop with a library 2-input multiplexer in front of its data pin, a cell named `<flop>_scanmux` with its select and second input at 0 (an AND-OR cell with the complement of the select on its own pin where the libraries have no multiplexer); with `exclude` it stays a plain flop. Each flop left out is counted in a note with the first names: `SYN1301` for `dft.exclude`, `SYN1302` for no scan cell with `exclude`, `SYN1303` for the multiplexers; `SYN1306` lists the patterns of `dft.exclude` that match no flop; `SYN1304` is the error when a multiplexer is needed and the libraries have none. The output counts the flops in each class (`scan_mapped`, `scan_mux`, `scan_excluded_user`, `scan_no_twin`). A netlist with a scan cell whose scan enable is at its inactive value is read back as the plain flop, so the self-check of this step and `synth.check` compare the netlist with the design as without `dft.scan`. Off, which is the default, the mapping and the netlist are as without the knob.\n\n\
+                        The command fails on any error and leaves the design as it was. It does not change the Bit IR. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -571,7 +596,7 @@ command = "synth.map"
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
-            "SYN0527", "SYN0528", "SYN0542", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
+            "SYN0527", "SYN0528", "SYN0542", "SYN1301", "SYN1302", "SYN1303", "SYN1304", "SYN1305", "SYN1306", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -601,6 +626,11 @@ command = "synth.map"
     fn run(&self, ctx: &mut Ctx, _: MapParams) -> Result<Mapping, Diagnostic> {
         let map = MapKnobs::from_values(&ctx.env.knobs)?;
         let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
+        let dft = DftKnobs::from_values(&ctx.env.knobs)?;
+        let scan = match crate::dft::scan_map(&dft) {
+            Ok(s) => s,
+            Err(diags) => return Err(fail(ctx, diags, "reading dft.exclude")),
+        };
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
         let sat = SatKnobs::from_values(&ctx.env.knobs)?;
         HierKnobs::from_values(&ctx.env.knobs)?;
@@ -640,10 +670,11 @@ command = "synth.map"
             multi_output: map.multi_output == "on",
             cost_model: CostKind::parse(&map.cost_model)
                 .expect("the knob registry keeps map.cost_model in its one_of list"),
+            scan,
         };
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
-            return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
+            return run_scoped(ctx, &snap, bit, &lib, &map, &opts, checks.as_ref());
         }
         let aig_levels = Some(aig_levels(bit));
         let mut t = ctx.db.begin();
@@ -723,6 +754,10 @@ command = "synth.map"
             flops: Some(s.flops),
             latches: Some(s.latches),
             clock_gates: Some(s.clock_gates),
+            scan_mapped: opts.scan.is_some().then_some(mapped.scan.mapped),
+            scan_mux: opts.scan.is_some().then_some(mapped.scan.mux),
+            scan_excluded_user: opts.scan.is_some().then_some(mapped.scan.excluded_user),
+            scan_no_twin: opts.scan.is_some().then_some(mapped.scan.no_twin),
             fixed_cells: Some(s.fixed_cells),
             tri_cells: Some(s.tri_cells),
             instances: s.instances,

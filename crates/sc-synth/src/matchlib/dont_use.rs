@@ -135,7 +135,7 @@ impl DontUse {
     }
 }
 
-fn invalid(g: &str) -> Option<&'static str> {
+pub(crate) fn invalid(g: &str) -> Option<&'static str> {
     if g.is_empty() {
         return Some("it is empty");
     }
