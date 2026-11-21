@@ -1877,12 +1877,6 @@ title = "OpenROAD: detailed router rounds, src/drt/src/dr/FlexDR.cpp, FlexDR_ini
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/dr/FlexDR.cpp"
 note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the table of 65 iteration strategies (clip size, shape cost, marker cost, fixed-shape cost, rip-up mode), the NEARDRC and ALL rounds that empty the clip and reserve the preferred access vias first, the marker nets routed first, and the write-back of a clip that is no worse; the marker byte of a grid node (10 per marker, decay by truncation) and the tiling of the clips in FlexDR.cpp, FlexDR_init.cpp and FlexDR_end.cpp."
 
-[openroad-drt-prep]
-authors = ["The OpenROAD Project"]
-title = "OpenROAD: detailed router preparation, src/drt/src/rp/FlexRP_prep.cpp"
-url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/drt/src/rp/FlexRP_prep.cpp"
-note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e (the pin of nix/openroad-rev.nix): the forbidden lengths between two vias of one cut layer from a cut spacing table."
-
 [openroad-drt-ta]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: detailed router track assignment, src/drt/src/ta/FlexTA.cpp, FlexTA_init.cpp, FlexTA_assign.cpp and FlexTA_end.cpp"
