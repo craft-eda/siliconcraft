@@ -453,11 +453,11 @@ fn flops_on_a_complemented_gated_clock_are_compared_as_they_are_with_a_note() {
         notes,
         [
             (
-                "SYN0423",
+                "SYN0544",
                 "module top: 4 flops of the Word IR run on a gated clock that they read complemented, so their gate stays in the comparison and the clock is compared as it is; first q[0]"
             ),
             (
-                "SYN0423",
+                "SYN0544",
                 "module top: 4 flops of the netlist run on a gated clock that they read complemented, so their gate stays in the comparison and the clock is compared as it is; first q[0]"
             ),
         ]

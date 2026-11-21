@@ -364,11 +364,11 @@ fn flops_that_stay_on_a_gated_clock_are_counted_by_reason_and_module() {
         text,
         [
             (
-                "SYN0423",
+                "SYN0544",
                 "module top: 2 flops of the netlist run on a gated clock that they read complemented, so their gate stays in the comparison and the clock is compared as it is; first n0"
             ),
             (
-                "SYN0432",
+                "SYN0545",
                 "module top: 1 flops of the netlist run on a gated clock whose gate enable reads a gated clock of its chain, so their gate stays in the comparison and the clock is compared as it is; first s0"
             ),
         ]

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SetReset};
 
-use crate::codes::{SYN0419, SYN0420, SYN0421, SYN0422, SYN0423, SYN0432};
+use crate::codes::{SYN0419, SYN0420, SYN0421, SYN0422, SYN0544, SYN0545};
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
 
@@ -333,9 +333,9 @@ impl GateReading {
             .iter()
             .map(|(&(_, why), k)| {
                 let (code, text) = match why {
-                    Why::Complemented => (SYN0423, "run on a gated clock that they read complemented"),
+                    Why::Complemented => (SYN0544, "run on a gated clock that they read complemented"),
                     Why::Reads => (
-                        SYN0432,
+                        SYN0545,
                         "run on a gated clock whose gate enable reads a gated clock of its chain",
                     ),
                 };
@@ -406,7 +406,7 @@ fn chain_of(ir: &BitIr, clk: Lit) -> Result<Chain, Option<Why>> {
 ///
 /// A flop that reads the gated clock complemented, and a flop whose chain has a gate enable that
 /// reads a gated clock of the chain, are not rewritten: their gate stays and the clock is
-/// compared as it is (`SYN0423`, `SYN0432`). A gate AND or latch that something else reads (a
+/// compared as it is (`SYN0544`, `SYN0545`). A gate AND or latch that something else reads (a
 /// latch enable, data, a port) stays too, but the flops that read it as their clock are moved
 /// all the same. A flop with a synchronous control keeps its place with the own enable folded
 /// into its data and the control cleared, because the gate holds the control and an enable would
