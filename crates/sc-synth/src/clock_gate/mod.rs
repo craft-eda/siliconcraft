@@ -22,30 +22,40 @@
 //! 4. The counts are added in chunk order; the keyed flops are sorted by `(module, key, node)`,
 //!    a total order, with the kernel's parallel sort.
 //! 5. The sorted flops are cut into segments of about `CHUNK` entries with the cuts moved to
-//!    the next change of `(module, key)`, so no group is split. Segments run in parallel: a
-//!    group of at least `min_width` bits is a gate, the others are counted as `BelowWidth`.
-//! 6. The gates are numbered in module order by one walk over the gated groups, which gives
-//!    each its name and its record entries (the join of the segments).
-//! 7. The edits are made by `record::apply_ops`: one OR node for a group whose synchronous
+//!    the next change of `(module, key)`, so no group is split. Segments run in parallel and
+//!    give the groups (the flops of one key) in order.
+//! 6. Sharing (`share`, see its doc): groups of equal enable functions merge into one gate
+//!    (S1), and groups below `min_width` join the gate of an enable they imply (S2, with
+//!    `synth.clock_gate.implication`). Every relation is proved by SAT within
+//!    `synth.clock_gate.implication_conflicts`; a relation that is not proved is never applied.
+//! 7. The classes are counted per group, in chunks in parallel (a group costs its first
+//!    `FIRST` names, not its flops).
+//! 8. The gates are numbered in module order by one walk over the gated groups, which gives
+//!    each its name and its record entries.
+//! 9. The edits are made by `record::apply_ops`: one OR node for a group whose synchronous
 //!    control wins over its enable, one gate node per group, and one `set_dff_controls` for
 //!    every moved flop.
 //!
 //! Serial parts, all in proportion to the work the pass does and not to the design: the walk of
-//! step 6 (one step per gated group, one record entry per moved flop), the concatenation of the
-//! chunk results (a copy of the keyed flops), the sums of steps 4 and 5 (one step per chunk) and
-//! the node creation and the one write of the moved flops in step 7, which are serial because
-//! the Bit IR is one arena whose node IDs follow creation order.
+//! step 8 (one step per gated group, one record entry per moved flop), the concatenation of the
+//! chunk results (a copy of the keyed flops and of the groups), the sums of steps 4, 5 and 7
+//! (one step per chunk), the merge of the verdicts of step 6 (one step per proof and per
+//! merged or joined group) and the node creation and the one write of the moved flops in step
+//! 9, which are serial because the Bit IR is one arena whose node IDs follow creation order.
 //!
 //! Memory: one chunk in flight per thread holds at most `CHUNK` rows of work; every chunk keeps
 //! its keyed flops (one entry of 40 bytes for each flop with a traced clock and an enable that
 //! is not constant) until the sort, so the bound is threads times `CHUNK` rows plus one entry
-//! per such flop of the design, plus the record (one entry per moved flop). Nothing is sized by
-//! the node count of the design.
+//! per such flop of the design, plus one group entry per group, plus the record (one entry per
+//! moved flop). The sharing adds threads times the largest union cone of a signature chunk
+//! and, for the proofs, threads times the largest pair cone (`share`, `prove`). Nothing is
+//! sized by the node count of the design.
 
 mod check;
 mod key;
 mod prove;
 mod record;
+mod share;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
@@ -54,19 +64,23 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, NodeId, NodeKind, SeqId};
 use sc_check::CheckOpts;
-use sc_kernel::{Env, sort_by, try_map};
+use sc_kernel::{Env, Job, sort_by, try_map};
 
 pub use check::ClockGateRefinement;
 use record::apply_ops;
 pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, SharedRecord, Why};
 
-use crate::codes::{SYN0130, SYN1201, SYN1203, SYN1204, SYN1207, SYN1208, SYN1209, SYN1210};
+use crate::codes::{
+    SYN0130, SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209,
+    SYN1210,
+};
 use crate::map::gates::take_clock_gates_with;
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
 use crate::runner::Pass;
 use crate::sweep::BitSubject;
 use key::{Key, Outcome, Trace};
+use share::{Fate, ShareOpts, Shared};
 
 /// The registers of one chunk of the parallel look.
 const CHUNK: usize = 4096;
@@ -79,6 +93,14 @@ const FIRST: usize = 5;
 pub struct ClockGateOpts {
     /// The fewest register bits of a group that get a gate (`synth.clock_gate.min_width`).
     pub min_width: u32,
+    /// Whether a group below `min_width` joins the gate of an enable it implies
+    /// (`synth.clock_gate.implication`).
+    pub implication: bool,
+    /// The settings of the proofs of the pass (its conflict budget is
+    /// `synth.clock_gate.implication_conflicts`; its seed also seeds the signatures).
+    pub prove: CheckOpts,
+    /// The most gated groups a small group asks about (`synth.clock_gate.max_candidates`).
+    pub max_candidates: u32,
     /// The settings of the re-proof of the self-check (its conflict budget).
     pub reproof: CheckOpts,
 }
@@ -88,15 +110,16 @@ pub struct ClockGateOpts {
 pub enum GateClass {
     /// Gated in a group that shares its enable literal.
     Grouped,
-    /// Gated by an implied enable.
+    /// Gated by an implied enable: it joined the gate of an enable that its own implies and
+    /// keeps its own enable.
     Implied,
     /// No enable, or a constant one.
     NoEnable,
     /// In a group below the least width.
     BelowWidth,
-    /// An implication that the budget did not decide.
+    /// Left ungated because an implication that the budget did not decide.
     ImplicationUndecided,
-    /// An equality that the budget did not decide.
+    /// Left ungated, in a group that an equality the budget did not decide kept apart.
     EqualUndecided,
     /// A falling-edge or inverted clock.
     FallingEdge,
@@ -128,10 +151,25 @@ pub struct GateReport {
     pub gated_bits: u64,
     /// The latches in clock-gate form that became clock gates.
     pub rtl_gates_taken: u32,
-    /// The solver calls (none until implications are asked).
+    /// The queries the pass asked of the solver (equalities and implications).
     pub solver_calls: u64,
     /// Per module (module order) and class; a module without register bits is left out.
     pub classes: Vec<(String, BTreeMap<GateClass, ClassCount>)>,
+    /// Per module (module order), the register bits in groups that an equality the budget did
+    /// not decide kept apart, with the number of them that have a gate anyway. These bits are
+    /// also in a class of `classes`.
+    pub equal_open: Vec<EqualOpen>,
+}
+
+/// The register bits of one module in groups kept apart by an open equality.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EqualOpen {
+    /// The module.
+    pub module: String,
+    /// The register bits and the first names.
+    pub count: ClassCount,
+    /// How many of the bits have a gate (their group is gated or joined a gate).
+    pub gated: u64,
 }
 
 impl GateReport {
@@ -157,6 +195,23 @@ impl GateReport {
     }
 }
 
+/// The first names of a class as text, with `...` when there are more.
+fn names_text(count: &ClassCount) -> String {
+    let names = count.first.join(", ");
+    if count.bits > count.first.len() as u64 {
+        format!("{names}, ...")
+    } else {
+        names
+    }
+}
+
+/// The conflict budget of a query as text.
+fn conflicts_text(o: &CheckOpts) -> String {
+    o.budget
+        .conflicts
+        .map_or_else(|| "an unlimited number of".to_owned(), |c| c.to_string())
+}
+
 /// The smallest registers of a class by node, for the first names.
 #[derive(Default)]
 struct Firsts(Vec<(NodeId, SeqId)>);
@@ -180,6 +235,16 @@ impl Counts {
         let entry = self.0.entry((module, class)).or_default();
         entry.0 += 1;
         entry.1.add(node, seq);
+    }
+
+    /// Adds the flops of one group (sorted by node): one count for all, the first names from its
+    /// first flops, so the cost is the names and not the flops.
+    fn add_run(&mut self, module: u32, class: GateClass, flops: &[Keyed]) {
+        let entry = self.0.entry((module, class)).or_default();
+        entry.0 += flops.len() as u64;
+        for k in flops.iter().take(FIRST) {
+            entry.1.add(k.node, k.seq);
+        }
     }
 
     /// Adds the counts of `other`.
@@ -250,8 +315,32 @@ impl<'a> ClockGatePass<'a> {
                     out.push(d);
                 }
             }
+            for open in self
+                .report
+                .equal_open
+                .iter()
+                .filter(|o| o.module == *module)
+            {
+                out.push(self.equal_open_note(open));
+            }
         }
         out
+    }
+
+    fn equal_open_note(&self, o: &EqualOpen) -> Diagnostic {
+        let c = conflicts_text(&self.opts.prove);
+        let (n, k) = (o.count.bits, o.gated);
+        let names = names_text(&o.count);
+        Diagnostic::new(
+            SYN1206,
+            format!(
+                "module {}: {n} register bits are in groups whose enable equals another group's enable by simulation but was not proved within {c} conflicts, so they stay apart; {k} of them have a gate ({names})",
+                o.module
+            ),
+        )
+        .with_payload(serde_json::json!({
+            "module": o.module, "bits": n, "gated": k, "first": o.count.first,
+        }))
     }
 
     fn class_note(
@@ -262,18 +351,26 @@ impl<'a> ClockGatePass<'a> {
         gates: u32,
     ) -> Option<Diagnostic> {
         let n = count.bits;
-        let names = count.first.join(", ");
-        let names = if n > count.first.len() as u64 {
-            format!("{names}, ...")
-        } else {
-            names
-        };
+        let names = names_text(count);
         let w = self.opts.min_width;
+        let c = conflicts_text(&self.opts.prove);
         let (code, text) = match class {
             GateClass::Grouped => (
                 SYN1201,
                 format!(
                     "{n} register bits share {gates} new clock gates by their enable ({names})"
+                ),
+            ),
+            GateClass::Implied => (
+                SYN1202,
+                format!(
+                    "{n} register bits joined the gate of an enable that their own enable implies, and keep their own enable ({names})"
+                ),
+            ),
+            GateClass::ImplicationUndecided => (
+                SYN1205,
+                format!(
+                    "{n} register bits stay ungated: an implication to a gated enable was not decided within {c} conflicts ({names})"
                 ),
             ),
             GateClass::NoEnable => (
@@ -302,12 +399,10 @@ impl<'a> ClockGatePass<'a> {
                 SYN1209,
                 format!("{n} latch bits are not gated: the pass gates flops only ({names})"),
             ),
-            // The run-wide note of this class is `SYN1210`; the classes of the sharing by
-            // implication have no code before that sharing exists and are never filled.
-            GateClass::NoLibraryGate
-            | GateClass::Implied
-            | GateClass::ImplicationUndecided
-            | GateClass::EqualUndecided => return None,
+            // The run-wide note of `NoLibraryGate` is `SYN1210`; the note of an equality that
+            // the budget did not decide is `SYN1206` (`equal_open_note`), which also counts the
+            // bits of such groups that have a gate.
+            GateClass::NoLibraryGate | GateClass::EqualUndecided => return None,
         };
         Some(
             Diagnostic::new(code, format!("module {module}: {text}")).with_payload(
@@ -338,6 +433,24 @@ impl<'a> ClockGatePass<'a> {
     }
 }
 
+impl ClockGatePass<'_> {
+    /// Fills `report.equal_open` from the counts of the groups an open equality kept apart.
+    fn finish_open(&mut self, ir: &sc_bit::BitIr, open: Counts, gated: &BTreeMap<u32, u64>) {
+        for ((m, _), (bits, firsts)) in open.0 {
+            let first = firsts
+                .0
+                .iter()
+                .map(|&(_, s)| ir.str(ir.seq_name(s)).to_owned())
+                .collect();
+            self.report.equal_open.push(EqualOpen {
+                module: ir.module_name(BModuleId::new(m)).to_owned(),
+                count: ClassCount { bits, first },
+                gated: gated.get(&m).copied().unwrap_or(0),
+            });
+        }
+    }
+}
+
 impl Pass<BitSubject> for ClockGatePass<'_> {
     fn name(&self) -> &'static str {
         "clock_gate"
@@ -347,7 +460,7 @@ impl Pass<BitSubject> for ClockGatePass<'_> {
         self.report = GateReport::default();
         self.gates_by_module.clear();
         let mut record = GateRecord::default();
-        let result = self.build(subject, &mut record, &env.live);
+        let result = self.build(subject, &mut record, &env.live, &env.job);
         *self.record.lock().unwrap_or_else(PoisonError::into_inner) = record;
         result
     }
@@ -419,35 +532,63 @@ fn look_chunk(
     out
 }
 
-/// A group of keyed flops that gets a gate: its place in the sorted array.
-struct Gated {
+/// A group of keyed flops (one module, one key): its place in the sorted array.
+#[derive(Copy, Clone, Debug)]
+struct Group {
     at: usize,
     len: usize,
 }
 
-/// Cuts the sorted flops into groups. Groups of at least `min_width` flops are returned, the
-/// others are counted as `BelowWidth`; the flops of the gated groups are counted as `Grouped`.
-fn cut_groups(flops: &[Keyed], base: usize, min_width: usize) -> (Vec<Gated>, Counts) {
-    let mut gated = Vec::new();
-    let mut counts = Counts::default();
+/// Cuts the sorted flops of one segment (which starts at `base` in the whole array) into groups.
+fn cut_groups(flops: &[Keyed], base: usize) -> Vec<Group> {
+    let mut groups = Vec::new();
     let mut start = 0;
     while start < flops.len() {
         let len = flops[start..].partition_point(|k| k.same_group(&flops[start]));
-        let class = if len < min_width {
-            GateClass::BelowWidth
-        } else {
-            gated.push(Gated {
-                at: base + start,
-                len,
-            });
-            GateClass::Grouped
-        };
-        for k in &flops[start..start + len] {
-            counts.add(k.m, class, k.node, k.seq);
-        }
+        groups.push(Group {
+            at: base + start,
+            len,
+        });
         start += len;
     }
-    (gated, counts)
+    groups
+}
+
+/// The classes of the groups `lo..hi`: the counts of every class, the counts of the groups an
+/// open equality kept apart, and for each module how many bits of those have a gate.
+fn classify(
+    keyed: &[Keyed],
+    groups: &[Group],
+    plan: &Shared,
+    (lo, hi): (usize, usize),
+) -> (Counts, Counts, BTreeMap<u32, u64>) {
+    let mut counts = Counts::default();
+    let mut open = Counts::default();
+    let mut open_gated: BTreeMap<u32, u64> = BTreeMap::new();
+    for (i, group) in groups.iter().enumerate().take(hi).skip(lo) {
+        let flops = &keyed[group.at..group.at + group.len];
+        let m = flops[0].m;
+        let is_open = plan.open_equal.contains(&i);
+        let class = if plan.gated.binary_search(&i).is_ok() {
+            GateClass::Grouped
+        } else {
+            match plan.fates.get(&i) {
+                Some(Fate::Merged) => GateClass::Grouped,
+                Some(Fate::Joined) => GateClass::Implied,
+                Some(Fate::ImplicationUndecided) => GateClass::ImplicationUndecided,
+                None if is_open => GateClass::EqualUndecided,
+                None => GateClass::BelowWidth,
+            }
+        };
+        counts.add_run(m, class, flops);
+        if is_open {
+            open.add_run(m, GateClass::EqualUndecided, flops);
+            if matches!(class, GateClass::Grouped | GateClass::Implied) {
+                *open_gated.entry(m).or_default() += group.len as u64;
+            }
+        }
+    }
+    (counts, open, open_gated)
 }
 
 impl ClockGatePass<'_> {
@@ -460,6 +601,7 @@ impl ClockGatePass<'_> {
         subject: &mut BitSubject,
         record: &mut GateRecord,
         live: &Live,
+        job: &Job,
     ) -> Result<(), Diagnostic> {
         let has_cell = self
             .lib
@@ -513,64 +655,110 @@ impl ClockGatePass<'_> {
             cuts.push(to);
         }
         let segments: Vec<(usize, usize)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
-        let min_width = self.opts.min_width as usize;
-        let cut = try_map(&segments, |_, &(a, b)| {
-            Ok(cut_groups(&keyed[a..b], a, min_width))
+        let groups: Vec<Group> =
+            try_map(&segments, |_, &(a, b)| Ok(cut_groups(&keyed[a..b], a)))?.concat();
+        drop(group);
+
+        // The sharing: equal enable functions, implied enables.
+        let share = live.phase("share");
+        let plan = share::run(
+            ir,
+            &keyed,
+            &groups,
+            &ShareOpts {
+                min_width: self.opts.min_width as usize,
+                implication: self.opts.implication,
+                max_candidates: self.opts.max_candidates as usize,
+                prove: self.opts.prove,
+            },
+            job,
+        )?;
+        self.report.solver_calls = plan.solver_calls;
+        let classed = try_map(&chunk_ranges(groups.len()), |_, &range| {
+            Ok(classify(&keyed, &groups, &plan, range))
         })?;
+        let mut open = Counts::default();
+        let mut open_gated: BTreeMap<u32, u64> = BTreeMap::new();
+        for (c, o, g) in classed {
+            counts.merge(c);
+            open.merge(o);
+            for (m, n) in g {
+                *open_gated.entry(m).or_default() += n;
+            }
+        }
+        drop(share);
 
         // The join: gates are numbered in module order, one step per gated group.
+        let _apply = live.phase("apply");
         let mut gates: BTreeMap<u32, u32> = BTreeMap::new();
         let mut ors = 0u32;
         let mut gate_count = 0u32;
-        for (gated, c) in cut {
-            counts.merge(c);
-            for g in gated {
-                let first = keyed[g.at];
-                let m = BModuleId::new(first.m);
-                let index = gates.entry(first.m).or_insert(0);
-                let mut name = format!("{GATE_PREFIX}{index}");
-                *index += 1;
-                while !names.insert((first.m, name.clone())) {
-                    name.push('_');
+        for &gi in &plan.gated {
+            let g = groups[gi];
+            let first = keyed[g.at];
+            let m = BModuleId::new(first.m);
+            let index = gates.entry(first.m).or_insert(0);
+            let mut name = format!("{GATE_PREFIX}{index}");
+            *index += 1;
+            while !names.insert((first.m, name.clone())) {
+                name.push('_');
+            }
+            let en = match first.key.srst {
+                Some(srst) => {
+                    record.ops.push(GateOp::Or {
+                        m,
+                        en: first.key.en,
+                        srst,
+                    });
+                    ors += 1;
+                    GateEn::Or(ors - 1)
                 }
-                let en = match first.key.srst {
-                    Some(srst) => {
-                        record.ops.push(GateOp::Or {
-                            m,
-                            en: first.key.en,
-                            srst,
-                        });
-                        ors += 1;
-                        GateEn::Or(ors - 1)
-                    }
-                    None => GateEn::Lit(first.key.en),
-                };
-                record.ops.push(GateOp::Gate {
-                    m,
-                    clk: first.key.clk,
-                    en,
-                    name,
-                    origin_of: first.node,
-                });
+                None => GateEn::Lit(first.key.en),
+            };
+            record.ops.push(GateOp::Gate {
+                m,
+                clk: first.key.clk,
+                en,
+                name,
+                origin_of: first.node,
+            });
+            let mut moves = |at: usize, keep_en: bool, why: Why| {
+                let len = groups[at].len;
+                self.report.gated_bits += len as u64;
+                let from = groups[at].at;
                 record
                     .ops
-                    .extend(keyed[g.at..g.at + g.len].iter().map(|k| GateOp::Move {
+                    .extend(keyed[from..from + len].iter().map(|k| GateOp::Move {
                         seq: k.seq,
                         gate: gate_count,
-                        keep_en: false,
-                        why: Why::Literal,
+                        keep_en,
+                        why,
                     }));
-                gate_count += 1;
-                self.report.gated_bits += g.len as u64;
+            };
+            moves(gi, false, Why::Literal);
+            for &(member, rel) in plan.merged.get(&gi).into_iter().flatten() {
+                moves(member, false, Why::Equal(rel));
             }
+            for &(small, rel) in plan.joined.get(&gi).into_iter().flatten() {
+                moves(small, true, Why::Implied(rel));
+            }
+            gate_count += 1;
         }
+        record.relations = plan.relations;
         self.report.gates = gate_count;
         self.report.groups = gate_count;
         self.finish_classes(ir, counts, &gates);
-        drop(group);
-        let _apply = live.phase("apply");
+        self.finish_open(ir, open, &open_gated);
         apply_ops(&mut subject.ir, &record.ops)
     }
+}
+
+/// The chunks of `CHUNK` groups of `0..n`.
+fn chunk_ranges(n: usize) -> Vec<(usize, usize)> {
+    (0..n)
+        .step_by(CHUNK)
+        .map(|lo| (lo, (lo + CHUNK).min(n)))
+        .collect()
 }
 
 /// The first names a note of [`enables_kept_for_gating`] gives.

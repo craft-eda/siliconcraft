@@ -13,7 +13,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::Registry;
-use sc_bit::{BIT, BitIr, DffSpec, SeqId};
+use sc_bit::{BIT, BitIr, DffSpec, Lit, SeqId};
 use sc_db::Db;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -339,4 +339,90 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
     assert_eq!(cells["sky130_fd_sc_hd__mux2_1"], 8, "{cells:?}");
     let checked = call_any(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["registers"], 16, "{checked}");
+}
+
+/// The low `n` bits of `x * y` as shifted rows added one after the other.
+fn product(ir: &mut BitIr, m: sc_bit::BModuleId, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
+    let n = x.len();
+    let mut acc = vec![Lit::FALSE; n];
+    for (j, &yj) in y.iter().enumerate() {
+        let mut carry = Lit::FALSE;
+        for i in j..n {
+            let bit = ir.and(m, x[i - j], yj, None).unwrap();
+            let p = ir.xor(m, acc[i], bit, None).unwrap();
+            let sum = ir.xor(m, p, carry, None).unwrap();
+            let g = ir.and(m, acc[i], bit, None).unwrap();
+            let t = ir.and(m, carry, p, None).unwrap();
+            carry = ir.and(m, g.not(), t.not(), None).unwrap().not();
+            acc[i] = sum;
+        }
+    }
+    acc
+}
+
+/// Three flops on `en & (a * b == b * a)` and one on `en & f`: the small group joins the gate
+/// of the first by implication, which holds only because multiplication commutes.
+fn implied_by_a_product() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let f = ir.add_input(m, "f", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let a: Vec<Lit> = (0..6).map(|i| ir.add_input(m, "pa", i).unwrap()).collect();
+    let b: Vec<Lit> = (0..6).map(|i| ir.add_input(m, "pb", i).unwrap()).collect();
+    let p = product(&mut ir, m, &a, &b);
+    let q = product(&mut ir, m, &b, &a);
+    let mut eq = Lit::TRUE;
+    for (x, y) in p.into_iter().zip(q) {
+        let same = ir.xor(m, x, y, None).unwrap().not();
+        eq = ir.and(m, eq, same, None).unwrap();
+    }
+    let e2 = ir.and(m, en, eq, None).unwrap();
+    let e1 = ir.and(m, en, f, None).unwrap();
+    let mut flop = |name: &str, en: Lit, i: u32| {
+        let spec = DffSpec {
+            clk,
+            d,
+            en: Some(en),
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (_, q) = ir.dff(m, spec, name, None).unwrap();
+        ir.add_output(m, "q", i, q).unwrap();
+    };
+    for i in 0..3 {
+        flop(&format!("g[{i}]"), e2, i);
+    }
+    flop("c[0]", e1, 3);
+    ir
+}
+
+/// The pass proves the implication within `implication_conflicts`; the re-proof of the self-check
+/// has `sat.inproc_conflicts`, which is too few: the step keeps the result and warns.
+#[test]
+fn a_relation_the_reproof_leaves_open_is_syn1212_on_the_step() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(implied_by_a_product()), true);
+    c.env.knobs.insert(
+        "synth.clock_gate.implication_conflicts".into(),
+        KnobValue::Int(200_000),
+    );
+    c.env
+        .knobs
+        .insert("sat.inproc_conflicts".into(), KnobValue::Int(1));
+    let out = gate(&reg, &mut c).unwrap();
+    assert_eq!(out["gates"], 1, "{out}");
+    assert_eq!(out["gated_bits"], 4, "{out}");
+    assert_eq!(out["classes"]["implied"], 1, "{out}");
+    assert_eq!(out["reproof_undecided"], 1, "{out}");
+    let open = codes(&emitted(&mut c), "SYN1212");
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(
+        open[0].starts_with(
+            "module top: 1 relations the pass applied were not proved again within 1 conflicts ("
+        ),
+        "{}",
+        open[0]
+    );
 }

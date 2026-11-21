@@ -17,7 +17,7 @@ use sc_synth::{
     SharedRecord, Why,
 };
 
-use super::clock_gate::{Fx, by_name, fx, gates, out, reproof, seq_by_name, subject};
+use super::clock_gate::{Fx, by_name, fx, gates, opts, out, reproof, seq_by_name, subject};
 use super::common::fixture::match_lib;
 
 type Edit = Box<dyn Fn(&mut BitSubject, &SharedRecord)>;
@@ -64,8 +64,9 @@ fn go(ir: BitIr, min_width: u32, conflicts: u64, edit: Edit) -> Run {
     let pass = ClockGatePass::new(
         match_lib(),
         ClockGateOpts {
-            min_width,
-            reproof: reproof(conflicts),
+            // The wrapper passes make the implied moves by hand.
+            implication: false,
+            ..opts(min_width)
         },
     );
     let check = ClockGateRefinement::new(pass.record(), reproof(conflicts));
@@ -410,7 +411,7 @@ fn product(ir: &mut BitIr, m: BModuleId, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
 
 /// `en` and `en & (a * b == b * a)`: the second implies the first, and the converse holds only
 /// because multiplication commutes.
-fn product_enable(d: &mut Fx, n: u32) -> (Lit, Lit) {
+pub(crate) fn product_enable(d: &mut Fx, n: u32) -> (Lit, Lit) {
     let m = d.m;
     let a: Vec<Lit> = (0..n)
         .map(|i| d.ir.add_input(m, "pa", i).unwrap())

@@ -60,19 +60,25 @@ pub(crate) fn subject(ir: BitIr) -> BitSubject {
     }
 }
 
+/// The options of a pass test: the sharing by implication is off, so a test sees the groups of
+/// the keys only (`clock_gate_share.rs` tests the sharing).
+pub(crate) fn opts(min_width: u32) -> ClockGateOpts {
+    ClockGateOpts {
+        min_width,
+        implication: false,
+        prove: reproof(1000),
+        max_candidates: 8,
+        reproof: reproof(1000),
+    }
+}
+
 fn run_with(
     lib: &'static MatchLib,
     ir: BitIr,
     min_width: u32,
 ) -> (BitSubject, ClockGatePass<'static>) {
     let mut s = subject(ir);
-    let mut pass = ClockGatePass::new(
-        lib,
-        ClockGateOpts {
-            min_width,
-            reproof: reproof(1000),
-        },
-    );
+    let mut pass = ClockGatePass::new(lib, opts(min_width));
     // Every pass test is also a self-check test: the result goes through the refinement.
     let check = ClockGateRefinement::new(pass.record(), reproof(1000));
     run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();

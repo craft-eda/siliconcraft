@@ -270,6 +270,16 @@ sc_api::knobs! {
         /// reference points are 0 (every group) and 10 registers, in the published sources of two
         /// clock gating tools (see the design page).
         min_width: i64 = 1, range(1, 1_000_000), proposed, experimental, semantic;
+        /// Share gates by implication: a group below `min_width` whose enable implies the enable
+        /// of a gated group of the same clock joins that gate and keeps its own enable. Each
+        /// implication is proved by SAT. Groups whose enables are equal functions share one gate
+        /// whatever this value is.
+        implication: bool = true, any, proposed, experimental, semantic;
+        /// The SAT conflicts the pass spends on one equality or implication between two enables.
+        /// A relation that is not decided is not applied (`SYN1205`, `SYN1206`).
+        implication_conflicts: i64 = 1000, range(1, 1_000_000_000), proposed, experimental, semantic;
+        /// The most gated groups of one clock that a small group asks about.
+        max_candidates: i64 = 8, range(1, 1_000), proposed, experimental, semantic;
     }
 }
 

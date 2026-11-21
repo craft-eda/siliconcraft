@@ -101,12 +101,13 @@ fn through_cell(ir: &BitIr, libs: &LibSet, n: NodeId) -> Option<(Lit, bool)> {
 
 /// What puts two flops in one group: the same module, the same clock literal (which fixes root,
 /// edge and chain), the same enable literal and the same synchronous control that wins over the
-/// enable.
+/// enable. The order of the fields is the sort order: the groups of one family (module, clock,
+/// control) are next to each other, which the sharing relies on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key {
     pub clk: Lit,
-    pub en: Lit,
     pub srst: Option<Lit>,
+    pub en: Lit,
 }
 
 /// What the look at one register bit found.
@@ -149,7 +150,7 @@ pub(crate) fn look(
                     .sync_ctrl
                     .map(|(r, _)| r)
                     .filter(|&r| !under_enable(ir, r, en));
-                Outcome::Key(Key { clk, en, srst })
+                Outcome::Key(Key { clk, srst, en })
             }
             _ => Outcome::Class(GateClass::NoEnable),
         },

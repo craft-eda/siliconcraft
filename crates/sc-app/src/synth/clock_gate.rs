@@ -51,7 +51,7 @@ pub struct ClockGating {
     pub mean_bits_per_gate: f64,
     /// The latches in clock-gate form that became clock gates.
     pub rtl_gates_taken: u32,
-    /// The solver calls of the pass.
+    /// The queries the pass asked of the solver: one per equality or implication it proved.
     pub solver_calls: u64,
     /// The relations the pass applied that its self-check did not prove again within
     /// `sat.inproc_conflicts` conflicts (`SYN1212`). Counted only with `synth.self_check` on; it
@@ -66,16 +66,18 @@ pub struct ClockGating {
 pub struct GateClasses {
     /// Gated in a group that shares its enable literal.
     pub grouped: u64,
-    /// Gated by an implied enable. Always 0 until the step shares gates by implication.
+    /// In a group below `synth.clock_gate.min_width` that joined the gate of an enable its own
+    /// enable implies (`SYN1202`).
     pub implied: u64,
     /// No enable, or a constant one.
     pub no_enable: u64,
     /// In a group below `synth.clock_gate.min_width`.
     pub below_width: u64,
-    /// An implication that the budget did not decide. Always 0 until the step shares gates by
-    /// implication.
+    /// Left ungated because an implication to a gated enable was not decided within
+    /// `synth.clock_gate.implication_conflicts` conflicts (`SYN1205`).
     pub implication_undecided: u64,
-    /// An equality that the budget did not decide. Always 0 until the step merges equal enables.
+    /// Left ungated, in a group that an equality the budget did not decide kept apart. The note
+    /// of the equality (`SYN1206`) also counts the bits of such groups that have a gate.
     pub equal_undecided: u64,
     /// A falling-edge or inverted clock.
     pub falling_edge: u64,
@@ -152,8 +154,9 @@ impl Command<Ctx> for ClockGateCmd {
         )
         .with_description(
             "Puts one library clock gate in front of every group of rising-edge flops that share a clock and an enable, on the Bit IR, and counts every other register bit in a class with its own note. The enable the RTL already has becomes the enable of a gate. The step runs after `synth.logic_opt` and before `synth.map`, and does nothing unless `synth.clock_gate.enable` is on. With the knob on, `synth.lower` keeps every register enable on its flop, so the step reads it as a literal; a register that no gate takes keeps its enable, and `synth.map` builds it as any register with an enable. An enable that no library flop carries (in `sky130_fd_sc_hd` a register with an asynchronous reset and an enable) is then built as logic in front of the data pin after the logic optimisation, which did not see it; `synth.lower` raises `SYN0130` for these registers.\n\n\
-            The step first takes the latches in clock-gate form (a latch that is transparent while the clock is low, and an AND of its output with the clock) as clock gates, as `synth.map` does and raises no note for the ones it leaves: `synth.map` takes again, refuses the same latches and raises `SYN0419` to `SYN0422` once. The step counts those latches in the class latch (`SYN1209`). It follows the clock of every flop to a module input through clock gates, library gate cells and buffers, and keys each flop bit by the clock, the chain of gates in front of it, the enable literal (a literal and its complement are two keys) and the synchronous reset when that reset wins over the enable. A key with at least `synth.clock_gate.min_width` flop bits gets one gate, clocked by the clock behind it, with the key enable as its enable and the test enable tied to 0; the flops move behind the gate and drop their enable. A gate never spans two modules. The cell is not chosen here: `synth.map` binds each gate to the smallest usable latch-based clock-gate cell, as it does for the gates of the RTL.\n\n\
-            Every flop and latch bit is in exactly one class: gated in a group (`SYN1201`), no enable (`SYN1203`), in a group below the least width (`SYN1204`), on a falling or inverted clock (`SYN1207`), clock not traced (`SYN1208`), latch (`SYN1209`), or no usable clock-gate cell in the libraries (`SYN1210`, once). The notes are one per module and class, in module order. A second run of the step on its own output gates nothing: the gated flops have no enable left.\n\n\
+            The step first takes the latches in clock-gate form (a latch that is transparent while the clock is low, and an AND of its output with the clock) as clock gates, as `synth.map` does and raises no note for the ones it leaves: `synth.map` takes again, refuses the same latches and raises `SYN0419` to `SYN0422` once. The step counts those latches in the class latch (`SYN1209`). It follows the clock of every flop to a module input through clock gates, library gate cells and buffers, and keys each flop bit by the clock, the chain of gates in front of it, the enable literal (a literal and its complement are two keys) and the synchronous reset when that reset wins over the enable. A key with at least `synth.clock_gate.min_width` flop bits gets one gate, clocked by the clock behind it, with the key enable as its enable and the test enable tied to 0; the flops move behind the gate and drop their enable. A gate never spans two modules.\n\n\
+            Gates are shared in two ways. Groups of one clock whose enables are equal functions share one gate: the enables are simulated on 256 patterns, and groups with equal patterns are proved equal by SAT (a group that is not proved stays apart, `SYN1206`). Then, with `synth.clock_gate.implication` on, a group below the least width asks up to `synth.clock_gate.max_candidates` gated groups of its clock whose enable the patterns do not refute whether its enable implies theirs; it proves each by SAT and joins the gate of the tightest one it proved (`SYN1202`). Such a flop moves behind that gate and keeps its own enable. An implication that is not decided leaves the group ungated (`SYN1205`). Every proof has `synth.clock_gate.implication_conflicts` conflicts, and the pass applies only a relation it proved. The cell is not chosen here: `synth.map` binds each gate to the smallest usable latch-based clock-gate cell, as it does for the gates of the RTL.\n\n\
+            Every flop and latch bit is in exactly one class: gated in a group (`SYN1201`), joined an implied gate (`SYN1202`), no enable (`SYN1203`), in a group below the least width (`SYN1204`), ungated for an implication not decided (`SYN1205`), on a falling or inverted clock (`SYN1207`), clock not traced (`SYN1208`), latch (`SYN1209`), or no usable clock-gate cell in the libraries (`SYN1210`, once). The notes are one per module and class, in module order. A second run of the step on its own output gates nothing: the gated flops have no enable left.\n\n\
             The pass checks itself through the pass runner. The check applies the recorded edits to a copy of the input and requires the result to be that copy, then requires that each moved flop keeps its behaviour: the gate clock is the old clock, the gate has no test enable, and the enable along the new clock with the enable the flop keeps is the old enable. A difference is `SYN1211` and the design is as it was. The relations the edits rest on are proved again by SAT within `sat.inproc_conflicts` conflicts; one that is not decided is the warning `SYN1212` and a count, and does not reject the result. `synth.check` reads a gated clock as an enable on the netlist side. The sign-off is the external checker: it reads a library clock-gate cell as the model gate `clk & latch(en | te)` from the Liberty clock-gate pins of the cell and traces the clock of the registers behind it.",
         )
         .with_examples(const { &[
@@ -190,12 +193,13 @@ command = "synth.clock_gate"
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006",
-            "SYN1201", "SYN1203", "SYN1204", "SYN1207", "SYN1208", "SYN1209", "SYN1210",
+            "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207",
+            "SYN1208", "SYN1209", "SYN1210",
             "SYN1211", "SYN1212", "SYN1213", "SYN1214", "SYN1215", "SYN1216",
         ])
         .with_undoable(true)
         .with_cancellable(true)
-        .with_phases(&["keys", "group", "apply", "self_check"])
+        .with_phases(&["keys", "group", "share", "apply", "self_check"])
         .with_optional_phases(&["take"])
         .with_summary(&["synth.clock_gate.gates", "synth.clock_gate.gated_bits"])
         .with_facts(
@@ -265,10 +269,20 @@ command = "synth.clock_gate"
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(3)).next_u64(),
         };
+        // The pass proves its relations within `implication_conflicts`; the re-proof of the
+        // self-check keeps `sat.inproc_conflicts`.
+        let prove = CheckOpts {
+            budget: Budget::conflicts(u64::try_from(knobs.implication_conflicts).unwrap_or(1)),
+            seed: ctx.env.rng(TaskKey(4)).next_u64(),
+            ..reproof
+        };
         let mut pass = ClockGatePass::new(
             &lib,
             ClockGateOpts {
                 min_width: u32::try_from(knobs.min_width).unwrap_or(u32::MAX),
+                implication: knobs.implication,
+                prove,
+                max_candidates: u32::try_from(knobs.max_candidates).unwrap_or(u32::MAX),
                 reproof,
             },
         );

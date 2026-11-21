@@ -397,10 +397,16 @@ pub const SYN1116: Code = Code::error("SYN1116");
 pub const SYN1117: Code = Code::error("SYN1117");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
+/// Register bits that joined the gate of an enable that their own enable implies.
+pub const SYN1202: Code = Code::note("SYN1202");
 /// Register bits that no gate stops because they have no enable.
 pub const SYN1203: Code = Code::note("SYN1203");
 /// Register bits in groups below the least width of a gate.
 pub const SYN1204: Code = Code::note("SYN1204");
+/// Register bits left ungated because an implication was not decided within the budget.
+pub const SYN1205: Code = Code::note("SYN1205");
+/// Register bits in groups kept apart because an equality was not decided within the budget.
+pub const SYN1206: Code = Code::note("SYN1206");
 /// Register bits on a falling or inverted clock.
 pub const SYN1207: Code = Code::note("SYN1207");
 /// Register bits whose clock is not traced to a module input.
@@ -1358,6 +1364,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Per module, the register bits that `synth.clock_gate` put behind new clock gates: the flops that share a clock and an enable literal (and, when a synchronous reset wins over the enable, that reset) are one group, and a group of at least `synth.clock_gate.min_width` bits gets one gate. The flops keep their names and lose their enable pin or enable mux; the gate holds the enable. The message names the module, the bits, the gates and the first names. Severity: note.",
     },
     CodeInfo {
+        code: SYN1202,
+        summary: "register bits joined the gate of an enable that their own enable implies",
+        explanation: "Per module, the register bits of groups below `synth.clock_gate.min_width` that `synth.clock_gate` put behind the gate of another group because their enable implies the enable of that gate (`synth.clock_gate.implication`). Each implication was proved by SAT within `synth.clock_gate.implication_conflicts` conflicts. The flops keep their own enable, so they load only when it holds, and the gate stops their clock when its enable does not hold. The message names the module, the bits and the first names. Severity: note.",
+    },
+    CodeInfo {
         code: SYN1203,
         summary: "register bits have no enable, so no gate stops their clock",
         explanation: "Per module, the flops that `synth.clock_gate` leaves as they are because their enable is absent or a constant: an absent or constant 1 enable loads on every clock edge, so a gate would never stop their clock, and a constant 0 enable never loads, so the flop stays as it is. The message names the module, the bits and the first names. Severity: note.",
@@ -1366,6 +1377,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1204,
         summary: "register bits are in groups below the least width of a gate",
         explanation: "Per module, the flops of groups (same clock and enable) with fewer bits than `synth.clock_gate.min_width`. They share no gate and keep their enable. The message names the module, the bits, the least width and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1205,
+        summary: "register bits stay ungated: an implication was not decided",
+        explanation: "Per module, the register bits of groups below `synth.clock_gate.min_width` that stay ungated because the proof that their enable implies the enable of a gated group of the same clock was not decided within `synth.clock_gate.implication_conflicts` conflicts, and no other gated group was proved. The pass applies only what it proved. The message names the module, the bits, the conflicts and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1206,
+        summary: "register bits are in groups kept apart because an equality was not decided",
+        explanation: "Per module, the register bits of groups whose enable equals the enable of another group of the same clock by simulation, but the proof of the equality was not decided within `synth.clock_gate.implication_conflicts` conflicts, so the two groups share no gate. The bits are also in the class of what became of them (they may have a gate of their own). The message names the module, the bits, the conflicts, how many of the bits have a gate and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1207,

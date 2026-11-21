@@ -42,6 +42,16 @@ data pin, after the logic optimisation. `synth.lower` names these registers
 in a note. They cost a little area and delay, so a width that gates few
 registers can lose.
 
+Registers share a gate when their enables are the same function, even if
+the RTL writes them differently. A small group can also join the gate of a
+larger one when its enable implies the other. The group then keeps its own
+enable behind the shared gate, so it loads only when its own enable holds.
+Both are proved before they are used. `synth.clock_gate.implication` turns
+the second on or off. `synth.clock_gate.implication_conflicts` is the SAT
+effort for one proof, and `synth.clock_gate.max_candidates` is how many
+gates a small group asks about. A proof that is not decided is not used, and
+the step names those registers in a note.
+
 `min_width` is the fewest register bits that share a gate. A gate costs
 area and a clock tree level, so a small group may not pay. Try a few widths
 and compare the power.
