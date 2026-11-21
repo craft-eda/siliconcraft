@@ -618,6 +618,15 @@ note = "`synth.map` with `dft.scan` on maps each flop to a scan cell with its sc
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
+name = "Scan rule check"
+need = "Know which flops can be scanned and why the others cannot, and find a chain that a step broke"
+reference = "dft"
+status = "done"
+issues = [1460]
+note = "`dft.check` traces the clock of each flop to a top input in test mode, checks the asynchronous controls and the clock gates under the test constants, counts every flop that is not scanned by class, and checks the scan chain record against the design"
+
+[[capability]]
+guide = "synthesis/test-insertion#scan-chains"
 name = "Scan and test insertion"
 need = "Scan chain insertion"
 reference = "dft"

@@ -4884,6 +4884,7 @@ dependencies = [
  "sc-ctree",
  "sc-cts",
  "sc-db",
+ "sc-dft",
  "sc-drc",
  "sc-equiv",
  "sc-equiv-model",
@@ -5092,6 +5093,22 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sc-dft"
+version = "0.0.0"
+dependencies = [
+ "postcard",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-kernel",
+ "sc-sat",
+ "sc-text",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

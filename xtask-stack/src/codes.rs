@@ -130,6 +130,7 @@ mod tests {
             ("sc-buffer", vec!["BUF"]),
             ("sc-steiner", vec!["STN"]),
             ("sc-ctree", vec!["CTR"]),
+            ("sc-dft", vec!["DFT"]),
             ("sc-cts", vec!["CTS"]),
             ("sc-opt", vec!["OPT"]),
             ("sc-timing", vec!["TIM"]),

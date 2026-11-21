@@ -7,6 +7,8 @@ use sc_synth::{NoScanTwin, ScanMap};
 
 use crate::registry::Registry;
 
+mod check;
+
 sc_api::knobs! {
     /// Knobs of the design for test steps.
     pub struct DftKnobs in "dft" {
@@ -30,6 +32,7 @@ sc_api::knobs! {
 /// Adds the knobs of the design for test to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, DftKnobs::defs());
+    check::add(reg);
 }
 
 /// The test-ready mapping `synth.map` runs with, or `None` when `dft.scan` is off.

@@ -1,0 +1,13 @@
+//! Design for test: the scan chain record (extension `scan`), its transaction hook and the scan
+//! rule check. See the design page `design/frontend-and-synthesis/scan-insertion`.
+
+pub mod codes;
+mod hook;
+pub mod record;
+pub mod rules;
+
+pub use codes::CODES;
+pub use record::{
+    Chain, ChainCell, DomainKey, Edge, ModeValues, SCAN, ScanEnd, ScanRecord, TestPorts,
+};
+pub use rules::{GateTally, RuleOpts, RuleReport, TestConstants, UnscannedClass, check};

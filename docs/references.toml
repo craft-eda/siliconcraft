@@ -3013,7 +3013,6 @@ title = "VLSI Test Principles and Architectures: Design for Testability"
 publisher = "Morgan Kaufmann"
 year = 2006
 note = "ISBN 978-0-12-370597-6. Chapter 2: scan cell designs, scan architectures and scan design rules."
-uncited = true
 
 [stil1450]
 authors = ["IEEE"]

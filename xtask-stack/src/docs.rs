@@ -1924,6 +1924,7 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),
+            ("scan", "The scan chain record"),
             (
                 "seq_relations",
                 "The relations that the register correspondence applied",

@@ -39,6 +39,7 @@
 "sc-sat" = 3
 "sc-tiles" = 3
 "sc-check" = 3
+"sc-dft" = 3
 "sc-synth" = 3
 "sc-opt" = 3
 "sc-timing" = 3
@@ -77,6 +78,7 @@
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-check" = ["sc-sat"]
+"sc-dft" = ["sc-sat"]
 "sc-floorplan" = ["sc-drc"]
 "sc-macro" = ["sc-floorplan", "sc-place"]
 "sc-synth" = ["sc-sat", "sc-check"]

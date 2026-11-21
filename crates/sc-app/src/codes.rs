@@ -1635,6 +1635,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_ctree::CODES],
         },
         CrateCodes {
+            krate: "sc-dft",
+            about: "Design for test: the scan record and the rule check (`DFT`).",
+            codes: &[sc_dft::CODES],
+        },
+        CrateCodes {
             krate: "sc-pins",
             about: "The I/O pin rules and slots (`PIN`).",
             codes: &[sc_pins::CODES],

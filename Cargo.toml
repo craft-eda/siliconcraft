@@ -19,6 +19,7 @@ default-members = [
   "crates/sc-core",
   "crates/sc-ctree",
   "crates/sc-cts",
+  "crates/sc-dft",
   "crates/sc-drc",
   "crates/sc-db",
   "crates/sc-equiv",

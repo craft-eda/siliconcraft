@@ -52,6 +52,7 @@ sc-core = { path = "../sc-core", features = ["fuzzy"] }
 sc-db = { path = "../sc-db" }
 sc-equiv = { path = "../sc-equiv" }
 sc-ctree = { path = "../sc-ctree" }
+sc-dft = { path = "../sc-dft" }
 sc-cts = { path = "../sc-cts" }
 sc-drc = { path = "../sc-drc" }
 sc-floorplan = { path = "../sc-floorplan" }
