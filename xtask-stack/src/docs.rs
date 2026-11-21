@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Arg, Command, Subcommand};
@@ -56,7 +57,13 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
                 ],
             )?;
             cmd::run("pnpm", &["--dir", &site, "test"])?;
-            cmd::run_with("pnpm", &["--dir", &site, "build"], None, NO_TELEMETRY)
+            run_bounded(
+                "pnpm",
+                &["--dir", &site, "build"],
+                NO_TELEMETRY,
+                &Bounds::site_build(),
+                Some(&site_dir(root).join("dist/index.html")),
+            )
         }
         Action::Serve => {
             cmd::run(
@@ -72,6 +79,146 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
             cmd::run_with("pnpm", &["--dir", &site, "dev"], None, NO_TELEMETRY)
         }
     }
+}
+
+/// Time limits of a child process that may hang after it has done its work.
+pub struct Bounds {
+    /// The whole run. Past it the process group is killed and the run fails.
+    pub limit: Duration,
+    /// The line that says the work is done (`Complete!` for the Astro build).
+    pub done_marker: &'static str,
+    /// How long the process may stay alive after the marker. Past it the process group is
+    /// killed; the run passes with a loud note when the expected output file exists, and fails
+    /// otherwise.
+    pub grace: Duration,
+}
+
+impl Bounds {
+    /// The Astro build: ten times its measured duration (`SITE_BUILD_SECS`) as the limit, and
+    /// 30 s for the process to exit after it printed `Complete!`.
+    pub fn site_build() -> Self {
+        Self {
+            limit: Duration::from_secs(SITE_BUILD_SECS * 10),
+            done_marker: "Complete!",
+            grace: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Measured duration of `pnpm build` of `docs/site` (astro 7.3.8, warm cache, this host).
+const SITE_BUILD_SECS: u64 = 60;
+
+/// Runs `program args` in its own process group, echoing its output, with the time limits of
+/// `bounds`. A hang kills the whole group (the Astro build starts node children) and fails with
+/// a message. A process that stays alive after its done marker is killed too; that passes only
+/// when `output` exists and is newer than the start of the run, and says so on standard error.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock limits of a child process, not a result"
+)]
+pub fn run_bounded(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    bounds: &Bounds,
+    output: Option<&Path>,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let shown = args.join(" ");
+    eprintln!("$ {program} {shown}");
+    let mut child = Command::new(program)
+        .args(args)
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("cannot start `{program}`"))?;
+    // The child leads its group, so the group id is its pid.
+    let pgid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).context("pid out of range")?);
+    let done = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let done = Arc::clone(&done);
+        let marker = bounds.done_marker;
+        let out = child.stdout.take().context("stdout is not piped")?;
+        std::thread::Builder::new()
+            .spawn(move || {
+                for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
+                    let line = String::from_utf8_lossy(&line);
+                    println!("{line}");
+                    if line.contains(marker) {
+                        done.store(true, Ordering::SeqCst);
+                    }
+                }
+            })
+            .context("cannot start the output reader")?
+    };
+    let start = Instant::now();
+    let started = std::time::SystemTime::now();
+    let mut done_at: Option<Instant> = None;
+    let kill = |child: &mut std::process::Child| {
+        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+        let _ = child.wait();
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if done_at.is_none() && done.load(Ordering::SeqCst) {
+            done_at = Some(Instant::now());
+        }
+        if let Some(at) = done_at
+            && at.elapsed() > bounds.grace
+        {
+            kill(&mut child);
+            let _ = reader.join();
+            if output.is_none_or(|o| is_fresh(o, started)) {
+                eprintln!(
+                    "note: `{program} {shown}` printed `{}` and was still running {} s later; its process group was killed and the output is taken as complete",
+                    bounds.done_marker,
+                    bounds.grace.as_secs()
+                );
+                return Ok(());
+            }
+            bail!(
+                "`{program} {shown}` printed `{}` but stayed alive and left no fresh {}; its process group was killed",
+                bounds.done_marker,
+                output.map_or_else(String::new, |o| o.display().to_string())
+            );
+        }
+        if start.elapsed() > bounds.limit {
+            kill(&mut child);
+            let _ = reader.join();
+            bail!(
+                "`{program} {shown}` hung: no exit after {} s (done marker {}); its process group was killed",
+                bounds.limit.as_secs(),
+                if done_at.is_some() {
+                    "seen"
+                } else {
+                    "never seen"
+                }
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = reader.join();
+    if !status.success() {
+        bail!("`{program} {shown}` failed with {status}");
+    }
+    Ok(())
+}
+
+/// Whether `path` exists and was modified at or after `since` (a stale file of an earlier run
+/// does not count). File times come from a coarse kernel clock that can lag `SystemTime::now`
+/// by a few milliseconds, so 2 s of slack is allowed; a build takes far longer than that.
+fn is_fresh(path: &Path, since: std::time::SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|m| m + Duration::from_secs(2) >= since)
 }
 
 /// Fails when a page under `src/content/docs` is neither listed in the sidebar of
@@ -2706,5 +2853,90 @@ mod tests {
             "| `module` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |  | 1800-2023 | cl. 23.2 p728, Module definitions |"
         ));
         assert!(!vlg.contains("Not checked against a reference"));
+    }
+
+    fn quick(limit_ms: u64, grace_ms: u64) -> Bounds {
+        Bounds {
+            limit: Duration::from_millis(limit_ms),
+            done_marker: "Complete!",
+            grace: Duration::from_millis(grace_ms),
+        }
+    }
+
+    #[test]
+    fn a_process_that_exits_passes_and_a_failing_one_fails() {
+        run_bounded(
+            "sh",
+            &["-c", "echo Complete!"],
+            &[],
+            &quick(5000, 5000),
+            None,
+        )
+        .unwrap();
+        let e = run_bounded("sh", &["-c", "exit 3"], &[], &quick(5000, 5000), None).unwrap_err();
+        assert!(e.to_string().contains("failed with"), "{e}");
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wall-clock limits and times of a test, not a result"
+    )]
+    #[test]
+    fn a_hang_without_the_marker_is_killed_with_its_children_and_fails() {
+        let pid = std::env::temp_dir().join(format!("sc-hang-{}", std::process::id()));
+        let script = format!("sleep 300 & echo $! > {}; wait", pid.display());
+        let t = Instant::now();
+        let e = run_bounded("sh", &["-c", &script], &[], &quick(400, 5000), None).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(20));
+        assert!(e.to_string().contains("hung"), "{e}");
+        let child: i32 = std::fs::read_to_string(&pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        std::fs::remove_file(&pid).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child), None).is_ok();
+        assert!(!alive, "the grandchild survived the kill of the group");
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wall-clock limits and times of a test, not a result"
+    )]
+    #[test]
+    fn a_process_idle_after_the_marker_passes_only_with_its_output() {
+        let out = std::env::temp_dir().join(format!("sc-idle-{}", std::process::id()));
+        let script = format!("echo x > {}; echo Complete!; sleep 300", out.display());
+        run_bounded("sh", &["-c", &script], &[], &quick(20000, 300), Some(&out)).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        // A file left by an earlier run is stale: it does not count.
+        std::fs::write(&out, "old").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&out)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let e = run_bounded(
+            "sh",
+            &["-c", "echo Complete!; sleep 300"],
+            &[],
+            &quick(20000, 300),
+            Some(&out),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("stayed alive"), "{e}");
+        std::fs::remove_file(&out).unwrap();
+        let e = run_bounded(
+            "sh",
+            &["-c", "echo Complete!; sleep 300"],
+            &[],
+            &quick(20000, 300),
+            Some(&out),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("stayed alive"), "{e}");
     }
 }
