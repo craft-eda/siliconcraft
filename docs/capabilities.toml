@@ -495,7 +495,7 @@ need = "Place the cells of the whole hierarchy coarsely without committing a flo
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
 status = "in-progress"
 issues = [407, 70]
-note = "`place.trial` places the whole hierarchy coarsely in an overlay so synthesis timing can use real wire lengths; the defaults are proposed, not yet gated."
+note = "`place.trial` places the whole hierarchy coarsely in an overlay so synthesis timing can use real wire lengths; its defaults are unmeasured."
 
 [[capability]]
 guide = "synthesis/elaboration#selectors"
@@ -837,7 +837,7 @@ need = "Cells with many pins take more area in the density model, so dense pin r
 reference = "gpl pin density area adjustment"
 status = "done"
 issues = []
-note = "`place.global.pin_density` grows a movable cell with many signal pins to the area its pins need; the legaliser and the wire model do not see the growth."
+note = "`place.global.pin_density` grows a movable cell with many signal pins to the area its pins need; the legaliser and the wire model use the original area."
 
 [[capability]]
 guide = "placement/global-placement#the-solver"
@@ -1494,7 +1494,7 @@ name = "ECO routing"
 need = "Reroute only changed nets; reroute only changed nets while preserving the rest, with saves after each stage"
 reference = "drt, grt incremental"
 status = "planned"
-issues = [84]
+issues = [227]
 note = "Expected impact: high. Own design."
 
 [[capability]]
