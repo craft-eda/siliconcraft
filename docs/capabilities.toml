@@ -493,8 +493,8 @@ guide = "synthesis/mapping#trial-placement"
 name = "Trial placement for synthesis timing"
 need = "Place the cells of the whole hierarchy coarsely without committing a floorplan or a placement, and time the netlist on that placement before placement exists"
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
-status = "done"
-issues = [407]
+status = "in-progress"
+issues = [407, 70]
 note = "`place.trial` places the whole hierarchy coarsely in an overlay so synthesis timing can use real wire lengths; the defaults are proposed, not yet gated."
 
 [[capability]]
@@ -1243,8 +1243,8 @@ guide = "synthesis/mapping#sizing-and-buffering"
 name = "Load-aware sizing in the mapper and a light size and buffer pass"
 need = "Early sizing for estimation"
 reference = "rsz"
-status = "done"
-issues = [102]
+status = "in-progress"
+issues = [102, 77]
 note = "`opt.repair_design` and `opt.repair_timing` resize cells for load and timing."
 
 [[capability]]
@@ -1338,8 +1338,8 @@ guide = "clock-tree/building-trees#checking-and-building"
 name = "Clock tree check and build"
 need = "Build buffered, balanced, legal clock trees on a placed design and record them"
 reference = "cts (TritonCTS)"
-status = "done"
-issues = [742]
+status = "in-progress"
+issues = [742, 80]
 note = "`cts.check` checks clock cells and limits, and `cts.build` builds buffered zero-skew trees from the timer's tables; one scenario, buffers only."
 
 [[capability]]
@@ -1563,8 +1563,8 @@ guide = "power/power-analysis#activity"
 name = "Activity propagation (user, vectors, defaults)"
 need = "Switching activity; propagate switching activity by simulation until it converges, with effort levels"
 reference = "OpenSTA (static propagation, SAIF)"
-status = "done"
-issues = [207]
+status = "in-progress"
+issues = [207, 488]
 note = "Net activity propagates from input defaults, clocks and cell functions, with user values by net or one uniform value; vector input of a real workload is missing."
 
 [[capability]]
