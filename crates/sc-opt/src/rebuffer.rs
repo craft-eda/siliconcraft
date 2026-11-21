@@ -36,7 +36,7 @@ use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeEval, TreeSink, evaluate};
-use sc_buffer::vg::{Extra, Node, Recover, Shape, Solution, Source, Vg};
+use sc_buffer::vg::{Extra, Node, Out, Recover, Shape, Solution, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, Src, StageModel, Term};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, ModuleId, NetId, PinId};
@@ -267,7 +267,8 @@ pub struct NetPlan {
     pub candidates: u64,
     /// The number of buffers the old tree has.
     pub old_buffers: usize,
-    /// The recovery pass gave up at [`RECOVER_WORK_CAP`]: the timing tree or the old tree is kept.
+    /// The recovery pass gave up at [`RECOVER_WORK_CAP`], or did not run because the timing pass
+    /// had spent [`RECOVER_SKIP_WORK`]: the timing tree or the old tree is kept.
     pub capped: bool,
 }
 
@@ -431,6 +432,13 @@ fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree) {
 /// recovery pass").
 pub const RECOVER_WORK_CAP: u64 = 100_000;
 
+/// The work of the timing pass above which the recovery does not run: its own work is two to ten
+/// times that of the timing pass on the nets that matter, so past this it reaches
+/// [`RECOVER_WORK_CAP`] and gives no tree after spending it. Ours, measured on ibex.full: of the
+/// 857 roots whose timing pass is above it, 844 reach the cap and the 13 others spend 1.1 e6 of
+/// the 2.6 e8 units of the step.
+pub const RECOVER_SKIP_WORK: u64 = 15_000;
+
 /// The resolution of the required time in the area recovery, as a share of the relaxation: a
 /// solution is dropped when a kept one of no larger width and capacitance is at most this far
 /// below it in required time. The recovery gives back up to `relax` of required time, so the
@@ -444,6 +452,24 @@ pub const RECOVER_RES_SHARE: f64 = 0.1;
 /// Ours, a departure measured on the design page ("Constants of the recovery pass"): it changes
 /// the work by 1 % and nothing else.
 pub const RECOVER_C_PER_PS: f64 = 0.1;
+
+/// The least delay of the driver stage over any load a solution of `case` leaves on it: over the
+/// smallest pin of the leaves and the buffers (`Recover::drv_min_ps`). 0 without a driver cell.
+fn driver_delay_min(case: &Case<'_>) -> Result<f64, Diagnostic> {
+    match case.source {
+        Source::Driver(d) => Recover::drv_min_of(
+            case.model,
+            &d,
+            case.entry,
+            case.buffers
+                .iter()
+                .map(|b| b.in_cap_ff)
+                .chain(case.leaves.iter().map(|t| t.cap_ff))
+                .fold(f64::INFINITY, f64::min),
+        ),
+        Source::Stage => Ok(0.0),
+    }
+}
 
 /// The width bound of the recovery pass in sites: `timing_sites`, the width of the tree of the
 /// timing pass, and the width of the old tree too when the old tree meets the floor of
@@ -465,6 +491,19 @@ pub fn recover_bound(timing_sites: u64, old: &TreeEval, best: &TreeEval, relax: 
 /// What the stage model reports; `STN0001` for the FLUTE tables; `OPT0100` when the planner
 /// does not take out the tree.
 pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnostic> {
+    plan_net_with(case, strip, RECOVER_SKIP_WORK)
+}
+
+/// [`plan_net`] with the work of the timing pass above which the recovery does not run
+/// (`RECOVER_SKIP_WORK`) given, for tests.
+///
+/// # Errors
+/// As [`plan_net`].
+pub fn plan_net_with(
+    case: &Case<'_>,
+    strip: &Strip<'_>,
+    skip_work: u64,
+) -> Result<NetPlan, Diagnostic> {
     let old = evaluate(case.model, &case.old)?;
     let mut plan = NetPlan {
         root_net: case.root_net,
@@ -515,19 +554,7 @@ pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnosti
         quadratic: false,
         work_cap: Some(RECOVER_WORK_CAP),
         product_join: false,
-        drv_min_ps: match case.source {
-            Source::Driver(d) => Recover::drv_min_of(
-                case.model,
-                &d,
-                case.entry,
-                case.buffers
-                    .iter()
-                    .map(|b| b.in_cap_ff)
-                    .chain(case.leaves.iter().map(|t| t.cap_ff))
-                    .fold(f64::INFINITY, f64::min),
-            )?,
-            Source::Stage => 0.0,
-        },
+        drv_min_ps: driver_delay_min(case)?,
         max_sites: Some(recover_bound(
             sol_best
                 .buffers()
@@ -541,9 +568,14 @@ pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnosti
         q_res_ps: plan.relax * RECOVER_RES_SHARE,
         c_res_ff: plan.relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
     };
-    let recovered = vg.solve_recover(case.source, &shape, &case.leaves, &extra, &rec_in)?;
+    let skipped = timing.work >= skip_work;
+    let recovered = if skipped {
+        Out::default()
+    } else {
+        vg.solve_recover(case.source, &shape, &case.leaves, &extra, &rec_in)?
+    };
     plan.work += recovered.work;
-    plan.capped = recovered.sol.is_none() && recovered.work > RECOVER_WORK_CAP;
+    plan.capped = skipped || (recovered.sol.is_none() && recovered.work > RECOVER_WORK_CAP);
     plan.candidates += recovered.candidates;
     let rec = match recovered.sol {
         Some(s) => {

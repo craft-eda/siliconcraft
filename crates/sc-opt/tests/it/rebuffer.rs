@@ -16,7 +16,9 @@ use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, 
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, PinId};
 use sc_opt::Hier;
-use sc_opt::rebuffer::{Case, Pick, Strip, choose, plan_net, recover_bound, relax};
+use sc_opt::rebuffer::{
+    Case, Pick, RECOVER_SKIP_WORK, Strip, choose, plan_net_with, recover_bound, relax,
+};
 use sc_opt::remove::{Guard, routed_nets};
 use sc_steiner::{Lut, SteinerKnobs};
 
@@ -251,6 +253,10 @@ fn case<'a>(s: &'a Setup, model: &'a Lin, slack_old: f64) -> Case<'a> {
 }
 
 fn plan(s: &Setup, slack_old: f64) -> sc_opt::rebuffer::NetPlan {
+    plan_with(s, slack_old, RECOVER_SKIP_WORK)
+}
+
+fn plan_with(s: &Setup, slack_old: f64, skip_work: u64) -> sc_opt::rebuffer::NetPlan {
     let f = flat();
     let snap = f.w.db.snapshot();
     let hier = Hier::new(&snap.design, &f.w.libs).unwrap();
@@ -258,13 +264,14 @@ fn plan(s: &Setup, slack_old: f64) -> sc_opt::rebuffer::NetPlan {
     let guard = Guard::default();
     let m = Lin;
     let c = case(s, &m, slack_old);
-    plan_net(
+    plan_net_with(
         &c,
         &Strip {
             hier: &hier,
             routed: &routed,
             guard: &guard,
         },
+        skip_work,
     )
     .unwrap()
 }
@@ -279,6 +286,42 @@ fn the_recovery_bound_is_the_old_width_when_the_old_tree_meets_the_floor() {
     assert_eq!(recover_bound(12, &ev(90.0, 20), &best, 20.0), 12);
     // Misses the floor: its width says nothing.
     assert_eq!(recover_bound(12, &ev(79.9, 0), &best, 20.0), 12);
+}
+
+/// The work of the timing pass of a net of `n` leaves.
+fn timing_work(n: usize) -> u64 {
+    let s = setup(n);
+    let m = Lin;
+    let c = case(&s, &m, 0.0);
+    let shape = Shape::new(c.entry, &c.leaves, &c.knobs, Lut::load().unwrap());
+    let vg = Vg {
+        model: &m,
+        buffers: &s.bufs,
+        knobs: &s.knobs,
+        prune_by_cost: true,
+        in_slew_ps: Some(5.0),
+    };
+    vg.solve(c.source, &shape, &c.leaves, &Extra::default())
+        .unwrap()
+        .work
+}
+
+#[test]
+fn the_recovery_does_not_run_past_the_work_of_the_timing_pass() {
+    // The limit is the work of the timing pass of 12 leaves: nets of that size and more skip it,
+    // smaller nets recover.
+    let limit = timing_work(12);
+    assert!(timing_work(6) < limit, "{} {limit}", timing_work(6));
+    for (n, skipped) in [(3, false), (6, false), (12, true), (24, true)] {
+        let p = plan_with(&setup(n), 400.0, limit);
+        if skipped {
+            // No recovery tree and no work of it: the count is the timing pass alone.
+            assert!(p.capped && p.rec.is_none(), "{n} leaves: {p:?}");
+            assert_eq!(p.work, timing_work(n), "{n} leaves");
+        } else {
+            assert!(!p.capped && p.rec.is_some(), "{n} leaves: {p:?}");
+        }
+    }
 }
 
 #[test]
