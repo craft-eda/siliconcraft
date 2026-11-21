@@ -935,7 +935,8 @@ impl Engine {
             .cut_tables_hit(l, a, b, same, || self.same_metal(l, a, b))
     }
 
-    /// `LEF58_ENCLOSURE` of a cut: the widest metal of its owner that holds the cut.
+    /// `LEF58_ENCLOSURE` of a cut: the rules of the widest metal of its owner that holds the cut,
+    /// met by any metal of its owner that holds it.
     pub(crate) fn cut_enclosure(
         &self,
         layer: u16,
@@ -964,7 +965,9 @@ impl Engine {
             if here.is_empty() {
                 continue;
             }
-            let Some(metal) = self
+            // Every rectangle of the owner's metal that holds the cut is a candidate; the widest
+            // one picks the rules, and the cut is enclosed when any candidate meets one of them.
+            let candidates: Vec<Rect> = self
                 .maxrects(nb, c)
                 .into_iter()
                 .filter(|(p, _, m)| {
@@ -975,35 +978,43 @@ impl Engine {
                         && m.rect.hi.y >= c.hi.y
                 })
                 .map(|x| x.2.rect)
+                .collect();
+            let Some(metal) = candidates
+                .iter()
+                .copied()
                 .max_by_key(|r| (r.width().min(r.height()), *r))
             else {
                 continue;
             };
             let w = metal.width().min(metal.height());
-            // The rules of the largest `WIDTH` at most the width of the metal.
+            // The rules of the largest `WIDTH` at most the width of the metal; none, none apply.
             let rule_width = |r: &CutEnclosure| r.width.as_ref().map_or(0, |x| i64::from(x.width));
-            let key = here.iter().map(|r| rule_width(r)).filter(|&x| x <= w).max();
-            let mut side_o = i64::from(metal.hi.x - c.hi.x).min(i64::from(c.lo.x - metal.lo.x));
-            let mut end_o = i64::from(metal.hi.y - c.hi.y).min(i64::from(c.lo.y - metal.lo.y));
-            if c.width() > c.height() {
-                std::mem::swap(&mut side_o, &mut end_o);
-            }
-            let held = here
-                .iter()
-                .filter(|r| Some(rule_width(r)) == key)
-                .any(|r| match r.kind {
-                    CutEnclosureKind::Plain {
-                        overhang1,
-                        overhang2,
-                    } => {
-                        let (a, b) = (i64::from(overhang1), i64::from(overhang2));
-                        (end_o >= a && side_o >= b) || (end_o >= b && side_o >= a)
-                    }
-                    CutEnclosureKind::EndSide { end, side } => {
-                        end_o >= i64::from(end) && side_o >= i64::from(side)
-                    }
-                    CutEnclosureKind::Eol { .. } => true,
-                });
+            let Some(key) = here.iter().map(|r| rule_width(r)).filter(|&x| x <= w).max() else {
+                continue;
+            };
+            let held = candidates.iter().any(|metal| {
+                let mut side_o =
+                    i64::from(metal.hi.x - c.hi.x).min(i64::from(c.lo.x - metal.lo.x));
+                let mut end_o = i64::from(metal.hi.y - c.hi.y).min(i64::from(c.lo.y - metal.lo.y));
+                if c.width() > c.height() {
+                    std::mem::swap(&mut side_o, &mut end_o);
+                }
+                here.iter()
+                    .filter(|r| rule_width(r) == key)
+                    .any(|r| match r.kind {
+                        CutEnclosureKind::Plain {
+                            overhang1,
+                            overhang2,
+                        } => {
+                            let (a, b) = (i64::from(overhang1), i64::from(overhang2));
+                            (end_o >= a && side_o >= b) || (end_o >= b && side_o >= a)
+                        }
+                        CutEnclosureKind::EndSide { end, side } => {
+                            end_o >= i64::from(end) && side_o >= i64::from(side)
+                        }
+                        CutEnclosureKind::Eol { .. } => true,
+                    })
+            });
             if !held {
                 out.push(Violation {
                     layer: nb,

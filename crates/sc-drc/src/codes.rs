@@ -180,7 +180,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CUT_CLASS_ENCLOSURE,
         summary: "enclosure of a cut class",
-        explanation: "A cut has less overhang in the widest metal of its owner that holds it than a `LEF58_ENCLOSURE` rule of its class for that side asks, by the rules of the largest `WIDTH` at most the width of the metal. The rectangle is the cut, on the metal layer. Severity: error.",
+        explanation: "A cut has less overhang than a `LEF58_ENCLOSURE` rule of its class for that side asks in every metal rectangle of its owner that holds it. The rules are those of the largest `WIDTH` at most the width of the widest such rectangle; with none, no rule applies. The rectangle is the cut, on the metal layer. Severity: error.",
     },
     CodeInfo {
         code: MINIMUM_CUT,

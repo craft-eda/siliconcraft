@@ -794,6 +794,36 @@ fn the_widest_rectangle_of_the_metal_is_the_one_measured() {
 }
 
 #[test]
+fn another_rectangle_that_holds_the_cut_can_satisfy_the_rule() {
+    let t = enclosed(
+        vec![end_side(0, EnclosureSide::Above, 50, 10, None)],
+        vec![class("a", 100, None)],
+    );
+    let via = wire(V1, 1, 0, 0, 100, 100);
+    // The widest rectangle has an end overhang of 20 and fails; the one across it has 60.
+    let widest = wire(M2, 1, -60, -20, 160, 130);
+    let across = wire(M2, 1, -20, -60, 120, 200);
+    assert_eq!(of(&t, &[via, widest, across], Rule::CutClassEnclosure), []);
+    // With the second one too short in the end direction both fail.
+    let short = wire(M2, 1, -20, -40, 120, 200);
+    assert_eq!(
+        of(&t, &[via, widest, short], Rule::CutClassEnclosure),
+        [rect(0, 0, 100, 100)]
+    );
+}
+
+#[test]
+fn a_rule_of_a_width_above_the_metal_does_not_apply() {
+    let t = enclosed(
+        vec![end_side(0, EnclosureSide::Above, 80, 80, Some(200))],
+        vec![class("a", 100, None)],
+    );
+    let via = wire(V1, 1, 0, 0, 100, 100);
+    let metal = wire(M2, 1, -20, -20, 120, 120);
+    assert_eq!(of(&t, &[via, metal], Rule::CutClassEnclosure), []);
+}
+
+#[test]
 fn a_plain_enclosure_holds_in_either_order() {
     let t = enclosed(
         vec![CutEnclosure {
