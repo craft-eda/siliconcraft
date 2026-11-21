@@ -1,0 +1,4 @@
+subject = "fix(route): route.global rips up whole nets by default"
+date = "2026-11-21"
+text = "route.global.rip_connections is off: a net that crosses overflow is ripped up whole, as before the change of 2026-11-20. The detailed route of ibex.minimal closed in 53 rows with it off and left 2 violations at row 64 with it on, on the same placement. The global route takes 1.7 times (cvfpu.full) to 3 times (ibex.minimal) the CPU, seconds against thousands of seconds of the detailed route. Global route rows of earlier runs are not comparable."
+stages = ["routing"]

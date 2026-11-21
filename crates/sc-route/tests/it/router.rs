@@ -970,3 +970,11 @@ fn ripping_up_the_connections_on_overflow_searches_less_and_keeps_every_net_conn
     }
     assert!(pops[1] < pops[0], "{pops:?}");
 }
+
+/// The whole net is ripped up by default: the default schedule keeps no connection, since a kept
+/// connection keeps its first pattern route (global routing page, ibex.minimal).
+#[test]
+fn the_default_rips_up_the_whole_net() {
+    assert!(!RouteGlobalKnobs::default().rip_connections);
+    assert!(!negotiation().rip_connections);
+}

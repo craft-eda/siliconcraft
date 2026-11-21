@@ -72,8 +72,11 @@ sc_api::knobs! {
         /// Rip up and reroute only the connections of a net that cross an overflowed edge and
         /// layer, and keep the rest of its route, as NTHU-Route 2.0 does with the two-pin nets
         /// of a Steiner tree (TCAD 2010, p. 1934); off rips up the whole net. A net on its
-        /// first maze route, and every net of the refinement stage, is ripped up whole.
-        rip_connections: bool = true, any, literature("nthuroute2-10"), experimental, semantic;
+        /// first maze route, and every net of the refinement stage, is ripped up whole. Off by
+        /// default: a kept connection keeps its first pattern route, which can leave a long
+        /// trunk on a low layer through a dense pocket, and the detailed route of ibex.minimal
+        /// then does not close in 64 rows (global routing page).
+        rip_connections: bool = false, any, measured("ibex.minimal sky130, global routing page"), experimental, semantic;
         /// The window of the stall rule of the main stage, in iterations: the stage ends when
         /// the least overflow seen fell by less than `route.global.stall_share` over the last
         /// window. 0 switches the rule off. NTHU-Route 2.0 has no such rule (TCAD 2010, p.
