@@ -1107,6 +1107,18 @@ fn solve_rec(
     quadratic: bool,
     by_cost: bool,
 ) -> (Option<(u64, f64)>, u64) {
+    solve_rec_max(m, rc, r_min, quadratic, by_cost, None, 0.0)
+}
+
+fn solve_rec_max(
+    m: &dyn StageModel,
+    rc: &RecCase,
+    r_min: Option<f64>,
+    quadratic: bool,
+    by_cost: bool,
+    max_sites: Option<u64>,
+    drv_min_ps: f64,
+) -> (Option<(u64, f64)>, u64) {
     let bufs = rec_bufs();
     let k = knobs(false, rc.case.step);
     let shape = Shape::new(
@@ -1135,8 +1147,9 @@ fn solve_rec(
                 work_cap: None,
                 q_res_ps: 0.0,
                 c_res_ff: 0.0,
-                max_sites: None,
+                max_sites,
                 product_join: false,
+                drv_min_ps,
             },
         )
         .unwrap();
@@ -1322,6 +1335,7 @@ fn the_sweep_equals_the_quadratic_keep_on_large_nets_with_wire() {
                         c_res_ff: 0.0,
                         max_sites: None,
                         product_join: false,
+                        drv_min_ps: 0.0,
                     },
                 )
                 .unwrap()
@@ -1403,6 +1417,7 @@ fn a_frontier_join_equals_the_full_product_on_random_sets() {
                             c_res_ff: 0.0,
                             max_sites: None,
                             product_join,
+                            drv_min_ps: 0.0,
                         },
                     )
                     .unwrap();
@@ -1476,6 +1491,7 @@ fn a_run_past_its_work_cap_gives_no_solution() {
                 c_res_ff: 0.0,
                 max_sites: None,
                 product_join: false,
+                drv_min_ps: 0.0,
             },
         )
         .unwrap()
@@ -1486,4 +1502,184 @@ fn a_run_past_its_work_cap_gives_no_solution() {
     assert!(capped.sol.is_none(), "{:?}", capped.work);
     assert!(capped.work > 5);
     assert!(capped.work < free.work, "the run stops at the cap");
+}
+
+/// A model that counts the stages of buffers it is asked for.
+struct Counting<'a> {
+    inner: &'a Kink,
+    buffer_stages: std::sync::atomic::AtomicU64,
+}
+
+impl StageModel for Counting<'_> {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        self.buffer_stages
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.stage_detail(cell, at, sinks, in_slew_ps)
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.inner
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.inner.wire_rc()
+    }
+
+    fn min_load_slope(&self, cell: LibCellId) -> Option<f64> {
+        self.inner.min_load_slope(cell)
+    }
+}
+
+/// The number of stages of buffers that a run with the width bound `max_sites` is asked for.
+fn buffer_stages(m: &Kink, rc: &RecCase, max_sites: Option<u64>) -> u64 {
+    let counting = Counting {
+        inner: m,
+        buffer_stages: std::sync::atomic::AtomicU64::new(0),
+    };
+    let _ = solve_rec_max(&counting, rc, None, false, true, max_sites, 0.0);
+    counting
+        .buffer_stages
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A solution above the width bound is not made, so its stage is not estimated: the answer is the
+/// same and the stages asked for are fewer. The bound is the width of the optimum, as a caller
+/// that knows a tree of that width gives it.
+#[test]
+fn the_width_bound_keeps_the_optimum_and_saves_the_stage_estimates() {
+    let m = kink();
+    let mut saved = 0;
+    for (i, c) in rec_cases().iter().enumerate() {
+        let Some(want) = c.want else { continue };
+        let (bound, _) = solve_rec_max(&m, c, None, false, true, Some(want.0), 0.0);
+        assert!(same(bound, c.want), "case {i}: {bound:?} vs {:?}", c.want);
+        let (free_stages, bound_stages) = (
+            buffer_stages(&m, c, None),
+            buffer_stages(&m, c, Some(want.0)),
+        );
+        assert!(bound_stages <= free_stages, "case {i}");
+        saved += usize::from(bound_stages < free_stages);
+    }
+    assert!(saved >= 3, "the bound saved stages in only {saved} cases");
+}
+
+/// With the bound at 0 no buffer is tried: no stage of a buffer is estimated.
+#[test]
+fn a_zero_width_bound_estimates_no_buffer_stage() {
+    let m = kink();
+    let mut asked = 0;
+    for (i, c) in rec_cases().iter().enumerate() {
+        assert_eq!(buffer_stages(&m, c, Some(0)), 0, "case {i}");
+        asked += usize::from(buffer_stages(&m, c, None) > 0);
+    }
+    assert!(
+        asked >= 5,
+        "the free run asked for stages in only {asked} cases"
+    );
+}
+
+/// The driver stage over the least pin of the net bounds from below the delay the driver adds at
+/// the entry, so a partial solution that the driver delay takes under the floor is not kept: the
+/// answer is the same and the work is smaller.
+#[test]
+fn the_driver_delay_bound_keeps_the_optimum_and_saves_work() {
+    let mut m = kink();
+    m.drv += 40.0;
+    let bufs = rec_bufs();
+    let pin = bufs.iter().map(|b| b.in_cap_ff).fold(1.5, f64::min);
+    let drv_min = m.delay(m.drv, pin);
+    assert!(drv_min > 40.0, "{drv_min}");
+    let mut saved = 0;
+    let mut feasible = 0;
+    for (i, c) in rec_cases().iter().enumerate() {
+        // The floor moves with the driver delay the cases did not have.
+        let c = RecCase {
+            case: Case {
+                terms: c.case.terms.clone(),
+                step: c.case.step,
+            },
+            floor: c.floor - 40.0,
+            want: None,
+        };
+        let (free, free_work) = solve_rec(&m, &c, None, false, true);
+        let (got, work) = solve_rec_max(&m, &c, None, false, true, None, drv_min);
+        assert!(same(got, free), "case {i}: {got:?} vs {free:?}");
+        assert!(work <= free_work, "case {i}: {work} > {free_work}");
+        feasible += usize::from(free.is_some());
+        saved += usize::from(work < free_work);
+    }
+    assert!(feasible >= 5, "only {feasible} cases have an answer");
+    assert!(saved >= 3, "the bound saved work in only {saved} cases");
+}
+
+/// A buffer whose least delay (over no load) and the least delay of the driver take a solution
+/// under the floor is not tried on it: only the probes of the least delays, one a buffer, ask
+/// the model for a buffer stage.
+#[test]
+fn a_buffer_that_its_least_delay_takes_under_the_floor_is_not_tried() {
+    let mut m = kink();
+    m.drv = 10.0;
+    let bufs = rec_bufs();
+    let terms = vec![term(0, 1000, 0, 1.5, 100.0)];
+    let k = knobs(false, 500);
+    let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, Lut::load().unwrap());
+    let drv_min = m.delay(m.drv, 1.5);
+    let run = |floor: f64| -> (u64, Option<u64>) {
+        let counting = Counting {
+            inner: &m,
+            buffer_stages: std::sync::atomic::AtomicU64::new(0),
+        };
+        let vg = Vg {
+            model: &counting,
+            buffers: &bufs,
+            knobs: &k,
+            prune_by_cost: true,
+            in_slew_ps: None,
+        };
+        let out = vg
+            .solve_recover(
+                Source::Driver(driver(4.0, f64::INFINITY)),
+                &shape,
+                &terms,
+                &Extra::default(),
+                &Recover {
+                    floor,
+                    r_min: None,
+                    quadratic: false,
+                    work_cap: None,
+                    q_res_ps: 0.0,
+                    c_res_ff: 0.0,
+                    max_sites: None,
+                    product_join: false,
+                    drv_min_ps: drv_min,
+                },
+            )
+            .unwrap();
+        (
+            counting
+                .buffer_stages
+                .load(std::sync::atomic::Ordering::Relaxed),
+            out.sol.map(|s| s.sites),
+        )
+    };
+    // The leaf gives 100 less the driver delay of 10.45 at the floor 89: a buffer of the least
+    // delay 1 or 3 takes it under.
+    let (stages, sites) = run(89.0);
+    assert_eq!((stages, sites), (bufs.len() as u64, Some(0)));
+    // At the floor 88 the buffer of the least delay 1 may be tried.
+    assert!(run(88.0).0 > bufs.len() as u64);
 }

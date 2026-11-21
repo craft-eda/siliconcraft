@@ -53,8 +53,16 @@
 //!
 //! Bound of the recover mode. The cost of a solution is at most `C_max` = (candidates of the net)
 //! times (the largest buffer width in sites), so there are at most `C_max + 1` cost values; with
-//! `Recover::max_sites` (the width of a tree known to meet the floor) a partial solution above
-//! that width is dropped, since the cost only grows going up the tree. After the sweep a node
+//! `Recover::max_sites` (the width of a tree known to meet the floor: the tree of the timing
+//! pass, and the old tree when it meets the floor too) a partial solution above that width is
+//! dropped, since the cost only grows going up the tree, and it is dropped before its stage is
+//! estimated: a buffer that would take a solution over the bound is not tried. With
+//! `Recover::drv_min_ps` (the delay of the driver stage over the least load any solution leaves
+//! on it) a partial solution is also dropped when its required time less that delay is below the
+//! floor: the stage delay grows with its load and every wire and buffer above only adds delay, so
+//! the required time at the driver input cannot reach the floor; a buffer is not tried on a
+//! solution that its own least delay (over no load) takes under that floor. The cuts are exact:
+//! they drop only solutions that cannot be the answer. After the sweep a node
 //! keeps, per class and cost value, one solution for each step of the capacitance staircase, a
 //! step being a distinct open capacitance: at most `C_max + 1` times the distinct capacitances
 //! per class, plus the solutions kept only because the staircase entry had a larger pin
@@ -616,9 +624,49 @@ pub struct Recover {
     /// The product of the two sets at a join in place of the frontier merge, the reference of the
     /// tests (the answer is the same, the work larger).
     pub product_join: bool,
+    /// A lower bound in ps of the delay of the driver stage over any load a solution can leave
+    /// on it ([`Recover::drv_min_of`]): the required time at the driver input is the required
+    /// time at the entry less that delay, and a stage delay grows with its load, so a partial
+    /// solution whose required time less this bound is below `floor` cannot reach it. 0 is no
+    /// bound beyond the floor itself.
+    pub drv_min_ps: f64,
 }
 
 impl Recover {
+    /// The `drv_min_ps` of a driver: the delay of its stage over `pin_ff`, the least capacitance
+    /// any solution leaves on it (the smallest pin of the leaves and of the buffers; the wire
+    /// only adds), with the load at the entry. A delay that is not a number gives 0.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn drv_min_of(
+        model: &dyn StageModel,
+        driver: &DriverIn,
+        entry: Point,
+        pin_ff: f64,
+    ) -> Result<f64, Diagnostic> {
+        let pin_ff = if pin_ff.is_finite() {
+            pin_ff.max(0.0)
+        } else {
+            0.0
+        };
+        let est = model.estimate_driver(
+            driver.cell,
+            driver.out_pin,
+            driver.pin,
+            entry,
+            &[StageSink {
+                at: entry,
+                cap_ff: pin_ff,
+            }],
+        )?;
+        Ok(if est.delay_ps.is_finite() {
+            est.delay_ps.max(0.0)
+        } else {
+            0.0
+        })
+    }
+
     /// The `r_min` of the buffers and the driver cell: the smallest
     /// [`StageModel::min_load_slope`] of them. `None` when the model has a wire, or a cell has
     /// no slope or a negative one.
@@ -660,6 +708,9 @@ struct Run {
     /// are left out of the dominance comparison (an exact reduction, not a heuristic).
     track_pins: bool,
     track_fo: bool,
+    /// Recover mode: per buffer, the least delay its stage can have (over no load), made when
+    /// first asked for ([`Vg::buffer_delay_min`]).
+    buf_min: Vec<Option<f64>>,
 }
 
 /// Whether a recover run is past its work cap.
@@ -730,6 +781,33 @@ impl Vg<'_> {
         .then_some(est))
     }
 
+    /// The least delay of the stage of buffer `bi` over any load, in ps: its delay over a pin of
+    /// no capacitance at its own output (the stage delay grows with its load). 0 when the model
+    /// gives no number.
+    fn buffer_delay_min(&self, bi: usize, at: Point, run: &mut Run) -> Result<f64, Diagnostic> {
+        if let Some(d) = run.buf_min[bi] {
+            return Ok(d);
+        }
+        let b = &self.buffers[bi];
+        let out = b.out_at(at);
+        let est = self.model.estimate(
+            b.cell,
+            out,
+            &[StageSink {
+                at: out,
+                cap_ff: 0.0,
+            }],
+            self.slew_of(b),
+        )?;
+        let d = if est.delay_ps.is_finite() {
+            est.delay_ps.max(0.0)
+        } else {
+            0.0
+        };
+        run.buf_min[bi] = Some(d);
+        Ok(d)
+    }
+
     /// The solutions at `at` with a buffer of each size added to each solution of `sols`,
     /// pruned together with `sols`.
     fn with_buffers(
@@ -741,8 +819,21 @@ impl Vg<'_> {
         let mut all = sols;
         let base = all.len();
         run.candidates += 1;
+        let max_sites = run.rec.and_then(|r| r.max_sites);
         for i in 0..base {
             for (bi, b) in self.buffers.iter().enumerate() {
+                // A solution above the width bound is dropped by the prune whatever its other
+                // numbers are, so it is not made and its stage is not estimated.
+                if max_sites.is_some_and(|m| all[i].sites + u64::from(b.width_sites) > m) {
+                    continue;
+                }
+                // The same for a solution that the delay of the buffer and of the driver take
+                // under the floor whatever the load: the delays only grow with it.
+                if let Some(r) = run.rec
+                    && all[i].q - self.buffer_delay_min(bi, at, run)? - r.drv_min_ps < r.floor
+                {
+                    continue;
+                }
                 let Some(est) = self.buffer_stage(b, at, &all[i], run)? else {
                     continue;
                 };
@@ -804,7 +895,7 @@ impl Vg<'_> {
             .filter(|&i| {
                 // Stage delays and wire delays are not negative, so the required time at the
                 // driver input is at most the required time here: below the floor is dead.
-                keys[i].q >= rec.floor
+                keys[i].q - rec.drv_min_ps >= rec.floor
                     && rec.max_sites.is_none_or(|m| keys[i].cost <= sites_f(m))
                     && rec
                         .r_min
@@ -1120,6 +1211,7 @@ impl Vg<'_> {
                 + extra.sinks.iter().map(|x| x.cap_ff).sum::<f64>()
                 > cap_bound,
             track_fo: terms.iter().map(|t| t.fanout).sum::<f64>() + extra.fanout > fo_bound,
+            buf_min: vec![None; self.buffers.len()],
         };
         let mut sets: Vec<Option<Vec<Sol>>> = vec![None; shape.nodes.len()];
         for &v in &shape.post {

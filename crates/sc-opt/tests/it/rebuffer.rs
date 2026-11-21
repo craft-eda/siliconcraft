@@ -16,7 +16,7 @@ use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, 
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, PinId};
 use sc_opt::Hier;
-use sc_opt::rebuffer::{Case, Pick, Strip, choose, plan_net, relax};
+use sc_opt::rebuffer::{Case, Pick, Strip, choose, plan_net, recover_bound, relax};
 use sc_opt::remove::{Guard, routed_nets};
 use sc_steiner::{Lut, SteinerKnobs};
 
@@ -267,6 +267,18 @@ fn plan(s: &Setup, slack_old: f64) -> sc_opt::rebuffer::NetPlan {
         },
     )
     .unwrap()
+}
+
+#[test]
+fn the_recovery_bound_is_the_old_width_when_the_old_tree_meets_the_floor() {
+    // best has q 100 and a relaxation of 20: the floor is 80.
+    let best = ev(100.0, 12);
+    // Meets the floor with fewer sites: the bound is its width.
+    assert_eq!(recover_bound(12, &ev(80.0, 3), &best, 20.0), 3);
+    // Meets it with more sites than the timing tree: the timing tree's width stays.
+    assert_eq!(recover_bound(12, &ev(90.0, 20), &best, 20.0), 12);
+    // Misses the floor: its width says nothing.
+    assert_eq!(recover_bound(12, &ev(79.9, 0), &best, 20.0), 12);
 }
 
 #[test]

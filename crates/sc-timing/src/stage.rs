@@ -851,7 +851,9 @@ impl<'a> StageCalc<'a> {
                     .map(|(k, s)| HypoPin {
                         at: Some(s.at),
                         id: u32::try_from(k + 1).unwrap_or(u32::MAX),
-                        name: "a sink of the stage".to_owned(),
+                        // Every sink has its place, so the name is never read; an empty one
+                        // does not allocate, in a call made once per buffer and solution.
+                        name: String::new(),
                         cap: [s.cap_ff; 2],
                     })
                     .collect();

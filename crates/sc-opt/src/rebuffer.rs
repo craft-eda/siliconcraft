@@ -445,6 +445,20 @@ pub const RECOVER_RES_SHARE: f64 = 0.1;
 /// the work by 1 % and nothing else.
 pub const RECOVER_C_PER_PS: f64 = 0.1;
 
+/// The width bound of the recovery pass in sites: `timing_sites`, the width of the tree of the
+/// timing pass, and the width of the old tree too when the old tree meets the floor of
+/// [`choose`]. A tree the recovery finds above the old tree's width loses to the old tree in
+/// [`choose`] (the least width wins), so the bound does not change which tree is kept; it stops
+/// the search for what cannot win.
+#[must_use]
+pub fn recover_bound(timing_sites: u64, old: &TreeEval, best: &TreeEval, relax: f64) -> u64 {
+    if old.q_root.total_cmp(&(best.q_root - relax)).is_ge() {
+        timing_sites.min(old.area_sites)
+    } else {
+        timing_sites
+    }
+}
+
 /// The plan of the root of `case`: see the module documentation.
 ///
 /// # Errors
@@ -501,13 +515,29 @@ pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnosti
         quadratic: false,
         work_cap: Some(RECOVER_WORK_CAP),
         product_join: false,
-        max_sites: Some(
+        drv_min_ps: match case.source {
+            Source::Driver(d) => Recover::drv_min_of(
+                case.model,
+                &d,
+                case.entry,
+                case.buffers
+                    .iter()
+                    .map(|b| b.in_cap_ff)
+                    .chain(case.leaves.iter().map(|t| t.cap_ff))
+                    .fold(f64::INFINITY, f64::min),
+            )?,
+            Source::Stage => 0.0,
+        },
+        max_sites: Some(recover_bound(
             sol_best
                 .buffers()
                 .iter()
                 .map(|&(_, b)| u64::from(case.buffers[b as usize].width_sites))
                 .sum(),
-        ),
+            &old,
+            &best,
+            plan.relax,
+        )),
         q_res_ps: plan.relax * RECOVER_RES_SHARE,
         c_res_ff: plan.relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
     };
