@@ -40,7 +40,9 @@
 //! per such flop of the design, plus the record (one entry per moved flop). Nothing is sized by
 //! the node count of the design.
 
+mod check;
 mod key;
+mod prove;
 mod record;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,8 +50,10 @@ use std::sync::PoisonError;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, NodeId, NodeKind, SeqId};
+use sc_check::CheckOpts;
 use sc_kernel::{Env, sort_by, try_map};
 
+pub use check::ClockGateRefinement;
 use record::apply_ops;
 pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, SharedRecord, Why};
 
@@ -72,6 +76,8 @@ const FIRST: usize = 5;
 pub struct ClockGateOpts {
     /// The fewest register bits of a group that get a gate (`synth.clock_gate.min_width`).
     pub min_width: u32,
+    /// The settings of the re-proof of the self-check (its conflict budget).
+    pub reproof: CheckOpts,
 }
 
 /// What became of a register bit. Every live flop and latch bit is in exactly one class.

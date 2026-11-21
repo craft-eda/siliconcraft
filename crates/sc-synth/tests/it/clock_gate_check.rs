@@ -1,0 +1,488 @@
+//! The self-check of the clock gate pass: `run_pass` with `ClockGateRefinement`. A wrapper pass
+//! edits the result and the record after the real pass, so each test makes one kind of wrong
+//! result.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "tests; literals read best as a, b, e, m"
+)]
+
+use sc_api::knob::Knobs;
+use sc_bit::{BModuleId, BitIr, Lit};
+use sc_kernel::Env;
+use sc_synth::SynthKnobs;
+use sc_synth::runner::{Pass, PassReport, run_pass};
+use sc_synth::{
+    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateOp, RelKind, Relation,
+    SharedRecord, Why,
+};
+
+use super::clock_gate::{Fx, by_name, fx, gates, out, reproof, seq_by_name, subject};
+use super::common::fixture::match_lib;
+
+type Edit = Box<dyn Fn(&mut BitSubject, &SharedRecord)>;
+
+/// A pass that runs the clock gate pass and then edits its result.
+struct Corrupt<'a> {
+    inner: ClockGatePass<'a>,
+    edit: Edit,
+}
+
+impl Pass<BitSubject> for Corrupt<'_> {
+    fn name(&self) -> &'static str {
+        "clock_gate"
+    }
+
+    fn run(
+        &mut self,
+        subject: &mut BitSubject,
+        env: &mut Env,
+    ) -> Result<(), sc_api::diag::Diagnostic> {
+        self.inner.run(subject, env)?;
+        (self.edit)(subject, &self.inner.record());
+        Ok(())
+    }
+}
+
+fn knob_env() -> Env {
+    let mut env = Env::default();
+    for d in SynthKnobs::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env
+}
+
+struct Run {
+    result: Result<PassReport, sc_api::diag::Diagnostic>,
+    before: BitSubject,
+    after: BitSubject,
+    gate: Corrupt<'static>,
+    check: ClockGateRefinement,
+}
+
+fn go(ir: BitIr, min_width: u32, conflicts: u64, edit: Edit) -> Run {
+    let pass = ClockGatePass::new(
+        match_lib(),
+        ClockGateOpts {
+            min_width,
+            reproof: reproof(conflicts),
+        },
+    );
+    let check = ClockGateRefinement::new(pass.record(), reproof(conflicts));
+    let mut gate = Corrupt { inner: pass, edit };
+    let before = subject(ir);
+    let mut after = before.clone();
+    let result = run_pass(&mut knob_env(), &mut gate, &mut after, &check);
+    Run {
+        result,
+        before,
+        after,
+        gate,
+        check,
+    }
+}
+
+fn keep() -> Edit {
+    Box::new(|_, _| {})
+}
+
+impl Run {
+    /// The error of a failed run: its code and message; the subject is the input again.
+    fn failed(&self) -> (String, String) {
+        let e = self.result.as_ref().unwrap_err();
+        assert!(
+            self.after.ir.content_eq(&self.before.ir),
+            "the runner restores the input"
+        );
+        (e.code().as_str().to_owned(), e.message.clone())
+    }
+}
+
+fn top() -> BModuleId {
+    BModuleId::new(0)
+}
+
+/// `a[0..4]` and `b[0]` on the enable `e`, so one gate.
+fn shared() -> Fx {
+    let mut d = fx();
+    let (clk, e) = (d.clk, d.e);
+    d.bus("a", 4, clk, Some(e));
+    d.bus("b", 1, clk, Some(e));
+    d
+}
+
+#[test]
+fn the_gated_result_passes_its_self_check() {
+    let r = go(shared().ir, 3, 1000, keep());
+    r.result.as_ref().unwrap();
+    assert_eq!(r.gate.inner.report.gates, 1);
+    assert_eq!(r.check.undecided(), 0);
+    assert_eq!(r.check.notes().len(), 0);
+}
+
+#[test]
+fn an_unchanged_ir_with_an_empty_record_passes() {
+    let mut d = fx();
+    let clk = d.clk;
+    d.bus("a", 4, clk, None);
+    let r = go(d.ir, 3, 1000, keep());
+    r.result.as_ref().unwrap();
+    assert_eq!(r.gate.inner.report.gates, 0);
+}
+
+#[test]
+fn a_changed_ir_with_an_empty_record_fails() {
+    let r = go(
+        shared().ir,
+        3,
+        1000,
+        Box::new(|_, rec| *rec.lock().unwrap() = sc_synth::GateRecord::default()),
+    );
+    assert_eq!(
+        r.failed(),
+        (
+            "SYN1211".to_owned(),
+            "pass clock_gate: the pass recorded nothing and still changed the Bit IR".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_result_that_is_not_the_recorded_edit_fails() {
+    let d = shared();
+    let x = d.x;
+    let r = go(
+        d.ir,
+        3,
+        1000,
+        Box::new(move |s, _| {
+            let seq = seq_by_name(&s.ir, top(), "a[0]");
+            let clk = s.ir.seq_info(seq).clk;
+            s.ir.set_dff_controls(&[(seq, clk.unwrap(), Some(x))])
+                .unwrap();
+        }),
+    );
+    assert_eq!(
+        r.failed(),
+        (
+            "SYN1211".to_owned(),
+            "pass clock_gate: the result is not the input with the recorded edits".to_owned()
+        )
+    );
+}
+
+/// Two groups, `a` on `e` and `b` on `f`.
+fn two_groups() -> Fx {
+    let mut d = fx();
+    let (clk, e, f) = (d.clk, d.e, d.f);
+    d.bus("a", 3, clk, Some(e));
+    d.bus("b", 3, clk, Some(f));
+    d
+}
+
+#[test]
+fn a_recorded_move_onto_a_gate_of_another_enable_fails() {
+    let d = two_groups();
+    let e = d.e;
+    let r = go(
+        d.ir,
+        3,
+        1000,
+        Box::new(move |s, rec| {
+            let g = gates(&s.ir, top());
+            assert_eq!(g[0].1.en, Some(e), "gate 0 is the one of `e`");
+            // `b[0]` is behind gate 1 (enable `f`); move it behind gate 0 in the result and
+            // in the record.
+            let seq = seq_by_name(&s.ir, top(), "b[0]");
+            s.ir.set_dff_controls(&[(seq, out(&g[0].1), None)]).unwrap();
+            for op in &mut rec.lock().unwrap().ops {
+                if let GateOp::Move { seq: q, gate, .. } = op
+                    && *q == seq
+                {
+                    *gate = 0;
+                }
+            }
+        }),
+    );
+    assert_eq!(
+        r.failed(),
+        (
+            "SYN1211".to_owned(),
+            "pass clock_gate: register b[0]: the enable along its new clock is not its old enable"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_recorded_take_that_is_not_in_gate_form_fails() {
+    let mut d = fx();
+    let (clk, clk2, e, f, m) = (d.clk, d.clk2, d.e, d.f, d.m);
+    let (_, q) = d.ir.latch(m, clk.not(), f, "cg_lat", None).unwrap();
+    let g = d.ir.and(m, clk, q, None).unwrap();
+    d.bus("r", 3, g, Some(e));
+    let r = go(
+        d.ir,
+        3,
+        1000,
+        Box::new(move |_, rec| rec.lock().unwrap().takes[0].clk = clk2),
+    );
+    assert_eq!(
+        r.failed(),
+        (
+            "SYN1211".to_owned(),
+            "pass clock_gate: take cg_lat: the latch is not in clock-gate form in the input"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_recorded_move_behind_a_gate_of_another_clock_fails() {
+    let mut d = fx();
+    let (clk, clk2, e) = (d.clk, d.clk2, d.e);
+    d.bus("a", 3, clk, Some(e));
+    d.bus("b", 3, clk2, Some(e));
+    let r = go(
+        d.ir,
+        3,
+        1000,
+        Box::new(move |s, rec| {
+            let g = gates(&s.ir, top());
+            assert_eq!(g[0].1.clk, Some(clk), "gate 0 is on `clk`");
+            let seq = seq_by_name(&s.ir, top(), "b[0]");
+            s.ir.set_dff_controls(&[(seq, out(&g[0].1), None)]).unwrap();
+            for op in &mut rec.lock().unwrap().ops {
+                if let GateOp::Move { seq: q, gate, .. } = op
+                    && *q == seq
+                {
+                    *gate = 0;
+                }
+            }
+        }),
+    );
+    assert_eq!(
+        r.failed(),
+        (
+            "SYN1211".to_owned(),
+            "pass clock_gate: register b[0]: the gate clock is not its old clock".to_owned()
+        )
+    );
+}
+
+/// The edit of an equal-enable move by hand: flop `b[0]` (enable `en0`) behind the gate of `e`
+/// with no enable of its own, with the relation `en0 == e`.
+fn equal_move(en0: Lit, e: Lit) -> Edit {
+    Box::new(move |s, rec| {
+        let b0 = seq_by_name(&s.ir, top(), "b[0]");
+        let g0 = out(&gates(&s.ir, top())[0].1);
+        s.ir.set_dff_controls(&[(b0, g0, None)]).unwrap();
+        let mut r = rec.lock().unwrap();
+        let i = u32::try_from(r.relations.len()).unwrap();
+        r.relations.push(Relation {
+            m: top(),
+            kind: RelKind::Equal,
+            a: en0,
+            b: e,
+        });
+        r.ops.push(GateOp::Move {
+            seq: b0,
+            gate: 0,
+            keep_en: false,
+            why: Why::Equal(i),
+        });
+    })
+}
+
+#[test]
+fn a_recorded_equality_that_holds_passes() {
+    let mut d = fx();
+    let (clk, e, m) = (d.clk, d.e, d.m);
+    let s = d.ir.add_input(m, "s", 0).unwrap();
+    let t = d.ir.xor(m, e, s, None).unwrap();
+    let same = d.ir.xor(m, t, s, None).unwrap();
+    assert_ne!(same, e, "the enable is `e` only by its function");
+    d.bus("a", 4, clk, Some(e));
+    d.flop("b[0]", clk, Some(same));
+    let r = go(d.ir, 3, 1000, equal_move(same, e));
+    r.result.as_ref().unwrap();
+    assert_eq!(by_name(&r.after.ir, top(), "b[0]").en, None);
+}
+
+#[test]
+fn a_recorded_equality_that_does_not_hold_fails() {
+    let mut d = fx();
+    let (clk, e, m) = (d.clk, d.e, d.m);
+    let s = d.ir.add_input(m, "s", 0).unwrap();
+    let both = d.ir.and(m, e, s, None).unwrap();
+    d.bus("a", 4, clk, Some(e));
+    d.flop("b[0]", clk, Some(both));
+    let r = go(d.ir, 3, 1000, equal_move(both, e));
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert_eq!(
+        msg,
+        format!(
+            "pass clock_gate: relation {} == {} in module top does not hold: a counterexample over 2 free signals",
+            both.node(),
+            e.node()
+        )
+    );
+}
+
+/// The edit of an S2 move by hand: flop `b[0]` (enable `en0`) behind the gate of `e`, keeping
+/// its own enable, with the relation `en0 -> e`.
+fn implied_move(en0: Lit, e: Lit) -> Edit {
+    Box::new(move |s, rec| {
+        let b0 = seq_by_name(&s.ir, top(), "b[0]");
+        let g0 = out(&gates(&s.ir, top())[0].1);
+        s.ir.set_dff_controls(&[(b0, g0, Some(en0))]).unwrap();
+        let mut r = rec.lock().unwrap();
+        let i = u32::try_from(r.relations.len()).unwrap();
+        r.relations.push(Relation {
+            m: top(),
+            kind: RelKind::Implies,
+            a: en0,
+            b: e,
+        });
+        r.ops.push(GateOp::Move {
+            seq: b0,
+            gate: 0,
+            keep_en: true,
+            why: Why::Implied(i),
+        });
+    })
+}
+
+#[test]
+fn a_recorded_implication_that_does_not_hold_fails() {
+    let mut d = fx();
+    let (clk, e, m) = (d.clk, d.e, d.m);
+    let s = d.ir.add_input(m, "s", 0).unwrap();
+    d.bus("a", 4, clk, Some(e));
+    d.flop("b[0]", clk, Some(s));
+    let r = go(d.ir, 3, 1000, implied_move(s, e));
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert_eq!(
+        msg,
+        format!(
+            "pass clock_gate: relation {} -> {} in module top does not hold: a counterexample over 2 free signals",
+            s.node(),
+            e.node()
+        )
+    );
+}
+
+#[test]
+fn a_recorded_implication_that_holds_passes() {
+    let mut d = fx();
+    let (clk, e, m) = (d.clk, d.e, d.m);
+    let s = d.ir.add_input(m, "s", 0).unwrap();
+    let both = d.ir.and(m, e, s, None).unwrap();
+    d.bus("a", 4, clk, Some(e));
+    d.flop("b[0]", clk, Some(both));
+    let r = go(d.ir, 3, 1000, implied_move(both, e));
+    r.result.as_ref().unwrap();
+    assert_eq!(r.check.undecided(), 0);
+    let b0 = by_name(&r.after.ir, top(), "b[0]");
+    assert_eq!(b0.en, Some(both));
+}
+
+/// The low `n` bits of `x * y` as shifted rows added one after the other.
+fn product(ir: &mut BitIr, m: BModuleId, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
+    let n = x.len();
+    let mut acc = vec![Lit::FALSE; n];
+    for (j, &yj) in y.iter().enumerate() {
+        let mut carry = Lit::FALSE;
+        for i in j..n {
+            let bit = ir.and(m, x[i - j], yj, None).unwrap();
+            let p = ir.xor(m, acc[i], bit, None).unwrap();
+            let sum = ir.xor(m, p, carry, None).unwrap();
+            let g = ir.and(m, acc[i], bit, None).unwrap();
+            let t = ir.and(m, carry, p, None).unwrap();
+            carry = ir.and(m, g.not(), t.not(), None).unwrap().not();
+            acc[i] = sum;
+        }
+    }
+    acc
+}
+
+/// `en` and `en & (a * b == b * a)`: the second implies the first, and the converse holds only
+/// because multiplication commutes.
+fn product_enable(d: &mut Fx, n: u32) -> (Lit, Lit) {
+    let m = d.m;
+    let a: Vec<Lit> = (0..n)
+        .map(|i| d.ir.add_input(m, "pa", i).unwrap())
+        .collect();
+    let b: Vec<Lit> = (0..n)
+        .map(|i| d.ir.add_input(m, "pb", i).unwrap())
+        .collect();
+    let en = d.ir.add_input(m, "en", 0).unwrap();
+    let p = product(&mut d.ir, m, &a, &b);
+    let q = product(&mut d.ir, m, &b, &a);
+    let mut eq = Lit::TRUE;
+    for (x, y) in p.into_iter().zip(q) {
+        let same = d.ir.xor(m, x, y, None).unwrap().not();
+        eq = d.ir.and(m, eq, same, None).unwrap();
+    }
+    let e2 = d.ir.and(m, en, eq, None).unwrap();
+    (en, e2)
+}
+
+fn open_run(conflicts: u64) -> Run {
+    open_run_n(6, conflicts)
+}
+
+fn open_run_n(n: u32, conflicts: u64) -> Run {
+    let mut d = fx();
+    let (clk, m) = (d.clk, d.m);
+    let _ = m;
+    let (e1, e2) = product_enable(&mut d, n);
+    d.bus("g", 3, clk, Some(e2));
+    d.flop("c[0]", clk, Some(e1));
+    go(
+        d.ir,
+        3,
+        conflicts,
+        Box::new(move |s, rec| {
+            let c0 = seq_by_name(&s.ir, top(), "c[0]");
+            let g0 = out(&gates(&s.ir, top())[0].1);
+            s.ir.set_dff_controls(&[(c0, g0, Some(e1))]).unwrap();
+            let mut r = rec.lock().unwrap();
+            r.relations.push(Relation {
+                m: top(),
+                kind: RelKind::Implies,
+                a: e1,
+                b: e2,
+            });
+            r.ops.push(GateOp::Move {
+                seq: c0,
+                gate: 0,
+                keep_en: true,
+                why: Why::Implied(0),
+            });
+        }),
+    )
+}
+
+#[test]
+fn an_implication_the_reproof_does_not_decide_is_a_warning_and_a_count() {
+    let r = open_run(1);
+    r.result.as_ref().unwrap();
+    assert_eq!(r.check.undecided(), 1);
+    let notes = r.check.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code().as_str(), "SYN1212");
+    assert!(
+        notes[0].message.starts_with(
+            "module top: 1 relations the pass applied were not proved again within 1 conflicts ("
+        ),
+        "{}",
+        notes[0].message
+    );
+    let r = open_run(200_000);
+    r.result.as_ref().unwrap();
+    assert_eq!(r.check.undecided(), 0);
+    assert_eq!(r.check.notes().len(), 0);
+}

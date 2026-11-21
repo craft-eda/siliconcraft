@@ -114,10 +114,6 @@ pub struct Relation {
 /// # Errors
 /// The errors of the Bit IR edits, and `SYN1216` for an op that names a gate or an OR that the
 /// record does not make.
-#[allow(
-    dead_code,
-    reason = "the refinement of the pass applies the whole record"
-)]
 pub(crate) fn apply_record(ir: &mut BitIr, record: &GateRecord) -> Result<(), Diagnostic> {
     apply_takes(ir, &record.takes)?;
     apply_ops(ir, &record.ops)

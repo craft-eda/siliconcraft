@@ -407,6 +407,10 @@ pub const SYN1208: Code = Code::note("SYN1208");
 pub const SYN1209: Code = Code::note("SYN1209");
 /// The libraries have no usable clock-gate cell.
 pub const SYN1210: Code = Code::note("SYN1210");
+/// The result of the clock gate pass does not refine its input.
+pub const SYN1211: Code = Code::error("SYN1211");
+/// Relations the clock gate pass applied were not proved again within the budget.
+pub const SYN1212: Code = Code::warning("SYN1212");
 /// A clock gate record names a gate or an OR that it does not make.
 pub const SYN1216: Code = Code::error("SYN1216");
 
@@ -1369,6 +1373,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1210,
         summary: "the libraries have no usable clock-gate cell",
         explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gate` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run that has at least one register bit. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1211,
+        summary: "the clock gate result does not refine its input",
+        explanation: "The self-check of `synth.clock_gate` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, the gate has a test enable, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, or the pass changed the Bit IR and recorded nothing. The message names the first reason and the register or relation. The pass is a bug. The IR is as it was before the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1212,
+        summary: "relations the clock gate pass applied were not proved again",
+        explanation: "The self-check of `synth.clock_gate` proves again each equality or implication the pass applied, on the input, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
     },
     CodeInfo {
         code: SYN1216,

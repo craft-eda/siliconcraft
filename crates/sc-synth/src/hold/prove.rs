@@ -232,7 +232,7 @@ fn reg_name(ir: &BitIr, n: NodeId) -> String {
         .map_or_else(|| n.to_string(), |s| ir.str(ir.seq_name(s)).to_owned())
 }
 
-fn konst(v: bool) -> Lit {
+pub(crate) fn konst(v: bool) -> Lit {
     if v { Lit::TRUE } else { Lit::FALSE }
 }
 
@@ -940,19 +940,19 @@ fn dropped_module(d: Dropped) -> BModuleId {
 }
 
 /// The copy of cones of one module into a scratch Bit IR.
-struct Cone<'a> {
+pub(crate) struct Cone<'a> {
     src: &'a BitIr,
     sub: &'a BTreeMap<NodeId, bool>,
-    out: BitIr,
-    m: BModuleId,
+    pub(crate) out: BitIr,
+    pub(crate) m: BModuleId,
     map: BTreeMap<NodeId, Lit>,
-    leaves: u32,
+    pub(crate) leaves: u32,
     /// The substituted nodes that the copy read.
     used: Vec<NodeId>,
 }
 
 impl<'a> Cone<'a> {
-    fn new(src: &'a BitIr, sub: &'a BTreeMap<NodeId, bool>) -> Cone<'a> {
+    pub(crate) fn new(src: &'a BitIr, sub: &'a BTreeMap<NodeId, bool>) -> Cone<'a> {
         let mut out = BitIr::new();
         let m = out.add_module("q");
         let mut map = BTreeMap::new();
@@ -971,7 +971,7 @@ impl<'a> Cone<'a> {
     /// The scratch literal of `l`: the cone of its node is copied first, in post order with an
     /// explicit stack, so a gate is copied after both its fanins whatever their node IDs. A
     /// fanin that is not copied (a loop) is an error, never a constant.
-    fn lit(&mut self, l: Lit) -> Result<Lit, Diagnostic> {
+    pub(crate) fn lit(&mut self, l: Lit) -> Result<Lit, Diagnostic> {
         let mut open: BTreeSet<NodeId> = BTreeSet::new();
         let mut stack = vec![(l.node(), false)];
         while let Some((n, done)) = stack.pop() {

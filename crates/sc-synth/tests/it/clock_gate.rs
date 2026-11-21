@@ -9,14 +9,27 @@
 use std::sync::{Arc, OnceLock};
 
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SeqId, SeqInfo, SetReset};
+use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_sat::Budget;
 use sc_synth::runner::{Pass, Subject};
 use sc_synth::{BitSubject, ClockGateOpts, ClockGatePass, DontUse, GateClass, MatchLib};
 
 use super::common::fixture::{cell, libs, match_lib, pin_index};
 
-fn env() -> Env {
+pub(crate) fn reproof(conflicts: u64) -> CheckOpts {
+    CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(conflicts),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 7,
+    }
+}
+
+pub(crate) fn env() -> Env {
     Env::default()
 }
 
@@ -28,7 +41,7 @@ fn no_gate_lib() -> &'static MatchLib {
     })
 }
 
-fn subject(ir: BitIr) -> BitSubject {
+pub(crate) fn subject(ir: BitIr) -> BitSubject {
     BitSubject {
         ir,
         regions: DpRegionTable::default(),
@@ -44,7 +57,13 @@ fn run_with(
     min_width: u32,
 ) -> (BitSubject, ClockGatePass<'static>) {
     let mut s = subject(ir);
-    let mut pass = ClockGatePass::new(lib, ClockGateOpts { min_width });
+    let mut pass = ClockGatePass::new(
+        lib,
+        ClockGateOpts {
+            min_width,
+            reproof: reproof(1000),
+        },
+    );
     pass.run(&mut s, &mut env()).unwrap();
     let verified = s.verify();
     assert!(verified.is_empty(), "{verified:#?}");
@@ -56,18 +75,18 @@ fn run(ir: BitIr, min_width: u32) -> (BitSubject, ClockGatePass<'static>) {
 }
 
 /// A design with the module `top` and its inputs.
-struct Fx {
-    ir: BitIr,
-    m: BModuleId,
-    clk: Lit,
-    clk2: Lit,
-    e: Lit,
-    f: Lit,
-    r: Lit,
-    x: Lit,
+pub(crate) struct Fx {
+    pub(crate) ir: BitIr,
+    pub(crate) m: BModuleId,
+    pub(crate) clk: Lit,
+    pub(crate) clk2: Lit,
+    pub(crate) e: Lit,
+    pub(crate) f: Lit,
+    pub(crate) r: Lit,
+    pub(crate) x: Lit,
 }
 
-fn fx() -> Fx {
+pub(crate) fn fx() -> Fx {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let mut input = |n: &str| ir.add_input(m, n, 0).unwrap();
@@ -92,7 +111,7 @@ fn fx() -> Fx {
 }
 
 impl Fx {
-    fn flop(&mut self, name: &str, clk: Lit, en: Option<Lit>) -> SeqId {
+    pub(crate) fn flop(&mut self, name: &str, clk: Lit, en: Option<Lit>) -> SeqId {
         self.flop_with(name, clk, en, None)
     }
 
@@ -114,14 +133,22 @@ impl Fx {
     }
 
     /// `n` flops `<base>[0]` .. `<base>[n-1]` on `clk` with enable `en`.
-    fn bus(&mut self, base: &str, n: u32, clk: Lit, en: Option<Lit>) {
+    pub(crate) fn bus(&mut self, base: &str, n: u32, clk: Lit, en: Option<Lit>) {
         for i in 0..n {
             self.flop(&format!("{base}[{i}]"), clk, en);
         }
     }
 }
 
-fn by_name(ir: &BitIr, m: BModuleId, name: &str) -> SeqInfo {
+pub(crate) fn seq_by_name(ir: &BitIr, m: BModuleId, name: &str) -> SeqId {
+    ir.nodes_of(m)
+        .into_iter()
+        .filter_map(|n| ir.seq_of(n))
+        .find(|&s| ir.str(ir.seq_name(s)) == name)
+        .unwrap_or_else(|| panic!("no element {name}"))
+}
+
+pub(crate) fn by_name(ir: &BitIr, m: BModuleId, name: &str) -> SeqInfo {
     let found = ir
         .nodes_of(m)
         .into_iter()
@@ -131,7 +158,7 @@ fn by_name(ir: &BitIr, m: BModuleId, name: &str) -> SeqInfo {
 }
 
 /// The clock gates of module `m`: name and info, in node order.
-fn gates(ir: &BitIr, m: BModuleId) -> Vec<(String, SeqInfo)> {
+pub(crate) fn gates(ir: &BitIr, m: BModuleId) -> Vec<(String, SeqInfo)> {
     ir.nodes_of(m)
         .into_iter()
         .filter(|&n| ir.node_kind(n) == NodeKind::ClockGate)
@@ -140,7 +167,7 @@ fn gates(ir: &BitIr, m: BModuleId) -> Vec<(String, SeqInfo)> {
         .collect()
 }
 
-fn out(info: &SeqInfo) -> Lit {
+pub(crate) fn out(info: &SeqInfo) -> Lit {
     Lit::new(info.node, false)
 }
 
