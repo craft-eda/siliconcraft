@@ -2023,10 +2023,11 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
 
 /// The instance path `path` with dots, when its last name has the form `<register>_reg`
 /// followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an escaped `\x_reg`, see
-/// `sc_core::reg_name::is_instance`); `None` for any other name.
+/// `sc_core::reg_name::is_flop_path`, which reads the scopes of generate blocks before it:
+/// `g_rf_flops[10].rf_reg_q_reg[0]`); `None` for any other name.
 fn reg_instance_name(path: &HierPath) -> Option<String> {
     let last = path.segments().last()?;
-    sc_core::reg_name::is_instance(last).then(|| path.display())
+    sc_core::reg_name::is_flop_path(last).then(|| path.display())
 }
 
 fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {
@@ -2698,6 +2699,10 @@ mod name_tests {
         assert_eq!(n("m_reg[2][7]/"), Some("m_reg[2][7]".to_owned()));
         assert_eq!(n("st_reg/"), Some("st_reg".to_owned()));
         assert_eq!(n("u/\\x_reg/"), Some("u.\\x_reg".to_owned()));
+        assert_eq!(
+            n("u/gen.rf_i/g_rf_flops[10].rf_reg_q_reg[0]/"),
+            Some("u.gen.rf_i.g_rf_flops[10].rf_reg_q_reg[0]".to_owned())
+        );
         for other in [
             "f0/",
             "a/_reg/",
@@ -2706,6 +2711,8 @@ mod name_tests {
             "q_reg[]/",
             "q_reg[1]x/",
             "reg/",
+            "g[1].f0/",
+            "g[1].c/",
         ] {
             assert_eq!(n(other), None, "{other}");
         }
