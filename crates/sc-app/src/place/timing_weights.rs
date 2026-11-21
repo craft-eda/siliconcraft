@@ -19,8 +19,8 @@ use sc_core::geom::{Dbu, Point};
 use sc_db::Snapshot;
 use sc_kernel::{Job, round_dbu};
 use sc_place::codes::{
-    TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT, TIMING_NO_NEGATIVE_SLACK,
-    TIMING_OVERFLOW_NOT_REACHED, TIMING_WIRE_OVERRIDDEN,
+    TIMING_NEVER_RAN, TIMING_NO_ENDPOINT, TIMING_NO_NEGATIVE_SLACK, TIMING_OVERFLOW_NOT_REACHED,
+    TIMING_PORTS_UNPLACED, TIMING_UNCONSTRAINED, TIMING_WIRE_OVERRIDDEN,
 };
 use sc_place::knobs::PlaceTimingKnobs;
 use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality};
@@ -83,18 +83,33 @@ impl TimingSource for PlacedSource {
     }
 }
 
-/// `PLC0801` unless the design has constraints.
-pub(crate) fn require_constraints(snap: &Snapshot) -> Result<(), Diagnostic> {
+/// The note `PLC0808` when the model left out connected ports for want of a placed I/O pin
+/// (`notes` are the notes of `PlaceModel::build`): global placement then runs without timing
+/// weights. `None` when every connected port has its pin.
+pub(crate) fn ports_unplaced(notes: &[Diagnostic]) -> Option<Diagnostic> {
+    let n = notes.iter().find(|n| n.code().as_str() == "PLC0006")?;
+    Some(Diagnostic::new(
+        TIMING_PORTS_UNPLACED,
+        format!(
+            "`place.timing.enabled` is on and {}: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false",
+            n.message
+        ),
+    ))
+}
+
+/// The note `PLC0807` when the design has no constraints: global placement then runs without
+/// timing weights. `None` when the design has constraints.
+pub(crate) fn unconstrained(snap: &Snapshot) -> Option<Diagnostic> {
     if sc_db::scenarios::timed_constraints(&snap.design)
         .cmds
         .is_empty()
     {
-        Err(Diagnostic::new(
-            TIMING_NO_CONSTRAINTS,
-            "`place.timing.enabled` is set and the design has no constraints: read an SDC file with io.read_sdc before place.global",
+        Some(Diagnostic::new(
+            TIMING_UNCONSTRAINED,
+            "`place.timing.enabled` is on and the design has no constraints: placed without timing weights; read an SDC file with io.read_sdc before place.global to weight the nets, or set place.timing.enabled to false",
         ))
     } else {
-        Ok(())
+        None
     }
 }
 

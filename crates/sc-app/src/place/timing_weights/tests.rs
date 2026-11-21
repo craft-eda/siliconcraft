@@ -23,7 +23,7 @@ use sc_timing::source::{SrcPin, TimingSource as _};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
-use super::{TimerWeigher, UpdateStat, require_constraints};
+use super::{TimerWeigher, UpdateStat, unconstrained};
 use crate::{BuildId, Registry};
 
 #[path = "../../../tests/it/common/generated.rs"]
@@ -52,6 +52,10 @@ fn new_ctx() -> Ctx {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    // Each test turns timing-driven placement on itself, which is the default.
+    ctx.env
+        .knobs
+        .insert("place.timing.enabled".to_owned(), KnobValue::Bool(false));
     ctx.env.step = "global".into();
     ctx
 }
@@ -260,7 +264,7 @@ fn weigher_schedule_hand_values() {
             d.enabled,
             d.weight_max
         ),
-        (1, 0.5, 15, 0.5, false, 3.0)
+        (1, 0.5, 15, 0.5, true, 3.0)
     );
     let any = |_: usize| 0.9;
     // The iteration form alone (`start_overflow` 1 accepts every overflow).
@@ -318,22 +322,50 @@ fn start_overflow_out_of_range_is_api0004() {
 }
 
 #[test]
-fn missing_constraints_is_plc0801() {
+fn missing_constraints_is_the_note_plc0807_and_an_untimed_run() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    let mut ctx = session(&reg, dir.path(), None);
-    timing_on(&mut ctx, 1, 1);
-    let before = ctx.db.snapshot();
-    let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC0801", "{e:?}");
-    assert!(e.message.contains("has no constraints"), "{}", e.message);
-    assert!(e.message.contains("io.read_sdc"), "{}", e.message);
-    let after = ctx.db.snapshot();
-    assert_eq!(before.epoch, after.epoch);
-    assert!(require_constraints(&after).is_err());
-    // With the knob off the same design places.
-    knob(&mut ctx, "place.timing.enabled", KnobValue::Bool(false));
-    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    // Timing on with no constraints in the design.
+    let mut on = session(&reg, dir.path(), None);
+    timing_on(&mut on, 1, 1);
+    let a = run(&reg, "place.global", &mut on, json!({"init": "center"})).unwrap();
+    let (diags, met) = events(&mut on);
+    let notes: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0807")
+        .collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert!(
+        notes[0].message.contains("has no constraints"),
+        "{}",
+        notes[0].message
+    );
+    assert!(
+        notes[0].message.contains("io.read_sdc"),
+        "{}",
+        notes[0].message
+    );
+    // No timer ran: no timing metric and none of the other timing codes.
+    assert!(met.iter().all(|m| !m.name.starts_with("place.timing")));
+    assert!(
+        diags
+            .iter()
+            .all(|d| !d.code().as_str().starts_with("PLC080") || d.code().as_str() == "PLC0807"),
+        "{diags:?}"
+    );
+    assert!(unconstrained(&on.db.snapshot()).is_some());
+    // The same design with the knob off places the same and gives no note.
+    let mut off = session(&reg, dir.path(), None);
+    knob(&mut off, "place.timing.enabled", KnobValue::Bool(false));
+    let b = run(&reg, "place.global", &mut off, json!({"init": "center"})).unwrap();
+    let (diags_off, _) = events(&mut off);
+    assert!(diags_off.iter().all(|d| d.code().as_str() != "PLC0807"));
+    assert_eq!(a["iters"], b["iters"]);
+    assert_eq!(
+        a["hpwl_dbu"].as_f64().unwrap().to_bits(),
+        b["hpwl_dbu"].as_f64().unwrap().to_bits()
+    );
+    assert_eq!(positions(&on), positions(&off));
 }
 
 /// Places `small.v` (no timing), then the weights of one timing update on that placement.
@@ -541,26 +573,61 @@ fn enabled_with_no_violations_matches_off() {
 }
 
 #[test]
-fn ports_without_an_io_pin_are_tim0401() {
-    // The timer needs a place for every pin; a port with no I/O pin has none, so timing waits
-    // for the pin steps (`floorplan.place_pins`).
+fn ports_without_an_io_pin_place_untimed_with_plc0808() {
+    // The timer needs a place for every pin; a port with no I/O pin has none, so the run is
+    // untimed (as with the knob off) until the pin steps (`floorplan.place_pins`) have run.
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
-    let mut ctx = session(&reg, dir.path(), Some(&text));
+    let mut on = session(&reg, dir.path(), Some(&text));
     run(
         &reg,
         "floorplan.remove_pins",
-        &mut ctx,
+        &mut on,
         json!({"status": "all"}),
     )
     .unwrap();
-    timing_on(&mut ctx, 1, 5);
-    let before = ctx.db.snapshot();
-    let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
-    assert_eq!(e.code().as_str(), "TIM0401");
-    assert!(e.message.contains("has no location"), "{}", e.message);
-    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+    let mut off = session(&reg, dir.path(), Some(&text));
+    run(
+        &reg,
+        "floorplan.remove_pins",
+        &mut off,
+        json!({"status": "all"}),
+    )
+    .unwrap();
+    timing_on(&mut on, 1, 5);
+    let a = run(&reg, "place.global", &mut on, json!({"init": "center"})).unwrap();
+    let (diags, met) = events(&mut on);
+    let notes: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0808")
+        .collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert!(
+        notes[0]
+            .message
+            .contains("connected ports have no placed I/O pin"),
+        "{}",
+        notes[0].message
+    );
+    // No timer ran: no timing metric, no error, and none of the other timing codes.
+    assert!(met.iter().all(|m| !m.name.starts_with("place.timing")));
+    assert!(
+        diags
+            .iter()
+            .all(|d| !d.code().as_str().starts_with("PLC080") || d.code().as_str() == "PLC0808"),
+        "{diags:?}"
+    );
+    // The same design with the knob off places the same and gives no note.
+    knob(&mut off, "place.timing.enabled", KnobValue::Bool(false));
+    let b = run(&reg, "place.global", &mut off, json!({"init": "center"})).unwrap();
+    let (diags_off, _) = events(&mut off);
+    assert!(diags_off.iter().all(|d| d.code().as_str() != "PLC0808"));
+    assert_eq!(a["iters"], b["iters"]);
+    assert_eq!(
+        a["hpwl_dbu"].as_f64().unwrap().to_bits(),
+        b["hpwl_dbu"].as_f64().unwrap().to_bits()
+    );
 }
 
 #[test]

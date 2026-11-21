@@ -111,6 +111,9 @@ pub(crate) fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // Timing-driven placement is on by default. Tests that read constraints and place expect the
+    // unweighted placement.
+    knobs.insert("place.timing.enabled".to_owned(), KnobValue::Bool(false));
     c.env.knobs = knobs;
     if let Some(r) = rig {
         c.env.workers = Some(Arc::new(r.workers.clone()));

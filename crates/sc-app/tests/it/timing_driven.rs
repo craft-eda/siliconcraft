@@ -57,6 +57,11 @@ pub(crate) fn new_ctx() -> Ctx {
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    // Timing-driven placement is on by default. These sessions place for tests that expect the
+    // unweighted placement (some read constraints), and those of timing turn it on themselves.
+    ctx.env
+        .knobs
+        .insert("place.timing.enabled".to_owned(), KnobValue::Bool(false));
     ctx.env.step = "step".into();
     ctx
 }

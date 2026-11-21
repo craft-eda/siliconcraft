@@ -113,9 +113,9 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `opt.remap_timing`.
     pub struct OptRemapTimingKnobs in "opt.remap_timing" {
-        /// Whether the command remaps. Off (the default): the command changes nothing and says
+        /// Whether the command remaps. On by default. Off: the command changes nothing and says
         /// so in its output.
-        enabled: bool = false, any, proposed, experimental, semantic;
+        enabled: bool = true, any, proposed, experimental, semantic;
         /// The most rounds: a cost cap, not a target. A round that does not improve the worst
         /// slack is undone and ends the loop earlier (`OPT0080`); `OPT0082` says the cap ended
         /// rounds that still gained.

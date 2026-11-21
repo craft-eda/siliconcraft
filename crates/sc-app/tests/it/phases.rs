@@ -449,6 +449,11 @@ impl Pnr {
         for d in reg.knobs() {
             ctx.env.knobs.insert(d.name.clone(), d.default.clone());
         }
+        // The phases of `place.global` below are those without the timer, which is on by default.
+        ctx.env.knobs.insert(
+            "place.timing.enabled".to_owned(),
+            sc_api::knob::KnobValue::Bool(false),
+        );
         let dir = tempfile::tempdir().unwrap();
         let (v, c) = (dir.path().join("d.v"), dir.path().join("d.sdc"));
         std::fs::write(&v, crate::timing_driven::generated::verilog(1500, 742)).unwrap();

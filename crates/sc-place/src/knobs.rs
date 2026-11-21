@@ -868,8 +868,9 @@ sc_api::knobs! {
     /// decay come from DREAMPlace 4.0; whether the weights are on is ours.
     pub struct PlaceTimingKnobs in "place.timing" {
         /// Whether `place.global` weights nets by timing criticality. Needs constraints
-        /// (`PLC0801`). Off by default.
-        enabled: bool = false, any, proposed, experimental, semantic;
+        /// (`PLC0807` is the note without them: the run is untimed). Needs a placed I/O pin for every
+        /// connected port (`PLC0808` is the note without them: the run is untimed). On by default.
+        enabled: bool = true, any, proposed, experimental, semantic;
         /// The first iteration of global placement at which timing may be evaluated, counted
         /// from 1; the first update is at the first iteration from here on that starts at an
         /// overflow of at most `start_overflow`. The papers start at iteration 500 of

@@ -1653,7 +1653,7 @@ fn opened(events: &[StreamEvent], step: &str) -> Vec<String> {
 
 #[test]
 fn the_timer_phase_opens_only_with_timing_driven_placement() {
-    let (_, plain, _) = standard::run();
+    let (_, plain, _) = standard::run_with("\"place.timing.enabled\" = false\n");
     assert_eq!(
         opened(&plain, "global"),
         ["model", "density", "global", "commit"]

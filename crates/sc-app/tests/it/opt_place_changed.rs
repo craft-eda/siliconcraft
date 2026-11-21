@@ -43,7 +43,7 @@ fn start(utilisation: f64, tree: bool) -> (Arc<sc_app::Registry>, Ctx) {
         dir.path(),
         &generated::verilog(1500, 742),
         &generated::sdc(2000),
-        CELLS,
+        &format!("{CELLS}\"place.timing.enabled\" = false\n"),
         &tail,
         utilisation,
     );

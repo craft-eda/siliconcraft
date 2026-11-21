@@ -2,7 +2,7 @@
 //! `PLC020x` wirelength model, `PLC030x` spectral transforms, `PLC031x` density model,
 //! `PLC040x` global placement solver, `PLC050x` mixed size, `PLC06xx` legalisation, `PLC070x`
 //! detailed placement (swap and re-ordering), `PLC075x` matching, `PLC080x` timing-driven
-//! weights, `PLC090x` wire demand, `PLC10xx` row filling (`finish.fillers`). `PLC0404`, `PLC0901` to `PLC0903` and `PLC1002` are retired and never
+//! weights, `PLC090x` wire demand, `PLC10xx` row filling (`finish.fillers`). `PLC0404`, `PLC0801`, `PLC0901` to `PLC0903` and `PLC1002` are retired and never
 //! reused.
 
 use sc_api::diag::{Code, CodeInfo};
@@ -151,8 +151,6 @@ pub const MACROS_OVERLAP: Code = Code::error("PLC0502");
 pub const MACRO_OFF_ROWS: Code = Code::error("PLC0503");
 /// The second global placement stopped at its iteration limit above its target overflow.
 pub const CGP_MAX_ITERS: Code = Code::warning("PLC0504");
-/// Timing-driven placement was asked for and the design has no constraints.
-pub const TIMING_NO_CONSTRAINTS: Code = Code::error("PLC0801");
 /// Timing-driven placement found no constrained endpoint: the weights stay 1.
 pub const TIMING_NO_ENDPOINT: Code = Code::warning("PLC0802");
 /// Global placement ended before the first timing update.
@@ -164,6 +162,10 @@ pub const TIMING_WIRE_OVERRIDDEN: Code = Code::note("PLC0804");
 pub const TIMING_OVERFLOW_NOT_REACHED: Code = Code::warning("PLC0805");
 /// Every timing update of global placement saw a non-negative worst slack, so no net was weighted.
 pub const TIMING_NO_NEGATIVE_SLACK: Code = Code::warning("PLC0806");
+/// Timing-driven placement is on and the design has no timing constraints: placed without weights.
+pub const TIMING_UNCONSTRAINED: Code = Code::note("PLC0807");
+/// Timing-driven placement is on and connected ports have no placed I/O pin: placed without weights.
+pub const TIMING_PORTS_UNPLACED: Code = Code::note("PLC0808");
 /// A net has a pin outside the tile grid.
 pub const PIN_OUTSIDE_TILES: Code = Code::error("PLC0904");
 /// The wire demand does not fit its fixed-point range.
@@ -582,11 +584,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In mixed-size placement, the global placement of the standard cells after macro legalisation (cGP) ran `place.global.max_iters` iterations and the density overflow is still above `place.global.cgp_overflow_stop`. The positions of the last iteration are committed; legalisation moves cells further. The message gives the iteration count, the final overflow and the target. Severity: warning.",
     },
     CodeInfo {
-        code: TIMING_NO_CONSTRAINTS,
-        summary: "timing-driven placement needs constraints",
-        explanation: "`place.timing.enabled` is set and the design has no constraints, so there are no slacks to weight nets by. Nothing is placed. Read an SDC file with `io.read_sdc` before `place.global`, or switch `place.timing.enabled` off. Severity: error.",
-    },
-    CodeInfo {
         code: TIMING_NO_ENDPOINT,
         summary: "timing-driven placement found no constrained endpoint",
         explanation: "`place.timing.enabled` is set and the constraints leave no endpoint with a check and a launch, so the timer has no slack. Every net weight stays 1 and the run equals one with the knob off. The message gives the number of endpoints the timer found. Severity: warning.",
@@ -610,6 +607,16 @@ pub const CODES: &[CodeInfo] = &[
         code: TIMING_NO_NEGATIVE_SLACK,
         summary: "timing-driven placement saw no negative slack",
         explanation: "`place.timing.enabled` is set and every timing update of global placement found a worst setup slack of zero or more, so no net was weighted and the run equals one with the knob off. Either the design meets timing at that placement, or the timer sees shorter delays than the steps that judge the placement: it times with the `timing` and `wire` knobs of the step (the Steiner wire model whatever `timing.wire` says), so a step without the wire resistance and capacitance of the kit times the nets with other wires. The message gives the number of updates and the lowest worst slack. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIMING_UNCONSTRAINED,
+        summary: "timing-driven placement is on but the design has no timing constraints",
+        explanation: "`place.timing.enabled` is on (the default) and the design has no constraints, so there are no slacks to weight nets by. `place.global` places without timing weights, as with the knob off. Read an SDC file with `io.read_sdc` before `place.global` to weight the nets, or switch `place.timing.enabled` off to silence this. Severity: note.",
+    },
+    CodeInfo {
+        code: TIMING_PORTS_UNPLACED,
+        summary: "timing-driven placement is on but connected ports have no placed I/O pin",
+        explanation: "`place.timing.enabled` is on (the default) and some connected ports have no placed I/O pin (`PLC0006`), so the timer has no place for the pins of those ports and no slacks to weight nets by. `place.global` places without timing weights, as with the knob off. Place the I/O pins (`floorplan.place_pins`, or read a placed DEF) before `place.global` to weight the nets, or switch `place.timing.enabled` off to silence this. Severity: note.",
     },
     CodeInfo {
         code: PIN_OUTSIDE_TILES,
