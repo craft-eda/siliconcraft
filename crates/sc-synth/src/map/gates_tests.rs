@@ -6,7 +6,9 @@
     reason = "tests; short names for the signals of a small circuit"
 )]
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind};
+use std::collections::BTreeMap;
+
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
 
 use super::read_gates_as_enables;
 
@@ -73,7 +75,7 @@ fn a_gated_flop_gets_the_root_clock_and_the_gate_enable_and_the_gate_is_removed(
     let mut f = fx();
     let (g, q) = f.gate(f.clk, f.en, "cg");
     let r = f.flop(g, None, "r");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     assert_eq!(f.info(r), (Some(f.clk), Some(f.en)));
     assert!(!f.alive(g) && !f.alive(q));
 }
@@ -85,7 +87,7 @@ fn the_own_enable_joins_the_gate_enable_and_one_and_serves_every_flop() {
     let a = f.flop(g, Some(f.own), "a");
     let b = f.flop(g, Some(f.own), "b");
     let c = f.flop(g, None, "c");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 3);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 3);
     let (ca, ea) = f.info(a);
     let (cb, eb) = f.info(b);
     assert_eq!(ca, Some(f.clk));
@@ -102,7 +104,7 @@ fn a_chain_ands_the_enables_and_removes_every_gate() {
     let (g0, q0) = f.gate(f.clk, f.en, "cg0");
     let (g1, q1) = f.gate(g0, f.own, "cg1");
     let r = f.flop(g1, Some(f.d), "r");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     let (c, e) = f.info(r);
     assert_eq!(c, Some(f.clk));
     // (en & own) & d
@@ -125,7 +127,7 @@ fn a_gate_enable_that_reads_its_own_gated_clock_is_not_rewritten() {
     f.ir.set_seq_data(f.ir.seq_of(q.node()).unwrap(), or)
         .unwrap();
     let r = f.flop(g, None, "r");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 0);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 0);
     assert_eq!(f.info(r), (Some(g), None));
     assert!(f.alive(g) && f.alive(q));
 }
@@ -136,7 +138,7 @@ fn an_enable_that_reads_a_gated_clock_deeper_in_the_chain_is_not_rewritten() {
     let (g0, _) = f.gate(f.clk, f.en, "cg0");
     let (g1, _) = f.gate(g0, g0, "cg1");
     let r = f.flop(g1, None, "r");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 0);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 0);
     assert_eq!(f.info(r), (Some(g1), None));
 }
 
@@ -145,7 +147,7 @@ fn a_complemented_gated_clock_is_not_rewritten() {
     let mut f = fx();
     let (g, q) = f.gate(f.clk, f.en, "cg");
     let r = f.flop(g.not(), None, "r");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 0);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 0);
     assert_eq!(f.info(r), (Some(g.not()), None));
     assert!(f.alive(g) && f.alive(q));
 }
@@ -156,7 +158,7 @@ fn a_gate_that_a_complemented_flop_also_reads_stays_for_that_flop() {
     let (g, q) = f.gate(f.clk, f.en, "cg");
     let pos = f.flop(g, None, "pos");
     let neg = f.flop(g.not(), None, "neg");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     assert_eq!(f.info(pos), (Some(f.clk), Some(f.en)));
     assert_eq!(f.info(neg), (Some(g.not()), None));
     assert!(f.alive(g) && f.alive(q));
@@ -176,7 +178,7 @@ fn a_gated_clock_that_is_data_or_an_output_stays_with_its_latch() {
     };
     let (_, seen) = f.ir.dff(f.m, spec, "seen", None).unwrap();
     f.ir.add_output(f.m, "g", 0, g).unwrap();
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     assert_eq!(f.info(r), (Some(f.clk), Some(f.en)));
     assert_eq!(f.info(seen).0, Some(f.clk));
     assert!(f.alive(g) && f.alive(q));
@@ -189,7 +191,7 @@ fn a_gated_clock_on_a_latch_enable_stays_with_its_latch() {
     let r = f.flop(g, None, "r");
     let (_, l) = f.ir.latch(f.m, g, f.d, "other", None).unwrap();
     f.ir.add_output(f.m, "l", 0, l).unwrap();
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     assert_eq!(f.info(r), (Some(f.clk), Some(f.en)));
     assert!(f.alive(g) && f.alive(q));
 }
@@ -200,7 +202,7 @@ fn a_latch_that_something_else_reads_stays_when_its_gate_goes() {
     let (g, q) = f.gate(f.clk, f.en, "cg");
     let r = f.flop(g, None, "r");
     f.ir.add_output(f.m, "q", 0, q).unwrap();
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     assert_eq!(f.info(r), (Some(f.clk), Some(f.en)));
     assert!(!f.alive(g) && f.alive(q));
 }
@@ -216,14 +218,57 @@ fn a_latch_in_another_phase_is_no_gate() {
     let (_, q2) = f.ir.latch(f.m, f.clk.not(), f.en, "cg2", None).unwrap();
     let g2 = f.ir.and(f.m, f.clk, q2.not(), None).unwrap();
     let r2 = f.flop(g2, None, "r2");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 0);
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 0);
     assert_eq!(f.info(r), (Some(g), None));
     assert_eq!(f.info(r2), (Some(g2), None));
     assert_eq!(f.ir.node_kind(g.node()), NodeKind::And);
 }
 
+/// The value of `l` when each input and each flop output has the value in `vals` (by node).
+fn eval(ir: &BitIr, l: Lit, vals: &BTreeMap<u32, bool>) -> bool {
+    let n = l.node();
+    let v = match ir.node_kind(n) {
+        NodeKind::And => {
+            let [a, b] = ir.fanins(n);
+            eval(ir, a, vals) && eval(ir, b, vals)
+        }
+        NodeKind::Xor => {
+            let [a, b] = ir.fanins(n);
+            eval(ir, a, vals) ^ eval(ir, b, vals)
+        }
+        _ => vals[&n.raw()],
+    };
+    v ^ l.is_compl()
+}
+
 #[test]
-fn a_flop_with_a_synchronous_control_is_built_again_with_the_control_in_its_data() {
+fn a_complemented_inner_gate_in_a_chain_is_not_unwrapped() {
+    let mut f = fx();
+    let (g0, _) = f.gate(f.clk, f.en, "cg0");
+    // The next gate runs on the complement of the first gated clock (the falling edge).
+    let (g1, _) = f.gate(g0.not(), f.own, "cg1");
+    let r = f.flop(g1, None, "r");
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
+    assert_eq!(f.info(r), (Some(g0.not()), Some(f.own)));
+    assert!(f.alive(g0));
+}
+
+#[test]
+fn a_latch_that_is_transparent_while_the_clock_is_high_is_no_gate() {
+    let mut f = fx();
+    // `clk & latch(clk, en)`: it lets a change of `en` while `clk` is high through.
+    let (_, q) = f.ir.latch(f.m, f.clk, f.en, "cg", None).unwrap();
+    let g = f.ir.and(f.m, f.clk, q, None).unwrap();
+    let r = f.flop(g, None, "r");
+    let read = read_gates_as_enables(&mut f.ir).unwrap();
+    assert_eq!(read.moved, 0);
+    assert_eq!(read.notes("Bit IR").len(), 0);
+    assert_eq!(f.info(r), (Some(g), None));
+}
+
+/// A flop with the synchronous control `ctrl`, the own enable `own` and data `d` behind a gate
+/// of `en`; the new data function against `sync ? val : (own ? d : q)` on every input.
+fn sync_fold(kind: SetReset, ctrl: Lit) {
     let mut f = fx();
     let (g, q) = f.gate(f.clk, f.en, "cg");
     let spec = DffSpec {
@@ -231,19 +276,101 @@ fn a_flop_with_a_synchronous_control_is_built_again_with_the_control_in_its_data
         d: f.d,
         en: Some(f.own),
         async_ctrl: None,
-        sync_ctrl: Some((f.own.not(), sc_bit::SetReset::Set)),
+        sync_ctrl: Some((ctrl, kind)),
     };
-    let (_, r) = f.ir.dff(f.m, spec, "r", None).unwrap();
-    let out = f.ir.add_output(f.m, "r", 0, r);
-    out.unwrap();
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap(), 1);
-    assert!(!f.alive(g) && !f.alive(q) && !f.alive(r));
-    // The output reads the new flop: clock, the gate enable as its only enable, no control.
-    let new = f.ir.nodes_of(f.m).into_iter().find(|&n| {
-        f.ir.node_kind(n) == NodeKind::Dff
-            && f.ir.str(f.ir.seq_name(f.ir.seq_of(n).unwrap())) == "r"
-    });
-    let info = f.ir.seq_info(f.ir.seq_of(new.unwrap()).unwrap());
+    let (seq, rq) = f.ir.dff(f.m, spec, "r", None).unwrap();
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
+    let info = f.ir.seq_info(seq);
     assert_eq!((info.clk, info.en), (Some(f.clk), Some(f.en)));
-    assert!(info.sync_ctrl.is_none() && info.async_ctrl.is_none());
+    assert!(info.sync_ctrl.is_none());
+    assert!(!f.alive(g) && !f.alive(q));
+    let val = kind == SetReset::Set;
+    for bits in 0..16_u32 {
+        let vals: BTreeMap<u32, bool> = [f.d, f.own, f.en, rq]
+            .iter()
+            .enumerate()
+            .map(|(k, l)| (l.node().raw(), bits >> k & 1 == 1))
+            .collect();
+        let (d, own, qv) = (
+            vals[&f.d.node().raw()],
+            vals[&f.own.node().raw()],
+            vals[&rq.node().raw()],
+        );
+        let ctrl_on = eval(&f.ir, ctrl, &vals);
+        let want = if ctrl_on {
+            val
+        } else if own {
+            d
+        } else {
+            qv
+        };
+        assert_eq!(eval(&f.ir, info.data, &vals), want, "bits {bits:04b}");
+    }
+}
+
+#[test]
+fn a_synchronous_reset_is_folded_into_the_data_of_a_gated_flop() {
+    // The control is the own enable's partner `en` complemented or not: both polarities.
+    sync_fold(SetReset::Reset, fx().en);
+    sync_fold(SetReset::Reset, fx().en.not());
+}
+
+#[test]
+fn a_synchronous_set_is_folded_into_the_data_of_a_gated_flop() {
+    sync_fold(SetReset::Set, fx().en);
+    sync_fold(SetReset::Set, fx().en.not());
+}
+
+#[test]
+fn a_gate_enable_that_is_the_output_of_the_flop_it_gates_is_read() {
+    let mut f = fx();
+    let spec = DffSpec {
+        clk: f.clk,
+        d: f.d,
+        en: Some(f.own),
+        async_ctrl: Some((f.en, SetReset::Reset)),
+        sync_ctrl: Some((f.own, SetReset::Reset)),
+    };
+    let (seq, rq) = f.ir.dff(f.m, spec, "r", None).unwrap();
+    // The gate enable is the output of the flop (and the async control reads it too).
+    let (g, _) = f.gate(f.clk, rq, "cg");
+    f.ir.set_dff_controls(&[(seq, g, Some(f.own))]).unwrap();
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
+    let info = f.ir.seq_info(seq);
+    assert_eq!(info.clk, Some(f.clk));
+    assert!(info.sync_ctrl.is_none() && f.alive(rq));
+    assert!(!f.alive(g));
+}
+
+#[test]
+fn flops_that_stay_on_a_gated_clock_are_counted_by_reason_and_module() {
+    let mut f = fx();
+    let (g, _) = f.gate(f.clk, f.en, "cg");
+    f.flop(g.not(), None, "n0");
+    f.flop(g.not(), None, "n1");
+    let (g2, q2) = f.gate(f.clk, f.en, "cg2");
+    let or = f.ir.and(f.m, f.own.not(), g2.not(), None).unwrap().not();
+    f.ir.set_seq_data(f.ir.seq_of(q2.node()).unwrap(), or)
+        .unwrap();
+    f.flop(g2, None, "s0");
+    let read = read_gates_as_enables(&mut f.ir).unwrap();
+    assert_eq!(read.moved, 0);
+    let notes = read.notes("netlist");
+    let text: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|n| (n.code().as_str(), n.message.as_str()))
+        .collect();
+    assert_eq!(
+        text,
+        [
+            (
+                "SYN0423",
+                "module top: 2 flops of the netlist run on a gated clock that they read complemented, so their gate stays in the comparison and the clock is compared as it is; first n0"
+            ),
+            (
+                "SYN0432",
+                "module top: 1 flops of the netlist run on a gated clock whose gate enable reads a gated clock of its chain, so their gate stays in the comparison and the clock is compared as it is; first s0"
+            ),
+        ]
+    );
 }

@@ -255,7 +255,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0122,
         summary: "a flop edit names an element that is not a flop",
-        explanation: "An edit of the clock and enable of flops names a latch or a clock gate. Only a `dff` has a clock and an enable of its own to set. The message names the element and its kind. Nothing is changed. Severity: error.",
+        explanation: "An edit of the clock, the enable or the synchronous control of flops names a latch or a clock gate. Only a `dff` has a clock, an enable and a synchronous control of its own to set. The message names the element and its kind. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

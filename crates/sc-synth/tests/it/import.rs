@@ -600,7 +600,7 @@ fn every_input_pin_of_every_element_is_compared() {
             &format!("pin {name} of {inst} moved and nothing noticed"),
         );
         // The clock of the flop on the gate cg moved off it: the gate no longer
-        // gates a flop of the netlist, so its latch stays, while the Word IR side read the gate
+        // gates a flop of the netlist, so its latch stays, while the Bit IR side read the gate
         // as the enable of the flop and removed it; the latch has no partner.
         let (code, text) = if inst == "sset_en_reg[1]" && name == "CLK" {
             (

@@ -6,6 +6,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
+    clippy::many_single_char_names,
     reason = "tests; the fixtures are long designs"
 )]
 
@@ -49,6 +50,16 @@ fn reg(
         signal,
         value: zero4(ir, m),
     });
+    reg_with(ir, m, name, (clk, d, en), reset)
+}
+
+fn reg_with(
+    ir: &mut WordIr,
+    m: WModuleId,
+    name: &str,
+    (clk, d, en): (ValueId, ValueId, Option<ValueId>),
+    reset: Option<Reset>,
+) -> ValueId {
     let op = ir
         .add_op(
             m,
@@ -337,4 +348,118 @@ fn a_gate_whose_clock_is_also_an_output_stays_a_cut_point() {
     let c = verdict(&ir, &netlist(l.bit)).unwrap_or_else(|d| panic!("{d:#?}"));
     // The four flops and the latch `cg`, which the output keeps.
     assert_eq!((c.registers, c.gated_registers), (5, 4));
+}
+
+/// `q[3:0]` on `clk` with the enable `en` and a synchronous reset `rst` that wins over the
+/// enable, to 0 or (with `ones`) to 15, which makes every bit a synchronous set.
+fn sync_ir(ones: bool) -> (WordIr, Ids, ValueId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let id = inputs(&mut ir, m);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 4);
+    let bits = sc_word::Bits::from_u64(4, if ones { 15 } else { 0 }).unwrap();
+    let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+    let value_of_reset = value(&ir, op);
+    let reset = Reset {
+        kind: ResetKind::Sync,
+        signal: rst,
+        value: value_of_reset,
+    };
+    let q = reg_with(&mut ir, m, "q[3:0]", (id.clk, d, Some(id.en)), Some(reset));
+    output(&mut ir, m, "q", q);
+    (ir, id, rst)
+}
+
+/// The gate of the pass for a register whose synchronous reset wins over its enable: the gate
+/// enable is `en | rst` (or only `en` for the mutant), and the flops keep the reset and lose the
+/// enable.
+fn sync_gated(ones: bool, with_reset_term: bool) -> (WordIr, Db) {
+    let (ir, id, rst) = sync_ir(ones);
+    let mut l = lowered(&ir);
+    let m = l.bit.modules()[0];
+    let fl = flops(&l.bit, m);
+    let kind = if ones {
+        sc_bit::SetReset::Set
+    } else {
+        sc_bit::SetReset::Reset
+    };
+    assert!(
+        fl.iter()
+            .all(|&(s, _)| l.bit.seq_info(s).sync_ctrl.map(|c| c.1) == Some(kind)),
+        "the lowering keeps the reset as a synchronous control"
+    );
+    let moved: Vec<_> = fl.iter().map(|&(s, _)| (s, None)).collect();
+    let (clk, en, r) = (lit(&l, id.clk), lit(&l, id.en), lit(&l, rst));
+    let gate_en = if with_reset_term {
+        l.bit.and(m, en.not(), r.not(), None).unwrap().not()
+    } else {
+        en
+    };
+    gate(&mut l.bit, m, (clk, gate_en), &moved);
+    (ir, netlist(l.bit))
+}
+
+#[test]
+fn a_reset_that_wins_over_the_enable_proves_behind_a_gate_of_en_or_rst() {
+    for ones in [false, true] {
+        let (ir, db) = sync_gated(ones, true);
+        let c = verdict(&ir, &db).unwrap_or_else(|d| panic!("ones {ones}: {d:#?}"));
+        assert_eq!((c.registers, c.gated_registers), (4, 4), "ones {ones}");
+    }
+}
+
+#[test]
+fn a_gate_on_en_only_loses_the_reset_and_is_chk0001() {
+    for ones in [false, true] {
+        let (ir, db) = sync_gated(ones, false);
+        assert_differs(verdict(&ir, &db), "q[0]");
+    }
+}
+
+#[test]
+fn flops_on_a_complemented_gated_clock_are_compared_as_they_are_with_a_note() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let id = inputs(&mut ir, m);
+    let d = input(&mut ir, m, "d", 4);
+    let nclk = nary(&mut ir, m, OpKind::Not, &[id.clk]);
+    let l = ir
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "cg",
+                en: nclk,
+                d: id.en,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let l = value(&ir, l);
+    let gclk = nary(&mut ir, m, OpKind::And, &[id.clk, l]);
+    let falling = nary(&mut ir, m, OpKind::Not, &[gclk]);
+    let q = reg(&mut ir, m, "q[3:0]", (falling, d, None), None);
+    output(&mut ir, m, "q", q);
+    let bit = lowered(&ir).bit;
+    let c = verdict(&ir, &netlist(bit)).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.gated_registers, 0);
+    let notes: Vec<_> = c
+        .notes
+        .iter()
+        .map(|n| (n.code().as_str(), n.message.as_str()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (
+                "SYN0423",
+                "module top: 4 flops of the Word IR run on a gated clock that they read complemented, so their gate stays in the comparison and the clock is compared as it is; first q[0]"
+            ),
+            (
+                "SYN0423",
+                "module top: 4 flops of the netlist run on a gated clock that they read complemented, so their gate stays in the comparison and the clock is compared as it is; first q[0]"
+            ),
+        ]
+    );
 }

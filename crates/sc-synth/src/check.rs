@@ -41,8 +41,8 @@ pub struct Checked {
     pub outputs: u64,
     /// The register bits of the frozen Word IR that the netlist lacks and that nothing reads.
     pub unread: u64,
-    /// The register bits of the netlist whose clock was a gated clock (a clock gate, or the
-    /// latch and AND of one): the comparison read the gate as an enable of the flop.
+    /// The register bits of the netlist that the comparison read as enabled by a gate: their
+    /// clock was a gated clock (a clock gate, or the latch and AND of one).
     pub gated_registers: u64,
     /// The check units the outputs were split into: one per module whose cones fit the
     /// target (`UNIT_COST`), more for a larger one. 0 under a work budget (each module is

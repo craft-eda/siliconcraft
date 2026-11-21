@@ -15,9 +15,9 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, NodeKind, SeqId, SetReset};
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SetReset};
 
-use crate::codes::{SYN0419, SYN0420, SYN0421, SYN0422};
+use crate::codes::{SYN0419, SYN0420, SYN0421, SYN0422, SYN0423, SYN0432};
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
 
@@ -299,10 +299,78 @@ fn cone_reads(ir: &BitIr, from: Lit, nodes: &[NodeId]) -> bool {
     false
 }
 
-/// The chain of gated clocks behind the clock `clk` of a flop, or `None` when the clock is not
-/// a gated clock in latch form, is complemented, or a gate enable reads a gated clock of the
-/// chain (the enable would depend on the clock that it gates).
-fn chain_of(ir: &BitIr, clk: Lit) -> Option<Chain> {
+/// Why a flop on a gated clock is not read as enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Why {
+    /// The flop reads the gated clock complemented.
+    Complemented,
+    /// A gate enable of the chain reads a gated clock of the chain.
+    Reads,
+}
+
+/// The flops of one module that stay on their gated clock for one reason.
+#[derive(Clone, Debug)]
+struct Kept {
+    module: String,
+    count: u64,
+    first: String,
+}
+
+/// What [`read_gates_as_enables`] did.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GateReading {
+    /// The flops that now have the root clock and the enable of their chain.
+    pub moved: u64,
+    /// The flops that stay on a gated clock, by module (in module order) and reason.
+    kept: BTreeMap<(u32, Why), Kept>,
+}
+
+impl GateReading {
+    /// One note for each module and reason, in module order: the flops that stay on their gated
+    /// clock, so the gate is compared as it is. `side` names the circuit that was read.
+    pub(crate) fn notes(&self, side: &str) -> Vec<Diagnostic> {
+        self.kept
+            .iter()
+            .map(|(&(_, why), k)| {
+                let (code, text) = match why {
+                    Why::Complemented => (SYN0423, "run on a gated clock that they read complemented"),
+                    Why::Reads => (
+                        SYN0432,
+                        "run on a gated clock whose gate enable reads a gated clock of its chain",
+                    ),
+                };
+                Diagnostic::new(
+                    code,
+                    format!(
+                        "module {}: {} flops of the {side} {text}, so their gate stays in the comparison and the clock is compared as it is; first {}",
+                        k.module, k.count, k.first
+                    ),
+                )
+                .with_payload(serde_json::json!({"module": k.module, "flops": k.count, "first": k.first}))
+            })
+            .collect()
+    }
+
+    fn keep(&mut self, ir: &BitIr, m: BModuleId, why: Why, seq: SeqId) {
+        let first = ir.str(ir.seq_name(seq)).to_owned();
+        self.kept
+            .entry((m.raw(), why))
+            .and_modify(|k| k.count += 1)
+            .or_insert_with(|| Kept {
+                module: ir.module_name(m).to_owned(),
+                count: 1,
+                first,
+            });
+    }
+}
+
+/// The chain of gated clocks behind the clock `clk` of a flop. `Err(None)` when the clock is no
+/// gated clock in latch form; `Err(Some(Why::Reads))` when a gate enable reads a gated clock of
+/// the chain (the enable would depend on the clock that it gates).
+///
+/// The walk stops at a complemented inner clock: the clock of the flop is then that literal, and
+/// the flop keeps the edge of the complement.
+fn chain_of(ir: &BitIr, clk: Lit) -> Result<Chain, Option<Why>> {
     let mut ands: Vec<NodeId> = Vec::new();
     let mut enables = Vec::new();
     let mut cur = clk;
@@ -311,16 +379,19 @@ fn chain_of(ir: &BitIr, clk: Lit) -> Option<Chain> {
             break;
         };
         if ands.contains(&cur.node()) {
-            return None;
+            return Err(Some(Why::Reads));
         }
         ands.push(cur.node());
         enables.push(g);
         cur = c;
     }
-    if ands.is_empty() || enables.iter().any(|&g| cone_reads(ir, g, &ands)) {
-        return None;
+    if ands.is_empty() {
+        return Err(None);
     }
-    Some(Chain {
+    if enables.iter().any(|&g| cone_reads(ir, g, &ands)) {
+        return Err(Some(Why::Reads));
+    }
+    Ok(Chain {
         root: cur,
         ands,
         enables,
@@ -330,28 +401,35 @@ fn chain_of(ir: &BitIr, clk: Lit) -> Option<Chain> {
 /// Reads every gated clock of `ir` as an enable: a flop whose clock is `c & latch(!c, g)` (the
 /// latch form of a clock gate, along a chain) gets the clock `c` and the enable `g & en`, the AND
 /// of the gate enables along the chain and its own enable (one AND node per chain and enable).
-/// A gate AND and its latch that nothing reads after that are removed. Returns the flops moved.
+/// A gate AND and its latch that nothing reads after that are removed. Returns the flops moved
+/// and the flops that stay on a gated clock, with the reason.
 ///
-/// A gated clock that a flop reads complemented, a chain with a gate enable that reads a gated
-/// clock of the chain and a gated clock that is not the clock of a flop are not rewritten: the
-/// clock stays a cut point and is compared as it is. A flop with a synchronous control is built
-/// again without it (the control and the own enable folded into its data), because the gate
-/// holds the control and an enable would not. A gate AND or latch that something else
-/// reads (a latch enable, data, a port) stays after its flops are moved.
+/// A flop that reads the gated clock complemented, and a flop whose chain has a gate enable that
+/// reads a gated clock of the chain, are not rewritten: their gate stays and the clock is
+/// compared as it is (`SYN0423`, `SYN0432`). A gate AND or latch that something else reads (a
+/// latch enable, data, a port) stays too, but the flops that read it as their clock are moved
+/// all the same. A flop with a synchronous control keeps its place with the own enable folded
+/// into its data and the control cleared, because the gate holds the control and an enable would
+/// not.
 ///
-/// Run on both sides of a comparison, after `expand_clock_gates`. Cost: one pass over the flops
-/// and one `reads_of` over the gate ANDs for each level of the longest chain.
+/// Run on both sides of a comparison, after `expand_clock_gates`. Cost: one pass over the flops,
+/// a walk of the logic cone of each gate enable (once for each chain), and one `reads_of` over
+/// the gate ANDs for each level of the longest chain. It is serial: its edits are one AND node
+/// for each chain and own enable and one write for each moved flop, small next to the check
+/// that follows.
 ///
 /// # Errors
 /// The errors of the Bit IR edits (`BIT0002` at the node limit).
-pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<u64, Diagnostic> {
+pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<GateReading, Diagnostic> {
+    let mut out = GateReading::default();
     // The chain of each gated clock, by its outermost AND; the enable of each chain, and of each
     // chain with an own enable.
-    let mut chains: BTreeMap<u32, Option<Chain>> = BTreeMap::new();
+    let mut chains: BTreeMap<u32, Result<Chain, Option<Why>>> = BTreeMap::new();
     let mut gate_en: BTreeMap<u32, Lit> = BTreeMap::new();
     let mut own_en: BTreeMap<(u32, u32), Lit> = BTreeMap::new();
     let mut edits = Vec::new();
-    let mut replaced: Vec<(Lit, Lit)> = Vec::new();
+    let mut data = Vec::new();
+    let mut clears = Vec::new();
     for m in ir.modules() {
         for n in ir.nodes_of(m) {
             if ir.node_kind(n) != NodeKind::Dff {
@@ -360,13 +438,25 @@ pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<u64, Diagnostic> {
             let Some(seq) = ir.seq_of(n) else { continue };
             let info = ir.seq_info(seq);
             let Some(clk) = info.clk else { continue };
-            if clk.is_compl() || ir.node_kind(clk.node()) != NodeKind::And {
+            if ir.node_kind(clk.node()) != NodeKind::And {
+                continue;
+            }
+            if clk.is_compl() {
+                if latch_form(ir, clk.node()).is_some() {
+                    out.keep(ir, m, Why::Complemented, seq);
+                }
                 continue;
             }
             let key = clk.node().raw();
             let chain = chains.entry(key).or_insert_with(|| chain_of(ir, clk));
-            let Some(chain) = chain.as_ref() else {
-                continue;
+            let chain = match chain {
+                Ok(c) => c,
+                Err(Some(why)) => {
+                    let why = *why;
+                    out.keep(ir, m, why, seq);
+                    continue;
+                }
+                Err(None) => continue,
             };
             let (root, outer) = (chain.root, chain.ands[0]);
             let all = if let Some(&l) = gate_en.get(&key) {
@@ -377,7 +467,9 @@ pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<u64, Diagnostic> {
                 l
             };
             if info.sync_ctrl.is_some() {
-                replaced.push(rebuild_with_sync(ir, (m, n, seq), root, all)?);
+                data.push((seq, fold_sync(ir, m, n, &info)?));
+                clears.push((seq, None));
+                edits.push((seq, root, Some(all)));
                 continue;
             }
             let en = match info.en {
@@ -397,14 +489,14 @@ pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<u64, Diagnostic> {
             edits.push((seq, root, Some(en)));
         }
     }
-    if edits.is_empty() && replaced.is_empty() {
-        return Ok(0);
+    if edits.is_empty() {
+        return Ok(out);
     }
+    out.moved = u64::try_from(edits.len()).unwrap_or(u64::MAX);
     ir.set_dff_controls(&edits)?;
-    if !replaced.is_empty() {
-        let old: Vec<NodeId> = replaced.iter().map(|(o, _)| o.node()).collect();
-        ir.replace_uses_many(&replaced)?;
-        ir.kill_nodes(&old)?;
+    ir.set_dff_sync(&clears)?;
+    for (seq, x) in data {
+        ir.set_seq_data(seq, x)?;
     }
     let mut ands: Vec<NodeId> = chains
         .values()
@@ -414,7 +506,7 @@ pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<u64, Diagnostic> {
     ands.sort_unstable_by_key(|n| n.raw());
     ands.dedup();
     drop_unread_gates(ir, ands)?;
-    Ok(u64::try_from(edits.len() + replaced.len()).unwrap_or(u64::MAX))
+    Ok(out)
 }
 
 /// The AND of the gate enables of `chain`, the innermost gate first.
@@ -430,24 +522,22 @@ fn and_of_enables(ir: &mut BitIr, m: BModuleId, chain: &Chain) -> Result<Lit, Di
     Ok(acc)
 }
 
-/// The flop `(m, n, seq)` with a synchronous control, built again on the clock `root` with
-/// `gate_en` as its only enable. The control acts on the clock edge and wins over the enable:
-/// the gate holds it, and as an enable of the flop it would not. So the own enable and the
-/// control are folded into the data, as the comparison folds them. Returns the pair (old output,
-/// new output) for `replace_uses_many`; the caller removes the old flop.
-fn rebuild_with_sync(
+/// The next-state function of the flop `n` of module `m` before its gate, with the own enable
+/// and the synchronous control folded in as the comparison folds them: the control wins over the
+/// enable. It is the new data of the flop once the control is cleared and the gate enable is
+/// its only enable: the gate holds the control, and an enable would not.
+fn fold_sync(
     ir: &mut BitIr,
-    (m, n, seq): (BModuleId, NodeId, SeqId),
-    root: Lit,
-    gate_en: Lit,
-) -> Result<(Lit, Lit), Diagnostic> {
-    let info = ir.seq_info(seq);
+    m: BModuleId,
+    n: NodeId,
+    info: &sc_bit::SeqInfo,
+) -> Result<Lit, Diagnostic> {
     let region = ir.node_dp_region(n);
-    let old_q = Lit::new(n, false);
+    let q = Lit::new(n, false);
     let mut x = info.data;
     if let Some(e) = info.en {
         let taken = ir.and(m, e, x, region)?;
-        let kept = ir.and(m, e.not(), old_q, region)?;
+        let kept = ir.and(m, e.not(), q, region)?;
         x = ir.and(m, taken.not(), kept.not(), region)?.not();
     }
     if let Some((c, kind)) = info.sync_ctrl {
@@ -456,23 +546,13 @@ fn rebuild_with_sync(
             SetReset::Set => ir.and(m, x.not(), c.not(), region)?.not(),
         };
     }
-    let name = ir.str(ir.seq_name(seq)).to_owned();
-    let spec = DffSpec {
-        clk: root,
-        d: x,
-        en: Some(gate_en),
-        async_ctrl: info.async_ctrl,
-        sync_ctrl: None,
-    };
-    let origin = ir.node_origin(n);
-    let (_, new_q) = ir.dff(m, spec, &name, region)?;
-    ir.set_node_origin(new_q.node(), origin)?;
-    Ok((old_q, new_q))
+    Ok(x)
 }
 
-/// Kills the gate ANDs of `ands` that nothing reads, and their latches when only those ANDs
-/// read them: the outermost first, one level a round (an inner gate AND is read by the latch of
-/// the next gate until that latch is gone).
+/// Kills the gate ANDs of `ands` (sorted by node, no repeats) that nothing reads, and their
+/// latches when only those ANDs read them: the outermost first, one level a round (an inner
+/// gate AND is read by the latch of the next gate until that latch is gone). A round costs one
+/// pass over the design and a binary search for each read.
 fn drop_unread_gates(ir: &mut BitIr, mut ands: Vec<NodeId>) -> Result<(), Diagnostic> {
     while !ands.is_empty() {
         let mut latches: Vec<NodeId> = ands
@@ -484,6 +564,7 @@ fn drop_unread_gates(ir: &mut BitIr, mut ands: Vec<NodeId>) -> Result<(), Diagno
         let nodes: Vec<NodeId> = ands.iter().chain(&latches).copied().collect();
         let reads = ir.reads_of(&nodes);
         let (r_and, r_latch) = reads.split_at(ands.len());
+        // In the order of `ands`, so sorted by node.
         let dead_and: Vec<NodeId> = ands
             .iter()
             .zip(r_and)
@@ -493,15 +574,16 @@ fn drop_unread_gates(ir: &mut BitIr, mut ands: Vec<NodeId>) -> Result<(), Diagno
         if dead_and.is_empty() {
             break;
         }
+        let is_dead = |r: &NodeId| dead_and.binary_search_by_key(&r.raw(), |n| n.raw()).is_ok();
         let dead_latch = latches
             .iter()
             .zip(r_latch)
-            .filter(|(_, (logic, other))| *other == 0 && logic.iter().all(|r| dead_and.contains(r)))
+            .filter(|(_, (logic, other))| *other == 0 && logic.iter().all(is_dead))
             .map(|(&l, _)| l);
         let mut dead = dead_and.clone();
         dead.extend(dead_latch);
         ir.kill_nodes(&dead)?;
-        ands.retain(|a| !dead_and.contains(a));
+        ands.retain(|a| !is_dead(a));
     }
     Ok(())
 }

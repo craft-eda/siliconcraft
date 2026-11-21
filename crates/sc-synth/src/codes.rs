@@ -172,10 +172,14 @@ pub const SYN0420: Code = Code::note("SYN0420");
 pub const SYN0421: Code = Code::note("SYN0421");
 /// A latch in clock-gate form stays a latch: its data reads the gated clock.
 pub const SYN0422: Code = Code::note("SYN0422");
+/// Flops stay on a gated clock in the comparison: they read the gated clock complemented.
+pub const SYN0423: Code = Code::note("SYN0423");
 /// The library has no default wire-load model: the wire-load wire model has no wire.
 pub const SYN0426: Code = Code::note("SYN0426");
 /// The default wire-load model of the library lacks a value the wire-load wire model needs.
 pub const SYN0427: Code = Code::error("SYN0427");
+/// Flops stay on a gated clock in the comparison: a gate enable reads a gated clock of its chain.
+pub const SYN0432: Code = Code::note("SYN0432");
 /// The library has a wire-load resistance and no `pulling_resistance_unit` to read it in.
 pub const SYN0437: Code = Code::error("SYN0437");
 /// The knob `map.critical_range` was given and replaces the measured timer error.
@@ -856,6 +860,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. Here the data of the latch, or a term of its OR, is that AND, so the clock gate would read its own output. The latch and the AND stay and are mapped to a latch cell and a gate. The message names the module and the latch. Severity: note.",
     },
     CodeInfo {
+        code: SYN0423,
+        summary: "flops on a gated clock read complemented stay on it in the comparison",
+        explanation: "`synth.check` and the read-back of `synth.map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0) as the enable of the flops it clocks. A flop that reads the gated clock complemented runs on the other edge of the gate output, which an enable cannot say, so it is not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
+    },
+    CodeInfo {
         code: SYN0426,
         summary: "the library has no default wire-load model",
         explanation: "The wire-load wire model takes the wire of a net from the `default_wire_load` model of the library (the length by fanout, the capacitance and the resistance per length). The library has no `wire_load` group, or its `default_wire_load` is missing or names no group, so there is no model to take. The wire model gives no wire: a net is its pin capacitances plus `set_load`. The message says which case it is. Severity: note.",
@@ -864,6 +873,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0427,
         summary: "the default wire-load model lacks a value",
         explanation: "The wire-load wire model needs the `capacitance`, the `resistance`, the `slope` and at least one `fanout_length` of the default `wire_load` group of the library, and the group lacks some of them. No value is filled in. The message names the model and the missing values. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0432,
+        summary: "flops on a gated clock whose gate enable reads a gated clock of its chain stay on it in the comparison",
+        explanation: "`synth.check` and the read-back of `synth.map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0, along a chain) as the enable of the flops it clocks. When the enable of a gate of the chain reads a gated clock of that chain, the enable would depend on the clock that it gates, so the flops are not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
     },
     CodeInfo {
         code: SYN0437,

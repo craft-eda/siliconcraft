@@ -1570,3 +1570,63 @@ fn per_module_queries_visit_the_rows_of_their_module_only() {
         Some("t[0]#tri_en")
     );
 }
+
+#[test]
+fn set_dff_sync_sets_and_clears_the_synchronous_control_and_keeps_the_rest() {
+    let (mut ir, m, [clk, g, e]) = base();
+    let spec = DffSpec {
+        clk,
+        d: e,
+        en: Some(g),
+        async_ctrl: Some((g, SetReset::Set)),
+        sync_ctrl: Some((e, SetReset::Set)),
+    };
+    let (s, _) = ir.dff(m, spec, "q", None).unwrap();
+    ir.set_dff_sync(&[(s, Some((g, SetReset::Reset)))]).unwrap();
+    let info = ir.seq_info(s);
+    assert_eq!(info.sync_ctrl, Some((g, SetReset::Reset)));
+    assert_eq!(info.async_ctrl, Some((g, SetReset::Set)));
+    assert_eq!((info.clk, info.en, info.data), (Some(clk), Some(g), e));
+    ir.set_dff_sync(&[(s, Some((e, SetReset::Set)))]).unwrap();
+    assert_eq!(ir.seq_info(s).sync_ctrl, Some((e, SetReset::Set)));
+    ir.set_dff_sync(&[(s, None)]).unwrap();
+    let info = ir.seq_info(s);
+    assert_eq!(info.sync_ctrl, None);
+    assert_eq!(info.async_ctrl, Some((g, SetReset::Set)));
+}
+
+#[test]
+fn set_dff_sync_refuses_a_latch_with_bit0122_and_changes_nothing() {
+    let (mut ir, m, [clk, g, e]) = base();
+    let ok = plain_dff(&mut ir, m, clk, "ok");
+    let (latch, _) = ir.latch(m, e, g, "l", None).unwrap();
+    let err = ir
+        .set_dff_sync(&[(ok, Some((g, SetReset::Set))), (latch, None)])
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0122");
+    assert_eq!(err.message, format!("{latch} is a latch, not a flop"));
+    assert_eq!(ir.seq_info(ok).sync_ctrl, None);
+    let (cg, _) = ir.clock_gate(m, clk, e, Lit::FALSE, "cg", None).unwrap();
+    let err = ir.set_dff_sync(&[(cg, None)]).unwrap_err();
+    assert_eq!(err.message, format!("{cg} is a clock gate, not a flop"));
+}
+
+#[test]
+fn set_dff_sync_refuses_a_foreign_literal_a_deleted_and_a_missing_flop() {
+    let (mut ir, m, [clk, g, _]) = base();
+    let s = plain_dff(&mut ir, m, clk, "r");
+    let o = ir.add_module("o");
+    let x = ir.add_input(o, "x", 0).unwrap();
+    let err = ir
+        .set_dff_sync(&[(s, Some((g, SetReset::Set))), (s, Some((x, SetReset::Set)))])
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0101");
+    assert_eq!(ir.seq_info(s).sync_ctrl, None);
+    assert_eq!(
+        code(&ir.set_dff_sync(&[(SeqId::new(99), None)]).unwrap_err()),
+        "DB0002"
+    );
+    let node = ir.seq_info(s).node;
+    ir.kill_node(node).unwrap();
+    assert_eq!(code(&ir.set_dff_sync(&[(s, None)]).unwrap_err()), "DB0001");
+}

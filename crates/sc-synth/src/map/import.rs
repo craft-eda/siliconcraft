@@ -2140,8 +2140,8 @@ pub(crate) struct Compared {
     /// The register bits of the Word IR that the netlist lacks and nothing reads
     /// ([`drop_unread`]); always 0 for [`Pass::Map`].
     pub unread: u64,
-    /// The register bits of the netlist side whose clock was a gated clock, read as the enable
-    /// of the flop (`read_gates_as_enables`).
+    /// The register bits of the netlist side that were read as enabled by a gate: their clock was a gated clock
+    /// (`read_gates_as_enables`).
     pub gated_registers: u64,
     /// The check units the outputs were split into (one per module that fits the target).
     pub units: u64,
@@ -2967,10 +2967,13 @@ pub(crate) fn compare_netlist(
     let replaced = expand_clock_gates(&mut imp).map_err(|e| vec![e])?;
     // A gated clock is read as the enable of its flops on both sides, so a gate that the
     // insertion of clock gates added pairs with the enable of the flops in the frozen Word IR.
-    read_gates_as_enables(&mut gold).map_err(|e| vec![e])?;
-    done.gated_registers = read_gates_as_enables(&mut imp).map_err(|e| vec![e])?;
+    let side = read_gates_as_enables(&mut gold).map_err(|e| vec![e])?;
+    let netlist = read_gates_as_enables(&mut imp).map_err(|e| vec![e])?;
+    done.gated_registers = netlist.moved;
+    done.notes.extend(side.notes(pass.side()));
+    done.notes.extend(netlist.notes("netlist"));
     let mut nets = renamed_nets(nets, &replaced);
-    // The literal of a net that the rewrite removed is no hint.
+    // The literal of a net that a removed node carried is no hint.
     for module in nets.values_mut() {
         module.retain(|_, l| imp.is_alive(l.node()));
     }

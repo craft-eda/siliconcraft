@@ -990,6 +990,59 @@ impl BitIr {
         ))
     }
 
+    /// Sets the synchronous control of each flop of `edits` (`(element, control)`; `None`
+    /// clears it), all or nothing: every edit is checked before the first write. The data
+    /// input, the clock, the enable and the asynchronous control of the flop stay. This is not
+    /// an indexed edit: a `UseIndex` built before it is stale.
+    ///
+    /// # Errors
+    /// `DB0002` for an element out of range, `DB0001` for a deleted one, `BIT0122` for an
+    /// element that is not a `dff`, `BIT0101` for a literal that is not valid in the module of
+    /// the element.
+    pub fn set_dff_sync(
+        &mut self,
+        edits: &[(SeqId, Option<(Lit, SetReset)>)],
+    ) -> Result<(), Diagnostic> {
+        for &(seq, ctrl) in edits {
+            if seq.raw() >= self.seqs.node.len() {
+                return Err(Diagnostic::new(DB0002, format!("{seq} is out of range")));
+            }
+            let node = *self.seqs.node.get(seq.raw());
+            if !*self.nodes.alive.get(node) {
+                return Err(Diagnostic::new(DB0001, format!("{seq} is deleted")));
+            }
+            let kind = *self.seqs.kind.get(seq.raw());
+            if kind != NodeKind::Dff {
+                let what = if kind == NodeKind::Latch {
+                    "latch"
+                } else {
+                    "clock gate"
+                };
+                return Err(Diagnostic::new(
+                    BIT0122,
+                    format!("{seq} is a {what}, not a flop"),
+                ));
+            }
+            if let Some((l, _)) = ctrl {
+                self.check_lit(BModuleId::new(*self.nodes.module.get(node)), l)?;
+            }
+        }
+        for &(seq, ctrl) in edits {
+            let mut flags = *self.seqs.flags.get(seq.raw()) & !SYNC_SETS;
+            let raw = if let Some((l, kind)) = ctrl {
+                if kind == SetReset::Set {
+                    flags |= SYNC_SETS;
+                }
+                l.raw()
+            } else {
+                NONE
+            };
+            self.seqs.sync.set(seq.raw(), raw);
+            self.seqs.flags.set(seq.raw(), flags);
+        }
+        Ok(())
+    }
+
     /// Adds a multi-output cell node bound to the library cell `cell`. The inputs are in pin
     /// order; the outputs are new `cell_out` nodes with consecutive IDs, in pin order.
     ///
