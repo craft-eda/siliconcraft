@@ -354,9 +354,20 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
         .knobs
         .insert("synth.seq_sweep".into(), KnobValue::Bool(false));
     call(&reg, &mut c, "synth.lower").unwrap();
+    let _ = crate::synth_check::emitted(&mut c);
     let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
     assert_eq!(out["registers_held"], 4, "{out}");
+    // Without the golden side the proved holds cannot be recorded for sign-off: one note says so.
+    let unrecorded: Vec<_> = crate::synth_check::emitted(&mut c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "SYN0608")
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(
+        unrecorded,
+        ["4 register facts are not recorded for sign-off: `synth.seq_sweep` is off"]
+    );
     call(&reg, &mut c, "synth.map").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
     let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());

@@ -243,10 +243,15 @@ fn a_false_record_entry_is_refuted_and_the_verdict_is_unchanged() {
     assert_eq!(count(&stats, "record-unpaired"), Some(1), "{stats}");
     assert_eq!(count(&stats, "record-unknown-kind"), Some(1), "{stats}");
     assert_eq!(count(&stats, "lemmas"), Some(1), "{stats}");
-    assert!(
-        count(&stats, "induct-paired-1-dropped").unwrap() >= 1,
-        "{stats}"
-    );
+    // Against the run with the true entry (a repeat of the hold candidate, so dropped as a
+    // repeat): exactly one candidate more, and that one is dropped by the first round.
+    let (truth, _) = with_record("const q 0\n");
+    let more = |key: &str| {
+        let of = |s: &str| count(s, key).unwrap_or_else(|| panic!("{key}: {s}"));
+        of(&stats).checked_sub(of(&truth))
+    };
+    assert_eq!(more("candidates"), Some(1), "{stats} {truth}");
+    assert_eq!(more("induct-paired-1-dropped"), Some(1), "{stats} {truth}");
 }
 
 /// The codes of the run of `hold_async` with the record file `text`, header included.

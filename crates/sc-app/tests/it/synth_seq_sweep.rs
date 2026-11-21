@@ -8,13 +8,15 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
 use serde_json::{Value, json};
 
-use crate::synth_check::{call, flow_with, registry, rig};
+use crate::synth_check::{call, emitted, flow_with, registry, rig};
 
 /// What the flow gave: the output of `synth.remove_unread` (and of `sweep_flat` when flat), and
 /// the result of `synth.check`.
 struct Run {
     sweep: Value,
     sweep_flat: Option<Value>,
+    /// The diagnostics of the first `synth.remove_unread`.
+    sweep_diags: Vec<Diagnostic>,
     check: Result<Value, Diagnostic>,
 }
 
@@ -49,7 +51,9 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
         knobs.push(("hier.mode", KnobValue::Str("keep".into())));
     }
     let mut c = flow_with(&reg, &rig, top, &["synth.lower"], &knobs, None);
+    let _ = emitted(&mut c);
     let sweep = call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
+    let sweep_diags = emitted(&mut c);
     let mut sweep_flat = None;
     if is_flat {
         call(&reg, &mut c, "synth.inline", json!({})).unwrap();
@@ -69,12 +73,22 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
     Run {
         sweep,
         sweep_flat,
+        sweep_diags,
         check,
     }
 }
 
 fn count(v: &Value, key: &str) -> u64 {
     v["seq"][key].as_u64().unwrap_or_else(|| panic!("{v}"))
+}
+
+/// The messages of the `SYN0608` notes of the first sweep.
+fn unrecorded(r: &Run) -> Vec<String> {
+    r.sweep_diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0608")
+        .map(|d| d.message.clone())
+        .collect()
 }
 
 fn proved(r: &Run) -> Value {
@@ -91,6 +105,11 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
     let on = run("seq_sweep_sync", false, &set);
     assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
     assert_eq!(count(&on.sweep, "no_async"), 4);
+    // Outside `hier.mode = flat` the four merges are not recorded for sign-off, and a note says so.
+    assert_eq!(
+        unrecorded(&on),
+        ["4 register facts are not recorded for sign-off: `hier.mode` is not `flat`"]
+    );
     // The flop carries no synchronous control here (the library has no such flop, so the reset
     // is in the data), and a flop with no asynchronous reset is unpaired in the sign-off either way.
     assert_eq!(count(&on.sweep, "no_reset"), 4, "{}", on.sweep);
@@ -100,6 +119,8 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
     off_set.push(("synth.seq_sweep", KnobValue::Bool(false)));
     let off = run("seq_sweep_sync", false, &off_set);
     assert_eq!(count(&off.sweep, "merged"), 0);
+    // No fact is proved with the step off and no hold constant, so there is nothing to note.
+    assert!(unrecorded(&off).is_empty(), "{:?}", unrecorded(&off));
     let off_check = proved(&off);
     assert_eq!(
         off_check["registers"].as_u64().unwrap() - on_check["registers"].as_u64().unwrap(),
@@ -114,6 +135,8 @@ fn the_default_flat_flow_runs_the_step_and_the_check_proves_it() {
     let on = run("seq_sweep_sync", true, &set);
     let merged = count(&on.sweep, "merged") + count(on.sweep_flat.as_ref().unwrap(), "merged");
     assert_eq!(merged, 4, "{} {:?}", on.sweep, on.sweep_flat);
+    // Under `hier.mode = flat` the golden side is flat, so every fact is recorded.
+    assert!(unrecorded(&on).is_empty(), "{:?}", unrecorded(&on));
     proved(&on);
 }
 

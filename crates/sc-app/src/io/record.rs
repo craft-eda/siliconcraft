@@ -39,7 +39,8 @@ pub struct RecordWritten {
 }
 
 /// The text of the record and the counts: the header, then one line for each entry that can be
-/// named, in the order of the record, without repeats. A register is named by its flat name on the golden side. `O(entries)`.
+/// named, in the order of the record, without repeats. A register is named by its flat name on
+/// the golden side. `O(entries)`.
 #[must_use]
 pub fn render(rows: &[RecordRow]) -> (String, u64, u64) {
     let nameable =
