@@ -22,7 +22,6 @@ use sc_word::WordIr;
 
 use crate::codes::SYN1117;
 use crate::hold::{HoldCheck, HoldInputs};
-use crate::knobs::DatapathKnobs;
 use crate::lower::{LowerOpts, lower};
 use crate::map::import::{Pass, compare_netlist};
 use crate::map::units::UNIT_COST;
@@ -119,7 +118,7 @@ pub fn check_golden(
     design: &Design,
     libs: &LibSet,
     lib: &MatchLib,
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<Checked, Vec<Diagnostic>> {
@@ -127,7 +126,7 @@ pub fn check_golden(
         golden,
         design,
         (libs, lib),
-        datapath,
+        lower_opts,
         None,
         opts,
         job,
@@ -155,7 +154,7 @@ pub fn check_golden_with(
     golden: &WordIr,
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
     opts: &CheckOpts,
     job: &Job,
@@ -165,7 +164,7 @@ pub fn check_golden_with(
         golden,
         design,
         (libs, lib),
-        datapath,
+        lower_opts,
         subject,
         (opts, UNIT_COST),
         job,
@@ -187,7 +186,7 @@ pub fn check_golden_units(
     golden: &WordIr,
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
     (opts, unit_cost): (&CheckOpts, u64),
     job: &Job,
@@ -197,7 +196,7 @@ pub fn check_golden_units(
         golden,
         design,
         (libs, lib),
-        datapath,
+        lower_opts,
         subject,
         (opts, unit_cost, None),
         job,
@@ -223,7 +222,7 @@ pub fn check_golden_held(
     golden: &WordIr,
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
     (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
     job: &Job,
@@ -233,7 +232,7 @@ pub fn check_golden_held(
         golden,
         design,
         (libs, lib),
-        datapath,
+        lower_opts,
         subject,
         (opts, unit_cost, hold, &[]),
         job,
@@ -254,7 +253,7 @@ pub fn check_golden_hooked(
     golden: &WordIr,
     design: &Design,
     libs: (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
     args: HoldArgs<'_>,
     job: &Job,
@@ -264,7 +263,7 @@ pub fn check_golden_hooked(
         golden,
         design,
         libs,
-        datapath,
+        lower_opts,
         subject,
         (args, false),
         job,
@@ -287,7 +286,7 @@ pub fn check_golden_inlined(
     golden: &WordIr,
     design: &Design,
     libs: (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
     (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
     job: &Job,
@@ -297,7 +296,7 @@ pub fn check_golden_inlined(
         golden,
         design,
         libs,
-        datapath,
+        lower_opts,
         subject,
         ((opts, unit_cost, hold, &[]), true),
         job,
@@ -330,22 +329,14 @@ pub fn golden_bit(
     golden: &WordIr,
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: &LowerOpts,
     flat: bool,
     check: Option<(&CheckOpts, &Job)>,
 ) -> Result<GoldenBit, Vec<Diagnostic>> {
     // Spans named `phase` are read by the phase recorder (`phases.json`), so the cost of each
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
-    let mut lowered = lower(
-        golden,
-        libs,
-        lib,
-        &LowerOpts {
-            datapath,
-            carriers: None,
-        },
-    )?;
+    let mut lowered = lower(golden, libs, lib, lower_opts)?;
     // `synth.lower` propagates the constants of the instances into the modules, so the netlist
     // is compared with the propagated modules, as the Bit IR of `synth.map` is. The pass is
     // checked here as it is in `synth.lower`, so its folding rules are not trusted: the facts
@@ -421,7 +412,7 @@ fn check_golden_mode(
     golden: &WordIr,
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
-    datapath: DatapathKnobs,
+    lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
     ((opts, unit_cost, hold, extra), flat): (HoldArgs<'_>, bool),
     job: &Job,
@@ -450,7 +441,7 @@ fn check_golden_mode(
         golden,
         design,
         (libs, lib),
-        datapath,
+        &lower_opts.into(),
         flat,
         Some((opts, job)),
     )?;

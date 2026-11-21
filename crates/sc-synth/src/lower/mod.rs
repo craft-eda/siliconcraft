@@ -59,6 +59,28 @@ pub struct LowerOpts {
     pub carriers: Option<crate::controls::Carriers>,
 }
 
+impl LowerOpts {
+    /// The options of the flow: with `gating` (`synth.clock_gate.enable`) every register enable
+    /// stays on its flop. `synth.lower` and the golden side of `synth.check` and of the register
+    /// correspondence take them from here, so all lower the Word IR the same way.
+    #[must_use]
+    pub fn for_flow(datapath: DatapathKnobs, gating: bool, lib: &MatchLib) -> Self {
+        LowerOpts {
+            datapath,
+            carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
+        }
+    }
+}
+
+impl From<DatapathKnobs> for LowerOpts {
+    fn from(datapath: DatapathKnobs) -> Self {
+        LowerOpts {
+            datapath,
+            carriers: None,
+        }
+    }
+}
+
 /// The Bit IR literals of each value of a Word IR.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ValueMap {

@@ -8,7 +8,10 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_kernel::Ctx;
 use sc_synth::codes::{SYN0110, SYN1116};
-use sc_synth::{DatapathKnobs, DontUse, GoldBase, HierKnobs, HoldInputs, MatchLib, golden_bit};
+use sc_synth::{
+    ClockGateKnobs, DatapathKnobs, DontUse, GoldBase, HierKnobs, HoldInputs, LowerOpts, MatchLib,
+    golden_bit,
+};
 use sc_word::{WORD_GOLDEN, WordIr};
 
 /// The frozen Word IR lowered with the constants of the instances propagated and, under
@@ -42,7 +45,10 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<Arc<Gold
     let lib = MatchLib::new(libs, &dont_use).map_err(first)?;
     let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
     let flat = HierKnobs::from_values(&ctx.env.knobs)?.mode == "flat";
-    let g = golden_bit(golden, design, (libs, &lib), datapath, flat, None).map_err(first)?;
+    // The lowering of `synth.lower`, so the hold facts and the relations are asked of the same circuit.
+    let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
+    let lower = LowerOpts::for_flow(datapath, gating, &lib);
+    let g = golden_bit(golden, design, (libs, &lib), &lower, flat, None).map_err(first)?;
     Ok(Arc::new(GoldBase::new(
         g.bit,
         inputs,

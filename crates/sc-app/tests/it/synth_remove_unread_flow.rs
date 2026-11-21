@@ -272,3 +272,94 @@ fn check_proves_the_held_registers_with_the_knob_at_its_default() {
         notes[0].message
     );
 }
+
+/// `q <= d` is read by the output `q`. `spare` has the enable `en`, loads 1 and is set to 1 by
+/// the input `rst` (active high, asynchronous): it only ever holds 1 and nothing reads it. As a
+/// mux in front of `d` the step `en ? 1 : q` is `X` for the three-valued hold step, so only a
+/// flop that keeps its enable shows the register as held.
+fn word_ir_enabled_hold() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let input = |ir: &mut WordIr, name: &str, width: u32| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width }, None, None)
+            .unwrap();
+        value(ir, op)
+    };
+    let clk = input(&mut ir, "clk", 1);
+    let d = input(&mut ir, "d", 4);
+    let rst = input(&mut ir, "rst", 1);
+    let en = input(&mut ir, "en", 1);
+    let one = ir
+        .add_op(
+            m,
+            OpSpec::Const(&Bits::from_words(4, &[0xF]).unwrap()),
+            None,
+            None,
+        )
+        .unwrap();
+    let one = value(&ir, one);
+    let reg = |ir: &mut WordIr, name: &str, d: ValueId, reset: Option<Reset>| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: Some(en),
+                    reset,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let q = reg(&mut ir, "q[3:0]", d, None);
+    let reset = Reset {
+        kind: ResetKind::Async,
+        signal: rst,
+        value: one,
+    };
+    let spare = reg(&mut ir, "spare[3:0]", one, Some(reset));
+    for (name, value) in [("q", q), ("s", spare)] {
+        ir.add_op(m, OpSpec::Output { name, value }, None, None)
+            .unwrap();
+    }
+    ir
+}
+
+/// With clock gating on, the lowering keeps the enable on the flop, so the hold step of
+/// `synth.remove_unread` proves `spare` held where the check (which lowered with the enable as
+/// a mux) did not: the netlist lacks a register that the check could not account for.
+#[test]
+fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, word_ir_enabled_hold());
+    c.env
+        .knobs
+        .insert("synth.clock_gate.enable".into(), KnobValue::Bool(true));
+    c.env.knobs.insert(
+        "equiv.resets".into(),
+        KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),
+    );
+    c.env.knobs.insert(
+        "equiv.clock".into(),
+        KnobValue::List(vec!["clk".into(), "posedge".into()]),
+    );
+    // The register correspondence would find `spare` too, from the mux form; here the hold
+    // step is the one that has to.
+    c.env
+        .knobs
+        .insert("synth.seq_sweep".into(), KnobValue::Bool(false));
+    call(&reg, &mut c, "synth.lower").unwrap();
+    let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
+    assert_eq!(out["registers_removed"], 4, "{out}");
+    assert_eq!(out["registers_held"], 4, "{out}");
+    call(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(out["registers_removed"], 4, "{out}");
+    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
+    assert_eq!(checked["registers"], 4, "{checked}");
+    assert_eq!(checked["held_registers"], 4, "{checked}");
+}

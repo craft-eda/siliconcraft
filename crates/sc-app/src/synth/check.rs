@@ -14,8 +14,8 @@ use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    DatapathKnobs, DontUse, LIT_NETS, MatchLib, StoredLitNets, SynthKnobs, check_golden_held,
-    check_golden_inlined,
+    ClockGateKnobs, DatapathKnobs, DontUse, LIT_NETS, LowerOpts, MatchLib, StoredLitNets,
+    SynthKnobs, check_golden_held, check_golden_inlined,
 };
 use sc_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use schemars::JsonSchema;
@@ -232,11 +232,14 @@ command = "synth.check"
                 None
             }
         };
+        // The lowering of `synth.lower`: the knob that keeps every enable on its flop lowers the
+        // golden side that way too, so the hold step and the relations see the same circuit.
+        let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
         let args = (
             golden,
             design,
             (libs, &lib),
-            datapath,
+            LowerOpts::for_flow(datapath, gating, &lib),
             subject,
             (&limits, UNIT_COST, hold.as_ref()),
             &ctx.env.job,

@@ -17,8 +17,8 @@ use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check_live;
 use sc_synth::{
     ClockGateKnobs, DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops,
-    carriers_for_gating, check_propagation, enables_kept_for_gating, kept_in, lower_live,
-    propagate_port_constants, tops_in, word_ids_of,
+    check_propagation, enables_kept_for_gating, kept_in, lower_live, propagate_port_constants,
+    tops_in, word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -300,12 +300,11 @@ command = "synth.lower"
         // With clock gating on, every register enable stays on its flop, so the step reads it
         // as a literal; the map builds the enable of a flop that no gate takes.
         let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
-        let carriers = gating.then(|| carriers_for_gating(&lib));
         let mut lowered = match lower_live(
             word,
             libs,
             &lib,
-            &LowerOpts { datapath, carriers },
+            &LowerOpts::for_flow(datapath, gating, &lib),
             &|d, n| ctx.env.live.progress(d, n),
             &ctx.env.live,
         ) {
