@@ -31,7 +31,7 @@ use sc_db::{Csr, Design, LibSet, MasterRef};
 
 use super::import::{CombFn, comb_fn, is_gate_name, table_lit, tie_outputs};
 use super::scope::{Region, is_buffer};
-use crate::codes::{SYN0428, SYN0429, SYN0430, SYN0507, SYN0515, SYN0517, SYN0521};
+use crate::codes::{SYN0428, SYN0429, SYN0432, SYN0433, SYN0507, SYN0515, SYN0517, SYN0521};
 use crate::timing::ModuleNets;
 
 type Res<T> = Result<T, Diagnostic>;
@@ -646,7 +646,9 @@ struct Want<'a> {
 /// # Errors
 /// `SYN0428` for an instance in `gates` that is not a gate of `module`; `SYN0515` for an input
 /// pin of a gate that is not connected; `SYN0517` for a loop among the gates; `SYN0521` for a
-/// pin a master lacks; `SYN0430` (a warning) for a gate whose function is a constant.
+/// pin a master lacks; `SYN0432` (a warning) when every gate of the region is constant (a
+/// single such gate is cut out of the region); `SYN0433` (a warning) for a cell with several
+/// outputs of which only some are constant.
 pub fn import_region(
     d: &Design,
     view: &NetView,
@@ -843,21 +845,37 @@ fn import_inner(
         nets_rows.insert(l.raw(), *n);
     }
     let mut root_rows: Vec<(Lit, InstId, NetId)> = Vec::new();
+    // A gate whose function is a constant (an input tied so that it decides the output) has no
+    // logic to replace. It is cut out of the region: its readers inside read the constant (the
+    // literal is `TRUE` or `FALSE`, so they fold it), the gate stays as it is, and the nets it
+    // reads count as read outside the region.
+    let mut cut: Vec<(u32, usize)> = Vec::new();
+    let mut inside = inside;
+    // A cell with several outputs is one gate that a splice deletes whole: it is cut only when
+    // every output is constant (`all_const`), never when only some are.
+    let mut all_const: BTreeMap<usize, bool> = BTreeMap::new();
+    for (&n, &(gi, _)) in &driven {
+        let c = lit[&n].node().raw() == 0;
+        let e = all_const.entry(gi).or_insert(true);
+        *e = *e && c;
+    }
     for (&n, &(gi, _)) in &driven {
         let mut l = lit[&n];
-        let unread = |why: &str| {
-            Diagnostic::new(
-                SYN0430,
-                format!(
-                    "module {mname}: net {} of instance {} {why}; the region is left as it is",
-                    d.name(*d.nets.name.get(n)),
-                    d.name(*d.insts.name.get(gs[gi].0.raw())),
-                ),
-            )
-        };
         if l.node().raw() == 0 {
             if !after {
-                return Err(unread("is a constant"));
+                if !all_const[&gi] {
+                    return Err(Diagnostic::new(
+                        SYN0433,
+                        format!(
+                            "module {mname}: net {} of instance {} is a constant and the cell has an output that is not; the region is left as it is",
+                            d.name(*d.nets.name.get(n)),
+                            d.name(*d.insts.name.get(gs[gi].0.raw())),
+                        ),
+                    ));
+                }
+                cut.push((n, gi));
+                inside.remove(&gs[gi].0.raw());
+                continue;
             }
         } else if nets_rows.contains_key(&l.raw()) && !after {
             // The same function as a leaf or another root: the net gets a node of its own, so
@@ -868,6 +886,18 @@ fn import_inner(
             nets_rows.insert(l.raw(), NetId::new(n));
         }
         root_rows.push((l, gs[gi].0, NetId::new(n)));
+    }
+    if root_rows.is_empty()
+        && let Some(&(n, gi)) = cut.first()
+    {
+        return Err(Diagnostic::new(
+            SYN0432,
+            format!(
+                "module {mname}: net {} of instance {} is a constant; the region is left as it is",
+                d.name(*d.nets.name.get(n)),
+                d.name(*d.insts.name.get(gs[gi].0.raw())),
+            ),
+        ));
     }
     root_rows.sort_by_key(|r| r.0.raw());
     let mut nets_sorted: Vec<(Lit, NetId)> = nets_rows

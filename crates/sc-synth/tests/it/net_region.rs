@@ -18,7 +18,7 @@ use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, MasterRef};
 use sc_sat::Budget;
-use sc_synth::codes::{SYN0428, SYN0429, SYN0430, SYN0431};
+use sc_synth::codes::{SYN0428, SYN0429, SYN0431, SYN0432, SYN0433};
 use sc_synth::fs_of_ps;
 use sc_synth::net_region::{
     NetRegion, NetView, check_region, design_gates, grow, import_after, import_region,
@@ -591,7 +591,7 @@ fn an_instance_that_is_no_region_gate_is_syn0428() {
 }
 
 #[test]
-fn a_gate_with_a_constant_function_is_syn0430_and_the_region_is_not_read() {
+fn a_region_of_constant_gates_only_is_syn0432_and_is_not_read() {
     let mut db = one_and();
     let snap = db.snapshot();
     let m = top(&snap.design);
@@ -609,7 +609,149 @@ fn a_gate_with_a_constant_function_is_syn0430_and_the_region_is_not_read() {
     let snap = db.snapshot();
     let d = &snap.design;
     let e = import_region(d, &NetView::new(d), m, &[g]).err().unwrap();
-    assert_eq!(e.code().as_str(), SYN0430.as_str());
+    assert_eq!(e.code().as_str(), SYN0432.as_str());
+    assert!(e.message.contains("g600"), "{}", e.message);
+    assert!(e.message.contains("z_o"), "{}", e.message);
+}
+
+#[test]
+fn a_gate_with_a_tied_input_is_cut_out_and_the_region_is_read() {
+    // `g600 = and2(y, 0)` reads the net `y` of the real gate and is constant. The region of both
+    // is read without the constant gate: it is no root, and `y` is an output because the cut
+    // gate reads it from outside.
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let g = region_gates(&snap.design, m, &none()).unwrap()[0].inst;
+    let y = snap
+        .design
+        .pins_of(g)
+        .into_iter()
+        .find(|p| snap.design.name(*snap.design.pins.port.get(p.raw())) == "X")
+        .and_then(|p| *snap.design.pins.net.get(p.raw()))
+        .unwrap();
+    let mut t = db.begin();
+    let zero = t.add_const_net(m, false).unwrap();
+    let out = t.add_net("z_o", m).unwrap();
+    let c = t
+        .add_inst("g600", m, MasterRef::LibCell(cell("and2_1")))
+        .unwrap();
+    for (pin, n) in [("A", y), ("B", zero), ("X", out)] {
+        let p = t.add_pin(c, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("const gate");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), m, &[g, c]).unwrap();
+    assert_eq!(r.region.gates.len(), 1);
+    assert_eq!(r.region.gates[0].1, g);
+    assert_eq!(r.output_nets, vec![y]);
+    // The region is remapped: the real gate is replaced and read back, the constant gate stays.
+    let (created, after) = remap(&mut db, &r, true);
+    assert_ne!(created.len(), 0);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    assert!(
+        *snap.design.insts.alive.get(c.raw()),
+        "the constant gate stays"
+    );
+}
+
+#[test]
+fn a_gate_that_reads_a_cut_gate_folds_the_constant_and_the_region_is_remapped() {
+    // `c = and2(y, 0)` is constant; `h = or2(c, a)` reads it, so the constant must fold there:
+    // `h` is the net `a`, an output equal to a leaf.
+    let mut db = one_and();
+    let snap = db.snapshot();
+    let m = top(&snap.design);
+    let g = region_gates(&snap.design, m, &none()).unwrap()[0].inst;
+    let pin_net = |name: &str| {
+        snap.design
+            .pins_of(g)
+            .into_iter()
+            .find(|p| snap.design.name(*snap.design.pins.port.get(p.raw())) == name)
+            .and_then(|p| *snap.design.pins.net.get(p.raw()))
+            .unwrap()
+    };
+    let (y, a) = (pin_net("X"), pin_net("A"));
+    let mut t = db.begin();
+    let zero = t.add_const_net(m, false).unwrap();
+    let z = t.add_net("z_c", m).unwrap();
+    let h_out = t.add_net("h_o", m).unwrap();
+    let c = t
+        .add_inst("g600", m, MasterRef::LibCell(cell("and2_1")))
+        .unwrap();
+    for (pin, n) in [("A", y), ("B", zero), ("X", z)] {
+        let p = t.add_pin(c, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let h = t
+        .add_inst("g601", m, MasterRef::LibCell(cell("or2_1")))
+        .unwrap();
+    for (pin, n) in [("A", z), ("B", a), ("X", h_out)] {
+        let p = t.add_pin(h, pin).unwrap();
+        t.connect(p, Some(n)).unwrap();
+    }
+    let _ = t.commit("cut gate read inside");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let r = import_region(d, &NetView::new(d), m, &[g, c, h]).unwrap();
+    let gates: Vec<_> = r.region.gates.iter().map(|x| x.1).collect();
+    assert_eq!(
+        gates,
+        vec![g, h],
+        "the constant gate is no gate of the region"
+    );
+    // `h` reads the constant, so its output is the leaf `a`: no logic of its own.
+    let (created, after) = remap(&mut db, &r, true);
+    assert_ne!(created.len(), 0);
+    check_region(&r, &after.unwrap(), &opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+    let snap = db.snapshot();
+    assert!(
+        *snap.design.insts.alive.get(c.raw()),
+        "the constant gate stays"
+    );
+}
+
+#[test]
+fn a_cell_with_one_constant_output_and_one_not_refuses_the_region_with_syn0433() {
+    // A full adder with two inputs tied to 0: the carry is the constant 0, the sum is the third
+    // input. A splice would delete the whole cell and leave the readers of the carry without a
+    // driver, so the cell is not cut and the region is refused.
+    let mut db = adder_design();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let m = top(d);
+    let gates = region_gates(d, m, &none()).unwrap();
+    let adder = gates
+        .iter()
+        .find(|g| g.outputs.len() == 2)
+        .expect("a cell with two outputs")
+        .clone();
+    let ins: Vec<_> = d
+        .pins_of(adder.inst)
+        .into_iter()
+        .filter(|p| {
+            d.pins
+                .net
+                .get(p.raw())
+                .is_some_and(|n| !adder.outputs.contains(&n))
+        })
+        .collect();
+    assert!(ins.len() >= 2);
+    let mut t = db.begin();
+    let zero = t.add_const_net(m, false).unwrap();
+    for p in &ins[..2] {
+        t.connect(*p, Some(zero)).unwrap();
+    }
+    let _ = t.commit("tie two inputs");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let e = import_region(d, &NetView::new(d), m, &[adder.inst])
+        .err()
+        .unwrap();
+    assert_eq!(e.code().as_str(), SYN0433.as_str(), "{}", e.message);
 }
 
 // ---- B3: the remap of a flat region ---------------------------------------------------------

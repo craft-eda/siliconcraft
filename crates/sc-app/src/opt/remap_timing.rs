@@ -276,7 +276,7 @@ params = {}
         .with_see_also(&["synth.map", "opt.repair_timing", "opt.buffer"])
         .with_diagnostics(&[
             "APP1439", "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084",
-            "OPT0085", "OPT0086", "OPT0087", "SYN0418", "SYN0429", "SYN0430", "SYN0461", "SYN0465",
+            "OPT0085", "OPT0086", "OPT0087", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0461", "SYN0465",
             "TIM0101", "KRN0002", "KRN0003",
         ])
         .with_phases(&["remap"])

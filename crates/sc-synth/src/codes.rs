@@ -153,8 +153,13 @@ pub const SYN0418: Code = Code::note("SYN0418");
 pub const SYN0428: Code = Code::error("SYN0428");
 /// A region and its remap compute different functions on a random pattern.
 pub const SYN0429: Code = Code::error("SYN0429");
-/// A region with a gate of constant function, which is left as it is.
-pub const SYN0430: Code = Code::warning("SYN0430");
+// `SYN0430` (a region with a gate of constant function is left as it is) is retired and never
+// reused: such a gate is cut out of its region, and `SYN0432` is the code of a region that has
+// nothing else.
+/// A region whose gates are all of constant function, which is left as it is.
+pub const SYN0432: Code = Code::warning("SYN0432");
+/// A region with a gate of several outputs of which only some are constant, left as it is.
+pub const SYN0433: Code = Code::warning("SYN0433");
 /// A region whose cover drives an output with a buffer, and no usable buffer exists.
 pub const SYN0431: Code = Code::warning("SYN0431");
 /// A latch in clock-gate form stays a latch: its output is also read elsewhere.
@@ -780,9 +785,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "After a scoped map has spliced the cells of a region into the netlist, the region is read again from the netlist (the new cells, with the same leaf nets and the same output nets) and compared with the region before the splice on random patterns, the first two all zeros and all ones. The two compute different values on an output net, or the nets of the two do not pair. The netlist is not changed. The message names the output net. Severity: error.",
     },
     CodeInfo {
-        code: SYN0430,
-        summary: "a region with a gate of constant function is left as it is",
-        explanation: "A scoped map reads each gate of a region from its Liberty function. The function of a gate is a constant, so its net would have no logic of its own to replace. Nets that compute the same function are no case of this code: each keeps its own node. The region is not remapped and its gates stay. The message names the net and the instance. Severity: warning.",
+        code: SYN0432,
+        summary: "every gate of a region is of constant function",
+        explanation: "A scoped map reads each gate of a region from its Liberty function. A gate whose function is a constant (an input is tied so that it decides the output) has no logic to replace and is cut out of the region: it stays as it is, and the rest of the region is remapped. Every gate of this region is of that kind, so nothing is left to read. Nets that compute the same function are no case of this code: each keeps its own node. The region is not remapped and its gates stay. The message names the net and the instance. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0433,
+        summary: "a gate of the region has some outputs of constant function and some not",
+        explanation: "A scoped map cuts a gate of constant function out of its region and leaves it as it is. A cell with several outputs is one gate that a splice deletes whole, so it can be cut only when every output is a constant. This cell has a constant output (an input is tied so that it decides the output) and an output that is not, and the readers of the constant output outside the region would lose their driver. The region is not remapped and its gates stay. The message names the net and the instance. Severity: warning.",
     },
     CodeInfo {
         code: SYN0419,

@@ -955,14 +955,14 @@ fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
 fn a_region_with_two_nets_of_one_function_is_remapped_not_left() {
     // Two inverters on the net `m` drive `y0` and `y1`: one function on two nets, as a cover
     // leaves duplicate logic. The region is read and remapped, and no region is reported as
-    // unreadable (`SYN0430`).
+    // unreadable (`SYN0432`).
     let slack = m1_wns(&fanout_named(2, "nand2_1", 1000.0, "g1"));
     let tight = 1000.0 - slack - 5.0;
     let mut c = fanout_named(2, "nand2_1", tight, "g1");
     assert!(m1_wns(&c) < 0.0);
     let out = remap(&mut c);
     let seen = codes(&mut c);
-    assert!(!seen.iter().any(|x| x == "SYN0430"), "{seen:?}");
+    assert!(!seen.iter().any(|x| x == "SYN0432"), "{seen:?}");
     // The region of the gate and both inverters is covered and spliced (whether the round
     // gains is not the point), instead of the rounds ending with `OPT0085`.
     assert!(!seen.iter().any(|x| x == "OPT0085"), "{seen:?}");
