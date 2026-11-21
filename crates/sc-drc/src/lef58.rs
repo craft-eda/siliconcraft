@@ -993,8 +993,7 @@ impl Engine {
                 continue;
             };
             let held = candidates.iter().any(|metal| {
-                let mut side_o =
-                    i64::from(metal.hi.x - c.hi.x).min(i64::from(c.lo.x - metal.lo.x));
+                let mut side_o = i64::from(metal.hi.x - c.hi.x).min(i64::from(c.lo.x - metal.lo.x));
                 let mut end_o = i64::from(metal.hi.y - c.hi.y).min(i64::from(c.lo.y - metal.lo.y));
                 if c.width() > c.height() {
                     std::mem::swap(&mut side_o, &mut end_o);
