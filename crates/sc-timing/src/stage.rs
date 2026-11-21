@@ -198,6 +198,35 @@ impl Timer {
         Some(p.cap_ff[0].max(p.cap_ff[1]))
     }
 
+    /// The setup time in ps of data pin `d_pin` of `cell` at the data slew `d_slew_ps` and the
+    /// clock slew `clk_slew_ps`: the largest over its setup arcs and the two data edges; `None`
+    /// when the pin has no setup table. The value can be negative.
+    #[must_use]
+    pub fn setup_ps(
+        &self,
+        sc: Scenario,
+        cell: LibCellId,
+        d_pin: u16,
+        d_slew_ps: f64,
+        clk_slew_ps: f64,
+    ) -> Option<f64> {
+        let s = usize::from(self.one_scenario(sc).ok()?);
+        let lib = &self.sv[s].lib;
+        let calc = calc(self.mode);
+        let mut worst: Option<f64> = None;
+        for a in lib.arcs_of(cell).iter().filter(|a| {
+            a.to_pin == d_pin
+                && matches!(a.kind, LibArcKind::SetupRising | LibArcKind::SetupFalling)
+        }) {
+            for rf in Rf::ALL {
+                if let Some(v) = calc.check(lib, a, d_slew_ps, clk_slew_ps, rf) {
+                    worst = Some(worst.map_or(v, |w| w.max(v)));
+                }
+            }
+        }
+        worst
+    }
+
     /// The database pin of vertex `v` when it is a pin of a leaf cell; `None` for a port, a
     /// spare slot or another source.
     #[must_use]
@@ -818,6 +847,67 @@ impl<'a> StageCalc<'a> {
         self.detail(&arcs, thr, at, sinks)
     }
 
+    /// The delay of `cell` through each of its input pins to `out_pin`, per output edge, at the
+    /// load of [`StageCalc::driver_stage_detail`] and with the input slew the model has for the
+    /// pin: the worst over the arcs of the pin, NaN for an edge without a table.
+    ///
+    /// # Errors
+    /// As [`StageCalc::driver_stage_detail`].
+    pub fn driver_pin_delays(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        trade: Option<(u16, u16)>,
+    ) -> Result<Vec<(u16, [f64; 2])>, Diagnostic> {
+        let d = self.driver_stage_detail(cell, out_pin, driver, at, sinks)?;
+        let pins = self.lib.pins_of(cell);
+        let limit = |p: u16| {
+            pins.get(usize::from(p))
+                .and_then(|r| r.limits.max_transition)
+                .map(|l| l.value)
+        };
+        let inputs = self.inputs.filter(|_| driver != sc_buffer::NO_DRIVER);
+        let calc = calc(self.mode);
+        let mut out: Vec<(u16, [f64; 2])> = Vec::new();
+        for a in self
+            .lib
+            .arcs_of(cell)
+            .iter()
+            .filter(|a| a.to_pin == out_pin)
+        {
+            // With `trade` the two pins trade their nets, so the arc of one reads the slew of the
+            // other.
+            let from = match trade {
+                Some((x, y)) if a.from_pin == x => y,
+                Some((x, y)) if a.from_pin == y => x,
+                _ => a.from_pin,
+            };
+            let slew = match inputs {
+                Some(i) => i
+                    .timer
+                    .driver_in_slew(&i.ix, VertexId(driver), cell, from, out_pin),
+                None => limit(from).or_else(|| limit(out_pin)).or(Some(0.0)),
+            };
+            let Some(slew) = slew else { continue };
+            let k = if let Some(k) = out.iter().position(|o| o.0 == a.from_pin) {
+                k
+            } else {
+                out.push((a.from_pin, [f64::NAN; 2]));
+                out.len() - 1
+            };
+            for rf in Rf::ALL {
+                if let Some(o) = calc.arc(self.lib, a, slew, d.load_ff[rf.idx()], rf) {
+                    let v = &mut out[k].1[rf.idx()];
+                    *v = v.max(o.delay);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The detail of a stage over `arcs` (each with its input slew): each value the worst over
     /// the arcs that have a table for the edge, NaN where none has.
     fn detail(
@@ -927,6 +1017,18 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
         StageCalc::driver_stage_detail(self, cell, out_pin, driver, at, sinks)
+    }
+
+    fn driver_pin_delays(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        trade: Option<(u16, u16)>,
+    ) -> Result<Vec<(u16, [f64; 2])>, Diagnostic> {
+        StageCalc::driver_pin_delays(self, cell, out_pin, driver, at, sinks, trade)
     }
 
     fn wire_rc(&self) -> (f64, f64) {

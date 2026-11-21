@@ -29,6 +29,7 @@ pub mod remove;
 pub mod run;
 pub mod segment;
 pub mod setup;
+pub mod swap;
 pub mod tree;
 pub mod verify;
 
@@ -46,5 +47,6 @@ pub use segment::{
     Entry, Hier, HierDelta, HierIndex, HierWork, Link, PinEdge, PortEdge, SegError, Segment,
     Segments,
 };
+pub use swap::commutative;
 pub use tree::{NetBuild, NetInput, SegInput};
 pub use verify::{Verified, verify};

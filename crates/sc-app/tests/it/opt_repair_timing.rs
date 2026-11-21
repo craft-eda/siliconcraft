@@ -70,6 +70,14 @@ fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
     c.env.knobs.insert(k.to_owned(), v);
 }
 
+/// The moves of the pass loop alone: no split, no pin swap, no sizing of a flop. The tests of
+/// the loop (its stops, rows and placement) read their numbers from resizes.
+fn resizes_only(c: &mut Ctx) {
+    for k in ["split_load", "swap_pins", "size_sequential"] {
+        knob(c, &format!("opt.repair_timing.{k}"), KnobValue::Bool(false));
+    }
+}
+
 /// The placed design.
 fn start(
     dir: &Path,
@@ -387,6 +395,7 @@ fn stopped_rows(
 ) -> (Value, std::sync::Arc<crate::common::StreamLog>) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), v, &sdc(0.5, ""), true);
+    resizes_only(&mut c);
     for (k, val) in kn {
         knob(&mut c, k, val.clone());
     }
@@ -589,12 +598,17 @@ fn clock_stages_are_never_resized() {
     assert!(out["left_out"]["clock"].as_u64().unwrap() >= 1, "{out}");
 }
 
-/// The flop `fs` drives 60 flop inputs and is on a violating path: its stage is counted and left
-/// alone.
+/// The flop `fs` drives 60 flop inputs and is on a violating path: with `size_sequential` off
+/// its stage is counted and left alone.
 #[test]
-fn sequential_stages_are_never_resized() {
+fn sequential_stages_are_left_alone_with_size_sequential_off() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_with(dir.path(), 60, 0.3, "", true);
+    knob(
+        &mut c,
+        "opt.repair_timing.size_sequential",
+        KnobValue::Bool(false),
+    );
     let out = run(&reg, &mut c, 1, json!({}));
     eprintln!("{out}");
     assert_eq!(cell(&c, "fs"), DFF);
@@ -614,6 +628,7 @@ fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
     let run_with = |patience: i64| {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+        resizes_only(&mut c);
         knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
         knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
         knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(4));
@@ -931,6 +946,7 @@ fn a_placement_that_loses_part_of_the_gain_keeps_the_commits() {
 fn stopped(v: &str, kn: &[(&str, KnobValue)]) -> (Value, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), v, &sdc(0.5, ""), true);
+    resizes_only(&mut c);
     for (k, val) in kn {
         knob(&mut c, k, val.clone());
     }
@@ -1343,6 +1359,7 @@ fn shared_sdc(hold: f64) -> String {
 fn a_round_that_improves_the_hold_figures_but_harms_an_endpoint_is_undone() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &shared_design(60, 40), &shared_sdc(0.957), true);
+    resizes_only(&mut c);
     knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
     assert_eq!(cell(&c, "d"), "sky130_fd_sc_hd__buf_2");
     let out = run(&reg, &mut c, 1, json!({}));
@@ -1568,4 +1585,418 @@ fn a_resize_does_not_overload_the_net_of_its_side_input() {
         );
         assert_eq!(out["upsized"], 0, "port {port}: {out}");
     }
+}
+
+const BUF16: &str = "sky130_fd_sc_hd__buf_16";
+const INV1: &str = "sky130_fd_sc_hd__inv_1";
+const INV16: &str = "sky130_fd_sc_hd__inv_16";
+const NAND4: &str = "sky130_fd_sc_hd__nand2_4";
+const NOR4: &str = "sky130_fd_sc_hd__nor2_4";
+
+/// The name of the net on pin `pin` of the instance `name`.
+fn pin_net(ctx: &Ctx, name: &str, pin_name: &str) -> String {
+    let snap = ctx.db.snapshot();
+    let design = &snap.design;
+    let owner = inst(design, name);
+    let pin = design
+        .pins_of(owner)
+        .iter()
+        .copied()
+        .find(|&p| design.name(*design.pins.port.get(p.raw())) == pin_name)
+        .unwrap();
+    let net = design.pins.net.get(pin.raw()).unwrap();
+    design.name(*design.nets.name.get(net.raw())).to_owned()
+}
+
+/// The number of live instances.
+fn live_insts(c: &Ctx) -> usize {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .filter(|&i| d.insts.is_alive(InstId::new(i)))
+        .count()
+}
+
+/// `d` (the largest `buf_16`) drives `n` flops, which have slack, and the first of `k` inverters
+/// that ends at a flop, which has not. Every identifier starts with `p`.
+fn split_body(p: &str, n: usize, k: usize) -> String {
+    let mut v = format!("  wire {p}w;\n  {BUF16} {p}d (.A(a), .X({p}w));\n");
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire {p}q{i};\n  {DFF} {p}f{i} (.CLK(clk), .D({p}w), .Q({p}q{i}));"
+        )
+        .unwrap();
+    }
+    let mut prev = format!("{p}w");
+    for j in 0..k {
+        writeln!(
+            v,
+            "  wire {p}c{j};\n  {INV1} {p}i{j} (.A({prev}), .Y({p}c{j}));"
+        )
+        .unwrap();
+        prev = format!("{p}c{j}");
+    }
+    writeln!(
+        v,
+        "  wire {p}qc;\n  {DFF} {p}fc (.CLK(clk), .D({prev}), .Q({p}qc));"
+    )
+    .unwrap();
+    v
+}
+
+/// A late signal (`a` through `k` inverters of the largest size) and an early one (`b`) meet at
+/// `x` (a cell of the largest size), which drives `n` flops. `late_on_a` puts the late signal on
+/// pin `A`, else on `B`. Every identifier starts with `p`.
+fn swap_body(p: &str, cell: &str, k: usize, n: usize, late_on_a: bool) -> String {
+    let mut v = format!("  wire {p}y;\n");
+    let mut prev = String::from("a");
+    for j in 0..k {
+        writeln!(
+            v,
+            "  wire {p}c{j};\n  {INV16} {p}i{j} (.A({prev}), .Y({p}c{j}));"
+        )
+        .unwrap();
+        prev = format!("{p}c{j}");
+    }
+    let (pa, pb) = if late_on_a {
+        (prev.as_str(), "b")
+    } else {
+        ("b", prev.as_str())
+    };
+    writeln!(v, "  {cell} {p}x (.A({pa}), .B({pb}), .Y({p}y));").unwrap();
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire {p}q{i};\n  {DFF} {p}f{i} (.CLK(clk), .D({p}y), .Q({p}q{i}));"
+        )
+        .unwrap();
+    }
+    v
+}
+
+/// The flop `fs` drives `n` flops and is on the violating paths. Every identifier starts with `p`.
+fn flop_body(p: &str, n: usize) -> String {
+    let mut v = format!("  wire {p}ws;\n  {DFF} {p}fs (.CLK(clk), .D(a), .Q({p}ws));\n");
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire {p}r{i};\n  {DFF} {p}g{i} (.CLK(clk), .D({p}ws), .Q({p}r{i}));"
+        )
+        .unwrap();
+    }
+    v
+}
+
+fn module_of(body: &str) -> String {
+    format!(
+        "module top (input clk, input a, input b, output z);\n  assign z = 1'b0;\n{body}endmodule\n"
+    )
+}
+
+/// Two inputs: `a` arrives late, `b` at 0.
+fn sdc2(period: f64) -> String {
+    format!(
+        "create_clock -name clk -period {period} [get_ports clk]\n\
+         set_input_delay 1 -clock clk [get_ports a]\n\
+         set_input_delay 0 -clock clk [get_ports b]\n\
+         set_input_transition 0.02 [get_ports {{a b}}]\n\
+         set_output_delay 0.1 -clock clk [get_ports z]\n"
+    )
+}
+
+/// The driver `d` is the largest size, the chain after it is slow and its flops are far from
+/// critical: a pass moves the 40 flops behind one new buffer, and the stage of the driver then
+/// has two sinks. With the knob off nothing is added and the worst slack stays worse.
+/// The mutation that leaves the last moved sink on the old net (`split_plan`) fails the check
+/// of `f39`.
+#[test]
+fn split_load_moves_the_sinks_with_slack_behind_a_buffer() {
+    let run_with = |split: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start_v(
+            dir.path(),
+            &module_of(&split_body("", 40, 10)),
+            &sdc2(0.3),
+            true,
+        );
+        knob(
+            &mut c,
+            "opt.repair_timing.split_load",
+            KnobValue::Bool(split),
+        );
+        let before = live_insts(&c);
+        let out = run(&reg, &mut c, 1, json!({}));
+        (out, c, before)
+    };
+    let (out, c, before) = run_with(true);
+    assert!(out["split_loads"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(
+        live_insts(&c),
+        before + usize::try_from(out["split_loads"].as_u64().unwrap()).unwrap(),
+        "{out}"
+    );
+    // The flops with slack share one net that the driver does not drive any more: its sinks are
+    // the chain and the new buffer.
+    let moved = pin_net(&c, "f0", "D");
+    assert_ne!(moved, "w", "{out}");
+    for i in 1..40 {
+        assert_eq!(pin_net(&c, &format!("f{i}"), "D"), moved, "f{i}: {out}");
+    }
+    assert_eq!(pin_net(&c, "i0", "A"), "w");
+    assert_eq!(pin_net(&c, "fc", "D"), "c9");
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    let (off, c_off, before_off) = run_with(false);
+    assert_eq!(off["split_loads"], 0, "{off}");
+    assert_eq!(live_insts(&c_off), before_off);
+    assert_eq!(pin_net(&c_off, "f0", "D"), "w");
+    // The split is what gains: without it the worst slack ends worse.
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&off["end"]["setup_wns_ps"]),
+        "{out} {off}"
+    );
+}
+
+/// The late signal sits on the slow pin of the cell and the pass trades the two nets, so that it
+/// goes through the fast pin. Which pin is fast depends on the cell: `B` of a NAND is slow, `A`
+/// of a NOR is. With the late signal on the fast pin nothing is traded. Everything else is the
+/// largest size, so the swap is the only move; the edit passes the independent check of the
+/// swap (`opt.repair_timing` runs `verify` on every edit).
+#[test]
+fn a_pin_swap_moves_the_path_to_the_faster_pin() {
+    // (cell, late signal on A, swaps, the pin the late signal ends on)
+    for (cell, late_on_a, swaps, fast) in [
+        (NAND4, false, 1, "A"),
+        (NAND4, true, 0, "A"),
+        (NOR4, true, 1, "B"),
+        (NOR4, false, 0, "B"),
+    ] {
+        let run_with = |swap: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let (reg, mut c) = start_v(
+                dir.path(),
+                &module_of(&swap_body("", cell, 6, 4, late_on_a)),
+                &sdc2(0.5),
+                true,
+            );
+            knob(&mut c, "opt.repair_timing.swap_pins", KnobValue::Bool(swap));
+            let out = run(&reg, &mut c, 1, json!({}));
+            (out, c)
+        };
+        let (out, c) = run_with(true);
+        let (off, _) = run_with(false);
+        assert_eq!(out["swapped_pins"], swaps, "{cell} {late_on_a}: {out}");
+        assert_eq!(off["swapped_pins"], 0, "{off}");
+        assert_eq!(out["upsized"], 0, "{out}");
+        assert_eq!(pin_net(&c, "x", fast), "c5", "{cell} {late_on_a}");
+        if swaps == 1 {
+            assert!(
+                f(&out["end"]["setup_wns_ps"]) > f(&off["end"]["setup_wns_ps"]) + 1.0,
+                "{out} {off}"
+            );
+        } else {
+            assert_eq!(out["end"], off["end"], "{out} {off}");
+        }
+    }
+}
+
+/// The flop `fs` drives 120 flops and is on the violating paths. With `size_sequential` (the
+/// default) it gets a larger cell and the worst slack improves; with it off the flop keeps its
+/// cell and the stage is counted as left out.
+#[test]
+fn a_flop_driver_is_resized_with_size_sequential() {
+    let run_with = |on: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start_v(
+            dir.path(),
+            &module_of(&flop_body("", 120)),
+            &sdc2(0.5),
+            true,
+        );
+        knob(
+            &mut c,
+            "opt.repair_timing.size_sequential",
+            KnobValue::Bool(on),
+        );
+        let out = run(&reg, &mut c, 1, json!({}));
+        (out, c)
+    };
+    let (out, c) = run_with(true);
+    assert_ne!(cell(&c, "fs"), DFF, "{out}");
+    assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    let (off, c_off) = run_with(false);
+    assert_eq!(cell(&c_off, "fs"), DFF, "{off}");
+    assert_eq!(off["upsized"], 0, "{off}");
+    assert!(
+        off["left_out"]["sequential"].as_u64().unwrap() >= 1,
+        "{off}"
+    );
+}
+
+/// A design with every kind of move: a split, a pin swap, the resize of a flop and resizes of
+/// gates. At 1, 8 and 16 threads the output, the netlist, the diagnostics and the metrics are
+/// equal, and each kind of move was made.
+#[test]
+fn the_passes_are_the_same_at_1_and_8_threads_with_all_moves() {
+    let body = format!(
+        "{}{}{}",
+        split_body("sp_", 40, 10),
+        swap_body("sw_", NAND4, 6, 4, false),
+        flop_body("st_", 60)
+    );
+    let mut runs: Vec<Said> = Vec::new();
+    for threads in [1_usize, 8, 16] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start_v(dir.path(), &module_of(&body), &sdc2(0.4), true);
+        knob(
+            &mut c,
+            "run.threads",
+            KnobValue::Int(i64::try_from(threads).unwrap()),
+        );
+        // The budget of the worst-slack phase is spent on the first path otherwise.
+        knob(
+            &mut c,
+            "opt.repair_timing.stage_budget",
+            KnobValue::Int(1000),
+        );
+        for k in ["swap_pins", "size_sequential"] {
+            knob(
+                &mut c,
+                &format!("opt.repair_timing.{k}"),
+                KnobValue::Bool(true),
+            );
+        }
+        let mut r = said(&reg, &mut c, threads, json!({}));
+        let d = dir.path().display().to_string();
+        for m in &mut r.2 {
+            *m = m.replace(&d, "<dir>");
+        }
+        runs.push(r);
+    }
+    let out = &runs[0].0;
+    assert!(out["split_loads"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["swapped_pins"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
+    for r in &runs[1..] {
+        assert_eq!(runs[0].0, r.0, "output");
+        assert_eq!(runs[0].1, r.1, "netlist");
+        assert_eq!(runs[0].2, r.2, "diagnostics");
+        assert_eq!(runs[0].3, r.3, "metrics");
+    }
+}
+
+/// The passes keep the endpoint of the worst-slack phase, the endpoints it gave up and the hold
+/// endpoints by a key that survives a renumbering of the graph, not by the index of the endpoint.
+/// With `timing.overflow_rebuild` and `timing.level_spare` 0 every pass that adds a buffer (a split) renumbers the graph in
+/// place and the endpoint indices move; the passes, the output and the netlist are the same as
+/// without it. The mutation that keys them by the index changes them.
+#[test]
+fn a_renumbering_of_the_graph_changes_no_pass() {
+    let body = format!("{}{}", split_body("sp_", 40, 10), split_body("sq_", 30, 6));
+    let run_with = |overflow: Option<f64>| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start_v(dir.path(), &module_of(&body), &sdc2(0.3), true);
+        knob(
+            &mut c,
+            "opt.repair_timing.stage_budget",
+            KnobValue::Int(1000),
+        );
+        if let Some(o) = overflow {
+            knob(&mut c, "timing.overflow_rebuild", KnobValue::Float(o));
+            knob(&mut c, "timing.level_spare", KnobValue::Float(0.0));
+        }
+        let mut r = said(&reg, &mut c, 1, json!({}));
+        let d = dir.path().display().to_string();
+        for m in &mut r.2 {
+            *m = m.replace(&d, "<dir>");
+        }
+        r
+    };
+    let plain = run_with(None);
+    let every = run_with(Some(0.0));
+    assert!(plain.0["split_loads"].as_u64().unwrap() >= 2, "{}", plain.0);
+    let renumbers = |r: &Said| {
+        r.3.iter()
+            .filter(|m| m.1.starts_with("opt.repair_timing.") && m.1.ends_with(".renumbers"))
+            .map(|m| f64::from_bits(m.2))
+            .sum::<f64>()
+    };
+    assert!(renumbers(&every) >= 1.0, "no renumbering");
+    assert_eq!(plain.0, every.0, "output");
+    assert_eq!(plain.1, every.1, "netlist");
+    assert_eq!(plain.2, every.2, "diagnostics");
+}
+
+/// The hierarchy index is built again only after the undo of a commit that added a buffer or
+/// moved a pin: a later undo of a resize keeps it.
+#[test]
+fn the_undo_of_a_resize_keeps_the_hierarchy_index_after_a_split() {
+    let body = format!(
+        "{}{}",
+        split_body("sp_", 40, 10),
+        swap_body("sw_", NAND4, 6, 4, false)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &module_of(&body), &sdc2(0.4), true);
+    knob(
+        &mut c,
+        "opt.repair_timing.stage_budget",
+        KnobValue::Int(1000),
+    );
+    let r = said(&reg, &mut c, 1, json!({}));
+    let builds: f64 =
+        r.3.iter()
+            .filter(|m| m.1 == "opt.repair_timing.hier.builds")
+            .map(|m| f64::from_bits(m.2))
+            .sum();
+    let undone = r.0["undone_rounds"].as_u64().unwrap();
+    assert!(r.0["split_loads"].as_u64().unwrap() >= 1, "{}", r.0);
+    assert!(undone >= 2, "{}", r.0);
+    assert_eq!(builds, 1.0, "{undone} undone rounds");
+}
+
+/// As `swap_body` with the late signal on pin `B`, but the early signal reaches pin `A` through a
+/// weak buffer that drives `loads` more flop pins, so its slew at pin `A` is large while the late
+/// signal reaches `B` with a sharp one. Every identifier starts with `p`.
+fn swap_body_weak(p: &str, cell: &str, k: usize, n: usize, loads: usize) -> String {
+    // `b` is the port of the early signal: take it through `wb`.
+    let body = swap_body(p, cell, k, n, false).replace(
+        &format!("{cell} {p}x (.A(b), .B("),
+        &format!("{cell} {p}x (.A({p}wb), .B("),
+    );
+    let mut weak = format!("  wire {p}wb;\n  {BUF} {p}wbuf (.A(b), .X({p}wb));\n");
+    for i in 0..loads {
+        writeln!(
+            weak,
+            "  wire {p}wq{i};\n  {DFF} {p}wf{i} (.CLK(clk), .D({p}wb), .Q({p}wq{i}));"
+        )
+        .unwrap();
+    }
+    weak + &body
+}
+
+/// The two inputs of a gate have different slews (the early one is slow). Each arc is read at the
+/// slew of the net it will be on: the late signal on the slow pin goes to the fast pin at its own
+/// sharp slew and gains, where reading the fast pin at the slow slew of the other net shows no
+/// gain. The mutation that reads every arc at the slew of its own pin today finds no gain and
+/// leaves the pins.
+#[test]
+fn a_swap_reads_each_arc_at_the_slew_of_the_net_it_will_be_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(
+        dir.path(),
+        &module_of(&swap_body_weak("", NAND4, 6, 4, 150)),
+        &sdc2(0.5),
+        true,
+    );
+    knob(&mut c, "opt.repair_timing.swap_pins", KnobValue::Bool(true));
+    let out = run(&reg, &mut c, 1, json!({}));
+    assert_eq!(out["swapped_pins"], 1, "{out}");
 }

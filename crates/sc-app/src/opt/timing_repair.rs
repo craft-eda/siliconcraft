@@ -5,7 +5,8 @@
 //! `opt.repair_timing.setup_margin`), worst first, walks the worst path of the endpoint of the
 //! pass in parallel on the read view of the timer (`TimingReady`), reads the stages of the path
 //! in parallel (one unit per stage, `timing_stage.rs`), takes the candidates of `sc_opt::setup`
-//! (resize only: no buffer list is given to the generator) and keeps the best candidate of a
+//! (resizes; the worst-slack phase also the split of a load and, with `swap_pins`, the swap of
+//! two input pins) and keeps the best candidate of a
 //! stage and [`MOVES_PER_PATH`] of the path. A stage on several paths belongs to the worst of
 //! them. `sc_kernel::commit_round` keeps the lowest key (endpoint slack, endpoint, position on
 //! the path) of each conflict on the driver instance and the nets of its flat net; a resize also
@@ -57,8 +58,10 @@ use sc_opt::codes::{
     TOTAL_NO_MOVE, TOTAL_PATIENCE, WNS_PHASE_END,
 };
 use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
+use sc_opt::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
 use sc_opt::{
-    HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, apply, verify,
+    HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, usable_buffers,
+    verify,
 };
 use sc_synth::DontUse;
 use sc_timing::path::TNS_SCALE;
@@ -79,6 +82,7 @@ use super::place_changed::{
 };
 use super::repair::HierState;
 use super::timing_stage::{Read, Reader, StageCells, edges, pins};
+use super::timing_swap::{SwapPlan, best_swap};
 use crate::builtin::fail;
 use crate::registry::Registry;
 
@@ -332,6 +336,10 @@ pub struct RepairTimingOut {
     pub upsized: u64,
     /// The cells resized to a smaller cell.
     pub downsized: u64,
+    /// The splits of the load of a driver behind a new buffer.
+    pub split_loads: u64,
+    /// The swaps of two input pins of a driver.
+    pub swapped_pins: u64,
     /// The cell area change of the kept moves in um^2.
     pub area_delta_um2: f64,
     /// Why the command stopped.
@@ -739,7 +747,7 @@ pub(super) fn design_area(snap: &Snapshot) -> Result<f64, Diagnostic> {
 }
 
 /// The most moves a pass takes from one path: the default of `-max_repairs_per_pass` of the
-/// reference repair command [@openroad-rsz]. A pass of the worst-slack phase works on one endpoint,
+/// reference repair command \[@openroad-rsz\]. A pass of the worst-slack phase works on one endpoint,
 /// so this is the moves of one pass; a knob would only trade one move per pass for fewer passes.
 const MOVES_PER_PATH: usize = 1;
 
@@ -750,11 +758,18 @@ struct RoundIn<'a> {
     limit_share: f64,
     site_um2: f64,
     fallback: Option<f64>,
+    /// The buffers a split may use; empty for no split.
+    buffers: &'a [LibCellId],
+    /// Whether a pass may swap input pins.
+    swap: bool,
+    /// Whether a sequential driver may be resized.
+    sequential: bool,
 }
 
 /// What changes from round to round.
 #[derive(Clone, Copy)]
 struct RoundState<'a> {
+    phase: Phase,
     /// The endpoints below the margin, worst first.
     below: &'a [(usize, f64)],
     /// The directions of the sizes changed so far.
@@ -763,6 +778,8 @@ struct RoundState<'a> {
     marks: &'a sc_db::dont_touch::DontTouch,
     /// The worst-slack phase works on this endpoint alone.
     only: Option<usize>,
+    /// The instances a swap was proposed for in this command: a swap is made once.
+    swapped: &'a BTreeSet<InstId>,
 }
 
 /// A move chosen for a stage, with its claims.
@@ -774,6 +791,10 @@ struct Prop {
     own: Vec<u32>,
     /// The nets the move reads (input nets), not held.
     reads: Vec<u32>,
+    /// The edit of a split: the plan and the area of its buffer in um^2.
+    split: Option<(BufferPlan, f64)>,
+    /// The swap of two input pins.
+    swap: Option<SwapPlan>,
 }
 
 /// The result of the proposals of a round.
@@ -781,6 +802,10 @@ struct Proposed {
     /// The fixes the marked instances stopped.
     blocked: sc_opt::Blocked,
     moves: Vec<(ResizePlan, Dir, f64)>,
+    /// The splits of the load of a driver, in net order, with the area of the buffer.
+    splits: Vec<(BufferPlan, f64)>,
+    /// The swaps of input pins.
+    swaps: Vec<SwapPlan>,
     endpoints: u64,
     stages: u64,
     with_candidate: u64,
@@ -841,6 +866,47 @@ fn site_um2(libs: &sc_db::LibSet) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
+/// The edit of a split of the stage `stage`: the sinks `sinks` (indices into its loads) move
+/// behind a new buffer `buffer` with its origin at `at`. `None` when a pin is not on the net of
+/// the driver in the module of that net (the edit makes one new net in that module).
+fn split_plan(
+    design: &sc_db::Design,
+    stage: &sc_opt::setup::Stage,
+    extra: &super::timing_stage::Extra,
+    sinks: &[u32],
+    buffer: LibCellId,
+    at: sc_core::geom::Point,
+) -> Option<BufferPlan> {
+    let module = *design.nets.parent.get(stage.net.raw());
+    let mut moves = Vec::with_capacity(sinks.len());
+    for &i in sinks {
+        let pin = (*extra.sink_pins.get(i as usize)?)?;
+        let inst = *design.pins.inst.get(pin.raw());
+        if *design.pins.net.get(pin.raw()) != Some(stage.net)
+            || *design.insts.parent.get(inst.raw()) != module
+        {
+            return None;
+        }
+        moves.push(PinMove {
+            pin,
+            to: PlanNet::New(0),
+        });
+    }
+    Some(BufferPlan {
+        net: Some(stage.net),
+        nets: vec![module],
+        buffers: vec![NewBuffer {
+            module,
+            cell: buffer,
+            at,
+            input: PlanNet::Existing(stage.net),
+            output: PlanNet::New(0),
+        }],
+        moves,
+        punches: Vec::new(),
+    })
+}
+
 /// The proposals of a round.
 #[allow(clippy::too_many_lines, reason = "the steps of a proposal in order")]
 fn propose(
@@ -852,9 +918,11 @@ fn propose(
     inp: &RoundIn<'_>,
 ) -> Result<Proposed, Diagnostic> {
     let RoundState {
+        phase,
         below,
         dirs,
         only,
+        swapped: done_swaps,
         marks,
     } = *rd_in;
     let design = &snap.design;
@@ -882,6 +950,7 @@ fn propose(
         libs,
         at,
         fallback: inp.fallback,
+        sequential: inp.sequential,
     };
     // The stages, a stage once, on the worst path that has it.
     let pvs: Vec<Vec<sc_timing::types::VertexId>> = paths
@@ -908,6 +977,21 @@ fn propose(
         .with_inputs(&inputs);
     let stages_phase = ctx.env.live.phase("stages");
     let n_nets = design.nets.len() as usize;
+    // The moves that rewire the net of a driver are made by the passes of the worst-slack phase
+    // only: a failed batch of the total phase is halved by its resizes.
+    let rewire = phase == Phase::Wns;
+    let (bufs, widths) = if inp.buffers.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let (bufs, _) = super::repair::buffer_list(tr.timer(), libs, inp.buffers);
+        // A buffer whose width is no whole number of sites has no width for the cost of the
+        // dynamic program; a split does not use that cost, so it takes the width of one site.
+        let widths: Vec<u32> = bufs
+            .iter()
+            .map(|b| super::rebuffer::sites_of(libs, b.cell).unwrap_or(1))
+            .collect();
+        (bufs, widths)
+    };
     let items = try_map(&work, |i, &(pi, rq)| {
         let Some(path) = paths[pi].as_ref() else {
             return Ok((Some(Class::Data), None));
@@ -922,20 +1006,61 @@ fn propose(
                     rd: &rd,
                     extra: &extra,
                 };
+                let blist = if bufs.is_empty() || !rewire {
+                    Vec::new()
+                } else {
+                    super::rebuffer::cells_of(&drc, &extra.nl.generic, &bufs, &widths, None)
+                };
                 let env = Env {
                     model: &model,
                     sizes: inp.sizes,
                     cells: &cells,
-                    buffers: &[],
+                    buffers: &blist,
                     limit_share: inp.limit_share,
                     split_margin_ps: 0.0,
                     site_um2: inp.site_um2,
                 };
-                let Some(cand) = candidates(&stage, &env, dirs)?.into_iter().next() else {
-                    return Ok((Some(Class::Data), None));
+                // The best candidate that can be made: a split only moves pins that sit on the
+                // net of the driver in the module of that net.
+                let mut split = None;
+                let found = candidates(&stage, &env, dirs)?
+                    .into_iter()
+                    .find(|c| match &c.mv {
+                        Move::Resize { .. } | Move::Swap { .. } => true,
+                        Move::Split {
+                            buffer, sinks, at, ..
+                        } => {
+                            split =
+                                split_plan(design, &stage, &extra, sinks, *buffer, *at).map(|p| {
+                                    let area = bufs
+                                        .iter()
+                                        .find(|b| b.cell == *buffer)
+                                        .map_or(0.0, |b| b.area);
+                                    (p, area)
+                                });
+                            split.is_some()
+                        }
+                    });
+                let pin_trade = if rewire && inp.swap && !done_swaps.contains(&stage.inst) {
+                    best_swap(&env, libs, &stage, &extra)?
+                } else {
+                    None
                 };
-                let Move::Resize { inst, .. } = cand.mv else {
-                    return Ok((Some(Class::Data), None));
+                let (cand, trade) = match (found, pin_trade) {
+                    (Some(best), Some((by_swap, plan))) if by_swap.gain_fs > best.gain_fs => {
+                        (by_swap, Some(plan))
+                    }
+                    (Some(best), _) => (best, None),
+                    (None, Some((by_swap, plan))) => (by_swap, Some(plan)),
+                    (None, None) => return Ok((Some(Class::Data), None)),
+                };
+                if trade.is_some() {
+                    split = None;
+                }
+                let inst = match cand.mv {
+                    Move::Resize { inst, .. }
+                    | Move::Split { inst, .. }
+                    | Move::Swap { inst, .. } => inst,
                 };
                 let mut own: Vec<u32> = rd
                     .tr
@@ -943,6 +1068,16 @@ fn propose(
                     .iter()
                     .map(|n| n.raw())
                     .collect();
+                if let Some(sp) = &trade {
+                    // The sink lists of both input nets change.
+                    for ip in extra
+                        .in_pins
+                        .iter()
+                        .filter(|p| p.pin == sp.pin_a || p.pin == sp.pin_b)
+                    {
+                        own.extend(rd.tr.design_nets(ip.flat).iter().map(|n| n.raw()));
+                    }
+                }
                 own.sort_unstable();
                 own.dedup();
                 let mut reads: Vec<u32> = Vec::new();
@@ -970,6 +1105,8 @@ fn propose(
                             excl,
                             own,
                             reads,
+                            split,
+                            swap: trade,
                         },
                     )),
                 ))
@@ -1019,8 +1156,27 @@ fn propose(
     let won = drop_read_conflicts(won);
     let mut moves = Vec::with_capacity(won.len());
     let mut blocked = sc_opt::Blocked::default();
+    let mut splits: Vec<(BufferPlan, f64)> = Vec::new();
+    let mut swaps: Vec<SwapPlan> = Vec::new();
+    // A rewiring move that changes a marked net is left out: the nets of a swap, the nets of a
+    // split and the nets its sinks leave. A marked instance stays as it is when its pin moves.
+    let mut guard = sc_opt::Guard::new(design, marks);
     for p in won {
-        if let Move::Resize {
+        if let Some(sw) = p.swap {
+            if guard.net_free(sw.net_a, sc_opt::Fix::Swap)
+                & guard.net_free(sw.net_b, sc_opt::Fix::Swap)
+            {
+                swaps.push(sw);
+            }
+        } else if let Some(sp) = p.split {
+            if guard
+                .plans(std::slice::from_ref(&sp.0), sc_opt::Fix::Buffer)
+                .len()
+                == 1
+            {
+                splits.push(sp);
+            }
+        } else if let Move::Resize {
             inst,
             from,
             to,
@@ -1035,9 +1191,14 @@ fn propose(
             moves.push((ResizePlan { inst, from, to }, dir, area(to) - area(from)));
         }
     }
+    blocked.merge(guard.finish());
     moves.sort_by_key(|m| m.0.inst);
+    splits.sort_by_key(|s| s.0.net);
+    swaps.sort_by_key(|s| s.pin_a);
     Ok(Proposed {
         moves,
+        splits,
+        swaps,
         endpoints: sel.len() as u64,
         stages: work.len() as u64,
         with_candidate,
@@ -1054,6 +1215,8 @@ fn edit(
     hs: &mut HierState,
     snap: &Snapshot,
     plans: &[ResizePlan],
+    splits: &[BufferPlan],
+    swaps: &[SwapPlan],
     round: u32,
 ) -> Result<Epoch, Diagnostic> {
     let design = &snap.design;
@@ -1066,19 +1229,38 @@ fn edit(
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
     hs.record(ctx, "opt.repair_timing", round, work);
-    let mut names = Names::none();
+    let mut names = if splits.is_empty() {
+        Names::none()
+    } else {
+        let modules: Vec<sc_core::id::ModuleId> =
+            splits.iter().flat_map(|p| p.nets.iter().copied()).collect();
+        Names::scan(design, &modules)
+    };
     let mut txn = ctx.db.begin();
-    if let Err(e) = apply(
+    if let Err(e) = super::repair::apply_placed(
         &mut txn,
         libs,
         &mut names,
-        &[],
+        splits,
         plans,
-        InstOrigin::Repair,
+        true,
+        false,
         &hs.known_marks(),
     ) {
         drop(txn);
         return Err(e);
+    }
+    // The pins of a swap trade their nets. The independent check of the edit reads the swap from
+    // the operation log (check g: the same instance, symmetric pins by the Liberty function), so
+    // every edit is verified.
+    for sw in swaps {
+        let r = txn
+            .connect(sw.pin_a, Some(sw.net_b))
+            .and_then(|()| txn.connect(sw.pin_b, Some(sw.net_a)));
+        if let Err(e) = r {
+            drop(txn);
+            return Err(e.into());
+        }
     }
     if let Err(e) = verify(&hier, &txn) {
         drop(txn);
@@ -1091,9 +1273,15 @@ fn edit(
     Ok(change.epoch)
 }
 
-/// Takes the last commit back; `at` is the epoch it made. The resizes change no pin of the
-/// hierarchy index, so the index goes on to the epoch of the undo.
+/// Takes the last commit back. A commit that added buffers or moved pins (read from its own
+/// operations before the undo) leaves the index to be built again at the next use; the resizes
+/// change no pin of the hierarchy index, so after them the index goes on to the epoch of the
+/// undo. `at` is the epoch of the design the commit made.
 fn undo_round(ctx: &mut Ctx, hs: &mut HierState, at: Epoch) -> Result<(), Diagnostic> {
+    let pins_moved = ctx.db.history().last().is_some_and(|g| {
+        let d = sc_opt::HierDelta::of(&g.before, &g.after, Some(&g.ops));
+        d != sc_opt::HierDelta::default()
+    });
     let change = ctx.db.undo().map_err(|e| {
         Diagnostic::new(
             TIMING_UNDO,
@@ -1101,6 +1289,10 @@ fn undo_round(ctx: &mut Ctx, hs: &mut HierState, at: Epoch) -> Result<(), Diagno
         )
     })?;
     ctx.db.discard_redo();
+    if pins_moved {
+        hs.reset();
+        return Ok(());
+    }
     let snap = ctx.db.snapshot();
     if let Some(libs) = snap.design.libs.as_deref() {
         let hier = hs.get(at, &snap.design, libs)?;
@@ -1249,7 +1441,12 @@ fn put_back_to(
     out.upsized = 0;
     out.downsized = 0;
     out.area_delta_um2 = 0.0;
+    out.split_loads = 0;
+    out.swapped_pins = 0;
     for k in kept.iter() {
+        out.area_delta_um2 += k.extra_area;
+        out.split_loads += k.splits;
+        out.swapped_pins += k.swaps;
         for (_, dir, area) in &k.moves {
             match dir {
                 Dir::Up => out.upsized += 1,
@@ -1381,7 +1578,7 @@ fn place_bounded(
             reverted_from.push(inst);
         }
         if !plans.is_empty() {
-            edit(ctx, hs, &snap, &plans, round)?;
+            edit(ctx, hs, &snap, &plans, &[], &[], round)?;
             *commits += 1;
         }
         let mut t = ctx.db.begin();
@@ -1443,6 +1640,14 @@ struct Kept {
     after: Fp,
     /// Its row in `RepairTimingOut::rounds`.
     row: usize,
+    /// The area of the buffers of its splits in um^2.
+    extra_area: f64,
+    /// Its splits.
+    splits: u64,
+    /// Its swaps.
+    swaps: u64,
+    /// The instances whose pins it swapped: an instance is swapped once while the pass is kept.
+    swap_insts: Vec<InstId>,
 }
 
 /// The result of [`bisect_prefix`].
@@ -1583,7 +1788,7 @@ impl PlaceRun<'_, '_> {
         while self.cur < n {
             let plans: Vec<ResizePlan> = self.kept[self.cur].moves.iter().map(|m| m.0).collect();
             let snap = ctx.db.snapshot();
-            edit(ctx, hs, &snap, &plans, self.round)?;
+            edit(ctx, hs, &snap, &plans, &[], &[], self.round)?;
             *commits += 1;
             self.cur += 1;
         }
@@ -1677,12 +1882,25 @@ fn body(
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
+    // A split adds buffers that the placement of the changed cells would not put again, so it
+    // runs in the steps without it.
+    let split_ids: Vec<LibCellId> = if rk.split_load && !p.legalize_changed {
+        match usable_buffers(libs0, &ok.buffers, &dont_use) {
+            Ok(ids) => ids,
+            Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
+        }
+    } else {
+        Vec::new()
+    };
     let inp = RoundIn {
         margin: rk.setup_margin,
         sizes: &sizes,
         limit_share: bk.limit_share,
         site_um2: site,
         fallback,
+        buffers: &split_ids,
+        swap: rk.swap_pins && !p.legalize_changed,
+        sequential: rk.size_sequential,
     };
     let passes = u32::try_from(rk.passes).unwrap_or(u32::MAX);
     let stage_budget = u32::try_from(rk.stage_budget).unwrap_or(u32::MAX);
@@ -1717,6 +1935,8 @@ fn body(
         undone_rounds: 0,
         upsized: 0,
         downsized: 0,
+        split_loads: 0,
+        swapped_pins: 0,
         area_delta_um2: 0.0,
         stop: Stop::Clean,
         left_out: LeftOut::default(),
@@ -1905,15 +2125,25 @@ fn body(
                 }
             }
         }
+        // The instances swapped by the passes that are kept; a pass that was undone or put back
+        // gives its instances back.
+        let swapped: BTreeSet<InstId> = kept
+            .iter()
+            .flat_map(|k| k.swap_insts.iter().copied())
+            .collect();
         let round_state = RoundState {
+            phase,
             below: &below,
             dirs: &dirs,
             marks: &marks,
             only,
+            swapped: &swapped,
         };
         let prop = if let Some(moves) = halving.next() {
             Proposed {
                 moves,
+                splits: Vec::new(),
+                swaps: Vec::new(),
                 endpoints: 0,
                 stages: 0,
                 with_candidate: 0,
@@ -1937,7 +2167,11 @@ fn body(
                     .saturating_mul(stage_budget),
             );
         }
-        if prop.moves.is_empty() && phase == Phase::Wns {
+        if prop.moves.is_empty()
+            && prop.splits.is_empty()
+            && prop.swaps.is_empty()
+            && phase == Phase::Wns
+        {
             // No move is left for this endpoint: it is given up, with its best state back.
             given_up[1] += 1;
             if let Some(t) = target.take() {
@@ -1975,7 +2209,7 @@ fn body(
             endpoints: prop.endpoints,
             stages: prop.stages,
             candidates: prop.with_candidate,
-            moves: prop.moves.len() as u64,
+            moves: (prop.moves.len() + prop.splits.len() + prop.swaps.len()) as u64,
             kept: false,
             restored: false,
             hold_endpoints: 0,
@@ -1986,7 +2220,7 @@ fn body(
             before: f0.out(),
             after: f0.out(),
         };
-        if prop.moves.is_empty() {
+        if prop.moves.is_empty() && prop.splits.is_empty() && prop.swaps.is_empty() {
             ctx.env.emit(Diagnostic::new(
                 TOTAL_NO_MOVE,
                 format!(
@@ -2023,7 +2257,16 @@ fn body(
         // The edit and the judgement.
         let edit_phase = ctx.env.live.phase("edit");
         let plans: Vec<ResizePlan> = prop.moves.iter().map(|m| m.0).collect();
-        let at = edit(ctx, &mut hs, &snap, &plans, round)?;
+        let split_plans: Vec<BufferPlan> = prop.splits.iter().map(|s| s.0.clone()).collect();
+        let at = edit(
+            ctx,
+            &mut hs,
+            &snap,
+            &plans,
+            &split_plans,
+            &prop.swaps,
+            round,
+        )?;
         *commits += 1;
         drop(edit_phase);
         let sync = ctx.env.live.phase("sync");
@@ -2076,7 +2319,14 @@ fn body(
                 moves: prop.moves.clone(),
                 after: f1,
                 row: out.rounds.len(),
+                extra_area: prop.splits.iter().map(|s| s.1).sum(),
+                splits: prop.splits.len() as u64,
+                swaps: prop.swaps.len() as u64,
+                swap_insts: prop.swaps.iter().map(|s| s.inst).collect(),
             });
+            out.split_loads += prop.splits.len() as u64;
+            out.swapped_pins += prop.swaps.len() as u64;
+            out.area_delta_um2 += prop.splits.iter().map(|s| s.1).sum::<f64>();
             for (plan, dir, area) in &prop.moves {
                 origin.entry(plan.inst).or_insert(plan.from);
                 dirs.record(plan.inst, *dir);
@@ -2736,6 +2986,8 @@ mod tests {
             excl: own.to_vec(),
             own: own.to_vec(),
             reads: reads.to_vec(),
+            split: None,
+            swap: None,
         };
         // The second reads a net the first owns; the third owns a net the first reads.
         let won = vec![p(&[1], &[7]), p(&[2], &[1]), p(&[7], &[]), p(&[3], &[7])];
@@ -2782,6 +3034,8 @@ mod tests {
             own: vec![own],
             // The moves of driver 9 read net 100, the move of driver 8 net 101.
             reads: vec![if driver == 9 { 100 } else { 101 }],
+            split: None,
+            swap: None,
         };
         let won = vec![p(1, 9), p(2, 9), p(3, 9), p(4, 8)];
         let kept = drop_read_conflicts(won);
@@ -2825,6 +3079,8 @@ mod tests {
             excl: vec![own],
             own: vec![own],
             reads: vec![100],
+            split: None,
+            swap: None,
         };
         let kept = drop_read_conflicts(vec![p(1), p(2), p(3)]);
         let owns: Vec<Vec<u32>> = kept.iter().map(|x| x.own.clone()).collect();

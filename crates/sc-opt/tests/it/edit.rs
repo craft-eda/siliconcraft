@@ -65,7 +65,8 @@ fn a_buffer_takes_two_of_three_sinks() {
         Verified {
             buffers: 1,
             moved: 2,
-            resized: 0
+            resized: 0,
+            swapped: 0,
         }
     );
     assert_eq!(done.moved, 2);
@@ -195,7 +196,8 @@ fn the_upward_insert_keeps_the_port_net() {
         Verified {
             buffers: 1,
             moved: 2,
-            resized: 0
+            resized: 0,
+            swapped: 0,
         }
     );
     let _ = t.commit("upward");
@@ -238,7 +240,8 @@ fn a_resize_to_the_same_function_passes() {
         Verified {
             buffers: 0,
             moved: 0,
-            resized: 1
+            resized: 1,
+            swapped: 0,
         }
     );
     let _ = t.commit("resize");

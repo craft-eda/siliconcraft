@@ -141,7 +141,15 @@ A second run on its own output changes nothing when the first left no violation 
 
 *Total phase.* It takes a batch of the best move of every stage of every violating endpoint and keeps it only when the total negative slack is strictly better and the worst slack is not lower (`total_keeps`; a test checks that the second condition is what keeps a batch that gains total slack but lowers the worst slack out), and no hold endpoint is harmed. A batch that fails is judged again in halves, newest half first, at most `2 * ceil(log2(n)) + 1` judgements for n moves: that is the number a binary search for one bad move takes (the two halves of each level, once per level, plus the whole batch), so a batch with one bad move keeps all the others. A batch with more bad moves keeps the good parts it found and drops the rest. The phase stops after `opt.repair_timing.total_patience` kept batches without a gain in the total, when no stage has a move, or when a batch and its parts gain nothing. An instance changes its size in one direction only in a command (`Dirs`), so an up-down-up cycle cannot occur. The stop and the undo are reported with codes (`OPT0110` to `OPT0115`, `OPT0058` for hold); the row of a pass undone for hold has the count of the harmed endpoints and the lowest hold slack among them (`hold_endpoints`, `hold_worst_ps`).
 
-**What it never touches.** Cells on a net of the clock network or an ideal or constant network, cells with such a net on an input pin, sequential cells, fixed cells and ports. They are counted (`left_out`).
+**Moves of the worst-slack phase.** A pass takes the best of these for the stage it works on, by estimated gain.
+
+- *Resize*, as above. The driver of a stage may be a flop (`opt.repair_timing.size_sequential`, off: see the evidence): the stage is its output (the clock-to-output arc at the load of the net); its clock pin is no part of the stage and the clock network is never touched.
+- *Split the load* (`opt.repair_timing.split_load`, on; not in a step with `legalize_changed`, whose placement would not put the new buffer again). The sinks of the driver with more slack than the path move behind one new buffer of the buffer list (`sc_opt::setup`: the gain is the delay change of the driver stage with those sinks replaced by the buffer input; a split is dropped when a moved sink, with the delay of the buffer, would end below the slack of the path, or when the buffer or the driver would break a limit at `opt.buffer.limit_share`). It is one buffer plan in the transaction of the pass, with the pins of the sinks on the net of the driver in the module of that net. The new buffers carry the mark of the repair steps.
+- *Pin swap* (`opt.repair_timing.swap_pins`, on; same step rule). Two input pins of the driver that are interchangeable (every output function symmetric in them by the Liberty truth table, not a sequential cell) trade their nets, so that the signal of the path goes through the pin with the shorter arc of the cell. The gain is read from the arcs of the cell at the load and the input slews of the stage on the edge of the path (`StageModel::driver_pin_delays`) and the slacks at both pins: the signal of the path has slack `sa` and the arc `da`, the other `sb` and `db`; after the swap they are `sa + da - db` and `sb + db - da`, the move gains the better worst of the two, and none if the other signal would end below the path. A driver is swapped once per command. The independent check of the edit reads the swap from the operation log, never from the plan (check g of `sc_opt::verify`): two pre-existing pins of one leaf instance that trade their nets, the instance keeps its cell, both nets are in its module and the function is symmetric in the two pins by the same Liberty rule; any other pin that moved is checked as before. A mutation that drops the function test is found by a test.
+
+Splits and swaps are made by the worst-slack phase only: a failed batch of the total phase is halved by its resizes, and a rewiring move cannot be halved. Cloning of a gate and the removal of a buffer in a pass are not built.
+
+**What it never touches.** Cells on a net of the clock network or an ideal or constant network, cells with such a net on an input pin, fixed cells and ports, and, with `opt.repair_timing.size_sequential` off, sequential cells. They are counted (`left_out`).
 
 **After the moves.** With `legalize_changed` the resized cells are placed with the window scope of `place.legalize` (`Scope::Window`): the cells around them may move to make room, the cells of a live clock tree stay, and the result is checked as a whole; every cell that moved is written, and the output counts those of the neighbours (`neighbours_moved`). When the result is not legal because the design was not legal before the command, the resized cells go to the nearest free sites instead (`Scope::Only`) and no other cell moves. With `opt.repair_timing.max_move_um` above 0 (0 is off, the default), a cell that moves farther than that gets its original cell back at its original place: the cells taken back are put there in two commits (the resize, then the place), and the others are placed again with them as obstacles, so the original place is free of every cell the command moved when the start is legal. This repeats in at most three passes; what is still farther after the last placement stays, and the output has the moves of the first placement (`placed_first`), the last (`legalized`, measured from the places before the first, a cell taken back counts 0) and the count taken back (`reverted`; `OPT0053`). The design is timed again. The commits stay when no setup figure is worse than at the start of the command (worst slack and total negative slack) and no hold endpoint is harmed as above: do no harm, as an incremental optimiser keeps a change only if it does not worsen the timing it started from [@papa08]. Otherwise the command looks for the largest prefix of its kept rounds whose placement does no harm, by bisection (the search over the prefixes): it takes the newest half of the kept rounds back, places the changed cells of the rest again and judges the same way, and halves what is left newest first, putting the halves between back when a prefix passes, until the largest passing prefix is found; the last placement is that of the prefix that stays. The placement moves the cells of every round together, so the harm cannot be put on one round, but it can be put on a prefix, because a prefix is a state the command has been in. The search assumes that a prefix that does harm is not followed by a longer one that does none (a heuristic: the figures of a command only make it likely), and it makes at most $\lceil \log_2 k\rceil + 2$ placements for $k$ kept rounds, the first one included (the halving, plus one more when the last one judged was a prefix that did harm, so that the design is in the state of the prefix that stays), each through the same placement as the first one. It is serial: a placement is one transaction of the design, the number of placements follows the rounds and not the design, and putting rounds back and taking them back costs their commits and one build of the hierarchy index per placement. The prefix that stays is in the output (`placement_kept_rounds`, `placements_tried`, the endpoints of the smallest prefix that did harm in `placement_hold_endpoints` and `placement_hold_worst_ps`); the rows of the dropped rounds say `dropped_by_placement` and the note `OPT0060` names the prefix. Only when no prefix survives (the first round alone already does harm) are all commits taken back (`OPT0051` for setup, `OPT0059` for hold). On `ibex.full` that is the case the search is for: the rounds of the step `timing_cts` leave no hold endpoint harmed, and the placement of their 1706 changed cells and 1374 neighbours harms 14. A cell taken back returns to its start, so the placement at the start must be legal, as for the other cells that stay where they are. The loss against the end of the rounds is in the output (`after_rounds`, `placement_loss_wns_ps`, `placement_loss_tns_ps`) and in a note (`OPT0054`).
 
@@ -160,9 +168,9 @@ A second run on its own output changes nothing when the first left no violation 
 
 The steps of a run follow one another, so the `timing_legal` rows start from different designs; read the loss between the last two columns. With the bound off, the placement costs 452 ps at `timing_gp` and 15 ps at `timing_legal` against the end of the rounds, and the commits stay. `timing_gp` runs on the global placement, which is not legal: the move of a cell there is mostly the legaliser's displacement, which every cell pays later anyway. What would change this: a legaliser that moves the neighbours of a grown cell by small steps, so that a resize rarely moves its own cell far.
 
-**Cost.** Per pass: the path of its endpoint (the paths of all violating endpoints in the total phase), their stages, the edit and one sync of it. The command has one timer, one estimator and one hierarchy index (`HierIndex`, patched by each commit and by an undo). Counters per round are the metrics `opt.repair_timing.endpoints|stages|candidates|moves`, the work of the timer (`opt.repair_timing.timer.*`) and of the index (`opt.repair_timing.hier.*`). The serial parts are the endpoint list (the violators), the stage dedupe (the stages of the pass), `commit_round` and the edit (the moves), the timer sync (the edit); the passes are a chain; path walks and stage reads are parallel with work stealing. Peak memory beyond the timer is the paths of the pass, the moves of the kept passes (for the put-back) and one stage per thread. The result is the same at 1, 8 and 16 threads (`tests/it/opt_repair_timing.rs`).
+**Cost.** Per pass: the path of its endpoint (the paths of all violating endpoints in the total phase), their stages, the edit and one sync of it. The command has one timer, one estimator and one hierarchy index (`HierIndex`, patched by each commit and by the undo of a commit that added no buffer and moved no pin; the undo of a commit that did is followed by a new build). Counters per round are the metrics `opt.repair_timing.endpoints|stages|candidates|moves`, the work of the timer (`opt.repair_timing.timer.*`) and of the index (`opt.repair_timing.hier.*`). The serial parts are the endpoint list (the violators), the stage dedupe (the stages of the pass), `commit_round` and the edit (the moves), the timer sync (the edit); the passes are a chain; path walks and stage reads are parallel with work stealing. Peak memory beyond the timer is the paths of the pass, the moves of the kept passes (for the put-back) and one stage per thread. The result is the same at 1, 8 and 16 threads (`tests/it/opt_repair_timing.rs`).
 
-**What is ours.** The total phase with its batches and their halving, the hold guard and the stage ownership are our own; the move (a resize by gain per area) is [@fishburn85], and the endpoint loop, its patience and the restore of the best state follow the setup policy of the reference resizer [@openroad-rsz-setup-code], with one move per pass as its default [@openroad-rsz]. Not built: size recovery by area, buffer and load-split moves, pin swap, cloning and the ban of a move.
+**What is ours.** The total phase with its batches and their halving, the hold guard and the stage ownership are our own; the move (a resize by gain per area) is [@fishburn85], and the endpoint loop, its patience and the restore of the best state follow the setup policy of the reference resizer [@openroad-rsz-setup-code], with one move per pass as its default [@openroad-rsz]. Not built: size recovery by area, cloning and the ban of a move.
 
 ### Hold repair (`opt.repair_timing` with `mode = "hold"`)
 
@@ -185,7 +193,7 @@ The hold mode is the same engine with the moves of minimum padding: the least de
 
 Both designs violate setup far more than hold at this point of the flow (1797 and 60204 setup endpoints below zero), so the setup guard leaves most hold endpoints alone (22926 endpoint-rounds on `ibex.minimal`). On `ibex.minimal` 20 rounds were kept by their own figures and the placement of the changed cells kept the first 2 (6 placements): the placement of all of them lost setup and hold endpoints against the start. On `ibex.full` the first round of 1588 moves was halved to 24 moves by the setup guard, and the placement of those 24 harmed 2228 setup endpoints (the worst at -7455 ps) in the window scope, so all commits were taken back.
 
-**Replay.** The bisection over the kept rounds puts rounds back from their stored plans; the buffers and nets that a later round names (a buffer it sizes, a net it chains on) are remapped to the ones the replay made, and the hierarchy index is dropped at every undo because an undone buffer edit changes pins and nets.
+**Replay.** The bisection over the kept rounds puts rounds back from their stored plans; the buffers and nets that a later round names (a buffer it sizes, a net it chains on) are remapped to the ones the replay made, and the hierarchy index is built again after the undo of a commit that added buffers or moved pins.
 
 **Mark and removal.** New buffers carry the instance origin `Hold`. `opt.repair_design` and `opt.remove_buffers` take out only buffers marked `Repair`, so they leave hold buffers in place. At the end the command scans the buffers marked `Hold` in parallel, in blocks of the instance table, and takes out in one transaction those whose hold slack at the output is at or above their delay by the stage estimate (surplus after a later move, or left by an earlier run); the removal uses the removal planner and its independent check with the mark `Hold`, and is kept under the same rule, else undone.
 
@@ -235,10 +243,13 @@ The tests read an SDC and assert that the marked objects are as they were.
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
 | `opt.repair_timing.setup_margin` | 0 ps: no margin | the reference repair command states no default [@openroad-rsz] |
 | `opt.repair_timing.hold_rounds` | 40 | ours, proposed |
-| `opt.repair_timing.passes` | 2000 | ours, proposed |
-| `opt.repair_timing.stage_budget` | 10 | ours, proposed |
+| `opt.repair_timing.passes` | 2000 | measured: a cap that the loop does not reach, see the evidence |
+| `opt.repair_timing.stage_budget` | 20 | measured, see the evidence |
 | `opt.repair_timing.endpoint_patience` | 50 | the limit of the setup policy of the reference resizer [@openroad-rsz-setup-code] |
-| `opt.repair_timing.total_patience` | 50 | ours, the endpoint value |
+| `opt.repair_timing.total_patience` | 50 | the endpoint value; 5 and 200 give the same result, see the evidence |
+| `opt.repair_timing.split_load` | on | measured, see the evidence |
+| `opt.repair_timing.swap_pins` | on | measured, see the evidence |
+| `opt.repair_timing.size_sequential` | off | measured, see the evidence |
 
 ## Evidence
 
@@ -337,6 +348,70 @@ With the tables the command's count equals the standalone count on its own DEF i
 | snitch_cluster.minimal | 277 / 277 | 57,758 / 57,758 | 0, both | 0 / 0 | 8781 / 8781 | 164,777 / 164,777 | 45,503, both | 444.8 / 2049 / 4110, 593.8 / 2067 / 4158 |
 
 The run is the replay from `opt.buffer` to the placed check. On cva6 the placed check no longer has the 64 `hart_id_i` capacitance nets and their 128 transition pins, but the placement of the changed netlist is another one: 550 capacitance nets of the first placement and 823 of the second are above their limit only there, among them `noc_resp_i` port nets the trial check sees clean, so the placed counts move with the placement and not with the repair. Both designs stop at the round limit. On snitch_cluster.minimal no port net violates on the trial placement at the end, and the result is the same.
+
+#### Setup repair
+
+Measured with `bench corpus pnr --front-at <period> --threads 8` on sky130: the flow runs to the end of the legal placement and the judge reads the achieved period (the target less the worst setup slack, ps) and the area of the placed cells (um2), the same judge for every row. The targets are the periods of the reference flow, `ibex.minimal` 9062 ps and `cvfpu.fp32_fma` 22300 ps. Two arms: the default flow of `bench corpus pnr`, and the full arm (`--set opt.remap_timing.enabled=true --buffer-order placed --set place.timing.enabled=true`). Every row is deterministic; the wall and CPU times are not clean, because the host ran at a load average of 30 to 230 during the runs. `serial_link.default` is not in the tables: the judge refuses its run on `main` and on this change alike (16 unclocked register pins against 5 clocks).
+
+*Against `main`* (same flow, the `opt.repair_timing` of `main` at its defaults):
+
+| Design | Arm | `main`, ps / um2 | This change (`stage_budget` 20), ps / um2 |
+|---|---|---|---|
+| `ibex.minimal` | default | 20225.6 / 131403.5 | 15789.6 / 123303.3 |
+| `ibex.minimal` | full | 14317.6 / 147331.3 | 12236.7 / 139393.7 |
+| `cvfpu.fp32_fma` | default | 39410.2 / 30729.5 | 28823.8 / 34315.4 |
+| `cvfpu.fp32_fma` | full | 29043.0 / 42429.4 | 24342.0 / 45786.4 |
+
+The period falls by 22 %, 15 %, 27 % and 16 %. On `cvfpu.fp32_fma` the area grows by 12 % and 8 %: the repair buys the period with cell size, where `main` stops early. The repair costs more time: the CPU time of `timing_gp` plus `timing_legal` on `ibex.minimal` went from about 18 s to between 110 s and 590 s per run (a pass is one timer sync; the CPU time is inflated by the load), and the peak resident set from 183 MiB to 500 to 650 MiB.
+
+*The moves, leave-one-out* (full arm, the three moves on, `stage_budget` 10; the first column is the full set):
+
+| Design | all three | without split | without swap | without flop sizing | resizes only |
+|---|---|---|---|---|---|
+| `ibex.minimal` | 12322.4 / 146121.4 | 12545.2 / 146394.2 | 12131.0 / 153126.9 | 12302.0 / 144877.7 | 12460.6 / 152093.4 |
+| `cvfpu.fp32_fma` | 24848.0 / 45398.5 | 26463.4 / 44004.7 | 24350.7 / 45790.2 | 24848.0 / 45398.5 | 26743.0 / 44178.6 |
+
+Splitting the load shortens the period by 223 ps and 1615 ps and costs no area on the first design and 3 % on the second: it is on. These rows were taken with the swap pricing both arcs at their own slews and no pin-cap trade (the swap was then longer on both designs, 191 ps and 497 ps, with 4.6 % and 0.9 % less area, and the flop sizing 20 ps longer on `ibex.minimal` and unchanged on `cvfpu.fp32_fma`); the table after the next one has the current swap and flop sizing. With the split alone (the defaults) the full arm gives 12183.3 / 146171.4 and 24350.7 / 45790.2 at `stage_budget` 10, and the default arm 15838.9 / 123198.2 and 28823.8 / 34315.4.
+
+*The constants* (full arm, the three moves on; period / area):
+
+| Design | `passes` 250 | 500 | 1000 | 2000 and 4000 |
+|---|---|---|---|---|
+| `ibex.minimal` | 13131.0 / 136925.1 | 12408.5 / 137913.5 | 12322.4 / 146121.4 | 12322.4 / 146121.4 |
+| `cvfpu.fp32_fma` | 25672.7 / 43434.2 | 25137.9 / 43304.0 | 24566.5 / 44884.3 | 24848.0 / 45398.5 |
+
+2000 is a cap that the loop does not reach: 2000 and 4000 give the same result, and the default flow of `ibex.minimal` stops after 623 passes in `timing_gp`. A lower cap cuts the work and the area and gives up period (250 passes: 6.6 % longer and 6 % less area on `ibex.minimal`).
+
+| Design | `stage_budget` 3 | 5 | 10 | 20 | 40 |
+|---|---|---|---|---|---|
+| `ibex.minimal` | 13409.7 / 136903.8 | 12765.0 / 147516.5 | 12322.4 / 146121.4 | 11940.9 / 140141.9 | 11731.8 / 139797.8 |
+| `cvfpu.fp32_fma` | 25241.9 / 44428.9 | 25515.5 / 43860.8 | 24848.0 / 45398.5 | 24214.1 / 45423.6 | 24214.1 / 45423.6 |
+
+20 is shorter than 10 on both designs and no larger; 40 is the same as 20 on `cvfpu.fp32_fma` and only 2 % shorter on `ibex.minimal` for twice the budget, so 20 is the default. With the defaults (the split alone) the full arm gives 12236.7 / 139393.7 and 24342.0 / 45786.4 at 20, against 12183.3 / 146171.4 and 24350.7 / 45790.2 at 10. `total_patience` 5, 50 and 200 give the same result on both designs: the total phase ends by itself, so the value is the endpoint limit and not a tuned one.
+
+*Cost on `ibex.full`* (`bench corpus pnr`, 8 threads, load average 60 to 130, `--cpu-limit` raised because both trees exceed the CPU budget of `synth_place` at this load; wall s / CPU s / peak MiB per step):
+
+| Step | `main` | This change (`stage_budget` 20, the split alone) |
+|---|---|---|
+| `timing_gp` | 60.9 / 257.7 / 3863 | 4372.9 / 10970.2 / 2765 |
+| `timing_legal` | 53.6 / 127.0 / 3950 | 1116.5 / 5199.0 / 1560 |
+| `timing_cts` | 106.5 / 111.6 / 3913 | 487.6 / 2976.5 / 1744 |
+| `timing_hold` | 45.3 / 31.3 / 836 | 4.1 / 24.1 / 848 |
+
+The parallel efficiency (CPU over wall times threads) of the repair phase is 0.31, 0.58, 0.76 and 0.90 for the four steps, and the share of its wall time with one thread busy is 0.06, 0.13, 0.19 and 0.10 (`phases.json`). The first two steps stop at the 2000 passes of `passes` with the violating endpoints still at 56 000 (`ibex.full` has 58 636 at the start of `timing_gp`), so the cap binds on this design, unlike on the two above. The wall time of `timing_gp` is the update after the edit of each pass, not the patch of the sync: over the first 50 passes (`timing_gp`, 8 threads) every sync was a patch (no rebuild, no change of tags, 28 to 124 vertices marked, about 1 ms), and the update after it computed the forward cone of the edit. In 31 of 72 updates that cone was 610 000 of the 1 188 000 live vertices (the mean of those 31 is 490 000) and nearly all 55 000 endpoints, and the early stop (a computed vertex with its old bits) ended only about 100 vertices per pass: the arrivals really change, since the driver the pass sizes sits near the root of the worst path and its net reaches half of the design. The other updates are small (443 to 2 600 vertices). A pass costs its cone, so the cost of a pass is not in proportion to its edit on a design whose worst paths start at a net with a cone that large; the passes of an endpoint whose path starts there are the expensive ones.
+
+*Pin swap and flop sizing on the current tree* (full arm, `stage_budget` 20, the swap reading each arc at the slew of the net the pin is on after the swap, with the pin-cap trade held to the limits and counted in the gain; the flop sizing counting the stage in front of the data pin and the setup time; period / area):
+
+| Design | both off | `swap_pins` on | `size_sequential` on |
+|---|---|---|---|
+| `ibex.minimal` | 10483.2 / 144786.4 | 10289.7 / 143980.6 | 10569.3 / 144184.5 |
+| `cvfpu.fp32_fma` | 23030.5 / 48477.7 | 22350.7 / 48594.1 | 23030.5 / 48477.7 |
+
+The swap shortens the period on both designs (193 ps and 680 ps) at 0.6 % less and 0.2 % more area: it is on. The flop sizing is 86 ps longer on `ibex.minimal` and changes nothing on `cvfpu.fp32_fma`: it stays off. The earlier leave-one-out rows above were taken before the swap read the crossed slews and the pin-cap trade.
+
+*The batch bound.* A failed batch of the total phase is judged again in halves; finding one bad move among n takes the whole batch and the two halves of each level, `2 * ceil(log2(n)) + 1` judgements. It replaces a count of 32 that was not derived.
+
+*The design-rule checks.* On `ibex.minimal` at 13 ns on sky130, with the checks of a resize on the net in front of every input pin and the summed rises of resizes that share a net, the pass loop leaves 0 pins above their transition limit and 0 nets above their capacitance limit after `timing_gp`; with the checks left out (the path pin alone, rises not summed) it leaves 463 pins and 11 nets (the same code otherwise, `timing.drc` on the checkpoint of the step). The first version of the checks, measured on the whole-round loop, took 183 pins to 7.
 
 #### Repair on the placement
 

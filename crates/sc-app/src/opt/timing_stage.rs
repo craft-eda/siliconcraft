@@ -27,6 +27,9 @@ pub(super) struct Reader<'a> {
     pub at: &'a dyn PlacementView,
     /// The fanout limit of a driver that has none from the constraints or the library.
     pub fallback: Option<f64>,
+    /// Whether the driver of a stage may be a sequential cell: the clock pin is then left out of
+    /// the stage (the clock is ideal before the clock tree), as is the stage in front of it.
+    pub sequential: bool,
 }
 
 /// The pin vertices of a path, from the start to the endpoint.
@@ -98,6 +101,21 @@ impl Reader<'_> {
     }
 }
 
+/// The data pin of a flop: the one input pin its next-state function reads; `None` when it reads
+/// more than one (a scan flop), so no setup time is read.
+fn data_pin(m: &sc_db::library::Master) -> Option<u16> {
+    use sc_db::library::{FnVar, Function};
+    let Some(Function::TruthTable { vars, .. }) = m.seq.as_ref()?.next_state.as_ref() else {
+        return None;
+    };
+    let mut pins = vars.iter().filter_map(|v| match v {
+        FnVar::Pin(p) => Some(*p),
+        FnVar::State(_) => None,
+    });
+    let (first, second) = (pins.next()?, pins.next());
+    second.is_none().then_some(first)
+}
+
 /// Limits of a driver pin as the generator takes them: no limit is infinity.
 fn limits(l: sc_timing::drc::DriverLimits, fallback: Option<f64>) -> Limits {
     Limits {
@@ -127,6 +145,34 @@ pub(super) struct Extra {
     pub fan_generic: Option<GenericLimits>,
     /// The generic limits of the net of each side input, parallel to `Stage::sides`.
     pub side_generic: Vec<GenericLimits>,
+    /// The pin of each load of the net, parallel to `Stage::sinks` (what a split moves).
+    pub sink_pins: Vec<Option<sc_core::id::PinId>>,
+    /// The input pins of the driver (what a swap trades).
+    pub in_pins: Vec<InPin>,
+    /// The data pin of a flop with the slews its setup time is read at.
+    pub setup: Option<SetupRead>,
+}
+
+/// What the setup time of a flop is read from.
+pub(super) struct SetupRead {
+    /// The data pin of the cell.
+    pub d_pin: u16,
+    /// The late data slew at the pin in ps.
+    pub d_slew_ps: f64,
+    /// The late clock slew at the clock pin of the stage in ps.
+    pub clk_slew_ps: f64,
+}
+
+/// An input pin of a stage's driver.
+pub(super) struct InPin {
+    pub pin: sc_core::id::PinId,
+    /// The index of the pin among the pins of the cell.
+    pub lib_pin: u16,
+    pub net: NetId,
+    /// The graph net.
+    pub flat: u32,
+    /// The worst setup slack through the pin in ps.
+    pub slack_ps: f64,
 }
 
 /// The result of reading one stage.
@@ -160,7 +206,8 @@ impl Reader<'_> {
         let Some(flat) = self.tr.vertex_net(pv[rq.output]) else {
             return Read::Shape;
         };
-        if self.libs.master(out.cell).seq.is_some() {
+        let seq = self.libs.master(out.cell).seq.is_some();
+        if seq && !self.sequential {
             return Read::Left(Class::Sequential);
         }
         if *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed {
@@ -175,6 +222,7 @@ impl Reader<'_> {
         // The input pins that are not the path pin: the graph net, the vertex and the pin of
         // the cell.
         let mut side_pins: Vec<(u32, u32, u16)> = Vec::new();
+        let mut in_pins: Vec<InPin> = Vec::new();
         for q in d.pins_of(inst) {
             let Some(lp) = self.tr.leaf_pin(sc_timing::Scenario(0), q, self.at) else {
                 continue;
@@ -185,8 +233,26 @@ impl Reader<'_> {
             let Some(n) = *d.pins.net.get(q.raw()) else {
                 continue;
             };
+            if seq
+                && self
+                    .tr
+                    .flat_net(n)
+                    .is_some_and(|f| matches!(self.tr.net_kind(f), NetKind::Clock | NetKind::Ideal))
+            {
+                continue;
+            }
             in_nets.push(n);
             if let Some(f) = self.tr.flat_net(n) {
+                in_pins.push(InPin {
+                    pin: q,
+                    lib_pin: lp.lib_pin,
+                    net: n,
+                    flat: f,
+                    slack_ps: self
+                        .tr
+                        .slack(VertexId(lp.vertex), El::Late)
+                        .map_or(f64::INFINITY, |s| s[0].min(s[1])),
+                });
                 if matches!(self.tr.net_kind(f), NetKind::Clock | NetKind::Ideal) {
                     return Read::Left(Class::Clock);
                 }
@@ -242,12 +308,41 @@ impl Reader<'_> {
             .filter(|p| Some(p.0) == path_net)
             .map(|p| (p.1, p.2))
             .collect();
-        let (fanin, fan_generic) = self.fanin(pv, rq, &tie_pins, pe.get(rq.input).copied());
+        let (fanin, fan_generic) = if seq {
+            (None, None)
+        } else {
+            self.fanin(pv, rq, &tie_pins, pe.get(rq.input).copied())
+        };
         // A net in front of an input pin that the timer cannot describe blocks the resize: its
         // limits would go unchecked.
         let Some((sides, side_generic)) = self.sides(&side_pins, path_net) else {
             return Read::Shape;
         };
+        let sink_pins = ns
+            .sink_vertex
+            .iter()
+            .map(|&v| self.tr.vertex_pin(VertexId(v)))
+            .collect();
+        let setup = seq
+            .then(|| data_pin(self.libs.master(out.cell)))
+            .flatten()
+            .and_then(|dp| {
+                let &(_, v, _) = side_pins.iter().find(|p| p.2 == dp)?;
+                let late = |v: u32| {
+                    let s = self
+                        .tr
+                        .timer()
+                        .slew_ready(VertexId(v), sc_timing::Scenario(0))
+                        .ok()?[El::Late.idx()];
+                    let m = s[0].max(s[1]);
+                    Some(if m.is_finite() { m } else { 0.0 })
+                };
+                Some(SetupRead {
+                    d_pin: dp,
+                    d_slew_ps: late(v)?,
+                    clk_slew_ps: late(pv[rq.input].0)?,
+                })
+            });
         let stage = Stage {
             id,
             class: Class::Data,
@@ -267,6 +362,7 @@ impl Reader<'_> {
             sides,
             edge: pe.get(rq.output).copied(),
             restrict: None,
+            setup_pin: setup.as_ref().map(|s| s.d_pin),
         };
         Read::Stage(Box::new((
             stage,
@@ -276,6 +372,9 @@ impl Reader<'_> {
                 nl,
                 fan_generic,
                 side_generic,
+                sink_pins,
+                in_pins,
+                setup,
             },
         )))
     }
@@ -461,6 +560,15 @@ impl Cells for StageCells<'_> {
             cap_ff,
             max_trans_ps,
         })
+    }
+
+    fn setup_gain_ps(&self, stage: &Stage, to: LibCellId) -> Option<f64> {
+        let st = self.extra.setup.as_ref()?;
+        let t = self.rd.tr.timer();
+        let sc = sc_timing::Scenario(0);
+        let now = t.setup_ps(sc, stage.cell, st.d_pin, st.d_slew_ps, st.clk_slew_ps)?;
+        let new = t.setup_ps(sc, to, st.d_pin, st.d_slew_ps, st.clk_slew_ps)?;
+        Some(now - new)
     }
 
     fn port_estimate(

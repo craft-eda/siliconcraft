@@ -24,6 +24,8 @@ pub enum Kind {
     Resize,
     /// The non-critical sinks go behind one buffer.
     Split,
+    /// Two input pins of the same function trade their nets.
+    Swap,
 }
 
 /// A move on a stage.
@@ -52,6 +54,18 @@ pub enum Move {
         /// The origin of the buffer.
         at: Point,
     },
+    /// The input pins `a` and `b` (indices among the pins of the cell) of `inst`, which has the
+    /// cell `cell`, trade their nets: the signal of the path moves to the faster pin.
+    Swap {
+        /// The instance.
+        inst: InstId,
+        /// Its cell.
+        cell: LibCellId,
+        /// The pin of the path.
+        a: u16,
+        /// The pin it trades with.
+        b: u16,
+    },
 }
 
 impl Move {
@@ -61,6 +75,7 @@ impl Move {
         match self {
             Move::Resize { .. } => Kind::Resize,
             Move::Split { .. } => Kind::Split,
+            Move::Swap { .. } => Kind::Swap,
         }
     }
 
@@ -68,12 +83,13 @@ impl Move {
         match self {
             Move::Resize { to, .. } => *to,
             Move::Split { buffer, .. } => *buffer,
+            Move::Swap { cell, .. } => *cell,
         }
     }
 
     fn inst(&self) -> InstId {
         match self {
-            Move::Resize { inst, .. } | Move::Split { inst, .. } => *inst,
+            Move::Resize { inst, .. } | Move::Split { inst, .. } | Move::Swap { inst, .. } => *inst,
         }
     }
 }
@@ -298,7 +314,7 @@ fn all_sinks(s: &Stage) -> Vec<StageSink> {
 /// its pin place) plus the delay change of the fan-in stage from the new pin capacitance; the
 /// gain of a split is the delay change of the driver stage with the moved sinks replaced by the
 /// buffer input. Each delay is the cell delay plus the wire delay to the path sink on the edge of the
-/// path at that stage ([`Stage::edge`], [`FanIn::edge`]); a stage without an edge takes the larger
+/// path at that stage ([`Stage::edge`], `FanIn::edge`); a stage without an edge takes the larger
 /// over the two (the arc of the path pin is not told apart). A cell the model has no
 /// delay for is not proposed. A split is dropped when a moved sink, with the delay of the new
 /// buffer, would end below the slack of the path.
@@ -372,7 +388,14 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
             continue;
         };
         load.extend(sides);
-        let gain = d_cur - new.path_ps + fan;
+        // A flop: the stage in front of its data pin sees the larger pin, and the setup time of
+        // the data pin changes with the cell.
+        let seq = if s.setup_pin.is_some() {
+            dnet_gain(s, env, cand)? + env.cells.setup_gain_ps(s, cand).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let gain = d_cur - new.path_ps + fan + seq;
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
             area_fp(cd.area_um2 - cur.area_um2, env.site_um2),
@@ -447,6 +470,141 @@ fn probe_net(
             .map(|est| Probe { est, path_ps: 0.0 })),
         None => probe(env.model, cell, out_pin, driver, at, sinks, path_sink, edge),
     }
+}
+
+/// What a swap of two input pins puts on the two input nets: their shares of the limits and the
+/// change of the delay of the stage in front of each net (a negative cap change gives a gain).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwapLoads {
+    /// The loads of the path net, then of the side net, as [`FanLoad`].
+    pub loads: Vec<FanLoad>,
+    /// The delay in ps that the stage in front of the net of pin `a` gains (the signal of the
+    /// path arrives that much earlier); 0 without such a stage.
+    pub gain_a_ps: f64,
+    /// The same for the net of pin `b`.
+    pub gain_b_ps: f64,
+}
+
+/// What a swap of the input pins `a` (the path pin of the stage) and `b` of its driver puts on the
+/// two input nets: the net of `a` takes the capacitance of pin `b` and the net of `b` that of pin
+/// `a`. Each net is judged as a resize judges the net in front of its pins ([`FanLoad::accepts`],
+/// the slews within the transition limit of the pin it gets, at the share). `None` when a net is
+/// not acceptable or cannot be judged; a net with no driver stage (a constant) has no limits and
+/// no entry. The path net comes first, then the side net.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn swap_loads(
+    s: &Stage,
+    env: &Env<'_>,
+    a: u16,
+    b: u16,
+) -> Result<Option<SwapLoads>, Diagnostic> {
+    let mut out = SwapLoads {
+        loads: Vec::with_capacity(2),
+        gain_a_ps: 0.0,
+        gain_b_ps: 0.0,
+    };
+    if let Some(f) = &s.fanin {
+        let Some(pb) = env.cells.pin_data(s, NetRef::Path, s.cell, b) else {
+            return Ok(None);
+        };
+        let drv = (f.cell, f.out_pin, f.driver, f.port);
+        let Some(old) = probe_net(env, drv, f.at, &f.sinks, f.pin, f.edge)? else {
+            return Ok(None);
+        };
+        let mut fs = f.sinks.clone();
+        if let Some(k) = fs.get_mut(f.pin) {
+            k.cap_ff = pb.cap_ff;
+        }
+        let Some(new) = probe_net(env, drv, f.at, &fs, f.pin, f.edge)? else {
+            return Ok(None);
+        };
+        let at = |e: StageEst| Shares::of(&f.limits, e, f.sink_trans_ps, env.limit_share);
+        let load = FanLoad {
+            driver: f.driver,
+            before: at(old.est),
+            after: at(new.est),
+        };
+        if !load.accepts(new.est) || new.est.worst_slew_ps > pb.max_trans_ps * env.limit_share {
+            return Ok(None);
+        }
+        out.gain_a_ps = old.path_ps - new.path_ps;
+        out.loads.push(load);
+    }
+    if let Some((i, sd)) = s
+        .sides
+        .iter()
+        .enumerate()
+        .find(|(_, sd)| sd.pins.iter().any(|p| p.1 == b))
+    {
+        let Some(pa) = env.cells.pin_data(s, NetRef::Side(i), s.cell, a) else {
+            return Ok(None);
+        };
+        let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
+        let at_b = sd.pins.iter().find(|p| p.1 == b).map_or(0, |p| p.0);
+        let Some(old) = probe_net(env, drv, sd.at, &sd.sinks, at_b, None)? else {
+            return Ok(None);
+        };
+        let mut fs = sd.sinks.clone();
+        for &(k, pin) in &sd.pins {
+            if pin == b
+                && let Some(x) = fs.get_mut(k)
+            {
+                x.cap_ff = pa.cap_ff;
+            }
+        }
+        let Some(new) = probe_net(env, drv, sd.at, &fs, at_b, None)? else {
+            return Ok(None);
+        };
+        let at = |e: StageEst| Shares::of(&sd.limits, e, sd.sink_trans_ps, env.limit_share);
+        let load = FanLoad {
+            driver: sd.driver,
+            before: at(old.est),
+            after: at(new.est),
+        };
+        if !load.accepts(new.est) || new.est.worst_slew_ps > pa.max_trans_ps * env.limit_share {
+            return Ok(None);
+        }
+        out.gain_b_ps = old.path_ps - new.path_ps;
+        out.loads.push(load);
+    }
+    Ok(Some(out))
+}
+
+/// The delay in ps that the stage in front of the data pin of a sequential driver gains when the
+/// driver becomes `cand` (negative for a larger pin); 0 for a combinational driver or a net that
+/// cannot be read.
+fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<f64, Diagnostic> {
+    let Some(dp) = s.setup_pin else {
+        return Ok(0.0);
+    };
+    let Some((i, sd)) = s
+        .sides
+        .iter()
+        .enumerate()
+        .find(|(_, sd)| sd.pins.iter().any(|p| p.1 == dp))
+    else {
+        return Ok(0.0);
+    };
+    let Some(k) = sd.pins.iter().find(|p| p.1 == dp).map(|p| p.0) else {
+        return Ok(0.0);
+    };
+    let Some(pd) = env.cells.pin_data(s, NetRef::Side(i), cand, dp) else {
+        return Ok(0.0);
+    };
+    let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
+    let Some(old) = probe_net(env, drv, sd.at, &sd.sinks, k, None)? else {
+        return Ok(0.0);
+    };
+    let mut fs = sd.sinks.clone();
+    if let Some(x) = fs.get_mut(k) {
+        x.cap_ff = pd.cap_ff;
+    }
+    let Some(new) = probe_net(env, drv, sd.at, &fs, k, None)? else {
+        return Ok(0.0);
+    };
+    Ok(old.path_ps - new.path_ps)
 }
 
 /// The estimate of the stage in front of each side input now; `None` when one cannot be judged.

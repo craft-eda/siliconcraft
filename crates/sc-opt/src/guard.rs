@@ -50,6 +50,8 @@ pub enum Fix {
     Remap,
     /// Another place for the cell.
     Move,
+    /// The exchange of the nets of two input pins of an instance.
+    Swap,
 }
 
 impl Fix {
@@ -61,6 +63,7 @@ impl Fix {
             Fix::Remove => "buffer removal",
             Fix::Remap => "remap",
             Fix::Move => "move",
+            Fix::Swap => "pin swap",
         }
     }
 }

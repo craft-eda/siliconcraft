@@ -759,7 +759,7 @@ fn edit_hold(
     touched.dedup();
     let mut names = Names::scan(design, &touched);
     let mut txn = ctx.db.begin();
-    let applied = match apply(
+    let applied = match sc_opt::apply(
         &mut txn,
         libs,
         &mut names,
@@ -1212,6 +1212,8 @@ pub(super) fn body(
         undone_rounds: 0,
         upsized: 0,
         downsized: 0,
+        split_loads: 0,
+        swapped_pins: 0,
         area_delta_um2: 0.0,
         stop: Stop::Clean,
         left_out: LeftOut::default(),

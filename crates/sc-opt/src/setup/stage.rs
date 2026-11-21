@@ -152,6 +152,10 @@ pub struct Stage {
     /// The only cells the driver may become (a repair buffer stays within the buffer list);
     /// `None` for any.
     pub restrict: Option<Vec<LibCellId>>,
+    /// The data pin of a sequential driver (the pin index in its cell): a larger cell changes the
+    /// setup time at it and the delay of the stage in front of it, which is the entry of
+    /// [`Stage::sides`] that has the pin. `None` for a combinational driver.
+    pub setup_pin: Option<u16>,
 }
 
 /// What the generator needs to know of a cell used in a stage.
@@ -196,6 +200,12 @@ pub trait Cells: Sync {
     /// `stage`, with the transition limit that the net's limits give it; `None` when the cell
     /// has no such pin (a driver that gets it is not proposed).
     fn pin_data(&self, stage: &Stage, net: NetRef, cell: LibCellId, pin: u16) -> Option<PinData>;
+    /// The setup time of the data pin of a sequential `stage` that the driver gives up, less that
+    /// of `to`, in ps (a positive value is a gain); `None` when there is none to read. Only asked
+    /// for a stage with a [`Stage::setup_pin`].
+    fn setup_gain_ps(&self, _stage: &Stage, _to: LibCellId) -> Option<f64> {
+        None
+    }
     /// The stage of an input port that drives `sinks` from `at`, as the check computes it; `None`
     /// when the port is not in the timing graph.
     ///

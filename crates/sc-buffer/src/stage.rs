@@ -165,6 +165,27 @@ pub trait StageModel: Sync {
         Ok(None)
     }
 
+    /// The delay of the cell through each input pin to `out_pin`, per output edge, at the load
+    /// of the stage of [`StageModel::driver_stage_detail`] and the input slew of that pin: the
+    /// pin index and the delay in ps (the worst over the arcs of the pin, NaN for an edge without
+    /// a table). Empty for a model that has no arcs per pin. With `trade = Some((a, b))` the
+    /// arc of pin `a` is read at the input slew of pin `b` and the arc of `b` at that of `a`: the
+    /// delays after the two pins trade their nets.
+    ///
+    /// # Errors
+    /// As [`StageModel::driver_stage_detail`].
+    fn driver_pin_delays(
+        &self,
+        _cell: LibCellId,
+        _out_pin: u16,
+        _driver: u32,
+        _at: Point,
+        _sinks: &[StageSink],
+        _trade: Option<(u16, u16)>,
+    ) -> Result<Vec<(u16, [f64; 2])>, Diagnostic> {
+        Ok(Vec::new())
+    }
+
     /// The wire as `(kOhm, fF)` per database unit, for the Elmore delays of the dynamic
     /// program; `(0, 0)` for a lumped model.
     fn wire_rc(&self) -> (f64, f64);

@@ -25,6 +25,11 @@
 //!   to the new net of the parent must have had, once the module output pins on the way are
 //!   followed down through their ports, the driver that the walk from the new port reaches
 //!   (check (c)). No old port is bound again, and no old instance gets any other pin.
+//! - (g) A swap is two pre-existing pins of one leaf instance that trade their nets (each now
+//!   on the net the other had), the instance keeps its cell, both nets are in the module of the
+//!   instance and the Liberty function of the cell is symmetric in the two pins
+//!   ([`crate::swap::commutative`]). The drivers of the two nets are not touched by it, so the
+//!   walks of (c) leave the pair out; any other pin that moved is checked as before.
 //! - (e) A resize keeps the pin names and directions, the function of every pin, the
 //!   three-state condition of every pin and the sequential behaviour of the cell.
 //!
@@ -51,6 +56,8 @@ pub struct Verified {
     pub moved: usize,
     /// Instances that changed their cell.
     pub resized: usize,
+    /// Pairs of input pins of one cell that traded their nets.
+    pub swapped: usize,
 }
 
 /// A failure of check `check` (a letter), with the reason.
@@ -183,6 +190,102 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
         }
     }
     Ok(log)
+}
+
+/// The pairs of input pins that traded their nets (check g): removed from the log, so that the
+/// walks of the other checks see the pins that moved to a new buffer only.
+fn take_swaps(
+    log: &mut Log,
+    after: &Design,
+    libs: &sc_db::LibSet,
+    txn: &Txn<'_>,
+) -> Result<usize, Diagnostic> {
+    type Moved = (PinId, Option<NetId>, Option<NetId>);
+    let mut by_inst: BTreeMap<InstId, Vec<Moved>> = BTreeMap::new();
+    for (&pin, &old) in &log.old_net {
+        let now = *after.pins.net.get(pin.raw());
+        if now != old && !log.new_pins.contains(&pin) {
+            by_inst
+                .entry(*after.pins.inst.get(pin.raw()))
+                .or_default()
+                .push((pin, old, now));
+        }
+    }
+    let mut taken: Vec<PinId> = Vec::new();
+    for (inst, pins) in &by_inst {
+        let label = || txn.name(*after.insts.name.get(inst.raw())).to_owned();
+        for (i, &(a, old_a, new_a)) in pins.iter().enumerate() {
+            if taken.contains(&a) {
+                continue;
+            }
+            let partner = pins.iter().skip(i + 1).find(|&&(b, old_b, new_b)| {
+                !taken.contains(&b)
+                    && old_a.is_some()
+                    && new_a.is_some()
+                    && old_a == new_b
+                    && old_b == new_a
+            });
+            let Some(&(b, ..)) = partner else {
+                continue;
+            };
+            let MasterRef::LibCell(cell) = *after.insts.master.get(inst.raw()) else {
+                continue;
+            };
+            if log.old_master.contains_key(inst) || log.new_insts.contains_key(inst) {
+                return Err(fail(
+                    "g",
+                    format!(
+                        "the cell of `{}` changed in the edit that swaps its pins",
+                        label()
+                    ),
+                ));
+            }
+            let master = libs.master(cell);
+            let index = |p: PinId| {
+                let name = txn.name(*after.pins.port.get(p.raw()));
+                master
+                    .pins
+                    .iter()
+                    .position(|mp| mp.name == name)
+                    .and_then(|k| u16::try_from(k).ok())
+            };
+            let (Some(ia), Some(ib)) = (index(a), index(b)) else {
+                return Err(fail(
+                    "g",
+                    format!("a swapped pin of `{}` is no pin of its cell", label()),
+                ));
+            };
+            if !crate::swap::commutative(libs, cell, ia, ib) {
+                return Err(fail(
+                    "g",
+                    format!(
+                        "pins `{}` and `{}` of `{}` ({}) trade their nets but the function of \
+                         the cell is not symmetric in them",
+                        txn.name(*after.pins.port.get(a.raw())),
+                        txn.name(*after.pins.port.get(b.raw())),
+                        label(),
+                        master.name
+                    ),
+                ));
+            }
+            let module = *after.insts.parent.get(inst.raw());
+            for n in [new_a, old_a].into_iter().flatten() {
+                if *after.nets.parent.get(n.raw()) != module {
+                    return Err(fail(
+                        "g",
+                        format!("a swap of the pins of `{}` crosses a module", label()),
+                    ));
+                }
+            }
+            taken.push(a);
+            taken.push(b);
+        }
+    }
+    for p in &taken {
+        log.touched.remove(p);
+        log.old_net.remove(p);
+    }
+    Ok(taken.len() / 2)
 }
 
 /// The checker for one edit.
@@ -728,8 +831,9 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
             "the transaction is a bulk transaction: its operations are not listed".to_owned(),
         ));
     };
-    let log = read_log(ops)?;
+    let mut log = read_log(ops)?;
     let after = txn.design();
+    let swapped = take_swaps(&mut log, after, hier.libs, txn)?;
     // An index that is larger than the design is certainly of another snapshot.
     if hier.design.generation != after.generation
         || hier.design.pins.len() > after.pins.len()
@@ -997,6 +1101,7 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
         buffers: new_insts.len(),
         moved,
         resized,
+        swapped,
     })
 }
 

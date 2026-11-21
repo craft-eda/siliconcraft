@@ -8,7 +8,7 @@ use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::LibSet;
 use sc_opt::setup::{
     AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, FanLoad, Kind, Limits,
-    Move, NetRef, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score,
+    Move, NetRef, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score, swap_loads,
 };
 
 use crate::common::{cell, libset};
@@ -79,6 +79,11 @@ impl StageModel for Linear {
 /// The data of the inverters: area, input capacitance, limits.
 struct Lib {
     data: Vec<(LibCellId, CellData)>,
+    /// The capacitance of a pin of any cell, by the index of the pin: it replaces the capacitance
+    /// of the cell.
+    pins: Vec<(u16, f64)>,
+    /// The setup time of the data pin of a cell.
+    setups: Vec<(LibCellId, f64)>,
 }
 
 impl Cells for Lib {
@@ -86,11 +91,20 @@ impl Cells for Lib {
         self.data.iter().find(|d| d.0 == c).map(|d| d.1)
     }
 
-    fn pin_data(&self, _s: &Stage, _net: NetRef, c: LibCellId, _pin: u16) -> Option<PinData> {
+    fn pin_data(&self, _s: &Stage, _net: NetRef, c: LibCellId, pin: u16) -> Option<PinData> {
         self.data.iter().find(|d| d.0 == c).map(|d| PinData {
-            cap_ff: d.1.in_cap_ff,
+            cap_ff: self
+                .pins
+                .iter()
+                .find(|p| p.0 == pin)
+                .map_or(d.1.in_cap_ff, |p| p.1),
             max_trans_ps: d.1.in_max_trans_ps,
         })
+    }
+
+    fn setup_gain_ps(&self, s: &Stage, to: LibCellId) -> Option<f64> {
+        let at = |c: LibCellId| self.setups.iter().find(|p| p.0 == c).map(|p| p.1);
+        Some(at(s.cell)? - at(to)?)
     }
 
     fn port_estimate(
@@ -123,6 +137,8 @@ fn lib(libs: &LibSet, inv2_limits: Limits) -> Lib {
         )
     };
     Lib {
+        pins: Vec::new(),
+        setups: Vec::new(),
         data: vec![
             d("INV1", 1.0, 1.0, Limits::NONE),
             d("INV2", 1.5, 3.0, inv2_limits),
@@ -161,6 +177,7 @@ fn stage(libs: &LibSet, drv: &str, sinks: Vec<Sink>) -> Stage {
         sides: Vec::new(),
         edge: None,
         restrict: None,
+        setup_pin: None,
     }
 }
 
@@ -244,7 +261,7 @@ impl Fix {
 fn resize(c: &Candidate) -> (LibCellId, Dir) {
     match c.mv {
         Move::Resize { to, dir, .. } => (to, dir),
-        Move::Split { .. } => panic!("not a resize"),
+        Move::Split { .. } | Move::Swap { .. } => panic!("not a resize"),
     }
 }
 
@@ -406,7 +423,7 @@ fn split_moves_the_slack_rich_sinks_behind_a_buffer_and_ranks_below_the_resize()
             assert_eq!(*buffer, cell(&f.libs, "BUF1"));
             assert_eq!(sinks, &[1, 2]);
         }
-        Move::Resize { .. } => panic!("not a split"),
+        Move::Resize { .. } | Move::Swap { .. } => panic!("not a split"),
     }
     assert_eq!(c[1].gain_fs, 38000);
     assert_eq!(c[1].area_fp, 8 * AREA_UNIT);
@@ -524,7 +541,7 @@ fn equal_scores_break_by_kind_then_cell_then_instance() {
         .iter()
         .filter_map(|c| match c.mv {
             Move::Split { buffer, .. } => Some(buffer),
-            Move::Resize { .. } => None,
+            Move::Resize { .. } | Move::Swap { .. } => None,
         })
         .collect();
     assert_eq!(c[0].score, c[1].score);
@@ -738,4 +755,62 @@ fn the_shares_of_a_net_are_kept_apart() {
     assert_eq!((sh.cap, sh.slew), (0.2, 1.25));
     let inf = Shares::of(&Limits::NONE, est, f64::INFINITY, 0.9);
     assert_eq!((inf.cap, inf.slew), (0.0, 0.0));
+}
+
+/// A swap trades the capacitances of two pins between their nets: the net that takes the larger
+/// pin must stay within its limits at the share, like the net in front of a resized pin.
+#[test]
+fn a_swap_must_not_break_the_net_that_takes_the_larger_pin() {
+    let mut f = fix(Limits::NONE, &[]);
+    // The path pin is pin 0 (1 fF), the other is pin 1 (4 fF).
+    f.lib.pins = vec![(0, 1.0), (1, 4.0)];
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0)]);
+    let mut fi = fanin(&f.libs, 1.0);
+    // The path net carries 1 + 2 = 3 fF now and 4 + 2 = 6 fF with pin 1; at the share 0.9 a
+    // limit of 10 fF allows 9 fF, a limit of 6 fF allows 5.4 fF.
+    fi.limits = Limits {
+        max_cap_ff: 10.0,
+        ..Limits::NONE
+    };
+    s.fanin = Some(fi.clone());
+    s.sides = vec![side(&f.libs, 4.0, 100.0)];
+    let l = swap_loads(&s, &f.env(), 0, 1).unwrap().unwrap().loads;
+    // The path net first, then the side net (which gets the smaller pin).
+    assert_eq!(l.len(), 2);
+    assert!(
+        (l[0].before.cap - 3.0 / 9.0).abs() < 1e-12 && (l[0].after.cap - 6.0 / 9.0).abs() < 1e-12
+    );
+    assert_eq!(l[1].driver, 4);
+    fi.limits = Limits {
+        max_cap_ff: 6.0,
+        ..Limits::NONE
+    };
+    s.fanin = Some(fi);
+    assert_eq!(swap_loads(&s, &f.env(), 0, 1).unwrap(), None);
+    // The side net takes the larger pin the other way round.
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0)]);
+    s.sides = vec![side(&f.libs, 1.0, 6.0)];
+    s.sides[0].pins = vec![(0, 0)];
+    assert_eq!(swap_loads(&s, &f.env(), 1, 0).unwrap(), None);
+}
+
+/// A flop gets a larger cell: the stage in front of its data pin is slower with the larger pin
+/// and the setup time of the data pin changes with the cell. Both count in the gain. The data pin
+/// is the one of the side stage (pin 1 of the cell); without a `setup_pin` neither counts.
+#[test]
+fn the_data_pin_of_a_flop_counts_in_the_gain_of_a_larger_cell() {
+    let mut f = fix(Limits::NONE, &[]);
+    let (inv1, inv2) = (cell(&f.libs, "INV1"), cell(&f.libs, "INV2"));
+    f.lib.setups = vec![(inv1, 5.0), (inv2, 2.0)];
+    let gain = |pin: Option<u16>| {
+        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+        s.sides = vec![side(&f.libs, 1.0, 100.0)];
+        s.setup_pin = pin;
+        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs
+    };
+    // Load 12 fF: INV1 34 ps, INV2 24 ps, 10 ps. The side BUF1 net carries 1 + 2 = 3 fF now and
+    // 3 + 2 = 5 fF with the INV2 pin: 14 ps to 20 ps, a loss of 6 ps. The setup time falls from
+    // 5 ps to 2 ps, a gain of 3 ps.
+    assert_eq!(gain(None), 10000);
+    assert_eq!(gain(Some(1)), 10000 - 6000 + 3000);
 }

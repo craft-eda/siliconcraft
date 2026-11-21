@@ -104,7 +104,8 @@ fn gate1(name: &str, area: f64, out: &str, bits: u64) -> Master {
 /// - `BUF1SEQ`: pins and functions of `BUF1` with sequential behaviour.
 /// - `BUFXOR`: pins of `BUF1`, an inverter function.
 /// - `INV1`, `INV2`: inverters `A` to `Y`. Used as drivers and sinks.
-/// - `AND2`: `A`, `B` to `X`.
+/// - `AND2`: `A`, `B` to `X`. `ANDN2`: `A` and not `B`.
+/// - `HA2`: `A`, `B` to `SUM` and `COUT`.
 /// - `BLK1`, `BLK2`: blocks with the same ports, no function.
 /// - `TRI`: a cell with a bidirectional pin `IO`.
 fn cells() -> Vec<Master> {
@@ -134,6 +135,27 @@ fn cells() -> Vec<Master> {
                 pin("A", PinDirection::Input, None),
                 pin("B", PinDirection::Input, None),
                 pin("X", PinDirection::Output, Some(table(&[0, 1], 0b1000))),
+            ],
+        ),
+        // A half adder: two outputs, both symmetric in `A` and `B`.
+        master(
+            "HA2",
+            4.0,
+            vec![
+                pin("A", PinDirection::Input, None),
+                pin("B", PinDirection::Input, None),
+                pin("COUT", PinDirection::Output, Some(table(&[0, 1], 0b1000))),
+                pin("SUM", PinDirection::Output, Some(table(&[0, 1], 0b0110))),
+            ],
+        ),
+        // `A` and not `B`: the two pins are not interchangeable.
+        master(
+            "ANDN2",
+            2.0,
+            vec![
+                pin("A", PinDirection::Input, None),
+                pin("B", PinDirection::Input, None),
+                pin("X", PinDirection::Output, Some(table(&[0, 1], 0b0010))),
             ],
         ),
         {

@@ -4419,6 +4419,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_gp.split_loads"
+stage = "placement"
+label = "timing_gp: split loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.swapped_pins"
+stage = "placement"
+label = "timing_gp: swapped pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_gp.area_delta_um2"
 stage = "placement"
 label = "timing_gp: area delta"
@@ -5579,6 +5595,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_legal.split_loads"
+stage = "placement"
+label = "timing_legal: split loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.swapped_pins"
+stage = "placement"
+label = "timing_legal: swapped pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_legal.area_delta_um2"
 stage = "placement"
 label = "timing_legal: area delta"
@@ -6394,6 +6426,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_cts.split_loads"
+stage = "cts"
+label = "timing_cts: split loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.swapped_pins"
+stage = "cts"
+label = "timing_cts: swapped pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_cts.area_delta_um2"
 stage = "cts"
 label = "timing_cts: area delta"
@@ -6848,6 +6896,22 @@ better = "none"
 key = "timing_hold.downsized"
 stage = "cts"
 label = "timing_hold: downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.split_loads"
+stage = "cts"
+label = "timing_hold: split loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.swapped_pins"
+stage = "cts"
+label = "timing_hold: swapped pins"
 unit = ""
 digits = 0
 better = "none"

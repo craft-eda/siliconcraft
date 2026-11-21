@@ -374,7 +374,7 @@ fn detailed_route_records_its_phases() {
         &reg,
         "route.global",
         &mut ctx,
-        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met3"}),
     )
     .unwrap();
     // The end game runs only when the repair leaves violations; free shorts and spacings without
@@ -587,7 +587,7 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
     let groute = s.phases(
         "groute",
         "route.global",
-        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met3"}),
     );
     let p = paths(&groute);
     assert_eq!(

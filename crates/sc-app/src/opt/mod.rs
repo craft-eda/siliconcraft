@@ -35,6 +35,7 @@ mod repair;
 mod source;
 mod timing_repair;
 mod timing_stage;
+mod timing_swap;
 mod trial_def;
 
 /// Adds the commands of the stage to `reg`.

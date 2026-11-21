@@ -588,7 +588,7 @@ impl Setup {
     }
 }
 
-fn cells_of(
+pub(super) fn cells_of(
     tm: &sc_timing::drc::DrcReady<'_>,
     g: &GenericLimits,
     bufs: &[Buf],
@@ -624,7 +624,7 @@ fn cells_of(
 /// The width of `cell` in whole placement sites; `None` when the cell has no site, a site of no
 /// width, or a width that is not a whole number of site widths (no rounding, and a database unit
 /// is never a site).
-fn sites_of(libs: &LibSet, cell: LibCellId) -> Option<u32> {
+pub(super) fn sites_of(libs: &LibSet, cell: LibCellId) -> Option<u32> {
     sc_opt::width_in_sites(libs.master(cell), libs.sites())
 }
 

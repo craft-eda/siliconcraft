@@ -184,6 +184,10 @@ pub(super) struct HierState {
     dont_touch: Option<sc_db::dont_touch::DontTouch>,
     /// The fixes the marked objects stopped, for the notes at the end of the command.
     pub blocked: sc_opt::Blocked,
+    /// The indices built so far, and the count at the last record: an index built since starts
+    /// its work at zero, so the metrics of a round count it whole.
+    built: u64,
+    seen_built: u64,
 }
 
 impl HierState {
@@ -238,7 +242,10 @@ impl HierState {
             Some((at, idx)) if at == epoch && !self.fresh => {
                 Ok(Hier::from_index(design, libs, idx))
             }
-            _ => Hier::new(design, libs),
+            _ => {
+                self.built += 1;
+                Hier::new(design, libs)
+            }
         }
     }
 
@@ -261,7 +268,7 @@ impl HierState {
     /// patches looked at and the rows they changed.
     pub(super) fn record(&mut self, ctx: &mut Ctx, prefix: &str, round: u32, now: HierWork) {
         // A new index at every use starts its count at zero.
-        let was = if self.fresh {
+        let was = if self.fresh || self.built != self.seen_built {
             HierWork::default()
         } else {
             self.seen
@@ -280,6 +287,7 @@ impl HierState {
                 .metric(Some(round), &format!("{prefix}.hier.{name}"), v);
         }
         self.seen = now;
+        self.seen_built = self.built;
     }
 }
 

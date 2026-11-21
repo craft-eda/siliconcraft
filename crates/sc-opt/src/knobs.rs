@@ -72,19 +72,30 @@ sc_api::knobs! {
         setup_margin: f64 = 0.0, range(0.0, 1.0e12), proposed, experimental, semantic;
         /// The most rounds of the hold mode (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
+        /// Whether a pass may move the loads with slack of a driver behind a new buffer (a split);
+        /// not in a step with `legalize_changed`.
+        split_load: bool = true, any, measured("leave-one-out on ibex.minimal and cvfpu.fp32_fma at their reference periods, see the design page"), experimental, semantic;
+        /// Whether a pass may trade the nets of two input pins of the same function of a driver
+        /// so that the signal of the path takes the faster pin; not in a step with
+        /// `legalize_changed`.
+        swap_pins: bool = true, any, measured("on against off on ibex.minimal and cvfpu.fp32_fma at their reference periods, the full arm: a shorter period on both, see the design page"), experimental, semantic;
+        /// Whether the driver of a stage may be a sequential cell (the output of a flop on the
+        /// path); its clock pin is not part of the stage. Off: on against off it gave a longer period
+        /// on ibex.minimal and the same on cvfpu.fp32_fma (see the design page).
+        size_sequential: bool = false, any, measured("leave-one-out on ibex.minimal and cvfpu.fp32_fma at their reference periods, see the design page"), experimental, semantic;
         /// The most passes of the setup mode, over both phases (a pass is one commit and its
         /// judgement).
-        passes: i64 = 2000, range(1, 1_000_000), proposed, experimental, semantic;
+        passes: i64 = 2000, range(1, 1_000_000), measured("ibex.minimal and cvfpu.fp32_fma at their reference periods: 2000 and 4000 give the same result, the loop stops by itself before it; see the design page"), experimental, semantic;
         /// The most passes of the worst-slack phase per stage of the worst path of its first
         /// pass: the total budget of the phase follows the path, not the design.
-        stage_budget: i64 = 10, range(1, 100_000), proposed, experimental, semantic;
+        stage_budget: i64 = 20, range(1, 100_000), measured("ibex.minimal and cvfpu.fp32_fma at their reference periods: 20 gives a shorter period than 10 on both and no more area; 40 gives the same as 20 on cvfpu.fp32_fma; see the design page"), experimental, semantic;
         /// An endpoint of the worst-slack phase is given up after this many passes in a row
         /// that do not improve it; the best state of the endpoint is put back. The limit
         /// `decreasing_slack_max_passes_` of the setup policy of the reference resizer.
         endpoint_patience: i64 = 50, range(1, 100_000), literature("openroad-rsz-setup-code"), experimental, semantic;
         /// The total phase stops after this many kept batches in a row without a gain in the
         /// total. Our own phase (the reference has none); the value is the endpoint limit.
-        total_patience: i64 = 50, range(1, 100_000), proposed, experimental, semantic;
+        total_patience: i64 = 50, range(1, 100_000), measured("ibex.minimal and cvfpu.fp32_fma at their reference periods: 5, 50 and 200 give the same result; see the design page"), experimental, semantic;
         /// How far in ps an endpoint may end below its floor in the do-no-harm guards of both
         /// modes: the floor of a setup or hold endpoint is the lower of its slack at the start of
         /// the command and zero. A new buffer or a resize shifts the load on the other sinks of a

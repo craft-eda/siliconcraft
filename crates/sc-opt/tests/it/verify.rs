@@ -14,7 +14,7 @@ use sc_opt::{
     Applied, BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, Verified, apply, verify,
 };
 
-use crate::common::{Flat, Up, cell, flat, origin, pin_of, up};
+use crate::common::{Flat, Up, cell, flat, inst, origin, pin_of, up};
 
 /// What a mutation can use.
 struct Ctx {
@@ -465,4 +465,111 @@ fn a_no_op_connect_is_accepted_by_verify() {
     })
     .unwrap();
     assert_eq!((v.buffers, v.resized), (1, 0));
+}
+
+/// A two-input cell `g_two` of the kind `cell_name` on the nets `a` and `other` of the flat
+/// design, in the design before the edit.
+fn with_two_input_cell(f: &mut Flat, cell_name: &str) -> InstId {
+    let libs = f.w.libs.clone();
+    let mut t = f.w.db.begin();
+    let out = t.add_net("two_out", f.top).unwrap();
+    let i = inst(
+        &libs,
+        &mut t,
+        f.top,
+        "g_two",
+        cell_name,
+        &[("A", f.a), ("B", f.other), ("X", out)],
+    );
+    let _ = t.commit("two-input cell");
+    i
+}
+
+/// Swaps pins `A` and `B` of `i` in the transaction.
+fn swap_pins(t: &mut Txn<'_>, before: &Design, i: InstId, a: NetId, b: NetId) {
+    t.connect(pin_of(before, i, "A"), Some(b)).unwrap();
+    t.connect(pin_of(before, i, "B"), Some(a)).unwrap();
+}
+
+/// Two pins of an `AND2` trade their nets: the check reads it from the log as one swap, whose
+/// pins its other checks leave out, next to the edit of the buffer.
+#[test]
+fn a_swap_of_two_symmetric_pins_passes() {
+    let mut f = flat();
+    let g = with_two_input_cell(&mut f, "AND2");
+    let (a, other) = (f.a, f.other);
+    let v = run_flat(&mut f, |t, c| swap_pins(t, &c.before, g, a, other)).unwrap();
+    assert_eq!((v.buffers, v.moved, v.resized, v.swapped), (1, 2, 0, 1));
+}
+
+/// The same trade on a cell whose function is not symmetric in the two pins is `OPT0004`
+/// (check g); the mutation that drops the function test of `take_swaps` lets it pass.
+#[test]
+fn a_swap_of_pins_that_are_not_interchangeable_is_refused() {
+    let mut f = flat();
+    let g = with_two_input_cell(&mut f, "ANDN2");
+    let (a, other) = (f.a, f.other);
+    let e = run_flat(&mut f, |t, c| swap_pins(t, &c.before, g, a, other)).unwrap_err();
+    expect(&e, "g", &["g_two", "ANDN2", "not symmetric"]);
+}
+
+/// The two output pins of a half adder trade their nets: they are no input pins, so the check
+/// refuses it (`OPT0004`, check g) whatever their functions; the mutation that drops the
+/// direction test of `commutative` lets it pass.
+#[test]
+fn a_swap_of_two_output_pins_is_refused() {
+    let mut f = flat();
+    let libs = f.w.libs.clone();
+    let (s_net, c_net, g) = {
+        let mut t = f.w.db.begin();
+        let s_net = t.add_net("sum_net", f.top).unwrap();
+        let c_net = t.add_net("cout_net", f.top).unwrap();
+        let g = inst(
+            &libs,
+            &mut t,
+            f.top,
+            "g_ha",
+            "HA2",
+            &[("A", f.a), ("B", f.other), ("SUM", s_net), ("COUT", c_net)],
+        );
+        let _ = t.commit("half adder");
+        (s_net, c_net, g)
+    };
+    let e = run_flat(&mut f, |t, c| {
+        t.connect(pin_of(&c.before, g, "SUM"), Some(c_net)).unwrap();
+        t.connect(pin_of(&c.before, g, "COUT"), Some(s_net))
+            .unwrap();
+    })
+    .unwrap_err();
+    expect(&e, "g", &["g_ha", "HA2", "not symmetric"]);
+}
+
+/// A pin that moves to another net with a different driver and has no partner is no swap: the
+/// walk of check (c) still refuses it, next to a good swap.
+#[test]
+fn a_pin_beside_a_swap_is_still_checked() {
+    let mut f = flat();
+    let g = with_two_input_cell(&mut f, "AND2");
+    let (a, other) = (f.a, f.other);
+    let e = run_flat(&mut f, |t, c| {
+        swap_pins(t, &c.before, g, a, other);
+        let (_, _, sinks, ..) = c.flat.unwrap();
+        t.connect(pin_of(&c.before, sinks[2], "A"), Some(other))
+            .unwrap();
+    })
+    .unwrap_err();
+    expect(&e, "c", &["pin s2/A moved"]);
+}
+
+/// Only one of the two pins moves: it is a move, not a swap.
+#[test]
+fn one_pin_of_a_cell_moved_to_the_net_of_the_other_is_no_swap() {
+    let mut f = flat();
+    let g = with_two_input_cell(&mut f, "AND2");
+    let other = f.other;
+    let e = run_flat(&mut f, |t, c| {
+        t.connect(pin_of(&c.before, g, "A"), Some(other)).unwrap();
+    })
+    .unwrap_err();
+    expect(&e, "c", &["g_two/A moved"]);
 }
