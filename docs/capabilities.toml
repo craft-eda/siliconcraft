@@ -28,7 +28,7 @@ need = "One database shared by every engine, with transactions and rollback"
 reference = "odb (OpenDB)"
 status = "done"
 issues = [21]
-note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata, explicit accepted-command recovery with complete journal and source-aware allocator identity; sc-app pages labels, epochs and applied state and provides Rust Session and whole-command undo/redo, served by the one command worker of `sc serve --live`, with checked logical authority, facts and canonical baselines"
+note = "One database for every engine, with transactions, undo and redo, and recovery of accepted commands; a live session runs commands one at a time."
 
 [[capability]]
 guide = "concepts#the-design-database"
@@ -53,8 +53,8 @@ guide = "working/checkpoints-and-undo#format-stability-and-migration"
 name = "Checkpoint schema migration and format stability"
 need = "Stable, versioned on-disk design format"
 reference = "odb schema versions"
-status = "planned"
-issues = [25, 52, 87]
+status = "in-progress"
+issues = [87]
 note = "`db.migrate` and the migration hook exist; the migration chain is empty"
 
 [[capability]]
@@ -62,8 +62,9 @@ guide = "working/gui#live-view-of-a-running-flow"
 name = "Live export of a design to a viewer process"
 need = "Viewer attaches to a running session"
 reference = "none"
-status = "planned"
-issues = [27]
+status = "done"
+issues = []
+note = "A viewer reads the design from a live session served by `sc serve --live`."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#compiled-libraries"
@@ -90,7 +91,7 @@ need = "Hierarchical design with module-level views"
 reference = "odb dbModule (hierarchical netlist)"
 status = "done"
 issues = []
-note = "`design.uniquify` (records the module each copy was made from), `design.flatten` (flat cells and nets with `/` paths, instance tree, ports, pins and nets of each level and the definition of each instance in the `hier` extension), `design.keep` (block and multiply instantiated block markers, edits inside a MIB refused), `sc-db::unflatten` (hierarchical netlist from the flat design), `sc-db::hier` flat reading"
+note = "`design.uniquify`, `design.flatten` and `design.keep` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
 
 [[capability]]
 guide = "floorplanning/blockages-and-halos#blockages-in-the-database"
@@ -123,7 +124,7 @@ need = "Read cell timing, power and function"
 reference = "OpenSTA liberty reader"
 status = "done"
 issues = [46]
-note = "sc-liberty reads cell timing, functions and power data: the supply voltage, leakage per state and per supply pin, internal power tables per pin and related pin; the lib build compiles them. Operating conditions, power-down data and the mode of a leakage group are ignored with a note, and a power table with more than two variables is dropped with a diagnostic"
+note = "Reads cell timing, functions and power data, including leakage per state and internal power tables; unsupported parts are ignored with a note or a diagnostic."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"
@@ -149,7 +150,7 @@ need = "Place and time a design for a process with no memory macro"
 reference = "bsg_fakeram, FakeRAM2.0, OpenRAM"
 status = "in-progress"
 issues = [402, 483, 484, 485]
-note = "`cargo xtask sram`: sky130 model fitted to OpenRAM macros and ASAP7 views with the rules and sample values of FakeRAM2.0, not realistic; views marked as estimated in the reports; one corner, error bounds on the design page"
+note = "`cargo xtask sram` generates LEF and Liberty views for sky130 and ASAP7; they are estimates, marked as such in the reports, with error bounds on the design page."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-lef"
@@ -174,9 +175,9 @@ guide = "preparing/design-rules#routing-rules-from-the-technology"
 name = "LEF58 routing rule properties, MINSIZE, MINIMUMCUT, non-default and antenna rules"
 need = "Every routing rule the reference checker enforces on sky130, ASAP7 and the ISPD kits, as library data"
 reference = "odb lefin (LEF58 parsers), drt io"
-status = "in-progress"
-issues = [1073]
-note = "LEF58_SPACING end of line, LEF58_EOLKEEPOUT, LEF58_CORNERSPACING, LEF58_WIDTHTABLE, LEF58_PITCH, LEF58_RIGHTWAYONGRIDONLY, LEF58_RECTONLY, LEF58_TYPE, cut LEF58_CUTCLASS, LEF58_SPACINGTABLE and LEF58_ENCLOSURE, MINSIZE, MINIMUMCUT, layer antenna rules and NONDEFAULTRULE are in .sclib; other LEF58 properties and clauses are noted as lost. The ASAP7, sky130 and ISPD 2019 tech LEFs read with no lost layer rule. Layer THICKNESS and the pin antenna statements (gate, diffusion, partial areas, cumulative ratios) are in .sclib. Routing layer LEF58_SPACINGTABLE, LEF58_MINSTEP and LEF58_AREA are not read"
+status = "done"
+issues = [1073, 1264]
+note = "The layer rules, minimum size and cut rules, non-default rules, antenna rules and pin antenna data of the supported kits are read into the library; other LEF58 clauses are noted as lost."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#technology-kits-and-reference-flows"
@@ -194,7 +195,7 @@ need = "Layer RC for a technology LEF that has none, without changing the LEF"
 reference = "ORFS asap7 setRC.tcl"
 status = "done"
 issues = [883]
-note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.signal_layer_range`, `wire.clock_layer_range` (named lowest and highest routing layer) or the explicit RC knobs choose the estimate."
+note = "`lib.build` takes `layer_rc` and `via_rc` and stores them in the library; the `wire.*` knobs choose the layers used for the estimate."
 
 [[capability]]
 guide = "preparing/reading-the-design#def"
@@ -291,7 +292,7 @@ need = "Contest input and output for the global routing gate"
 reference = "eval2008.pl"
 status = "done"
 issues = [717]
-note = "`sc_routefmt::ispd08`: the problem reader (grid, layers, capacities, adjustments, nets, pins) with the construct table, and the route output writer and reader, which round-trip. The contest script decides overflow and wirelength; no command in the registry reads it, `cargo xtask bench ispd2008` does"
+note = "Reads and writes the ISPD 2008 problem and route formats, which round-trip; `cargo xtask bench ispd2008` uses them."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#aiger-files"
@@ -352,15 +353,15 @@ need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
 status = "done"
 issues = [158]
-note = "An inout port that only joins ports and cell pins is a wire in the Word IR and the Bit IR. It passes through synthesis, the mapped netlist and its import, and the equivalence check compares the wires of the two sides."
+note = "An inout port that only joins ports and cell pins is a wire; it passes through synthesis, the mapped netlist and the equivalence check."
 
 [[capability]]
 guide = "synthesis/elaboration#tri-state-buses"
 name = "Tri-state buses"
 need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
-status = "planned"
-issues = [180, 198, 1318]
+status = "in-progress"
+issues = [198, 1318]
 note = "Merge of several drivers exists. Logic that reads or drives an inout port is refused."
 
 [[capability]]
@@ -431,7 +432,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`synth.logic_opt`: rewriting, and with `logic_opt.recipes` 2 SAT sweeping and heavy AIG rewriting after it in the same run, in the pinned ABC worker, run per job, each answer checked as `logic_opt.check` says (random simulation by default, no solver; `prove` runs the sweep and the proof; `off`) and spliced when the estimated area is smaller; the second script is on by default (`logic_opt.recipes` 2); a job whose answer of the whole script is refused (wrong shape or a difference) takes the result of the current script alone, and of the two answers the cheaper one that reaches the gain is checked first; the proof of `prove` has its own conflict budget (`logic_opt.conflicts`) and an output it leaves open never refuses an answer; the sweep works within one module, or within one body under `hier.mode = flat`."
+note = "`synth.logic_opt` rewrites and sweeps the logic in a worker per job; the answer is checked by simulation by default and spliced in when it is smaller."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"
@@ -440,16 +441,16 @@ need = "Map a two-level multiplexer tree with one select pair to one four-way mu
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [1130]
-note = "`synth.logic_opt` leaves a four-way multiplexer shape whose interior gates are read only inside it (`logic_opt.keep_mux`, off by default) out of the jobs when the library has a cell for its six-input function, so the mapper still finds the shape. The default stays off while the delay cover does not price the arcs of the cell at a load that agrees with the timer. A shape with a shared interior is optimised like other logic and is not kept."
+note = "`logic_opt.keep_mux` keeps four-way multiplexer shapes out of the optimisation so the mapper can use the library cell; it is off by default."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#unread-registers"
 name = "Removal of registers that nothing reads"
 need = "Delete flops, latches and clock gates whose output reaches no port, instance input, cell input or tri-state pin, with the logic that feeds only them."
 reference = "Yosys opt_clean"
-status = "in-progress"
+status = "done"
 issues = [640]
-note = "`synth.remove_unread`: backward reachability on the Bit IR after `synth.lower`, across the instance tree (an instance input is read when the callee reads it, an output bit of a callee when an instance reads it), one pass per design, with a self-check by node ID that runs the walk again and a note for each module with the bits removed. A loop through a child that nothing outside reads is removed; the output bits of a callee that no instance reads are driven by 0 and the instance inputs that read removed nodes by 0. A node of a module is read when any instance reads it (no cloning). `synth.check` shows the removal on the lowered Word IR and leaves the removed registers out of the pairing. The flows of `bench synth-area` and `bench corpus` (synth and pnr) run it."
+note = "`synth.remove_unread` removes registers and logic that nothing reads, across the instance tree, with a self-check."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#constant-and-equivalent-registers"
@@ -458,16 +459,16 @@ need = "Remove registers proven constant or equal; find constant, equal and oppo
 reference = "Yosys opt_dff, ABC scorr"
 status = "in-progress"
 issues = [208]
-note = "`synth.remove_unread` runs the register correspondence after the hold step, in every module that is no keep boundary (and on the one body after `synth.inline`), when `synth.seq_sweep` is on (default on): random simulation from the set or reset state gives candidate classes of flops (constant, equal, opposite; same clock and same asynchronous control), each candidate must hold at the end of the reset phase (`equiv.reset_steps` steps from any start) on the golden side before any substitution, the classes are proved together by induction with the existing SAT prover under `sat.inproc_conflicts`, refuted and undecided candidates are dropped and the proof runs again to a fixed point, and the proved flops are replaced by their constant or by the representative of their class. The pass records every relation it applied by name, and `synth.check` proves that record on the golden side with the same base and the induction, substituting only the set of a round that dropped nothing; it does not search. Only flops are related, not internal gates; the obligations of one module are one frame deep; the external sign-off pairs registers by name, so a removed flop without a reset is not paired. Published source: van Eijk TCAD 2000; Mishchenko et al. ICCAD 2008; Testa/Marakkalage IWLS 2024 (variant of)."
+note = "`synth.seq_sweep` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates."
 
 [[capability]]
 guide = "preparing/macros-and-black-boxes#rtl-black-boxes"
 name = "RTL black boxes as library cells"
 need = "Keep a memory macro that the RTL writes as an empty module as an instance of its view"
 reference = "Yosys blackbox"
-status = "in-progress"
+status = "done"
 issues = [1021]
-note = "`black_boxes` of `synth.elaborate`: a module of a named definition with matching parameter values is an instance of a library cell, its ports bound to bus pins by bit; the Bit IR loop check reads the combinational arcs of the cell. `equiv.netlist` takes the same entries"
+note = "`black_boxes` of `synth.elaborate` binds an RTL module to a library cell; `equiv.netlist` takes the same entries."
 
 [[capability]]
 guide = "synthesis/mapping#how-the-mapper-chooses-cells"
@@ -475,8 +476,8 @@ name = "Cut-based technology mapping with timing and area cost"
 need = "Map to library cells under delay and area cost"
 reference = "Yosys abc -liberty"
 status = "in-progress"
-issues = [68, 102, 295, 318, 300, 296, 676]
-note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes over the usable cells, and the netlist written with the hierarchy kept, then read back as a Bit IR from the Liberty data of its cells and compared with the Bit IR it came from (a self-check, not sign-off). With `map.scope = critical` or `noncritical` it remaps the gates the critical-set selector picks (default `wns_range`, the epsilon `map.critical_range` times the worst slack) in place, over the netlist as it is now: boundary times from the timing provider, a delay-optimal pass on the gain-based line of each cell pin at `map.gain` with an ideal-buffer-tree fanout term on a load that prices each cut-point sink at its own pin capacitance, outputs that miss their required time relaxed (each to its own arrival, or with `map.relax = worst` all to the worst), then the area passes under the required times, checked after each pass; cuts are ranked by arrival and the best cut by area flow of each node is kept too. The delay cover is the cover engine under two objectives. The corpus synthesis and placement flows map once, for area. Scoped remaps are their own row. No K covers or weighted objective yet."
+issues = [68, 295, 296, 676]
+note = "`synth.map` maps with priority cuts, an area-flow pass and exact-area passes, with a delay-optimal pass for scoped remaps; the corpus flows map once, for area."
 
 [[capability]]
 guide = "synthesis/mapping#timing-during-mapping"
@@ -484,17 +485,17 @@ name = "Timing for synthesis: boundary times and slack of a mapped netlist"
 need = "Arrival and required times at the cut points of each module, slack per cover root and per datapath region, from the real timer, in a delay mode that ignores unbuffered fanout and with a wire model"
 reference = "ABC with a timing-driven mapper; OpenROAD repair_timing estimates"
 status = "in-progress"
-issues = [117, 738, 336]
-note = "`TimingProvider` (sc-synth) on the netlist timer (sc-app `NetlistTiming`): boundary times per module with the load of each output outside the module (`set_load`, pins behind instances), slack per literal, region times, delay modes `nldm` and `gain` (the timer's gain mode with an ideal buffer tree); `nldm_drc` refuses to run without design-rule buffering; the wire models `none` and `trial` (a trial placement, then the timer's Steiner wire model). The literal table comes back from `map_design` in memory; `synth.map` with `map.scope` reads the boundary times."
+issues = [336]
+note = "The timing provider gives boundary times, slack per literal and region times from the netlist timer, with delay modes `nldm` and `gain` and the wire models `none` and `trial`."
 
 [[capability]]
 guide = "synthesis/mapping#trial-placement"
 name = "Trial placement for synthesis timing"
 need = "Place the cells of the whole hierarchy coarsely without committing a floorplan or a placement, and time the netlist on that placement before placement exists"
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
-status = "in-progress"
-issues = [407, 877]
-note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget per cell (`synth.wire.work_per_cell`; the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed; the correlation gate against placed and routed slack does not set a default wire model yet. `cargo xtask bench ref-pnr` runs the OpenROAD floorplan, global placement, legalisation and detailed placement reference flow on a netlist and SDC that gate can compare against."
+status = "done"
+issues = [407]
+note = "`place.trial` places the whole hierarchy coarsely in an overlay so synthesis timing can use real wire lengths; the defaults are proposed, not yet gated."
 
 [[capability]]
 guide = "synthesis/elaboration#selectors"
@@ -504,7 +505,7 @@ reference = "none"
 status = "done"
 issues = [1333]
 own = true
-note = "A `mux` takes the other arm at the bits where one arm is a don't care and makes no gate. A plain or `priority` case with distinct constant labels merges by the exclusive hit of each entry. The write position of an array is compared on its low bits with one shared test of the high bits."
+note = "A `mux` takes the other arm at don't-care bits, a case with distinct constant labels merges by exclusive hit, and an array write decodes its position once."
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
@@ -514,16 +515,16 @@ reference = "none"
 status = "done"
 issues = [1298]
 own = true
-note = "A computed read of an unpacked array of at least three elements, is an `icmp` of the position per element, ANDed with the element and ORed, where the AND count of the form is below that of the `mux` tree; the decode is built once for the bits and shared by arrays read with the same index. Any other read is the tree. Multi-way selects are built by one function (`lower/select_build.rs`); the array read and the case merge use it."
+note = "A read of an unpacked array of three or more elements becomes a decode of the position when that is smaller than the `mux` tree."
 
 [[capability]]
 guide = "synthesis/mapping#registers"
 name = "Sequential mapping onto library flops"
 need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"
 reference = "Yosys dfflibmap"
-status = "in-progress"
+status = "done"
 issues = [99]
-note = "Registers keep their enable and synchronous set or reset (both priorities) from the Word IR to the Bit IR; `synth.map` reads each library flop by its next-state function and builds each register with the control on a pin or as logic on the data, by area and data-path delay, and writes the flops, latches and clock gates as library cells named `<name>_reg`; a latch whose output gates a clock (`clk & latch(!clk, en | te)`) becomes the library clock-gate cell. Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
+note = "Registers keep enable and synchronous set or reset into the mapper, which builds each with the control on a pin or as logic, by area and delay; latch-based clock gates become library clock-gate cells."
 
 [[capability]]
 guide = "synthesis/mapping#multi-output-cells"
@@ -532,7 +533,7 @@ need = "Use full and half adder cells; map onto multi-output cells such as half 
 reference = "Yosys techmap"
 status = "in-progress"
 issues = [103]
-note = "Knob map.multi_output (default on, judged on the area at the map): pairs found on small cuts, groups priced and taken by the area cover and by the delay cover (arrival per output from the arcs of the cell, required times kept), one cell written once. A pair whose second root only the first reads is not a group, and a pair takes the wiring with the fewest negated source leaves. The scoped maps ignore groups. Adders that the logic optimisation rewrites are not found. Published source: Tempia Calvino and De Micheli ICCAD 2023 (variant of)."
+note = "`map.multi_output` (on by default) maps pairs of roots to one multi-output cell, such as an adder; adders that the logic optimisation rewrites are not found."
 
 [[capability]]
 guide = "synthesis/mapping#after-mapping"
@@ -548,8 +549,8 @@ name = "Boundary optimisation and ungrouping rules"
 need = "Hierarchy flattening and boundary optimisation; decide which hierarchy to ungroup by cost and uniquify selectively"
 reference = "Yosys flatten, hierarchy"
 status = "in-progress"
-issues = [104, 625, 1114]
-note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. `synth.keep_boundary` (or `design.keep`) marks a module that synthesis does not cross: no constant, equality or unread fact passes its ports in either direction in `synth.lower` and `synth.remove_unread`, and `synth.check` reads the boundaries `synth.lower` applied. `hier.mode = flat` with the step `synth.inline` copies every instance into the top before the logic optimisation. Under `hier.mode = flat` the unread-register removal and the hold constants run again on the copy (`sweep_flat`), so an instance is specialised by its own context. The cost rule that decides which hierarchy to ungroup is not done. Expected impact: medium. Own design."
+issues = [104]
+note = "`design.flatten`, `synth.keep_boundary` and `synth.inline` flatten or keep modules; the rule that decides which hierarchy to ungroup is not done."
 
 [[capability]]
 guide = "synthesis/clock-gating#inferring-clock-gates"
@@ -558,7 +559,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`synth.clock_gate` puts one library clock gate in front of every group of at least `synth.clock_gate.min_width` rising-edge flops that share a clock and an enable, after taking the RTL gates in latch form. Groups whose enables are equal functions share one gate, and with `synth.clock_gate.implication` a group below the width joins the gate of an enable it implies and keeps its own enable. Each equality and implication is proved by SAT, and one that is not decided is not applied. It is on by default (`synth.clock_gate.enable`). Every other register bit is counted in a named class with its own note, the result is checked by a self-check of the recorded edits, and `synth.map` binds the gates to library cells."
+note = "`synth.clock_gate` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"
@@ -610,15 +611,15 @@ name = "Equivalence checking inside the tool (SAT sweeping)"
 need = "Prove each synthesis step"
 reference = "Yosys equiv_* (basic)"
 status = "in-progress"
-issues = [22, 112]
-note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. A difference fails the step; an output the solver does not decide within its budgets is a warning and a count. These are checks of our own work; sign-off is the external checker. `bench synth-area` runs the flow and signs the netlist off with rIC3."
+issues = [22]
+note = "Each pass checks its result by simulation and the in-process SAT solver, and `synth.check` compares the mapped netlist with the frozen Word IR; a difference fails the step."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#proofs-and-certificates"
 name = "External equivalence oracle in CI"
 need = "Independent formal check"
 reference = "none"
-status = "in-progress"
+status = "done"
 issues = [194, 522]
 note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtask bench sec`"
 
@@ -627,10 +628,10 @@ guide = "synthesis/equivalence-checking#rtl-against-the-frontend"
 name = "Frontend equivalence check, RTL against the frozen Word IR"
 need = "Independent formal check of the RTL frontend"
 reference = "none"
-status = "in-progress"
-issues = [564, 653]
+status = "done"
+issues = [564]
 own = true
-note = "`sc equiv frontend` maps the RTL from slang's own AST and the frozen Word IR onto one model, searches with name pairs, simulation and induction or with the pinned rIC3 (`equiv.engine`), and calls a bit proved only when the pinned certificate checker accepts the certificate. One clock only; the command fails unless the verdict is equivalent. The acceptance run on the frontend corpus is not done"
+note = "`sc equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#rtl-against-a-netlist"
@@ -638,9 +639,9 @@ name = "Netlist equivalence check, RTL against a gate-level netlist"
 need = "Independent sign-off of the synthesized netlist"
 reference = "none"
 status = "in-progress"
-issues = [679, 573, 680, 569, 871, 982]
+issues = [569]
 own = true
-note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netlist and its Liberty cells with the checker's own mapping, then searches and certifies as the frontend check does. `bench corpus synth --equiv` runs it. An x that reaches a conversion to a two-state type is a don't care (the check accepts either value). An x claim that fails the step case in an unreachable state gets implication candidates (clauses of two and three literals) from its counterexample. The RTL mapping proposes candidate invariants from enum types and `unique`, `unique0` and `priority` cases, which the induction proves or drops. One clock only"
+note = "`sc equiv netlist` proves a gate-level netlist equal to the RTL, with a certificate checked by an external checker; one clock only."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#proofs-and-certificates"
@@ -650,7 +651,7 @@ reference = "none"
 status = "in-progress"
 issues = [579, 605]
 own = true
-note = "`sc-equiv-cert` checks the obligations of certifaiger split per claim, with its own AIGER reader and CaDiCaL with lrat-trim as processes; it is the default of `equiv.checker`; certifaiger stays selectable as the independent oracle. A cut-point sweep merges proved equal points of the witness (from hints, and optionally a latch simulation) into the `Safety` and `Inductive` claims"
+note = "`sc-equiv-cert` checks the equivalence obligations split into claims with CaDiCaL and lrat-trim, and is the default checker; certifaiger stays selectable as the independent oracle."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#fuzzing-the-flow"
@@ -684,7 +685,7 @@ need = "Auto-size from cell area and utilisation"
 reference = "ifp"
 status = "done"
 issues = [183]
-note = "`floorplan.init`, sc-floorplan; the die and core from utilisation, aspect ratio and margin or as given (`die_um`, `core_um`, on the site and row grid); block instances as movable or fixed macros; pad instances accepted outside the core, fixed, never moved by placement"
+note = "`floorplan.init` sizes die and core from utilisation, aspect ratio and margin or from given sizes, on the site and row grid; block instances are macros and pads sit outside the core."
 
 [[capability]]
 guide = "floorplanning/io-pins#placing-pins"
@@ -693,7 +694,7 @@ need = "Connectivity-driven pin assignment"
 reference = "ppl"
 status = "done"
 issues = [183, 993]
-note = "Pins on the die edge (or the core edge), a layer per edge direction, slots on tracks with a minimum spacing in tracks and a corner keep-out (defaults of the reference pin placer, each a note), each pin as long as the area of its layer needs; `floorplan.init` spreads them evenly in port order, `floorplan.place_pins` assigns them by the placed cells"
+note = "`floorplan.init` spreads pins on the die or core edge, on tracks with minimum spacing and corner keep-out; `floorplan.place_pins` assigns them by the placed cells."
 
 [[capability]]
 guide = "floorplanning/die-rows-and-tracks#set-the-routing-tracks"
@@ -702,7 +703,7 @@ need = "Routing tracks from the technology"
 reference = "ifp make_tracks"
 status = "done"
 issues = [183, 715]
-note = "`floorplan.init` makes the tracks of every routing layer and `floorplan.tracks` sets or replaces them per layer, by the rule of the reference floorplanner from the LEF pitch and offset or from the platform's rules; the pin slots, the routing capacity and the DEF writer read them"
+note = "`floorplan.init` makes the tracks of every routing layer and `floorplan.tracks` sets them per layer, from the LEF pitch and offset or the platform rules."
 
 [[capability]]
 guide = "floorplanning/macro-placement#automatic-placement"
@@ -710,8 +711,8 @@ name = "Macro placement"
 need = "Automatic macro placement with halos and channels"
 reference = "mpl (hierarchical macro placer)"
 status = "in-progress"
-issues = [75, 109, 1088, 1089]
-note = "`floorplan.place_macros`, sc-macro: the placer is a required parameter; `hier` is one level of clusters from the recorded hierarchy, sequence pair annealing in parallel runs, tiles of one master with pin-aware channels from required halo and channel levers, tiles pushed to the core edges and mirrored on real pins, the same result at any thread count; `re2map` is the Re2MaP family: prototype placements with the macros placed so far fixed, groups moved onto an ellipse and packed into the corners, fixed, and prototyped again until every macro is placed, the same result at any thread count; `bench corpus pnr --macro-placer re2map` selects it in the corpus harness, where `hier` is the default; macros can also move in the mixed-size global placement, and `floorplan.macro_halos` fixes them and blocks a halo around each"
+issues = [75, 109, 1089]
+note = "`floorplan.place_macros` places macros with a chosen placer (`hier` or `re2map`), with halos and channels; the result is the same at any thread count."
 
 [[capability]]
 guide = "floorplanning/macro-placement#manual-placement"
@@ -720,7 +721,7 @@ need = "Fix macros at the positions and orientations the user gives, with checks
 reference = "mpl place_macro"
 status = "done"
 issues = [1022]
-note = "`floorplan.place_macro`, sc-floorplan: macros from the step, a TOML file or a placed DEF, fixed or placed; unknown instances, orientations the LEF symmetry does not allow, corners off the manufacturing grid, outlines outside the core and overlapping macros are errors; halos with `floorplan.macro_halos`, and the tap cells, power grid and cell placement work around the fixed macros"
+note = "`floorplan.place_macro` places macros from the step, a TOML file or a DEF, and refuses illegal orientations, off-grid corners, outlines outside the core and overlaps."
 
 [[capability]]
 guide = "hierarchy/budgeting#block-shaping-and-budgets"
@@ -738,7 +739,7 @@ need = "Generate the power grid"
 reference = "pdn"
 status = "done"
 issues = [75, 215, 1285]
-note = "`floorplan.supply_nets` and the `floorplan.pdn` commands (strategies, execution, check, removal), sc-floorplan: rails on one or more layers, straps, connections per layer pair, generated and given stacked vias, a core ring on two layers and straps from its bands to the pin shapes of the core supply pads (rerun with `replace`, checked by `floorplan.pdn_check`); no macro connections; design rules of the shapes by `route.check`"
+note = "`floorplan.pdn` commands build rails, straps, stacked vias and a core ring from the supply nets, with a check; macro connections are missing."
 
 [[capability]]
 guide = "finishing/taps-end-caps-and-fillers#well-taps-and-end-caps"
@@ -756,7 +757,7 @@ need = "Know the pad, corner, filler, bond pad and bump cells of a library by ro
 reference = "pad"
 status = "done"
 issues = [1279]
-note = "`lib.io_cells` lists the I/O cells by role from the LEF pad, bump and corner subclasses and the Liberty pad attributes; roles no marker decides list their candidates; the sky130 and IHP I/O libraries are read unmodified"
+note = "`lib.io_cells` lists the I/O cells of a library by role from LEF subclasses and Liberty pad attributes."
 
 [[capability]]
 guide = "floorplanning/pads-and-bumps#pad-ring"
@@ -765,7 +766,7 @@ need = "Rules of a pad ring in the design: guides, position grid, pad ports, sup
 reference = "pad"
 status = "done"
 issues = [1282]
-note = "`floorplan.pin_rules` reads the I/O tables of the pin rule file (the ring offset and grid, cells named for roles, supply nets, pad port groups, pads at positions, supply pads) and stores them in the `pin_rules` record; read-time checks against the netlist and the library roles of the I/O cells, with the library's supply domain a hint that the file overrides with a warning. No pad is placed"
+note = "`floorplan.pin_rules` reads the I/O tables of the pin rule file and checks them against the netlist and the I/O cell roles; it places no pad."
 
 [[capability]]
 guide = "floorplanning/pads-and-bumps#pad-ring"
@@ -774,7 +775,7 @@ need = "Pad cells and bump planning"
 reference = "pad"
 status = "done"
 issues = [233, 1284]
-note = "`floorplan.place_pads`, `floorplan.finish_io`, `floorplan.pin_check` and `floorplan.write_pin_rules`, sc-floorplan: the signal pads of the pad ports and the supply pads on guides from the I/O rule tables, corners, fill, bond pads, the ring nets by pin name (a rule of the record, joined by abutment) and the terminal of each pad port on its pad, rerun after any pad change, and the checks of the ring; pad, corner, filler and terminal positions and orientations equal those of the reference pad test on the sky130 I/O cells"
+note = "`floorplan.place_pads` and `floorplan.finish_io` place signal and supply pads, corners, fillers and bond pads from the I/O rules, with checks of the ring."
 
 [[capability]]
 guide = "floorplanning/io-pins#pin-rules"
@@ -783,7 +784,7 @@ need = "Pin rules stored in the design: edge intervals, groups with order, mirro
 reference = "ppl set_io_pin_constraint, exclude_io_pin_region, place_pin"
 status = "done"
 issues = [994]
-note = "`floorplan.pin_rules` (a TOML rule file of our own), `floorplan.place_pin` (fixed), `floorplan.remove_pins`, `floorplan.pin_check` (one code per violation kind), `floorplan.init pins = \"none\"`; the rules and checks in sc-pins, stored in the `pin_rules` checkpoint section; fixed pins keep their place. `floorplan.place_pins` follows the rules."
+note = "`floorplan.pin_rules`, `floorplan.place_pin`, `floorplan.remove_pins` and `floorplan.pin_check` set, fix and check pins by hand; fixed pins keep their place."
 
 [[capability]]
 guide = "floorplanning/io-pins#wirelength-driven-placement"
@@ -792,7 +793,7 @@ need = "Pin assignment from net connectivity"
 reference = "ppl (HPWL driven)"
 status = "done"
 issues = [213]
-note = "`floorplan.place_pins`: the free slots of each edge in sections, each port to its cheapest section with room, an exact assignment per section (Hungarian method), sections in parallel; groups and mirrored pairs as units, fixed pins kept, edge intervals and layer rules followed, an optional move limit. The cost is the HPWL of the port's net with the pin in the slot (or a point anchor: net centroid, edge crossing, the registers in reach). The corpus flow places the cells, the pins, the cells again and the pins again. No timing weights."
+note = "`floorplan.place_pins` assigns each port to its cheapest slot by HPWL, with groups and mirrored pairs as units and fixed pins kept; no timing weights."
 
 [[capability]]
 guide = "placement/global-placement#the-placement-model"
@@ -836,7 +837,7 @@ need = "Cells with many pins take more area in the density model, so dense pin r
 reference = "gpl pin density area adjustment"
 status = "done"
 issues = []
-note = "`place.global.pin_density`: a movable cell with more than two signal pins grows about its centre to the area its pins ask for at the mean pin density, linear scale from 0.95 to 1.2; the grown size is in the density model, the overflow and the fillers, never in the wire model or the legaliser. A movable macro is not adjusted."
+note = "`place.global.pin_density` grows a movable cell with many signal pins to the area its pins need; the legaliser and the wire model do not see the growth."
 
 [[capability]]
 guide = "placement/global-placement#the-solver"
@@ -854,7 +855,7 @@ need = "Row and site legalisation"
 reference = "dpl"
 status = "done"
 issues = [187, 1188]
-note = "`place.legalize` with scope `all`, `illegal` (only the cells that are not legal) or `changed` (the named cells and their neighbours in a window, by Abacus with a larger weight for the named cells, in parallel strips, identical at any thread count)"
+note = "`place.legalize` legalises all cells, only the illegal ones, or the changed ones and their neighbours, by Abacus in parallel strips."
 
 [[capability]]
 guide = "placement/legalisation-and-detailed-placement#detailed-placement"
@@ -879,7 +880,7 @@ need = "Slack-aware net weighting"
 reference = "gpl -timing_driven"
 status = "done"
 issues = [125]
-note = "DREAMPlace 4.0 momentum net weights behind place.timing.enabled: the timer runs on the solver positions with the timing and wire knobs of the step and weights nets by slack, from the first iteration at overflow 0.5; runs with routability rounds, after the I/O pins are placed"
+note = "`place.timing.enabled` weights nets by slack from the timer during global placement, with momentum weights from the first iteration at moderate overflow."
 
 [[capability]]
 guide = "placement/global-placement#buffer-aware-delay"
@@ -895,8 +896,8 @@ name = "Congestion-driven and routability-driven placement"
 need = "Padding and expansion from congestion maps"
 reference = "gpl -routability_driven"
 status = "in-progress"
-issues = [73, 1161, 1162]
-note = "`place.global` with `place.routability.enabled`: the passes of gpl routability-driven placement inside the Nesterov loop (snapshot of the whole loop state at overflow 0.6, run to 0.3, RUDY congestion map, area ratio by the published rule accumulated over passes, a budget of the movable area shared by the passes, fillers removed for the added area and then the target density raised, sizes of the best measured pass restored, a final run from the snapshot). Off by default. Not for mixed-size placement; with timing weights the weigher state is part of the snapshot. The map is RUDY, as in gpl, not a router estimate; the defaults are those of gpl and only tiles with a movable cell and a blockage below 0.8 are scored; pin access and legalisation take no congestion into account."
+issues = [73, 1161]
+note = "`place.global` with `place.routability.enabled` inflates cells in congested tiles of a RUDY map inside the placement loop, with the defaults of gpl; off by default and not for mixed-size placement."
 
 [[capability]]
 guide = "placement/global-placement#demand-and-capacity"
@@ -914,7 +915,7 @@ need = "Capacity per tile and layer from tracks and blockages, so demand over ca
 reference = "grt resource analysis"
 status = "done"
 issues = [992]
-note = "`place.congestion`: free tracks per tile and layer from the design's tracks (DEF or the floorplan; the floorplan rule on the LEF pitch otherwise, with a note) minus routing blockages, obstructions and special wiring, on the tile grid of `sc-grid` with coarsened views; RUDY overflow, peak and top-share utilisation; no pin-access reserve"
+note = "`place.congestion` gives free tracks per tile and layer minus blockages, with RUDY overflow, peak and top-share utilisation; no pin-access reserve."
 
 [[capability]]
 guide = "placement/global-placement#region-and-fence-constraints"
@@ -956,8 +957,8 @@ name = "ISPD 2008 global routing gate (overflow and wirelength)"
 need = "Independent verdict on global routing"
 reference = "eval2008.pl, NTHU-Route 2.0"
 status = "in-progress"
-issues = [1196, 722]
-note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts capacity and demand per edge between two GCells, as the contest does; the gate is met on some of the designs run and missed on the others"
+issues = [1196, 83]
+note = "`cargo xtask bench ispd2008` routes the suite with `route.global` and applies the contest gate outside CI; the gate is met on some designs and missed on others."
 
 [[capability]]
 guide = "timing/timing-analysis#the-timing-graph"
@@ -1020,7 +1021,7 @@ need = "Per-net violations against SDC and Liberty limits"
 reference = "OpenSTA report_check_types (max slew, max capacitance, max fanout)"
 status = "done"
 issues = [738]
-note = "`timing.drc`: per pin or driver the class, value, limit and source of the limit, listed for the worst violations of a class up to a cap, with the counts of all; the limit is the tighter of `set_max_transition` (with `-clock_path`, `-data_path`, `-rise`, `-fall`), `set_max_capacitance`, `set_max_fanout` and the Liberty pin limit or `default_max_*`; real loads, ideal, constant and ideal-clock nets skipped, fanout needs a limit; slews from every source, also where no launch reaches (input ports without an input delay, registers behind them), without changing the timing; input ports checked against the limits of their driving cell"
+note = "`timing.drc` lists max transition, capacitance and fanout violations per pin or driver, with the limit and its source, from the SDC and Liberty limits."
 
 [[capability]]
 guide = "preparing/timing-constraints#exceptions-and-case-analysis"
@@ -1029,7 +1030,7 @@ need = "Exception handling through tags"
 reference = "OpenSTA"
 status = "done"
 issues = [200]
-note = "False paths, multicycle paths and maximum delays with `-from`, `-through` and `-to` are timed exactly through the exception states of tags, a maximum delay between ports without I/O delays too; a maximum delay from or to an internal pin needs path segmentation and is `TIM0251`"
+note = "False paths, multicycle paths and maximum delays with `-from`, `-through` and `-to` are timed exactly; a maximum delay from or to an internal pin is not supported."
 
 [[capability]]
 guide = "clock-tree/defining-clocks#generated-clocks-groups-and-ideal-clocks"
@@ -1037,8 +1038,8 @@ name = "Generated clocks, clock groups, ideal clocks"
 need = "Clock network modelling"
 reference = "OpenSTA"
 status = "in-progress"
-issues = [201, 130, 848]
-note = "Ideal clocks, generated clocks (`-divide_by`, `-multiply_by`, `-edges`, `-invert`) and clock groups are timed; a clock goes through buffers, inverters, clock gates and the plain gates that lead to a clock pin; the clock gating checks of the pins that gate a clock in a plain gate are not done (`TIM0514`); `all_registers` with `-clock`, `-rise_clock` and `-fall_clock` selects the registers a clock reaches; `set_ideal_network` makes ideal networks (zero delay and slew, no wire model); `set_ideal_latency` and `set_ideal_transition` are not applied"
+issues = [848]
+note = "Ideal and generated clocks and clock groups are timed through buffers, gates and clock gates; `set_ideal_latency` and `set_ideal_transition` are not applied."
 
 [[capability]]
 guide = "timing/timing-analysis#incremental-timing"
@@ -1046,8 +1047,8 @@ name = "Incremental update and cone what-if timing"
 need = "Fast incremental and sub-graph timing for optimisers"
 reference = "OpenSTA incremental, rsz estimates"
 status = "in-progress"
-issues = [7, 117]
-note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place, in the top module and in the submodules of a uniquified design, flat nets split and joined across the hierarchy, also with case analysis and tie cells unless the edit touches a constant; positions from a placement view and wire models from a parasitics estimator, each with a cursor, so a move of a trial placement without a commit is seen and a rebuild shares the models of unchanged nets; `Timer::evaluate` gives the setup slack change of a resize or a buffer insertion on a local cone, without changing the timer; `Timer::timing_ready` gives a `&self` read view after one update (slacks, worst paths walked in parallel) and the sync keeps the worst slack, total negative slack and violating endpoints of setup and hold in proportion to the edit; datapath candidates are not evaluated"
+issues = [7]
+note = "The timer updates incrementally from the journal, and `Timer::evaluate` gives the slack change of a resize or buffer on a cone; datapath candidates are not evaluated."
 
 [[capability]]
 guide = "timing/timing-analysis#paths-and-reports"
@@ -1064,8 +1065,8 @@ name = "Propagated clocks and common-path pessimism removal"
 need = "Clock reconvergence handling"
 reference = "OpenSTA"
 status = "in-progress"
-issues = [121, 747, 775, 746]
-note = "`set_propagated_clock` on clocks, ports and pins and the knob `timing.clocks`: a propagated clock is timed through its buffers, inverters, gates and Steiner wires in a clock pre-pass, its latency and slew feed the launch, the setup and hold tables and the gate enable checks, and a generated clock takes the delay of its propagated master; `timing.clock_latency` and `timing.clock_skew` give the latency per sink, the global skew and the worst register pair; an edit on the network of a propagated clock runs a full update; common path pessimism is not removed"
+issues = [121, 775, 746]
+note = "`set_propagated_clock` times a clock through its network with latency and slew, and `timing.clock_latency` and `timing.clock_skew` report them; common path pessimism is not removed."
 
 [[capability]]
 guide = "preparing/timing-constraints#input-and-output-delays"
@@ -1074,7 +1075,7 @@ need = "I/O delays relative to ideal, propagated and virtual clocks, with the la
 reference = "OpenSTA"
 status = "done"
 issues = [1231]
-note = "`set_input_delay` and `set_output_delay` with `-source_latency_included`, `-network_latency_included` and `-reference_pin`: an ideal clock adds its source and network latency, a propagated clock its source latency, a virtual clock keeps its latency, and the input and output times equal the reference timer on the cases of the correlation test; `timing.set_io_latency` sets the latency of each propagated clock at the ports to the median latency of its register pins and overwrites the latency of a virtual clock of the I/O delays, with notes"
+note = "`set_input_delay` and `set_output_delay` honour source and network latency options and reference pins, and `timing.set_io_latency` sets the I/O latency of propagated clocks."
 
 [[capability]]
 guide = "preparing/timing-constraints#input-and-output-delays"
@@ -1083,7 +1084,7 @@ need = "The latency of the clock at the ports after clock tree synthesis, set in
 reference = "OpenSTA"
 status = "done"
 issues = [1231]
-note = "`bench corpus pnr` runs `timing.set_io_latency` as the step `io_latency` right after `cts_refine`, with the timer knobs of `timing_cts`; the row keeps per clock its kind, the register pins counted, the median latency and the latency it replaced."
+note = "`bench corpus pnr` runs `timing.set_io_latency` after clock tree refinement and keeps the latencies in the row."
 
 [[capability]]
 guide = "timing/corners-and-modes#multi-corner-multi-mode-analysis"
@@ -1092,7 +1093,7 @@ need = "Several scenarios analysed together"
 reference = "OpenSTA corners (modes limited)"
 status = "in-progress"
 issues = [79, 33]
-note = "Scenarios of a corner, a mode and checks are declared and stored; the timer analyses all of them and reports each and the worst; one mode per timer, and the steiner wire model, the buffered net model and gain mode need one corner"
+note = "Scenarios of corner, mode and checks are declared, analysed together and reported each and as the worst; one mode per timer, and some models need one corner."
 
 [[capability]]
 guide = "timing/corners-and-modes#on-chip-variation"
@@ -1116,7 +1117,7 @@ name = "Recovery, removal, minimum pulse width, data-to-data checks"
 need = "Async and pulse checks"
 reference = "OpenSTA"
 status = "planned"
-issues = [123, 124]
+issues = [847, 124]
 note = "Pins with these checks are listed as not checked (`TIM0509`)"
 
 [[capability]]
@@ -1126,7 +1127,7 @@ need = "Constraint semantics"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [126, 127]
-note = "Nets of tie cells and tied nets, and `set_case_analysis` (0 and 1) on ports and pins, are propagated through combinational cells by their Liberty function and the arcs they make false are disabled (`TIM0111`); endpoints only constants reach are not timed (`TIM0275`); `when` conditions, `rising` and `falling`, `set_logic_*` and path groups are not done"
+note = "Tie cells and `set_case_analysis` values propagate through cells and disable false arcs; `when` conditions, `rising` and `falling`, `set_logic_*` and path groups are not done."
 
 [[capability]]
 guide = "preparing/timing-constraints#clock-transition-and-path-segments"
@@ -1166,7 +1167,7 @@ name = "Current-source delay calculation"
 need = "CCS/ECSM driver models"
 reference = "OpenSTA"
 status = "planned"
-issues = [219]
+issues = [1028]
 
 [[capability]]
 guide = "timing/correlation#calibrating-delay-estimates"
@@ -1209,7 +1210,7 @@ need = "Place a netlist and SDC with the open reference flow, with and without r
 reference = "OpenROAD-flow-scripts with OpenROAD, floorplan through detailed placement"
 status = "done"
 issues = [877, 971, 972, 992]
-note = "bench ref-pnr runs the pinned OpenROAD-flow-scripts Makefile on our netlist and SDC (sky130hd or asap7) from floorplan through repair_design and detailed placement, one measured process per stage, prints every setting with its source and writes the placed DEF with and without repair_design. bench place-eval scores any placed DEF with sc (wirelength, setup timing and design rule violations with ideal clocks and the placement wire estimate, cells, buffers, area, time and peak memory), one result row per placement, RUDY demand and routing overflow on the routing grid of the kit, and with --check-openroad compares every number with OpenROAD on the same DEF and the overflow map with OpenROAD global_route by rank correlation."
+note = "`bench ref-pnr` runs the pinned OpenROAD reference flow on a netlist and SDC, and `bench place-eval` scores any placed DEF and compares it with OpenROAD."
 
 [[capability]]
 guide = "timing/timing-analysis#gpu-propagation"
@@ -1234,16 +1235,17 @@ name = "Buffering, high-fanout and design-rule repair"
 need = "Buffer trees, slew, cap, fanout repair"
 reference = "rsz repair_design"
 status = "in-progress"
-issues = [78, 102, 851, 914]
-note = "`opt.buffer` builds clustered buffer trees for the nets at the high-fanout threshold on a trial placement, per module segment, in parallel with the largest nets first, then repairs capacitance, transition and fanout violations in rounds (strictly larger cells of the same family, else one tree per driver; a net driven by an input port, once its tree gives nothing, one buffer at the port, sized with the drive of the port as the check computes it). With `opt.buffer.builder = vg` nets of up to `opt.buffer.dp_sinks` sinks are solved by dynamic programming (least area under the limits, or in mode `full` the largest required time), and terminals too far apart for one stage get repeaters along the Steiner edges. Output ports of a module on one net that together load more than one stage get one new port on the module (port punching). With `def_out` the trial placement the repair ends on is written as DEF, the flat design with every cell at its trial position, for a timer outside the tool. Inserted buffers carry a mark in the database; `opt.remove_buffers` takes their trees out, and `opt.repair_design` repairs on the placement, with margins on the limits, places the new buffers for the legaliser, or puts the cells it inserted or resized on free sites itself and moves no other cell, and takes out inserted buffers that the limits and the slack do not need. `opt.buffer_trees` builds only the trees, on the committed placement, with no trial placement, repair round, recovery or resize; a design with an unplaced cell or port is refused, and marked trees on nets below the threshold stay. Its `select` parameter chooses the nets by the terminal threshold (the default) or by one stage of the largest allowed buffer, reading no slack. `opt.logical_trees` builds the same trees before any placement, with every sink at its driver, and its buffers stay unplaced. Timing-protected variants of the repair are not built."
+issues = [78, 851]
+note = "`opt.buffer` builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations; `opt.repair_design` repairs on a placement."
 
 [[capability]]
 guide = "synthesis/mapping#sizing-and-buffering"
 name = "Load-aware sizing in the mapper and a light size and buffer pass"
 need = "Early sizing for estimation"
 reference = "rsz"
-status = "planned"
+status = "done"
 issues = [102]
+note = "`opt.repair_design` and `opt.repair_timing` resize cells for load and timing."
 
 [[capability]]
 guide = "synthesis/mapping#physical-aware-mapping"
@@ -1277,7 +1279,7 @@ need = "A hold repair step in the place-and-route flow after the clock tree"
 reference = "rsz repair_timing -hold"
 status = "done"
 issues = [366]
-note = "`bench corpus pnr` runs `opt.repair_timing` with `mode = \"hold\"` and `legalize_changed` as the step `timing_hold`, right after `timing_cts`, with the timer knobs of the repairs and propagated clocks; the row keeps its figures (hold and setup slack at the start and the end, buffers inserted and taken out, cells resized, area added, endpoints left below zero, endpoints blocked by the setup guard)."
+note = "`bench corpus pnr` runs hold repair after clock tree timing and keeps the hold and setup figures and the edits in the row."
 
 [[capability]]
 guide = "clock-tree/building-trees#skew"
@@ -1310,7 +1312,7 @@ name = "Dont-use and dont-touch constraints"
 need = "Exclude cells or objects from optimisation"
 reference = "rsz set_dont_use, set_dont_touch"
 status = "in-progress"
-issues = [205, 533]
+issues = [801]
 note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. Sizing and dont_touch do not read them yet."
 
 [[capability]]
@@ -1318,26 +1320,27 @@ guide = "timing/timing-analysis#speed-and-use-by-optimisers"
 name = "Net criticality weights"
 need = "Criticality input for placement"
 reference = "rsz/gpl"
-status = "in-progress"
+status = "done"
 issues = [125]
+note = "Net weights follow slack from the timer during global placement."
 
 [[capability]]
 guide = "clock-tree/building-trees#the-clock-tree-record"
 name = "Clock tree record, adoption, removal and report"
 need = "Keep the clock trees of a design with roles and planned topology across edits, derive them from a netlist tree, take them out again"
 reference = "cts (TritonCTS clock tree objects)"
-status = "in-progress"
+status = "done"
 issues = [741]
-note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures by tree, by subtree or by clock network (the trees of one clock joined at its gates), the latency of each clock over the sinks of a tree or a network from the timer), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
+note = "The clock tree record follows resizes, moves and repeaters; `cts.adopt`, `cts.report`, `cts.remove`, `cts.group`, `cts.balance_point` and `cts.exclude` work on it."
 
 [[capability]]
 guide = "clock-tree/building-trees#checking-and-building"
 name = "Clock tree check and build"
 need = "Build buffered, balanced, legal clock trees on a placed design and record them"
 reference = "cts (TritonCTS)"
-status = "in-progress"
+status = "done"
 issues = [742]
-note = "`cts.check` (clock cells, limits, unclocked sinks, generated clocks, trace errors) and `cts.build`: clock cells characterised through the timer's tables, leaf clusters by bisection with zero-skew DME subtrees under the Elmore delay, levels of clusters with cells chosen to equalise delays (default) or greedy DME with buffers per merge, gate inputs balanced with the latency of the tree below, delay stages for a node behind its level, repeaters toward the centroid of a level that cannot reduce and toward the root, the buffers on the nearest free sites with no other cell moved (the moves reported, a bound by `cts.max_buffer_move_um`), the trees written to the `ctree` record in one transaction, a trace of the edited netlist as self-check. Latency and skew of the built tree come from the build's model; refinement against the timer is `cts.refine`. One scenario, buffers only Sinks behind an odd number of inverters keep their clock sense: the topmost such inverter stays as a gate and its tree is balanced in the tree above. A design with no register and no clock with a sink has no tree to build, and a clock on an output port has no tree."
+note = "`cts.check` checks clock cells and limits, and `cts.build` builds buffered zero-skew trees from the timer's tables; one scenario, buffers only."
 
 [[capability]]
 guide = "clock-tree/building-trees#light-clock-trees"
@@ -1396,7 +1399,7 @@ need = "Low-effort routing for maps"
 reference = "grt"
 status = "in-progress"
 issues = [73, 721]
-note = "`route.estimate` (sc-route): a Steiner tree per net, L patterns with layers by dynamic programming against the capacity, then a rip-up pass with L and Z patterns on the nets that cross an overflowed GCell; demand per GCell and layer, overflow, utilisation shares and per-layer wire length, the same at any thread count; exact incremental reroute in the engine. `bench place-eval` compares its map and its per-net lengths with OpenROAD global_route, between GCell centres and in OpenROAD's reported form (one GCell side per straight run). No via demand, no RC per net and no timing hookup. The capacity is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
+note = "`route.estimate` routes each net as a Steiner tree with L and Z patterns and layers by dynamic programming, giving congestion maps that match OpenROAD global routing; no via demand or timing hookup."
 
 [[capability]]
 guide = "routing/global-routing#global-routing"
@@ -1405,7 +1408,7 @@ need = "Guides within capacity"
 reference = "grt (FastRoute family)"
 status = "in-progress"
 issues = [83, 1199]
-note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the connections of the nets on overflowed GCells (the rest of a net's route stays) by 3D A* maze search with a bucket queue inside a box around the pins, under the history-based cost of NTHU-Route 2.0 (a base cost that falls with the iteration, a history that grows by one per iteration that ended overflowed, a penalty on the fifth power of demand over capacity), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; the main stage ends at an overflow threshold, an iteration bound or when the least overflow stops falling, then a refinement stage reroutes every net on an overflowed edge, the most overflowed edges first, at a cost of 1 per overflowed edge and 0 otherwise (with a length tie-break), in regions only, for a few iterations that end earlier when they give no better state; the run keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. `io.read_guides` stores the guides of another tool as the global route. Wire costs more with the resistance of its layer, so long nets go up. No guide patching, no via demand and no timing-driven cost. The resource is the edge between two neighbouring GCells (capacity the smaller of the two GCells' free tracks, demand one GCell length per crossed edge, nets inside one GCell put none). The capacity the router uses is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
+note = "`route.global` rips up and reroutes nets on overflowed GCells by maze search under a history cost, with the same result at any thread count."
 
 [[capability]]
 guide = "routing/global-routing#track-assignment"
@@ -1414,7 +1417,7 @@ need = "Assign wires to tracks"
 reference = "drt"
 status = "in-progress"
 issues = [84]
-note = "`route.detailed` runs the track assignment of the reference before the repair: strips of 50 GCells in batches of 8, wires of the guides placed by the cost of overlap, direction, pin and alignment, a second iteration over the wires that overlap, the same at any thread count. Row 0 of the repair starts from its wires: the wires outside a clip are the metal of their nets, and the points where they cross a clip edge are the points of the clip edge."
+note = "`route.detailed` runs track assignment before the repair, in strips and batches, with the same result at any thread count."
 
 [[capability]]
 guide = "routing/detailed-routing#detailed-routing"
@@ -1423,16 +1426,16 @@ need = "DRC-clean routed shapes"
 reference = "drt"
 status = "in-progress"
 issues = [84, 1252]
-note = "`route.detailed` (sc-route): row 0 of the table of the reference router makes the first routes, run by the repair from nothing in clips of 7 GCells in four colours, every net with a guide cell or a pin in a clip routed in it as one sub-net per part of its guide (the points of the clip edge are where the wires of track assignment cross it), the first iteration written back whatever it ends with. A clip routes on one graph of its tracks with a line through every access point (on or off the tracks), so a wire runs on the point's own row (a via at a planar point off the tracks costs a short; on a layer with `LEF58_RIGHTWAYONGRIDONLY` that row carries a via and no wire), a net with one pin in all, a cell pin, is not routed and gets no access via; a search with several unfinished terminals bounds its cost by the least over the terminals of the bound of each (the nearest eight their own, the rest together); prices for shorts, spacing, the line-end and corner regions of other owners (the end-to-end spacing, and the end of a via pad on the side the path leaves open), wire outside the guide and minimum area in the search, and notches of a net's own metal under the spacing (the pads of its vias, its jogs and its access vias facing each other) against its earlier shapes and, with `route.detailed.gap_hops` (on by default), inside a path; wrong-way wiring on one-direction layers (steps against the direction between neighbouring tracks, on the tracks of the layer above and, for the net that has a point there only, at the coordinate of an access point that is no track; off on a layer with `LEF58_RECTONLY` or line-end rules); a pin is a set of its stored access points, each a node of its own below the grid node its via lands on, and the route chooses the point and with it the via, which is the edge between the two priced as any via (the marks of its pads from the metal of other nets, the grid multiple off the tracks, the markers); with `route.detailed.repair_access` each net a clip rips is offered the set again for its pins inside the clip, and the access via of the point is metal of the net, ripped and added with it, its pads marked for the nets searched after it. Then a repair driven by the violations of `sc-drc`, one iteration per row of the table of the reference router (65 rows: the size and offset of a grid of clips, the nets that start the queue (the owners of the violations, the nets near a violation, or every net), the reroutes allowed per net, the costs of a conflict, a marker and a shape that is no net, the decay of the marker costs; a step costs its length times one plus the costs of the flags it meets, markers sit on the route objects under them and decay to zero in ten reroutes): a clip runs when a violation lies near it, works through a queue of its nets one at a time, as in TritonRoute-WXL (entries that carry the reroute count of their net and are skipped when stale, the owners by net, the nets that start empty by markers, pins and the area of their pins), keeps every reroute and its final state, written back when it holds no more violations than at its start (at most five times as many in a row that rips every net), else its old metal; in the rows that do not rip every net the clips grow with the congestion of the clips before, and with few violations left the iterations run the guide tiles and then the stubborn tiles flows of the reference (clips along the guides of the owners, clusters of violations each tried with nine pairs of costs, the best result of a worker kept); a sub-net per component of the metal of a net in a clip, cut wires at the clips of a colour; a region check around the old and new metal, by a clip-local checker that is edited in place; the state with the fewest violations is kept; it stops on a clean state or after the last row (the flow knob `run.effort` low ends at row 16, normal and high run all rows; `route.detailed.iterations`, when given, wins), and a note and the output name the rule that stopped the repair; the repair can save its state after each row and go on at a later row with the routes and counts of the run that saved it (`route.detailed.save_rows`, `route.detailed.start_row`). The cut spacing rules of the two cuts of one short run (the classic rules and the `LEF58_SPACINGTABLE` tables of the checker) are priced as a notch inside a path, and the tables also between a via site and a cut of the same net that no run joins (a via site mark of the net's own cuts); a corner spacing violation of a net's own new metal in the repair gets a patch wire of the net one grid past the other shape, kept when the local check is no worse. Stored as regular wiring with its GCELLGRID, the same at any thread count, read by the OpenROAD checker and `route.check`"
+note = "`route.detailed` routes clips of GCells in parallel with rip-up and reroute from the pin access points, following the reference router."
 
 [[capability]]
 guide = "routing/detailed-routing#pin-access"
 name = "Pin access analysis"
 need = "Per-pin access points"
 reference = "drt check_pin_access"
-status = "in-progress"
+status = "done"
 issues = [224]
-note = "`route.pin_access` (sc-route): access points per pin by coordinate type on unique instances, a point is valid only when its via has an exit (a three-width wire in one of four directions), enclosure points on both axes, on-track coordinates only for a via onto a layer with `LEF58_RIGHTWAYONGRIDONLY` (cells that are no block), a conflict graph per unique instance (via against via), and a choice per cluster of row neighbours by incremental SAT or a dynamic program over patterns; a component with no conflict-free choice takes the choice of fewest conflicts and the pairs left are named by code and counted in the output of `route.detailed`; pins with no access are named by code; output is `AccessData`, the same at any thread count. Every rule is a check of `sc-drc`, the LEF58 rules included. No cross-row comparison and no on-disk cache by library digest"
+note = "`route.pin_access` finds valid access points per pin on unique instances and picks a conflict-free choice per cluster of neighbours; no on-disk cache."
 
 [[capability]]
 guide = "finishing/physical-verification#design-rules-on-routed-shapes"
@@ -1441,7 +1444,7 @@ need = "Spacing, width, via, cut rules"
 reference = "drt (internal DRC engine)"
 status = "in-progress"
 issues = [82, 35]
-note = "`route.check` (sc-drc): shorts, width, spacing by width and run length, end of line, cut spacing, enclosure, area, enclosed area, step, grid, non-sufficient metal, `LEF58` end of line, end-of-line keep-out, corner spacing, rect only, cut class spacing and enclosure and minimum cut, full, by tiles, and by region after edits, with the rule queries of the router; a stored rule without a check gives a note"
+note = "`route.check` checks shorts, width, spacing, end of line, cut, enclosure, area, step and the supported LEF58 rules, in full, by tiles or by region after edits."
 
 [[capability]]
 guide = "routing/antenna#antenna-check"
@@ -1450,7 +1453,7 @@ need = "Rule check on routed nets"
 reference = "ant"
 status = "done"
 issues = [82]
-note = "`route.antenna_check` (sc-drc): per net, oxide model and routing or cut layer, the partial and cumulative area and side area ratios of every gate against the layer rules, from the exact union of the partial net's shapes and the perimeter times the layer thickness, with diffusion limits (plain, `PWL`), `DIFFUSEONLY` factors, `ANTENNAAREAMINUSDIFF`, `ANTENNAGATEPLUSDIFF`, `ANTENNAAREADIFFREDUCEPWL`, `ANTENNACUMROUTINGPLUSCUT` and the pin `MAX*CAR` values; nets in parallel in tasks cut by cost, the same at any thread count; violations and the ratios of every gate are written on request; the benchmark flow runs it on the routed design and records the violations per kind. Special wiring and top-level pins are not part of a net; a side rule on a layer without thickness is a warning"
+note = "`route.antenna_check` checks the partial and cumulative antenna ratios of every gate per net against the layer rules, with diffusion factors; special wiring and top-level pins are not part of a net."
 
 [[capability]]
 guide = "routing/antenna#antenna-repair"
@@ -1475,7 +1478,7 @@ need = "Fill rows"
 reference = "dpl filler_placement, psm"
 status = "done"
 issues = [1271]
-note = "`finish.fillers`: every free row site gets filler cells and, when the caller names them, decap cells, widest first, fixed and with no nets; `place.check` with `require_filled` reports row sites covered not exactly once and checks every standard cell against the tap distance that `floorplan.tapcells` recorded; the corpus flow runs both after the last repair"
+note = "`finish.fillers` fills every free row site with filler and decap cells, and `place.check` with `require_filled` checks the result and the tap distance."
 
 [[capability]]
 guide = "finishing/metal-fill#density-fill"
@@ -1527,7 +1530,7 @@ need = "Signoff-grade extraction"
 reference = "rcx"
 status = "in-progress"
 issues = [85]
-note = "`route.extract` builds an RC network for each routed net from the pattern tables and the resistance tables of an OpenRCX rules file, from the rules of OpenRCX: wire box, metal above and below on its pixel grid, pair rows, diagonal capacitance; a via adds no capacitance as in OpenRCX; coupling is added to the capacitance to ground, so the networks have no coupling capacitors"
+note = "`route.extract` builds an RC network per routed net from an OpenRCX rules file; coupling is added to the ground capacitance, so there are no coupling capacitors."
 
 [[capability]]
 guide = "timing/extraction#reduction-and-read-back"
@@ -1553,16 +1556,16 @@ need = "Estimate power from RTL"
 reference = "OpenSTA report_power"
 status = "in-progress"
 issues = [70]
-note = "`power.report` gives leakage, internal and switching power per group and per instance for each scenario, from the library power data, the clocks and the activity; it needs a library, a netlist and constraints. The corpus flow of every kit runs it last, after the timing report of its last stage, with the default activity, and tracks its figures with the routing stage; a failing power step does not fail the variant. Estimation from RTL, power per corner voltage and vector activity are missing"
+note = "`power.report` gives leakage, internal and switching power per group and instance; estimation from RTL, power per corner voltage and vector activity are missing."
 
 [[capability]]
 guide = "power/power-analysis#activity"
 name = "Activity propagation (user, vectors, defaults)"
 need = "Switching activity; propagate switching activity by simulation until it converges, with effort levels"
 reference = "OpenSTA (static propagation, SAIF)"
-status = "in-progress"
+status = "done"
 issues = [207]
-note = "Activity of every net from the input defaults, the clocks, the cell functions, registers, latches and clock gates, for independent inputs, in the order of the strongly connected components of the register feedback; user values by net with the `activity` parameter of `power.report`, and one uniform activity for every net with `uniform`; each net reports where its activity came from (`activity_share`, `nets_out`). A random-input simulation of a netlist is the reference of the benchmark. Vector input of a real workload is missing"
+note = "Net activity propagates from input defaults, clocks and cell functions, with user values by net or one uniform value; vector input of a real workload is missing."
 
 [[capability]]
 guide = "power/power-analysis#activity"
@@ -1571,7 +1574,7 @@ need = "Switching activity of a simulation as input to the power analysis"
 reference = "IEEE Std 1801-2018 Annex I"
 status = "done"
 issues = [1434]
-note = "`sc_saif::read` reads backward, library forward and RTL forward files into a model with the instance tree, the nets and ports with their timing and toggle attributes, and the state- and path-dependent forms; every construct of the annex is classified; each entry has its name in the file form and a normalised form. `io.read_saif` matches the entries of a backward file under a scope to every net of the design by its hierarchical name (escaped names, bus bits, ports, driver pins of cells): every entry and every net is in one counted class with its first names, the density and probability of the matched nets are stored as their own activity source together with a fingerprint of the netlist, a read that annotates no net is an error, and a minimum annotated share can fail the step. `power.report` uses the stored values, propagates the rest, and warns when the netlist changed since the read or an annotated clock runs at another rate than the constraints. The benchmark netlist is simulated with random inputs, the file that a second simulator writes is read back, and the activity and power it gives are compared with the counts of the first, with every entry and net in a counted class"
+note = "`io.read_saif` reads SAIF files and matches their entries to the nets of the design, reporting every unmatched entry and net; `power.report` uses the result."
 
 [[capability]]
 guide = "power/power-analysis#activity"
@@ -1580,7 +1583,7 @@ need = "Measured activity of a netlist from the waveform of its simulation"
 reference = "OpenSTA read_vcd"
 status = "done"
 issues = [1439]
-note = "sc-wave reads a VCD or FST file without holding the trace: for a time window the time at 0, 1, X, Z and before the first value, the toggles of each bit (also across X or Z) and the excursions through X or Z that return, and the value of bits at the edges of a clock in blocks of words that arrive in a fixed order, the changes applied in parallel over chunks of bits. Dump off periods are time without a value, not X. Every construct of the VCD reference is classified, and variables it cannot count, identifier codes that no variable declares, dump off periods, windows outside the file, clocks that start late and cut files each have a diagnostic."
+note = "sc-wave reads VCD and FST files by time window without holding the trace, and reports the toggles, the time at each value and the values at clock edges."
 
 [[capability]]
 guide = "power/power-analysis#activity"
@@ -1589,7 +1592,7 @@ need = "Switching activity of a netlist from the VCD or FST file of its gate-lev
 reference = "OpenSTA read_vcd"
 status = "done"
 issues = [1439]
-note = "`io.read_waveform` matches the bits of the signals under a scope to every net of the design with the matcher of `io.read_saif`: every signal bit and every net is in one counted class with its first names and its own code, the activity of the matched nets is stored as the one annotation of the design with its source kind and file (a second read replaces it and says so), and `power.report` uses it like a SAIF annotation. The VCD and FST files of the Verilator simulation of the benchmark netlist are read back and compared with each other and with its SAIF file net by net"
+note = "`io.read_waveform` matches the signals of a VCD or FST trace to the nets like `io.read_saif`, and `power.report` uses the activity."
 
 [[capability]]
 guide = "power/power-analysis#from-an-rtl-trace"
@@ -1598,7 +1601,7 @@ need = "Exact switching activity of a netlist from the RTL simulation of a workl
 reference = "IEEE Std 1800-2023 (packed arrays)"
 status = "done"
 issues = [1432]
-note = "`power.replay` pairs the ports and flops of the netlist with the bits of a trace by name and by the packed-array layout, evaluates the cell functions of every cycle with zero delay on the simulation kernel, and stores the toggles and the time at 1 of every net the trace determines as the activity annotation of the design (source simulated, the clock port net at the period of the trace); every flop, trace bit, port bit and net is in a counted class, the clock networks keep the constraints for their slews and the nets that read registers the trace lacks take propagation. For every cell whose pins it knows, including the registers, clock gates and buffers behind the clock port (found from the pulses of the clock network), it also counts the cycles each leakage state held and the edges each internal power group applied to (an output change shared over its decisive pins by a stated rule, the condition read at the new values, or at the old ones for a sequential cell), stores the counts keyed by library cell with the annotation, and `power.report` takes the leakage and internal power of those parts from them, shows per group how much came from counts, and leaves the other parts to the probability model, each class counted and named. The graph is built in parallel by level and holds the nets only; the counts are evaluated per block by programs of the cells. For the benchmark netlist the toggles, the time at 1, the flop values, the pulses of the clock network and every count equal a scalar count from a gate-level simulation of the routed netlist with the generated cell models, the lists of parts and the classes of the parts that are not counted equal a list the check makes from the Liberty groups, and the power from both is equal. The power of the replay without the counts equals the power of the reference tool reading the gate-level trace within the bands of the bench in every group, so the activity and the model agree with the tool on equal inputs; the power from the counts differs from the probability model where the time in each state and the arc of each change in the trace differ from independent pins, and the difference per group is measured by the bench"
+note = "`power.replay` evaluates the netlist cycle by cycle from an RTL trace and stores the toggles and the time at 1 of each net, plus the leakage states and internal power edges."
 
 [[capability]]
 guide = "power/voltage-drop-and-electromigration#ir-drop"
@@ -1707,17 +1710,17 @@ name = "Workstation GUI (layout view, path inspector, histograms)"
 need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
-issues = [63, 168, 816, 1180, 1181, 1207, 1235, 1239, 1240]
-note = "Native shell with docking panels, toolbar and preferences around a layout canvas over a design served by `sc serve` (a checkpoint here, a server through an ssh forward, or a socket): tile canvas with instance names and macros as their own opaque layer with names at every level where they fit, a zoom tool with a rectangle, a Layers tab (a visible and a selectable toggle on every row and group, pattern swatches by routing direction and tier, groups for placement, technology, analyses and hierarchy colours, kinds, fill and opacity per layer, a Signal, Power and Obstructions control, built-in and saved presets, filter, solo and range gestures, number keys for the metals, tile loading and sizes, a wide variant, and console forms that act on it; picking and snapping ignore a layer that is drawn and not selectable; colours and patterns from a generated or a classic scheme), picking of pins, wires and vias that selects the net, rulers ('K', snapping to the drawn features, level or plumb with Shift, ticks and a length label in micrometres) and rulers along the canvas edges, a hierarchy browser in a left dock (the recorded hierarchy as the objects `hier_node` of `design.object` and `design.find`, colours and selection as the commands `view.colour` and `view.select` held by the server per view, a colour layer of the tile route, the Hierarchy card of Properties and the Hierarchy colours group of Layers, and a search of instances and nets by name), properties, net highlight (the wiring of the net on every layer, pin markers, fly-lines of an unrouted net and of the pins of an instance with a switch for clock, reset and power nets), console with undo and redo, history and diagnostics; technology layers are off by default and fetched only while on; the timing panels are unavailable until the server has a timing endpoint"
+issues = [63, 168, 1049]
+note = "A native workstation shell with docking panels and a layout canvas over a design served by `sc serve`, with layer, hierarchy, timing, clock tree and design rule panels."
 
 [[capability]]
 guide = "working/gui#tile-pyramid"
 name = "Tile pyramid of a placed design (`sc tiles build`, `.sctiles`)"
 need = "Layout viewing at any zoom of designs with millions of cells"
 reference = "gui (Qt)"
-status = "in-progress"
-issues = [1177, 1181]
-note = "`sc tiles build` writes one archive per checkpoint: exact vector tiles at the finest level, one representation per level and layer above, a content id over all tile hashes, diagnostic codes and a fuzzed decoder; `cargo xtask view-bench` gates the build time, memory, size and tile bytes of a placed small design in CI; the large design is a manual entry of the gate"
+status = "done"
+issues = [1177]
+note = "`sc tiles build` writes one archive per checkpoint with exact vector tiles at the finest level and coarser representations above, content-addressed and read by a fuzzed decoder."
 
 [[capability]]
 guide = "working/gui#timing-paths-and-histograms"
@@ -1726,16 +1729,16 @@ need = "Worst paths, endpoint slack summary and a path inspector for a viewer"
 reference = "gui (Qt)"
 status = "done"
 issues = [1236]
-note = "`sc serve` builds one timer per content id in the background on the first timing request, with a state (not run, running with step and progress, ready, failed, unavailable), cancel and rerun: `timing/state`, and the commands `timing.summary` (worst slack, total negative slack and failing endpoints per clock, slack histogram) and `timing.paths` (path rows with from, through, endpoint, clock and slack filters, or one path with launch and capture rows and the points with pin places) on the command route `cmd/{name}`, which runs the servable query commands on the served view. Wires are Steiner trees when every instance is placed, else none; no routed parasitics, no reconvergence pessimism removal, no incremental timer, exact names in the filters. The workstation shows them as the Timing Paths panel (summary strip per clock, setup and hold, worst paths with the filters in pages of 100), the Path Inspector (header, launch and capture timeline, the four sections with net rows, profile column and folded long paths, copy as text) and the Slack Histogram (linear or log, a click on a bin filters the table); the selected path is a white line with chevrons on the canvas. The state of the timer is polled while it runs and shown by the Timing chip. The cells of the selected path are outlined as boxes"
+note = "`sc serve` builds one timer per checkpoint in the background and serves `timing.summary` and `timing.paths`, shown in the workstation; wires are Steiner trees, with no routed parasitics."
 
 [[capability]]
 guide = "working/gui#clock-tree-debugger"
 name = "Clock tree debugger (timing diagram, cut of a tree, tree on the canvas)"
 need = "See where the arrival of a clock tree is made and where its skew comes from, from the source to the sinks, and the same tree on the layout"
 reference = "gui (Qt)"
-status = "in-progress"
+status = "done"
 issues = [1237]
-note = "The Clock Tree panel of the workstation over `cts.report` and `design.object` on a served view: one card per tree with its figures and the early and late skew apart, the selected subtree as a hierarchy that opens and closes nodes, a clock gate card with its enable net, the timing diagram (time down in ns, nodes at their arrival with a glyph per kind, bus edges coloured on the arrival scale, leaf drivers as ticks, collapsed subtrees as one slot, skew and target bands, the earliest and latest sink, Early, Late and Both, rising and falling edge, zoom and pan) with the histogram of the sink arrivals on the same axis, and the properties of the selected node and its subtree. `cts.report` with `cut` gives the visible nodes of a tree with the aggregates of the subtrees below them, computed once per timer, bottom-up and in parallel by depth, and quantile ticks for the sinks of a leaf driver; the tree on the canvas is the group `ctree-<build>` of the tile route, built on request from the same aggregates and drawn by the tile pipeline of the layout as instanced segments and points, with the layout dimmed under it, the selected subtree bright, the rest dimmed and a legend of the arrival scale. A clock gate gives its enable and test enable pins from the library. The ticks are quantiles of the sinks, not the sinks"
+note = "The Clock Tree panel of the workstation shows each tree with its early and late skew, a timing diagram, the sink histogram and the tree on the canvas."
 
 [[capability]]
 guide = "working/gui#rule-check-markers"
@@ -1744,25 +1747,25 @@ need = "Run the rule check of a design from the viewer and find, filter and see 
 reference = "gui (Qt)"
 status = "done"
 issues = [1238]
-note = "`sc serve` runs `route.check` of a scope once per content id as a job of the view (state, cancel, rerun on the generic job routes, the same as the timer); the violations are the objects of kind `marker` of `design.find` and `design.object`, with the filters rule, layer, owner and box (by the centre of a marker), paged with a cursor and counted from the totals of the check, and the measured and required value of each violation; the markers and bins with counts per rule kind are two groups of the tile route built on request. The workstation shows them as the DRC panel (the state, the scope, Run DRC, the counts by rule and by layer, the filters, the owner field, the marker list in pages), the markers on the canvas at a least size in the hue of their rule family with the picked one named, a HUD with the markers in view, a density raster of fixed bins at far zoom with a legend and a card per bin, a row in Layers and the picked marker in Properties"
+note = "`sc serve` runs `route.check` as a job per checkpoint and serves the violations as markers, shown in the workstation DRC panel and on the canvas."
 
 [[capability]]
 guide = "working/gui#technology-layers"
 name = "Technology layers in the tile pyramid (pins, obstructions, wires, vias)"
 need = "See the routing, the power grid and the vias of a routed design layer by layer"
 reference = "gui (Qt)"
-status = "in-progress"
-issues = [816, 1207, 1239]
-note = "`sc tiles build` puts cell pins, cell obstructions, I/O pins, route segments (regular and special wiring, so the power grid too, each in its own kind) and via rectangles on their technology layer, stores one blob per tile and group (the placement layers or one technology layer), lists the technology layers of the library with their kinds and directions, the database units per micron, the shape count of each layer and kind and the bytes of each group in the archive metadata, and moves the finest level down within an entry budget while a tile holds more rectangles of a layer than the cap; the server gives a blob, or the blobs of several groups of one tile in one reply; the workstation fetches and draws only the groups that are switched on, with the layer panel, schemes and net picking of the workstation row"
+status = "done"
+issues = [1207]
+note = "`sc tiles build` puts pins, obstructions, wires and vias on their technology layer, one blob per tile and group, and the workstation draws only the groups switched on."
 
 [[capability]]
 guide = "working/gui#command-service"
 name = "Tile, inspection and live command service over HTTP (`sc serve`)"
 need = "Viewer and scripts read the design of a checkpoint without a database"
 reference = "gui in process"
-status = "in-progress"
-issues = [1178, 1179, 1181]
-note = "`sc serve CHECKPOINT --run DIR` serves the tile pyramid and the object, search, hierarchy and net queries of one checkpoint, the places of the pins of a net, the connections of an instance (the nearest other pins of each net, with the total and the box of a large one) and the wires and vias of a net as rectangles bounded to a box on an owner-only Unix socket, with a discovery record and limits on pages, targets and connections; with `--live --work DIR` one session runs commands, undo and redo, keeps a bounded history and live events, and a new pyramid is published after each accepted command; the route over a slow link is gated on a small design in CI and on the large design by hand"
+status = "done"
+issues = [1178, 1179]
+note = "`sc serve` serves the tile pyramid and the object, search, hierarchy and net queries of a checkpoint over a Unix socket; with `--live` one session runs commands, undo and redo."
 
 [[capability]]
 guide = "working/querying-the-design#queries-over-the-view-protocol"
@@ -1771,7 +1774,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "The viewer reads immutable snapshots through the HTTP service of `sc serve`; `cargo xtask view-bench` gates the responsiveness of the route over a slow link on a small design in CI and on the large design by hand; the commands marked servable run on a served view through one command route, so a viewer shows the numbers of the command line; the objects of the design are asked with two commands, `design.find` (kind, name pattern or typed text, count, pages; the nodes of a clock tree in record order) and `design.object` (properties and connections, pins, children or shapes of one object; a clock tree node with its children and its path to the root), described on the design queries page and in a guide page; the clock trees are asked with `cts.report` (the figures of a tree, a subtree, the histogram of its sink arrivals, a cut of its nodes) and drawn on the canvas from the tile group `ctree-<build>` of the same tile route"
+note = "The viewer reads immutable snapshots through `sc serve`; servable commands run on a served view, and `design.find`, `design.object` and `cts.report` answer object and clock tree queries."
 
 [[capability]]
 guide = "working/gui#headless-rendering"
@@ -1850,7 +1853,7 @@ need = "A flow written as a script that runs commands in one process, reads thei
 reference = "Tcl flow scripts"
 status = "done"
 issues = [1375]
-note = "sc-app `script/`: a call table of every registry command with its parameters and `label`, values from the command outputs, step paths from the enclosing procedures, one run per script with no checkpoint between calls, `checkpoint.save` and `checkpoint.load`, knobs, sourcing under allowed folders, a call limit and `script.json`; `sc run` picks the front end by the file extension"
+note = "`sc run` runs a script that calls registry commands, with values from command outputs, `checkpoint.save` and `checkpoint.load`, knobs and sourcing."
 
 [[capability]]
 guide = "working/commands-and-flows#python-and-mcp"
@@ -1867,7 +1870,7 @@ need = "Tcl scripting"
 reference = "Tcl"
 status = "in-progress"
 issues = [1376]
-note = "sc-tcl on the Tcl interpreter molt-forked, behind the cargo feature `tcl` of sc-cli, which release builds turn on: every command is a Tcl command with `-name value` options, outputs are dicts and lists, a failed command is a Tcl error with the error code `SC <code> <step path>`, fatal errors pass through `catch` and `try`, step paths come from the procedures, and every Tcl 8.6 command is supported or refused on the coverage page"
+note = "Tcl scripts run behind the cargo feature `tcl`: every command is a Tcl command with `-name value` options and every Tcl 8.6 command is supported or refused on the coverage page."
 
 [[capability]]
 guide = "working/diagnostics-and-logs#diagnostics-and-codes"
@@ -1893,7 +1896,7 @@ name = "Benchmark gates (ISPD 2005, synthesis, macro)"
 need = "QoR regression"
 reference = "ORFS designs"
 status = "in-progress"
-issues = [193, 69, 109, 88]
+issues = [69, 109, 88]
 note = "The placement gate and its determinism gate run (`cargo xtask bench ispd2005`), outside CI; synthesis and macro gates do not exist"
 
 [[capability]]
@@ -2005,7 +2008,7 @@ need = "Propagate value ranges to narrow operators and selectors."
 reference = "none"
 status = "in-progress"
 issues = [246, 753]
-note = "Unsigned divide and remainder only: a dividend bounded by the unsigned compares that guard the result (bitwidth analysis at branch conditions) becomes as narrow as its interval, and the lowering divides on those bits"
+note = "Unsigned divide and remainder only: a dividend bounded by a guarding compare is narrowed to its interval."
 
 [[capability]]
 guide = "synthesis/datapath#constant-multipliers"
@@ -2071,7 +2074,7 @@ name = "Broad final-adder library with hybrid and compound forms"
 need = "Offer ripple, prefix (several families), carry-select, conditional-sum, Ling and hybrid final adders."
 reference = "rsz (simpler: Han-Carlson, Kogge-Stone, Brent-Kung, Sklansky)"
 status = "planned"
-issues = [253]
+issues = [518]
 note = "Expected impact: medium to high. Published source: Kogge and Stone 1973; Brent and Kung 1982; none for Ling or hybrid."
 
 [[capability]]
@@ -2260,7 +2263,7 @@ name = "Partition-parallel word-level optimisation and mapping"
 need = "Run word-level optimisation and mapping on partitions in parallel."
 reference = "none"
 status = "planned"
-issues = [272]
+issues = [275]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -2270,9 +2273,9 @@ name = "Partition-parallel logic optimisation with deterministic serial merge"
 need = "Split the logic network into parts, optimise them in parallel and merge serially in a fixed order."
 reference = "none (rmp/cut handle one cloud at a time)"
 status = "in-progress"
-issues = [273]
+issues = [275]
 own = true
-note = "`synth.logic_opt` with `logic_opt.windows` (off by default): each job runs whole first (one run of the worker with both scripts, the sweep bounded by `logic_opt.conflicts`, and one check of its answer), and a job that neither script gets accepted is cut into windows of a fixed estimated cost; the windows run in parallel through the worker and are spliced in a fixed order, and a second round places the seams of the first inside windows. The output is the same at any thread count. The choices between equal candidates follow cone hashes, source names and scope paths, so a renumbering of the nodes changes the result only where hashes are equal (nameless sources, equal cones after a splice) and in the mapper's tie-breaks. Windows that read each other are merged; the serial parts are the lock around the partitioner calls and the splice in job order. Expected impact: high. Own design."
+note = "`logic_opt.windows` (off by default) cuts a job that neither script gets accepted into windows that run in parallel and are spliced in a fixed order."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#result-caches"
@@ -2282,7 +2285,7 @@ reference = "none"
 status = "done"
 issues = [1115]
 own = true
-note = "`synth.logic_opt` keys every window by a hash of its canonical form and its context, compares both in full before it uses a stored result, and charges the work budget per window whether the result came from a run or a hit. `logic_opt.reuse` (on by default) turns the reuse off; the netlist is the same at any thread count and with reuse on or off. A window lies in one module body. Own design."
+note = "`synth.logic_opt` reuses the stored result of a window with the same canonical form and context (`logic_opt.reuse`, on by default); the netlist is the same with reuse on or off."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#partitions"
@@ -2291,7 +2294,7 @@ need = "Partition the logic netlist by multilevel coarsening and refinement to f
 reference = "no for logic (par is for placement)"
 status = "in-progress"
 issues = [274]
-note = "The window planner of `synth.logic_opt` cuts a region by recursive min-cut bisection with METIS (multilevel k-way) on the clique expansion of the nets, a fixed cost function and best-fit packing of small regions. Nets with many pins are left out of the graph. Expected impact: medium. Published source: Karypis and Kumar SIAM J. Sci. Comput. 1998."
+note = "The window planner of `synth.logic_opt` cuts a region by recursive min-cut bisection with METIS and packs small regions; nets with many pins are left out."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#acceptance-and-passes"
@@ -2329,7 +2332,7 @@ name = "Don't-care resubstitution on mapped networks"
 need = "Resubstitute on the mapped netlist using don't-cares proved by SAT."
 reference = "none"
 status = "planned"
-issues = [281]
+issues = [100]
 note = "Expected impact: high. Published source: Sinha and Brayton ICCAD 1998; Yamashita et al. TCAD 2000 (variant of)."
 
 [[capability]]
@@ -2444,19 +2447,19 @@ name = "Hierarchy-crossing logic optimisation and selective collapse"
 need = "Optimise logic across hierarchy boundaries and collapse selected hierarchy."
 reference = "syn (always flattens)"
 status = "in-progress"
-issues = [293, 1314]
+issues = [293]
 own = true
-note = "`hier.mode = flat` (the default and the only supported mode; `keep` leaves the modules as they are and is not supported at present) adds the step `synth.inline` after `synth.remove_unread`: the Bit IR becomes the top with every instance copied in, so the logic optimisation of `synth.logic_opt` sees across module boundaries (a job is a connected component of the flat body, whole first, and its windows are the fall-back) and `synth.map` maps one body; `synth.check` compares with the frozen design inlined by the same function. The window planner runs in this mode whatever `logic_opt.windows` says (a flat body is one big job), the step refuses kept modules, tri-state ports, mismatched pin counts, unbound signals, colliding flat names, cells without outputs and loops, each with its own code, and carries the origin (the occurrence, with the scope tree stored in the module) and one region for each occurrence and region tag, and numbers the body in a canonical topological order. The copy runs in parallel by block of rows with the same result at any thread count; the flat names, the occurrence walk and the per-module row lists are built serially. Selective collapse by a cost rule is not done. Expected impact: medium. Own design."
+note = "`hier.mode = flat` (the default) adds `synth.inline`, which copies every instance into the top so logic optimisation sees across module boundaries; `keep` is not supported."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#checks-around-optimisation"
 name = "Built-in equivalence checkpoint around optimisation regions"
 need = "Prove equivalence around each optimisation region, with a \"too complex\" outcome that is not a failure."
 reference = "none (cgt proves gating conditions only)"
-status = "planned"
+status = "done"
 issues = [294]
 own = true
-note = "Expected impact: medium. Own design."
+note = "Each pass and `synth.check` check their own result; an output not proved within the budgets is a warning."
 
 [[capability]]
 guide = "synthesis/mapping#comparing-covers"
@@ -2510,20 +2513,20 @@ guide = "synthesis/mapping#incremental-re-mapping"
 name = "Timing-driven incremental re-mapping of critical logic"
 need = "Re-map critical logic under a timing model during optimisation."
 reference = "none"
-status = "planned"
+status = "done"
 issues = [300]
 own = true
-note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest. Regions are read from the netlist as it is now (gates are cells named `g<k>` with a Liberty function; buffers and RTL cells are leaves), so a scoped map works after flatten, resize and buffering. A critical remap chooses between cells with two outputs and single-output cells; the area remap never takes one. A region whose cover is its cells is not spliced, and a region on a constant net is left. `opt.remap_timing` runs rounds of the critical remap with gain sizing and an area remap under one timing model, each round kept only when the worst slack improves, off by default. A region above `map.region_cost` is cut into parts balanced by cost. Each region is covered apart under provider times and spliced in one transaction, keeping the datapath region tag; instances outside keep IDs and names; each region is read again and checked by simulation before the commit; a scope without gates keeps the epoch with a note."
+note = "`synth.map` with `map.scope = critical` or `noncritical` remaps the gates picked by provider slack plus a halo of fan-in gates, in place on the netlist as it is."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"
 name = "Staged constraint relaxation for sequential matching"
 need = "Relax register matching step by step (polarity, clock edge, output inversion, multibit) until a match is found."
 reference = "none"
-status = "planned"
-issues = [301]
+status = "done"
+issues = [99]
 own = true
-note = "Expected impact: medium to high. Own design."
+note = "The mapper builds each register by cost with the control on a pin or as logic, which relaxes the match to library flops as needed."
 
 [[capability]]
 guide = "synthesis/mapping#comparing-candidates"
@@ -2561,7 +2564,7 @@ need = "Propagate constants through registers under an assumed reset state."
 reference = "none"
 status = "done"
 issues = [305]
-note = "The knob `synth.hold_constants`, on by default: the reset ports and the clock of the top are traced through instance pins and complements to every module input, with the meet over all instances and kept boundaries as roots. A ternary fixpoint over the instance tree finds the registers that hold their reset value (asynchronous resets, and synchronous resets on the top clock with a safe first step, the first step checked through the module boundaries) and the port bits that are constant, with the meet over all instances of a shared module and kept boundaries showing unknown at their ports, and reports the ones it leaves out and the registers that hold in some instances only. Each claim and each constant port bit is proved with SAT, read again from the Bit IR, and dropped, with what rests on it, when the solver does not decide it. A proven register is replaced by its constant, the constants are propagated across the modules with the checks of the lowering, and the result is compared with the input. The registers and the logic only they kept alive are then removed. `synth.check`, with the knob on and `equiv.resets` set, proves the registers that the netlist lacks to hold their reset value with the same prover and compares the frozen Word IR without them. Published source: Entrena and Cheng ICCAD 1993."
+note = "`synth.hold_constants` (on by default) finds the registers that hold their reset value from the reset and clock ports and replaces them by the constant."
 
 [[capability]]
 guide = "preparing/power-intent#constants-that-break-power-intent"
@@ -2640,7 +2643,7 @@ reference = "none"
 status = "in-progress"
 issues = [312, 1310]
 own = true
-note = "The area cover reads the complement of a flop from the second output of the library's twin flop where that costs at most an inverter, so no inverter is placed for it (`synth.map`, area cover). The phases of every node and the inverters on module ports, on nodes used in both phases and on cells with several outputs are as before; no net rewiring and no push through a cell beyond the NPN matches."
+note = "The area cover reads the complement of a flop from the second output of the library's twin flop; no net rewiring and no push through a cell beyond the NPN matches."
 
 [[capability]]
 guide = "synthesis/mapping#restricting-the-candidate-cells"
@@ -2698,8 +2701,8 @@ name = "Buffering-aware load-delay model"
 need = "Tabulate the delay of an optimally buffered load so early timing anticipates repeaters."
 reference = "none (rsz buffers for real)"
 status = "in-progress"
-issues = [318, 1063]
-note = "Expected impact: high. `timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default, and hold is not timed with it on; its error against real trees is measured by `bench buffered-model`."
+issues = [1063]
+note = "`timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default and hold is not timed with it."
 
 [[capability]]
 guide = "synthesis/mapping#delay-of-unsized-cells"
@@ -2835,7 +2838,7 @@ name = "Capacity-aware layer assignment in estimation"
 need = "Push long critical nets to upper layers in estimation when lower layers are full."
 reference = "none"
 status = "planned"
-issues = [332]
+issues = [444]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -2865,7 +2868,7 @@ name = "Delay-driven layer promotion in estimates"
 need = "Put high-delay nets on upper layers in the RC estimate during optimisation."
 reference = "grt (simpler: experimental resistance-aware layer assignment)"
 status = "planned"
-issues = [335]
+issues = [444]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -2885,7 +2888,7 @@ name = "Coarse fast global route for congestion maps"
 need = "Route on a coarse grid to get congestion maps quickly."
 reference = "gpl (RUDY or full grt; no fast mode)"
 status = "planned"
-issues = [337]
+issues = [721]
 note = "Expected impact: medium. Published source: RUDY nearest (variant of)."
 
 [[capability]]
@@ -2933,7 +2936,7 @@ name = "Windowed crosstalk and noise analysis"
 need = "Compute crosstalk delay with arrival-window overlap and aggressor filtering."
 reference = "no in tool READMEs (gap matrix: none in OpenSTA core)"
 status = "planned"
-issues = [342]
+issues = [128]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -2993,7 +2996,7 @@ need = "Run one greedy sizer in modes (WNS, TNS, design rules, leakage, area, po
 reference = "rsz (partial: separate setup, hold, power and last-gasp phases)"
 status = "in-progress"
 issues = [348]
-note = "`opt.repair_timing` has the setup mode: resize rounds on the worst paths (stage-model candidates, gain per added area, one transaction and one timer sync per round), kept only on a strict gain of the fixed-point worst slack then total negative slack (the other way round in its second phase) with no hold endpoint worse than at the start of the command (below zero and below its own slack), otherwise undone as a whole (only that round); after the placement of the changed cells the largest prefix of the kept rounds whose placement does no harm stays, found by bisection; per-phase patience, an instance resized in one direction only, never a clock-network, sequential or fixed cell. With `legalize_changed` the resized cells are placed in a window of the legal placement (the cells around them may move, a live clock tree stays) and every cell that moved is written. The corpus place-and-route flow runs it in three steps (after the first repair without a placement of its own, after the repair of the legal placement, after the clock tree). The other modes (design rules, leakage, area, power) are not built. Published source: Fishburn and Dunlop (greedy sizing by gain per area) and Livramento et al. DATE 2013 (variant of; attribution weak)."
+note = "`opt.repair_timing` in setup mode resizes cells on the worst paths in rounds, keeping a round only when the worst slack and total negative slack improve and no hold endpoint gets worse."
 
 [[capability]]
 guide = "placement/buffering-and-repair#greedy-sizer"
@@ -3172,7 +3175,7 @@ reference = "rsz `repair_timing -hold` (simpler: buffer insertion with a cap and
 status = "in-progress"
 issues = [366]
 own = true
-note = "`opt.repair_timing` with `mode = \"hold\"`: rounds of delay buffers in front of the sink pins of the hold-violating endpoints, of the least delay that covers the deficit, within the slew and capacitance limits; a buffer of the command on the pin is sized instead of a second one chained; the launch register is sized down when no buffer meets the limits; a round is kept only when the hold figures improve and no hold or setup endpoint ends below zero and below its slack at the start; the placement of the changed cells with the bisection over the kept rounds; surplus hold buffers (their own mark, which the design-rule steps leave alone) are taken out at the end. Not built: padding at a shared stem of several violating paths, register sizing up, a slack margin."
+note = "`opt.repair_timing` with `mode = \"hold\"` adds delay buffers before hold-violating endpoints in rounds and sizes the launch register, within the slew and capacitance limits and with a setup guard."
 
 [[capability]]
 guide = "placement/buffering-and-repair#register-sizing"
@@ -3327,7 +3330,7 @@ reference = "cts (simpler: CKMeans with exponent and unbalance ratio)"
 status = "in-progress"
 issues = [382]
 own = true
-note = "Expected impact: medium. Own design. Leaf clusters of `cts.build`: recursive bisection until a part meets the size, diameter, capacitance and slew limits under the build's model, a part that breaks a limit after its subtree is built split again; no fanout limit and no repair after legalisation"
+note = "The leaf clusters of `cts.build` are split by bisection until they meet the size, diameter, capacitance and slew limits; no fanout limit and no repair after legalisation."
 
 [[capability]]
 guide = "clock-tree/building-trees#relocation-and-resizing"
@@ -3337,7 +3340,7 @@ reference = "cts (simpler: dummy loads, level balancing, repair_clock_nets)"
 status = "in-progress"
 issues = [383]
 own = true
-note = "Expected impact: medium. `cts.refine`: latency down under a skew bound with propagated clocks as the truth; sizing for latency and for area, relocation toward the loads and repeaters by the van Ginneken program, decided per net on the timer's stage model, every pass legalised and kept or undone by the timer, the best state within the bounds returned, planned detours cleared. Targets of a skew schedule, wire detours and delay buffers on early leaves are not built; each pass costs a full update of the timer's values"
+note = "`cts.refine` lowers latency under a skew bound with propagated clocks, by sizing, relocation and repeaters, each pass legalised and kept or undone by the timer."
 
 [[capability]]
 guide = "clock-tree/multi-source-trees#tap-driven-distribution"
@@ -3468,9 +3471,9 @@ guide = "placement/global-placement#net-weights"
 name = "Timing-weighted placement with clock-gate and flop-balancing awareness"
 need = "Weight nets by slack with caps and clock-gate awareness."
 reference = "gpl (simpler: worst nets up to weight 5 at overflow checkpoints)"
-status = "planned"
-issues = [125]
-note = "Expected impact: medium. Published source: DREAMPlace 4.0 (variant of)."
+status = "in-progress"
+issues = [1254]
+note = "Net weights come from the timer during global placement; clock-gate and flop-balancing awareness is not done."
 
 [[capability]]
 guide = "placement/global-placement#timing-objective"
@@ -3497,7 +3500,7 @@ name = "Characterised buffer-tree delay-versus-fanout table"
 need = "Tabulate buffer-tree delay against fanout."
 reference = "none"
 status = "planned"
-issues = [400]
+issues = [399]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3507,7 +3510,7 @@ name = "Slew idealisation for pre-buffering timing"
 need = "Time cells at a nominal slew while nets are still unbuffered."
 reference = "none"
 status = "planned"
-issues = [401]
+issues = [399]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3527,7 +3530,7 @@ name = "Staged timing-driven then buffer-aware placement"
 need = "Run timing-driven placement first, then a seeded buffer-aware pass."
 reference = "none"
 status = "planned"
-issues = [404]
+issues = [1254]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3556,10 +3559,10 @@ guide = "placement/global-placement#coarse-placement"
 name = "Fast coarse placement for estimation and floorplan exploration"
 need = "Run a fast low-pass placement for estimation and floorplan exploration."
 reference = "gpl (simpler: no named fast mode)"
-status = "planned"
+status = "done"
 issues = [407]
 own = true
-note = "Expected impact: high for estimation runtime. Own design."
+note = "`place.trial` places coarsely in an overlay that is never committed, for estimation and floorplan exploration."
 
 [[capability]]
 guide = "placement/legalisation-and-detailed-placement#placement-and-legalisation-together"
@@ -3587,7 +3590,7 @@ name = "Utilisation-bounded cell inflation with a global shrink solve"
 need = "Bound cell inflation by utilisation and shrink globally when over capacity."
 reference = "gpl (simpler: fixed inflation coefficients)"
 status = "planned"
-issues = [410]
+issues = [1161]
 note = "Expected impact: high. Published source: Ripple 2.0; RePlAce inflation (matches)."
 
 [[capability]]
@@ -3596,7 +3599,7 @@ name = "Pass-scheduled congestion inflation exponent"
 need = "Change the inflation exponent per placement pass."
 reference = "gpl (simpler: constants)"
 status = "planned"
-issues = [411]
+issues = [1161]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3877,10 +3880,10 @@ guide = "routing/global-routing#maze-search"
 name = "Integer-cost bucket-queue maze with bounded search and layered cost"
 need = "Search with integer costs in a bucket queue within a bounded box."
 reference = "grt (not documented)"
-status = "planned"
+status = "done"
 issues = [440]
 own = true
-note = "Expected impact: medium. Own design."
+note = "`route.global` searches with an integer-cost bucket-queue maze bounded to a box, with a cost per layer."
 
 [[capability]]
 guide = "routing/global-routing#congestion-cost"
@@ -3965,7 +3968,7 @@ name = "Manufacturing-aware route finishing"
 need = "Fix antennas by layer hopping and diodes, add redundant vias, via ladders and shields."
 reference = "grt/ant (simpler: diode insertion)"
 status = "planned"
-issues = [457]
+issues = [1270, 1272]
 own = true
 note = "Expected impact: medium. Own design."
 
