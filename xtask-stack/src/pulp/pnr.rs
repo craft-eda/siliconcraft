@@ -6024,6 +6024,7 @@ mod tests {
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
             summary: None,
+            rtl_trace: None,
         };
         let env = Env {
             tag: None,
