@@ -68,6 +68,10 @@ sc_api::knobs! {
         /// The multiplier structure that lowering uses for every width: an AND array of
         /// partial products, reduced by a Dadda tree and added by a Brent-Kung adder.
         default_multiplier: String = "and_array_dadda_brent_kung", one_of("and_array_dadda_brent_kung"), literature("Dadda, Alta Frequenza, 1965; Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
+        /// Whether lowering marks every adder and carry chain as an arithmetic region with
+        /// boundary roles, so that later passes keep their structure. Off: the arithmetic is
+        /// ordinary logic, and the synthesis-only area is the lowest.
+        arith_marks: bool = true, any, measured("leave-one-out of the placed flow, logic optimisation design page"), experimental, semantic;
     }
 }
 

@@ -404,9 +404,9 @@ guide = "synthesis/datapath#finding-arithmetic"
 name = "Datapath extraction and generation (adders, multipliers, compressors)"
 need = "Arithmetic operator implementation selection; choose the partial-product recoding (Booth radix 4 or 8, non-Booth, sign-magnitude, cell-based) per multiplier"
 reference = "Yosys alumacc, booth, techmap; rsz replace_arith_modules (fixed ALU and MAC variants)"
-status = "planned"
-issues = [67, 97, 96, 103]
-note = "Region tags exist in the database. Expected impact: high for multiplier-heavy designs. Published source: Oklobdzija, Villeger, Liu IEEE TC 1996 (variant of)."
+status = "in-progress"
+issues = [67, 97, 96, 103, 1445]
+note = "With `datapath.arith_marks` (on by default) every adder and carry chain of the lowering is a datapath region with a record (kind, width, parent) and its boundary signals by role, kept through logic optimisation, the map, uniquify and flatten; no other operator is marked. A sum of several operands, products, shifts and extensions is one counter tree and one final adder, and the region of that adder records the addends (sign, kind, widths, shift) and their boundary signals. No choice between implementations is made. Expected impact: high for multiplier-heavy designs. Published source: Oklobdzija, Villeger, Liu IEEE TC 1996 (variant of)."
 
 [[capability]]
 guide = "synthesis/datapath#timing-driven-reselection"

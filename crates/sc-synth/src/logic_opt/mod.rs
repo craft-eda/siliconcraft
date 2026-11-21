@@ -98,6 +98,10 @@ impl AnswerCheck {
 
 /// The settings of one run of [`logic_opt`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each knob of the pass"
+)]
 pub struct LogicOptOpts {
     /// The recipes run per job: 0 runs nothing, 1 runs the current script, 2 runs it and then the SAT sweeping script
     /// in the same worker run.
@@ -690,6 +694,7 @@ fn run_round(
     // The name, the job, the gates it holds and its seams, in splice order.
     let mut list: Vec<(String, JobSpec, usize, Vec<NodeId>)> = Vec::new();
     let mut plan = PlanStats::default();
+    let mut role_diags: Vec<Diagnostic> = Vec::new();
     {
         let _s = tracing::info_span!("cut_jobs").entered();
         let cutter = windows.map_or(Cutter::Packed(JOB_TARGET), |(set, seams)| {
@@ -701,10 +706,30 @@ fn run_round(
             } else {
                 std::collections::BTreeSet::new()
             };
+            // Without region cuts a job builds its gates with no region tag: the roles stay
+            // boundaries of the jobs, and the gates of the marked regions lose their tag.
+            if !opts.region_cuts && ir.arith_regions_of(m).next().is_some() {
+                role_diags.push(Diagnostic::new(
+                    crate::codes::SYN0919,
+                    format!(
+                        "module {} has arithmetic regions and logic_opt.region_cuts is off: the gates that the jobs rebuild lose their region tag",
+                        ir.module_name(m)
+                    ),
+                ));
+            }
             let (parts, stats) =
                 job_parts_frozen(ir, m, opts.region_cuts, cutter, &frozen).map_err(|d| vec![d])?;
             plan.add(stats);
+            // The roles of the module by node, once: the check of a part probes its inner gates.
+            let roles = jobs::RoleIndex::new(ir, m);
             for p in parts {
+                // The cut makes every role an input or an output of its job; a job whose answer
+                // could drop the signal of a role is not run and keeps its logic. It runs in
+                // every build and only in a module with marks.
+                if let Some(d) = jobs::dropped_role_in(ir, &p, &roles) {
+                    role_diags.push(d);
+                    continue;
+                }
                 list.push((part_name(ir, &p), p.spec, p.gates, p.seams));
             }
         }
@@ -788,6 +813,7 @@ fn run_round(
         got_all.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     };
     let mut report = OptReport::default();
+    report.diags.extend(role_diags);
     let splice_span = tracing::info_span!(
         "splice_all",
         job_count = list.len(),
@@ -1206,6 +1232,20 @@ fn run_job(
     spec: &JobSpec,
     parent: &tracing::Span,
 ) -> Result<Outcome1, Diagnostic> {
+    // A job of an arithmetic region runs the current script alone, with no SAT sweeping script,
+    // so that the levels of the adder bound the answer.
+    let own_exchange;
+    let own_opts;
+    let (opts, exchange) = if jobs::is_marked(ir, spec) {
+        own_opts = LogicOptOpts {
+            recipes: 1,
+            ..*opts
+        };
+        own_exchange = recipe_exchange(&own_opts)?;
+        (&own_opts, &own_exchange)
+    } else {
+        (opts, exchange)
+    };
     let job_span = tracing::info_span!(
         parent: parent,
         "job",

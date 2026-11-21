@@ -90,6 +90,9 @@ flowchart TD
 
 ## Phases of the map step
 
+A role literal of an arithmetic region is a demand of the cover (`netlist::role_demands`, after the demands of the registers and ports), so the cover never absorbs it into a larger cell and its signal is a net of the netlist; `synth.map` then records the nets of the roles as the ports of the region (`Design::dp_regions.ports`). A role on a node whose function the cover found constant (not by structure) has no net: `NetlistStats::constants` lists those literals and the port of the role holds the value, as for a constant by structure. A scoped map makes a role net, and a net between a cell of an arithmetic region and a cell of another region, an output of its scratch region, so a splice keeps the net.
+
+
 The time of `synth.map` is recorded per pass, as phases of the step opened with `Live::phase` (the run's `phases.json` has wall time, CPU time and the time with one thread busy for each). Inside `map`:
 
 | Phase | What it times |

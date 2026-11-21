@@ -369,3 +369,32 @@ fn the_cell_check_refuses_a_net_left_with_a_pin_or_deleted() {
     assert_eq!(check_of(&e), "d");
     assert!(e.message.contains("keeps the pin"), "{}", e.message);
 }
+
+#[test]
+fn a_removed_net_that_is_a_role_net_dissolves_its_region_with_a_note() {
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let gone = plan.trees[0].nets[0];
+    let mut t = f.w.db.begin();
+    let region = t.add_dp_region_with(
+        "add",
+        sc_db::ArithRecord {
+            kind: sc_db::ArithKind::Add,
+            width: 1,
+            parent: None,
+        },
+    );
+    t.set_dp_ports(region, vec![(sc_db::Role::Sum(0), Some(gone), false)])
+        .unwrap();
+    let _ = t.commit("mark");
+    let _ = d;
+    let mut txn = f.w.db.begin();
+    remove::apply(&mut txn, &plan).unwrap();
+    assert!(!txn.design().dp_regions.is_alive(region));
+    let change = txn.commit("remove");
+    assert!(
+        change.notes.iter().any(|n| n.code().as_str() == "DB0016"),
+        "{:?}",
+        change.notes
+    );
+}

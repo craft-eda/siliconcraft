@@ -67,8 +67,10 @@ pub fn cut_dump(
     let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
     try_map(&items, |_, &(m, map)| {
         let demands = netlist::demands(work_ref, m, map, libs)?;
-        let sinks = map
-            .demand_sinks(work_ref, m)
+        let base = map.demand_sinks(work_ref, m);
+        let taken: std::collections::BTreeSet<u32> =
+            base.iter().map(|(_, l)| l.node().raw()).collect();
+        let sinks = base
             .into_iter()
             .map(|(s, _)| match s {
                 DemandSink::Point(p) => format!("{p:?}"),
@@ -81,6 +83,12 @@ pub fn cut_dump(
                     format!("Pin({}.{pin_name})", master.name)
                 }
             })
+            // The role demands of an arithmetic mark have no sink of their own.
+            .chain(
+                netlist::role_demands(work_ref, m, &taken)
+                    .into_iter()
+                    .map(|_| "Role".to_owned()),
+            )
             .collect();
         let (outputs, demand_po) = distinct(&demands);
         Ok(CutDump {

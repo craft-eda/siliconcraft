@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_bit::{
-    BInstId, BModuleId, BitIr, BitPortDir, CellId, CellKind, CutPoint, Lit, NodeKind, TriId, TriPin,
+    BInstId, BModuleId, BitIr, BitPortDir, CellId, CellKind, CutPoint, Lit, NodeId, NodeKind,
+    TriId, TriPin,
 };
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId};
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
@@ -72,6 +73,10 @@ pub struct NetlistStats {
     pub notes: Vec<Diagnostic>,
     /// The net of each literal and the gate of each cover root, per module.
     pub lit_nets: LitNets,
+    /// The literals of a demanded node that the cover made a constant (the function of the node
+    /// is constant, so it has no net), by (Bit IR module, literal), with the value of that
+    /// literal.
+    pub constants: BTreeMap<(u32, u32), bool>,
     /// The map record: each gate instance written and its cell, in write order.
     pub record: Vec<(InstId, LibCellId)>,
 }
@@ -142,13 +147,68 @@ pub fn demands(
             low.insert(t.raw());
         }
     }
-    Ok(seq.demands_with(ir, m, |p, l| match p {
+    let mut out = seq.demands_with(ir, m, |p, l| match p {
         CutPoint::Tri {
             tri,
             pin: TriPin::En,
         } if low.contains(&tri.raw()) => l.not(),
         _ => l,
-    }))
+    });
+    let taken: BTreeSet<u32> = out.iter().map(|l| l.node().raw()).collect();
+    out.extend(role_demands(ir, m, &taken));
+    Ok(out)
+}
+
+/// The role signals of the arithmetic regions of module `m` that are gates (an input, a register
+/// output or a cell output is a net whatever the cover does and a constant has none), one literal
+/// for each node in ascending node order, in the polarity that the gates of the module read most
+/// (the positive one for a node nothing reads and for any node that is not a gate: an input, a
+/// register output or a cell output; the port of the role records the complement): a role signal is a
+/// required cut point of the cover, so it is a net of the netlist and the cover never absorbs it
+/// into a cell, and the polarity the readers use is the one the cover makes anyway, so the
+/// demand forces no inverter. A node that another demand (a port, a register input, a cell pin)
+/// already makes, in whichever polarity, is left out: the net of that demand is the net of the
+/// role (the port of the role says whether it is complemented). They come last in [`demands`].
+#[must_use]
+pub fn role_demands(ir: &BitIr, m: BModuleId, taken: &BTreeSet<u32>) -> Vec<Lit> {
+    let mut reads: BTreeMap<u32, (u32, u32)> = ir
+        .arith_regions_of(m)
+        .flat_map(|(_, ports)| ports.iter().map(|&(_, l)| l.node().raw()))
+        .filter(|&n| {
+            // An input, a register output or a cell output is a net of the netlist whatever
+            // the cover does, so a demand for it would only add a reader.
+            n != 0
+                && !taken.contains(&n)
+                && matches!(ir.node_kind(NodeId::new(n)), NodeKind::And | NodeKind::Xor)
+        })
+        .map(|n| (n, (0, 0)))
+        .collect();
+    if reads.is_empty() {
+        return Vec::new();
+    }
+    for g in ir.nodes_of(m) {
+        if matches!(ir.node_kind(g), NodeKind::And) {
+            for f in ir.fanins(g) {
+                if let Some(c) = reads.get_mut(&f.node().raw()) {
+                    if f.is_compl() {
+                        c.1 += 1;
+                    } else {
+                        c.0 += 1;
+                    }
+                }
+            }
+        }
+    }
+    reads
+        .into_iter()
+        .map(|(n, (pos, neg))| {
+            let node = NodeId::new(n);
+            // Only a gate has a polarity of its own; an input, a register output or a cell
+            // output is made as it is, and the port says when the role wants the complement.
+            let gate = matches!(ir.node_kind(node), NodeKind::And);
+            Lit::new(node, gate && neg > pos)
+        })
+        .collect()
 }
 
 /// The capacitance in fF of the sink of each literal of [`demands`], in the same order: the
@@ -185,6 +245,7 @@ pub fn demand_caps(
             *shared.entry(l.raw()).or_insert(0) += 1;
         }
     }
+    let taken: BTreeSet<u32> = sinks.iter().map(|(_, l)| l.node().raw()).collect();
     sinks
         .iter()
         .map(|(s, l)| match s {
@@ -206,6 +267,8 @@ pub fn demand_caps(
             }),
             DemandSink::Point(_) => c_ref,
         })
+        // The role demands of `demands` have no sink: they load nothing.
+        .chain(role_demands(ir, m, &taken).into_iter().map(|_| 0.0))
         .collect()
 }
 
@@ -350,6 +413,11 @@ pub fn write(
         // of a demanded literal by the literal, whatever implements it.
         let mut nets = w.nets.clone();
         for &(x, y) in &cover.wires {
+            if y.node().raw() == 0 {
+                let v = y == Lit::TRUE;
+                stats.constants.insert((m.raw(), x.raw()), v);
+                stats.constants.insert((m.raw(), x.not().raw()), !v);
+            }
             if let Some(&n) = w.nets.get(&y.raw()) {
                 nets.entry(x.raw()).or_insert(n);
             }

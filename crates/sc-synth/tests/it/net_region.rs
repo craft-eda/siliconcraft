@@ -1473,3 +1473,112 @@ fn a_root_net_with_the_literal_of_a_leaf_is_read_apart_and_fed_from_the_leaf() {
     assert!(snap.design.nets.is_alive(q));
     assert_fed(&snap.design, &created, q, a, false);
 }
+
+#[test]
+fn critical_remap_keeps_role_nets_as_region_outputs() {
+    use sc_db::{ArithKind, ArithRecord, Role};
+    let mut db = flat();
+    let (seed, internal_inst, internal_net, plain_outputs) = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let gates = region_gates(d, top(d), &none()).unwrap();
+        let seed = driver_of_port(d, "o1");
+        let reg = &grow(d, &gates, &[seed], 8)[0];
+        let view = NetView::new(d);
+        let r = import_region(d, &view, top(d), reg).unwrap();
+        // A gate whose net is read only inside the region.
+        let (lit, inst) = r
+            .nets
+            .gates
+            .iter()
+            .copied()
+            .find(|(l, _)| !r.outputs.contains(l))
+            .expect("an internal gate");
+        (seed, inst, r.nets.net(lit).unwrap(), r.outputs.len())
+    };
+    // The net becomes a role net of an arithmetic region that the internal gate carries.
+    let mut t = db.begin();
+    let region = t.add_dp_region_with(
+        "add",
+        ArithRecord {
+            kind: ArithKind::Add,
+            width: 1,
+            parent: None,
+        },
+    );
+    t.set_inst_dp_region(internal_inst, Some(region)).unwrap();
+    t.set_dp_ports(region, vec![(Role::Sum(0), Some(internal_net), false)])
+        .unwrap();
+    let _ = t.commit("mark");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let reg = &grow(d, &gates, &[seed], 8)[0];
+    let view = NetView::new(d);
+    let r = import_region(d, &view, top(d), reg).unwrap();
+    assert_eq!(r.outputs.len(), plain_outputs + 1);
+    assert!(r.output_nets.contains(&internal_net));
+}
+
+/// An operand of a counter tree is a `FuseA` net whose driver and readers are untagged gates (the
+/// partial products and the counters carry no region): it is a boundary signal of the region of
+/// the final adder all the same and stays an output of a scratch region, or the splice would
+/// reuse or leave floating a net that the record names.
+#[test]
+fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_output() {
+    use sc_db::{Addend, ArithKind, ArithRecord, Ext, Role};
+    let mut db = flat();
+    let (seed, internal_net, plain_outputs) = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let gates = region_gates(d, top(d), &none()).unwrap();
+        let seed = driver_of_port(d, "o1");
+        let reg = &grow(d, &gates, &[seed], 8)[0];
+        let view = NetView::new(d);
+        let r = import_region(d, &view, top(d), reg).unwrap();
+        let (lit, _) = r
+            .nets
+            .gates
+            .iter()
+            .copied()
+            .find(|(l, _)| !r.outputs.contains(l))
+            .expect("an internal gate");
+        (seed, r.nets.net(lit).unwrap(), r.outputs.len())
+    };
+    let mut t = db.begin();
+    let region = t.add_dp_region_with(
+        "add",
+        ArithRecord {
+            kind: ArithKind::Add,
+            width: 1,
+            parent: None,
+        },
+    );
+    // No instance carries the region: the final adder is elsewhere.
+    t.set_dp_addends(
+        region,
+        vec![Addend {
+            neg: false,
+            product: false,
+            ext: Ext::None,
+            width_a: 1,
+            width_b: 0,
+            signed_a: false,
+            signed_b: false,
+            shift: 0,
+            constant: false,
+        }],
+    )
+    .unwrap();
+    t.set_dp_ports(region, vec![(Role::FuseA(0, 0), Some(internal_net), false)])
+        .unwrap();
+    let _ = t.commit("mark");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let reg = &grow(d, &gates, &[seed], 8)[0];
+    let view = NetView::new(d);
+    let r = import_region(d, &view, top(d), reg).unwrap();
+    assert_eq!(r.outputs.len(), plain_outputs + 1);
+    assert!(r.output_nets.contains(&internal_net));
+}

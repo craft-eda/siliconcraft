@@ -948,3 +948,194 @@ fn wide_adder_with_a_wrong_carry_is_found() {
         report.outputs
     );
 }
+
+// ---- the arithmetic mark ----------------------------------------------------------------------
+
+/// As `lowered_plain`, with the lowering asked to open a region for each adder and carry chain
+/// after the `base` regions that the design has.
+fn lowered_marked(ir: &WordIr, base: u32) -> (Lowered, DpRegionTable) {
+    let opts = LowerOpts {
+        arith_regions: Some(base),
+        ..LowerOpts::default()
+    };
+    let l = lower(ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let table = regions(base + l.regions.len() as u32);
+    let report = sc_bit::verify(&l.bit, &table);
+    assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    let found = self_check(ir, &l, 8, 7).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+    (l, table)
+}
+
+fn roles_of(l: &Lowered, k: usize, base: u32) -> Vec<(sc_db::Role, Lit)> {
+    let t = top(&l.bit);
+    l.bit
+        .arith_ports(t, DpRegionId::new(base + k as u32))
+        .to_vec()
+}
+
+#[test]
+fn every_adder_call_opens_a_region_with_its_roles() {
+    let (ir, ..) = alu(4, Group::Arith);
+    let base = 3;
+    let (l, _) = lowered_marked(&ir, base);
+    let t = top(&l.bit);
+    let adds: Vec<usize> = (0..l.regions.len())
+        .filter(|&k| l.regions[k].1.kind == sc_db::ArithKind::Add)
+        .collect();
+    let carries = l.regions.len() - adds.len();
+    // `add`, `sub` and `neg` are one adder each; the ordering compares are carry chains, and a
+    // compare over the operands of an adder reads that adder's gates (they are shared).
+    assert_eq!(adds.len(), 3, "{:?}", l.regions);
+    assert!(carries >= 1, "{:?}", l.regions);
+    for (k, (name, rec)) in l.regions.iter().enumerate() {
+        assert_eq!(rec.width, 4, "{name}");
+        assert_eq!(rec.parent, None, "{name}");
+        let roles = roles_of(&l, k, base);
+        let of = |f: fn(&sc_db::Role) -> bool| roles.iter().filter(|r| f(&r.0)).count();
+        assert_eq!(of(|r| matches!(r, sc_db::Role::A(_))), 4, "{name}");
+        assert_eq!(of(|r| matches!(r, sc_db::Role::B(_))), 4, "{name}");
+        assert_eq!(of(|r| matches!(r, sc_db::Role::Cin)), 1, "{name}");
+        match rec.kind {
+            sc_db::ArithKind::Add => {
+                assert_eq!(of(|r| matches!(r, sc_db::Role::Sum(_))), 4, "{name}");
+                assert_eq!(of(|r| matches!(r, sc_db::Role::Cout)), 0, "{name}");
+            }
+            sc_db::ArithKind::CarryOut => {
+                assert_eq!(of(|r| matches!(r, sc_db::Role::Sum(_))), 0, "{name}");
+                assert_eq!(of(|r| matches!(r, sc_db::Role::Cout)), 1, "{name}");
+            }
+        }
+        // Sorted by role, and every literal names a live node of the module.
+        assert!(roles.windows(2).all(|w| w[0].0 < w[1].0), "{name}");
+        assert!(roles.iter().all(|(_, l2)| l.bit.is_alive(l2.node())));
+    }
+    // Every tagged gate carries the tag of a region of the lowering, and there are many.
+    let n = l.regions.len() as u32;
+    let mut tagged = 0;
+    for node in l.bit.nodes_of(t) {
+        if matches!(l.bit.node_kind(node), NodeKind::And | NodeKind::Xor)
+            && let Some(r) = l.bit.node_dp_region(node)
+        {
+            assert!((base..base + n).contains(&r.raw()));
+            tagged += 1;
+        }
+    }
+    assert!(tagged > 20, "{tagged}");
+}
+
+#[test]
+fn sub_records_inverted_b_and_cin_true() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let s = nary(&mut ir, m, OpKind::Sub, &[a, b]);
+    output(&mut ir, m, "s", s);
+    let (l, _) = lowered_marked(&ir, 0);
+    assert_eq!(l.regions.len(), 1);
+    let roles = roles_of(&l, 0, 0);
+    let get = |r: sc_db::Role| roles.iter().find(|x| x.0 == r).unwrap().1;
+    assert_eq!(get(sc_db::Role::Cin), Lit::TRUE);
+    let (la, lb) = (l.map.get(a).unwrap(), l.map.get(b).unwrap());
+    for i in 0..4u32 {
+        assert_eq!(get(sc_db::Role::A(i)), la[i as usize]);
+        assert_eq!(get(sc_db::Role::B(i)), lb[i as usize].not());
+    }
+}
+
+#[test]
+fn comparator_has_no_sum_roles() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let c = icmp(&mut ir, m, Pred::Ult, a, b);
+    output(&mut ir, m, "c", c);
+    let (l, _) = lowered_marked(&ir, 0);
+    assert_eq!(l.regions.len(), 1);
+    assert_eq!(l.regions[0].1.kind, sc_db::ArithKind::CarryOut);
+    let roles = roles_of(&l, 0, 0);
+    assert!(roles.iter().all(|(r, _)| !matches!(r, sc_db::Role::Sum(_))));
+    let cout = roles.iter().find(|x| x.0 == sc_db::Role::Cout).unwrap().1;
+    assert_eq!(cout.not(), l.map.get(c).unwrap()[0]);
+}
+
+#[test]
+fn an_adder_of_constants_opens_no_region() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let x = konst(&mut ir, m, 4, 5);
+    let y = konst(&mut ir, m, 4, 6);
+    let s = nary(&mut ir, m, OpKind::Add, &[x, y]);
+    output(&mut ir, m, "s", s);
+    let (l, _) = lowered_marked(&ir, 0);
+    assert!(l.regions.is_empty(), "{:?}", l.regions);
+}
+
+#[test]
+fn the_final_adder_of_a_product_has_the_region_of_the_op_as_parent() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let op = ir
+        .add_op(
+            m,
+            OpSpec::Nary {
+                kind: OpKind::Mul,
+                args: &[a, b],
+            },
+            Some(DpRegionId::new(0)),
+            None,
+        )
+        .unwrap();
+    let p = value(&ir, op);
+    output(&mut ir, m, "p", p);
+    let (l, _) = lowered_marked(&ir, 4);
+    assert_ne!(l.regions.len(), 0);
+    assert!(
+        l.regions
+            .iter()
+            .all(|(_, r)| r.parent == Some(DpRegionId::new(0)))
+    );
+}
+
+#[test]
+fn without_the_option_nothing_is_marked() {
+    let (ir, ..) = alu(4, Group::Arith);
+    let l = lowered_plain(&ir);
+    assert_eq!(l.regions.len(), 0);
+    assert_eq!(l.bit.arith_regions().count(), 0);
+}
+
+fn gate_count(l: &Lowered) -> usize {
+    let t = top(&l.bit);
+    l.bit
+        .nodes_of(t)
+        .into_iter()
+        .filter(|&n| matches!(l.bit.node_kind(n), NodeKind::And | NodeKind::Xor))
+        .count()
+}
+
+#[test]
+fn the_marks_change_no_gate_count_at_lowering() {
+    // `add`, `sub`, `neg` and the ten compares share gates over the same operands; a product
+    // and a sum of three operands go through the counter tree and its final adder.
+    let (ir, ..) = alu(8, Group::Arith);
+    let plain = lowered_plain(&ir);
+    let (marked, _) = lowered_marked(&ir, 4);
+    assert_eq!(gate_count(&plain), gate_count(&marked));
+    let mut mul = WordIr::new();
+    let m = mul.add_module("top").unwrap();
+    let a = input(&mut mul, m, "a", 6);
+    let b = input(&mut mul, m, "b", 6);
+    let c = input(&mut mul, m, "c", 6);
+    let p = nary(&mut mul, m, OpKind::Mul, &[a, b]);
+    let s = nary(&mut mul, m, OpKind::Add, &[a, b, c]);
+    output(&mut mul, m, "p", p);
+    output(&mut mul, m, "s", s);
+    let plain = lowered_plain(&mul);
+    let (marked, _) = lowered_marked(&mul, 4);
+    assert_eq!(gate_count(&plain), gate_count(&marked));
+}

@@ -43,6 +43,7 @@ A job is the logic between literals of one module. `jobs(ir, module, region_cuts
 - **Order.** A job comes before every job that it reads from. The splice of a job replaces the old nodes that nothing reads any more, so the input nodes of a later job must still be alive when it is spliced. A consumer is spliced first; the splice of its producer later redirects every use of the old output, the new logic of the consumer included. Of the jobs that are ready, the one with the smallest first gate goes first. Groups that read each other in a loop (a region that is left and entered again) cannot be ordered, so they, and the groups that feed them, are one job without a tag.
 - **Parts.** The outputs of a group fall into connected components: outputs whose cones (their gates down to the job inputs) share no gate are in different components, so cutting them apart loses no sharing. A union-find over the gates of the group finds them. The components are packed best fit, largest first, into parts of at most `JOB_TARGET` (25,000) gates; a component above the target is a part of its own, and a group within the target is one part. The order of the packing is by size, then by the first output, so it does not depend on hash order or threads. ABC takes more than linear time on a large job and the self-check of a job runs on one thread, so many independent cones in one job (read ports, dividers, register file bits) cost far more than the same cones as several jobs, which also run in parallel. The parts of a group are independent, so they take the place of the group in the splice order.
 - **Job names.** `<module>/dp<N>` for the region with tag `N`, and `<module>/rest` for the other job. A group in several parts has `.g<K>` added, `K` counting from 0 in the order of the first output of each part (`top/rest.g3`).
+- **Arithmetic marks.** The role literals of an arithmetic region (see [Bit lowering](/design/frontend-and-synthesis/bit-lowering/)) are inputs or outputs of their job whatever `logic_opt.region_cuts` says, so an answer cannot drop them; a splice that replaces a node moves the role to the replacement (`replace_uses` follows it with the polarity). A cut that would leave one inside a job is not run and gets the warning `SYN0917`. With region cuts on, the gates of one adder are one group, so one job, also where the untagged logic feeds the adder and reads its result: the untagged gates are cut by epoch around the region (`mark_epochs`: the epoch of a region is one more than the largest epoch of the gates that feed it, any other gate has the largest epoch of the gates that feed it; the gates that no region reads keep epoch 0 and the gates that only read regions share the last epoch), so the groups of (region, epoch) have no loop. `mark_epochs` is serial, because the levels of the super nodes are a longest path in a graph, which is ordered by its edges: one queue pass and one reverse pass over the gates of a module on dense arrays, about 40 bytes for each gate and 8 for each read, so its time and memory grow with the module as the cut itself does. It is small against the work around it: the job of every gate then runs through the worker and its check, which cost thousands of operations for each gate, against a few for the epoch (the share is measured below). Without this cut every adder inside logic is part of a loop of groups and the whole body is one job. The job of a marked region always runs the current script alone, no SAT sweeping script and no `&dc2`, so the levels of the adder bound the answer (there is no knob for this: the placed flow gave the shorter period with it on every run of the leave-one-out). With `logic_opt.region_cuts` off the jobs rebuild the gates with no tag, and the note `SYN0919` says that the gates of a marked region lost it. A region that loses a role node (a pass removed it) is dissolved with the note `DB0016` by the command that ran the pass.
 
 ## The answer is hostile input
 
@@ -450,3 +451,48 @@ The remaining dependence: 18 AND nodes (0.05 %) and 43 um2 between the two numbe
 ## Revisit when
 
 A measurement on a larger design shows that the XOR gates lost in the answers cost area after mapping, or that the mapper cannot find them again: then a rewriting engine that keeps XOR nodes, or a post-pass that rebuilds `xor` nodes from the shapes, is worth its cost. The first or second script is changed after it has been measured against the mapped result. A design has so many jobs that one process each costs more than the optimisation gains: then a job holds several modules or regions. Sequential optimisation is added.
+
+## Arithmetic marks: measured
+
+`datapath.arith_marks` is on by default and its off path stays, because the unmarked flow has the lowest synthesis-only area (the figures below) and is the flow whose area the marked one is compared with; the addend trees have no knob. The job of a marked region runs the current script alone, with no knob, because it gave the shorter period on every run of the leave-one-out of the placed flow. The numbers are synthesis alone (no placement), sky130 HD, flat, default knobs, 16 threads, on `b8b53f2d5a` (main) against the branch that adds them, on a host with a load average of 17 to 57 (area and delay do not depend on the load). Area in um2 and critical path in ns without wires.
+
+`bench synth-compare --reference abc-speed --no-equiv` (the delay of both netlists by one timer under the constraint text of the reference script, the design period in the table):
+
+| Design | Main | Marks and trees |
+|---|---|---|
+| ibex.minimal (13 ns) | 120,433 / 14.851 | 127,776 / 11.829 |
+| cv32e40p.default (14 ns) | 162,951 / 15.717 | 175,745 / 11.009 |
+| cvfpu.fp32_fma (28 ns) | 30,616 / 35.917 | 33,161 / 25.942 |
+
+`bench corpus synth` (the corpus constraint copy at 10 us, `timing_correlate` path delay):
+
+| Design | Main | Marks and trees |
+|---|---|---|
+| ibex.full | 2,902,523 / 23.07 | 2,926,408 / 17.41 |
+| cvfpu.full | 1,043,301 / 61.82 | 1,219,526 / 44.20 |
+| snitch_cluster.minimal | CPU limit of 2200 s in `buffer` | CPU limit of 2200 s in `buffer` |
+
+The marks and the trees cost synthesis-only area (+0.8 % on ibex.full, +6.1 % to +8.3 % on the smaller designs, +16.9 % on cvfpu.full) and take 20 % to 30 % off the critical path. The synthesis-only area is the cost the decision does not rest on; the placed result is. The checkpoint after `synth.lower` grows by 1.7 % (ibex.full, 15,127,425 to 15,382,655 bytes) and 4.1 % (cvfpu.full, 26,391,137 to 27,464,351 bytes), after `synth.logic_opt` by 2.6 % and 5.3 % (36,181,454 to 37,125,260 and 34,989,134 to 36,826,028 bytes): the regions, their records and the roles.
+
+`mark_epochs` runs once for a flat module: on `cvfpu.full` (one module of 410,276 gates) it took 57 ms, against 14 s to 110 s of wall time for the step (8 threads, shared host): about 0.4 % of the wall time, so it stays serial.
+
+Cost on `ibex.full` (`bench corpus synth`, the synthesis steps `lower` to `drc_after` summed, host load average 17 to 60, so the wall times are only indicative):
+
+| Threads | | CPU s | Wall s | Peak RSS (MiB) |
+|---|---|---|---|---|
+| 1 | main | 567.4 | 991.3 | 1,440 |
+| 1 | marks and trees | 525.3 | 931.6 | 1,487 |
+| 16 | main | 577.4 | 256.9 | 1,568 |
+| 16 | marks and trees | 532.6 | 145.9 | 1,564 |
+
+The CPU time does not rise and the peak memory moves by 3 % at one thread and 0.3 % at 16. `synth.check` proves the five designs that reached it (ibex.minimal, cv32e40p.default, cvfpu.fp32_fma, ibex.full, cvfpu.full) with the verdict `ok` and no difference; snitch_cluster.minimal hit the CPU limit of 2200 s in `buffer` on both trees before the check.
+
+Placed result, the evidence for the defaults. A leave-one-out of the placed flow of branch `timing` (`4b7d32c26c`): the full arm runs the timing remap (`opt.remap_timing.enabled`), `--buffer-order placed` with the rebuffer, `place.timing` and the marks with the marked job as above; the other arm is the same flow with the marks off. sky130, one run each, judged by OpenSTA at the global route of the front (`front_grt`) at the period of the reference flow; period in ps and area in um2, full arm against no marks:
+
+| Design (period) | Full arm | No marks |
+|---|---|---|
+| ibex.minimal (9062 ps) | 9050.4 / 140,450 | 11,249.1 / 137,323 |
+| cvfpu.fp32_fma (22,300 ps) | 22,256.9 / 42,203 | 22,434.9 / 48,193 |
+| serial_link (3920 ps) | 3869.9 / 106,919 | 3888.1 / 103,651 |
+
+With the marks the period is shorter on all three and the area is smaller on one (cvfpu.fp32_fma, -12.4 %) and larger on two (+2.3 % and +3.2 %). The fusion of a product into the counter tree of the add that reads it, measured on ibex.minimal alone: 9592.0 ps / 149,052 um2 without it against 9050.4 ps / 140,450 um2 with it. The general addend trees (more than one product, shifts, extensions, constant products) were not measured separately on the placed flow.

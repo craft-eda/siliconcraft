@@ -31,6 +31,7 @@ mod mul;
 mod select;
 mod shift;
 mod state;
+mod tree;
 mod tristate;
 pub(crate) mod wires;
 
@@ -50,13 +51,44 @@ use crate::matchlib::MatchLib;
 pub(crate) type R<T> = Result<T, Diagnostic>;
 
 /// What the lowering reads besides the circuit.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct LowerOpts {
     /// The knobs `datapath.*`. They steer the lowering of arithmetic.
     pub datapath: DatapathKnobs,
     /// The register controls that stay controls of the flops; `None` takes them from the usable
     /// flops of the library (`map::seq::carriers`).
     pub carriers: Option<crate::controls::Carriers>,
+    /// The first region ID that the lowering may take for the adders and carry chains it
+    /// builds (the next free region of the design); `None` opens no regions. The regions are
+    /// listed in [`Lowered::regions`] in ID order.
+    pub arith_regions: Option<u32>,
+    /// Which sums are lowered as one counter tree and one final adder (`lower/tree.rs`).
+    /// `synth.check` lowers its golden side with fewer trees, so a fault of the trees is found by
+    /// the comparison and not repeated on both sides where the proof can afford it; the default
+    /// is all.
+    pub trees: Trees,
+}
+
+/// Which sums [`LowerOpts::trees`] lowers as one counter tree.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Trees {
+    /// Every tree of three addends or more, and every tree with a product.
+    All,
+    /// Only the trees with a product: a sum of plain addends is chained adders, which the
+    /// check proves equal to the tree of the netlist; a product is lowered as the netlist has
+    /// it, because a counter tree against chained adders is out of reach of the proof.
+    WithProducts,
+}
+
+impl Default for LowerOpts {
+    fn default() -> LowerOpts {
+        LowerOpts {
+            datapath: DatapathKnobs::default(),
+            carriers: None,
+            arith_regions: None,
+            trees: Trees::All,
+        }
+    }
 }
 
 impl LowerOpts {
@@ -68,15 +100,34 @@ impl LowerOpts {
         LowerOpts {
             datapath,
             carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
+            arith_regions: None,
+            trees: Trees::All,
+        }
+    }
+
+    /// [`LowerOpts::for_flow`] for the golden side of `synth.check` and of the register
+    /// correspondence: no regions, and the sums of plain addends as chained adders, so a fault
+    /// of their counter trees is a difference and not a shared mistake; the trees with a product
+    /// stay trees.
+    #[must_use]
+    pub fn for_golden(datapath: DatapathKnobs, gating: bool, lib: &MatchLib) -> Self {
+        LowerOpts {
+            trees: Trees::WithProducts,
+            ..LowerOpts::for_flow(datapath, gating, lib)
         }
     }
 }
 
+/// The options of the golden side of `synth.check`: no regions, and the sums of plain addends as
+/// chained adders, so a fault of their counter trees is a difference and not a shared mistake;
+/// the trees with a product stay trees.
 impl From<DatapathKnobs> for LowerOpts {
     fn from(datapath: DatapathKnobs) -> Self {
         LowerOpts {
             datapath,
             carriers: None,
+            arith_regions: None,
+            trees: Trees::WithProducts,
         }
     }
 }
@@ -118,6 +169,12 @@ pub struct Lowered {
     pub diags: Vec<Diagnostic>,
     /// The literals of each Word IR value.
     pub map: ValueMap,
+    /// The arithmetic regions the lowering opened, as name and record; the region `k` has ID
+    /// `LowerOpts::arith_regions + k`. The boundary literals are in the Bit IR.
+    pub regions: Vec<(String, sc_db::ArithRecord)>,
+    /// The addends of the counter tree that each of those regions closes, in the same order;
+    /// empty for a region of no tree. Their boundary literals are roles in the Bit IR.
+    pub region_addends: Vec<Vec<sc_db::Addend>>,
 }
 
 /// The enable of one tri-state bit and the `tristate` value it comes from.
@@ -164,6 +221,9 @@ pub(crate) struct ModState {
     pub(crate) wires: wires::WireRefs,
 }
 
+/// The record and the extra roles of a tree: its addends and their boundary literals.
+pub(crate) type PendingTree = (Vec<sc_db::Addend>, Vec<(sc_db::Role, Lit)>);
+
 /// The key of a hashed gate: is XOR, the two fanin literals, the region tag.
 pub(crate) type StrashKey = (bool, u32, u32, Option<sc_core::id::DpRegionId>);
 
@@ -189,6 +249,22 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) bad_modules: BTreeSet<WModuleId>,
     pub(crate) diags: Vec<Diagnostic>,
     pub(crate) failed: bool,
+    /// The first region ID for the arithmetic regions, if they are opened.
+    pub(crate) arith_base: Option<u32>,
+    /// The addend trees of the module being lowered, by root, and the ops inside them (their
+    /// values are never made).
+    pub(crate) trees: BTreeMap<OpId, tree::Tree>,
+    /// Which trees are planned (`LowerOpts::trees`).
+    pub(crate) trees_mode: Trees,
+    pub(crate) tree_skip: BTreeSet<OpId>,
+    /// The record and the extra roles of the tree being summed, taken by its final adder.
+    pub(crate) pending_tree: Option<PendingTree>,
+    /// The arithmetic regions opened so far.
+    pub(crate) arith_new: Vec<(String, sc_db::ArithRecord)>,
+    /// The addends of each of them, in the same order (empty for an adder of no tree).
+    pub(crate) arith_addends: Vec<Vec<sc_db::Addend>>,
+    /// The regions opened so far in each module, by kind: the number in the next name.
+    pub(crate) arith_count: BTreeMap<(u32, sc_db::ArithKind), u32>,
 }
 
 /// Lowers the Word IR `word` to a Bit IR. `libs` and `lib` give the cells of the library
@@ -251,6 +327,8 @@ pub fn lower_live(
         if let Some(c) = &opts.carriers {
             l.carriers = c.clone();
         }
+        l.arith_base = opts.arith_regions;
+        l.trees_mode = opts.trees;
         l
     };
     let order = {
@@ -279,6 +357,8 @@ pub fn lower_live(
             lits: l.vals,
             modules: l.bmods,
         },
+        regions: l.arith_new,
+        region_addends: l.arith_addends,
     })
 }
 
@@ -309,6 +389,14 @@ impl<'a> Lowerer<'a> {
             bad_modules: BTreeSet::new(),
             diags: Vec::new(),
             failed: false,
+            arith_base: None,
+            trees: BTreeMap::new(),
+            trees_mode: Trees::All,
+            tree_skip: BTreeSet::new(),
+            pending_tree: None,
+            arith_new: Vec::new(),
+            arith_addends: Vec::new(),
+            arith_count: BTreeMap::new(),
         }
     }
 
@@ -540,6 +628,16 @@ impl<'a> Lowerer<'a> {
     /// The values an op needs before it can be lowered. A register and a latch do not need
     /// their data: it is set at the end.
     fn needs(&self, op: OpId) -> Vec<ValueId> {
+        if self.tree_skip.contains(&op) {
+            // Inside a tree: its value is never made, so it waits for nothing.
+            return Vec::new();
+        }
+        if let Some(t) = self.trees.get(&op) {
+            let mut v = t.leaves();
+            v.sort_unstable();
+            v.dedup();
+            return v;
+        }
         let mut args = self.word.op_args(op);
         match self.word.op_kind(op) {
             OpKind::Reg => {
@@ -557,6 +655,7 @@ impl<'a> Lowerer<'a> {
 
     fn lower_body(&mut self, md: &mut ModState, body: &[OpId]) {
         let n = body.len();
+        self.plan_trees(md.w, body);
         let mut remaining = vec![0usize; n];
         let mut waiting: BTreeMap<ValueId, Vec<usize>> = BTreeMap::new();
         let mut ready = BinaryHeap::new();
@@ -607,6 +706,10 @@ impl<'a> Lowerer<'a> {
             }
             done[i] = true;
             count += 1;
+            if self.tree_skip.contains(&body[i]) {
+                // Its rows are made by the root of its tree; its value is never made.
+                continue;
+            }
             let results = self.lower_op(md, body[i]);
             for (v, lits) in self.word.op_results(body[i]).zip(results) {
                 let v = ValueId::new(v);
@@ -648,7 +751,8 @@ impl<'a> Lowerer<'a> {
             | OpKind::Shl
             | OpKind::ShrU
             | OpKind::ShrS => true,
-            OpKind::Add => self.word.op_args(op).len() > 2,
+            OpKind::Add => self.word.op_args(op).len() > 2 || self.trees.contains_key(&op),
+            OpKind::Sub | OpKind::Neg => self.trees.contains_key(&op),
             _ => false,
         };
         let _heavy = heavy.then(|| {
@@ -678,6 +782,9 @@ impl<'a> Lowerer<'a> {
             | OpKind::AndR
             | OpKind::OrR
             | OpKind::XorR => one(self.lower_logic(md, op, kind)),
+            OpKind::Add | OpKind::Sub | OpKind::Neg if self.trees.contains_key(&op) => {
+                one(self.lower_tree(md, op))
+            }
             OpKind::Add if self.word.op_args(op).len() == 2 => one(self.lower_addsub(md, op, kind)),
             OpKind::Add => one(self.lower_add_n(md, op)),
             OpKind::Sub | OpKind::Neg => one(self.lower_addsub(md, op, kind)),

@@ -17,6 +17,7 @@
 //!
 //! The self-check is a check of our own work. Sign-off stays with the external checker.
 
+pub mod arith;
 pub mod check;
 pub mod clock_gate;
 pub mod codes;
@@ -62,7 +63,7 @@ pub use logic_opt::{
     ReuseStats, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
     logic_opt_planned, logic_opt_with,
 };
-pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
+pub use lower::{LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
 pub use map::net_region;
 pub use map::{
     AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,

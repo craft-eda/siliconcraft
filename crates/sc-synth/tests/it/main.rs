@@ -26,6 +26,7 @@ mod lower;
 mod lower_arith;
 mod lower_measure;
 mod lower_mul;
+mod lower_tree;
 mod map;
 mod matchlib;
 mod matchlib_multi;

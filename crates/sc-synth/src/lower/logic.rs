@@ -35,6 +35,19 @@ impl Gate {
 }
 
 impl Lowerer<'_> {
+    /// The region tag that keys the hash table: an arithmetic region stands for the region of
+    /// its op, so two adders over the same operands share their gates as they do with no marks
+    /// (the first adder keeps the shared gates in its region).
+    fn strash_dp(&self, dp: Option<DpRegionId>) -> Option<DpRegionId> {
+        match (dp, self.arith_base) {
+            (Some(r), Some(base)) if r.raw() >= base => self
+                .arith_new
+                .get((r.raw() - base) as usize)
+                .and_then(|(_, rec)| rec.parent),
+            _ => dp,
+        }
+    }
+
     /// `a & b`.
     pub(crate) fn and(&mut self, m: BModuleId, a: Lit, b: Lit, dp: Option<DpRegionId>) -> R<Lit> {
         if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
@@ -47,7 +60,7 @@ impl Lowerer<'_> {
             return Ok(a);
         }
         let (x, y) = if a <= b { (a, b) } else { (b, a) };
-        let key = (false, x.raw(), y.raw(), dp);
+        let key = (false, x.raw(), y.raw(), self.strash_dp(dp));
         if let Some(&hit) = self.strash.get(&key) {
             return Ok(hit);
         }
@@ -85,7 +98,7 @@ impl Lowerer<'_> {
         let flip = a.is_compl() != b.is_compl();
         let (pa, pb) = (Lit::new(a.node(), false), Lit::new(b.node(), false));
         let (x, y) = if pa <= pb { (pa, pb) } else { (pb, pa) };
-        let key = (true, x.raw(), y.raw(), dp);
+        let key = (true, x.raw(), y.raw(), self.strash_dp(dp));
         let node = if let Some(&hit) = self.strash.get(&key) {
             hit
         } else {

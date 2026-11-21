@@ -19,6 +19,7 @@
 
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
+use sc_db::{ArithKind, ArithRecord, Role};
 use sc_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
@@ -158,8 +159,97 @@ impl Lowerer<'_> {
         (Prefix::new(leaves), off)
     }
 
-    /// The sum bits of `a + b + cin`, least significant first.
+    /// Opens the region of an adder or a carry chain over `a`, `b` and `cin` when the lowering
+    /// is asked to mark them: the id of the region, and the gate count to see afterwards
+    /// whether it made any.
+    fn open_arith(
+        &mut self,
+        kind: ArithKind,
+        m: BModuleId,
+        width: usize,
+        parent: Option<DpRegionId>,
+    ) -> Option<(DpRegionId, u32)> {
+        let base = self.arith_base?;
+        let id = DpRegionId::new(base + u32::try_from(self.arith_new.len()).ok()?);
+        let label = match kind {
+            ArithKind::Add => "add",
+            ArithKind::CarryOut => "carry",
+        };
+        let count = self.arith_count.entry((m.raw(), kind)).or_insert(0);
+        let name = format!("{}.{label}{count}", self.bit.module_name(m));
+        *count += 1;
+        self.arith_new.push((
+            name,
+            ArithRecord {
+                kind,
+                width: u32::try_from(width).unwrap_or(u32::MAX),
+                parent,
+            },
+        ));
+        self.arith_addends.push(Vec::new());
+        Some((id, self.bit.node_count()))
+    }
+
+    /// Closes the region opened by `open_arith`: sets its roles, or takes it back when the
+    /// adder made no gate.
+    fn close_arith(
+        &mut self,
+        open: Option<(DpRegionId, u32)>,
+        m: BModuleId,
+        roles: Vec<(Role, Lit)>,
+    ) {
+        let Some((id, before)) = open else { return };
+        if self.bit.node_count() == before {
+            self.arith_addends.pop();
+            if let Some((_, rec)) = self.arith_new.pop()
+                && let Some(c) = self.arith_count.get_mut(&(m.raw(), rec.kind))
+            {
+                *c -= 1;
+            }
+            return;
+        }
+        self.bit.set_arith_ports(m, id, roles);
+    }
+
+    /// The sum bits of `a + b + cin`, least significant first. With region marking on, the gates
+    /// form a region of their own (the region of the op is its parent).
     pub(crate) fn adder(
+        &mut self,
+        m: BModuleId,
+        a: &[Lit],
+        b: &[Lit],
+        cin: Lit,
+        dp: Option<DpRegionId>,
+    ) -> R<Vec<Lit>> {
+        let open = self.open_arith(ArithKind::Add, m, a.len(), dp);
+        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let sum = self.adder_in(m, a, b, cin, tag)?;
+        if open.is_some() {
+            let mut roles: Vec<(Role, Lit)> = Vec::new();
+            for (i, ((x, y), s)) in a.iter().zip(b).zip(&sum).enumerate() {
+                let bit = u32::try_from(i).unwrap_or(u32::MAX);
+                roles.push((Role::A(bit), *x));
+                roles.push((Role::B(bit), *y));
+                roles.push((Role::Sum(bit), *s));
+            }
+            roles.push((Role::Cin, cin));
+            // The final adder of an addend tree takes the record and the boundary of the tree.
+            let tree = self.pending_tree.take();
+            if let Some((_, extra)) = &tree {
+                roles.extend(extra.iter().copied());
+            }
+            let before = self.arith_new.len();
+            self.close_arith(open, m, roles);
+            if let (Some((addends, _)), Some(slot)) = (tree, self.arith_addends.last_mut())
+                && self.arith_new.len() == before
+            {
+                *slot = addends;
+            }
+        }
+        Ok(sum)
+    }
+
+    fn adder_in(
         &mut self,
         m: BModuleId,
         a: &[Lit],
@@ -183,7 +273,8 @@ impl Lowerer<'_> {
         Ok(sum)
     }
 
-    /// The carry-out of `a + b + cin`, with only the gates that it reads.
+    /// The carry-out of `a + b + cin`, with only the gates that it reads. With region marking
+    /// on, the gates form a region of their own (the region of the op is its parent).
     pub(crate) fn carry_out(
         &mut self,
         m: BModuleId,
@@ -195,6 +286,31 @@ impl Lowerer<'_> {
         if a.is_empty() {
             return Ok(cin);
         }
+        let open = self.open_arith(ArithKind::CarryOut, m, a.len(), dp);
+        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let cout = self.carry_out_in(m, a, b, cin, tag)?;
+        if open.is_some() {
+            let mut roles: Vec<(Role, Lit)> = Vec::new();
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                let bit = u32::try_from(i).unwrap_or(u32::MAX);
+                roles.push((Role::A(bit), *x));
+                roles.push((Role::B(bit), *y));
+            }
+            roles.push((Role::Cin, cin));
+            roles.push((Role::Cout, cout));
+            self.close_arith(open, m, roles);
+        }
+        Ok(cout)
+    }
+
+    fn carry_out_in(
+        &mut self,
+        m: BModuleId,
+        a: &[Lit],
+        b: &[Lit],
+        cin: Lit,
+        dp: Option<DpRegionId>,
+    ) -> R<Lit> {
         let s = Site { m, dp };
         let (mut pre, off) = Self::adder_leaves(a, b, cin);
         let top = pre.plan.top[a.len() + off - 1];

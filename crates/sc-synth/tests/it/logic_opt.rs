@@ -2164,3 +2164,272 @@ fn recipe_two_is_smaller_than_recipe_one_with_the_real_abc() {
         "recipe 1 leaves {one} ANDs, recipe 2 leaves {two}"
     );
 }
+
+// ---- the arithmetic mark ----------------------------------------------------------------------
+
+/// `two_stage` with the region 0 marked as an adder: `a` and `b` are the operand bits 0 and 1
+/// and the two copies `z1` and `z2` of the result are the sum bits 0 and 1. Returns the
+/// module and the sum literals.
+fn marked_stage() -> (BitIr, BModuleId, [Lit; 2]) {
+    let (mut ir, m) = two_stage();
+    let r0 = DpRegionId::new(0);
+    // The region-0 gates in node order: x1, x2, y1, y2 (z1 and z2 are y1 and y2).
+    let gates: Vec<Lit> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_dp_region(n) == Some(r0))
+        .map(|n| Lit::new(n, false))
+        .collect();
+    let (z1, z2) = (gates[2], gates[3]);
+    let ins: Vec<Lit> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_kind(n) == NodeKind::Input)
+        .map(|n| Lit::new(n, false))
+        .collect();
+    ir.set_arith_ports(
+        m,
+        r0,
+        vec![
+            (sc_db::Role::A(0), ins[0]),
+            (sc_db::Role::B(0), ins[1]),
+            (sc_db::Role::Sum(0), z1),
+            (sc_db::Role::Sum(1), z2),
+        ],
+    );
+    (ir, m, [z1, z2])
+}
+
+#[test]
+fn logic_opt_keeps_role_literals_and_tags_the_answer() {
+    let (ir0, m, _) = marked_stage();
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    // The region is still marked; both sums are live, and the merged copy follows its twin.
+    let r0 = DpRegionId::new(0);
+    let ports = ir.arith_ports(m, r0).to_vec();
+    assert_eq!(ports.len(), 4);
+    assert!(ports.iter().all(|(_, l)| ir.is_alive(l.node())));
+    let sum = |k: u32| ports.iter().find(|p| p.0 == sc_db::Role::Sum(k)).unwrap().1;
+    assert_eq!(sum(0), sum(1), "the equal copies became one node");
+    // The gates of the answer carry the region tag, the roles are boundaries.
+    assert_eq!(ir.node_dp_region(sum(0).node()), Some(r0));
+    assert_eq!(sc_synth::arith::lost_regions(&ir).len(), 0);
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn role_literals_are_job_boundaries_without_region_cuts() {
+    // Without region cuts the whole module is one job. The sum nodes feed other gates of the
+    // job only through `w1` and `w2`, so only the role makes the second copy an output.
+    let (ir, m, [z1, z2]) = marked_stage();
+    let parts = sc_synth::logic_opt::job_parts(&ir, m, false, 1_000);
+    assert_eq!(parts.len(), 1);
+    let outs: Vec<u32> = parts[0]
+        .spec
+        .outputs
+        .iter()
+        .map(|l| l.node().raw())
+        .collect();
+    assert!(outs.contains(&z1.node().raw()) && outs.contains(&z2.node().raw()));
+    // Without the roles the sums are inner gates of the one job.
+    let (mut plain, _) = two_stage();
+    plain.set_arith_ports(m, DpRegionId::new(0), Vec::new());
+    let parts = sc_synth::logic_opt::job_parts(&plain, m, false, 1_000);
+    let outs: Vec<u32> = parts[0]
+        .spec
+        .outputs
+        .iter()
+        .map(|l| l.node().raw())
+        .collect();
+    assert!(!outs.contains(&z1.node().raw()));
+    // The roles of `ir` make the cut keep them, so no job holds one as an inner gate.
+    let marked = sc_synth::logic_opt::job_parts(&ir, m, false, 1_000);
+    assert!(sc_synth::logic_opt::jobs::dropped_role(&ir, &marked[0]).is_none());
+}
+
+#[test]
+fn a_job_that_holds_a_role_as_an_inner_gate_is_refused_with_syn0917() {
+    let (ir, m, [z1, _]) = marked_stage();
+    let mut parts = sc_synth::logic_opt::job_parts(&ir, m, false, 1_000);
+    assert!(sc_synth::logic_opt::jobs::dropped_role(&ir, &parts[0]).is_none());
+    // A cut that lost the role as an output leaves the signal inside the job.
+    parts[0].spec.outputs.retain(|l| l.node() != z1.node());
+    // `z1` still feeds `w1`, so it is inner, not an input.
+    let d = sc_synth::logic_opt::jobs::dropped_role(&ir, &parts[0]).expect("a refusal");
+    assert_eq!(d.code().as_str(), "SYN0917");
+    assert!(d.message.contains("Sum(0)"), "{}", d.message);
+    assert_eq!(
+        d.message,
+        format!(
+            "a job of module {} holds the Sum(0) signal of the arithmetic region {} as an inner gate; the job keeps its logic",
+            ir.module_name(m),
+            DpRegionId::new(0)
+        )
+    );
+}
+
+#[test]
+fn the_marked_job_runs_the_current_script_alone() {
+    let (ir0, ..) = marked_stage();
+    // The `sweep` worker answers only the current script followed by the sweeping script. The
+    // marked job asks for the current script alone, whatever `recipes` says, which it refuses.
+    let o = LogicOptOpts {
+        recipes: 2,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let err = run("sweep", &mut ir, &o).unwrap_err();
+    assert!(
+        err.iter().any(|d| d.code().as_str() == "SYN0201"),
+        "{err:?}"
+    );
+    // A design without marks gets both scripts.
+    let (plain, _) = two_stage();
+    let mut ir = plain.clone();
+    assert!(run("sweep", &mut ir, &o).is_ok());
+}
+
+#[test]
+fn a_marked_module_gives_the_same_result_at_any_thread_count() {
+    // The jobs of the regions, the epochs around them, the own-job script and the splice of
+    // their answers do not depend on the thread count; the roles and the tags come out the same.
+    let (ir0, m, _) = marked_stage();
+    let rig = Rig::new("strash");
+    let snap = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+        let tags: Vec<_> = ir
+            .nodes_of(m)
+            .into_iter()
+            .map(|n| ir.node_dp_region(n))
+            .collect();
+        let roles = ir.arith_ports(m, DpRegionId::new(0)).to_vec();
+        Snap(ir, names, format!("{tags:?} {roles:?} {:?}", r.splice))
+    });
+    assert_ne!(snap.1.len(), 0);
+    assert!(snap.2.contains("Sum(1)"), "{}", snap.2);
+}
+
+#[test]
+fn without_region_cuts_the_marked_gates_lose_their_tag_with_a_note() {
+    let (ir0, m, _) = marked_stage();
+    let off = LogicOptOpts {
+        region_cuts: false,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &off).unwrap();
+    let notes: Vec<_> = r
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0919")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", r.diags);
+    assert_eq!(
+        notes[0].message,
+        format!(
+            "module {} has arithmetic regions and logic_opt.region_cuts is off: the gates that the jobs rebuild lose their region tag",
+            ir.module_name(m)
+        )
+    );
+    // The roles stay; the rebuilt gates carry no tag.
+    assert_eq!(ir.arith_ports(m, DpRegionId::new(0)).len(), 4);
+    let tagged = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_dp_region(n) == Some(DpRegionId::new(0)) && ir.is_alive(n))
+        .count();
+    let before = ir0
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir0.node_dp_region(n) == Some(DpRegionId::new(0)))
+        .count();
+    assert!(tagged < before, "{tagged} tagged of {before}");
+    // With the region cuts on there is no note and the tag stays.
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0919"));
+    let keep = LogicOptOpts {
+        keep_mux: true,
+        ..opts()
+    };
+    let mut ir = ir0;
+    let r = run("strash", &mut ir, &keep).unwrap();
+    assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0919"));
+    assert!(
+        ir.nodes_of(m)
+            .into_iter()
+            .any(|n| ir.node_dp_region(n) == Some(DpRegionId::new(0)) && ir.is_alive(n))
+    );
+}
+
+#[test]
+fn a_role_on_an_input_or_register_is_never_a_dropped_role() {
+    // The operand roles of `marked_stage` are primary inputs: even when a window lists no
+    // inputs for its job, an answer cannot drop them, so the cut is not refused for them.
+    let (ir, m, _) = marked_stage();
+    let mut parts = sc_synth::logic_opt::job_parts(&ir, m, false, 1_000);
+    parts[0].spec.inputs.clear();
+    assert!(sc_synth::logic_opt::jobs::dropped_role(&ir, &parts[0]).is_none());
+}
+
+/// The untagged logic feeds the marked region and reads it: `t = a & b` (untagged), the region
+/// `u = t & c`, `w = u ^ a`, and `z = w & b` (untagged). Without the epochs the untagged gates
+/// and the region read each other and make one job.
+fn sandwich(marked: bool) -> (BitIr, BModuleId, DpRegionId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let r0 = DpRegionId::new(0);
+    let t = ir.and(m, a, b, None).unwrap();
+    let u = ir.and(m, t, c, Some(r0)).unwrap();
+    let w = ir.xor(m, u, a, Some(r0)).unwrap();
+    let z = ir.and(m, w, b, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    if marked {
+        ir.set_arith_ports(
+            m,
+            r0,
+            vec![(sc_db::Role::A(0), t), (sc_db::Role::Sum(0), w)],
+        );
+    }
+    (ir, m, r0)
+}
+
+#[test]
+fn a_marked_region_that_the_untagged_logic_feeds_and_reads_is_a_job_of_its_own() {
+    let (ir, m, r0) = sandwich(true);
+    let parts = sc_synth::logic_opt::job_parts(&ir, m, true, 1_000);
+    let own: Vec<_> = parts.iter().filter(|p| p.spec.region == Some(r0)).collect();
+    assert_eq!(own.len(), 1, "{parts:#?}");
+    // The untagged gates before and after are two other jobs, in epochs 0 and 1.
+    assert_eq!(parts.len(), 3, "{parts:#?}");
+    assert!(sc_synth::logic_opt::jobs::is_marked(&ir, &own[0].spec));
+    // The jobs splice in order: the consumer of the region first.
+    let epochs: Vec<u32> = parts.iter().map(|p| p.epoch).collect();
+    assert_eq!(epochs, vec![1, 1, 0], "{parts:#?}");
+    // An unmarked region is not cut out: the loop makes one job without a tag.
+    let (plain, m2, r) = sandwich(false);
+    let parts = sc_synth::logic_opt::job_parts(&plain, m2, true, 1_000);
+    assert!(parts.iter().all(|p| p.spec.region != Some(r)), "{parts:#?}");
+    assert_eq!(parts.len(), 1);
+}
+
+#[test]
+fn the_answers_of_the_jobs_of_a_sandwiched_region_equal_the_circuit() {
+    let (ir0, m, _) = sandwich(true);
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert!(
+        r.diags.iter().all(|d| d.severity() == Severity::Note),
+        "{:?}",
+        r.diags
+    );
+    assert!(equal(&ir0, &ir, m));
+    assert_eq!(sc_synth::arith::lost_regions(&ir).len(), 0);
+}

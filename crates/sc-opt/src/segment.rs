@@ -285,6 +285,8 @@ impl HierDelta {
                 | Op::DeleteRow { .. }
                 | Op::AddTrack { .. }
                 | Op::DeleteTrack { .. }
+                | Op::SetDpRecord { .. }
+                | Op::SetDpPorts { .. }
                 | Op::AddIoPin { .. }
                 | Op::SetIoPinShape { .. }
                 | Op::PlaceIoPin { .. }

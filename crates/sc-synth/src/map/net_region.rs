@@ -489,6 +489,9 @@ pub fn split_by_cost(
 pub struct NetView {
     pins: Csr,
     port_nets: BTreeSet<u32>,
+    /// The nets that are a boundary signal of a live arithmetic region, whatever drives or
+    /// reads them (the operands of a counter tree are read by untagged gates only).
+    role_nets: BTreeSet<u32>,
     layers: Vec<BTreeMap<u32, Vec<PinId>>>,
 }
 
@@ -505,9 +508,21 @@ impl NetView {
                 port_nets.insert(n.raw());
             }
         }
+        let mut role_nets = BTreeSet::new();
+        for r in 0..d.dp_regions.len() {
+            let id = sc_core::id::DpRegionId::new(r);
+            role_nets.extend(
+                d.dp_regions
+                    .ports(id)
+                    .iter()
+                    .filter_map(|p| p.1)
+                    .map(NetId::raw),
+            );
+        }
         NetView {
             pins: d.net_pins(),
             port_nets,
+            role_nets,
             layers: Vec::new(),
         }
     }
@@ -573,6 +588,24 @@ impl NetView {
                 .pins_on(n)
                 .iter()
                 .any(|p| !inside.contains(&d.pins.inst.get(p.raw()).raw()))
+    }
+
+    /// Whether net `n`, driven by the gate `driver`, must stay a net of the region's boundary
+    /// for the mark: it is a role net of the arithmetic region of its driver, or a gate of
+    /// another region reads it where either side is an arithmetic region. The scratch region
+    /// then has it as an output, so a splice keeps the net and the mark with it.
+    fn marked_boundary(&self, d: &Design, n: NetId, driver: InstId) -> bool {
+        if self.role_nets.contains(&n.raw()) {
+            return true;
+        }
+        let rd = d.insts.dp_region_of(driver);
+        let arith = |r: Option<sc_core::id::DpRegionId>| {
+            r.is_some_and(|r| d.dp_regions.record(r).is_some())
+        };
+        self.pins_on(n).iter().any(|p| {
+            let reader = d.insts.dp_region_of(*d.pins.inst.get(p.raw()));
+            reader != rd && (arith(rd) || arith(reader))
+        })
     }
 
     /// Whether a port reads net `n`.
@@ -925,7 +958,7 @@ fn import_inner(
         }
         (None, Some(v)) => {
             for r in &root_rows {
-                if v.read_outside(d, r.2, &inside) {
+                if v.read_outside(d, r.2, &inside) || v.marked_boundary(d, r.2, r.1) {
                     outs.push((r.0, r.2));
                 }
             }

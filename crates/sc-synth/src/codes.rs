@@ -342,6 +342,17 @@ pub const SYN0914: Code = Code::error("SYN0914");
 /// The `equiv.clock` port that the top does not have.
 pub const SYN0916: Code = Code::warning("SYN0916");
 
+/// A job would hold the signal of a role of an arithmetic mark as an inner gate.
+pub const SYN0917: Code = Code::warning("SYN0917");
+
+/// A role of an arithmetic region has no net after the mapping.
+pub const SYN0546: Code = Code::error("SYN0546");
+
+/// An arithmetic region lost the roles of outputs that nothing reads.
+pub const SYN0918: Code = Code::note("SYN0918");
+/// A module with arithmetic regions is optimised with no region cuts: its gates lose their tag.
+pub const SYN0919: Code = Code::note("SYN0919");
+
 /// The design has no Bit IR to inline.
 pub const SYN1001: Code = Code::error("SYN1001");
 /// The design has no single top module to inline into.
@@ -1233,6 +1244,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0916,
         summary: "the `equiv.clock` port that the top does not have",
         explanation: "`equiv.clock` names a port that no uninstantiated module of the Bit IR has as an input. No register with a synchronous reset is claimed. The message names the port and the tops. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0917,
+        summary: "a job holds the signal of a role of an arithmetic mark as an inner gate",
+        explanation: "`synth.logic_opt` cuts the jobs so that every boundary signal of an arithmetic region (an operand bit, the carry-in, a sum bit or the carry-out, see `sc_db::Role`) is an input or an output of its job, and the answer of the worker keeps it. A cut that leaves such a signal inside a job could lose the mark, so the job is not run and keeps its logic. The message names the module, the role and the region. This is a fault of the cut, not of the design. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0546,
+        summary: "a role of an arithmetic region has no net after the mapping",
+        explanation: "`synth.map` asks the cover for every signal of a role of an arithmetic region, in the polarity its readers use, and sets the nets of the roles as the boundary of the region. A signal that is not a constant has neither its net nor the net of its complement in the literal table of the mapping, so the region cannot name it. This is a fault of the mapping, not of the design. The message names the role and the region. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0918,
+        summary: "an arithmetic region lost the roles of outputs that nothing reads",
+        explanation: "A pass removed the node of a sum bit or of the carry-out of an arithmetic region because nothing reads it. The region stays an adder with fewer outputs and loses the roles of those outputs. The message names the region and the number of roles. A region that loses an operand or carry-in signal, or its last output, is dissolved instead (`DB0016`). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0919,
+        summary: "the jobs rebuild the gates of an arithmetic region with no region tag",
+        explanation: "`synth.logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. Leave `logic_opt.region_cuts` on to keep the tags. Severity: note.",
     },
     CodeInfo {
         code: SYN1001,

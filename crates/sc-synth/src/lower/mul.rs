@@ -66,6 +66,36 @@ impl Matrix {
         }
     }
 
+    /// Subtracts `2^col` from the constant, modulo `2^width`.
+    pub(crate) fn sub_pow(&mut self, col: usize) {
+        let mut c = col;
+        while c < self.konst.len() {
+            if self.konst[c] {
+                self.konst[c] = false;
+                return;
+            }
+            self.konst[c] = true;
+            c += 1;
+        }
+    }
+
+    /// Adds the bit `l` at weight `2^col`, or, with `neg`, subtracts it: `-l 2^col` is
+    /// `!l 2^col - 2^col`, a complemented bit and a borrow in the constant. A constant bit
+    /// goes straight into the constant.
+    pub(crate) fn put(&mut self, col: usize, l: Lit, neg: bool) {
+        if col >= self.cols.len() {
+            return;
+        }
+        if !neg {
+            self.push(col, l);
+        } else if l == Lit::TRUE {
+            self.sub_pow(col);
+        } else if l != Lit::FALSE {
+            self.cols[col].push(l.not());
+            self.sub_pow(col);
+        }
+    }
+
     /// Adds the bit `l` at weight `2^col`. The constant 0 and a column past the top are
     /// dropped; the constant 1 joins the constant.
     pub(crate) fn push(&mut self, col: usize, l: Lit) {
@@ -95,7 +125,7 @@ fn target(h: usize) -> usize {
 /// The digits of the canonical signed form of the unsigned number `bits` (least significant
 /// bit first): `(position, negative)` for each non-zero digit, no two adjacent, and the digits
 /// at or above `bits.len()` dropped.
-fn csd(bits: &[bool]) -> Vec<(usize, bool)> {
+pub(crate) fn csd(bits: &[bool]) -> Vec<(usize, bool)> {
     let mut digits = Vec::new();
     let mut carry = false;
     for i in 0..bits.len() {
@@ -135,7 +165,7 @@ pub(crate) fn const_bits(l: &[Lit]) -> Option<Vec<bool>> {
 
 /// `n` when `a` is the sign extension of its low `n` bits, `n < a.len()`, with a sign that is
 /// not the constant 0.
-fn sign_width(a: &[Lit]) -> Option<usize> {
+pub(crate) fn sign_width(a: &[Lit]) -> Option<usize> {
     let top = *a.last()?;
     if top == Lit::FALSE {
         return None;

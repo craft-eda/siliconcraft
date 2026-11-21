@@ -126,6 +126,131 @@ fn epochs(ir: &BitIr, gates: &[NodeId], frozen: &BTreeSet<u32>) -> BTreeMap<u32,
         .collect()
 }
 
+/// The epochs that let the gates of the arithmetic regions of module `m` be jobs of their own
+/// where the untagged gates would make them one job with everything around them.
+///
+/// The gates of one marked region are one super node and every other gate a node of its own; an
+/// edge goes from the node of a gate to the node of each gate that reads it. The epoch of a
+/// region is one more than the largest epoch of the nodes that feed it, the epoch of any other
+/// gate the largest epoch of the nodes that feed it (`level`). A gate that reads a region has
+/// at least the epoch of the region and a gate that feeds it has less, so the groups
+/// (region, epoch) have no loop. Only the untagged gates that a loop would pass through are
+/// cut, though: a gate that no region feeds or reads, or that only reads regions and feeds no
+/// region (a "follower"), needs no epoch of its own. The gates that no region feeds stay at
+/// epoch 0 (with the gates a region only feeds), and the followers that feed no region share
+/// the last epoch, the largest of the regions, because nothing that feeds a region reads them.
+/// Only the nonzero epochs are kept; no marked region (or a loop among the super nodes, which no
+/// acyclic circuit makes) gives none.
+///
+/// Serial, one pass with a queue and one reverse pass, linear in the gates and their reads, on
+/// dense arrays: 4 bytes for each of the gate's super node, level, reach flag and queue slot and
+/// 8 bytes for each read (the edges, in two arrays), about 40 bytes per gate for an average
+/// fanin of two. It runs once for each module and round, on the thread that cuts the jobs; its
+/// cost is the gates of the module, so it grows with the design as the cut itself does.
+#[allow(clippy::many_single_char_names, clippy::cast_possible_truncation)] // dense u32 indices of one module; the counts stay below 2^32
+fn mark_epochs(ir: &BitIr, m: BModuleId, gates: &[NodeId]) -> BTreeMap<u32, u32> {
+    let marked: Vec<u32> = ir
+        .arith_regions_of(m)
+        .filter(|(_, p)| !p.is_empty())
+        .map(|(r, _)| r.raw())
+        .collect();
+    if marked.is_empty() || gates.is_empty() {
+        return BTreeMap::new();
+    }
+    let n = gates.len();
+    let pos = |node: u32| gates.binary_search_by_key(&node, |g| g.raw()).ok();
+    // The super node of each gate: the first gate of its marked region, else the gate itself.
+    let mut rep: Vec<u32> = (0..n as u32).collect();
+    let mut first: Vec<Option<u32>> = vec![None; marked.len()];
+    let mut is_region = vec![false; n];
+    for (i, g) in gates.iter().enumerate() {
+        let Some(r) = ir.node_dp_region(*g) else {
+            continue;
+        };
+        if let Ok(k) = marked.binary_search(&r.raw()) {
+            let f = *first[k].get_or_insert(i as u32);
+            rep[i] = f;
+            is_region[f as usize] = true;
+        }
+    }
+    // The edges between super nodes, as two sorted-by-source arrays (CSR).
+    let mut count = vec![0u32; n + 1];
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for (i, g) in gates.iter().enumerate() {
+        for f in ir.fanins(*g) {
+            if let Some(j) = pos(f.node().raw()) {
+                let (from, to) = (rep[j], rep[i]);
+                if from != to {
+                    edges.push((from, to));
+                    count[from as usize + 1] += 1;
+                }
+            }
+        }
+    }
+    for k in 0..n {
+        count[k + 1] += count[k];
+    }
+    let mut succ = vec![0u32; edges.len()];
+    let mut at = count.clone();
+    let mut indeg = vec![0u32; n];
+    for &(from, to) in &edges {
+        succ[at[from as usize] as usize] = to;
+        at[from as usize] += 1;
+        indeg[to as usize] += 1;
+    }
+    drop(edges);
+    let nodes = (0..n).filter(|&i| rep[i] as usize == i).count();
+    let mut level = vec![0u32; n];
+    let mut order: Vec<u32> = (0..n as u32)
+        .filter(|&i| rep[i as usize] == i && indeg[i as usize] == 0)
+        .collect();
+    let mut head = 0;
+    while head < order.len() {
+        let k = order[head] as usize;
+        head += 1;
+        let v = level[k] + u32::from(is_region[k]);
+        level[k] = v;
+        for &s in &succ[count[k] as usize..count[k + 1] as usize] {
+            let s = s as usize;
+            level[s] = level[s].max(v);
+            indeg[s] -= 1;
+            if indeg[s] == 0 {
+                order.push(s as u32);
+            }
+        }
+    }
+    if order.len() != nodes {
+        return BTreeMap::new();
+    }
+    // Which nodes feed a region: a reverse pass over the order.
+    let mut feeds = vec![false; n];
+    for &k in order.iter().rev() {
+        let k = k as usize;
+        feeds[k] = succ[count[k] as usize..count[k + 1] as usize]
+            .iter()
+            .any(|&s| is_region[s as usize] || feeds[s as usize]);
+    }
+    let last = (0..n)
+        .filter(|&i| is_region[i])
+        .map(|i| level[i])
+        .max()
+        .unwrap_or(0);
+    gates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| {
+            let k = rep[i] as usize;
+            let v = level[k];
+            let epoch = if is_region[k] || v == 0 || feeds[k] {
+                v
+            } else {
+                last
+            };
+            (epoch > 0).then_some((g.raw(), epoch))
+        })
+        .collect()
+}
+
 /// The jobs of module `m`, in splice order. See the module documentation.
 ///
 /// With `region_cuts` the gates of each region tag are a job and the gates without a tag are
@@ -189,7 +314,13 @@ pub fn job_parts_frozen(
     // A path through a frozen gate must not start and end in one job (the job would read its own
     // output): gates are also grouped by the number of frozen shapes on the longest path to them.
     let epochs = if frozen.is_empty() {
-        BTreeMap::new()
+        // With region cuts, the gates of an arithmetic region are a job of their own whatever
+        // the untagged logic around them reads and feeds.
+        if region_cuts {
+            mark_epochs(ir, m, &gates)
+        } else {
+            BTreeMap::new()
+        }
     } else {
         epochs(ir, &gates, frozen)
     };
@@ -263,6 +394,15 @@ pub fn job_parts_frozen(
                 && jf != jg
             {
                 outputs[jf].insert(f.node().raw());
+            }
+        }
+    }
+    // The role literals of the arithmetic regions are boundaries of their job even when the
+    // regions do not cut the jobs: the job keeps the signal, so the mark survives the answer.
+    for (_, ports) in ir.arith_regions_of(m) {
+        for (_, l) in ports {
+            if let Some(&j) = job_of.get(&l.node().raw()) {
+                outputs[j].insert(l.node().raw());
             }
         }
     }
@@ -478,4 +618,93 @@ fn consumers_first(
         out.push(rest);
     }
     out
+}
+
+/// The roles of the arithmetic regions of one module by node: the first role of each node, in
+/// region and role order.
+pub struct RoleIndex {
+    by_node: BTreeMap<u32, (sc_core::id::DpRegionId, sc_db::Role)>,
+}
+
+impl RoleIndex {
+    /// The index of module `m`: one pass over its roles.
+    #[must_use]
+    pub fn new(ir: &BitIr, m: BModuleId) -> RoleIndex {
+        let mut by_node = BTreeMap::new();
+        for (r, ports) in ir.arith_regions_of(m) {
+            for (role, l) in ports {
+                by_node.entry(l.node().raw()).or_insert((r, *role));
+            }
+        }
+        RoleIndex { by_node }
+    }
+}
+
+/// The warning `SYN0917` for a part that holds the node of a role literal of an arithmetic mark
+/// as an inner gate: an answer is free to drop an inner gate, which would end the mark. The
+/// cut makes every role literal an output of its job, so this finds a fault of the cut only.
+/// The cone walk costs the job, and only a module with marks is walked.
+#[must_use]
+pub fn dropped_role(ir: &BitIr, part: &Part) -> Option<sc_api::diag::Diagnostic> {
+    dropped_role_in(ir, part, &RoleIndex::new(ir, part.spec.module))
+}
+
+/// [`dropped_role`] with the roles of the module indexed once: a part costs its inner gates, one
+/// probe each, not the roles of the module.
+#[must_use]
+pub fn dropped_role_in(
+    ir: &BitIr,
+    part: &Part,
+    roles: &RoleIndex,
+) -> Option<sc_api::diag::Diagnostic> {
+    if roles.by_node.is_empty() {
+        return None;
+    }
+    let m = part.spec.module;
+    let outs: BTreeSet<u32> = part.spec.outputs.iter().map(|l| l.node().raw()).collect();
+    let ins: BTreeSet<u32> = part.spec.inputs.iter().map(|l| l.node().raw()).collect();
+    // The gates strictly inside the job: reached from the outputs without crossing an input.
+    let mut stack: Vec<NodeId> = part.spec.outputs.iter().map(|l| l.node()).collect();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut found: Option<(u32, (sc_core::id::DpRegionId, sc_db::Role))> = None;
+    while let Some(n) = stack.pop() {
+        if !seen.insert(n.raw()) {
+            continue;
+        }
+        if !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+            continue;
+        }
+        for f in ir.fanins(n) {
+            let k = f.node();
+            // Only a gate can be dropped by an answer: an input, a register output and the
+            // like are cut points whatever the job lists as its inputs.
+            if ins.contains(&k.raw()) || !matches!(ir.node_kind(k), NodeKind::And | NodeKind::Xor) {
+                continue;
+            }
+            if let Some(&(r, role)) = roles.by_node.get(&k.raw())
+                && !outs.contains(&k.raw())
+                && found.is_none_or(|(n0, _)| k.raw() < n0)
+            {
+                found = Some((k.raw(), (r, role)));
+            }
+            stack.push(k);
+        }
+    }
+    found.map(|(_, (r, role))| {
+        sc_api::diag::Diagnostic::new(
+            crate::codes::SYN0917,
+            format!(
+                "a job of module {} holds the {role:?} signal of the arithmetic region {r} as an inner gate; the job keeps its logic",
+                ir.module_name(m)
+            ),
+        )
+    })
+}
+
+/// Whether the job is the job of an arithmetic region: its region has boundary literals in the
+/// module.
+#[must_use]
+pub fn is_marked(ir: &BitIr, spec: &JobSpec) -> bool {
+    spec.region
+        .is_some_and(|r| !ir.arith_ports(spec.module, r).is_empty())
 }
