@@ -132,7 +132,7 @@ pub const WORK_BUDGET: Code = Code::note("PLC0408");
 pub const BAD_ROUTABILITY_KNOB: Code = Code::error("PLC0409");
 /// Routability-driven placement was asked for and cannot run.
 pub const ROUTABILITY_UNSUPPORTED: Code = Code::error("PLC0410");
-/// Routability-driven placement uses the RUDY calibration `rudy_scale`.
+/// Routability-driven placement uses the factor `rudy_scale` on the RUDY utilisation.
 pub const RUDY_SCALE_NOTE: Code = Code::note("PLC0411");
 /// What the inflation rounds of routability-driven placement did.
 pub const ROUTABILITY_ROUNDS: Code = Code::note("PLC0412");
@@ -508,8 +508,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: RUDY_SCALE_NOTE,
-        summary: "routability-driven placement calibration",
-        explanation: "Routability-driven placement reads the wire demand as RUDY over the free track length of all routing layers, which reads lower than the router's own map; `place.routability.rudy_scale` multiplies it before the published rule is applied. The scale is a calibration of ours, not a published value. Raised once per run that reaches the check overflow with the overflow still above the stop, not by a run that ends before it; the message gives the value. Severity: note.",
+        summary: "routability-driven placement scale",
+        explanation: "Routability-driven placement reads the wire demand as RUDY over the free track length of all routing layers; `place.routability.rudy_scale` multiplies it before the published rule is applied. Its default is the wire width factor 1.25 of the RUDY of `gpl`; any other value is a choice of the user. Raised once per run that reaches the check overflow with the overflow still above the stop, not by a run that ends before it; the message gives the value. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_ROUNDS,

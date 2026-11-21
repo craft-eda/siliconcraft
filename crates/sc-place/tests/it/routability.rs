@@ -15,6 +15,7 @@ use crate::common;
 
 use common::{design, model, synthetic};
 use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs;
 use sc_grid::TileGrid;
 use sc_kernel::{Env, Job, run_at};
 use sc_place::gp::filler;
@@ -481,19 +482,105 @@ fn the_budget_bounds_the_area_the_passes_add() {
     assert!(pct <= 30.0 + 1e-9, "{pct}");
 }
 
-/// The defaults are those of `gpl`: 0.3 of the movable area in 6 passes, 50 passes at most, the
-/// snapshot at 0.6 and the check at 0.3.
+/// The data file with the routability defaults of `gpl` and the place in its source of each.
+fn gpl_values() -> toml::Table {
+    let text = include_str!("../data/gpl_routability.toml");
+    text.parse().unwrap()
+}
+
+fn as_f64(v: &toml::Value) -> f64 {
+    v.as_float()
+        .or_else(|| v.as_integer().map(|i| i as f64))
+        .unwrap()
+}
+
+/// The defaults are those of `gpl`, read from the data file that cites the source: the engine
+/// knobs and the registry knobs both.
 #[test]
 fn the_defaults_are_those_of_gpl() {
+    let table = gpl_values();
+    let rows = table["value"].as_array().unwrap();
+    assert!(rows.len() >= 13, "every knob of the rule is listed");
     let k = RoutabilityKnobs::default();
-    assert_eq!(k.budget, 0.3);
-    assert_eq!(k.budget_passes, 6);
-    assert_eq!(k.max_rounds, 50);
-    assert_eq!(k.snapshot_overflow, 0.6);
-    assert_eq!(k.check_overflow, 0.3);
-    assert_eq!(k.max_density, 0.99);
-    assert_eq!((k.min_congestion, k.coef, k.max_ratio), (0.95, 2.0, 3.0));
-    assert_eq!((k.stall_rounds, k.stall_gain), (3, 0.005));
+    let defs = sc_place::knobs::PlaceRoutabilityKnobs::defs();
+    for r in rows {
+        let name = r["knob"].as_str().unwrap();
+        assert!(
+            !r["source"].as_str().unwrap().is_empty(),
+            "{name} cites its source"
+        );
+        let want = as_f64(&r["value"]);
+        let got = match name {
+            "snapshot_overflow" => k.snapshot_overflow,
+            "check_overflow" => k.check_overflow,
+            "max_density" => k.max_density,
+            "target_rc" => k.target_rc,
+            "coef" => k.coef,
+            "max_ratio" => k.max_ratio,
+            "min_congestion" => k.min_congestion,
+            "budget" => k.budget,
+            "budget_passes" => k.budget_passes as f64,
+            "stall_gain" => k.stall_gain,
+            "stall_rounds" => k.stall_rounds as f64,
+            "max_rounds" => k.max_rounds as f64,
+            "rudy_scale" => k.rudy_scale,
+            other => panic!("{other} is not mapped"),
+        };
+        assert_eq!(got, want, "engine default of {name}");
+        let def = defs
+            .iter()
+            .find(|d| d.name == format!("place.routability.{name}"))
+            .unwrap();
+        let reg = match def.default.clone() {
+            sc_api::knob::KnobValue::Float(v) => v,
+            sc_api::knob::KnobValue::Int(v) => v as f64,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reg, want, "registry default of {name}");
+    }
+    let c = table["constant"].as_array().unwrap();
+    let ignore = c
+        .iter()
+        .find(|r| r["name"].as_str() == Some("ignore_blockage"))
+        .unwrap();
+    assert_eq!(
+        sc_place::gp::routability::IGNORE_BLOCKAGE,
+        as_f64(&ignore["value"])
+    );
+}
+
+/// A tile with a blockage at or above the ignore ratio, or without a movable cell centre, is not
+/// scored: it has no utilisation and is left out of RC.
+#[test]
+fn tiles_without_a_cell_or_with_a_heavy_blockage_are_not_scored() {
+    use sc_place::gp::routability::NOT_SCORED;
+    let m = synth(300);
+    let g = grid_of(&m, 16);
+    let (x, y): (Vec<f64>, Vec<f64>) = {
+        let s = GpState::new(&m, 0);
+        (s.x, s.y)
+    };
+    let n = g.len();
+    let cap = vec![1 << 20; n];
+    let open = RouteMap::new(g.clone(), cap.clone(), FRAC);
+    let base = utilisation(&m, &x, &y, &open, 1.0).unwrap();
+    let held: Vec<usize> = (0..n).filter(|&t| base[t] != NOT_SCORED).collect();
+    assert!(
+        !held.is_empty() && held.len() < n,
+        "some tiles hold a cell, some do not"
+    );
+    let t = held[0];
+    let mut free = cap.clone();
+    free[t] = (cap[t] as f64 * 0.15) as i64;
+    let heavy = RouteMap::new(g.clone(), free.clone(), FRAC).with_nominal(cap.clone());
+    assert_eq!(utilisation(&m, &x, &y, &heavy, 1.0).unwrap()[t], NOT_SCORED);
+    free[t] = (cap[t] as f64 * 0.25) as i64;
+    let light = RouteMap::new(g, free, FRAC).with_nominal(cap);
+    let u = utilisation(&m, &x, &y, &light, 1.0).unwrap();
+    assert!(u[t] >= 0.0);
+    let rc = congestion(&base, &open);
+    let top = base.iter().copied().fold(0.0, f64::max);
+    assert!(rc <= top && rc > 0.0);
 }
 
 #[test]

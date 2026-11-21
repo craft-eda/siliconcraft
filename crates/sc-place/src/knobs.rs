@@ -426,13 +426,8 @@ pub struct RoutabilityKnobs {
     /// The density overflow at which the congestion is measured and the cells are inflated.
     /// Default 0.3, `gpl` `-routability_check_overflow` (`RePlAce` p. 8 starts at 0.2).
     pub check_overflow: f64,
-    /// The congestion measure RC (scaled by `rudy_scale`) below which no cell is inflated and
-    /// the passes end. Default 1.7, measured: `RePlAce` p. 9 stops at an RC of 1.01 of its
-    /// router, which is a routing overflow of less than 1 percent; RC here is the RUDY
-    /// utilisation, 1.7 scaled being 1.06 unscaled, the point where the demand of the busiest
-    /// tiles is over their free tracks. ibex.minimal (sky130), whose global routing has no
-    /// overflow, measures 1.51 at the check overflow, ibex.full 1.96 (design page
-    /// `global-placement`).
+    /// The congestion measure RC below which no cell is inflated and the passes end. Default
+    /// 1.01, `gpl` `-routability_target_rc_metric` (`RePlAce` p. 9 stops at the same value).
     pub target_rc: f64,
     /// The scaled utilisation below which a tile inflates nothing. Default 0.95, the `gpl`
     /// inflation rule.
@@ -460,9 +455,9 @@ pub struct RoutabilityKnobs {
     /// The relative gain of RC that counts as a gain, from 0 to 1. Default 0.005, `gpl`.
     pub stall_gain: f64,
     /// The factor on the RUDY utilisation (demand over the free tracks of all layers) before
-    /// the rule above is applied, above 0. Default 1.6, a calibration of ours: RUDY reads low
-    /// against the router, and the tiles over 0.6 of the free tracks are the router's hot set
-    /// on ibex.full (design page `global-placement`).
+    /// the rule above is applied, above 0. Default 1.25, the factor of the wire width of the
+    /// RUDY of `gpl` (`grt::Rudy`): its wire has 1.25 times the harmonic mean pitch over the
+    /// layers, ours is demand over the free track length of the layers, so the same quantity.
     pub rudy_scale: f64,
 }
 
@@ -472,7 +467,7 @@ impl Default for RoutabilityKnobs {
             enabled: false,
             snapshot_overflow: 0.6,
             check_overflow: 0.3,
-            target_rc: 1.7,
+            target_rc: 1.01,
             min_congestion: 0.95,
             coef: 2.0,
             max_ratio: 3.0,
@@ -482,7 +477,7 @@ impl Default for RoutabilityKnobs {
             max_rounds: 50,
             stall_rounds: 3,
             stall_gain: 0.005,
-            rudy_scale: 1.6,
+            rudy_scale: 1.25,
         }
     }
 }
@@ -604,7 +599,7 @@ sc_api::knobs! {
         /// The density overflow at which the congestion is measured and the cells are inflated.
         check_overflow: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_check_overflow; RePlAce TCAD 2019 p. 8 uses 0.2"), experimental, semantic;
         /// The congestion measure RC at or below which no cell is inflated.
-        target_rc: f64 = 1.7, range(0.0, 1.0e6), measured("ibex.minimal and ibex.full sky130, design page global-placement"), experimental, semantic;
+        target_rc: f64 = 1.01, range(0.0, 1.0e6), literature("OpenROAD gpl, option -routability_target_rc_metric; RePlAce TCAD 2019 p. 9"), experimental, semantic;
         /// The scaled utilisation below which a tile inflates nothing.
         min_congestion: f64 = 0.95, range(0.0, 1.0e6), literature("OpenROAD gpl, routability inflation rule"), experimental, semantic;
         /// The exponent of the inflation ratio.
@@ -623,8 +618,8 @@ sc_api::knobs! {
         stall_rounds: i64 = 3, range(1, 1000), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
         /// The relative gain of RC that resets the stall count.
         stall_gain: f64 = 0.005, range(0.0, 1.0), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
-        /// The factor on the RUDY utilisation before the inflation rule is applied. A calibration of ours, noted on every run.
-        rudy_scale: f64 = 1.6, range(0.0, 1.0e6), measured("ibex.full sky130, design page global-placement"), experimental, semantic;
+        /// The factor on the RUDY utilisation before the inflation rule is applied; the default is the wire width factor of the RUDY of gpl.
+        rudy_scale: f64 = 1.25, range(0.0, 1.0e6), literature("OpenROAD gpl, grt::Rudy wire width factor"), experimental, semantic;
     }
 }
 

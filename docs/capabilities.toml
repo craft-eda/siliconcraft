@@ -896,7 +896,7 @@ need = "Padding and expansion from congestion maps"
 reference = "gpl -routability_driven"
 status = "in-progress"
 issues = [73, 1161, 1162]
-note = "`place.global` with `place.routability.enabled`: the passes of gpl routability-driven placement inside the Nesterov loop (snapshot of the whole loop state at overflow 0.6, run to 0.3, RUDY congestion map, area ratio by the published rule accumulated over passes, a budget of the movable area shared by the passes, fillers removed for the added area and then the target density raised, sizes of the best measured pass restored, a final run from the snapshot). Off by default. Not for mixed-size placement; with timing weights the weigher state is part of the snapshot. The map is RUDY, as in gpl, not a router estimate; pin access and legalisation take no congestion into account."
+note = "`place.global` with `place.routability.enabled`: the passes of gpl routability-driven placement inside the Nesterov loop (snapshot of the whole loop state at overflow 0.6, run to 0.3, RUDY congestion map, area ratio by the published rule accumulated over passes, a budget of the movable area shared by the passes, fillers removed for the added area and then the target density raised, sizes of the best measured pass restored, a final run from the snapshot). Off by default. Not for mixed-size placement; with timing weights the weigher state is part of the snapshot. The map is RUDY, as in gpl, not a router estimate; the defaults are those of gpl and only tiles with a movable cell and a blockage below 0.8 are scored; pin access and legalisation take no congestion into account."
 
 [[capability]]
 guide = "placement/global-placement#demand-and-capacity"

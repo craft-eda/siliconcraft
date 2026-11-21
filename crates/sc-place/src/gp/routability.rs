@@ -4,7 +4,8 @@
 //!
 //! `RePlAce` (TCAD 2019, section V-D, p. 9, Algorithm 5) interrupts the Nesterov loop at a
 //! density overflow, measures the routing congestion, inflates the cells of congested tiles,
-//! goes back and places again, within a budget of inflated area, until RC is below 1.01 (p. 9).
+//! goes back and places again, within a budget of inflated area, until RC is below 1.01 (p. 9;
+//! the default of `target_rc` too).
 //! The per-pass rule is the superlinear inflation of Eq. 12 (p. 8): the area ratio is the
 //! congestion to a power, bounded, and the sides grow by its square root. `gpl` of `OpenROAD`
 //! (`nesterovPlace.cpp`, `routeBase.cpp`) implements it as follows, and so do we:
@@ -12,8 +13,9 @@
 //! 1. The first run goes to the snapshot overflow (0.6) and saves the whole state of the loop
 //!    there once: positions, momentum, gradients, penalty factor, step and weights
 //!    (`Resume` of the solver). The run goes on to the check overflow (0.3).
-//! 2. A pass measures the utilisation of every tile: RUDY demand over the free track length of
-//!    all routing layers, times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5) and
+//! 2. A pass measures the utilisation of every scored tile, a tile with a movable cell centre
+//!    and a blockage below 0.8: RUDY demand over the free track length of all routing layers,
+//!    times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5) and
 //!    ACE(1), the mean utilisation of the 0.5 and of the 1 percent most utilised tiles
 //!    ([`congestion`]; ACE is GLARE, DAC 2012). Below `target_rc` the passes end and the run goes
 //!    on from the check as it is.
@@ -37,12 +39,15 @@
 //! # Our choices
 //!
 //! - The map is RUDY, as in `gpl` (its default; `-routability_use_grt` is opt-in and ORFS does
-//!   not pass it), but ours reads the demand over the free track length of the router's `GCell`
-//!   grid, passed in, where `gpl` divides by the tile area less its blockage, so `rudy_scale` is
-//!   a calibration of ours (measured, noted by `PLC0411` on every run).
-//! - `gpl` scores only tiles with a movable cell and a blockage below 0.8 and weights the nets
-//!   of congested tiles (off by default); we score every tile with a free track and weight no
-//!   net.
+//!   not pass it). `gpl` deposits `1.25 / sum(1 / pitch)` of wire width over the tile area and
+//!   divides by the tile's unblocked share; ours is the demand in length over the free track
+//!   length of the router's `GCell` grid, which is the same quantity, so `rudy_scale` is the 1.25
+//!   (`grt::Rudy`, `wire_width_`). The blockage is the share of the nominal track length that
+//!   obstructions take ([`RouteMap::with_nominal`]); `gpl` takes it from the router's capacity
+//!   reductions, which also hold the layer adjustments.
+//! - Tiles are scored and inflated as in `gpl` (`markTilesWithMovableArea`, `ignoreEdgeRatio`
+//!   0.8): only those with a movable cell centre and a blockage below [`IGNORE_BLOCKAGE`].
+//!   `gpl` can also weight the nets of congested tiles (off by default); we weight no net.
 //! - `gpl` rounds the sides to whole units; we keep them real. A removed filler has size 0
 //!   instead of leaving the variable list, so the vectors of the snapshot stay valid; it has no
 //!   charge and no force.
@@ -70,6 +75,8 @@
     reason = "the symbols of the model: m, x, y, k, n, u, r"
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_grid::rank::{rank_desc, top_shares};
@@ -89,8 +96,17 @@ use crate::weights::NetWeigher;
 pub struct RouteMap {
     grid: TileGrid,
     capacity: Vec<i64>,
+    nominal: Vec<i64>,
     frac_bits: u32,
 }
+
+/// A tile with a blockage at or above this share of its tracks is not scored and not inflated
+/// (`gpl` `ignoreEdgeRatio`, `RouteBaseVars`).
+pub const IGNORE_BLOCKAGE: f64 = 0.8;
+
+/// The utilisation of a tile that is not scored: no free track, a blockage of
+/// [`IGNORE_BLOCKAGE`] or more, or no movable cell centre in it.
+pub const NOT_SCORED: f64 = -1.0;
 
 impl RouteMap {
     /// A map over `grid` with `capacity[t]` the free track length of tile `t` over all routing
@@ -104,11 +120,43 @@ impl RouteMap {
     pub fn new(grid: TileGrid, capacity: Vec<i64>, frac_bits: u32) -> Self {
         assert_eq!(capacity.len(), grid.len(), "one capacity per tile");
         assert!(frac_bits <= 30, "at most 30 fractional bits");
+        let nominal = capacity.clone();
         Self {
             grid,
             capacity,
+            nominal,
             frac_bits,
         }
+    }
+
+    /// The same map with the track length of each tile before any blockage, `nominal[t]`, in
+    /// the units of the capacity. The blockage of a tile is then `1 - capacity / nominal`
+    /// (`gpl`: the capacity taken by obstructions over the nominal one, 1 without any).
+    ///
+    /// # Panics
+    /// When `nominal` does not have one entry per tile.
+    #[must_use]
+    pub fn with_nominal(mut self, nominal: Vec<i64>) -> Self {
+        assert_eq!(
+            nominal.len(),
+            self.grid.len(),
+            "one nominal capacity per tile"
+        );
+        self.nominal = nominal;
+        self
+    }
+
+    /// The share of the tracks of tile `t` that is blocked, from 0 to 1; 1 for a tile with no
+    /// track.
+    #[must_use]
+    pub fn blockage(&self, t: usize) -> f64 {
+        let (n, c) = (self.nominal[t], self.capacity[t]);
+        if n <= 0 || c <= 0 {
+            return 1.0;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a length below 2^53")]
+        let b = 1.0 - c as f64 / n as f64;
+        b.clamp(0.0, 1.0)
     }
 
     /// The tile grid.
@@ -118,8 +166,25 @@ impl RouteMap {
     }
 }
 
+/// The tile of the centre of movable object `i` at the lower-left corner `x`, `y`.
+fn centre_tile(m: &PlaceModel, map: &RouteMap, x: f64, y: f64, i: usize) -> usize {
+    let [ax, ay] = map.grid.axis();
+    let (w, h) = m.objs.size(i, m.objs.orient[i]);
+    #[allow(clippy::cast_possible_truncation, reason = "inside the region")]
+    let (cx, cy) = (
+        (x + f64::from(w) / 2.0) as i64,
+        (y + f64::from(h) / 2.0) as i64,
+    );
+    map.grid.index(
+        ax.at(cx.clamp(ax.lo(), ax.hi())),
+        ay.at(cy.clamp(ay.lo(), ay.hi())),
+    )
+}
+
 /// The scaled utilisation of every tile at the lower-left corners `x`, `y`: RUDY demand over
-/// the free track length, times `scale`; 0 for a tile with no free track.
+/// the free track length, times `scale`. A tile is scored only when it has a movable cell
+/// centre and a blockage below [`IGNORE_BLOCKAGE`] (`gpl` `markTilesWithMovableArea` and
+/// `ignoreEdgeRatio`); any other tile is [`NOT_SCORED`].
 ///
 /// # Errors
 /// The errors of [`rudy`] (`PLC0904`, `PLC0905`, `PLC0906`).
@@ -149,11 +214,28 @@ pub fn utilisation(
     let demand = rudy(m, &pos, &m.objs.orient, &map.grid)?;
     let up = f64::from(1_u32 << map.frac_bits);
     let down = f64::from(1_u32 << DEMAND_FRAC_BITS);
-    let mut util = vec![0.0; map.grid.len()];
+    // The tiles that hold a movable cell centre. Every task only sets flags, so the mask does
+    // not depend on the order of the tasks.
+    let held: Vec<AtomicBool> = (0..map.grid.len())
+        .map(|_| AtomicBool::new(false))
+        .collect();
+    let mut idx = vec![0_u8; n];
+    for_chunks_mut(&mut idx, GRAIN, |start, chunk| {
+        for (k, _) in chunk.iter_mut().enumerate() {
+            let i = start + k;
+            if m.objs.movable[i] {
+                held[centre_tile(m, map, x[i], y[i], i)].store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    let mut util = vec![NOT_SCORED; map.grid.len()];
     for_chunks_mut(&mut util, GRAIN, |start, chunk| {
         for (k, u) in chunk.iter_mut().enumerate() {
             let t = start + k;
-            if map.capacity[t] > 0 {
+            if map.capacity[t] > 0
+                && map.blockage(t) < IGNORE_BLOCKAGE
+                && held[t].load(Ordering::Relaxed)
+            {
                 #[allow(clippy::cast_precision_loss, reason = "a length below 2^53")]
                 let (d, c) = (demand.demand[t] as f64, map.capacity[t] as f64);
                 *u = scale * (d * up) / (c * down);
@@ -165,22 +247,29 @@ pub fn utilisation(
 
 /// The congestion measure RC: the mean of ACE(0.5) and ACE(1), the mean utilisation of the 0.5
 /// and of the 1 percent most utilised tiles with a free track (the weights 1, 1, 0, 0 of the
-/// open implementation of `RePlAce`; the shares are those of GLARE, DAC 2012). 0 without tiles
-/// with a free track.
+/// open implementation of `RePlAce`; the shares are those of GLARE, DAC 2012), over the scored
+/// tiles ([`NOT_SCORED`] ones are left out). 0 without scored tiles.
 #[must_use]
 pub fn congestion(util: &[f64], map: &RouteMap) -> f64 {
     let mut ranked: Vec<(f64, usize)> = vec![(0.0, 0); util.len()];
     for_chunks_mut(&mut ranked, GRAIN, |start, chunk| {
         for (k, r) in chunk.iter_mut().enumerate() {
             let t = start + k;
-            // A tile with no free track ranks last.
-            *r = (if map.capacity[t] > 0 { util[t] } else { -1.0 }, t);
+            // A tile that is not scored ranks last.
+            *r = (
+                if map.capacity[t] > 0 {
+                    util[t]
+                } else {
+                    NOT_SCORED
+                },
+                t,
+            );
         }
     });
     let live = tree_reduce(
-        &map.capacity,
+        &ranked,
         GRAIN,
-        |c| c.iter().filter(|&&v| v > 0).count(),
+        |c| c.iter().filter(|v| v.0 >= 0.0).count(),
         |a, b| a + b,
     )
     .unwrap_or(0);
@@ -281,7 +370,6 @@ pub fn next_ratios(
     base: Option<&Density>,
 ) -> (Vec<f64>, Rationed) {
     let n = m.objs.len();
-    let [ax, ay] = map.grid.axis();
     let mut dr = vec![1.0; n];
     for_chunks_mut(&mut dr, GRAIN, |start, chunk| {
         for (j, r) in chunk.iter_mut().enumerate() {
@@ -289,16 +377,7 @@ pub fn next_ratios(
             if !m.objs.movable[i] {
                 continue;
             }
-            let (w, h) = m.objs.size(i, m.objs.orient[i]);
-            #[allow(clippy::cast_possible_truncation, reason = "inside the region")]
-            let (cx, cy) = (
-                (x[i] + f64::from(w) / 2.0) as i64,
-                (y[i] + f64::from(h) / 2.0) as i64,
-            );
-            let t = map.grid.index(
-                ax.at(cx.clamp(ax.lo(), ax.hi())),
-                ay.at(cy.clamp(ay.lo(), ay.hi())),
-            );
+            let t = centre_tile(m, map, x[i], y[i], i);
             let u = util[t];
             if u >= k.min_congestion {
                 *r = libm::pow(u / k.min_congestion, k.coef).min(k.max_ratio);
@@ -519,7 +598,7 @@ pub(crate) fn run(
         env.emit(Diagnostic::new(
             RUDY_SCALE_NOTE,
             format!(
-                "routability-driven placement reads RUDY utilisation times rudy_scale {}, a calibration of ours (design page global-placement)",
+                "routability-driven placement reads RUDY utilisation times rudy_scale {} (design page global-placement)",
                 k.rudy_scale
             ),
         ));

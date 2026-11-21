@@ -1,0 +1,4 @@
+subject = "fix(place): routability defaults and tile scoring follow gpl"
+date = "2026-11-21"
+text = "place.routability.target_rc is 1.01 and rudy_scale 1.25 (the gpl values; they were 1.7 and 1.6), and only tiles with a movable cell centre and a blockage below 0.8 are scored and inflated. The passes of ibex.minimal now go on to an RC of 1.02 (9 passes, 7 percent area, HPWL +1.3 percent) where they ended at 1.43 after 2; cvfpu.full spends its whole budget (8 passes). The placement of every design with routability passes changes; a design whose congestion is below the target is unchanged to the bit. Placement and route rows of earlier runs are not comparable."
+stages = ["placement", "routing"]

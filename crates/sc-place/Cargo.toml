@@ -25,6 +25,7 @@ sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
 proptest = "1.12.0"
+toml = "1.1.7"
 
 [[test]]
 name = "it"

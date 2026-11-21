@@ -5415,6 +5415,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "toml",
 ]
 
 [[package]]
