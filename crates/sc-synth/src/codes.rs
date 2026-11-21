@@ -427,6 +427,8 @@ pub const SYN1214: Code = Code::error("SYN1214");
 pub const SYN1215: Code = Code::note("SYN1215");
 /// A clock gate record names a gate or an OR that it does not make.
 pub const SYN1216: Code = Code::error("SYN1216");
+/// Register bits left ungated because the search for an implied enable ended at its limit.
+pub const SYN1217: Code = Code::note("SYN1217");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1376,7 +1378,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1204,
         summary: "register bits are in groups below the least width of a gate",
-        explanation: "Per module, the flops of groups (same clock and enable) with fewer bits than `synth.clock_gate.min_width`. They share no gate and keep their enable. The message names the module, the bits, the least width and the first names. Severity: note.",
+        explanation: "Per module, the flops of groups (same clock and enable) with fewer bits than `synth.clock_gate.min_width`. They get no new gate and keep their enable, even when their clock is already behind a gate. The message names the module, the bits, the least width and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1205,
@@ -1386,7 +1388,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1206,
         summary: "register bits are in groups kept apart because an equality was not decided",
-        explanation: "Per module, the register bits of groups whose enable equals the enable of another group of the same clock by simulation, but the proof of the equality was not decided within `synth.clock_gate.implication_conflicts` conflicts, so the two groups share no gate. The bits are also in the class of what became of them (they may have a gate of their own). The message names the module, the bits, the conflicts, how many of the bits have a gate and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups whose enable equals the enable of another group of the same clock by simulation, merging them would reach `synth.clock_gate.min_width`, but the proof of the equality was not decided within `synth.clock_gate.implication_conflicts` conflicts, so the two groups share no gate. The bits are also in the class of what became of them (they may have a gate of their own). The message names the module, the bits, the conflicts, how many of the bits have a gate and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1207,
@@ -1432,6 +1434,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1215,
         summary: "the clock gate step is off",
         explanation: "The knob `synth.clock_gate.enable` is off, so `synth.clock_gate` gates no register and leaves the design as it is. The output reports `enabled: false` and zero counts. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1217,
+        summary: "register bits stay ungated: the search for an implied enable ended at its limit",
+        explanation: "Per module, the register bits of groups below `synth.clock_gate.min_width` that `synth.clock_gate` left ungated because it did not look at every gated group of their clock. The search for an enable that the group implies tries the parts of its own enable first, then scans the gated groups ordered by the ones in their signature, for at most 16 entries for each of `synth.clock_gate.max_candidates`; a group whose enable the simulation never makes true has no signature to search by. The search ended without a candidate that was proved. The message names the module, the bits, the limit and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1216,

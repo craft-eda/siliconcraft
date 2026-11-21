@@ -642,6 +642,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_gate.equal_open_bits"
+stage = "synth"
+label = "clock_gate: register bits in groups kept apart by an open equality"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.equal_open_gated"
+stage = "synth"
+label = "clock_gate: of those, bits with a gate"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_gate.classes.*"
 stage = "synth"
 label = "clock_gate: register bits by class"

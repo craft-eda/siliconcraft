@@ -72,7 +72,7 @@ pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, SharedRecord, Wh
 
 use crate::codes::{
     SYN0130, SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209,
-    SYN1210,
+    SYN1210, SYN1217,
 };
 use crate::map::gates::take_clock_gates_with;
 use crate::map::seq::gate_shape;
@@ -121,6 +121,8 @@ pub enum GateClass {
     ImplicationUndecided,
     /// Left ungated, in a group that an equality the budget did not decide kept apart.
     EqualUndecided,
+    /// Left ungated: the search for an implied enable ended at its limit.
+    SearchLimited,
     /// A falling-edge or inverted clock.
     FallingEdge,
     /// A clock that is not traced to a module input.
@@ -308,6 +310,7 @@ impl<'a> ClockGatePass<'a> {
                 .with_payload(serde_json::json!({"bits": no_cell})),
             );
         }
+        let mut open = self.report.equal_open.iter().peekable();
         for (i, (module, classes)) in self.report.classes.iter().enumerate() {
             for (class, count) in classes {
                 let gates = self.gates_by_module.get(i).copied().unwrap_or(0);
@@ -315,13 +318,9 @@ impl<'a> ClockGatePass<'a> {
                     out.push(d);
                 }
             }
-            for open in self
-                .report
-                .equal_open
-                .iter()
-                .filter(|o| o.module == *module)
-            {
-                out.push(self.equal_open_note(open));
+            // Both lists are in module order, so they are walked together.
+            while let Some(o) = open.next_if(|o| o.module == *module) {
+                out.push(self.equal_open_note(o));
             }
         }
         out
@@ -373,6 +372,13 @@ impl<'a> ClockGatePass<'a> {
                     "{n} register bits stay ungated: an implication to a gated enable was not decided within {c} conflicts ({names})"
                 ),
             ),
+            GateClass::SearchLimited => (
+                SYN1217,
+                format!(
+                    "{n} register bits stay ungated: the search for an implied enable ended at its limit of {} candidates, or their enable has no signature to search by ({names})",
+                    share::SCAN_PER_CANDIDATE * self.opts.max_candidates as usize
+                ),
+            ),
             GateClass::NoEnable => (
                 SYN1203,
                 format!("{n} register bits have no enable, so no gate stops their clock ({names})"),
@@ -380,7 +386,7 @@ impl<'a> ClockGatePass<'a> {
             GateClass::BelowWidth => (
                 SYN1204,
                 format!(
-                    "{n} register bits are in groups below {w} bits and share no gate ({names})"
+                    "{n} register bits are in groups below {w} bits and get no new gate ({names})"
                 ),
             ),
             GateClass::FallingEdge => (
@@ -576,6 +582,7 @@ fn classify(
                 Some(Fate::Merged) => GateClass::Grouped,
                 Some(Fate::Joined) => GateClass::Implied,
                 Some(Fate::ImplicationUndecided) => GateClass::ImplicationUndecided,
+                Some(Fate::SearchLimited) => GateClass::SearchLimited,
                 None if is_open => GateClass::EqualUndecided,
                 None => GateClass::BelowWidth,
             }

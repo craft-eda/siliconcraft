@@ -57,6 +57,11 @@ pub struct ClockGating {
     /// `sat.inproc_conflicts` conflicts (`SYN1212`). Counted only with `synth.self_check` on; it
     /// is 0 with the self-check off.
     pub reproof_undecided: u32,
+    /// The register bits in groups kept apart by an equality the budget did not decide, whether
+    /// or not they have a gate anyway (`SYN1206`). These bits are also in another class.
+    pub equal_open_bits: u64,
+    /// How many of `equal_open_bits` have a gate.
+    pub equal_open_gated: u64,
     /// Every live flop and latch bit in exactly one class.
     pub classes: GateClasses,
 }
@@ -79,6 +84,8 @@ pub struct GateClasses {
     /// Left ungated, in a group that an equality the budget did not decide kept apart. The note
     /// of the equality (`SYN1206`) also counts the bits of such groups that have a gate.
     pub equal_undecided: u64,
+    /// Left ungated: the search for an implied enable ended at its limit (`SYN1217`).
+    pub search_limited: u64,
     /// A falling-edge or inverted clock.
     pub falling_edge: u64,
     /// A clock that is not traced to a module input through clock gates.
@@ -98,6 +105,7 @@ impl GateClasses {
             below_width: r.total(GateClass::BelowWidth),
             implication_undecided: r.total(GateClass::ImplicationUndecided),
             equal_undecided: r.total(GateClass::EqualUndecided),
+            search_limited: r.total(GateClass::SearchLimited),
             falling_edge: r.total(GateClass::FallingEdge),
             clock_not_traced: r.total(GateClass::ClockNotTraced),
             latch: r.total(GateClass::Latch),
@@ -105,7 +113,7 @@ impl GateClasses {
         }
     }
 
-    fn rows(&self) -> [(&'static str, u64); 10] {
+    fn rows(&self) -> [(&'static str, u64); 11] {
         [
             ("grouped", self.grouped),
             ("implied", self.implied),
@@ -113,6 +121,7 @@ impl GateClasses {
             ("below_width", self.below_width),
             ("implication_undecided", self.implication_undecided),
             ("equal_undecided", self.equal_undecided),
+            ("search_limited", self.search_limited),
             ("falling_edge", self.falling_edge),
             ("clock_not_traced", self.clock_not_traced),
             ("latch", self.latch),
@@ -132,6 +141,8 @@ impl ClockGating {
             rtl_gates_taken: 0,
             solver_calls: 0,
             reproof_undecided: 0,
+            equal_open_bits: 0,
+            equal_open_gated: 0,
             classes: GateClasses::default(),
         }
     }
@@ -155,8 +166,8 @@ impl Command<Ctx> for ClockGateCmd {
         .with_description(
             "Puts one library clock gate in front of every group of rising-edge flops that share a clock and an enable, on the Bit IR, and counts every other register bit in a class with its own note. The enable the RTL already has becomes the enable of a gate. The step runs after `synth.logic_opt` and before `synth.map`, and does nothing unless `synth.clock_gate.enable` is on. With the knob on, `synth.lower` keeps every register enable on its flop, so the step reads it as a literal; a register that no gate takes keeps its enable, and `synth.map` builds it as any register with an enable. An enable that no library flop carries (in `sky130_fd_sc_hd` a register with an asynchronous reset and an enable) is then built as logic in front of the data pin after the logic optimisation, which did not see it; `synth.lower` raises `SYN0130` for these registers.\n\n\
             The step first takes the latches in clock-gate form (a latch that is transparent while the clock is low, and an AND of its output with the clock) as clock gates, as `synth.map` does and raises no note for the ones it leaves: `synth.map` takes again, refuses the same latches and raises `SYN0419` to `SYN0422` once. The step counts those latches in the class latch (`SYN1209`). It follows the clock of every flop to a module input through clock gates, library gate cells and buffers, and keys each flop bit by the clock, the chain of gates in front of it, the enable literal (a literal and its complement are two keys) and the synchronous reset when that reset wins over the enable. A key with at least `synth.clock_gate.min_width` flop bits gets one gate, clocked by the clock behind it, with the key enable as its enable and the test enable tied to 0; the flops move behind the gate and drop their enable. A gate never spans two modules.\n\n\
-            Gates are shared in two ways. Groups of one clock whose enables are equal functions share one gate: the enables are simulated on 256 patterns, and groups with equal patterns are proved equal by SAT (a group that is not proved stays apart, `SYN1206`). Then, with `synth.clock_gate.implication` on, a group below the least width asks up to `synth.clock_gate.max_candidates` gated groups of its clock whose enable the patterns do not refute whether its enable implies theirs; it proves each by SAT and joins the gate of the tightest one it proved (`SYN1202`). Such a flop moves behind that gate and keeps its own enable. An implication that is not decided leaves the group ungated (`SYN1205`). Every proof has `synth.clock_gate.implication_conflicts` conflicts, and the pass applies only a relation it proved. The cell is not chosen here: `synth.map` binds each gate to the smallest usable latch-based clock-gate cell, as it does for the gates of the RTL.\n\n\
-            Every flop and latch bit is in exactly one class: gated in a group (`SYN1201`), joined an implied gate (`SYN1202`), no enable (`SYN1203`), in a group below the least width (`SYN1204`), ungated for an implication not decided (`SYN1205`), on a falling or inverted clock (`SYN1207`), clock not traced (`SYN1208`), latch (`SYN1209`), or no usable clock-gate cell in the libraries (`SYN1210`, once). The notes are one per module and class, in module order. A second run of the step on its own output gates nothing: the gated flops have no enable left.\n\n\
+            Gates are shared in two ways. Groups of one clock whose enables are equal functions share one gate: the enables are simulated on 256 patterns, and groups with equal patterns are proved equal by SAT, against the first of the class and then, for the groups refuted, against the first of those (a pair that is not decided stays apart, `SYN1206`). Then, with `synth.clock_gate.implication` on, a group below the least width looks for up to `synth.clock_gate.max_candidates` gated groups of its clock whose enable its own may imply (first the parts of its own enable, then the gated groups ordered by the ones in their patterns, scanned up to a fixed limit; a group whose search ends at the limit is `SYN1217`); it proves each by SAT and joins the gate of the tightest one it proved (`SYN1202`). Such a flop moves behind that gate and keeps its own enable. An implication that is not decided leaves the group ungated (`SYN1205`). Every proof has `synth.clock_gate.implication_conflicts` conflicts, and the pass applies only a relation it proved. The cell is not chosen here: `synth.map` binds each gate to the smallest usable latch-based clock-gate cell, as it does for the gates of the RTL.\n\n\
+            Every flop and latch bit is in exactly one class: gated in a group (`SYN1201`), joined an implied gate (`SYN1202`), no enable (`SYN1203`), in a group below the least width, which gets no new gate (`SYN1204`), ungated for an implication not decided (`SYN1205`), ungated because the search for an implied enable ended at its limit (`SYN1217`), in groups kept apart by an equality not decided (`SYN1206`, which also counts the bits of those groups that have a gate), on a falling or inverted clock (`SYN1207`), clock not traced (`SYN1208`), latch (`SYN1209`), or no usable clock-gate cell in the libraries (`SYN1210`, once). The notes are one per module and class, in module order. A second run of the step on its own output gates nothing with the same knobs: the flops that dropped their enable have none left, and a flop that joined an implied gate keeps its enable but its family then has no gated group to join, so it is in a group below the width.\n\n\
             The pass checks itself through the pass runner. The check applies the recorded edits to a copy of the input and requires the result to be that copy, then requires that each moved flop keeps its behaviour: the gate clock is the old clock, the gate has no test enable, and the enable along the new clock with the enable the flop keeps is the old enable. A difference is `SYN1211` and the design is as it was. The relations the edits rest on are proved again by SAT within `sat.inproc_conflicts` conflicts; one that is not decided is the warning `SYN1212` and a count, and does not reject the result. `synth.check` reads a gated clock as an enable on the netlist side. The sign-off is the external checker: it reads a library clock-gate cell as the model gate `clk & latch(en | te)` from the Liberty clock-gate pins of the cell and traces the clock of the registers behind it.",
         )
         .with_examples(const { &[
@@ -194,7 +205,7 @@ command = "synth.clock_gate"
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006",
             "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207",
-            "SYN1208", "SYN1209", "SYN1210",
+            "SYN1208", "SYN1209", "SYN1210", "SYN1217",
             "SYN1211", "SYN1212", "SYN1213", "SYN1214", "SYN1215", "SYN1216",
         ])
         .with_undoable(true)
@@ -298,6 +309,8 @@ command = "synth.clock_gate"
             rtl_gates_taken: report.rtl_gates_taken,
             solver_calls: report.solver_calls,
             reproof_undecided: refinement.undecided(),
+            equal_open_bits: report.equal_open.iter().map(|o| o.count.bits).sum(),
+            equal_open_gated: report.equal_open.iter().map(|o| o.gated).sum(),
             classes: GateClasses::of(report),
         };
         metrics(ctx, &out);
@@ -335,6 +348,8 @@ fn metrics(ctx: &mut Ctx, out: &ClockGating) {
             "reproof_undecided".to_owned(),
             f64::from(out.reproof_undecided),
         ),
+        ("equal_open_bits".to_owned(), out.equal_open_bits as f64),
+        ("equal_open_gated".to_owned(), out.equal_open_gated as f64),
     ];
     for (class, v) in out.classes.rows() {
         rows.push((format!("bits_{class}"), v as f64));

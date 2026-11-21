@@ -253,7 +253,7 @@ fn a_group_below_the_width_stays_ungated_with_its_class() {
     assert!(s.ir.content_eq(&before));
     assert_eq!(
         note_of(&pass, "SYN1204"),
-        ["module top: 2 register bits are in groups below 3 bits and share no gate (c[0], c[1])"]
+        ["module top: 2 register bits are in groups below 3 bits and get no new gate (c[0], c[1])"]
     );
     assert_eq!(pass.report.total(GateClass::BelowWidth), 2);
     assert_eq!(pass.report.mean_bits_per_gate().to_bits(), 0.0f64.to_bits());

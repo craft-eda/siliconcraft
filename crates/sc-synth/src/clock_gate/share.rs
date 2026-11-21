@@ -7,27 +7,47 @@
 //!
 //! The steps, each parallel over groups, pairs or tasks:
 //!
-//! 1. Signatures: 4 words of 64 patterns per enable literal, by chunks of `SIG_CHUNK` groups, for
-//!    the groups whose family has at least two groups. A leaf pattern is a function of the seed,
-//!    the node ID and the word only, so the result does not depend on the threads.
+//! 1. Signatures: 4 words of 64 patterns per enable literal, by chunks of `SIG_CHUNK` groups
+//!    (many small tasks for work stealing), for the groups whose family has at least two groups.
+//!    The cone is simulated in post-order, so a Bit IR edited by `replace_uses` (a fanin with a
+//!    higher node ID) gives the right function. A leaf pattern is a function of the seed, the
+//!    node ID and the word only, so the result does not depend on the threads.
 //! 2. S1: the groups of a family are sorted by `(family, signature, group)` with the parallel
 //!    sort; the groups after the first of a run of equal signatures are paired with the first.
 //!    One proof per pair (`try_map_costed`, costs computed in parallel): `Holds` merges the group
-//!    into the first, `Undecided` keeps it apart and marks it, `Refuted` keeps it apart. A
-//!    merged class that is still below the least width is not applied.
+//!    into the first, `Undecided` keeps the pair apart and marks it, `Refuted` (a collision of
+//!    the signatures) leaves the group for the next round. A round pairs the refuted groups of a
+//!    class with the lowest of them, so the merge is transitive over the whole class; a round
+//!    works on refuted groups only, and every round removes the first group of a class, so the
+//!    rounds are bounded by the work. A merged class that is still below the least width is not
+//!    applied.
 //! 3. The gated groups: a group (with the groups merged into it) of at least the least width.
-//! 4. S2, with `implication` on: each group left below the least width takes the first
-//!    `max_candidates` gated groups of its family whose enable the signatures do not refute,
-//!    proves its enable implies each (one task per group, `try_map_costed`), and joins the gate
-//!    with the fewest ones in its signature among those proved, ties by group index.
+//! 4. S2, with `implication` on: each group left below the least width looks for gated groups of
+//!    its family whose enable it may imply, first by the parts of its own enable (the literals
+//!    of its AND tree, at most `CONJUNCTS` nodes, each found by binary search among the gated
+//!    enables of the family, which are sorted), then by the signatures: an index of the gated
+//!    groups of the family sorted by the number of ones in the signature, scanned from the
+//!    ones of the small group upward for at most `SCAN_PER_CANDIDATE` times `max_candidates`
+//!    entries (a superset has at least as many ones). It proves its enable implies each
+//!    candidate (one task per group, `try_map_costed`), and joins the gate with the fewest
+//!    ones in its signature among those proved, ties by group index. A group whose scan ends at
+//!    the limit with fewer candidates than `max_candidates`, and a group whose signature has
+//!    no ones (so it carries no information), end in the class `SearchLimited` unless they
+//!    join a gate.
+//!
+//! Cost of S2 per small group: at most `CONJUNCTS` binary searches over the gated enables of
+//! its family, plus the scan limit, plus one proof per candidate; the product of small and gated
+//! groups is never made. The index is built once per run: one entry per gated group, sorted in
+//! parallel.
 //!
 //! Serial parts, all edit-sized: the walk over the pair verdicts and the task results (one step
-//! per proof or per joined group), and the maps of merges and joins (one entry per merged or
-//! joined group). The concatenations of chunk results are copies.
+//! per proof or per joined group), the later S1 rounds (refuted groups only), and the maps of
+//! merges and joins (one entry per merged or joined group). The concatenations of chunk results
+//! are copies.
 //!
 //! Memory: threads times the union cone of the enables of one signature chunk, plus the largest
 //! pair cone and one solver per proof in flight (`prove`), plus 32 bytes per group for its
-//! signature and one entry per pair or task.
+//! signature, 24 bytes per gated group for the index and one entry per pair or task.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,7 +61,14 @@ use super::record::{RelKind, Relation};
 use super::{Group, Keyed};
 
 /// The groups of one signature chunk.
-const SIG_CHUNK: usize = 256;
+const SIG_CHUNK: usize = 64;
+
+/// The most nodes of the AND tree of a small enable that S2 looks up by binary search.
+const CONJUNCTS: usize = 32;
+
+/// The signature scan of S2 looks at this many gated groups for each candidate it may keep. The
+/// groups whose scan ends at the limit are counted (`SYN1217`), not skipped.
+pub(super) const SCAN_PER_CANDIDATE: usize = 16;
 
 /// The groups of one chunk of the other parallel walks over groups.
 const CHUNK: usize = 4096;
@@ -68,6 +95,8 @@ pub(super) enum Fate {
     Joined,
     /// An implication to a gated enable was not decided.
     ImplicationUndecided,
+    /// The search for an implied enable ended at its limit.
+    SearchLimited,
 }
 
 /// The result of the sharing.
@@ -102,32 +131,41 @@ fn leaf(seed: u64, node: NodeId, word: u64) -> u64 {
 }
 
 /// 4 words of 64 patterns per literal of `lits` (literals of one module), by simulating the union
-/// cone of the literals: And and Xor nodes are computed, every other node is a leaf with the
-/// pattern of [`leaf`]. The node IDs of a cone ascend in topological order, so one pass in
-/// ascending order computes every node. The result is a function of `ir`, `lits` and `seed`.
+/// cone of the literals: And and Xor nodes are computed in post-order (the fanins first, whatever
+/// their node IDs), every other node is a leaf with the pattern of [`leaf`]. The result is a
+/// function of `ir`, `lits` and `seed`.
 pub(crate) fn signatures(ir: &BitIr, module: BModuleId, lits: &[Lit], seed: u64) -> Vec<[u64; 4]> {
-    let mut cone: BTreeSet<NodeId> = BTreeSet::new();
-    let mut stack: Vec<NodeId> = lits.iter().map(|l| l.node()).collect();
-    while let Some(n) = stack.pop() {
-        if !cone.insert(n) {
+    let mut visited: BTreeSet<NodeId> = BTreeSet::new();
+    let mut order: Vec<NodeId> = Vec::new();
+    let mut stack: Vec<(NodeId, bool)> = lits.iter().rev().map(|l| (l.node(), false)).collect();
+    while let Some((n, expanded)) = stack.pop() {
+        if expanded {
+            order.push(n);
+            continue;
+        }
+        if !visited.insert(n) {
             continue;
         }
         if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
-            stack.extend(ir.fanins(n).map(Lit::node));
+            stack.push((n, true));
+            stack.extend(ir.fanins(n).iter().map(|f| (f.node(), false)));
+        } else {
+            order.push(n);
         }
     }
     debug_assert!(
-        cone.iter()
+        order
+            .iter()
             .all(|&n| n.raw() == 0 || ir.node_module(n) == Some(module))
     );
-    let nodes: Vec<NodeId> = cone.into_iter().collect();
-    let mut vals: Vec<[u64; 4]> = Vec::with_capacity(nodes.len());
+    let nodes: Vec<NodeId> = visited.into_iter().collect();
+    let mut vals: Vec<[u64; 4]> = vec![[0; 4]; nodes.len()];
     let value = |vals: &[[u64; 4]], l: Lit| -> [u64; 4] {
         let at = nodes.binary_search(&l.node()).unwrap_or(0);
         let v = vals.get(at).copied().unwrap_or([0; 4]);
         if l.is_compl() { v.map(|w| !w) } else { v }
     };
-    for &n in &nodes {
+    for &n in &order {
         let v = match ir.node_kind(n) {
             NodeKind::Const0 => [0; 4],
             NodeKind::And | NodeKind::Xor => {
@@ -138,7 +176,9 @@ pub(crate) fn signatures(ir: &BitIr, module: BModuleId, lits: &[Lit], seed: u64)
             }
             _ => std::array::from_fn(|i| leaf(seed, n, i as u64)),
         };
-        vals.push(v);
+        if let Ok(at) = nodes.binary_search(&n) {
+            vals[at] = v;
+        }
     }
     lits.iter().map(|&l| value(&vals, l)).collect()
 }
@@ -239,6 +279,7 @@ pub(super) fn run(
 ) -> Result<Shared, Diagnostic> {
     let grp = Groups { keyed, groups };
     let total = groups.len();
+    debug_assert!((1..total).all(|i| grp.family_of(i - 1) <= grp.family_of(i)));
     let mut out = Shared::default();
 
     // 1. Signatures of the enables of families with at least two groups.
@@ -297,24 +338,39 @@ pub(super) fn run(
         a: grp.en(rep),
         b: grp.en(member),
     };
-    let costs = try_map(&pairs, |_, p| Ok(cone_cost(ir, &equal(p))))?;
-    let order: Vec<usize> = (0..pairs.len()).collect();
-    let verdicts = try_map_costed(
-        &order,
-        |&i| costs[i],
-        |_, &i| ask(ir, &equal(&pairs[i]), opts, job),
-    )?;
-    // The candidate merges: the first group and its proved members, in pair order.
+    // Rounds: a round proves each pair against its first group. The groups refuted in a round
+    // (a collision of the signatures) are paired with the lowest of them in the next round.
     let mut classes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (&(rep, member), (v, calls)) in pairs.iter().zip(verdicts) {
-        out.solver_calls += calls;
-        match v {
-            Verdict::Holds => classes.entry(rep).or_default().push(member),
-            Verdict::Undecided => {
-                out.open_equal.insert(member);
+    let mut open_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut round = pairs;
+    while !round.is_empty() {
+        let costs = try_map(&round, |_, p| Ok(cone_cost(ir, &equal(p))))?;
+        let order: Vec<usize> = (0..round.len()).collect();
+        let verdicts = try_map_costed(
+            &order,
+            |&i| costs[i],
+            |_, &i| ask(ir, &equal(&round[i]), opts, job),
+        )?;
+        let mut refuted: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (&(rep, member), (v, calls)) in round.iter().zip(verdicts) {
+            out.solver_calls += calls;
+            match v {
+                Verdict::Holds => classes.entry(rep).or_default().push(member),
+                Verdict::Undecided => open_pairs.push((rep, member)),
+                // `Loop` is never returned: `ask` passes `SYN0912` on as an error.
+                Verdict::Refuted(_) | Verdict::Loop => {
+                    refuted.entry(rep).or_default().push(member);
+                }
             }
-            Verdict::Refuted(_) | Verdict::Loop => {}
         }
+        round = refuted
+            .into_values()
+            .filter(|members| members.len() >= 2)
+            .flat_map(|members| {
+                let first = members[0];
+                members.into_iter().skip(1).map(move |m| (first, m))
+            })
+            .collect();
     }
     // A class is applied when it reaches the least width.
     let len = |i: usize| groups[i].len;
@@ -335,6 +391,15 @@ pub(super) fn run(
             list.push((member, rel));
         }
         out.merged.insert(rep, list);
+    }
+    // A pair that stays apart by an open proof is marked when merging it could have mattered.
+    for (rep, member) in open_pairs {
+        if len(rep) + len(member) >= opts.min_width {
+            out.open_equal.insert(member);
+            if !extra.contains_key(&rep) {
+                out.open_equal.insert(rep);
+            }
+        }
     }
 
     // 3. The gated groups.
@@ -359,6 +424,8 @@ pub(super) fn run(
 struct Task {
     group: usize,
     cands: Vec<usize>,
+    /// The search ended at its limit, or the signature carries no information.
+    limited: bool,
     cost: u64,
 }
 
@@ -378,6 +445,83 @@ fn implies(grp: &Groups<'_>, small: usize, gate: usize) -> Relation {
     }
 }
 
+fn ones(sig: &[u64; 4]) -> u32 {
+    sig.iter().map(|w| w.count_ones()).sum()
+}
+
+/// What S2 needs to find the candidates of a small group.
+struct Index<'a> {
+    ir: &'a BitIr,
+    grp: &'a Groups<'a>,
+    sigs: &'a [[u64; 4]],
+    /// The gated groups (ascending).
+    gated: &'a [usize],
+    /// `(first group of the family, ones in the signature, group)` of the gated groups, sorted.
+    by_ones: Vec<(usize, u32, usize)>,
+    max: usize,
+}
+
+impl Index<'_> {
+    /// The gated groups that the enable of `small` may imply, at most `max`: the parts of its
+    /// AND tree first, then the signature scan. The flag is set when the scan ended at its limit
+    /// before `max` candidates, or was not made because the signature has no ones.
+    fn candidates(&self, small: usize) -> (Vec<usize>, bool) {
+        let grp = self.grp;
+        let (from_g, to_g) = grp.family(small);
+        let fam = &self.gated[self.gated.partition_point(|&x| x < from_g)
+            ..self.gated.partition_point(|&x| x < to_g)];
+        let mut cands: Vec<usize> = Vec::new();
+        // The literals of the AND tree, each looked up among the sorted enables of the family.
+        let root = grp.en(small);
+        let mut todo = vec![root];
+        let mut seen = 0;
+        while let Some(l) = todo.pop() {
+            if seen >= CONJUNCTS || cands.len() >= self.max {
+                break;
+            }
+            seen += 1;
+            if l != root
+                && let Ok(i) = fam.binary_search_by(|&g| grp.en(g).cmp(&l))
+                && !cands.contains(&fam[i])
+            {
+                cands.push(fam[i]);
+            }
+            if !l.is_compl() && self.ir.node_kind(l.node()) == NodeKind::And {
+                todo.extend(self.ir.fanins(l.node()));
+            }
+        }
+        if cands.len() >= self.max {
+            return (cands, false);
+        }
+        let mine = self.sigs[small];
+        let my_ones = ones(&mine);
+        if my_ones == 0 {
+            return (cands, true);
+        }
+        let scan = SCAN_PER_CANDIDATE * self.max;
+        let start = self
+            .by_ones
+            .partition_point(|&(f, o, _)| (f, o) < (from_g, my_ones));
+        let mut limited = false;
+        for (scanned, &(f, _, c)) in self.by_ones[start..].iter().enumerate() {
+            if f != from_g {
+                break;
+            }
+            if scanned == scan {
+                limited = true;
+                break;
+            }
+            if (0..4).all(|w| mine[w] & !self.sigs[c][w] == 0) && !cands.contains(&c) {
+                cands.push(c);
+                if cands.len() >= self.max {
+                    return (cands, false);
+                }
+            }
+        }
+        (cands, limited)
+    }
+}
+
 /// S2 (see the module doc).
 fn implied(
     ir: &BitIr,
@@ -390,23 +534,31 @@ fn implied(
 ) -> Result<(), Diagnostic> {
     let total = grp.groups.len();
     let gated = &out.gated;
+    let mut by_ones: Vec<(usize, u32, usize)> =
+        try_map(&chunks(gated.len(), CHUNK), |_, &(lo, hi)| {
+            Ok(gated[lo..hi]
+                .iter()
+                .map(|&g| (grp.family(g).0, ones(&sigs[g]), g))
+                .collect::<Vec<_>>())
+        })?
+        .concat();
+    sort_by(&mut by_ones, Ord::cmp);
+    let index = Index {
+        ir,
+        grp,
+        sigs,
+        gated,
+        by_ones,
+        max: opts.max_candidates,
+    };
     let tasks: Vec<Task> = try_map(&chunks(total, CHUNK), |_, &(lo, hi)| {
         let mut found = Vec::new();
         for small in lo..hi {
             if absorbed.contains(&small) || gated.binary_search(&small).is_ok() {
                 continue;
             }
-            let (from_g, to_g) = grp.family(small);
-            let from = gated.partition_point(|&x| x < from_g);
-            let to = gated.partition_point(|&x| x < to_g);
-            let mine = sigs[small];
-            let cands: Vec<usize> = gated[from..to]
-                .iter()
-                .copied()
-                .filter(|&c| (0..4).all(|w| mine[w] & !sigs[c][w] == 0))
-                .take(opts.max_candidates)
-                .collect();
-            if cands.is_empty() {
+            let (cands, limited) = index.candidates(small);
+            if cands.is_empty() && !limited {
                 continue;
             }
             let cost = cands
@@ -416,6 +568,7 @@ fn implied(
             found.push(Task {
                 group: small,
                 cands,
+                limited,
                 cost,
             });
         }
@@ -436,12 +589,12 @@ fn implied(
                 match v {
                     Verdict::Holds => proved.push(c),
                     Verdict::Undecided => open = true,
+                    // `Loop` is never returned: `ask` passes `SYN0912` on as an error.
                     Verdict::Refuted(_) | Verdict::Loop => {}
                 }
             }
             // The tightest enable: the fewest ones in the signature, ties by group index.
-            let ones = |c: usize| sigs[c].iter().map(|w| w.count_ones()).sum::<u32>();
-            let join = proved.into_iter().min_by_key(|&c| (ones(c), c));
+            let join = proved.into_iter().min_by_key(|&c| (ones(&sigs[c]), c));
             Ok(Answer { join, open, calls })
         },
     )?;
@@ -456,6 +609,9 @@ fn implied(
             }
             None if a.open => {
                 out.fates.insert(t.group, Fate::ImplicationUndecided);
+            }
+            None if t.limited => {
+                out.fates.insert(t.group, Fate::SearchLimited);
             }
             None => {}
         }
