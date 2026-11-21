@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` is retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -76,8 +76,6 @@ pub const RESERVE: Code = Code::note("RTE0034");
 pub const RESERVE_LAYER: Code = Code::error("RTE0035");
 /// `route.estimate.reserve_min` is above `reserve_max`.
 pub const RESERVE_ORDER: Code = Code::error("RTE0036");
-/// Wrong-way wiring is off on a layer with line-end rules.
-pub const WRONG_WAY_OFF: Code = Code::note("RTE0037");
 /// Wrong-way wiring is off on a layer with rules for wires against its direction.
 pub const WRONG_WAY_RULES: Code = Code::note("RTE0038");
 /// A clip has more search states than a clip may have.
@@ -134,11 +132,6 @@ pub const CODES: &[CodeInfo] = &[
         code: RESERVE_ORDER,
         summary: "reserve minimum above maximum",
         explanation: "`route.estimate.reserve_min` is above `reserve_max`, so the share of free tracks would rise with the pins and the wire instead of falling. The message gives both values. Set `reserve_min` to at most `reserve_max`. Severity: error.",
-    },
-    CodeInfo {
-        code: WRONG_WAY_OFF,
-        summary: "wrong-way wiring off on a layer with line-end rules",
-        explanation: "`route.detailed.wrong_way_factor` is above 0 and a routing layer has end-of-line, end-of-line keep-out or corner spacing rules, which the search prices per arrival side and does not yet price for a wire that turns against the direction. Wires on the layer keep to its direction. The message names the layer. Set `line_ends` to false to route wrong-way on it without the end rules. Severity: note.",
     },
     CodeInfo {
         code: WRONG_WAY_RULES,

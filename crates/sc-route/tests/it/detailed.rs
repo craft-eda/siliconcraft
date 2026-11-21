@@ -798,10 +798,7 @@ fn a_net_is_routed_again_up_to_the_limit_of_its_row_and_the_best_state_is_never_
         .map(|x| x.most_tries)
         .max()
         .unwrap();
-    assert!(
-        most > 1,
-        "the queue routes a net again: {most}"
-    );
+    assert!(most > 1, "the queue routes a net again: {most}");
     // The repair keeps its best state, which is at most row 0.
     let first = rules_of(&t, &i, &pass(&i, &e, &base(0))).len() as u64;
     let best = r.repair.iterations[r.repair.best as usize].violations;
@@ -1573,9 +1570,7 @@ fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() 
         });
     });
     let e = access_store(&t, &i);
-    let free = DetailedOptions {
-        ..options()
-    };
+    let free = DetailedOptions { ..options() };
     let first = pass(&i, &e, &free);
     assert_eq!(access_vias(&first.routes[0]), [at(300, 700), at(1500, 700)]);
     let expect = rules_of(&t, &i, &first).len() as u64;
@@ -1957,8 +1952,8 @@ fn the_counters_of_row_0_count_its_searches_and_graph() {
         (360, 360, 0)
     );
     assert_eq!((c.states.sum, c.states.max), (360, 360));
-    // The marks hold 5 words per node; the records 16 bytes per state.
-    assert_eq!(c.marks_bytes.max, 360 * 5 * 4);
+    // The marks hold 4 words per node; the records 16 bytes per state.
+    assert_eq!(c.marks_bytes.max, 360 * 4 * 4);
     assert_eq!(c.record_bytes.max, 360 * 16);
     assert_eq!((c.refused, c.refused_same), (0, 0));
 }

@@ -364,7 +364,10 @@ fn the_metrics_by_layer_of_each_row_add_up_to_its_totals() {
         // The final routes are sorted and without duplicate wires: a patch that lies on metal
         // of the net counts in the row and not in the result.
         if what == "wire_dbu" {
-            assert!(fin <= k && (k - fin) * 100.0 <= k, "{k} of the row, {fin} final");
+            assert!(
+                fin <= k && (k - fin) * 100.0 <= k,
+                "{k} of the row, {fin} final"
+            );
         }
     }
     let _ = out;

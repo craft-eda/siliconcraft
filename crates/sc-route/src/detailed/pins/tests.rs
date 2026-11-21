@@ -104,8 +104,6 @@ pub(crate) fn kit<'a>(t: &'a Tech, i: &'a DetailedInput) -> Kit<'a> {
         ys: &i.ys,
         pitch: 200,
         tech: t,
-        ends: false,
-        hops: false,
         extent: 50,
     }
 }
@@ -213,21 +211,13 @@ fn metal_of_another_net_marks_the_via_of_a_pin_node_on_the_bottom_the_cut_and_th
 }
 
 #[test]
-fn metal_of_the_same_net_across_a_gap_under_the_spacing_is_a_gap_mark() {
-    one_pin(|kit, g, k| {
-        g.mark_pins(kit, 2, rect(610, 450, 710, 550), 1, false);
-        assert_eq!(g.marks.pin[k as usize].gap, 1);
-    });
-}
-
-#[test]
 fn fixed_shapes_leave_no_mark_on_a_pin_node() {
     one_pin(|kit, g, k| {
         for owner in [FIXED, pin_mark(7), supply_mark(7), OBSTRUCT] {
             g.mark_pins(kit, 2, rect(500, 450, 600, 550), owner, false);
         }
         let m = g.marks.pin[k as usize];
-        assert_eq!((m.short, m.space, m.gap), (EMPTY, EMPTY, EMPTY));
+        assert_eq!((m.short, m.space), (EMPTY, EMPTY));
     });
 }
 
@@ -246,7 +236,7 @@ fn the_marks_of_a_pin_node_do_not_depend_on_the_order_of_the_shapes() {
                 g.mark_pins(kit, lib, r, owner, false);
             }
             let m = g.marks.pin[k as usize];
-            (m.short, m.space, m.gap)
+            (m.short, m.space)
         })
     };
     let a = run(&[0, 1, 2, 3]);
@@ -318,8 +308,8 @@ fn routed_metal_in_the_engine_marks_a_pin_node_on_the_layers_below_the_range_and
 
 #[test]
 fn a_pin_node_and_its_marks_take_the_bytes_the_design_page_says() {
-    assert_eq!(std::mem::size_of::<super::PinNode>(), 136);
-    assert_eq!(std::mem::size_of::<super::PinMark>(), 12);
+    assert_eq!(std::mem::size_of::<super::PinNode>(), 96);
+    assert_eq!(std::mem::size_of::<super::PinMark>(), 8);
 }
 
 /// The marks of the lookup by bins against a scan over every pin node, with the test of the
@@ -333,7 +323,7 @@ fn mark_pins_scan(
     owner: u32,
     cut: bool,
 ) {
-    use super::super::graph::{add, gap_violates};
+    use super::super::graph::add;
     let reach = kit.extent + kit.tech.max_halo();
     for (k, n) in nodes.iter().enumerate() {
         if n.at.x < rect.lo.x - reach || n.at.x > rect.hi.x + reach {
@@ -373,9 +363,6 @@ fn mark_pins_scan(
                 && p.lo.y <= rect.hi.y
             {
                 add(&mut m.short, owner);
-            }
-            if !cut && gap_violates(kit.tech, usize::from(lib), p, rect) {
-                add(&mut m.gap, owner);
             }
         }
     }
@@ -434,13 +421,8 @@ fn the_marks_of_the_pin_lookup_equal_a_scan_over_every_pin_node() {
         g.mark_pins(&kit, lib, r, owner, lib == 1);
         mark_pins_scan(&kit, &g.pins.nodes, &mut want, lib, r, owner, lib == 1);
     }
-    let got: Vec<_> = g
-        .marks
-        .pin
-        .iter()
-        .map(|m| (m.short, m.space, m.gap))
-        .collect();
-    let want: Vec<_> = want.iter().map(|m| (m.short, m.space, m.gap)).collect();
+    let got: Vec<_> = g.marks.pin.iter().map(|m| (m.short, m.space)).collect();
+    let want: Vec<_> = want.iter().map(|m| (m.short, m.space)).collect();
     assert!(want.iter().any(|m| m.1 != EMPTY));
     assert_eq!(got, want);
 }

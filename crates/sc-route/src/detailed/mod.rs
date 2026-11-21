@@ -48,7 +48,7 @@ use sc_kernel::Job;
 use self::graph::{Kit, LayerInfo, PairVia};
 use self::prep::NetGuide;
 use crate::access::{AccessVia, Phased};
-use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_OFF, WRONG_WAY_RULES};
+use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_RULES};
 
 /// A wire of a guide: layer, row or column, first and last `GCell` along it.
 pub type GWire = (u8, u16, u16, u16);
@@ -320,7 +320,6 @@ pub(crate) fn kit_of<'a>(
     options: &DetailedOptions,
     notes: &mut Vec<Diagnostic>,
 ) -> Result<Kit<'a>, Diagnostic> {
-    let (ends, hops) = (false, false);
     let mut layers = Vec::with_capacity(input.layers.len());
     let n = input.layers.len();
     for w in input.layers.windows(2) {
@@ -364,24 +363,16 @@ pub(crate) fn kit_of<'a>(
             smallest = smallest.min(p);
         }
         // Wrong-way steps: a layer whose polygons must be rectangles (`LEF58_RECTONLY`) has none.
-        // A layer with line-end rules has none (a step would need its own arrival class for the
-        // end rules), and a layer with width or spacing rules for wires against its direction
-        // has none (neither the checker nor the marks check them); each is a note.
+        // A layer with width or spacing rules for wires against its direction has none (neither
+        // the checker nor the marks check them); it is a note.
         let lib = usize::from(x.lib);
         let rect_only = tech.layers.get(lib).is_some_and(|t| t.rect_only);
-        let end_rules = ends && graph::has_end_rules(tech, lib);
         let wrong_rules = tech
             .layers
             .get(lib)
             .is_some_and(|t| t.wrong_direction_rules);
         let wanted = options.wrong_way_factor > 0 && n > 1 && !rect_only;
         let name = tech.layers.get(lib).map_or("?", |t| t.name.as_str());
-        if wanted && end_rules {
-            notes.push(Diagnostic::new(
-                WRONG_WAY_OFF,
-                format!("wrong-way wiring is off on layer {name}: the layer has line-end rules"),
-            ));
-        }
         if wanted && wrong_rules {
             notes.push(Diagnostic::new(
                 WRONG_WAY_RULES,
@@ -398,7 +389,7 @@ pub(crate) fn kit_of<'a>(
             need,
             along_pitch: along,
             layer_pitch: pitch(&x.tracks),
-            wrong_way: wanted && !end_rules && !wrong_rules,
+            wrong_way: wanted && !wrong_rules,
         });
     }
     Ok(Kit {
@@ -408,8 +399,6 @@ pub(crate) fn kit_of<'a>(
         ys: &input.ys,
         pitch: if smallest == i64::MAX { 1 } else { smallest },
         tech,
-        ends,
-        hops,
         extent: via_extent(input),
     })
 }

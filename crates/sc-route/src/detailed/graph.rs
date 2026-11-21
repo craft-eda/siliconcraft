@@ -85,8 +85,8 @@ pub(crate) struct LayerInfo {
     /// The smallest track pitch of the layer itself (`getPitch` of the reference); 0 when the
     /// layer has fewer than two tracks.
     pub layer_pitch: i32,
-    /// True when the layer has wrong-way steps: it is no `LEF58_RECTONLY` layer, it has no
-    /// line-end rules in use, it has a neighbour layer and the factor is above 0.
+    /// True when the layer has wrong-way steps: it is no `LEF58_RECTONLY` layer, it has
+    /// no rules for wires against its direction, it has a neighbour layer and the factor is above 0.
     pub wrong_way: bool,
 }
 
@@ -105,10 +105,6 @@ pub(crate) struct Kit<'a> {
     pub pitch: i64,
     /// The rules.
     pub tech: &'a Tech,
-    /// Mark the line-end and corner regions of shapes ([`end_regions`]).
-    pub ends: bool,
-    /// Price the vias at the ends of a short run inside a path ([`Grid::h`]).
-    pub hops: bool,
     /// The reach of a via of the input from its origin: the access vias that a window chooses
     /// extend this far beyond its edge.
     pub extent: i32,
@@ -203,28 +199,8 @@ pub(super) struct Grid {
     pub base: u32,
     /// The first search state.
     pub base_state: u32,
-    /// The states per node: [`Grid::kc`] per arrival class when the layer is `sided`, else
-    /// [`Grid::kc`].
-    pub k: u32,
-    /// The states per arrival class: the minimum-area states, then the hop state when there is
-    /// one.
-    pub kc: u32,
-    /// True when the layer has line-end rules: a state then also names how the path came to the
-    /// node (the `CLS_*` classes), because the price of leaving a via pad depends on it and the
-    /// search keeps one path per state. Sized by the layer, so a layer without end rules costs
-    /// nothing, and a window with end rules holds [`CLASSES`] times the states.
-    pub sided: bool,
     /// The minimum-area states per node.
-    pub k_area: u32,
-    /// The state of a short run after a via (a run under `reach`), or `NONE`: two paths that
-    /// reach a node by such a run and by a longer one must not merge, because the vias at the
-    /// two ends of the short run may leave metal of the net under the spacing. The state after
-    /// it, `h + 1`, is the end of a via: a path that came by a run and a path that came by a via
-    /// leave the node with different prices.
-    pub h: u32,
-    /// The run after a via, in DBU, under which the pads at its two ends may be under the
-    /// spacing: the longest pad along the wires of the layer and the largest spacing around.
-    pub reach: i32,
+    pub k: u32,
     /// The length of wire one state stands for.
     pub q: i32,
     /// The length of wire the rule needs from a via centre.
@@ -233,27 +209,6 @@ pub(super) struct Grid {
     pub div_k: Div,
     /// Division by the number of coordinates, for decoding a node.
     pub div_nc: Div,
-}
-
-/// How a path came to a node of a `sided` layer, the class part of a state.
-pub(super) const CLS_START: u32 = 0;
-/// By a via from the layer below (the pad on this layer is the top pad of that via).
-pub(super) const CLS_UP: u32 = 1;
-/// By a via from the layer above (the pad on this layer is the bottom pad of that via).
-pub(super) const CLS_DOWN: u32 = 2;
-/// Along the line, from the low coordinate.
-pub(super) const CLS_LO: u32 = 3;
-/// Along the line, from the high coordinate.
-pub(super) const CLS_HI: u32 = 4;
-/// The classes of a `sided` layer.
-pub(super) const CLASSES: u32 = 5;
-
-/// True when layer `lib` has a rule the end marks come from.
-pub(super) fn has_end_rules(tech: &Tech, lib: usize) -> bool {
-    !tech.eol(lib).is_empty()
-        || !tech.lef58_eol(lib).is_empty()
-        || !tech.eol_keepout(lib).is_empty()
-        || !tech.corner_spacing(lib).is_empty()
 }
 
 /// Division of a `u32` by a constant divisor without a division instruction: the quotient is the
@@ -317,15 +272,6 @@ impl Grid {
     }
 }
 
-/// Which mark of a pad a region sets ([`WindowGraph::mark_overlap`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mark {
-    Space,
-    SpaceBelow,
-    /// The end mark of `END_*` kind on the low or high side.
-    End(usize, bool),
-}
-
 /// The conflict marks of one window.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Marks {
@@ -333,18 +279,6 @@ pub(super) struct Marks {
     pub wire_space: Vec<u32>,
     pub via_short: Vec<u32>,
     pub via_space: Vec<u32>,
-    /// Sites whose pad would sit closer than the same-net spacing, without touching it, to metal
-    /// of the owner. Priced to that owner only (and to several, which cannot be told apart).
-    pub via_gap: Vec<u32>,
-    /// Sites whose cut would break a cut spacing table (`LEF58_SPACINGTABLE`) with a cut of the
-    /// owner, apart from it: two cuts of one net, from different runs or pieces.
-    /// Priced to that owner only; empty when no cut layer has a table.
-    pub via_cut: Vec<u32>,
-    /// Per node, with line ends on, six marks (`node * 6 + kind * 2 + side`, see [`Marks::end_at`]):
-    /// another owner's metal lies in an end region of a pad or a wire end at the node, on its
-    /// low or high coordinate side along the wires. Priced when the metal ends on that side
-    /// ([`Kit::ends`]); empty without ends. 24 bytes per node.
-    pub end: Vec<u32>,
     /// Per layer the marks of its wrong-way sites; empty on a layer without them.
     pub ww: Vec<WwMarks>,
     /// Per pin node the marks of its access via.
@@ -372,22 +306,17 @@ pub(super) const WIRE_SHORT: u32 = 0;
 pub(super) const WIRE_SPACE: u32 = 1;
 pub(super) const VIA_SHORT: u32 = 2;
 pub(super) const VIA_SPACE: u32 = 3;
-pub(super) const VIA_GAP: u32 = 4;
-pub(super) const VIA_CUT: u32 = 5;
-pub(super) const END: u32 = 6;
-pub(super) const PIN_SHORT: u32 = 7;
-pub(super) const PIN_SPACE: u32 = 8;
-pub(super) const PIN_GAP: u32 = 9;
-/// The first array of the wrong-way marks; three per layer ([`ww_kind`]).
-const WW_FIRST: u32 = 16;
+pub(super) const PIN_SHORT: u32 = 4;
+pub(super) const PIN_SPACE: u32 = 5;
+/// The first array of the wrong-way marks; two per layer ([`ww_kind`]).
+const WW_FIRST: u32 = 8;
 pub(super) const WW_SHORT: u32 = 0;
 pub(super) const WW_SPACE: u32 = 1;
-pub(super) const WW_GAP: u32 = 2;
 
 /// The array of the wrong-way marks `which` (`WW_*`) of layer `l`.
 #[inline]
 pub(super) fn ww_kind(l: usize, which: u32) -> u32 {
-    WW_FIRST + 3 * l as u32 + which
+    WW_FIRST + 2 * l as u32 + which
 }
 
 /// A slot of the marks: one entry of one array, as the array and the index in it.
@@ -397,21 +326,13 @@ pub(super) fn slot(kind: u32, idx: usize) -> u64 {
 }
 
 /// The marks of the wrong-way sites of one layer: the metal of the step (the width, from the
-/// lower line to the upper) meets the shape (`short`), is closer than the spacing (`space`), or
-/// is apart from a shape of the same owner under the spacing of one owner (`gap`). 12 bytes per
-/// site.
+/// lower line to the upper) meets the shape (`short`) or is closer than the spacing (`space`). 8
+/// bytes per site.
 #[derive(Clone, Debug, Default)]
 pub(super) struct WwMarks {
     pub short: Vec<u32>,
     pub space: Vec<u32>,
-    pub gap: Vec<u32>,
 }
-
-/// The shapes whose ends are marked: the pad of the via above (bottom pad), the pad of the via
-/// below (top pad) and the end of a wire.
-pub(super) const END_UP: usize = 0;
-pub(super) const END_DOWN: usize = 1;
-pub(super) const END_WIRE: usize = 2;
 
 impl Marks {
     /// Merges `owner` into `slot`, as the sink says.
@@ -434,18 +355,13 @@ impl Marks {
             WIRE_SPACE => self.wire_space[i],
             VIA_SHORT => self.via_short[i],
             VIA_SPACE => self.via_space[i],
-            VIA_GAP => self.via_gap[i],
-            VIA_CUT => self.via_cut[i],
-            END => self.end[i],
             PIN_SHORT => self.pin[i].short,
             PIN_SPACE => self.pin[i].space,
-            PIN_GAP => self.pin[i].gap,
             k => {
-                let m = &self.ww[((k - WW_FIRST) / 3) as usize];
-                match (k - WW_FIRST) % 3 {
+                let m = &self.ww[((k - WW_FIRST) / 2) as usize];
+                match (k - WW_FIRST) % 2 {
                     WW_SHORT => m.short[i],
-                    WW_SPACE => m.space[i],
-                    _ => m.gap[i],
+                    _ => m.space[i],
                 }
             }
         }
@@ -459,18 +375,13 @@ impl Marks {
             WIRE_SPACE => &mut self.wire_space[i],
             VIA_SHORT => &mut self.via_short[i],
             VIA_SPACE => &mut self.via_space[i],
-            VIA_GAP => &mut self.via_gap[i],
-            VIA_CUT => &mut self.via_cut[i],
-            END => &mut self.end[i],
             PIN_SHORT => &mut self.pin[i].short,
             PIN_SPACE => &mut self.pin[i].space,
-            PIN_GAP => &mut self.pin[i].gap,
             k => {
-                let m = &mut self.ww[((k - WW_FIRST) / 3) as usize];
-                match (k - WW_FIRST) % 3 {
+                let m = &mut self.ww[((k - WW_FIRST) / 2) as usize];
+                match (k - WW_FIRST) % 2 {
                     WW_SHORT => &mut m.short[i],
-                    WW_SPACE => &mut m.space[i],
-                    _ => &mut m.gap[i],
+                    _ => &mut m.space[i],
                 }
             }
         }
@@ -479,21 +390,17 @@ impl Marks {
     /// True when every entry of every array equals the one of `o`, for the tests.
     #[cfg(test)]
     pub fn same_cells(&self, o: &Marks) -> bool {
-        let pins = |m: &Marks| -> Vec<(u32, u32, u32)> {
-            m.pin.iter().map(|p| (p.short, p.space, p.gap)).collect()
-        };
-        let ww = |m: &Marks| -> Vec<(Vec<u32>, Vec<u32>, Vec<u32>)> {
+        let pins =
+            |m: &Marks| -> Vec<(u32, u32)> { m.pin.iter().map(|p| (p.short, p.space)).collect() };
+        let ww = |m: &Marks| -> Vec<(Vec<u32>, Vec<u32>)> {
             m.ww.iter()
-                .map(|w| (w.short.clone(), w.space.clone(), w.gap.clone()))
+                .map(|w| (w.short.clone(), w.space.clone()))
                 .collect()
         };
         self.wire_short == o.wire_short
             && self.wire_space == o.wire_space
             && self.via_short == o.via_short
             && self.via_space == o.via_space
-            && self.via_gap == o.via_gap
-            && self.via_cut == o.via_cut
-            && self.end == o.end
             && pins(self) == pins(o)
             && ww(self) == ww(o)
     }
@@ -510,9 +417,6 @@ impl Marks {
             &self.wire_space,
             &self.via_short,
             &self.via_space,
-            &self.via_gap,
-            &self.via_cut,
-            &self.end,
         ]
         .iter()
         .map(|x| x.capacity() * 4)
@@ -520,21 +424,9 @@ impl Marks {
         let w = self
             .ww
             .iter()
-            .map(|m| (m.short.capacity() + m.space.capacity() + m.gap.capacity()) * 4)
+            .map(|m| (m.short.capacity() + m.space.capacity()) * 4)
             .sum::<usize>();
-        (v + w + self.pin.capacity() * 12) as u64
-    }
-
-    /// The cut table mark at `node`: empty without a table.
-    #[inline]
-    pub fn cut_at(&self, node: usize) -> u32 {
-        self.via_cut.get(node).copied().unwrap_or(EMPTY)
-    }
-
-    /// The mark of `kind` (`END_*`) at `node` on the high (`hi`) or the low side along the wires.
-    #[inline]
-    pub fn end_at(&self, node: usize, kind: usize, hi: bool) -> u32 {
-        self.end[node * 6 + kind * 2 + usize::from(hi)]
+        (v + w + self.pin.capacity() * 8) as u64
     }
 }
 
@@ -777,51 +669,7 @@ impl WindowGraph {
                 g.k = 1;
                 g.q = 1;
             }
-            g.k_area = g.k;
-            g.h = NONE;
             g.div_nc = Div::new(g.coords.len().max(1) as u32);
-            let ext = |r: Rect| {
-                (if info.horizontal {
-                    r.width()
-                } else {
-                    r.height()
-                }) as i32
-            };
-            let mut reach = 0i32;
-            for p in [l.checked_sub(1), Some(l)]
-                .into_iter()
-                .flatten()
-                .filter_map(|q| kit.pairs.get(q))
-            {
-                reach = reach.max(ext(p.bottom)).max(ext(p.top));
-            }
-            let spacing = (l.saturating_sub(1)..(l + 2).min(n))
-                .map(|q| kit.tech.max_spacing(usize::from(kit.layers[q].lib)))
-                .max()
-                .unwrap_or(0);
-            // Two cuts of one run on a cut layer with a table: the cut size and the largest
-            // spacing of its tables, so the search reads far enough to price the pair.
-            let mut cut_reach = 0i32;
-            for p in [l.checked_sub(1), Some(l)]
-                .into_iter()
-                .flatten()
-                .filter_map(|q| kit.pairs.get(q))
-            {
-                let r = kit.tech.cut_table_reach(usize::from(p.cut_lib));
-                if r > 0 {
-                    cut_reach = cut_reach.max(ext(p.cut) + r);
-                }
-            }
-            if kit.hops && ((spacing > 0 && reach > 0) || cut_reach > 0) {
-                g.reach = (reach + spacing).max(cut_reach);
-                g.h = g.k;
-                g.k += 2;
-            }
-            g.kc = g.k;
-            g.sided = kit.ends && has_end_rules(kit.tech, usize::from(info.lib));
-            if g.sided {
-                g.k *= CLASSES;
-            }
             g.div_k = Div::new(g.k);
             base += g.nodes() as u64;
             state += g.nodes() as u64 * u64::from(g.k);
@@ -879,21 +727,6 @@ impl WindowGraph {
                 wire_space: vec![EMPTY; nodes],
                 via_short: vec![EMPTY; nodes],
                 via_space: vec![EMPTY; nodes],
-                via_gap: vec![EMPTY; nodes],
-                via_cut: if kit
-                    .pairs
-                    .iter()
-                    .any(|p| kit.tech.cut_table_reach(usize::from(p.cut_lib)) > 0)
-                {
-                    vec![EMPTY; nodes]
-                } else {
-                    Vec::new()
-                },
-                end: if kit.ends {
-                    vec![EMPTY; nodes * 6]
-                } else {
-                    Vec::new()
-                },
                 ww: Vec::new(),
                 pin: Vec::new(),
                 sink: Sink::Write,
@@ -1125,7 +958,6 @@ impl WindowGraph {
             self.marks.ww[l] = WwMarks {
                 short: vec![EMPTY; sites],
                 space: vec![EMPTY; sites],
-                gap: vec![EMPTY; sites],
             };
         }
     }
@@ -1189,17 +1021,6 @@ impl WindowGraph {
                 owner,
                 None,
             );
-            mark_gap_sites(
-                g,
-                info.horizontal,
-                rect,
-                p.bottom,
-                kit.tech,
-                lib,
-                &mut self.marks,
-                owner,
-                None,
-            );
         }
         // The pad of the via below, whose site is on the layer below.
         if l > 0 {
@@ -1216,20 +1037,6 @@ impl WindowGraph {
                 owner,
                 Some(&self.grids[l - 1]),
             );
-            mark_gap_sites(
-                g,
-                info.horizontal,
-                rect,
-                p.top,
-                kit.tech,
-                lib,
-                &mut self.marks,
-                owner,
-                Some(&self.grids[l - 1]),
-            );
-        }
-        if kit.ends {
-            self.mark_ends(kit, l, rect, owner);
         }
         self.mark_ww(kit, l, rect, owner);
     }
@@ -1287,8 +1094,7 @@ impl WindowGraph {
     /// Marks the wrong-way steps of layer `l` that the metal `rect` of `owner` meets or comes
     /// too close to. The step is the metal of the wire width from its lower line to its upper;
     /// beside it the spacing is read at the longest run it can have (its own length), beyond its
-    /// ends at no run, the pessimism of `TritonRoute` (IEEE TCAD 2021, section V-A). A step
-    /// ends at wires on its lines, so its own ends are no line ends ([`Kit::ends`] marks none).
+    /// ends at no run, the pessimism of `TritonRoute` (IEEE TCAD 2021, section V-A).
     fn mark_ww(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, owner: u32) {
         if self.marks.ww.get(l).is_none_or(|m| m.short.is_empty()) {
             return;
@@ -1308,19 +1114,6 @@ impl WindowGraph {
         self.ww_sites_near(kit, l, (al, ah, bl, bh), reach, |i, k, s| {
             sites.push((i, k, s));
         });
-        let to_rect = |a0: i32, a1: i32, b0: i32, b1: i32| {
-            if horizontal {
-                Rect {
-                    lo: Point { x: b0, y: a0 },
-                    hi: Point { x: b1, y: a1 },
-                }
-            } else {
-                Rect {
-                    lo: Point { x: a0, y: b0 },
-                    hi: Point { x: a1, y: b1 },
-                }
-            }
-        };
         let end = kit.tech.spacing(lib, w, rmin, 0, true) as i32;
         for (i, k, site) in sites {
             let c = self.grids[l].ww[k] as usize;
@@ -1332,160 +1125,6 @@ impl WindowGraph {
                 if gap_a <= 0 && gap_b <= 0 {
                     self.marks.put(slot(ww_kind(l, WW_SHORT), site), owner);
                 }
-            }
-            if gap_violates(kit.tech, lib, to_rect(a0, a1, b0, b1), rect) {
-                self.marks.put(slot(ww_kind(l, WW_GAP), site), owner);
-            }
-        }
-    }
-
-    /// Marks the places where a wire or via pad would break a line-end or corner rule with the
-    /// metal `rect` of `owner` on layer `l`: wire steps and pads in the regions beyond the ends
-    /// and corners of `rect` ([`end_regions`]), and pads whose own end regions reach `rect`.
-    /// The marks are spacing marks; a maximal rectangle stands for the shape, so an end inside a
-    /// polygon is marked too.
-    fn mark_ends(&mut self, kit: &Kit<'_>, l: usize, rect: Rect, owner: u32) {
-        let info = &kit.layers[l];
-        let lib = usize::from(info.lib);
-        let hw = info.width / 2;
-        let mut bodies: Vec<Rect> = Vec::new();
-        end_regions(kit.tech, lib, rect, true, &mut bodies);
-        // The pads of the via above (sites on this layer) and below (sites on the layer below),
-        // and the end of a wire of the layer: a square of the wire width, which is the end of a
-        // wire grown to the node. The end regions of a pad assume it is as wide across the
-        // tracks as the wire, as the pads of the kit are: the corner squares of a wider pad
-        // reach further across and are not marked.
-        let (cap_lo, cap_hi) = (-hw, info.width - hw);
-        let cap = Rect {
-            lo: Point {
-                x: cap_lo,
-                y: cap_lo,
-            },
-            hi: Point {
-                x: cap_hi,
-                y: cap_hi,
-            },
-        };
-        let pads: [Option<(Rect, usize, bool)>; 3] = [
-            kit.pairs.get(l).map(|p| (p.bottom, END_UP, false)),
-            (l > 0).then(|| (kit.pairs[l - 1].top, END_DOWN, true)),
-            Some((cap, END_WIRE, false)),
-        ];
-        let mut sided: Vec<(Rect, Side)> = Vec::new();
-        for q in &bodies {
-            let g = &self.grids[l];
-            let nc = g.coords.len();
-            let (a0, a1, b0, b1) = if info.horizontal {
-                (q.lo.y, q.hi.y, q.lo.x, q.hi.x)
-            } else {
-                (q.lo.x, q.hi.x, q.lo.y, q.hi.y)
-            };
-            if nc >= 2 {
-                let i0 = g.lines.partition_point(|&t| t + hw <= a0);
-                let i1 = g.lines.partition_point(|&t| t - hw < a1);
-                let c0 = g
-                    .coords
-                    .partition_point(|&v| v + hw <= b0)
-                    .saturating_sub(1);
-                let c1 = g.coords.partition_point(|&v| v - hw < b1).min(nc - 1);
-                for i in i0..i1 {
-                    let row = g.base as usize + i * nc;
-                    for c in c0..c1 {
-                        if g.coords[c + 1] + hw > b0 && g.coords[c] - hw < b1 {
-                            self.marks.put(slot(WIRE_SPACE, row + c), owner);
-                        }
-                    }
-                }
-            }
-        }
-        for (pad, kind, below) in pads.iter().flatten() {
-            // The regions around `rect` that this pad may not sit in (the pad is the other metal).
-            if *kind != END_WIRE {
-                sided.clear();
-                end_regions_sided(
-                    kit.tech,
-                    lib,
-                    rect,
-                    info.horizontal,
-                    false,
-                    Some(*pad),
-                    &mut sided,
-                );
-                for (q, _) in &sided {
-                    let which = if *below {
-                        Mark::SpaceBelow
-                    } else {
-                        Mark::Space
-                    };
-                    self.mark_overlap(l, info.horizontal, *pad, *q, owner, which);
-                }
-            }
-            // The regions around the pad that `rect` may not be in: the pad ends the metal on one
-            // side along the wires in a path (the search prices the side, [`Marks::end`]); the
-            // sides across stay spacing marks.
-            sided.clear();
-            end_regions_sided(
-                kit.tech,
-                lib,
-                *pad,
-                info.horizontal,
-                false,
-                Some(rect),
-                &mut sided,
-            );
-            for (q, side) in &sided {
-                let which = match side {
-                    Side::Lo => Mark::End(*kind, false),
-                    Side::Hi => Mark::End(*kind, true),
-                    Side::Across if *kind == END_WIRE => continue,
-                    Side::Across if *below => Mark::SpaceBelow,
-                    Side::Across => Mark::Space,
-                };
-                self.mark_overlap(l, info.horizontal, *q, rect, owner, which);
-            }
-        }
-    }
-
-    /// Marks the nodes where `rel`, moved to the node, overlaps `target` with area: the via
-    /// sites on layer `l` (`Mark::Space`) or on the layer below at the nodes of layer `l`
-    /// (`Mark::SpaceBelow`) as spacing, or the nodes of layer `l` on one side of a pad.
-    fn mark_overlap(
-        &mut self,
-        l: usize,
-        horizontal: bool,
-        rel: Rect,
-        target: Rect,
-        owner: u32,
-        which: Mark,
-    ) {
-        let g = &self.grids[l];
-        let (x0, x1) = (target.lo.x - rel.hi.x, target.hi.x - rel.lo.x);
-        let (y0, y1) = (target.lo.y - rel.hi.y, target.hi.y - rel.lo.y);
-        let (a0, a1, b0, b1) = if horizontal {
-            (y0, y1, x0, x1)
-        } else {
-            (x0, x1, y0, y1)
-        };
-        let i0 = g.lines.partition_point(|&t| t <= a0);
-        let i1 = g.lines.partition_point(|&t| t < a1);
-        let c0 = g.coords.partition_point(|&v| v <= b0);
-        let c1 = g.coords.partition_point(|&v| v < b1);
-        for i in i0..i1 {
-            for c in c0..c1 {
-                let site = if which == Mark::SpaceBelow {
-                    let (dl, dc) = (g.dn_line[c], g.dn_coord[i]);
-                    if dl == NONE || dc == NONE {
-                        continue;
-                    }
-                    self.grids[l - 1].node(dl, dc) as usize
-                } else {
-                    g.base as usize + i * g.coords.len() + c
-                };
-                let s = match which {
-                    Mark::Space | Mark::SpaceBelow => slot(VIA_SPACE, site),
-                    Mark::End(kind, hi) => slot(END, site * 6 + kind * 2 + usize::from(hi)),
-                };
-                self.marks.put(s, owner);
             }
         }
     }
@@ -1532,7 +1171,6 @@ impl WindowGraph {
         let i1 = g.lines.partition_point(|&t| t < a1);
         let c0 = g.coords.partition_point(|&v| v <= b0);
         let c1 = g.coords.partition_point(|&v| v < b1);
-        let table = kit.tech.cut_table_reach(lib) > 0;
         for i in i0..i1 {
             let row = g.base as usize + i * nc;
             for c in c0..c1 {
@@ -1541,168 +1179,8 @@ impl WindowGraph {
                 if t >= sa0 && t <= sa1 && v >= sb0 && v <= sb1 {
                     self.marks.put(slot(VIA_SHORT, row + c), owner);
                 }
-                if table {
-                    // Two cuts of one net apart that break the table: the price of a forbidden
-                    // via to via length, whichever runs or pieces the cuts belong to.
-                    let at = Point {
-                        x: if info.horizontal { v } else { t },
-                        y: if info.horizontal { t } else { v },
-                    };
-                    let cut = Rect {
-                        lo: Point {
-                            x: p.cut.lo.x + at.x,
-                            y: p.cut.lo.y + at.y,
-                        },
-                        hi: Point {
-                            x: p.cut.hi.x + at.x,
-                            y: p.cut.hi.y + at.y,
-                        },
-                    };
-                    if kit.tech.cut_pair_violates(lib, cut, rect) {
-                        self.marks.put(slot(VIA_CUT, row + c), owner);
-                    }
-                }
             }
         }
-    }
-}
-
-/// The regions of layer `lib` beyond the ends and corners of `rect` where metal of another owner
-/// breaks an end-of-line rule (classic and `LEF58_SPACING`: `space` ahead, `within` beside),
-/// an end-of-line keep-out (`backward`, `side`, `forward`) or a convex corner spacing (a square
-/// of the spacing of the row of the width of `rect` at each corner). An edge is an end when it
-/// is shorter than the rule's end-of-line width.
-pub(super) fn end_regions(tech: &Tech, lib: usize, rect: Rect, bodies: bool, out: &mut Vec<Rect>) {
-    let mut sided = Vec::new();
-    end_regions_sided(tech, lib, rect, true, bodies, None, &mut sided);
-    out.extend(sided.into_iter().map(|x| x.0));
-}
-
-/// The side of a metal shape an end region is on, along the wires of its layer: the low
-/// coordinate, the high one, or across the wires (a region of a short edge beside the wires).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Side {
-    Lo,
-    Hi,
-    Across,
-}
-
-/// An end rule: the edge length under which an edge is an end, the (ahead, beside) of the two
-/// directions and the backward reach.
-type EndRule = (i64, [(i32, i32); 2], i32);
-
-/// [`end_regions`] with the side of each region, for a layer whose wires run `horizontal`.
-/// `facing` is the shape the region is for, when known: the spacing between two line ends
-/// (`ENDTOEND`) applies when its edge facing `rect` is an end too (shorter than the rule's end
-/// width), the rule's own spacing and `WITHIN` when it is not.
-pub(super) fn end_regions_sided(
-    tech: &Tech,
-    lib: usize,
-    rect: Rect,
-    horizontal: bool,
-    bodies: bool,
-    facing: Option<Rect>,
-    out: &mut Vec<(Rect, Side)>,
-) {
-    let r = |x0: i32, y0: i32, x1: i32, y1: i32| Rect {
-        lo: Point { x: x0, y: y0 },
-        hi: Point { x: x1, y: y1 },
-    };
-    let (w, h) = (rect.width(), rect.height());
-    // (edge length, ahead, behind, beside) per end rule, per direction: along the wires (the
-    // left and right ends of a horizontal layer) and across them.
-    let mut ends: Vec<EndRule> = Vec::new();
-    for e in tech.eol(lib).iter().chain(tech.lef58_eol(lib)) {
-        // A pad or a wire end (not the body of a wire passing) faces an end at the `ENDTOEND`
-        // spacing, and the parallel-edge spacing (`ENDPRLSPACING`) is the box of every edge.
-        let mut space = e.space;
-        if let Some((s, _)) = e.end_prl {
-            space = space.max(s);
-        }
-        let mut dirs = [(space, e.within); 2];
-        if !bodies && let Some(t) = e.end_to_end {
-            for (k, d) in dirs.iter_mut().enumerate() {
-                // The length of the facing edge of the other shape: its extent across the
-                // direction of the region.
-                let facing_len = facing.map(|f| {
-                    let (fw, fh) = (f.width(), f.height());
-                    if k == 0 { fh } else { fw }
-                });
-                if facing_len.is_none_or(|n| n < i64::from(e.width)) {
-                    d.0 = d.0.max(t.space);
-                    d.1 = d.1.max(t.extension.map_or(0, |x| x * 2));
-                }
-            }
-        }
-        ends.push((
-            i64::from(e.width),
-            [(dirs[0].0, dirs[0].1), (dirs[1].0, dirs[1].1)],
-            0,
-        ));
-    }
-    for k in tech.eol_keepout(lib) {
-        if bodies && k.corner_only {
-            continue;
-        }
-        let d = (k.forward, k.side);
-        ends.push((i64::from(k.eol_width), [d, d], k.backward));
-    }
-    // Along the wires the low and high ends are the sides; the rest lie across them.
-    let (left, right, bottom, top) = if horizontal {
-        (Side::Lo, Side::Hi, Side::Across, Side::Across)
-    } else {
-        (Side::Across, Side::Across, Side::Lo, Side::Hi)
-    };
-    for (edge, [(ax, bx), (ay, by)], behind) in ends {
-        let (lo, hi) = (rect.lo, rect.hi);
-        // Ends at the left and right: edges of length `h`.
-        if h < edge {
-            let (ahead, beside) = (ax, bx);
-            out.push((
-                r(hi.x - behind, lo.y - beside, hi.x + ahead, hi.y + beside),
-                right,
-            ));
-            out.push((
-                r(lo.x - ahead, lo.y - beside, lo.x + behind, hi.y + beside),
-                left,
-            ));
-        }
-        // Ends at the bottom and top: edges of length `w`.
-        if w < edge {
-            let (ahead, beside) = (ay, by);
-            out.push((
-                r(lo.x - beside, hi.y - behind, hi.x + beside, hi.y + ahead),
-                top,
-            ));
-            out.push((
-                r(lo.x - beside, lo.y - ahead, hi.x + beside, lo.y + behind),
-                bottom,
-            ));
-        }
-    }
-    let width = w.min(h);
-    for c in tech.corner_spacing(lib).iter().filter(|_| !bodies) {
-        if !matches!(c.corner, sc_db::library::CornerKind::Convex { .. }) {
-            continue;
-        }
-        let Some(row) = c.rows.iter().rev().find(|x| i64::from(x.width) <= width) else {
-            continue;
-        };
-        let s = row.spacing;
-        let (lo, hi) = (rect.lo, rect.hi);
-        let side = |x_hi: bool, y_hi: bool| {
-            if horizontal {
-                if x_hi { Side::Hi } else { Side::Lo }
-            } else if y_hi {
-                Side::Hi
-            } else {
-                Side::Lo
-            }
-        };
-        out.push((r(hi.x, hi.y, hi.x + s, hi.y + s), side(true, true)));
-        out.push((r(lo.x - s, hi.y, lo.x, hi.y + s), side(false, true)));
-        out.push((r(lo.x - s, lo.y - s, lo.x, lo.y), side(false, false)));
-        out.push((r(hi.x, lo.y - s, hi.x + s, lo.y), side(true, false)));
     }
 }
 
@@ -1763,136 +1241,6 @@ fn mark_sites(
     }
 }
 
-/// How two shapes of one net on a layer face each other: the squared distance between them and
-/// the parallel run length (0 at a corner), or `None` when they overlap or abut and are one
-/// shape.
-pub(super) fn facing(a: Rect, b: Rect) -> Option<(i64, i64)> {
-    let ox = i64::from(a.hi.x.min(b.hi.x) - a.lo.x.max(b.lo.x));
-    let oy = i64::from(a.hi.y.min(b.hi.y) - a.lo.y.max(b.lo.y));
-    if ox >= 0 && oy >= 0 {
-        None
-    } else if ox >= 0 {
-        Some((oy * oy, ox))
-    } else if oy >= 0 {
-        Some((ox * ox, oy))
-    } else {
-        Some((ox * ox + oy * oy, 0))
-    }
-}
-
-/// The box between `a` and `b` where they face each other across a gap, or `None` at a corner or
-/// when they touch.
-pub(super) fn gap_strip(a: Rect, b: Rect) -> Option<Rect> {
-    let (ox, oy) = (
-        a.hi.x.min(b.hi.x) - a.lo.x.max(b.lo.x),
-        a.hi.y.min(b.hi.y) - a.lo.y.max(b.lo.y),
-    );
-    let r = |x0: i32, y0: i32, x1: i32, y1: i32| Rect {
-        lo: Point { x: x0, y: y0 },
-        hi: Point { x: x1, y: y1 },
-    };
-    if ox > 0 && oy < 0 {
-        Some(r(
-            a.lo.x.max(b.lo.x),
-            a.hi.y.min(b.hi.y),
-            a.hi.x.min(b.hi.x),
-            a.lo.y.max(b.lo.y),
-        ))
-    } else if oy > 0 && ox < 0 {
-        Some(r(
-            a.hi.x.min(b.hi.x),
-            a.lo.y.max(b.lo.y),
-            a.lo.x.max(b.lo.x),
-            a.hi.y.min(b.hi.y),
-        ))
-    } else {
-        None
-    }
-}
-
-/// True when shapes `a` and `b` of one net on layer `lib` are apart and closer than the spacing
-/// the layer asks of one owner at their widths and parallel run length.
-pub(super) fn gap_violates(tech: &Tech, lib: usize, a: Rect, b: Rect) -> bool {
-    let Some((d2, prl)) = facing(a, b) else {
-        return false;
-    };
-    let wa = a.width().min(a.height());
-    let wb = b.width().min(b.height());
-    let need = tech.spacing(lib, wa, wb, prl, false);
-    d2 < need * need
-}
-
-/// Marks as gap the via sites whose pad `pad` (about the site) faces `rect` of `owner` across a
-/// gap under the same-owner spacing of the layer: metal of one net that is closer than the
-/// spacing and does not touch is a spacing violation of its own polygon, so the search prices it
-/// as it prices another owner's metal. A pad that overlaps or abuts `rect` is one shape with it
-/// and is legal. The price is the conflict cost of Dr. CU (G. Chen et al., IEEE TCAD 2020,
-/// section IV-A) applied to the net's own shapes, which its spacing rule skips and the checks
-/// count.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one rule over a layer and its neighbour"
-)]
-fn mark_gap_sites(
-    g: &Grid,
-    horizontal: bool,
-    rect: Rect,
-    pad: Rect,
-    tech: &Tech,
-    lib: usize,
-    marks: &mut Marks,
-    owner: u32,
-    below: Option<&Grid>,
-) {
-    let reach = tech.max_spacing(lib);
-    if reach <= 0 {
-        return;
-    }
-    let (x0, x1) = (rect.lo.x - reach - pad.hi.x, rect.hi.x + reach - pad.lo.x);
-    let (y0, y1) = (rect.lo.y - reach - pad.hi.y, rect.hi.y + reach - pad.lo.y);
-    let (a0, a1, b0, b1) = if horizontal {
-        (y0, y1, x0, x1)
-    } else {
-        (x0, x1, y0, y1)
-    };
-    let i0 = g.lines.partition_point(|&t| t <= a0);
-    let i1 = g.lines.partition_point(|&t| t < a1);
-    let c0 = g.coords.partition_point(|&v| v <= b0);
-    let c1 = g.coords.partition_point(|&v| v < b1);
-    let nc = g.coords.len();
-    for i in i0..i1 {
-        for c in c0..c1 {
-            let (x, y) = if horizontal {
-                (g.coords[c], g.lines[i])
-            } else {
-                (g.lines[i], g.coords[c])
-            };
-            let at = Rect {
-                lo: Point {
-                    x: x + pad.lo.x,
-                    y: y + pad.lo.y,
-                },
-                hi: Point {
-                    x: x + pad.hi.x,
-                    y: y + pad.hi.y,
-                },
-            };
-            if !gap_violates(tech, lib, at, rect) {
-                continue;
-            }
-            let site = match below {
-                None => Some(g.base as usize + i * nc + c),
-                Some(d) => {
-                    let (dl, dc) = (g.dn_line[c], g.dn_coord[i]);
-                    (dl != NONE && dc != NONE).then(|| d.node(dl, dc) as usize)
-                }
-            };
-            let Some(site) = site else { continue };
-            marks.put(slot(VIA_GAP, site), owner);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use sc_core::geom::{Point, Rect};
@@ -1900,8 +1248,7 @@ mod tests {
     use sc_drc::Tech;
 
     use super::{
-        Div, EMPTY, END_UP, FIXED, HELD, Kit, LayerInfo, LayerUse, MANY, PairVia, Side,
-        WindowGraph, add, end_regions, end_regions_sided,
+        Div, EMPTY, FIXED, HELD, Kit, LayerInfo, LayerUse, MANY, PairVia, WindowGraph, add,
     };
 
     #[test]
@@ -1970,21 +1317,6 @@ mod tests {
         }
     }
 
-    /// `m1` horizontal and `m2` vertical, width 100, with an end-of-line rule on `m1`: space
-    /// 300 ahead of an edge shorter than 150, 50 beside.
-    fn tech() -> Tech {
-        let (layers, mut rules) = tech_layers();
-        rules[0].spacing.push(Spacing {
-            min: 300,
-            rule: SpacingRule::EndOfLine {
-                width: 150,
-                within: 50,
-                parallel: None,
-            },
-        });
-        Tech::new(&layers, &rules, 1000, 1).0
-    }
-
     /// The layers of the tests and their empty rules.
     fn tech_layers() -> (Vec<Layer>, Vec<LayerRules>) {
         let l = |name: &str, kind, direction| Layer {
@@ -2004,158 +1336,6 @@ mod tests {
             l("m2", LayerKind::Routing, Some(Direction::Vertical)),
         ];
         (layers, vec![LayerRules::default(); 3])
-    }
-
-    #[test]
-    fn an_end_of_line_region_lies_ahead_of_a_short_edge_only() {
-        let t = tech();
-        let mut out = Vec::new();
-        // A horizontal wire of width 100 from x = 100 to 700: its left and right edges are ends.
-        end_regions(&t, 0, rect(100, 450, 700, 550), false, &mut out);
-        assert_eq!(out, [rect(700, 400, 1000, 600), rect(-200, 400, 100, 600)]);
-        // A wide shape has no end.
-        out.clear();
-        end_regions(&t, 0, rect(100, 300, 700, 700), false, &mut out);
-        assert_eq!(out, []);
-    }
-
-    #[test]
-    fn a_step_ahead_of_another_owners_line_end_is_marked_only_with_ends() {
-        let t = tech();
-        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
-        let info = |lib, horizontal| LayerInfo {
-            lib,
-            horizontal,
-            width: 100,
-            tracks: tracks.clone(),
-            need: 0,
-            along_pitch: 200,
-            layer_pitch: 200,
-            wrong_way: false,
-        };
-        let xs: Vec<i32> = vec![0, 2000];
-        let pad = rect(-50, -50, 50, 50);
-        let marked = |ends: bool| {
-            let kit = Kit {
-                layers: vec![info(0, true), info(2, false)],
-                pairs: vec![PairVia {
-                    via: 0,
-                    cut_lib: 1,
-                    bottom: pad,
-                    cut: rect(-30, -30, 30, 30),
-                    top: pad,
-                }],
-                xs: &xs,
-                ys: &xs,
-                pitch: 200,
-                tech: &t,
-                ends,
-                hops: true,
-                extent: 0,
-            };
-            let uses: Vec<LayerUse> = (0..2)
-                .map(|_| LayerUse {
-                    forced: Vec::new(),
-                    coords: Vec::new(),
-                })
-                .collect();
-            let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
-            // Another owner's line end on track y = 500 at x = 700; the step 900..1100 on the
-            // track y = 700 is beside the region, the step 700..900 on y = 500 is in it.
-            g.mark_metal(&kit, 0, rect(100, 450, 700, 550), 5);
-            let gr = &g.grids[0];
-            let step = |y: i32, x: i32| {
-                let i = gr.lines.binary_search(&y).unwrap() as u32;
-                let c = gr.coords.binary_search(&x).unwrap() as u32;
-                g.marks.wire_space[gr.node(i, c) as usize]
-            };
-            // The site of a via at (900, 500): its pad (850..950) lies in the region.
-            let i = gr.lines.binary_search(&500).unwrap() as u32;
-            let c = gr.coords.binary_search(&900).unwrap() as u32;
-            let site = g.marks.via_space[gr.node(i, c) as usize];
-            (step(500, 900), step(700, 900), site)
-        };
-        assert_eq!(marked(true), (5, EMPTY, 5));
-        assert_eq!(marked(false).0, EMPTY);
-        assert_eq!(marked(false).2, EMPTY);
-    }
-
-    #[test]
-    fn a_via_site_facing_a_pad_of_its_own_net_across_a_gap_under_the_spacing_is_marked() {
-        // Plain spacing 100 on `m1` and `m2`; pads 140 wide on tracks 200 apart.
-        let l = |name: &str, kind, direction| Layer {
-            name: name.to_owned(),
-            kind,
-            direction,
-            pitch: Point { x: 200, y: 200 },
-            offset: Point { x: 0, y: 0 },
-            width: 100,
-            r_kohm_per_um: None,
-            c_ff_per_um: None,
-            via_r_kohm: None,
-        };
-        let layers = vec![
-            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
-            l("v1", LayerKind::Cut, None),
-            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
-        ];
-        let mut rules = vec![LayerRules::default(); 3];
-        for r in [0, 2] {
-            rules[r].spacing.push(Spacing {
-                min: 100,
-                rule: SpacingRule::Plain,
-            });
-        }
-        let t = Tech::new(&layers, &rules, 1000, 1).0;
-        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
-        let info = |lib, horizontal| LayerInfo {
-            lib,
-            horizontal,
-            width: 100,
-            tracks: tracks.clone(),
-            need: 0,
-            along_pitch: 200,
-            layer_pitch: 200,
-            wrong_way: false,
-        };
-        let xs: Vec<i32> = vec![0, 2000];
-        let pad = rect(-70, -70, 70, 70);
-        let kit = Kit {
-            layers: vec![info(0, true), info(2, false)],
-            pairs: vec![PairVia {
-                via: 0,
-                cut_lib: 1,
-                bottom: pad,
-                cut: rect(-30, -30, 30, 30),
-                top: pad,
-            }],
-            xs: &xs,
-            ys: &xs,
-            pitch: 200,
-            tech: &t,
-            ends: false,
-            hops: false,
-            extent: 0,
-        };
-        let uses: Vec<LayerUse> = (0..2)
-            .map(|_| LayerUse {
-                forced: Vec::new(),
-                coords: Vec::new(),
-            })
-            .collect();
-        let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
-        // The pad of a via of net 5 at (700, 500).
-        g.mark_metal(&kit, 0, rect(630, 430, 770, 570), 5);
-        let gr = &g.grids[0];
-        let gap = |x: i32, y: i32| {
-            let i = gr.lines.binary_search(&y).unwrap() as u32;
-            let c = gr.coords.binary_search(&x).unwrap() as u32;
-            g.marks.via_gap[gr.node(i, c) as usize]
-        };
-        // One track up: a gap of 60. Two tracks up: 260. On top of it: one shape.
-        assert_eq!(gap(700, 700), 5);
-        assert_eq!(gap(700, 900), EMPTY);
-        assert_eq!(gap(700, 500), EMPTY);
     }
 
     /// A graph of `m1` (horizontal, wrong-way steps on) over `m2` with plain spacing 100 on both
@@ -2205,8 +1385,6 @@ mod tests {
             ys: &xs,
             pitch: 200,
             tech: &t,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
@@ -2253,8 +1431,6 @@ mod tests {
             ys: &xs,
             pitch: 200,
             tech: &t,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         // A point at (350, 550) on `m1` (horizontal): its row 550 on `m1` and its column 350 on `m2`.
@@ -2394,191 +1570,5 @@ mod tests {
             g.mark_metal(kit, 0, rect(650, 849, 750, 900), 5);
             assert_eq!(ww_mark(&g, |m| &m.space, 500, 700), 5);
         });
-    }
-
-    #[test]
-    fn a_wrong_way_step_beside_metal_of_its_own_net_under_the_spacing_is_a_gap() {
-        // The same-owner spacing is 100 too: metal 60 from the step and apart from it is a gap,
-        // metal that touches it is one shape, metal 100 away is clear.
-        with_wrong_way(&[], |kit, mut g| {
-            g.mark_metal(kit, 0, rect(810, 560, 900, 640), 5);
-            assert_eq!(ww_mark(&g, |m| &m.gap, 500, 700), 5);
-        });
-        with_wrong_way(&[], |kit, mut g| {
-            g.mark_metal(kit, 0, rect(750, 560, 900, 640), 5);
-            assert_eq!(ww_mark(&g, |m| &m.gap, 500, 700), super::EMPTY);
-        });
-        with_wrong_way(&[], |kit, mut g| {
-            g.mark_metal(kit, 0, rect(850, 560, 900, 640), 5);
-            assert_eq!(ww_mark(&g, |m| &m.gap, 500, 700), super::EMPTY);
-        });
-    }
-
-    /// `m1` horizontal and `m2` vertical, width 100, with a `LEF58` end-of-line rule on `m1`:
-    /// 100 ahead of an edge under 150, 50 beside, 300 between two ends.
-    fn tech_end_to_end() -> Tech {
-        let (layers, mut rules) = tech_layers();
-        rules[0].eol_spacing.push(sc_db::library::EolSpacing {
-            space: 100,
-            eol_width: 150,
-            exact_width: false,
-            wrong_dir_space: None,
-            opposite_width: None,
-            within: 50,
-            wrong_dir_within: None,
-            same_mask: false,
-            end_prl: None,
-            end_to_end: Some(sc_db::library::EolEndToEnd {
-                space: 300,
-                cut_space: None,
-                extension: None,
-                other_end_width: None,
-            }),
-            length: None,
-            parallel_edge: None,
-            enclose_cut: None,
-        });
-        Tech::new(&layers, &rules, 1000, 1).0
-    }
-
-    #[test]
-    fn the_end_regions_of_a_pad_carry_their_side_and_the_end_to_end_spacing() {
-        let t = tech_end_to_end();
-        let pad = rect(-50, -50, 50, 50);
-        let mut out = Vec::new();
-        end_regions_sided(&t, 0, pad, true, false, None, &mut out);
-        // On a horizontal layer the left and right ends are the sides; the ends across lie
-        // across the wires. Ahead is the spacing between two ends (300).
-        assert_eq!(
-            out,
-            [
-                (rect(50, -100, 350, 100), Side::Hi),
-                (rect(-350, -100, -50, 100), Side::Lo),
-                (rect(-100, 50, 100, 350), Side::Across),
-                (rect(-100, -350, 100, -50), Side::Across),
-            ]
-        );
-        // The body of a wire passing is not an end: the spacing ahead is the plain one (100).
-        out.clear();
-        end_regions_sided(&t, 0, pad, true, true, None, &mut out);
-        assert_eq!(out[0], (rect(50, -100, 150, 100), Side::Hi));
-        // On a vertical layer the bottom and top are the sides.
-        out.clear();
-        end_regions_sided(&t, 0, pad, false, false, None, &mut out);
-        assert_eq!(out[2], (rect(-100, 50, 100, 350), Side::Hi));
-        assert_eq!(out[3], (rect(-100, -350, 100, -50), Side::Lo));
-    }
-
-    #[test]
-    fn a_pad_is_marked_on_the_side_that_faces_another_owners_end_only() {
-        let t = tech_end_to_end();
-        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
-        let info = |lib, horizontal| LayerInfo {
-            lib,
-            horizontal,
-            width: 100,
-            tracks: tracks.clone(),
-            need: 0,
-            along_pitch: 200,
-            layer_pitch: 200,
-            wrong_way: false,
-        };
-        let xs: Vec<i32> = vec![0, 2000];
-        let pad = rect(-50, -50, 50, 50);
-        let kit = Kit {
-            layers: vec![info(0, true), info(2, false)],
-            pairs: vec![PairVia {
-                via: 0,
-                cut_lib: 1,
-                bottom: pad,
-                cut: rect(-30, -30, 30, 30),
-                top: pad,
-            }],
-            xs: &xs,
-            ys: &xs,
-            pitch: 200,
-            tech: &t,
-            ends: true,
-            hops: false,
-            extent: 0,
-        };
-        let uses: Vec<LayerUse> = (0..2)
-            .map(|_| LayerUse {
-                forced: Vec::new(),
-                coords: Vec::new(),
-            })
-            .collect();
-        // The sides of the pad at (700, 500) for a wire of owner 5 on the track y = 500.
-        let sides = |wire: Rect| {
-            let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
-            g.mark_metal(&kit, 0, wire, 5);
-            let gr = &g.grids[0];
-            let i = gr.lines.binary_search(&500).unwrap() as u32;
-            let c = gr.coords.binary_search(&700).unwrap() as u32;
-            let n = gr.node(i, c) as usize;
-            (
-                g.marks.end_at(n, END_UP, false),
-                g.marks.end_at(n, END_UP, true),
-            )
-        };
-        // The wire starts 250 beyond the pad's right edge: inside the 300 between two ends.
-        assert_eq!(sides(rect(1000, 450, 1600, 550)), (EMPTY, 5));
-        // The wire ends 250 before the pad's left edge.
-        assert_eq!(sides(rect(100, 450, 400, 550)), (5, EMPTY));
-        // Beyond the 300 between two ends there is no mark.
-        assert_eq!(sides(rect(1200, 450, 1600, 550)), (EMPTY, EMPTY));
-    }
-
-    /// A rule with 100 spacing, `ENDTOEND` 300 and a parallel-edge spacing of 250 for ends
-    /// under 150.
-    fn tech_end_prl() -> Tech {
-        let (layers, mut rules) = tech_layers();
-        rules[0].eol_spacing.push(sc_db::library::EolSpacing {
-            space: 100,
-            eol_width: 150,
-            exact_width: false,
-            wrong_dir_space: None,
-            opposite_width: None,
-            within: 50,
-            wrong_dir_within: None,
-            same_mask: false,
-            end_prl: Some((250, 60)),
-            end_to_end: Some(sc_db::library::EolEndToEnd {
-                space: 300,
-                cut_space: None,
-                extension: None,
-                other_end_width: None,
-            }),
-            length: None,
-            parallel_edge: None,
-            enclose_cut: None,
-        });
-        Tech::new(&layers, &rules, 1000, 1).0
-    }
-
-    #[test]
-    fn the_parallel_edge_spacing_is_the_box_of_the_body_of_a_wire_too() {
-        let t = tech_end_prl();
-        let wire = rect(100, 450, 700, 550);
-        let mut out = Vec::new();
-        end_regions(&t, 0, wire, true, &mut out);
-        // The checker's box of an end takes the larger of the spacing and the parallel-edge
-        // spacing for every edge facing it: 250 ahead of the right end, not the plain 100.
-        assert_eq!(out[0], rect(700, 400, 950, 600));
-    }
-
-    #[test]
-    fn the_end_to_end_spacing_applies_to_a_facing_end_and_not_to_a_wide_edge() {
-        let t = tech_end_to_end();
-        let pad = rect(-50, -50, 50, 50);
-        let ahead = |facing: Rect| {
-            let mut out = Vec::new();
-            end_regions_sided(&t, 0, pad, true, false, Some(facing), &mut out);
-            out[0].0.hi.x
-        };
-        // A wire end 100 high faces the pad: end to end, 300 from the pad's right edge (50).
-        assert_eq!(ahead(rect(0, 0, 400, 100)), 350);
-        // A shape 300 high is no end: the plain spacing, 100.
-        assert_eq!(ahead(rect(0, 0, 400, 300)), 150);
     }
 }

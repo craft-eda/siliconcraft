@@ -553,8 +553,6 @@ mod tests {
             ys: xs,
             pitch: 200,
             tech: t,
-            ends: false,
-            hops: false,
             extent: 0,
         }
     }

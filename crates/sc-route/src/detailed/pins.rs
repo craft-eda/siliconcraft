@@ -25,9 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_core::geom::{Point, Rect};
 
-use super::graph::{
-    EMPTY, Kit, PIN_GAP, PIN_SHORT, PIN_SPACE, WindowGraph, gap_violates, is_block, is_fixed, slot,
-};
+use super::graph::{EMPTY, Kit, PIN_SHORT, PIN_SPACE, WindowGraph, is_block, is_fixed, slot};
 use super::window::via_pad;
 use super::{DetailedInput, Terminal};
 
@@ -55,9 +53,6 @@ pub(super) struct PinNode {
     pub bottom: Option<PinPad>,
     pub cut: Option<PinPad>,
     pub top: Option<PinPad>,
-    /// The pads as a run reads them (`Landing::Access`): on the layer it lands on, and on the
-    /// layer below when that is a layer of the range.
-    pub access: [Option<Rect>; 2],
 }
 
 /// The marks of one pin node, in the form of the marks of a via site.
@@ -65,14 +60,12 @@ pub(super) struct PinNode {
 pub(super) struct PinMark {
     pub short: u32,
     pub space: u32,
-    pub gap: u32,
 }
 
 impl PinMark {
     const EMPTY: PinMark = PinMark {
         short: EMPTY,
         space: EMPTY,
-        gap: EMPTY,
     };
 }
 
@@ -203,11 +196,6 @@ impl WindowGraph {
             .find(|x| x.lib == v.bottom);
         let bottom_on = below.is_none_or(|b| on_track(&b.tracks, across(b.horizontal)));
         let pad = |lib: u16| via_pad(input, via, lib, t.at).map(|rect| PinPad { lib, rect });
-        let below_pad = l
-            .checked_sub(1)
-            .filter(|&b| kit.layers[b].lib == v.bottom)
-            .and_then(|_| pad(v.bottom))
-            .map(|p| p.rect);
         let k = self.pins.nodes.len() as u32;
         self.pins.nodes.push(PinNode {
             at: t.at,
@@ -219,7 +207,6 @@ impl WindowGraph {
             bottom: pad(v.bottom),
             cut: pad(v.cut),
             top: pad(v.top),
-            access: [pad(v.top).map(|p| p.rect), below_pad],
         });
         if self.pins.bits.is_empty() {
             self.pins.bits = vec![0; self.n_nodes as usize / 64 + 1];
@@ -251,17 +238,10 @@ impl WindowGraph {
         self.n_states as usize + self.pins.nodes.len()
     }
 
-    /// A pin node of net `id` at `at` under the grid node of layer `layer` there, with the pads a
-    /// run reads, for the tests of the search.
+    /// A pin node of net `id` at `at` under the grid node of layer `layer` there, for the tests of
+    /// the search.
     #[cfg(test)]
-    pub fn push_test_pin(
-        &mut self,
-        kit: &Kit<'_>,
-        id: u32,
-        layer: u8,
-        at: Point,
-        access: [Option<Rect>; 2],
-    ) -> u32 {
+    pub fn push_test_pin(&mut self, kit: &Kit<'_>, id: u32, layer: u8, at: Point) -> u32 {
         let node = self.grid_node(kit, usize::from(layer), at).unwrap();
         let k = self.pins.nodes.len() as u32;
         self.pins.nodes.push(PinNode {
@@ -274,7 +254,6 @@ impl WindowGraph {
             bottom: None,
             cut: None,
             top: None,
-            access,
         });
         self.pins.index(k);
         if self.pins.bits.is_empty() {
@@ -352,9 +331,6 @@ impl WindowGraph {
                     && p.lo.y <= rect.hi.y
                 {
                     self.marks.put(slot(PIN_SHORT, k), owner);
-                }
-                if !cut && gap_violates(kit.tech, usize::from(lib), p, rect) {
-                    self.marks.put(slot(PIN_GAP, k), owner);
                 }
             }
         }

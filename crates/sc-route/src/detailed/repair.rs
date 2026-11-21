@@ -1342,7 +1342,7 @@ fn tracks_in(kit: &Kit<'_>, rect: Rect) -> Vec<Option<u32>> {
 }
 
 /// The prices of the searches of a clip of `row`. The first-pass prices stay for what the table
-/// has no column for (a via, the minimum area, the same-net gap, the wrong-way factor); the price
+/// has no column for (a via, the wrong-way factor); the price
 /// of a conflict with the metal of a net is the row's cost, whatever the rule (`ggDRCCost_` of
 /// the reference: one cost for a short and a spacing), and the factor of a conflict with a shape
 /// that is no net is the ratio of the two costs of the row (`ggFixedShapeCost_`).
@@ -1350,7 +1350,6 @@ pub(super) fn prices_of(o: &DetailedOptions, row: &Row) -> Prices {
     let mut p = Prices::of(o);
     p.short = u64::from(row.drc_cost) * UNIT;
     p.space = p.short;
-    p.hop = Prices::hop_of(p.space);
     p.fixed = u64::from(row.fixed_cost) * FIXED_ONE / u64::from(row.drc_cost.max(1));
     // The cost form of the reference: a step costs its length times one plus the costs of the
     // flags it meets, and a via the length of four pitches (`VIACOST`).
@@ -4972,8 +4971,6 @@ mod tests {
             ys: &xs,
             pitch: 200,
             tech: &tech,
-            ends: false,
-            hops: true,
             extent: 0,
         };
         f(&kit)
@@ -5725,18 +5722,6 @@ mod tests {
         });
     }
 
-    /// Options with every price 1.
-    pub(super) fn base_options() -> DetailedOptions {
-        DetailedOptions {
-            outside_guide: 0,
-            wrong_way_factor: 0,
-            access_points: true,
-            access_cost: 0,
-            repair_access: false,
-            iterations: 7,
-        }
-    }
-
     #[test]
     fn the_prices_of_a_row_are_its_costs_and_the_ratio_of_its_fixed_cost() {
         use super::super::strategy::TABLE;
@@ -5748,7 +5733,7 @@ mod tests {
         // multiples of its flags: 8 for the metal of a net, 16 for a shape that is no net, 32 for
         // a marker; a via is four pitches long.
         let p = prices_of(&o, &TABLE[3]);
-        assert_eq!((p.short, p.space, p.hop), (128, 128, 256));
+        assert_eq!((p.short, p.space), (128, 128));
         assert_eq!(p.fixed, 2 * FIXED_ONE);
         assert_eq!(
             (p.per_length, p.drc, p.fixed_mult, p.marker),
@@ -5772,11 +5757,7 @@ mod tests {
         assert_eq!(prices_of(&off, &TABLE[64]).off_track, 3);
         assert_eq!(Prices::of(&off).across, 12);
         assert_eq!(Prices::of(&off).off_track, 13);
-        // The prices the table has no column for stay those of the first pass.
-        assert_eq!(
-            (p.gap, p.min_area),
-            (Prices::of(&o).gap, Prices::of(&o).min_area)
-        ); // The guides cost a wire outside them in the first three rows only (`followGuide`).
+        // The guides cost a wire outside them in the first three rows only (`followGuide`).
         let guided = DetailedOptions {
             outside_guide: 4,
             ..o
@@ -5794,6 +5775,18 @@ mod tests {
         }
         for k in [3, 17, 64] {
             assert_eq!(prices_of(&guided, &TABLE[k]).off_guide_via, 0, "row {k}");
+        }
+    }
+
+    /// Options with every price 1.
+    pub(super) fn base_options() -> DetailedOptions {
+        DetailedOptions {
+            outside_guide: 0,
+            wrong_way_factor: 0,
+            access_points: true,
+            access_cost: 0,
+            repair_access: false,
+            iterations: 7,
         }
     }
 
@@ -6204,10 +6197,7 @@ mod tests {
                         via: 0,
                         short: 0,
                         space: 0,
-                        gap: 0,
                         fixed: 1,
-                        hop: 0,
-                        min_area: 0,
                         outside: 0,
                         across: 0,
                         off_track: 1,
@@ -6227,7 +6217,6 @@ mod tests {
                     m.wire_space.clone(),
                     m.via_short.clone(),
                     m.via_space.clone(),
-                    m.via_gap.clone(),
                 )
             })
         };
@@ -6292,10 +6281,7 @@ mod tests {
                     via: 0,
                     short: 0,
                     space: 0,
-                    gap: 0,
                     fixed: 1,
-                    hop: 0,
-                    min_area: 0,
                     outside: 0,
                     across: 0,
                     off_track: 1,
@@ -7077,8 +7063,6 @@ mod queue_tests {
             ys: &ys,
             pitch: 200,
             tech: &tech,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         let nets: Vec<DetailedNet> = specs.iter().map(|s| net(s.net, s.terms.clone())).collect();
@@ -7144,9 +7128,6 @@ mod queue_tests {
                 fixed: fixed_factor * FIXED_ONE,
                 // A cheap short makes every conflict cheap.
                 space: 256.min(short),
-                gap: 256.min(short),
-                hop: 512.min(2 * short),
-                min_area: 128,
                 outside: 1,
                 across: 0,
                 off_track: 1,
@@ -7449,8 +7430,6 @@ mod queue_tests {
             ys: &xs,
             pitch: 200,
             tech: &tech,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         let shape = |net, x0, y0, x1, y1| Shape {
@@ -7682,8 +7661,6 @@ mod queue_tests {
             ys: &ys,
             pitch: 200,
             tech: &tech,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         let on = |net, r| Shape {
@@ -7817,8 +7794,6 @@ mod queue_tests {
             ys: &ys,
             pitch: 200,
             tech: &tech,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         let on = |net, r, class| Shape {
@@ -7921,8 +7896,6 @@ mod queue_tests {
             ys: &ys,
             pitch: 200,
             tech: &tech,
-            ends: false,
-            hops: false,
             extent: 0,
         };
         let on = |layer, net, r| Shape {
