@@ -1,0 +1,13 @@
+sc.word 1
+module "cg_sync" {
+  %0 = input "clk" : i1 loc "cg_sync.sv" 126..129
+  %1 = input "rst" : i1 loc "cg_sync.sv" 154..157
+  %2 = input "en" : i1 loc "cg_sync.sv" 182..184
+  %3 = input "d" : i4 loc "cg_sync.sv" 209..210
+  %4 = const 0x0 : i4 loc "cg_sync.sv" 291..295
+  %5 = or %1, %2 : i1 loc "cg_sync.sv" 277..321
+  %6 = mux %1, %4, %3 : i4 loc "cg_sync.sv" 277..321
+  %7 = mux %5, %6, %8 : i4 loc "cg_sync.sv" 242..327
+  %8 = reg "q[3:0]" %0, %7 : i4 loc "cg_sync.sv" 242..327
+  output "q" %8 loc "cg_sync.sv" 235..236
+}

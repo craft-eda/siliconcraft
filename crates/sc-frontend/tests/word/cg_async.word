@@ -1,0 +1,12 @@
+sc.word 1
+module "cg_async" {
+  %0 = input "clk" : i1 loc "cg_async.sv" 132..135
+  %1 = input "rst_n" : i1 loc "cg_async.sv" 160..165
+  %2 = input "en" : i1 loc "cg_async.sv" 190..192
+  %3 = input "d" : i4 loc "cg_async.sv" 217..218
+  %4 = const 0x0 : i4 loc "cg_async.sv" 319..323
+  %5 = not %1 : i1 loc "cg_async.sv" 250..355
+  %6 = mux %2, %3, %7 : i4 loc "cg_async.sv" 250..355
+  %7 = reg "q[3:0]" %0, %6 rst async %5, %4 : i4 loc "cg_async.sv" 250..355
+  output "q" %7 loc "cg_async.sv" 243..244
+}

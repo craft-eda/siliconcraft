@@ -426,3 +426,82 @@ fn a_relation_the_reproof_leaves_open_is_syn1212_on_the_step() {
         open[0]
     );
 }
+
+/// The flow `synth.lower`, `synth.clock_gate`, `synth.map`, `synth.check` on a recorded design,
+/// with gating on and the least gate width `min_width`: the output of the gate step, of the map
+/// and of the check.
+fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {
+    let reg = registry();
+    let r = rig();
+    let mut c = flow_with(
+        &reg,
+        &r,
+        top,
+        &[],
+        &[
+            ("synth.clock_gate.enable", KnobValue::Bool(true)),
+            ("synth.clock_gate.min_width", KnobValue::Int(min_width)),
+            ("hier.mode", KnobValue::Str("keep".into())),
+        ],
+        None,
+    );
+    call_any(&reg, &mut c, "synth.lower", json!({})).unwrap();
+    let gated = call_any(&reg, &mut c, "synth.clock_gate", json!({})).unwrap();
+    let mapped = call_any(&reg, &mut c, "synth.map", json!({})).unwrap();
+    let checked = call_any(&reg, &mut c, "synth.check", json!({})).unwrap();
+    (gated, mapped, checked)
+}
+
+fn assert_gate_cells(mapped: &Value, gates: u64) {
+    let cells = mapped["by_cell"].as_object().unwrap();
+    let n: u64 = cells
+        .iter()
+        .filter(|(k, _)| k.contains("lclkp"))
+        .map(|(_, v)| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(n, gates, "{cells:?}");
+}
+
+fn assert_proved(checked: &Value, gated_registers: u64) {
+    assert_eq!(checked["gated_registers"], gated_registers, "{checked}");
+    assert_eq!(checked["outputs_unproved"], 0, "{checked}");
+    assert_eq!(checked["outputs_different"], 0, "{checked}");
+    assert_eq!(checked["outputs_proved"], checked["outputs"], "{checked}");
+}
+
+/// Four flops with an enable and an asynchronous reset share one gate; the check reads it as the
+/// enable of the four flops and proves the netlist.
+#[test]
+fn check_proves_four_gated_registers_with_an_async_reset() {
+    let (gated, mapped, checked) = gated_flow("cg_async", 1);
+    assert_eq!(gated["gates"], 1, "{gated}");
+    assert_eq!(gated["gated_bits"], 4, "{gated}");
+    assert_gate_cells(&mapped, 1);
+    assert_eq!(checked["registers"], 4, "{checked}");
+    assert_proved(&checked, 4);
+}
+
+/// A synchronous reset wins over the enable: the gate opens for the reset too, and the check
+/// proves the netlist.
+#[test]
+fn check_proves_gated_registers_whose_sync_reset_wins_over_the_enable() {
+    let (gated, mapped, checked) = gated_flow("cg_sync", 1);
+    assert_eq!(gated["gates"], 1, "{gated}");
+    assert_eq!(gated["gated_bits"], 4, "{gated}");
+    assert_gate_cells(&mapped, 1);
+    assert_eq!(checked["registers"], 4, "{checked}");
+    assert_proved(&checked, 4);
+}
+
+/// A register below the least width joins the gate of the wider one whose enable it implies
+/// (S2): one gate, five gated registers, and the check proves the netlist.
+#[test]
+fn check_proves_a_register_that_joined_a_gate_by_implication() {
+    let (gated, mapped, checked) = gated_flow("cg_join", 3);
+    assert_eq!(gated["gates"], 1, "{gated}");
+    assert_eq!(gated["gated_bits"], 5, "{gated}");
+    assert_eq!(gated["classes"]["implied"], 1, "{gated}");
+    assert_gate_cells(&mapped, 1);
+    assert_eq!(checked["registers"], 5, "{checked}");
+    assert_proved(&checked, 5);
+}
