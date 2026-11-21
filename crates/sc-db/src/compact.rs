@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use sc_api::diag::ObjRef;
 use sc_core::id::{
-    BlockageId, BusId, GcellGridId, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId,
-    RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
+    BlockageId, BusId, DpRegionId, GcellGridId, GroupId, InstId, IoPinId, ModuleId, NetId, PinId,
+    PortId, RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
 };
 
 use crate::db::{Db, HighWater};
@@ -356,6 +356,27 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     compact_floorplan(old, &mut new, [&rm, &tm, &xm], &om)?;
     let [km, em, sm] = compact_physical(old, &mut new, &gm, &nm)?;
     let [vm, dm, cm] = compact_route(old, &mut new, &nm)?;
+    for i in 0..new.dp_regions.len() {
+        let Some(ports) = new.dp_regions.ports.get(i).clone() else {
+            continue;
+        };
+        let mapped: Option<Vec<_>> = ports
+            .iter()
+            .map(|(r, n, inv)| match n {
+                Some(n) => nm[n.index()].map(|m| (*r, Some(NetId::new(m)), *inv)),
+                None => Some((*r, None, *inv)),
+            })
+            .collect();
+        let Some(mapped) = mapped else {
+            return Err(DbError::HierInvariant(format!(
+                "the datapath region {} names a boundary net that is deleted",
+                DpRegionId::new(i)
+            )));
+        };
+        new.dp_regions
+            .ports
+            .set(i, Some(std::sync::Arc::from(mapped)));
+    }
     new.top = old.top.map(module).transpose()?;
     new.parasitics = crate::parasitics::remap(&old.parasitics, &nm, &pm);
     new.rebuild_pin_links();
@@ -791,6 +812,60 @@ mod tests {
             snap.resolve_module(snap.tag(ModuleId::new(5))),
             Err(DbError::OutOfRange(ObjRef::Module(ModuleId::new(5))))
         );
+    }
+
+    #[test]
+    fn compaction_remaps_the_boundary_nets_of_a_region() {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let dead = t.add_net("dead", top).unwrap();
+        let live = t.add_net("live", top).unwrap();
+        let rec = ArithRecord {
+            kind: ArithKind::Add,
+            width: 1,
+            parent: None,
+        };
+        let r = t.add_dp_region_with("a", rec);
+        let s = t.add_dp_region_with("b", rec);
+        t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
+        t.set_dp_ports(
+            r,
+            vec![
+                (Role::A(0), Some(live), false),
+                (Role::FuseB(0, 1), Some(live), true),
+            ],
+        )
+        .unwrap();
+        t.set_dp_ports(
+            s,
+            vec![
+                (Role::A(0), Some(dead), true),
+                (Role::B(0), Some(live), false),
+            ],
+        )
+        .unwrap();
+        t.set_dp_ports(s, Vec::new()).unwrap();
+        t.delete_nets(&[dead]).unwrap();
+        let _ = t.commit("ports");
+        let remap = db.compact().unwrap();
+        let d = db.snapshot().design;
+        let live2 = remap.nets[live.index()].unwrap();
+        assert_eq!(
+            d.dp_regions.ports(r),
+            &[
+                (Role::A(0), Some(live2), false),
+                (Role::FuseB(0, 1), Some(live2), true)
+            ][..]
+        );
+        assert_eq!(
+            d.dp_regions.addends(r),
+            &crate::dp_region::sample_fused()[..]
+        );
+        assert_eq!(d.dp_regions.ports(s).len(), 0);
+        assert_eq!(d.dp_regions.record(s), Some(&rec));
     }
 
     #[test]

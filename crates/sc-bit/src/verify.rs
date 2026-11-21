@@ -19,7 +19,7 @@ use sc_db::library::{
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
     BIT0111, BIT0112, BIT0113, BIT0115, BIT0116, BIT0117, BIT0118, BIT0119, BIT0120, BIT0121,
-    BIT0402, BIT0403, BIT0404, BIT0405,
+    BIT0123, BIT0124, BIT0402, BIT0403, BIT0404, BIT0405,
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
@@ -1411,6 +1411,7 @@ impl<'a> Verifier<'a> {
 
     fn regions(&mut self, table: &DpRegionTable) {
         let ir = self.ir;
+        self.arith_ports(table);
         let mut seen = RegionSeen::default();
         for n in 1..self.node_count() {
             if let Some(r) = *ir.nodes.dp_region.get(n) {
@@ -1436,6 +1437,32 @@ impl<'a> Verifier<'a> {
                     *ir.cells.module.get(c),
                     live,
                 );
+            }
+        }
+    }
+
+    /// The boundary literals of the arithmetic regions: the region is live, and every role
+    /// literal is on a node of the module of the entry (the constant too).
+    fn arith_ports(&mut self, table: &DpRegionTable) {
+        let ir = self.ir;
+        let nodes = ir.nodes.alive.len();
+        for (m, r, ports) in ir.arith_regions() {
+            if r.raw() >= table.len() || !table.is_alive(r) {
+                self.err(BIT0124, Obj::Region, r.raw(), || {
+                    format!("{r}: has boundary literals in module {m}, but is not a live region")
+                });
+                continue;
+            }
+            for (role, l) in ports {
+                let n = l.node().raw();
+                // A removed node is allowed: a pass that removes the signal of a role is followed
+                // by the command's check (`sc_synth::arith::lost_regions`).
+                let ok = n == 0 || (n < nodes && *ir.nodes.module.get(n) == m.raw());
+                if !ok {
+                    self.err(BIT0123, Obj::Region, r.raw(), || {
+                        format!("{r}: the literal of {role:?} is on node {n}, which is not a node of module {m}")
+                    });
+                }
             }
         }
     }

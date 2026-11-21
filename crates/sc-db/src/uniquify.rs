@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use sc_core::id::{InstId, ModuleId, NetId, PortId};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PortId};
 
 use crate::design::Design;
 use crate::error::DbError;
@@ -232,9 +232,21 @@ impl State {
             )?;
         }
         let mut copied = Vec::new();
+        // The datapath regions of the copy: one for each region the original's cells carry,
+        // with the record and the boundary nets of the original on the nets of the copy.
+        let mut regions: RegionCopies = HashMap::new();
         for &i in self.index.insts.get(&c).map_or(&[][..], Vec::as_slice) {
             let nm = txn.name(*d.insts.name.get(i.raw())).to_owned();
             let copy = txn.add_inst(&nm, new, *d.insts.master.get(i.raw()))?;
+            // A region with no record is a Word IR region: it stays shared, as it always did.
+            if let Some(r) = d.insts.dp_region_of(i) {
+                let r2 = if d.dp_regions.record(r).is_some() {
+                    copy_region(txn, d, &|n| net_map.get(&n).copied(), &mut regions, r)?
+                } else {
+                    r
+                };
+                txn.set_inst_dp_region(copy, Some(r2))?;
+            }
             txn.set_inst_origin(copy, d.insts.origin_of(i))?;
             let status = *d.insts.status.get(i.raw());
             if status != crate::tables::PlaceStatus::Unplaced {
@@ -256,6 +268,65 @@ impl State {
         self.index.insts.insert(new, copied);
         Ok(new)
     }
+}
+
+/// The regions of one copy: the copy made for each region of the original so far. `None` marks
+/// a region whose copy is being made, so a parent that loops is refused.
+pub(crate) type RegionCopies = HashMap<DpRegionId, Option<DpRegionId>>;
+
+/// The region of a copy for the region `r` of the original, made on first use: the same name and
+/// record (the parent is copied the same way) and the boundary nets mapped through `map_net`.
+///
+/// # Errors
+/// [`DbError::HierInvariant`] for a boundary net that `map_net` does not know (the region names
+/// a net outside the module it was copied with) and for a parent that loops.
+pub(crate) fn copy_region(
+    txn: &mut Txn,
+    d: &Design,
+    map_net: &dyn Fn(NetId) -> Option<NetId>,
+    made: &mut RegionCopies,
+    r: DpRegionId,
+) -> Result<DpRegionId, DbError> {
+    match made.get(&r) {
+        Some(Some(x)) => return Ok(*x),
+        Some(None) => {
+            return Err(DbError::HierInvariant(
+                "the parent of a datapath region loops".to_owned(),
+            ));
+        }
+        None => {}
+    }
+    made.insert(r, None);
+    let name = txn.name(*d.dp_regions.name.get(r.raw())).to_owned();
+    let id = match d.dp_regions.record(r) {
+        Some(rec) => {
+            let parent = rec
+                .parent
+                .map(|p| copy_region(txn, d, map_net, made, p))
+                .transpose()?;
+            txn.add_dp_region_with(&name, crate::dp_region::ArithRecord { parent, ..*rec })
+        }
+        None => txn.add_dp_region(&name),
+    };
+    made.insert(r, Some(id));
+    let ports: Option<Vec<_>> = d
+        .dp_regions
+        .ports(r)
+        .iter()
+        .map(|&(role, n, inv)| match n {
+            Some(n) => map_net(n).map(|m| (role, Some(m), inv)),
+            None => Some((role, None, inv)),
+        })
+        .collect();
+    let Some(ports) = ports else {
+        return Err(DbError::HierInvariant(format!(
+            "the datapath region \"{name}\" names a boundary net that its module does not have"
+        )));
+    };
+    // The addends first: a fused role of the ports names one.
+    txn.set_dp_addends(id, d.dp_regions.addends(r).to_vec())?;
+    txn.set_dp_ports(id, ports)?;
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -363,11 +434,12 @@ mod tests {
             .count()
     }
 
-    /// The original keeps the datapath region of its cell and a copy has none. A later change
-    /// should let the copy keep the region. Mutation: a `set_inst_dp_region` in
-    /// `copy_module` makes this test fail.
+    /// The original keeps the datapath region of its cell and a copy has a region of its own,
+    /// with the record and the boundary nets of the original on the nets of the copy.
+    /// Mutation: a copy without the `set_inst_dp_region` in `copy_module` makes this test fail.
     #[test]
-    fn uniquify_copies_have_no_datapath_region() {
+    fn uniquify_copies_keep_their_datapath_region() {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
         let mut db = Db::new();
         build(&mut db);
         let d = db.snapshot().design;
@@ -375,9 +447,29 @@ mod tests {
             .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g")
             .map(InstId::new)
             .unwrap();
+        let leaf = *d.insts.parent.get(g.raw());
+        let net = (0..d.nets.len())
+            .map(NetId::new)
+            .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == leaf)
+            .unwrap();
         let mut t = db.begin();
-        let r = t.add_dp_region("mul");
+        let rec = ArithRecord {
+            kind: ArithKind::Add,
+            width: 1,
+            parent: None,
+        };
+        let r = t.add_dp_region_with("mul", rec);
+        t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
         t.set_inst_dp_region(g, Some(r)).unwrap();
+        t.set_dp_ports(
+            r,
+            vec![
+                (Role::A(0), Some(net), false),
+                (Role::FuseA(0, 3), Some(net), true),
+            ],
+        )
+        .unwrap();
         let _ = t.commit("tag");
         let mut t = db.begin();
         assert!(uniquify(&mut t).unwrap() > 0);
@@ -394,8 +486,58 @@ mod tests {
                 .filter(|&&i| d.insts.dp_region_of(i) == Some(r))
                 .count(),
             1,
-            "only the original keeps the region"
+            "only the original keeps the region row"
         );
+        // Every copy has a region of its own with the record and a port on a net of its module.
+        let mut regions = std::collections::BTreeSet::new();
+        for &i in &tagged {
+            let ri = d.insts.dp_region_of(i).expect("a copy keeps a region");
+            assert!(regions.insert(ri), "one region for each module");
+            assert_eq!(d.dp_regions.record(ri), Some(&rec));
+            let ports = d.dp_regions.ports(ri);
+            assert_eq!(ports.len(), 2);
+            for p in ports {
+                assert_eq!(
+                    *d.nets.parent.get(p.1.unwrap().raw()),
+                    *d.insts.parent.get(i.raw())
+                );
+            }
+            assert_eq!(ports[1].0, Role::FuseA(0, 3));
+            assert_eq!(
+                d.dp_regions.addends(ri),
+                &crate::dp_region::sample_fused()[..]
+            );
+            assert!(ports[1].2, "the polarity of a fused role is copied");
+        }
+    }
+
+    /// A region with no arithmetic record (a Word IR region, all there is with the marks off)
+    /// stays shared by the copies, as it always was: uniquify makes no region row for it.
+    #[test]
+    fn uniquify_shares_a_region_without_a_record() {
+        let mut db = Db::new();
+        build(&mut db);
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        let r = t.add_dp_region("mul");
+        t.set_inst_dp_region(g, Some(r)).unwrap();
+        let _ = t.commit("tag");
+        let rows = db.snapshot().design.dp_regions.len();
+        let mut t = db.begin();
+        assert!(uniquify(&mut t).unwrap() > 0);
+        let _ = t.commit("uniquify");
+        let d = db.snapshot().design;
+        assert_eq!(d.dp_regions.len(), rows, "no new region row");
+        let tagged: Vec<InstId> = (0..d.insts.len())
+            .map(InstId::new)
+            .filter(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "g")
+            .collect();
+        assert!(tagged.len() > 1, "the leaf is copied");
+        assert!(tagged.iter().all(|&i| d.insts.dp_region_of(i) == Some(r)));
     }
 
     #[test]

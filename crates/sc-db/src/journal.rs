@@ -333,6 +333,19 @@ pub enum Op {
         /// The new region.
         id: DpRegionId,
     },
+    /// `add_dp_region_with`: the record of the region just added.
+    SetDpRecord {
+        /// The region.
+        id: DpRegionId,
+        /// Its record.
+        record: Option<crate::dp_region::ArithRecord>,
+    },
+    /// `set_dp_ports` or `set_dp_addends`: the boundary nets or the addends of the region
+    /// changed.
+    SetDpPorts {
+        /// The region.
+        id: DpRegionId,
+    },
     /// `set_inst_dp_region`.
     SetInstDpRegion {
         /// The instance.
@@ -629,6 +642,8 @@ impl Group {
                     | Op::SetInstGroup { .. }
                     | Op::DeleteGroup { .. }
                     | Op::AddDpRegion { .. }
+                    | Op::SetDpRecord { .. }
+                    | Op::SetDpPorts { .. }
                     | Op::SetInstDpRegion { .. }
                     | Op::DissolveDpRegion { .. }
                     | Op::MergeDpRegions { .. }
@@ -712,7 +727,9 @@ impl Group {
                 // The timer reads the scenarios with the constraints.
                 Op::AddConstraints { .. } | Op::SetScenarios { .. } => d.constraints = true,
                 Op::DeleteGroup { members, .. } => d.insts.extend(members),
-                Op::AddDpRegion { id, .. } => d.dp_regions.push(*id),
+                Op::AddDpRegion { id, .. } | Op::SetDpRecord { id, .. } | Op::SetDpPorts { id } => {
+                    d.dp_regions.push(*id);
+                }
                 Op::DissolveDpRegion { dp_region, insts } => {
                     d.dp_regions.push(*dp_region);
                     d.insts.extend(insts);

@@ -4,6 +4,8 @@
 //! `alive == false`. Each table offers `push` for a full row, `push_tombstone` for a
 //! padding row and `kill` to mark a row dead.
 
+use std::sync::Arc;
+
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
     BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId,
@@ -1105,7 +1107,18 @@ pub struct DpRegionTable {
     pub name: Column<NameId>,
     /// False for dissolved or merged rows.
     pub alive: Column<bool>,
+    /// The arithmetic record of the region, if it is an adder or a carry chain.
+    pub record: Column<Option<crate::dp_region::ArithRecord>>,
+    /// The boundary nets of the region by role, sorted by role, set by `synth.map`. Empty
+    /// until then.
+    pub ports: Column<Option<DpPorts>>,
+    /// The addends of the counter tree that the region (its final adder) closes, set by
+    /// `synth.lower`; empty for a region that closes no tree.
+    pub addends: Column<Option<crate::dp_region::Addends>>,
 }
+
+/// The boundary nets of a datapath region by role.
+pub type DpPorts = Arc<[crate::dp_region::PortNet]>;
 
 impl DpRegionTable {
     /// The number of rows, including dead ones.
@@ -1124,6 +1137,9 @@ impl DpRegionTable {
     pub(crate) fn push(&mut self, name: NameId) -> DpRegionId {
         let id = DpRegionId::new(self.name.push(name));
         self.alive.push(true);
+        self.record.push(None);
+        self.ports.push(None);
+        self.addends.push(None);
         id
     }
 
@@ -1137,12 +1153,56 @@ impl DpRegionTable {
     /// Marks a region dead.
     pub(crate) fn kill(&mut self, id: DpRegionId) {
         self.alive.set(id.raw(), false);
+        self.record.set(id.raw(), None);
+        self.ports.set(id.raw(), None);
+        self.addends.set(id.raw(), None);
     }
 
     /// True when the region is live.
     #[must_use]
     pub fn is_alive(&self, id: DpRegionId) -> bool {
         *self.alive.get(id.raw())
+    }
+
+    /// A copy with live regions with no record up to `len` rows, for a check of rows that name
+    /// regions a transaction has not added yet.
+    #[must_use]
+    pub fn extended_to(&self, len: u32) -> DpRegionTable {
+        let mut t = self.clone();
+        while t.len() < len {
+            t.push(PAD_NAME);
+        }
+        t
+    }
+
+    /// The arithmetic record of a live region.
+    #[must_use]
+    pub fn record(&self, id: DpRegionId) -> Option<&crate::dp_region::ArithRecord> {
+        if id.raw() < self.len() && self.is_alive(id) {
+            self.record.get(id.raw()).as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// The addends of the counter tree of a live region; empty when it closes none.
+    #[must_use]
+    pub fn addends(&self, id: DpRegionId) -> &[crate::dp_region::Addend] {
+        if id.raw() < self.len() && self.is_alive(id) {
+            self.addends.get(id.raw()).as_deref().unwrap_or(&[])
+        } else {
+            &[]
+        }
+    }
+
+    /// The boundary nets of a live region by role; empty when none are set.
+    #[must_use]
+    pub fn ports(&self, id: DpRegionId) -> &[crate::dp_region::PortNet] {
+        if id.raw() < self.len() && self.is_alive(id) {
+            self.ports.get(id.raw()).as_deref().unwrap_or(&[])
+        } else {
+            &[]
+        }
     }
 }
 

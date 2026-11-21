@@ -48,6 +48,16 @@ fn sample() -> BitIr {
         async_ctrl: Some((rst.not(), SetReset::Set)),
         sync_ctrl: Some((rst, SetReset::Reset)),
     };
+    ir.set_arith_ports(
+        top,
+        DpRegionId::new(1),
+        vec![
+            (sc_db::Role::Sum(0), xor),
+            (sc_db::Role::A(0), a),
+            (sc_db::Role::FuseA(3, 5), b.not()),
+            (sc_db::Role::FuseB(3, 1), c),
+        ],
+    );
     let (_, q) = ir.dff(top, spec, "r", region(1)).unwrap();
     let (_, l) = ir.latch(top, clk, q, "l", None).unwrap();
     let (_, g) = ir.clock_gate(top, clk, l, a, "g", region(0)).unwrap();
@@ -659,7 +669,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 57);
+    assert_eq!(BIT.sections.len(), 63);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();
@@ -958,4 +968,28 @@ fn seq_names_round_trip() {
     let d = load_tampered(&ir, "bit.seq.name", names, 2).unwrap_err();
     assert_eq!(d.code().as_str(), "DB0106");
     assert!(d.message.contains("bit.seq.name"), "{}", d.message);
+}
+
+#[test]
+fn arith_ports_round_trip_and_follow_a_dissolved_region() {
+    let ir = sample();
+    let top = ir.modules()[1];
+    let r1 = DpRegionId::new(1);
+    let roles: Vec<sc_db::Role> = ir.arith_ports(top, r1).iter().map(|p| p.0).collect();
+    assert_eq!(
+        roles,
+        vec![
+            sc_db::Role::A(0),
+            sc_db::Role::Sum(0),
+            sc_db::Role::FuseA(3, 5),
+            sc_db::Role::FuseB(3, 1)
+        ]
+    );
+    let mut db = db_with(&ir, 2);
+    let mut t = db.begin();
+    let note = t.dissolve_dp_region(r1).unwrap();
+    assert!(note.message.contains("bit"));
+    let _ = t.commit("dissolve");
+    let got = load_bit(&db);
+    assert_eq!(got.arith_ports(top, r1).len(), 0);
 }

@@ -364,6 +364,9 @@ impl Design {
             && col_eq_live(&aq.region, &bq.region, &aq.alive)
             && col_eq(&ad.alive, &bd.alive)
             && self.names_eq(other, &ad.name, &bd.name, |i| *ad.alive.get(i))
+            && col_eq_live(&ad.record, &bd.record, &ad.alive)
+            && col_eq_live(&ad.ports, &bd.ports, &ad.alive)
+            && col_eq_live(&ad.addends, &bd.addends, &ad.alive)
             && col_eq(&asg.alive, &bsg.alive)
             && col_eq_live(&asg.net, &bsg.net, &asg.alive)
             && col_eq_live(&asg.layer, &bsg.layer, &asg.alive)
@@ -923,6 +926,40 @@ mod tests {
                 Box::new(|d| {
                     let n = d.dp_regions.name.get(0).raw();
                     d.names.set(n, Arc::from("x"));
+                }),
+            ),
+            (
+                "dp_regions.record",
+                Box::new(|d| {
+                    d.dp_regions.record.set(
+                        0,
+                        Some(crate::dp_region::ArithRecord {
+                            kind: crate::dp_region::ArithKind::Add,
+                            width: 4,
+                            parent: None,
+                        }),
+                    );
+                }),
+            ),
+            (
+                "dp_regions.addends",
+                Box::new(|d| {
+                    d.dp_regions
+                        .addends
+                        .set(0, Some(crate::dp_region::sample_fused()));
+                }),
+            ),
+            (
+                "dp_regions.ports",
+                Box::new(|d| {
+                    d.dp_regions.ports.set(
+                        0,
+                        Some(std::sync::Arc::from(vec![(
+                            crate::dp_region::Role::Cin,
+                            Some(NetId::new(0)),
+                            false,
+                        )])),
+                    );
                 }),
             ),
             (

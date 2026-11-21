@@ -45,7 +45,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::hier_name::{self, Form, HierPath, SegError};
-use sc_core::id::{InstId, ModuleId, NetId, PortId};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PortId};
 use sc_core::names::NameLookup;
 
 use crate::db::Db;
@@ -796,6 +796,10 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
         out.nets += 1;
     }
     let unresolved = || DbError::HierInvariant("a net class has no flat net".to_owned());
+    // The arithmetic regions of the cells: each scope gets a region of its own with the record and
+    // the boundary nets on the flat nets of the scope, as `uniquify` does for a copy.
+    let mut copies: HashMap<usize, crate::uniquify::RegionCopies> = HashMap::new();
+    let mut superseded: Vec<DpRegionId> = Vec::new();
     for &(s, i) in &cell_plan {
         let sc = &scopes[s];
         let local = d.name(*d.insts.name.get(i.raw()));
@@ -814,7 +818,23 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
             txn.place(cell, at, *d.insts.orient.get(i.raw()), status)?;
         }
         if let Some(r) = d.insts.dp_region_of(i) {
-            txn.set_inst_dp_region(cell, Some(r))?;
+            let target = if d.dp_regions.record(r).is_some() {
+                let mut to: HashMap<NetId, NetId> = HashMap::new();
+                for n in d.dp_regions.ports(r).iter().filter_map(|p| p.1) {
+                    let root = uf.find(sc.net_base + net_pos[n.index()]);
+                    if let Some(f) = flat_of[root as usize] {
+                        to.insert(n, f);
+                    }
+                }
+                let made = copies.entry(s).or_default();
+                if !made.contains_key(&r) {
+                    superseded.push(r);
+                }
+                crate::uniquify::copy_region(txn, &d, &|n| to.get(&n).copied(), made, r)?
+            } else {
+                r
+            };
+            txn.set_inst_dp_region(cell, Some(target))?;
         }
         txn.set_inst_origin(cell, d.insts.origin_of(i))?;
         if let Some(g) = d.insts.group_of(i) {
@@ -831,6 +851,12 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
                 txn.connect(np, Some(flat_of[root as usize].ok_or_else(unresolved)?))?;
             }
         }
+    }
+    // The regions the scopes copied no longer name nets: the copies carry the boundary now.
+    superseded.sort_unstable();
+    superseded.dedup();
+    for r in superseded {
+        txn.set_dp_ports(r, Vec::new())?;
     }
     // The cells that stay in the top module may be on a net that has a new flat net.
     let mut to_delete = Vec::new();
@@ -1759,6 +1785,89 @@ mod tests {
         }
         tagged.sort();
         assert_eq!(tagged, ["m0/l0/g", "m1/l0/g"]);
+    }
+
+    /// The boundary nets of a region follow its scope to the flat nets. A region of a module
+    /// that was uniquified has one scope and keeps its ports; one that two scopes share loses
+    /// them. Mutation: the port mapping of the copy loop removed fails both.
+    #[test]
+    fn flatten_maps_the_boundary_nets_of_a_region_by_its_scope() {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
+        for unique in [false, true] {
+            let mut db = build();
+            let d = db.snapshot().design;
+            let g = (0..d.insts.len())
+                .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+                .map(InstId::new)
+                .unwrap();
+            let leaf = *d.insts.parent.get(g.raw());
+            let net = (0..d.nets.len())
+                .map(NetId::new)
+                .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == leaf)
+                .unwrap();
+            let rec = ArithRecord {
+                kind: ArithKind::Add,
+                width: 1,
+                parent: None,
+            };
+            let mut t = db.begin();
+            let r = t.add_dp_region_with("add", rec);
+            t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())
+                .unwrap();
+            t.set_inst_dp_region(g, Some(r)).unwrap();
+            t.set_dp_ports(
+                r,
+                vec![
+                    (Role::A(0), Some(net), false),
+                    (Role::FuseA(1, 2), Some(net), false),
+                ],
+            )
+            .unwrap();
+            let _ = t.commit("tag");
+            if unique {
+                let mut t = db.begin();
+                crate::uniquify::uniquify(&mut t).unwrap();
+                let _ = t.commit("uniquify");
+            }
+            flatten_db(&mut db).unwrap();
+            let d = db.snapshot().design;
+            let top = d.top.unwrap();
+            let mut seen = 0;
+            let mut regions = Vec::new();
+            for i in 0..d.insts.len() {
+                let id = InstId::new(i);
+                if !d.insts.is_alive(id)
+                    || d.name(*d.insts.name.get(i)).rsplit('/').next() != Some("g")
+                {
+                    continue;
+                }
+                let Some(ri) = d.insts.dp_region_of(id) else {
+                    continue;
+                };
+                seen += 1;
+                let ports = d.dp_regions.ports(ri);
+                // Every scope has a region of its own with its boundary on the flat nets.
+                assert_eq!(ports.len(), 2, "{ri}");
+                for p in ports {
+                    let n = p.1.unwrap();
+                    assert!(d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == top);
+                }
+                assert_eq!(ports[1].0, Role::FuseA(1, 2));
+                assert_eq!(
+                    d.dp_regions.addends(ri),
+                    &crate::dp_region::sample_fused()[..]
+                );
+                regions.push(ri);
+            }
+            assert_eq!(seen, 2);
+            regions.sort_unstable();
+            regions.dedup();
+            assert_eq!(
+                regions.len(),
+                2,
+                "one region for each scope (unique {unique})"
+            );
+        }
     }
 
     /// A flatten is a bulk transaction: one counted operation for its netlist calls, the

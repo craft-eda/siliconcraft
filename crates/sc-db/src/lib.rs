@@ -12,6 +12,7 @@ pub mod csr;
 pub mod db;
 pub mod design;
 pub mod dp_region;
+pub use dp_region::{Addend, Addends, ArithKind, ArithRecord, Ext, Role};
 pub mod error;
 pub mod ext;
 pub mod flatten;

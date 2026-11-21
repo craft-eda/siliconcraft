@@ -270,6 +270,8 @@ impl BitIr {
                 }
             }
         }
+        let moved: Vec<(Lit, Lit)> = map.values().map(|&(o, n, _)| (o, n)).collect();
+        self.follow_arith(&moved);
         Ok(count)
     }
 

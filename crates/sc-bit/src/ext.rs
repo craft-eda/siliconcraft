@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use sc_core::id::DpRegionId;
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use sc_db::{Column, ExtReader, Extension, ExtensionDef, Role};
 
+use crate::Lit;
 use crate::ids::{MAX_NODES, NONE};
 use crate::ir::{
     BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, ScopeTable, SeqTable, TriTable,
@@ -18,6 +19,9 @@ use crate::kind::{BitPortDir, CellKind, NodeKind};
 use crate::wires::{
     MEMBER_CELL_PIN, MEMBER_DRIVE, MEMBER_INST_PIN, MEMBER_LOAD, MEMBER_PORT, WireTable,
 };
+
+/// One role of an arithmetic region as stored: module, region, role, literal.
+type ArithRow = (u32, u32, Role, u32);
 
 const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc {
     SectionDoc { name, kind, doc }
@@ -29,6 +33,36 @@ pub static BIT: ExtensionDef = ExtensionDef {
     about: "The Bit IR: an XAG with complemented edges, sequential elements, multi-output \
             cell nodes, instances and ports.",
     sections: &[
+        sd(
+            "bit.arith.lit",
+            ElemKind::U32,
+            "The boundary literal of each signal of the arithmetic regions, in module, region and role order.",
+        ),
+        sd(
+            "bit.arith.module",
+            ElemKind::U32,
+            "The module of each boundary signal of the arithmetic regions.",
+        ),
+        sd(
+            "bit.arith.region",
+            ElemKind::U32,
+            "The datapath region of each boundary signal of the arithmetic regions.",
+        ),
+        sd(
+            "bit.arith.role_addend",
+            ElemKind::U32,
+            "The addend of the role of each boundary signal of a counter tree; 0 for the other roles.",
+        ),
+        sd(
+            "bit.arith.role_index",
+            ElemKind::U32,
+            "The bit index of the role of each boundary signal: 0 for the carry-in and the carry-out.",
+        ),
+        sd(
+            "bit.arith.role_tag",
+            ElemKind::U32,
+            "The role of each boundary signal: 0 operand a, 1 operand b, 2 carry-in, 3 sum, 4 carry-out, 5 operand or factor a and 6 factor b of an addend of a counter tree.",
+        ),
         sd(
             "bit.cell_pins.lit",
             ElemKind::U32,
@@ -784,6 +818,53 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         modules, nodes, ports, seqs, cells, insts, tris, wires, strings,
     );
     ir.scope_rows = scope_rows;
+    // The boundary literals of the arithmetic regions.
+    let a_lit = words(r, "bit.arith.lit")?;
+    let a_mod = words(r, "bit.arith.module")?;
+    let a_reg = r.dp_region_tags("bit.arith.region")?;
+    let a_tag = words(r, "bit.arith.role_tag")?;
+    let a_idx = words(r, "bit.arith.role_index")?;
+    let a_add = words(r, "bit.arith.role_addend")?;
+    let n_arith = r.same_len(&[
+        ("bit.arith.lit", a_lit.len()),
+        ("bit.arith.module", a_mod.len()),
+        ("bit.arith.region", a_reg.len()),
+        ("bit.arith.role_tag", a_tag.len()),
+        ("bit.arith.role_index", a_idx.len()),
+        ("bit.arith.role_addend", a_add.len()),
+    ])?;
+    let mut last: Option<((u32, u32), Role)> = None;
+    for i in 0..n_arith {
+        let (m, l) = (*a_mod.get(i), *a_lit.get(i));
+        let Some(reg) = *a_reg.get(i) else {
+            return Err(r.malformed("bit.arith.region", "a signal has no region"));
+        };
+        if m >= n_mod {
+            return Err(r.malformed("bit.arith.module", "a signal is not in a module"));
+        }
+        if l >= lit_lim {
+            return Err(r.malformed(
+                "bit.arith.lit",
+                "a literal names a node that does not exist",
+            ));
+        }
+        let Some(role) = Role::from_code(*a_tag.get(i), *a_add.get(i), *a_idx.get(i)) else {
+            return Err(r.malformed("bit.arith.role_tag", "a role is not allowed"));
+        };
+        let node = l >> 1;
+        if node != 0 && (node >= n_nodes || *ir.nodes.module.get(node) != m) {
+            return Err(r.malformed("bit.arith.lit", "a literal is not on a node of its module"));
+        }
+        let key = ((m, reg.raw()), role);
+        if last.is_some_and(|p| p >= key) {
+            return Err(r.malformed("bit.arith.role_tag", "the signals are not in order"));
+        }
+        last = Some(key);
+        ir.arith
+            .entry(key.0)
+            .or_default()
+            .push((role, Lit::from_raw(l)));
+    }
     Ok(Arc::new(ir))
 }
 
@@ -809,7 +890,19 @@ impl Extension for BitIr {
             RawSection::strings("bit.strings.offsets", "bit.strings.bytes", &self.strings)?;
         let (mods, nodes, ports, seqs) = (&self.modules, &self.nodes, &self.ports, &self.seqs);
         let (cells, insts, tris) = (&self.cells, &self.insts, &self.tris);
+        let rows: Vec<ArithRow> = self
+            .arith
+            .iter()
+            .flat_map(|(&(m, r), p)| p.iter().map(move |&(role, l)| (m, r, role, l.raw())))
+            .collect();
+        let col = |f: &dyn Fn(&ArithRow) -> u32| -> Vec<u32> { rows.iter().map(f).collect() };
         let all = vec![
+            RawSection::words("bit.arith.lit", &col(&|x| x.3)),
+            RawSection::words("bit.arith.module", &col(&|x| x.0)),
+            RawSection::words("bit.arith.region", &col(&|x| x.1)),
+            RawSection::words("bit.arith.role_addend", &col(&|x| x.2.code().1)),
+            RawSection::words("bit.arith.role_index", &col(&|x| x.2.code().2)),
+            RawSection::words("bit.arith.role_tag", &col(&|x| x.2.code().0)),
             u32s("bit.cell_pins.lit", &cells.pin_lit),
             RawSection::mapped(
                 "bit.cell_pins.master_pin",
@@ -921,6 +1014,7 @@ impl Extension for BitIr {
             .chain(self.cells.dp_region.iter())
             .flatten()
             .map(|r| r.raw() + 1)
+            .chain(self.arith.keys().map(|(_, r)| r + 1))
             .max()
             .unwrap_or(0)
     }

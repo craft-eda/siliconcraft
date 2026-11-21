@@ -786,7 +786,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "7087c848131677a956ec066d5184a859361e7b1086a7463787011c73800f6863";
+    const GOLDEN: &str = "76938b5d4ce395f7d63b401595d2e63b50befbe889108d597397997c827da6c4";
 
     #[test]
     fn golden_file_bytes() {

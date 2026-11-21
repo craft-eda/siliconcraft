@@ -481,3 +481,56 @@ fn a_loop_through_the_ports_of_instances_is_refused_with_its_message() {
         crate::flat::FlatError::Build(d) => panic!("a builder error: {}", d.message),
     }
 }
+
+#[test]
+fn the_roles_of_an_arithmetic_region_follow_it_into_each_occurrence() {
+    use sc_db::Role;
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let b = ir.add_input(leaf, "b", 0).unwrap();
+    let r = DpRegionId::new(3);
+    let y = ir.xor(leaf, a, b, Some(r)).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    ir.set_arith_ports(
+        leaf,
+        r,
+        vec![(Role::A(0), a), (Role::B(0), b), (Role::Sum(0), y)],
+    );
+    let top = ir.add_module("top");
+    let ta = ir.add_input(top, "a", 0).unwrap();
+    let tb = ir.add_input(top, "b", 0).unwrap();
+    let (_, u1) = ir.inst(top, leaf, "u1", &[ta, tb]).unwrap();
+    let (_, u2) = ir.inst(top, leaf, "u2", &[ta, tb.not()]).unwrap();
+    ir.add_output(top, "y", 0, u1[0]).unwrap();
+    ir.add_output(top, "z", 0, u2[0]).unwrap();
+    let plan = FlatPlan::new(&ir, top, &Threads(3)).unwrap();
+    let base = 10;
+    let flat = plan.build(&Threads(3), Some(base)).unwrap();
+    let m = flat.modules()[0];
+    let regions: Vec<_> = flat.arith_regions().collect();
+    // One region for each occurrence, both in the flat module.
+    assert_eq!(regions.len(), 2);
+    let mut b_lits = Vec::new();
+    for (k, (rm, region, ports)) in regions.iter().enumerate() {
+        assert_eq!(*rm, m);
+        assert_eq!(region.raw(), base + u32::try_from(k).unwrap());
+        let get = |role: Role| ports.iter().find(|p| p.0 == role).unwrap().1;
+        // The sum is the gate of the region; the operand bits are inputs of the top.
+        let sum = get(Role::Sum(0));
+        assert_eq!(flat.node_dp_region(sum.node()), Some(*region));
+        assert_eq!(flat.node_kind(get(Role::A(0)).node()), NodeKind::Input);
+        assert_eq!(flat.node_kind(get(Role::B(0)).node()), NodeKind::Input);
+        b_lits.push(get(Role::B(0)));
+    }
+    // The second occurrence reads the complement of `b`.
+    assert_eq!(b_lits[0].node(), b_lits[1].node());
+    assert_ne!(b_lits[0], b_lits[1]);
+    // The same flat body at any thread count; without a base there are no roles.
+    let again = plan.build(&Serial, Some(base)).unwrap();
+    assert!(flat.content_eq(&again));
+    assert_eq!(
+        plan.build(&Serial, None).unwrap().arith_regions().count(),
+        0
+    );
+}

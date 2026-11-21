@@ -10,6 +10,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::Column;
+use sc_db::Role;
 use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
@@ -310,6 +311,10 @@ pub struct BitIr {
     /// Per (module, name, is input): the last bit of that name, by the builder's rule that
     /// bits ascend.
     port_bits: BTreeMap<(u32, u32, bool), u32>,
+    /// The boundary literals of the arithmetic regions by (module, region), sorted by role.
+    /// A role literal is a signal whose node is live; the node keeps its function when a pass
+    /// moves its readers.
+    pub(crate) arith: BTreeMap<(u32, u32), Vec<(Role, Lit)>>,
     /// Lowers the node limit, so a test can reach it.
     #[cfg(test)]
     max_nodes: u32,
@@ -449,6 +454,7 @@ impl BitIr {
             mod_ports,
             rows,
             port_bits,
+            arith: BTreeMap::new(),
             #[cfg(test)]
             max_nodes: MAX_NODES,
         }
@@ -1999,6 +2005,26 @@ impl BitIr {
         Ok(())
     }
 
+    /// Moves the role literals of the arithmetic regions that name a replaced node to the
+    /// replacement (same function), so a pass that replaces a node keeps the mark. One pass
+    /// over the role literals, nothing when there are none.
+    pub(crate) fn follow_arith(&mut self, pairs: &[(Lit, Lit)]) {
+        if self.arith.is_empty() || pairs.is_empty() {
+            return;
+        }
+        let map: std::collections::HashMap<u32, (Lit, Lit)> = pairs
+            .iter()
+            .map(|&(o, n)| (o.node().raw(), (o, n)))
+            .collect();
+        for ports in self.arith.values_mut() {
+            for (_, l) in ports.iter_mut() {
+                if let Some(&(old, new)) = map.get(&l.node().raw()) {
+                    *l = Lit::from_raw(new.raw() ^ ((l.raw() ^ old.raw()) & 1));
+                }
+            }
+        }
+    }
+
     /// Replaces every use of `old` by `new`, and every use of `!old` by `!new`. The uses are
     /// operands, sequential element inputs, cell and instance inputs, output port drivers
     /// and tri-state enables and data. Every slot of the row that defines `new` is left
@@ -2048,6 +2074,7 @@ impl BitIr {
         for i in rows {
             self.sort_fanin(i);
         }
+        self.follow_arith(&[(old, new)]);
         Ok(count)
     }
 
@@ -2112,6 +2139,8 @@ impl BitIr {
         for i in rows {
             self.sort_fanin(i);
         }
+        let moved: Vec<(Lit, Lit)> = map.values().map(|&(o, n, _)| (o, n)).collect();
+        self.follow_arith(&moved);
         Ok(count)
     }
 
@@ -2805,6 +2834,10 @@ impl BitIr {
 
     fn retag_rows(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
         let mut n = 0;
+        // The roles of a dissolved or merged region go with it: the region it was is gone.
+        let had = self.arith.len();
+        self.arith.retain(|(_, r), _| *r != from.raw());
+        n += u32::try_from(had - self.arith.len()).unwrap_or(u32::MAX);
         for i in 0..self.nodes.dp_region.len() {
             if *self.nodes.dp_region.get(i) == Some(from) {
                 self.nodes.dp_region.set(i, to);
@@ -2824,6 +2857,45 @@ impl BitIr {
     pub(crate) fn has_dp_region(&self, r: DpRegionId) -> bool {
         self.nodes.dp_region.iter().any(|t| *t == Some(r))
             || self.cells.dp_region.iter().any(|t| *t == Some(r))
+            || self.arith.keys().any(|(_, g)| *g == r.raw())
+    }
+
+    /// The boundary literals of the arithmetic region `r` in module `m`, sorted by role;
+    /// empty when the region has none there.
+    #[must_use]
+    pub fn arith_ports(&self, m: BModuleId, r: DpRegionId) -> &[(Role, Lit)] {
+        self.arith
+            .get(&(m.raw(), r.raw()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Sets the boundary literals of the arithmetic region `r` in module `m` (sorted here).
+    /// An empty list removes them.
+    pub fn set_arith_ports(&mut self, m: BModuleId, r: DpRegionId, mut ports: Vec<(Role, Lit)>) {
+        ports.sort_unstable();
+        if ports.is_empty() {
+            self.arith.remove(&(m.raw(), r.raw()));
+        } else {
+            self.arith.insert((m.raw(), r.raw()), ports);
+        }
+    }
+
+    /// The arithmetic regions of module `m` with boundary literals, as (region, ports),
+    /// ascending; the cost follows the regions of the module.
+    pub fn arith_regions_of(
+        &self,
+        m: BModuleId,
+    ) -> impl Iterator<Item = (DpRegionId, &[(Role, Lit)])> {
+        self.arith
+            .range((m.raw(), 0)..=(m.raw(), u32::MAX))
+            .map(|(&(_, r), p)| (DpRegionId::new(r), p.as_slice()))
+    }
+
+    /// The arithmetic regions with boundary literals, as (module, region, ports), ascending.
+    pub fn arith_regions(&self) -> impl Iterator<Item = (BModuleId, DpRegionId, &[(Role, Lit)])> {
+        self.arith
+            .iter()
+            .map(|(&(m, r), p)| (BModuleId::new(m), DpRegionId::new(r), p.as_slice()))
     }
 
     /// Removes the tag `r` from every node and cell (live or dead) that has it, and returns
@@ -2905,6 +2977,7 @@ impl BitIr {
             && same(&a.scope_rows.module, &b.scope_rows.module)
             && same(&a.scope_rows.parent, &b.scope_rows.parent)
             && same(&a.scope_rows.name, &b.scope_rows.name)
+            && a.arith == b.arith
     }
 }
 

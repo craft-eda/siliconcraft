@@ -48,6 +48,9 @@ pub struct Txn<'a> {
     const_indexed: bool,
     /// True while a call that moves hierarchy may edit guarded modules.
     guard_off: bool,
+    /// The notes of the calls that dissolved datapath regions on their own (a deleted boundary
+    /// net); they come back in [`Change::notes`].
+    notes: Vec<sc_api::diag::Diagnostic>,
     /// How many times the net table was scanned for constant nets.
     #[cfg(test)]
     const_scans: u32,
@@ -91,9 +94,43 @@ impl<'a> Txn<'a> {
             const_nets: HashMap::new(),
             const_indexed: false,
             guard_off: false,
+            notes: Vec::new(),
             #[cfg(test)]
             const_scans: 0,
         }
+    }
+
+    /// Dissolves every live arithmetic region that has a boundary net `listed` says is going to
+    /// be deleted: a region cannot name a net that is gone, and its mark ends with it. The note
+    /// `DB0016` of each comes back in [`Change::notes`] at the commit.
+    fn dissolve_boundary_regions(&mut self, listed: impl Fn(&Design, NetId) -> bool) {
+        let hit: Vec<DpRegionId> = (0..self.design.dp_regions.len())
+            .map(DpRegionId::new)
+            .filter(|&id| {
+                self.design.dp_regions.is_alive(id)
+                    && self
+                        .design
+                        .dp_regions
+                        .ports(id)
+                        .iter()
+                        .any(|p| p.1.is_some_and(|n| listed(&self.design, n)))
+            })
+            .collect();
+        for id in hit {
+            if let Ok(note) = self.dissolve_dp_region(id) {
+                self.notes.push(note);
+            }
+        }
+    }
+
+    /// Dissolves every live arithmetic region that has a boundary net in `nets`, now. A caller
+    /// that takes the pins off a net in one commit and deletes the net in a later one calls it
+    /// in the first, so no commit leaves a region that names a net with no driver; the note
+    /// `DB0016` of each comes back in [`Change::notes`] at the commit.
+    pub fn dissolve_regions_on_nets(&mut self, nets: &[NetId]) {
+        let mut sorted = nets.to_vec();
+        sorted.sort_unstable();
+        self.dissolve_boundary_regions(|_, n| sorted.binary_search(&n).is_ok());
     }
 
     /// The working design. Its `names` column includes every name this transaction has
@@ -628,6 +665,8 @@ impl<'a> Txn<'a> {
                 });
             }
         }
+        // A region that names a deleted net as a boundary signal is dissolved, with a note.
+        self.dissolve_boundary_regions(|_, n| nets.binary_search(&n).is_ok());
         for &n in &nets {
             self.design.nets.kill(n);
         }
@@ -807,6 +846,8 @@ impl<'a> Txn<'a> {
                 });
             }
         }
+        // A region with a boundary net in a deleted module is dissolved, with a note.
+        self.dissolve_boundary_regions(|d, n| is_gone(*d.nets.parent.get(n.raw())));
         let mut insts = Vec::new();
         for i in 0..self.design.insts.len() {
             if *self.design.insts.alive.get(i) && is_gone(*self.design.insts.parent.get(i)) {
@@ -1272,6 +1313,114 @@ impl<'a> Txn<'a> {
         self.db.hwm.dp_regions = id.raw() + 1;
         self.ops.push(Op::AddDpRegion { name: n, id });
         id
+    }
+
+    /// Adds an arithmetic datapath region with no instances and its record.
+    pub fn add_dp_region_with(
+        &mut self,
+        name: &str,
+        record: crate::dp_region::ArithRecord,
+    ) -> DpRegionId {
+        let id = self.add_dp_region(name);
+        self.design.dp_regions.record.set(id.raw(), Some(record));
+        self.ops.push(Op::SetDpRecord {
+            id,
+            record: Some(record),
+        });
+        id
+    }
+
+    /// Sets the boundary nets of an arithmetic region by role (sorted here). An empty list
+    /// clears the ports. Changes no instance.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the region or a net is not live, and
+    /// [`DbError::HierInvariant`] when a role is listed twice, the region has no record, or a
+    /// fused role names an addend or a bit the record does not have.
+    pub fn set_dp_ports(
+        &mut self,
+        id: DpRegionId,
+        mut ports: Vec<crate::dp_region::PortNet>,
+    ) -> Result<(), DbError> {
+        self.check_dp_region(id)?;
+        ports.sort_unstable();
+        if ports.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(DbError::HierInvariant(
+                "a role is listed twice in the boundary nets of a region".to_owned(),
+            ));
+        }
+        if !ports.is_empty() && self.design.dp_regions.record(id).is_none() {
+            return Err(DbError::HierInvariant(
+                "boundary nets are set on a region with no arithmetic record".to_owned(),
+            ));
+        }
+        if ports.iter().any(|p| p.0.is_fuse()) {
+            let addends = self.design.dp_regions.addends(id);
+            if !ports
+                .iter()
+                .all(|p| crate::dp_region::fuse_role_fits(p.0, addends))
+            {
+                return Err(DbError::HierInvariant(
+                    "a fused role names an addend or a bit that the region does not have"
+                        .to_owned(),
+                ));
+            }
+        }
+        for n in ports.iter().filter_map(|p| p.1.as_ref()) {
+            let t = &self.design.nets;
+            check(t.len(), || t.is_alive(*n), n.raw(), ObjRef::Net(*n))?;
+        }
+        let new: Option<Arc<[crate::dp_region::PortNet]>> =
+            (!ports.is_empty()).then(|| Arc::from(ports));
+        if self.design.dp_regions.ports.get(id.raw()) == &new {
+            return Ok(());
+        }
+        self.design.dp_regions.ports.set(id.raw(), new);
+        self.ops.push(Op::SetDpPorts { id });
+        Ok(())
+    }
+
+    /// Sets the addends of the counter tree that an adder region closes. An empty list clears
+    /// them. Changes no instance.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the region is not live, and
+    /// [`DbError::HierInvariant`] when the region is no adder, or a fused role of its ports
+    /// names an addend or a bit that the new list does not have.
+    pub fn set_dp_addends(
+        &mut self,
+        id: DpRegionId,
+        addends: Vec<crate::dp_region::Addend>,
+    ) -> Result<(), DbError> {
+        self.check_dp_region(id)?;
+        if !addends.is_empty()
+            && self.design.dp_regions.record(id).map(|r| r.kind)
+                != Some(crate::dp_region::ArithKind::Add)
+        {
+            return Err(DbError::HierInvariant(
+                "addends are set on a region that is no adder".to_owned(),
+            ));
+        }
+        if !self
+            .design
+            .dp_regions
+            .ports(id)
+            .iter()
+            .all(|p| crate::dp_region::fuse_role_fits(p.0, &addends))
+        {
+            return Err(DbError::HierInvariant(
+                "a fused role of the region names an addend or a bit that the list does not have"
+                    .to_owned(),
+            ));
+        }
+        let new: Option<crate::dp_region::Addends> =
+            (!addends.is_empty()).then(|| Arc::from(addends));
+        if self.design.dp_regions.addends.get(id.raw()) == &new {
+            return Ok(());
+        }
+        self.design.dp_regions.addends.set(id.raw(), new);
+        self.ops.push(Op::SetDpPorts { id });
+        Ok(())
     }
 
     /// Gives an instance its datapath region. A tag is set once: it stays until the
@@ -2087,7 +2236,8 @@ impl<'a> Txn<'a> {
     /// sets the values they return; their notes come back in [`Change::notes`].
     #[must_use]
     pub fn commit(mut self, label: &str) -> Change {
-        let notes = self.run_hooks();
+        let mut notes = std::mem::take(&mut self.notes);
+        notes.extend(self.run_hooks());
         if let Some(b) = self.bulk.take() {
             self.ops.push(Op::Bulk(Box::new(b)));
         }
@@ -3811,6 +3961,45 @@ mod tests {
         }
 
         #[test]
+        fn a_record_and_its_ports_follow_the_region_and_undo() {
+            use crate::dp_region::{ArithKind, ArithRecord, Role};
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let n = t.add_net("n", top).unwrap();
+            let _ = t.commit("net");
+            let before = db.snapshot().design;
+            let rec = ArithRecord {
+                kind: ArithKind::CarryOut,
+                width: 3,
+                parent: None,
+            };
+            let mut t = db.begin();
+            let r = t.add_dp_region_with("cmp", rec);
+            t.set_dp_ports(
+                r,
+                vec![(Role::Cout, Some(n), false), (Role::A(0), Some(n), false)],
+            )
+            .unwrap();
+            let _ = t.commit("mark");
+            let d = db.snapshot().design;
+            assert_eq!(d.dp_regions.record(r), Some(&rec));
+            assert_eq!(
+                d.dp_regions.ports(r),
+                &[(Role::A(0), Some(n), false), (Role::Cout, Some(n), false)][..]
+            );
+            let mut t = db.begin();
+            let note = t.dissolve_dp_region(r).unwrap();
+            assert_eq!(note.code().as_str(), "DB0016");
+            let _ = t.commit("dissolve");
+            let d = db.snapshot().design;
+            assert!(d.dp_regions.record(r).is_none() && d.dp_regions.ports(r).is_empty());
+            db.undo().unwrap();
+            db.undo().unwrap();
+            assert!(db.snapshot().design.content_eq(&before));
+        }
+
+        #[test]
         fn set_inst_dp_region_tags_once() {
             let mut db = Db::new();
             let [u0, ..] = three(&mut db);
@@ -3864,6 +4053,121 @@ mod tests {
             t.set_inst_dp_region(u0, Some(r)).unwrap();
             assert!(t.ops.is_empty());
             assert_eq!(db.history().len(), 2);
+        }
+
+        #[test]
+        fn deleting_a_boundary_net_dissolves_the_region_with_a_note() {
+            use crate::dp_region::{ArithKind, ArithRecord, Role};
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let gone = t.add_net("gone", top).unwrap();
+            let kept = t.add_net("kept", top).unwrap();
+            let rec = ArithRecord {
+                kind: ArithKind::Add,
+                width: 1,
+                parent: None,
+            };
+            let hit = t.add_dp_region_with("hit", rec);
+            let safe = t.add_dp_region_with("safe", rec);
+            t.set_dp_ports(
+                hit,
+                vec![(Role::A(0), Some(gone), false), (Role::B(0), None, true)],
+            )
+            .unwrap();
+            t.set_dp_ports(safe, vec![(Role::A(0), Some(kept), false)])
+                .unwrap();
+            let _ = t.commit("regions");
+            let mut t = db.begin();
+            t.delete_nets(&[gone]).unwrap();
+            assert!(!t.design().dp_regions.is_alive(hit));
+            assert!(t.design().dp_regions.is_alive(safe));
+            let ch = t.commit("delete");
+            assert_eq!(ch.notes.len(), 1);
+            assert_eq!(ch.notes[0].code(), Code::note("DB0016"));
+            assert!(
+                ch.notes[0].message.contains("hit"),
+                "{}",
+                ch.notes[0].message
+            );
+        }
+
+        #[test]
+        fn deleting_a_module_dissolves_the_regions_on_its_nets_with_a_note() {
+            use crate::dp_region::{ArithKind, ArithRecord, Role};
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let leaf = t.add_module("leaf");
+            let n = t.add_net("n", leaf).unwrap();
+            t.set_top(Some(top)).unwrap();
+            let r = t.add_dp_region_with(
+                "r",
+                ArithRecord {
+                    kind: ArithKind::CarryOut,
+                    width: 1,
+                    parent: None,
+                },
+            );
+            t.set_dp_ports(r, vec![(Role::Cout, Some(n), false)])
+                .unwrap();
+            let _ = t.commit("regions");
+            let mut t = db.begin();
+            t.delete_modules(&[leaf]).unwrap();
+            assert!(!t.design().dp_regions.is_alive(r));
+            let ch = t.commit("delete");
+            assert_eq!(ch.notes.len(), 1);
+            assert_eq!(ch.notes[0].code(), Code::note("DB0016"));
+        }
+
+        #[test]
+        fn fused_roles_need_an_addend_to_name() {
+            use crate::dp_region::{ArithKind, ArithRecord, Role, sample_fused};
+            let mut db = Db::new();
+            let mut t = db.begin();
+            let top = t.add_module("top");
+            let n = t.add_net("n", top).unwrap();
+            let plain = ArithRecord {
+                kind: ArithKind::Add,
+                width: 4,
+                parent: None,
+            };
+            let a = t.add_dp_region_with("a", plain);
+            let msg = |e: DbError| match e {
+                DbError::HierInvariant(m) => m,
+                e => panic!("{e:?}"),
+            };
+            // No addends: no fused role.
+            let err = t
+                .set_dp_ports(a, vec![(Role::FuseA(0, 0), Some(n), false)])
+                .unwrap_err();
+            assert!(msg(err).contains("addend or a bit"));
+            t.set_dp_addends(a, sample_fused().to_vec()).unwrap();
+            // The product has 6 bits of b, the second addend no b and 4 bits of a.
+            t.set_dp_ports(a, vec![(Role::FuseB(0, 5), Some(n), false)])
+                .unwrap();
+            for role in [
+                Role::FuseB(0, 6),
+                Role::FuseB(1, 0),
+                Role::FuseA(1, 4),
+                Role::FuseA(2, 0),
+            ] {
+                let err = t.set_dp_ports(a, vec![(role, Some(n), false)]).unwrap_err();
+                assert!(msg(err).contains("addend or a bit"), "{role:?}");
+            }
+            // The list cannot shrink under a role that names it.
+            let err = t.set_dp_addends(a, Vec::new()).unwrap_err();
+            assert!(msg(err).contains("list does not have"));
+            // Only an adder has addends.
+            let c = t.add_dp_region_with(
+                "c",
+                ArithRecord {
+                    kind: ArithKind::CarryOut,
+                    ..plain
+                },
+            );
+            let err = t.set_dp_addends(c, sample_fused().to_vec()).unwrap_err();
+            assert!(msg(err).contains("no adder"));
         }
 
         #[test]

@@ -64,6 +64,10 @@ pub const BIT0120: Code = Code::error("BIT0120");
 pub const BIT0121: Code = Code::error("BIT0121");
 /// A flop edit names an element that is not a flop.
 pub const BIT0122: Code = Code::error("BIT0122");
+/// A boundary literal of an arithmetic region is not valid.
+pub const BIT0123: Code = Code::error("BIT0123");
+/// An arithmetic region with boundary literals is not a live region.
+pub const BIT0124: Code = Code::error("BIT0124");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -256,6 +260,16 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0122,
         summary: "a flop edit names an element that is not a flop",
         explanation: "An edit of the clock, the enable or the synchronous control of flops names a latch or a clock gate. Only a `dff` has a clock, an enable and a synchronous control of its own to set. The message names the element and its kind. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0123,
+        summary: "boundary literal of an arithmetic region not valid",
+        explanation: "A role literal of an arithmetic region (an operand bit, the carry-in, a sum bit, the carry-out, or a bit of an operand or factor of an addend, `FuseA` and `FuseB`) names a node of another module or a node that does not exist. A role literal is a signal of the module of its region. The message names the region, the role and the literal. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0124,
+        summary: "boundary literals on a region that is not live",
+        explanation: "A module has boundary literals (roles) for a datapath region that the region table does not have or that is dissolved or merged. The roles of a dissolved region go with it. The message names the region and the module. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

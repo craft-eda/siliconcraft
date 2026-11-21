@@ -1213,3 +1213,36 @@ fn missing_seq_name_is_bit0403() {
         r.diags[0].message
     );
 }
+
+#[test]
+fn arith_ports_of_a_dead_region_are_bit0123_and_of_a_foreign_node_bit0122() {
+    use sc_db::Role;
+    // Boundary literals of a region the table does not have.
+    let (mut ir, m, [a, _, _]) = base();
+    ir.set_arith_ports(m, DpRegionId::new(9), vec![(Role::A(0), a)]);
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0124");
+    assert!(
+        r.diags[0].message.contains("is not a live region"),
+        "{}",
+        r.diags[0].message
+    );
+    // A literal on a node of another module.
+    let (mut ir, m, _) = base();
+    let n = ir.add_module("n");
+    let x = ir.add_input(n, "x", 0).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(1), vec![(Role::Sum(0), x)]);
+    let r = verify(&ir, &regions(4));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "BIT0123");
+    assert!(
+        r.diags[0].message.contains("which is not a node of module"),
+        "{}",
+        r.diags[0].message
+    );
+    // A live region with a literal of its own module verifies.
+    let (mut ir, m, [a, _, _]) = base();
+    ir.set_arith_ports(m, DpRegionId::new(1), vec![(Role::A(0), a)]);
+    assert_ok(&ir);
+}

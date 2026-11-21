@@ -1422,6 +1422,38 @@ impl<'a> FlatPlan<'a> {
             ir.scope_rows.name.push(scope_names[o]);
         }
         self.write_wires(&mut ir, &order, &top_inouts)?;
+        // The boundary literals of the arithmetic regions, on the new region of each
+        // occurrence: parallel by block of occurrences, set in occurrence order. A region with
+        // a role that has no copy is left without ports (the caller dissolves it with a note).
+        if region_base.is_some() && src.arith_regions().next().is_some() {
+            let n_occ = count(self.occs.len())?;
+            let per_block = run(par, nblocks(n_occ, b), |blk| {
+                let mut out: Vec<(u32, Vec<(sc_db::Role, Lit)>)> = Vec::new();
+                for o in span(blk, n_occ, b) {
+                    let m = self.layout_of(o).module;
+                    for (r, ports) in src.arith_regions_of(m) {
+                        let Some(new) = self.tag(o, Some(r), region_base) else {
+                            continue;
+                        };
+                        let mapped: Option<Vec<(sc_db::Role, Lit)>> = ports
+                            .iter()
+                            .map(|&(role, l)| {
+                                walk.resolve(o, l)
+                                    .ok()
+                                    .map(|raw| (role, Lit::from_raw(fix(raw))))
+                            })
+                            .collect();
+                        if let Some(v) = mapped {
+                            out.push((new.raw(), v));
+                        }
+                    }
+                }
+                Ok(out)
+            })?;
+            for (new, v) in per_block.into_iter().flatten() {
+                ir.set_arith_ports(BModuleId::new(0), DpRegionId::new(new), v);
+            }
+        }
         Ok(ir)
     }
 

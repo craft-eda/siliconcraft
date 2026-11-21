@@ -205,14 +205,84 @@ pub const SECTIONS: &[SectionDoc] = &[
         "One row: the top module of the netlist, or 4294967295 for none.",
     ),
     sd(
+        "dp_addends.flags",
+        ElemKind::U32,
+        "The flags of each addend of the counter trees, in region order and then list order: bit 0 subtracted, bit 1 product, bits 2 and 3 the extension of a plain operand (0 none, 1 zero, 2 sign), bits 4 and 5 that a and b of a product are sign extensions, bit 6 a product by a constant.",
+    ),
+    sd(
+        "dp_addends.shift",
+        ElemKind::U32,
+        "The left shift of each addend of the counter trees.",
+    ),
+    sd(
+        "dp_addends.width_a",
+        ElemKind::U32,
+        "The number of bits of operand a (the factor a of a product) of each addend: all of them, or the low bits that an extension or a sign is taken from.",
+    ),
+    sd(
+        "dp_addends.width_b",
+        ElemKind::U32,
+        "The number of bits of factor b of each addend; 0 for a plain operand.",
+    ),
+    sd(
+        "dp_ports.inverted",
+        ElemKind::U32,
+        "Whether the net of each boundary signal carries the complement of the signal of its role, or the value of a constant signal: 0 or 1.",
+    ),
+    sd(
+        "dp_ports.net",
+        ElemKind::U32,
+        "The net of each boundary signal of the arithmetic regions, in region order and then role order, or 4294967295 for a constant signal (the row of dp_ports.inverted is its value).",
+    ),
+    sd(
+        "dp_ports.role_addend",
+        ElemKind::U32,
+        "The addend of each boundary signal of a counter tree; 0 for the other roles.",
+    ),
+    sd(
+        "dp_ports.role_index",
+        ElemKind::U32,
+        "The bit index of each boundary signal: 0 for the carry-in and the carry-out.",
+    ),
+    sd(
+        "dp_ports.role_tag",
+        ElemKind::U32,
+        "The role of each boundary signal: 0 operand a, 1 operand b, 2 carry-in, 3 sum, 4 carry-out, 5 operand or factor a and 6 factor b of an addend of a counter tree.",
+    ),
+    sd(
+        "dp_regions.addend_count",
+        ElemKind::U32,
+        "The number of addends of the counter tree that each region closes, in the dp_addends sections; 0 for none. The counts add up to the length of the pool.",
+    ),
+    sd(
         "dp_regions.alive",
         ElemKind::U8,
         "Tells live regions from dissolved or merged ones.",
     ),
     sd(
+        "dp_regions.kind",
+        ElemKind::U32,
+        "The arithmetic kind of each region: 0 for none, 1 for an adder (sum bits and carry-out), 2 for a carry-out only.",
+    ),
+    sd(
         "dp_regions.name",
         ElemKind::U32,
         "The name of each region, as a name ID.",
+    ),
+    sd(
+        "dp_regions.parent",
+        ElemKind::U32,
+        "The region of the operator that holds each arithmetic region, or 4294967295 for none; 4294967295 for a region with no arithmetic kind.",
+    ),
+    sd(
+        "dp_regions.port_count",
+        ElemKind::U32,
+        "The number of boundary nets of each region in the dp_ports sections; 0 for none. The counts add up to the length of the pool.",
+    ),
+    sd(
+        "dp_regions.width",
+        ElemKind::U32,
+        "The operand width of each arithmetic region; 0 for a region with no arithmetic kind.",
     ),
     sd(
         "gcell_grid.alive",
@@ -976,6 +1046,12 @@ impl<'a> RawSection<'a> {
         })
     }
 
+    /// A section of `U32` words that it owns.
+    #[must_use]
+    pub fn words(name: &'static str, words: &[u32]) -> RawSection<'static> {
+        owned(name, ElemKind::U32, le(words))
+    }
+
     /// A section that holds the values of `c` as they are. `T` must be `kind.size()` bytes.
     #[must_use]
     pub fn pod<T: Pod>(name: &'static str, kind: ElemKind, c: &'a Column<T>) -> RawSection<'a> {
@@ -1336,6 +1412,76 @@ pub(crate) fn design_sections<'a>(
         top,
         col("dp_regions.alive", U8, &dp_regions.alive, alive),
         col("dp_regions.name", U32, &dp_regions.name, id),
+        col("dp_regions.addend_count", U32, &dp_regions.addends, |c| {
+            mapped(c, |a| {
+                a.as_ref()
+                    .map_or(0, |a| u32::try_from(a.len()).unwrap_or(u32::MAX))
+            })
+        }),
+        col("dp_regions.kind", U32, &dp_regions.record, |c| {
+            mapped(c, |r| r.map_or(0, |r| r.kind.code()))
+        }),
+        col("dp_regions.width", U32, &dp_regions.record, |c| {
+            mapped(c, |r| r.map_or(0, |r| r.width))
+        }),
+        col("dp_regions.parent", U32, &dp_regions.record, |c| {
+            mapped(c, |r| {
+                r.and_then(|r| r.parent).map_or(u32::MAX, DpRegionId::raw)
+            })
+        }),
+        col("dp_regions.port_count", U32, &dp_regions.ports, |c| {
+            mapped(c, |p| {
+                p.as_ref()
+                    .map_or(0, |p| u32::try_from(p.len()).unwrap_or(u32::MAX))
+            })
+        }),
+        owned(
+            "dp_ports.inverted",
+            U32,
+            dp_pool(dp_regions, |p| u32::from(p.2)),
+        ),
+        owned(
+            "dp_ports.net",
+            U32,
+            dp_pool(dp_regions, |p| {
+                p.1.map_or(u32::MAX, sc_core::id::NetId::raw)
+            }),
+        ),
+        owned(
+            "dp_ports.role_addend",
+            U32,
+            dp_pool(dp_regions, |p| p.0.code().1),
+        ),
+        owned(
+            "dp_ports.role_index",
+            U32,
+            dp_pool(dp_regions, |p| p.0.code().2),
+        ),
+        owned(
+            "dp_ports.role_tag",
+            U32,
+            dp_pool(dp_regions, |p| p.0.code().0),
+        ),
+        owned(
+            "dp_addends.flags",
+            U32,
+            addend_pool(dp_regions, |a| a.flags()),
+        ),
+        owned(
+            "dp_addends.shift",
+            U32,
+            addend_pool(dp_regions, |a| a.shift),
+        ),
+        owned(
+            "dp_addends.width_a",
+            U32,
+            addend_pool(dp_regions, |a| a.width_a),
+        ),
+        owned(
+            "dp_addends.width_b",
+            U32,
+            addend_pool(dp_regions, |a| a.width_b),
+        ),
         col("groups.alive", U8, &groups.alive, alive),
         col("groups.name", U32, &groups.name, id),
         col("groups.region", U32, &groups.region, le),
@@ -1453,6 +1599,156 @@ pub(crate) fn design_sections<'a>(
     out.extend(route::route_sections(d));
     out.sort_by(|a, b| a.name.cmp(b.name));
     Ok(out)
+}
+
+/// The boundary pool of the datapath regions, one little-endian word per entry, in region order.
+fn dp_pool(t: &DpRegionTable, f: fn(&crate::dp_region::PortNet) -> u32) -> Vec<u8> {
+    let words: Vec<u32> = (0..t.len())
+        .flat_map(|i| {
+            t.ports
+                .get(i)
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(f)
+                .collect::<Vec<u32>>()
+        })
+        .collect();
+    le(&words)
+}
+
+/// The addend pool of the datapath regions, one little-endian word per entry, in region order.
+fn addend_pool(t: &DpRegionTable, f: fn(&crate::dp_region::Addend) -> u32) -> Vec<u8> {
+    let words: Vec<u32> = (0..t.len())
+        .flat_map(|i| {
+            t.addends
+                .get(i)
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(f)
+                .collect::<Vec<u32>>()
+        })
+        .collect();
+    le(&words)
+}
+
+/// Reads the arithmetic columns of the datapath regions into `t`, which has `name` and `alive`.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "r reader, t table, k kind, n rows, c count, i row, j pool row; one loop over the regions that checks every column"
+)]
+fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointError> {
+    use crate::dp_region::{Addend, ArithKind, ArithRecord, Role};
+    let kind = load(r, "dp_regions.kind", Some::<u32>)?;
+    let width = load(r, "dp_regions.width", Some::<u32>)?;
+    let parent = load(r, "dp_regions.parent", Some::<u32>)?;
+    let count = load(r, "dp_regions.port_count", Some::<u32>)?;
+    let acount = load(r, "dp_regions.addend_count", Some::<u32>)?;
+    let aflags = load(r, "dp_addends.flags", Some::<u32>)?;
+    let ashift = load(r, "dp_addends.shift", Some::<u32>)?;
+    let awa = load(r, "dp_addends.width_a", Some::<u32>)?;
+    let awb = load(r, "dp_addends.width_b", Some::<u32>)?;
+    let aidx = load(r, "dp_ports.role_addend", Some::<u32>)?;
+    let tag = load(r, "dp_ports.role_tag", Some::<u32>)?;
+    let idx = load(r, "dp_ports.role_index", Some::<u32>)?;
+    let net = load(r, "dp_ports.net", Some::<u32>)?;
+    let inv = load(r, "dp_ports.inverted", |v: u32| (v <= 1).then_some(v))?;
+    let n = t.name.len();
+    table_len(&[
+        ("dp_regions.name", n),
+        ("dp_regions.kind", kind.len()),
+        ("dp_regions.width", width.len()),
+        ("dp_regions.parent", parent.len()),
+        ("dp_regions.port_count", count.len()),
+        ("dp_regions.addend_count", acount.len()),
+    ])?;
+    let pool = table_len(&[
+        ("dp_ports.role_tag", tag.len()),
+        ("dp_ports.role_addend", aidx.len()),
+        ("dp_ports.role_index", idx.len()),
+        ("dp_ports.net", net.len()),
+        ("dp_ports.inverted", inv.len()),
+    ])?;
+    let apool = table_len(&[
+        ("dp_addends.flags", aflags.len()),
+        ("dp_addends.shift", ashift.len()),
+        ("dp_addends.width_a", awa.len()),
+        ("dp_addends.width_b", awb.len()),
+    ])?;
+    let mut at = 0u32;
+    let mut aat = 0u32;
+    for i in 0..n {
+        let k = *kind.get(i);
+        let rec = if k == 0 {
+            if *width.get(i) != 0 || *parent.get(i) != u32::MAX {
+                return Err(bad(
+                    "dp_regions.kind",
+                    "is 0 on a region with a width or a parent",
+                ));
+            }
+            None
+        } else {
+            let kind = ArithKind::from_code(k)
+                .ok_or_else(|| bad("dp_regions.kind", "has a value that is not allowed"))?;
+            let p = *parent.get(i);
+            if p != u32::MAX && p >= n {
+                return Err(bad("dp_regions.parent", "is out of range"));
+            }
+            Some(ArithRecord {
+                kind,
+                width: *width.get(i),
+                parent: (p != u32::MAX).then(|| DpRegionId::new(p)),
+            })
+        };
+        let ac = *acount.get(i);
+        if ac != 0 && !matches!(rec, Some(r) if r.kind == ArithKind::Add) {
+            return Err(bad(
+                "dp_regions.addend_count",
+                "is not 0 on a region that is no adder",
+            ));
+        }
+        let aend = aat
+            .checked_add(ac)
+            .filter(|&e| e <= apool)
+            .ok_or_else(|| bad("dp_regions.addend_count", "runs past the addend pool"))?;
+        let mut av = Vec::with_capacity(ac.min(1 << 16) as usize);
+        for j in aat..aend {
+            av.push(
+                Addend::from_stored(*aflags.get(j), *awa.get(j), *awb.get(j), *ashift.get(j))
+                    .ok_or_else(|| bad("dp_addends.flags", "has an addend that is not allowed"))?,
+            );
+        }
+        aat = aend;
+        t.addends.push((!av.is_empty()).then(|| Arc::from(av)));
+        t.record.push(rec);
+        let c = *count.get(i);
+        let end = at
+            .checked_add(c)
+            .filter(|&e| e <= pool)
+            .ok_or_else(|| bad("dp_regions.port_count", "runs past the boundary pool"))?;
+        let mut v = Vec::with_capacity(c.min(1 << 16) as usize);
+        for j in at..end {
+            let role = Role::from_code(*tag.get(j), *aidx.get(j), *idx.get(j))
+                .ok_or_else(|| bad("dp_ports.role_tag", "has a role that is not allowed"))?;
+            let n = *net.get(j);
+            v.push((
+                role,
+                (n != u32::MAX).then(|| NetId::new(n)),
+                *inv.get(j) == 1,
+            ));
+        }
+        at = end;
+        t.ports.push((!v.is_empty()).then(|| Arc::from(v)));
+    }
+    if at != pool {
+        return Err(bad("dp_ports.net", "has rows no region counts"));
+    }
+    if aat != apool {
+        return Err(bad("dp_addends.flags", "has rows no region counts"));
+    }
+    Ok(())
 }
 
 /// `names.offsets` and `names.bytes`.
@@ -2348,10 +2644,12 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         ("groups.region", groups.region.len()),
         ("groups.alive", groups.alive.len()),
     ])?;
-    let dp_regions = DpRegionTable {
+    let mut dp_regions = DpRegionTable {
         name: id("dp_regions.name")?,
         alive: alive("dp_regions.alive")?,
+        ..DpRegionTable::default()
     };
+    load_dp_arith(r, &mut dp_regions)?;
     table_len(&[
         ("dp_regions.name", dp_regions.name.len()),
         ("dp_regions.alive", dp_regions.alive.len()),
@@ -2388,6 +2686,65 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
 /// Live rows must follow the rules the `Txn` calls enforce, and must refer to live rows.
 /// Dead rows are not checked.
 fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
+    check_dp_refs(d)?;
+    check_blockage_refs(d)
+}
+
+/// The record and ports of the datapath regions: none on a dead region, nets in range.
+fn check_dp_refs(d: &Design) -> Result<(), CheckpointError> {
+    let dp = &d.dp_regions;
+    for i in 0..dp.len() {
+        let live = *dp.alive.get(i);
+        let has =
+            dp.record.get(i).is_some() || dp.ports.get(i).is_some() || dp.addends.get(i).is_some();
+        if !live && has {
+            return Err(bad(
+                "dp_regions.kind",
+                "has a record or ports on a dead region",
+            ));
+        }
+        let ports = dp.ports.get(i).as_deref().unwrap_or(&[]);
+        if ports.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return Err(bad(
+                "dp_ports.role_tag",
+                "the roles of a region are not sorted",
+            ));
+        }
+        for n in ports.iter().filter_map(|p| p.1.as_ref()) {
+            if n.raw() >= d.nets.len() {
+                return Err(bad("dp_ports.net", "is out of range"));
+            }
+            if !d.nets.is_alive(*n) {
+                return Err(bad("dp_ports.net", "names a dead net"));
+            }
+        }
+        if !ports.is_empty() && dp.record.get(i).is_none() {
+            return Err(bad("dp_ports.net", "belongs to a region with no record"));
+        }
+        let addends = dp.addends.get(i).as_deref().unwrap_or(&[]);
+        for p in ports {
+            if !crate::dp_region::fuse_role_fits(p.0, addends) {
+                return Err(bad(
+                    "dp_ports.role_addend",
+                    "names an addend or a bit the region does not have",
+                ));
+            }
+        }
+        if let Some(rec) = dp.record.get(i) {
+            if rec.parent == Some(DpRegionId::new(i)) {
+                return Err(bad("dp_regions.parent", "is the region itself"));
+            }
+            if let Some(p) = rec.parent
+                && dp.record.get(p.raw()).is_some()
+            {
+                return Err(bad("dp_regions.parent", "is a region with a record"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_blockage_refs(d: &Design) -> Result<(), CheckpointError> {
     let t = &d.blockages;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
         if !is_normalised(t.rect.get(i)) {

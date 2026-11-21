@@ -1911,6 +1911,164 @@ mod tests {
         });
     }
 
+    fn arith_db() -> Db {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let n0 = t.add_net("n0", top).unwrap();
+        let n1 = t.add_net("n1", top).unwrap();
+        let outer = t.add_dp_region("mul");
+        let rec = ArithRecord {
+            kind: ArithKind::Add,
+            width: 8,
+            parent: Some(outer),
+        };
+        let r = t.add_dp_region_with("add", rec);
+        t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
+        t.set_dp_ports(
+            r,
+            vec![
+                (Role::Sum(0), Some(n1), false),
+                (Role::A(0), Some(n0), false),
+                (Role::Cout, Some(n1), false),
+                (Role::FuseB(0, 1), Some(n0), true),
+                (Role::FuseA(1, 2), None, true),
+            ],
+        )
+        .unwrap();
+        let _ = t.commit("arith");
+        db
+    }
+
+    #[test]
+    fn arith_record_and_ports_round_trip() {
+        use crate::dp_region::Role;
+        let db = arith_db();
+        let snap = db.snapshot();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let d = &loaded.snapshot().design;
+        assert!(snap.design.content_eq(d));
+        let r = sc_core::id::DpRegionId::new(1);
+        let rec = d.dp_regions.record(r).unwrap();
+        assert_eq!(
+            (rec.width, rec.parent),
+            (8, Some(sc_core::id::DpRegionId::new(0)))
+        );
+        let roles: Vec<Role> = d.dp_regions.ports(r).iter().map(|p| p.0).collect();
+        assert_eq!(
+            roles,
+            vec![
+                Role::A(0),
+                Role::Sum(0),
+                Role::Cout,
+                Role::FuseA(1, 2),
+                Role::FuseB(0, 1)
+            ]
+        );
+        assert_eq!(
+            d.dp_regions.addends(r),
+            &crate::dp_region::sample_fused()[..]
+        );
+        assert_eq!(
+            d.dp_regions.addends(sc_core::id::DpRegionId::new(0)).len(),
+            0
+        );
+        assert!(
+            d.dp_regions
+                .record(sc_core::id::DpRegionId::new(0))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn crafted_arith_sections_rejected() {
+        let db = arith_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "dp_regions.kind",
+                "has a value that is not allowed",
+                mutated(base(), "dp_regions.kind", word_at(4, 9)),
+            ),
+            (
+                "dp_regions.parent",
+                "is out of range",
+                mutated(base(), "dp_regions.parent", word_at(4, 77)),
+            ),
+            (
+                "dp_regions.port_count",
+                "runs past the boundary pool",
+                mutated(base(), "dp_regions.port_count", word_at(4, 9)),
+            ),
+            (
+                "dp_regions.parent",
+                "is the region itself",
+                mutated(base(), "dp_regions.parent", word_at(4, 1)),
+            ),
+            (
+                "dp_ports.inverted",
+                "has a value that is not allowed",
+                mutated(base(), "dp_ports.inverted", word_at(0, 5)),
+            ),
+            (
+                "dp_ports.net",
+                "is out of range",
+                mutated(base(), "dp_ports.net", word_at(0, 99)),
+            ),
+            (
+                "dp_ports.role_tag",
+                "has a role that is not allowed",
+                mutated(base(), "dp_ports.role_tag", word_at(0, 9)),
+            ),
+            (
+                "dp_addends.flags",
+                "has an addend that is not allowed",
+                mutated(base(), "dp_addends.flags", word_at(0, 0x40)),
+            ),
+            (
+                "dp_addends.flags",
+                "has an addend that is not allowed",
+                mutated(base(), "dp_addends.flags", word_at(0, 2 | 4)),
+            ),
+            (
+                "dp_addends.flags",
+                "has an addend that is not allowed",
+                mutated(base(), "dp_addends.width_a", word_at(0, 0)),
+            ),
+            (
+                "dp_addends.flags",
+                "has an addend that is not allowed",
+                mutated(base(), "dp_addends.width_b", word_at(4, 3)),
+            ),
+            (
+                "dp_regions.addend_count",
+                "runs past the addend pool",
+                mutated(base(), "dp_regions.addend_count", word_at(4, 9)),
+            ),
+            (
+                "dp_regions.addend_count",
+                "is not 0 on a region that is no adder",
+                mutated(base(), "dp_regions.addend_count", word_at(0, 1)),
+            ),
+            (
+                "dp_regions.addend_count",
+                "is not 0 on a region that is no adder",
+                mutated(base(), "dp_regions.kind", word_at(4, 2)),
+            ),
+            (
+                "dp_ports.role_addend",
+                "names an addend or a bit the region does not have",
+                mutated(base(), "dp_ports.role_addend", word_at(12, 5)),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
     /// `u0` from the netlist, `u1` inserted by a repair.
     fn origin_db() -> Db {
         let mut db = Db::new();
