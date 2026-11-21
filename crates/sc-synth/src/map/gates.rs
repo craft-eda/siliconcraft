@@ -19,15 +19,23 @@ use crate::codes::{SYN0419, SYN0420, SYN0421, SYN0422};
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
 
-/// One latch in clock-gate form that becomes a clock gate.
-struct Take {
-    m: sc_bit::BModuleId,
-    latch: NodeId,
-    and: NodeId,
-    clk: Lit,
-    en: Lit,
-    te: Lit,
-    name: String,
+/// One latch in clock-gate form that became a clock gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The module.
+    pub m: sc_bit::BModuleId,
+    /// The latch that was replaced.
+    pub latch: NodeId,
+    /// The AND that gated the clock, replaced by the gate output.
+    pub and: NodeId,
+    /// The clock.
+    pub clk: Lit,
+    /// The gate enable.
+    pub en: Lit,
+    /// The test enable, `Lit::FALSE` when the latch data was no OR.
+    pub te: Lit,
+    /// The name of the latch, which the gate takes.
+    pub name: String,
 }
 
 /// Replaces every latch in clock-gate form whose output only that AND reads by a clock gate of
@@ -43,6 +51,17 @@ struct Take {
 /// # Errors
 /// The errors of the Bit IR edits (`BIT0002` when the node budget is reached).
 pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic>, Diagnostic> {
+    take_clock_gates_with(ir, lib).map(|(notes, _)| notes)
+}
+
+/// [`take_clock_gates`] that also returns what it took, in creation order.
+///
+/// # Errors
+/// The errors of the Bit IR edits (`BIT0002` when the node budget is reached).
+pub fn take_clock_gates_with(
+    ir: &mut BitIr,
+    lib: &MatchLib,
+) -> Result<(Vec<Diagnostic>, Vec<Taken>), Diagnostic> {
     let has_cell = lib.clock_gates().iter().any(|c| gate_shape(c).is_some());
     let mut latches: Vec<(sc_bit::BModuleId, NodeId)> = Vec::new();
     for m in ir.modules() {
@@ -53,12 +72,12 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
         }
     }
     if latches.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let nodes: Vec<NodeId> = latches.iter().map(|&(_, n)| n).collect();
     let reads = ir.reads_of(&nodes);
     let mut out = Vec::new();
-    let mut takes: Vec<Take> = Vec::new();
+    let mut takes: Vec<Taken> = Vec::new();
     for (&(m, n), (logic, other)) in latches.iter().zip(reads) {
         let Some(seq) = ir.seq_of(n) else { continue };
         let info = ir.seq_info(seq);
@@ -117,7 +136,7 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
             );
             continue;
         }
-        takes.push(Take {
+        takes.push(Taken {
             m,
             latch: n,
             and: a,
@@ -127,12 +146,22 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
             name,
         });
     }
+    apply_takes(ir, &takes)?;
+    Ok((out, takes))
+}
+
+/// Replays `takes` on `ir` exactly as [`take_clock_gates_with`] made them (same calls, same
+/// order, so the same node IDs).
+///
+/// # Errors
+/// The errors of the Bit IR edits.
+pub(crate) fn apply_takes(ir: &mut BitIr, takes: &[Taken]) -> Result<(), Diagnostic> {
     if takes.is_empty() {
-        return Ok(out);
+        return Ok(());
     }
     let mut pairs = Vec::with_capacity(takes.len());
     let mut kill = Vec::with_capacity(2 * takes.len());
-    for t in &takes {
+    for t in takes {
         let region = ir.node_dp_region(t.latch);
         // The latch keeps its name until it is removed below, so the name is briefly twice.
         let (_, gclk) = ir.clock_gate(t.m, t.clk, t.en, t.te, &t.name, region)?;
@@ -144,7 +173,7 @@ pub fn take_clock_gates(ir: &mut BitIr, lib: &MatchLib) -> Result<Vec<Diagnostic
     }
     ir.replace_uses_many(&pairs)?;
     ir.kill_nodes(&kill)?;
-    Ok(out)
+    Ok(())
 }
 
 /// `data` as an enable and a test enable: `(e, t)` when it is the OR `e | t` (the complement of

@@ -3,7 +3,7 @@
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
 //! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
-//! value) and `SYN10xx` the inline step of flat synthesis.
+//! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -393,6 +393,20 @@ pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
 /// The netlist under `hier.mode = flat` has more than one module at the check.
 pub const SYN1117: Code = Code::error("SYN1117");
+/// Register bits that share new clock gates by their enable.
+pub const SYN1201: Code = Code::note("SYN1201");
+/// Register bits that no gate stops because they have no enable.
+pub const SYN1203: Code = Code::note("SYN1203");
+/// Register bits in groups below the least width of a gate.
+pub const SYN1204: Code = Code::note("SYN1204");
+/// Register bits on a falling or inverted clock.
+pub const SYN1207: Code = Code::note("SYN1207");
+/// Register bits whose clock is not traced to a module input.
+pub const SYN1208: Code = Code::note("SYN1208");
+/// Latch bits that the clock gate pass leaves alone.
+pub const SYN1209: Code = Code::note("SYN1209");
+/// The libraries have no usable clock-gate cell.
+pub const SYN1210: Code = Code::note("SYN1210");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1318,5 +1332,40 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
         explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check; keeping modules is not supported at present), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1201,
+        summary: "register bits share new clock gates by their enable",
+        explanation: "Per module, the register bits that `synth.clock_gate` put behind new clock gates: the flops that share a clock and an enable literal (and, when a synchronous reset wins over the enable, that reset) are one group, and a group of at least `synth.clock_gate.min_width` bits gets one gate. The flops keep their names and lose their enable pin or enable mux; the gate holds the enable. The message names the module, the bits, the gates and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1203,
+        summary: "register bits have no enable, so no gate stops their clock",
+        explanation: "Per module, the flops that `synth.clock_gate` leaves as they are because their enable is absent or a constant: they load on every clock edge, so a gate would never stop their clock. The message names the module, the bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1204,
+        summary: "register bits are in groups below the least width of a gate",
+        explanation: "Per module, the flops of groups (same clock and enable) with fewer bits than `synth.clock_gate.min_width`. They share no gate and keep their enable. The message names the module, the bits, the least width and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1207,
+        summary: "register bits are on a falling or inverted clock",
+        explanation: "Per module, the flops whose clock reaches a module input through an inversion, or that are clocked on the falling edge. The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1208,
+        summary: "register bits have a clock that is not traced to a module input",
+        explanation: "Per module, the flops whose clock the pass cannot follow to an input of the module through clock gates, library clock-gate cells and buffers: the clock comes from logic, a flop, an instance or a constant. The flops stay as they are. The message names the module, the bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1209,
+        summary: "latch bits are not gated",
+        explanation: "Per module, the latches that `synth.clock_gate` leaves alone: the pass gates flops only. The message names the module, the bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1210,
+        summary: "the libraries have no usable clock-gate cell",
+        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gate` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run. Severity: note.",
     },
 ];

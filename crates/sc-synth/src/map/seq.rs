@@ -504,6 +504,18 @@ pub fn carriers(lib: &MatchLib) -> crate::controls::Carriers {
     )
 }
 
+/// `carriers(lib)`, and a clock gate carries every enable when `lib` has a usable latch-based
+/// rising-edge clock-gate cell (`gate_shape`); else `carriers(lib)`.
+#[must_use]
+pub fn carriers_for_gating(lib: &MatchLib) -> crate::controls::Carriers {
+    let c = carriers(lib);
+    if lib.clock_gates().iter().any(|c| gate_shape(c).is_some()) {
+        c.with_clock_gate()
+    } else {
+        c
+    }
+}
+
 // ---- the plan --------------------------------------------------------------------------------
 
 enum Plan {

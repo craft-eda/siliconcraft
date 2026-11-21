@@ -10,6 +10,7 @@
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
 //! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
 //!   sequential mapping and the mapped netlist.
+//! - [`clock_gate`]: the clock gate insertion of the Bit IR.
 //! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the `abc` worker.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
@@ -17,6 +18,7 @@
 //! The self-check is a check of our own work. Sign-off stays with the external checker.
 
 pub mod check;
+pub mod clock_gate;
 pub mod codes;
 pub mod controls;
 pub mod hold;
@@ -41,6 +43,10 @@ pub use check::{
     Checked, GoldenBit, check_golden, check_golden_held, check_golden_hooked, check_golden_inlined,
     check_golden_units, check_golden_with, golden_bit,
 };
+pub use clock_gate::{
+    ClassCount, ClockGateOpts, ClockGatePass, GateClass, GateEn, GateOp, GateRecord, GateReport,
+    RelKind, Relation, SharedRecord, Why,
+};
 pub use codes::CODES;
 pub use controls::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,
@@ -48,8 +54,8 @@ pub use controls::{
 };
 pub use hold::{Facts, HoldConstants, HoldInputs};
 pub use knobs::{
-    DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs,
-    WireTrialKnobs,
+    ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
+    ProviderKnobs, SynthKnobs, WireTrialKnobs,
 };
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
@@ -63,14 +69,14 @@ pub use map::{
     CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
     DelayInputs, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, MinArea, ModIndex,
     ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax, RoundStats,
-    SeqBinding, SeqMap, SeqPending, Site, Spliced, TimerError, carriers, check_netlist,
-    check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover, cover_demands,
-    cover_groups, cover_passes, cover_region, cover_timed, cover_timed_groups, critical_epsilon,
-    cut_aig, cut_dump, cut_matches, distinct, enumerate, enumerate_priced, enumerate_slot_nodes,
-    enumerate_timed, enumerate_timed_slots, fs_of_ps, import, is_buffer, map_design,
-    map_design_live, map_design_with, map_seq, map_seq_build, map_seq_cuts, map_seq_priced,
-    map_seq_within, next_names, no_buffer, same_structure, scalar_ports, splice, take_clock_gates,
-    uninstantiated, write,
+    SeqBinding, SeqMap, SeqPending, Site, Spliced, TimerError, carriers, carriers_for_gating,
+    check_netlist, check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover,
+    cover_demands, cover_groups, cover_passes, cover_region, cover_timed, cover_timed_groups,
+    critical_epsilon, cut_aig, cut_dump, cut_matches, distinct, enumerate, enumerate_priced,
+    enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots, fs_of_ps, import, is_buffer,
+    map_design, map_design_live, map_design_with, map_seq, map_seq_build, map_seq_cuts,
+    map_seq_priced, map_seq_within, next_names, no_buffer, same_structure, scalar_ports, splice,
+    take_clock_gates, uninstantiated, write,
 };
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,

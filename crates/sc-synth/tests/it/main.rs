@@ -6,6 +6,7 @@ mod check;
 mod check_hold;
 mod check_regcorr;
 mod check_units;
+mod clock_gate;
 mod common;
 mod controls;
 mod cover;

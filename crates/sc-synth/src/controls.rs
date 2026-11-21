@@ -104,6 +104,7 @@ pub struct FlopKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Carriers {
     all: bool,
+    gate: bool,
     flops: Vec<FlopKind>,
 }
 
@@ -113,6 +114,7 @@ impl Carriers {
     pub fn all() -> Carriers {
         Carriers {
             all: true,
+            gate: false,
             flops: Vec::new(),
         }
     }
@@ -120,13 +122,26 @@ impl Carriers {
     /// The controls that `flops` can carry.
     #[must_use]
     pub fn new(flops: Vec<FlopKind>) -> Carriers {
-        Carriers { all: false, flops }
+        Carriers {
+            all: false,
+            gate: false,
+            flops,
+        }
+    }
+
+    /// These carriers with a clock gate as a carrier of every enable: the enable stays on the
+    /// flop, and the clock gate pass can put a gate in front of the registers that share it.
+    #[must_use]
+    pub fn with_clock_gate(mut self) -> Carriers {
+        self.gate = true;
+        self
     }
 
     /// A flop with an enable pin and the asynchronous controls `clear` and `preset` exists.
     #[must_use]
     pub fn enable(&self, clear: bool, preset: bool) -> bool {
         self.all
+            || self.gate
             || self
                 .flops
                 .iter()

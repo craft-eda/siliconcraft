@@ -2602,3 +2602,61 @@ fn a_port_marked_as_a_vector_of_one_bit_keeps_the_mark_in_the_bit_ir() {
     .collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn with_gating_an_enable_that_no_flop_carries_stays_on_the_flop() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "d", 4);
+    let init = konst(&mut ir, m, 4, 0);
+    let q = reg(
+        &mut ir,
+        m,
+        "q[3:0]",
+        clk,
+        d,
+        Some(en),
+        Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: init,
+        }),
+    );
+    output(&mut ir, m, "q", q);
+    let gating = LowerOpts {
+        carriers: Some(sc_synth::carriers_for_gating(match_lib())),
+        ..LowerOpts::default()
+    };
+    let l = lower(&ir, sky130(), match_lib(), &gating).unwrap();
+    let en_l = l.map.get(en).unwrap()[0];
+    let qs = l.map.get(q).unwrap();
+    assert_eq!(qs.len(), 4);
+    for lit in qs {
+        let info = dff_info(&l.bit, *lit);
+        assert_eq!(info.en, Some(en_l));
+        assert!(info.async_ctrl.is_some());
+    }
+    // sky130 has no flop with an enable and an asynchronous reset: the enable is folded.
+    let l = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+    for lit in l.map.get(q).unwrap() {
+        assert_eq!(dff_info(&l.bit, *lit).en, None);
+    }
+}
+
+#[test]
+fn without_a_gate_cell_gating_keeps_the_library_carriers() {
+    assert_ne!(
+        sc_synth::carriers_for_gating(match_lib()),
+        sc_synth::carriers(match_lib())
+    );
+    let d = DontUse::new(&["*lclkp_*".to_owned()]).unwrap();
+    let lib = MatchLib::new(sky130(), &d).unwrap();
+    assert_eq!(lib.clock_gates().len(), 0);
+    assert_eq!(
+        sc_synth::carriers_for_gating(&lib),
+        sc_synth::carriers(&lib)
+    );
+}

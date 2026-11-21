@@ -256,6 +256,21 @@ sc_api::knobs! {
     }
 }
 
+sc_api::knobs! {
+    /// Knobs of the clock gate insertion.
+    pub struct ClockGateKnobs in "synth.clock_gate" {
+        /// Insert clock gates in front of registers that share a clock and an enable. On, the
+        /// lowering keeps every register enable on the flop (the clock gate counts as a carrier
+        /// of the enable), so the enable reaches the pass as a literal; a register that no
+        /// gate takes keeps its enable and is built as any enable register. Off, the lowering
+        /// and the netlist are as without the pass.
+        enable: bool = false, any, proposed, experimental, semantic;
+        /// The fewest register bits of a group that get a gate of their own. The published
+        /// reference points are 0 (every group) and 10 instances.
+        min_width: i64 = 1, range(1, 1_000_000), proposed, experimental, semantic;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::{KnobClass, KnobDef, KnobType, KnobValue, Knobs, Provenance};
@@ -268,6 +283,7 @@ mod tests {
         v.extend(HierKnobs::defs());
         v.extend(MapKnobs::defs());
         v.extend(LogicOptKnobs::defs());
+        v.extend(ClockGateKnobs::defs());
         v
     }
 
@@ -289,6 +305,23 @@ mod tests {
             assert_eq!(d.check(&d.default).unwrap(), d.default, "{}", d.name);
             assert!(d.doc.len() > 20, "{} has no help text", d.name);
         }
+    }
+
+    #[test]
+    fn the_clock_gate_knobs_are_off_and_proposed() {
+        assert_eq!(
+            by("synth.clock_gate.enable").default,
+            KnobValue::Bool(false)
+        );
+        assert_eq!(by("synth.clock_gate.min_width").default, KnobValue::Int(1));
+        for n in ["synth.clock_gate.enable", "synth.clock_gate.min_width"] {
+            assert!(matches!(by(n).provenance, Provenance::Proposed), "{n}");
+        }
+        assert!(
+            by("synth.clock_gate.min_width")
+                .check(&KnobValue::Int(0))
+                .is_err()
+        );
     }
 
     #[test]

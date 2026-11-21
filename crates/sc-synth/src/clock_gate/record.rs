@@ -1,0 +1,169 @@
+//! The record of what the clock gate pass did, and the one function that applies it.
+//!
+//! The pass fills a [`GateRecord`] while it works and builds its result with [`apply_record`]'s
+//! second half; the refinement of the pass applies the whole record to the input again, so the
+//! two sides are made by the same calls.
+
+use std::sync::{Arc, Mutex};
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, SeqId};
+
+use crate::map::gates::{Taken, apply_takes};
+
+/// The record the refinement reads, filled by the pass.
+pub type SharedRecord = Arc<Mutex<GateRecord>>;
+
+/// What one run of the pass did, in the order it did it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GateRecord {
+    /// The latches in clock-gate form that became clock gates before the grouping.
+    pub takes: Vec<Taken>,
+    /// The edits, in the order they are applied.
+    pub ops: Vec<GateOp>,
+    /// The equalities and implications the edits rest on.
+    pub relations: Vec<Relation>,
+}
+
+/// One edit of the pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GateOp {
+    /// `!and(!en, !srst)`: the enable of a group whose synchronous control wins over its enable.
+    Or {
+        /// The module.
+        m: BModuleId,
+        /// The enable.
+        en: Lit,
+        /// The synchronous control.
+        srst: Lit,
+    },
+    /// A clock gate `clock_gate(m, clk, en, Lit::FALSE, name, None)` whose output has the
+    /// origin of `origin_of`.
+    Gate {
+        /// The module.
+        m: BModuleId,
+        /// The clock of the gate.
+        clk: Lit,
+        /// The enable of the gate.
+        en: GateEn,
+        /// The name of the gate.
+        name: String,
+        /// The register whose origin the gate output takes.
+        origin_of: NodeId,
+    },
+    /// Flop `seq` moved behind the `gate`-th `Gate` op, keeping its own enable or not.
+    Move {
+        /// The flop.
+        seq: SeqId,
+        /// The index among the `Gate` ops.
+        gate: u32,
+        /// Whether the flop keeps its own enable.
+        keep_en: bool,
+        /// Why the flop may join the gate.
+        why: Why,
+    },
+}
+
+/// The enable of a gate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GateEn {
+    /// A literal of the module.
+    Lit(Lit),
+    /// The result of the `Or` op with this index among the `Or` ops.
+    Or(u32),
+}
+
+/// Why a flop may join a gate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The gate has the flop's own enable literal.
+    Literal,
+    /// An equality in `relations` (index) joins the enables.
+    Equal(u32),
+    /// An implication in `relations` (index) from the flop's enable to the gate enable.
+    Implied(u32),
+}
+
+/// The kind of a relation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RelKind {
+    /// `a == b`.
+    Equal,
+    /// `a -> b`.
+    Implies,
+}
+
+/// A relation between two literals of a module.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Relation {
+    /// The module.
+    pub m: BModuleId,
+    /// Equality or implication.
+    pub kind: RelKind,
+    /// The left literal.
+    pub a: Lit,
+    /// The right literal.
+    pub b: Lit,
+}
+
+/// Applies `record` to `ir`: the takes, then the ops in order (OR and gate nodes serially, then
+/// one `set_dff_controls` with every move). The refinement builds with it.
+///
+/// # Errors
+/// The errors of the Bit IR edits, and `BIT0101` for an op that names a gate or an OR that the
+/// record does not make.
+#[allow(
+    dead_code,
+    reason = "the refinement of the pass applies the whole record"
+)]
+pub(crate) fn apply_record(ir: &mut BitIr, record: &GateRecord) -> Result<(), Diagnostic> {
+    apply_takes(ir, &record.takes)?;
+    apply_ops(ir, &record.ops)
+}
+
+fn bad(what: String) -> Diagnostic {
+    Diagnostic::new(sc_bit::codes::BIT0101, what)
+}
+
+/// Applies `ops`: the OR and gate nodes are made one by one (one node per group: the serial part
+/// of the pass, edit-sized), then every move is written by one `set_dff_controls`.
+pub(crate) fn apply_ops(ir: &mut BitIr, ops: &[GateOp]) -> Result<(), Diagnostic> {
+    let mut ors: Vec<Lit> = Vec::new();
+    let mut gates: Vec<Lit> = Vec::new();
+    let mut moves: Vec<(SeqId, Lit, Option<Lit>)> = Vec::new();
+    for op in ops {
+        match op {
+            GateOp::Or { m, en, srst } => {
+                let both_off = ir.and(*m, en.not(), srst.not(), None)?;
+                ors.push(both_off.not());
+            }
+            GateOp::Gate {
+                m,
+                clk,
+                en,
+                name,
+                origin_of,
+            } => {
+                let en = match en {
+                    GateEn::Lit(l) => *l,
+                    GateEn::Or(i) => *ors.get(*i as usize).ok_or_else(|| {
+                        bad(format!("the gate {name} reads OR {i}, which is not made"))
+                    })?,
+                };
+                let (_, out) = ir.clock_gate(*m, *clk, en, Lit::FALSE, name, None)?;
+                ir.set_node_origin(out.node(), ir.node_origin(*origin_of))?;
+                gates.push(out);
+            }
+            GateOp::Move {
+                seq, gate, keep_en, ..
+            } => {
+                let out = *gates.get(*gate as usize).ok_or_else(|| {
+                    bad(format!("{seq} moves behind gate {gate}, which is not made"))
+                })?;
+                let own = if *keep_en { ir.seq_info(*seq).en } else { None };
+                moves.push((*seq, out, own));
+            }
+        }
+    }
+    ir.set_dff_controls(&moves)
+}

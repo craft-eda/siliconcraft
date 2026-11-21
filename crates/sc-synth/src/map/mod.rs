@@ -53,7 +53,8 @@ pub use scope::{
 };
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,
-    SeqPending, carriers, map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
+    SeqPending, carriers, carriers_for_gating, map_seq, map_seq_build, map_seq_cuts,
+    map_seq_priced, map_seq_within,
 };
 pub use timed::DelayInputs;
 
