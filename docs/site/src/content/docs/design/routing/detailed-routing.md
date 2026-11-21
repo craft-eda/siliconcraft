@@ -295,6 +295,10 @@ Two measurements decided the cost of a check. A check of the region around the n
 
 At iteration 0 on one thread: wall 78.3 s and CPU 68.9 s on main, 155.4 s and 132.8 s here (RSS 1076 and 1050 MiB). The DEF is identical at 1 and 16 threads at iteration 0 (digest `38330f2a47e0`). The cost is the states: a layer with end rules holds 5 times the states, which is the CPU and the memory above. sky130 has no end rules: the DEF digest is the same as main at iteration 0 (`983ce8a8be39`) and at iteration 8 (`5c5526faffff`), and its run time and memory are within the load noise of main (iteration 8: 1134 s and 4960 MiB on main, 1328 s and 5224 MiB here at a load average of 67 and 39).
 
+## Output form of the wires
+
+The wires of a net leave the router cut at every junction: no wire has the origin of a via or the end of another wire of its net on its inside, and no two wires are equal. A junction inside a wire is valid DEF and the metal is the same, but the reference router reads a routed net into sub-nets by its end points and by the ends and vias that lie inside a wire (`initNets_searchRepair_nodeMap_routeObjSplit` in `FlexDR_init.cpp`, [@openroad-drt-dr]). That function keeps one wire per layer, track and end coordinate and looks up the first wire whose end is at or past the point; a wire nested in or lying over another one on the track hides the inside wire, so the via is not joined to it, the net falls into more sub-nets than it has and a reroute of the reference router leaves it open (its connectivity check, `DRT-0206`). The reference router cuts its own wires at every grid node, so its output has no such junction. `split_at_junctions` in `detailed/mod.rs` does the same on the routes it returns; the repair itself is not changed, since it reads shapes.
+
 ## The rule checker (sc-drc)
 
 The router asks [`sc-drc`](/design/routing/rule-checker/) for rule values during the search and for violations of a region after each pass; there is no second implementation of a rule. It also runs alone, as `route.check`, and its page has its rules, windows and gate.

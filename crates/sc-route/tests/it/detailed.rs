@@ -2444,3 +2444,58 @@ fn saved_rows_that_do_not_fit_are_refused_with_their_cause() {
     let err = resumed(&i, &e, &off, file, 4, 1).unwrap_err();
     assert!(err.message.contains("repair is off"), "{}", err.message);
 }
+
+/// No wire of a net has the origin of one of its vias, or the end of one of its other wires, on
+/// its inside.
+fn ends_at_every_junction(i: &DetailedInput, r: &RoutedNet) -> Result<(), String> {
+    let inside = |w: &RoutedWire, p: Point| {
+        let (lo, hi) = (w.a.min(w.b), w.a.max(w.b));
+        (w.a.x == w.b.x && p.x == lo.x && lo.y < p.y && p.y < hi.y)
+            || (w.a.y == w.b.y && p.y == lo.y && lo.x < p.x && p.x < hi.x)
+    };
+    let layer_of = |lib: u16| i.layers.iter().position(|l| l.lib == lib);
+    for w in &r.wires {
+        for v in &r.vias {
+            let via = &i.vias[v.via as usize];
+            let on = [via.bottom, via.top]
+                .iter()
+                .any(|&l| layer_of(l) == Some(usize::from(w.layer)));
+            if on && inside(w, v.at) {
+                return Err(format!("via {:?} inside wire {w:?}", v.at));
+            }
+        }
+        for o in &r.wires {
+            if o.layer == w.layer && (inside(w, o.a) || inside(w, o.b)) {
+                return Err(format!("end of {o:?} inside wire {w:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_that_leaves_the_middle_of_a_wire_cuts_the_wire_at_the_junction() {
+    // Two pins on one track of `m1` and a third on `m2` above the middle: the branch leaves
+    // the wire at the via, in the middle of a straight run.
+    let i = input(
+        1,
+        vec![net(
+            7,
+            vec![term(100, 500, 0), term(1900, 500, 0), term(900, 1500, 1)],
+        )],
+    );
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
+    assert!(
+        r.routes[0]
+            .vias
+            .iter()
+            .any(|v| v.at == Point { x: 900, y: 500 }),
+        "{:?}",
+        r.routes[0]
+    );
+    assert_eq!(ends_at_every_junction(&i, &r.routes[0]), Ok(()));
+    assert_eq!(length(&r.routes[0]), 1800 + 1000);
+}

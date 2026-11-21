@@ -592,10 +592,9 @@ pub fn route_rows(
                         r.vias.push(RoutedVia { via: v, at: t.at });
                     }
                 }
-                r.wires.sort_unstable();
-                r.wires.dedup();
                 r.vias.sort_unstable();
                 r.vias.dedup();
+                split_at_junctions(&kit, input, &mut r);
                 let open = !connected(&kit, input, terminals, &r);
                 (r, open)
             })
@@ -727,6 +726,76 @@ fn access_into_routes(
             }
         });
     });
+}
+
+/// Cuts every wire of `r` at the points where another wire of the net ends on it or a via of
+/// the net has its origin on its layer, then sorts the wires and drops the equal ones. The
+/// wires of the reference router (`src/drt`) run between nodes, so a junction is always the end
+/// of the wires that meet there; the metal is the same.
+fn split_at_junctions(kit: &Kit<'_>, input: &DetailedInput, r: &mut RoutedNet) {
+    // The points per layer that cut a wire: ends of wires and origins of vias.
+    let mut cuts: Vec<(u8, Point)> = Vec::new();
+    for w in &r.wires {
+        cuts.push((w.layer, w.a));
+        cuts.push((w.layer, w.b));
+    }
+    for v in &r.vias {
+        let via = &input.vias[v.via as usize];
+        for (l, info) in kit.layers.iter().enumerate() {
+            if info.lib == via.bottom || info.lib == via.top {
+                cuts.push((l as u8, v.at));
+            }
+        }
+    }
+    // Sorted by layer then column then row (vertical wires), and by layer then row then column.
+    let mut by_x: Vec<(u8, i32, i32)> = cuts.iter().map(|&(l, p)| (l, p.x, p.y)).collect();
+    let mut by_y: Vec<(u8, i32, i32)> = cuts.iter().map(|&(l, p)| (l, p.y, p.x)).collect();
+    by_x.sort_unstable();
+    by_x.dedup();
+    by_y.sort_unstable();
+    by_y.dedup();
+    let inside = |v: &[(u8, i32, i32)], l: u8, line: i32, lo: i32, hi: i32| -> Vec<i32> {
+        let from = v.partition_point(|&t| t < (l, line, lo + 1));
+        v[from..]
+            .iter()
+            .take_while(|&&t| t.0 == l && t.1 == line && t.2 < hi)
+            .map(|t| t.2)
+            .collect()
+    };
+    let mut out: Vec<RoutedWire> = Vec::with_capacity(r.wires.len());
+    for w in &r.wires {
+        let (lo, hi) = (w.a.min(w.b), w.a.max(w.b));
+        let along_y = w.a.x == w.b.x;
+        let mid = if along_y {
+            inside(&by_x, w.layer, lo.x, lo.y, hi.y)
+        } else if w.a.y == w.b.y {
+            inside(&by_y, w.layer, lo.y, lo.x, hi.x)
+        } else {
+            Vec::new()
+        };
+        let mut from = lo;
+        for m in mid {
+            let at = if along_y {
+                Point { x: lo.x, y: m }
+            } else {
+                Point { x: m, y: lo.y }
+            };
+            out.push(RoutedWire {
+                layer: w.layer,
+                a: from,
+                b: at,
+            });
+            from = at;
+        }
+        out.push(RoutedWire {
+            layer: w.layer,
+            a: from,
+            b: hi,
+        });
+    }
+    out.sort_unstable();
+    out.dedup();
+    r.wires = out;
 }
 
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles
