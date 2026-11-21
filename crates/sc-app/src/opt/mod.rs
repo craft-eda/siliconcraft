@@ -23,6 +23,9 @@ mod place_changed;
 #[doc(hidden)]
 pub use place_changed::{ChangedPlaced, place_changed_cells};
 pub(crate) use place_changed::{Moved, place_cells, stats};
+mod rebuffer;
+#[doc(hidden)]
+pub use rebuffer::run_failing_after_level;
 mod recover;
 pub mod reference;
 mod remap_timing;
@@ -38,6 +41,7 @@ mod trial_def;
 pub(crate) fn add_all(reg: &mut Registry) {
     buffer::add(reg);
     remove::add(reg);
+    rebuffer::add(reg);
     timing_repair::add(reg);
     remap_timing::add(reg);
 }

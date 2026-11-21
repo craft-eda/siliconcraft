@@ -451,3 +451,18 @@ fn a_three_state_cell_is_no_buffer() {
     .unwrap_err();
     expect(&e, "b", &["BUFTRI", "not a plain buffer"]);
 }
+
+/// `Txn::connect` logs a `Connect` even when the net does not change; the check accepts the pin
+/// (its old net is its new net), so the build of `opt.rebuffer` may log one without a failure.
+#[test]
+fn a_no_op_connect_is_accepted_by_verify() {
+    let mut f = flat();
+    let v = run_flat(&mut f, |t, c| {
+        let (_, a, sinks, ..) = c.flat.unwrap();
+        // Sink 2 is on `a` already.
+        let pin = pin_of(&c.before, sinks[2], "A");
+        t.connect(pin, Some(a)).unwrap();
+    })
+    .unwrap();
+    assert_eq!((v.buffers, v.resized), (1, 0));
+}

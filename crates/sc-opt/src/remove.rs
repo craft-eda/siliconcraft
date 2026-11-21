@@ -232,7 +232,7 @@ fn dont_touch(d: &Design, libs: &LibSet, i: InstId) -> bool {
     clippy::many_single_char_names,
     reason = "a and z are the input and output pin, d the design, c the cell"
 )]
-fn member_pins(d: &Design, libs: &LibSet, i: InstId) -> Option<(PinId, PinId)> {
+pub(crate) fn member_pins(d: &Design, libs: &LibSet, i: InstId) -> Option<(PinId, PinId)> {
     let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
         return None;
     };
@@ -533,6 +533,35 @@ fn exclusion(
         .get(&i)
         .or_else(|| g.named_nets.get(&n))
         .map(|c| (Keep::Constrained, Some(c.clone())))
+}
+
+/// The buffers of `set` that a removal of every buffer takes out as members of a tree: those the
+/// removal planner ([`group_with`] under [`Scope::All`]) puts in a tree, by the same two rules, the
+/// per-buffer rule of [`Scope::All`] and the per-net rule of its exclusion. Ascending. `routed` is
+/// [`routed_nets`]. The caller of `opt.rebuffer` walks its trees by this set.
+#[must_use]
+pub fn tree_members(
+    hier: &Hier<'_>,
+    routed: &BTreeSet<NetId>,
+    guard: &Guard,
+    set: &[InstId],
+) -> Vec<InstId> {
+    let d = hier.design;
+    let libs = hier.libs;
+    let scope = Scope::All(guard);
+    let mut out: Vec<InstId> = set
+        .iter()
+        .copied()
+        .filter(|&i| {
+            d.insts.is_alive(i)
+                && allowed(d, libs, i, scope)
+                && member_pins(d, libs, i)
+                    .is_some_and(|(_, z)| exclusion(hier, routed, guard, i, z).is_none())
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The nets with a live route segment or via, ascending; empty for a design without routing.

@@ -1249,6 +1249,15 @@ issues = [78]
 note = "`opt.remove_buffers` with `scope = \"all\"` takes out every plain buffer of the netlist, not only the ones a repair step inserted. It keeps hold buffers, buffers on a net with a port, routing or a constant, buffers on the clock network, buffers a constraint names (the objects of every constraint command are found by the resolver of the timer) and cells with the Liberty `dont_touch` of the cells the library keeps it for; constraints with `set_dont_touch` or `set_size_only` refuse the scope, since the timer ignores them. The edit has its own independent check."
 
 [[capability]]
+guide = "placement/buffering-and-repair#buffering"
+name = "Timing rebuffer of every net on the placement"
+need = "Timing-driven buffering on a placement, then area recovery"
+reference = "rsz rebuffer"
+status = "in-progress"
+issues = [78]
+note = "`opt.rebuffer` takes the removable buffers out of every net on the committed placement and rebuilds each tree for the best required time at its driver, from the last level of the timing graph to the first, then gives back part of that time for less buffer width; the old tree is kept where it wins. The nets of a level are worked in parallel, and the strip and the build are two checked transactions. The corpus placement flow runs it after the trees and again after the repair when it uses the placed buffer order, which is not the default order."
+
+[[capability]]
 guide = "synthesis/mapping#sizing-and-buffering"
 name = "Load-aware sizing in the mapper and a light size and buffer pass"
 need = "Early sizing for estimation"

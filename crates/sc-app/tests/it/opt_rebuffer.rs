@@ -1,0 +1,884 @@
+//! `opt.rebuffer` on small placed sky130 designs (needs `SC_SKY130_HD`): a weak driver with a far
+//! critical sink, the keep rule, the skips and their codes, the checks of the two transactions
+//! against wrong edits, the restore of the epoch after an error, and the same result at 1 and 8
+//! threads.
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test code"
+)]
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use sc_api::knob::KnobValue;
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{InstId, NetId, PinId};
+use sc_core::names::NameLookup;
+use sc_db::{Design, MasterRef, PlaceStatus};
+use sc_kernel::Ctx;
+use sc_opt::Hier;
+use sc_opt::codes::{REBUFFER_DISAGREE, REMOVAL_CHECK_ALL, SELF_CHECK};
+use sc_opt::remove::{Guard, Scope};
+use serde_json::{Value, json};
+
+use super::opt_buffer::{BUF, INV};
+use super::synth_check::{call, ctx, emitted, registry};
+
+const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
+
+/// The clock and the arrival of the input `a`.
+fn sdc(period: f64, extra: &str) -> String {
+    format!(
+        "create_clock -name clk -period {period} [get_ports clk]\n\
+         set_input_delay 0.1 -clock clk [get_ports a]\n\
+         set_input_transition 0.02 [get_ports a]\n{extra}"
+    )
+}
+
+fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
+    c.env.knobs.insert(k.to_owned(), v);
+}
+
+/// A placed design: the netlist `v`, the constraints `s`, a floorplan of utilisation `util` and
+/// the global placement.
+fn start(dir: &Path, v: &str, s: &str, util: f64) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
+    knob(
+        &mut c,
+        "timing.delay_calc",
+        KnobValue::Str("correlate".into()),
+    );
+    knob(&mut c, "hier.mode", KnobValue::Str("keep".into()));
+    let (vf, sf) = (dir.join("d.v"), dir.join("d.sdc"));
+    std::fs::write(&vf, v).unwrap();
+    std::fs::write(&sf, s).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [vf]})).unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [sf]})).unwrap();
+    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+    call(
+        &reg,
+        &mut c,
+        "floorplan.init",
+        json!({"utilisation": util, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+               "site": "unithd", "io_layers_horizontal": ["met3"],
+               "io_layers_vertical": ["met2"], "pins": "even"}),
+    )
+    .unwrap();
+    call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
+    let _ = emitted(&mut c);
+    (reg, c)
+}
+
+fn inst(d: &Design, name: &str) -> InstId {
+    (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .unwrap_or_else(|| panic!("no instance {name}"))
+}
+
+fn pin_of(d: &Design, i: InstId, pin: &str) -> PinId {
+    d.pins_of(i)
+        .into_iter()
+        .find(|&p| d.name(*d.pins.port.get(p.raw())) == pin)
+        .unwrap()
+}
+
+fn net_of(d: &Design, name: &str, pin: &str) -> Option<NetId> {
+    *d.pins.net.get(pin_of(d, inst(d, name), pin).raw())
+}
+
+fn cell_of(d: &Design, i: InstId) -> String {
+    let MasterRef::LibCell(m) = *d.insts.master.get(i.raw()) else {
+        panic!("not a leaf cell");
+    };
+    d.libs.as_deref().unwrap().master(m).name.clone()
+}
+
+/// Places the instances in `at` (name, x um, y um) where they are, `Placed`.
+fn put(c: &mut Ctx, at: &[(&str, i32, i32)]) {
+    let snap = c.db.snapshot();
+    let mut t = c.db.begin();
+    for &(name, x, y) in at {
+        t.place(
+            inst(&snap.design, name),
+            Point {
+                x: x * 1000,
+                y: y * 1000,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
+    let _ = t.commit("hand placement");
+}
+
+/// The netlist as text: connected pins per instance, sorted.
+fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
+    sc_db::view::view(
+        d,
+        sc_db::view::ViewOpts {
+            sorted: true,
+            connected_only: true,
+        },
+    )
+}
+
+fn rebuffer(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
+    sc_kernel::run_at(threads, || call(reg, c, "opt.rebuffer", json!({})))
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
+}
+
+fn codes(c: &mut Ctx) -> Vec<(String, String)> {
+    emitted(c)
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+/// The setup slack in ps of the pin, the worse edge.
+fn slack(reg: &sc_app::Registry, c: &mut Ctx, pin: &str) -> f64 {
+    let o = call(reg, c, "timing.slack", json!({"pin": pin})).unwrap();
+    let _ = emitted(c);
+    ["rise", "fall"]
+        .iter()
+        .filter_map(|e| o["setup"][e].as_f64())
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// `a` drives the weak inverter `d`, which drives `n` flops: `f0` far away, the others near.
+fn weak(n: usize) -> String {
+    let mut v = String::from("module top (input clk, input a);\n  wire w;\n");
+    writeln!(v, "  {INV} d (.A(a), .Y(w));").unwrap();
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+fn weak_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let (reg, mut c) = start(dir, &weak(n), &sdc(0.2, ""), 0.02);
+    let mut at: Vec<(String, i32, i32)> = vec![("d".to_owned(), 5, 5), ("f0".to_owned(), 90, 90)];
+    for i in 1..n {
+        at.push((format!("f{i}"), 6 + (i as i32 % 8), 6 + (i as i32 / 8)));
+    }
+    let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
+    put(&mut c, &at);
+    (reg, c)
+}
+
+#[test]
+fn a_weak_driver_with_a_far_critical_sink_gets_a_strong_buffer_near_the_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = weak_placed(dir.path(), 40);
+    let before = slack(&reg, &mut c, "f0/D");
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    let after = slack(&reg, &mut c, "f0/D");
+    assert_eq!(out["rebuffered"], 1, "{out} {m:?}");
+    assert!(out["buffers_in"].as_u64().unwrap() >= 1, "{out}");
+    // The inverter alone drives 40 flops and 130 um of wire at about 520 ps; one strong buffer
+    // next to it takes that load, so the far flop gains at least 100 ps (the model gives 250).
+    assert!(
+        after > before + 100.0,
+        "before {before} after {after}: {out}"
+    );
+    let d = c.db.snapshot().design;
+    let new: Vec<String> = (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i))
+        .map(|i| d.name(*d.insts.name.get(i.raw())).to_owned())
+        .filter(|n| n.starts_with('g'))
+        .collect();
+    assert_eq!(
+        new.len() as u64,
+        out["buffers_in"].as_u64().unwrap(),
+        "{new:?}"
+    );
+    for n in &new {
+        let i = inst(&d, n);
+        assert_ne!(
+            cell_of(&d, i),
+            BUF,
+            "a stronger cell than the weak driver's"
+        );
+        assert_eq!(*d.insts.status.get(i.raw()), PlaceStatus::Placed);
+        assert_eq!(d.insts.origin_of(i), sc_db::InstOrigin::Repair);
+    }
+    let done = m.iter().find(|(code, _)| code == "OPT0097").unwrap();
+    assert!(done.1.contains("nets left out for other reasons"), "{m:?}");
+}
+
+/// `n` copies of the design of `two_levels` side by side: per chain the weak inverter `d1` drives
+/// ten flops and `d2`, which drives thirty. The roots lie on two levels and are many on each, so
+/// the join of the parallel plans and the order of the commits across roots are exercised.
+fn chains(n: usize) -> String {
+    let mut v = String::from("module top (input clk, input a);\n");
+    for k in 0..n {
+        writeln!(
+            v,
+            "  wire w1_{k}, w2_{k};\n  {INV} d1_{k} (.A(a), .Y(w1_{k}));\n  \
+             {INV} d2_{k} (.A(w1_{k}), .Y(w2_{k}));"
+        )
+        .unwrap();
+        for i in 0..40 {
+            let net = if i < 30 { "w2" } else { "w1" };
+            writeln!(
+                v,
+                "  wire q{k}_{i};\n  {DFF} f{k}_{i} (.CLK(clk), .D({net}_{k}), .Q(q{k}_{i}));"
+            )
+            .unwrap();
+        }
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+fn chains_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let (reg, mut c) = start(dir, &chains(n), &sdc(0.2, ""), 0.02);
+    let mut at: Vec<(String, i32, i32)> = Vec::new();
+    for k in 0..n {
+        let x = 5 + 12 * k as i32;
+        at.push((format!("d1_{k}"), x, 5));
+        at.push((format!("d2_{k}"), x + 3, 8));
+        at.push((format!("f{k}_0"), x + 80, 90));
+        at.push((format!("f{k}_30"), x + 80, 5));
+        for i in (1..30).chain(31..40) {
+            at.push((format!("f{k}_{i}"), x + 4 + (i % 8), 9 + (i / 8)));
+        }
+    }
+    let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
+    put(&mut c, &at);
+    (reg, c)
+}
+
+#[test]
+fn rebuffer_is_the_same_at_1_and_8_threads() {
+    let mut runs = Vec::new();
+    for threads in [1, 8] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = chains_placed(dir.path(), 4);
+        let out = rebuffer(&reg, &mut c, threads);
+        let m = codes(&mut c);
+        // Many roots on several levels, several of them rebuffered in one level.
+        let levels = out["levels"].as_array().unwrap();
+        assert!(levels.len() >= 2, "{out} {m:?}");
+        assert!(
+            levels.iter().all(
+                |l| l["roots"].as_u64().unwrap() >= 4 && l["rebuffered"].as_u64().unwrap() >= 4
+            ),
+            "{out} {m:?}"
+        );
+        let d = c.db.snapshot().design;
+        let mut text = Vec::new();
+        for i in 0..d.insts.len() {
+            let i = InstId::new(i);
+            if d.insts.is_alive(i) {
+                let nets: Vec<String> = d
+                    .pins_of(i)
+                    .into_iter()
+                    .map(|p| format!("{:?}", d.pins.net.get(p.raw())))
+                    .collect();
+                text.push(format!(
+                    "{} {} {nets:?} {:?} {:?}",
+                    d.name(*d.insts.name.get(i.raw())),
+                    cell_of(&d, i),
+                    d.insts.status.get(i.raw()),
+                    d.insts.origin_of(i)
+                ));
+            }
+        }
+        let m: Vec<_> = m
+            .into_iter()
+            .filter(|(c, _)| c.starts_with("OPT"))
+            .collect();
+        runs.push((out.to_string(), m, text));
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+#[test]
+fn a_driver_with_no_place_is_an_error_not_a_silent_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = weak_placed(dir.path(), 4);
+    let d = c.db.snapshot().design;
+    let mut t = c.db.begin();
+    t.place(
+        inst(&d, "d"),
+        Point { x: 0, y: 0 },
+        Orient::N,
+        PlaceStatus::Unplaced,
+    )
+    .unwrap();
+    let _ = t.commit("unplace the driver");
+    let epoch = c.db.snapshot().epoch;
+    let e = sc_kernel::run_at(1, || call(&reg, &mut c, "opt.rebuffer", json!({})))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0401", "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+/// The chain `u -> b1 -> b2 -> f0, f1` of two netlist buffers, with `extra` in the constraints.
+fn buffer_chain_placed(dir: &Path, extra: &str) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let v = format!(
+        "module top (input clk, input a);\n  wire w0, w1, w2, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  {BUF} b1 (.A(w0), .X(w1));\n  \
+         {BUF} b2 (.A(w1), .X(w2));\n  {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\n  \
+         {DFF} f1 (.CLK(clk), .D(w2), .Q(q1));\nendmodule\n"
+    );
+    let (reg, mut c) = start(dir, &v, &sdc(0.2, extra), 0.02);
+    put(
+        &mut c,
+        &[
+            ("u", 4, 4),
+            ("b1", 5, 5),
+            ("b2", 20, 20),
+            ("f0", 90, 90),
+            ("f1", 8, 8),
+        ],
+    );
+    (reg, c)
+}
+
+#[test]
+fn a_marked_buffer_keeps_its_tree_and_an_unmarked_one_is_rebuffered() {
+    // Without the mark the command takes the netlist buffers out and builds.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = buffer_chain_placed(dir.path(), "");
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    assert!(out["buffers_out"].as_u64().unwrap() >= 1, "{out}");
+    // With `set_dont_touch` on a buffer, or on a net of the tree, the tree stays as it is.
+    for extra in [
+        "set_dont_touch [get_cells b1]\n",
+        "set_dont_touch [get_nets w1]\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = buffer_chain_placed(dir.path(), extra);
+        let epoch = c.db.snapshot().epoch;
+        let out = rebuffer(&reg, &mut c, 1);
+        let m = codes(&mut c);
+        assert_eq!(out["buffers_out"], 0, "{extra}: {out} {m:?}");
+        assert_eq!(out["rebuffered"], 0, "{extra}: {out} {m:?}");
+        assert!(out["skipped"]["dont_touch"].as_u64().unwrap() >= 1, "{out}");
+        assert!(
+            m.iter().any(|(code, _)| code == "OPT0090"),
+            "{extra}: {m:?}"
+        );
+        assert_eq!(c.db.snapshot().epoch, epoch, "{extra}");
+        assert_eq!(alive(&c.db.snapshot().design, &["b1", "b2"]), [true, true]);
+    }
+}
+
+#[test]
+fn a_marked_root_net_is_not_rebuffered() {
+    // `a` drives the weak inverter `d`; its output net `w` is marked, so no tree is built on it.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(
+        dir.path(),
+        &weak(40),
+        &sdc(0.2, "set_dont_touch [get_nets w]\n"),
+        0.02,
+    );
+    let mut at: Vec<(String, i32, i32)> = vec![("d".to_owned(), 5, 5), ("f0".to_owned(), 90, 90)];
+    for i in 1..40 {
+        at.push((format!("f{i}"), 6 + (i % 8), 6 + (i / 8)));
+    }
+    let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
+    put(&mut c, &at);
+    let epoch = c.db.snapshot().epoch;
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    assert_eq!(out["rebuffered"], 0, "{out} {m:?}");
+    assert_eq!(out["skipped"]["dont_touch"], 1, "{out}");
+    let hit = m.iter().find(|(code, _)| code == "OPT0090").unwrap();
+    assert!(hit.1.contains('w'), "{hit:?}");
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+/// `d` drives a flop and the output port `z`.
+fn with_output_port() -> String {
+    format!(
+        "module top (input clk, input a, output z);\n  wire q;\n  {BUF} d (.A(a), .X(z));\n  \
+         {DFF} f0 (.CLK(clk), .D(z), .Q(q));\nendmodule\n"
+    )
+}
+
+#[test]
+fn a_root_net_with_an_output_port_is_skipped_with_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &with_output_port(), &sdc(0.2, ""), 0.02);
+    let epoch = c.db.snapshot().epoch;
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    assert_eq!(out["skipped"]["output_port"], 1, "{out}");
+    let note = m.iter().find(|(code, _)| code == "OPT0099").unwrap();
+    assert!(
+        note.1
+            .starts_with("1 nets drive an output port, such as `z`"),
+        "{m:?}"
+    );
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+/// The input port `p` drives three flops and has no driving cell.
+fn port_root() -> String {
+    let mut v = String::from("module top (input clk, input a, input p);\n  wire qa;\n");
+    writeln!(v, "  {BUF} d (.A(a), .X(qa));").unwrap();
+    for i in 0..3 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(p), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+#[test]
+fn a_port_root_without_a_driving_cell_is_skipped_with_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(
+        dir.path(),
+        &port_root(),
+        &sdc(1.0, "set_input_delay 0.1 -clock clk [get_ports p]\n"),
+        0.02,
+    );
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    assert_eq!(out["skipped"]["port_no_drive"], 2, "{out}");
+    // The two nets of `p` and `a` have no driving cell; the first in net order is named.
+    let note = m.iter().find(|(code, _)| code == "OPT0098").unwrap();
+    assert!(
+        note.1
+            .starts_with("2 input ports have no driving cell, such as `"),
+        "{m:?}"
+    );
+    assert!(note.1.contains("`a`") || note.1.contains("`p`"), "{m:?}");
+}
+
+#[test]
+fn a_port_root_with_a_driving_cell_is_rebuffered_with_the_stage_of_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(
+        dir.path(),
+        &port_root(),
+        &sdc(
+            1.0,
+            "set_input_delay 0.1 -clock clk [get_ports p]\n\
+             set_driving_cell -lib_cell sky130_fd_sc_hd__buf_1 [get_ports p]\n",
+        ),
+        0.02,
+    );
+    put(&mut c, &[("f0", 90, 90), ("f1", 6, 6), ("f2", 7, 6)]);
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    // `p` is a root with its own driving cell; `a` has none.
+    assert_eq!(out["skipped"]["port_no_drive"], 1, "{out}");
+    assert!(out["roots"].as_u64().unwrap() >= 1, "{out}");
+}
+
+#[test]
+fn the_index_is_patched_after_the_strip_and_the_build_passes_its_check() {
+    // A chain of two netlist buffers in front of two flops, one far: the command takes both out
+    // and builds; the build is checked against the index patched by the strip (OPT0004 (c) would
+    // fail on a stale one).
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a);\n  wire w0, w1, w2, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  {BUF} b1 (.A(w0), .X(w1));\n  \
+         {BUF} b2 (.A(w1), .X(w2));\n  {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\n  \
+         {DFF} f1 (.CLK(clk), .D(w2), .Q(q1));\nendmodule\n"
+    );
+    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    put(
+        &mut c,
+        &[
+            ("u", 4, 4),
+            ("b1", 5, 5),
+            ("b2", 20, 20),
+            ("f0", 90, 90),
+            ("f1", 8, 8),
+        ],
+    );
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    assert!(out["buffers_out"].as_u64().unwrap() >= 1, "{out}");
+    let d = c.db.snapshot().design;
+    // The netlist buffers are gone or replaced; both flops are still driven from `a`.
+    let reach = |flop: &str| -> bool {
+        let mut n = net_of(&d, flop, "D");
+        for _ in 0..8 {
+            let Some(net) = n else { return false };
+            let drv = (0..d.pins.len()).map(PinId::new).find(|&p| {
+                *d.pins.net.get(p.raw()) == Some(net) && {
+                    let name = d.name(*d.pins.port.get(p.raw()));
+                    name == "X" || name == "Y"
+                }
+            });
+            match drv {
+                None => return true,
+                Some(p) => {
+                    n = *d
+                        .pins
+                        .net
+                        .get(pin_of(&d, *d.pins.inst.get(p.raw()), "A").raw());
+                }
+            }
+        }
+        false
+    };
+    assert!(reach("f0") && reach("f1"));
+}
+
+#[test]
+fn empty_nets_are_deleted_once_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a);\n  wire w0, w1, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  {BUF} b1 (.A(w0), .X(w1));\n  \
+         {DFF} f0 (.CLK(clk), .D(w1), .Q(q0));\n  {DFF} f1 (.CLK(clk), .D(w1), .Q(q1));\nendmodule\n"
+    );
+    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    put(
+        &mut c,
+        &[("u", 4, 4), ("b1", 5, 5), ("f0", 90, 90), ("f1", 8, 8)],
+    );
+    let w1 = net_of(&c.db.snapshot().design, "b1", "X").unwrap();
+    let e0 = c.db.snapshot().epoch;
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    let s = c.db.snapshot();
+    let levels_edited = out["levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["buffers_out"].as_u64().unwrap() + l["buffers_in"].as_u64().unwrap() > 0)
+        .count();
+    if out["buffers_out"].as_u64().unwrap() > 0 {
+        assert!(!s.design.nets.is_alive(w1), "the empty net is deleted");
+        // The strip and the build of each edited level, and one commit for the nets.
+        let strips = out["levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                u64::from(l["buffers_out"].as_u64().unwrap() > 0)
+                    + u64::from(l["buffers_in"].as_u64().unwrap() > 0)
+            })
+            .sum::<u64>();
+        assert!(levels_edited >= 1);
+        assert_eq!(s.epoch.0 - e0.0, strips + 1);
+    }
+}
+
+#[test]
+fn an_error_in_a_later_level_restores_the_epoch() {
+    // Two levels with edits: `d1` drives 10 flops, one far, and `d2`; `d2` drives 30 flops, one
+    // far. The level of `d2` is the later in the netlist and the first of the command.
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from("module top (input clk, input a);\n  wire w1, w2;\n");
+    writeln!(
+        v,
+        "  {INV} d1 (.A(a), .Y(w1));\n  {INV} d2 (.A(w1), .Y(w2));"
+    )
+    .unwrap();
+    for i in 0..30 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w2), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    for i in 30..40 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w1), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    let mut at: Vec<(String, i32, i32)> = vec![
+        ("d1".to_owned(), 5, 5),
+        ("d2".to_owned(), 8, 8),
+        ("f0".to_owned(), 90, 90),
+        ("f30".to_owned(), 90, 5),
+    ];
+    for i in (1..30).chain(31..40) {
+        at.push((format!("f{i}"), 9 + (i % 8), 9 + (i / 8)));
+    }
+    let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
+    put(&mut c, &at);
+    let _ = &reg;
+    let before = text(&c.db.snapshot().design);
+    let e0 = c.db.snapshot().epoch;
+    let e = sc_kernel::run_at(1, || sc_app::run_failing_after_level(&mut c, 2))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        e.code().as_str(),
+        REBUFFER_DISAGREE.as_str(),
+        "{}",
+        e.message
+    );
+    // The undo of a commit is a new epoch of the old design: the design is the one before, and
+    // the commits were made and taken back (the epoch moved).
+    assert_eq!(text(&c.db.snapshot().design), before);
+    assert_ne!(c.db.snapshot().epoch, e0);
+    let _ = emitted(&mut c);
+}
+
+/// The chain `a -> b1 -> b2 -> f0, f1`, planned by hand for the wrong-edit tests.
+fn chain() -> (std::sync::Arc<sc_app::Registry>, Ctx, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a);\n  wire w0, w1, w2, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  {BUF} b1 (.A(w0), .X(w1));\n  \
+         {BUF} b2 (.A(w1), .X(w2));\n  {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\n  \
+         {DFF} f1 (.CLK(clk), .D(w2), .Q(q1));\n  {INV} n (.A(q0), .Y());\nendmodule\n"
+    );
+    let (reg, c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    (reg, c, dir)
+}
+
+#[test]
+fn the_strip_and_build_checks_catch_a_wrong_edit() {
+    let (_reg, mut c, _dir) = chain();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let hier = Hier::new(d, libs).unwrap();
+    let guard = Guard::default();
+    let w2 = net_of(d, "b2", "X").unwrap();
+    // The strip with a deleted non-buffer: `OPT0094` (b).
+    let mut t = c.db.begin();
+    t.delete_inst(inst(d, "f1")).unwrap();
+    let e = sc_opt::remove::verify_cells(&hier, &t, Scope::All(&guard)).unwrap_err();
+    assert_eq!(
+        e.code().as_str(),
+        REMOVAL_CHECK_ALL.as_str(),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("(b)"), "{}", e.message);
+    drop(t);
+    // The build with a leaf connected to the wrong net: `OPT0004`.
+    let mut t = c.db.begin();
+    let wrong = net_of(d, "f0", "CLK").unwrap();
+    t.connect(pin_of(d, inst(d, "f1"), "D"), Some(wrong))
+        .unwrap();
+    let e = sc_opt::verify(&hier, &t).unwrap_err();
+    assert_eq!(e.code().as_str(), SELF_CHECK.as_str(), "{}", e.message);
+    drop(t);
+    // The build with an inverter in place of a buffer: refused by the edit (`OPT0027`) or the check.
+    let mut names = sc_opt::Names::scan(d, &[d.top.unwrap()]);
+    let inv = libs.cell(INV).unwrap();
+    let plan = sc_opt::BufferPlan {
+        net: Some(w2),
+        nets: vec![d.top.unwrap()],
+        buffers: vec![sc_opt::NewBuffer {
+            module: d.top.unwrap(),
+            cell: inv,
+            at: Point { x: 0, y: 0 },
+            input: sc_opt::NetRef::Existing(w2),
+            output: sc_opt::NetRef::New(0),
+        }],
+        moves: Vec::new(),
+        punches: Vec::new(),
+    };
+    let mut t = c.db.begin();
+    let e = sc_opt::apply(
+        &mut t,
+        libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0027", "{}", e.message);
+    drop(t);
+}
+
+/// Every name in `names` that is alive.
+fn alive(d: &Design, names: &[&str]) -> Vec<bool> {
+    names
+        .iter()
+        .map(|n| {
+            (0..d.insts.len())
+                .map(InstId::new)
+                .any(|i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == *n)
+        })
+        .collect()
+}
+
+#[test]
+fn a_buffer_on_a_port_net_is_a_leaf_above_and_a_root_below() {
+    // `b1` drives the output port `y` (and a far flop): it is not removable, so the tree of `u`
+    // ends at its input pin (a leaf) and its own net is a root, left as it is for the port.
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a, output y);\n  wire w0, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  \
+         {BUF} b1 (.A(w0), .X(y));\n  {DFF} f0 (.CLK(clk), .D(y), .Q(q0));\n  \
+         {DFF} f1 (.CLK(clk), .D(y), .Q(q1));\nendmodule\n"
+    );
+    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    put(
+        &mut c,
+        &[("u", 4, 4), ("b1", 5, 5), ("f0", 90, 90), ("f1", 8, 8)],
+    );
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    let d = c.db.snapshot().design;
+    assert_eq!(alive(&d, &["b1"]), [true], "{out}");
+    // `b1` still drives the port net and its input is on the net of `u`.
+    assert_eq!(net_of(&d, "u", "Y"), net_of(&d, "b1", "A"), "{out}");
+    assert!(
+        out["skipped"]["output_port"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tree_above_dp_sinks_is_rebuffered_at_its_largest_small_subtrees() {
+    // `u` drives two netlist buffers with six flops each: twelve leaves, above `dp_sinks` 8. The
+    // root net of `u` is left as it is, the buffers stay, and the two subtrees are roots.
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = format!(
+        "module top (input clk, input a);\n  wire w0, x1, x2;\n  {INV} u (.A(a), .Y(w0));\n  \
+         {BUF} b1 (.A(w0), .X(x1));\n  {BUF} b2 (.A(w0), .X(x2));\n"
+    );
+    for i in 0..12 {
+        let net = if i < 6 { "x1" } else { "x2" };
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D({net}), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    knob(&mut c, "opt.buffer.dp_sinks", KnobValue::Int(8));
+    let mut at: Vec<(String, i32, i32)> = vec![
+        ("u".to_owned(), 4, 4),
+        ("b1".to_owned(), 6, 6),
+        ("b2".to_owned(), 7, 7),
+    ];
+    for i in 0..12 {
+        at.push((format!("f{i}"), 10 + 4 * (i % 6), 10 + 30 * (i / 6)));
+    }
+    let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
+    put(&mut c, &at);
+    let w0 = net_of(&c.db.snapshot().design, "u", "Y");
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    let d = c.db.snapshot().design;
+    assert_eq!(out["skipped_above_dp_sinks"], 1, "{out}");
+    assert_eq!(out["above"][0]["leaves"], 12, "{out}");
+    assert_eq!(out["above"].as_array().unwrap().len(), 1, "{out}");
+    // The buffers of the first level stay on the net of `u`.
+    assert_eq!(alive(&d, &["b1", "b2"]), [true, true], "{out}");
+    assert_eq!(net_of(&d, "b1", "A"), w0);
+    assert_eq!(net_of(&d, "b2", "A"), w0);
+    assert!(out["roots"].as_u64().unwrap() >= 2, "{out}");
+}
+
+/// The two-level design of the restore test.
+fn two_levels(dir: &Path) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let mut v = String::from("module top (input clk, input a);\n  wire w1, w2;\n");
+    writeln!(
+        v,
+        "  {INV} d1 (.A(a), .Y(w1));\n  {INV} d2 (.A(w1), .Y(w2));"
+    )
+    .unwrap();
+    for i in 0..30 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w2), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    for i in 30..40 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w1), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (reg, mut c) = start(dir, &v, &sdc(0.2, ""), 0.02);
+    let mut at: Vec<(String, i32, i32)> = vec![
+        ("d1".to_owned(), 5, 5),
+        ("d2".to_owned(), 8, 8),
+        ("f0".to_owned(), 90, 90),
+        ("f30".to_owned(), 90, 5),
+    ];
+    for i in (1..30).chain(31..40) {
+        at.push((format!("f{i}"), 9 + (i % 8), 9 + (i / 8)));
+    }
+    let at: Vec<(&str, i32, i32)> = at.iter().map(|(n, x, y)| (n.as_str(), *x, *y)).collect();
+    put(&mut c, &at);
+    (reg, c)
+}
+
+#[test]
+fn nets_are_done_from_the_last_level_down() {
+    // `d2` is downstream of `d1`: its level is higher. The levels are visited from the highest
+    // down, so a tree is edited after the trees below it have their required times.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = two_levels(dir.path());
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    let levels: Vec<u64> = out["levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["level"].as_u64().unwrap())
+        .collect();
+    assert!(levels.len() >= 2, "{out}");
+    assert!(levels.windows(2).all(|w| w[0] > w[1]), "{levels:?}");
+}
+
+#[test]
+fn the_old_buffers_of_any_origin_are_stripped() {
+    // A chain of a netlist buffer and one that a repair step inserted, in front of a far flop.
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a);\n  wire w0, w1, w2, q0, q1;\n  {INV} u (.A(a), .Y(w0));\n  \
+         {BUF} b1 (.A(w0), .X(w1));\n  {BUF} b2 (.A(w1), .X(w2));\n  \
+         {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\n  {DFF} f1 (.CLK(clk), .D(w2), .Q(q1));\nendmodule\n"
+    );
+    let (reg, mut c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
+    put(
+        &mut c,
+        &[
+            ("u", 4, 4),
+            ("b1", 5, 5),
+            ("b2", 20, 20),
+            ("f0", 90, 90),
+            ("f1", 8, 8),
+        ],
+    );
+    let snap = c.db.snapshot();
+    let mut t = c.db.begin();
+    t.set_inst_origin(inst(&snap.design, "b2"), sc_db::InstOrigin::Repair)
+        .unwrap();
+    let _ = t.commit("mark");
+    let out = rebuffer(&reg, &mut c, 1);
+    let _ = emitted(&mut c);
+    let d = c.db.snapshot().design;
+    assert_eq!(out["buffers_out"], 2, "{out}");
+    assert_eq!(alive(&d, &["b1", "b2"]), [false, false], "{out}");
+}

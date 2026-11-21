@@ -410,3 +410,80 @@ fn a_removed_net_that_is_a_role_net_dissolves_its_region_with_a_note() {
         change.notes
     );
 }
+
+/// The members of `opt.rebuffer` (`tree_members`) are chosen by the same rules as the planner's:
+/// for every keep case, the planner on exactly the members keeps nothing.
+#[test]
+fn the_tree_rules_and_the_planner_agree() {
+    use sc_opt::remove::{Guard, Named, Scope};
+    let named = || Named {
+        command: "set_false_path".into(),
+        at: "t.sdc:1".into(),
+    };
+    for case in ["none", "port", "net", "inst", "clock", "fixed", "hold"] {
+        let (mut f, _) = with_tree();
+        let d = f.w.db.snapshot().design;
+        let all = marked(&d);
+        let out_of = |i: InstId| *d.pins.net.get(pin_of(&d, i, "X").raw());
+        let mut guard = Guard::default();
+        match case {
+            "port" => {
+                let mut t = f.w.db.begin();
+                let p = t.add_port(f.top, "q", None, PortDir::Output).unwrap();
+                t.connect_port(p, out_of(all[2])).unwrap();
+                let _ = t.commit("port");
+            }
+            "net" => {
+                guard.named_nets.insert(out_of(all[1]).unwrap(), named());
+            }
+            "inst" => {
+                guard.named_insts.insert(all[1], named());
+            }
+            "clock" => {
+                guard.clock_nets.insert(out_of(all[0]).unwrap());
+            }
+            "fixed" => {
+                let mut t = f.w.db.begin();
+                t.place(all[0], origin(), Orient::N, PlaceStatus::Fixed)
+                    .unwrap();
+                let _ = t.commit("fix");
+            }
+            "hold" => {
+                let mut t = f.w.db.begin();
+                t.set_inst_origin(all[1], InstOrigin::Hold).unwrap();
+                let _ = t.commit("hold");
+            }
+            _ => {}
+        }
+        let d = f.w.db.snapshot().design;
+        let libs = f.w.libs.clone();
+        let hier = Hier::new(&d, &libs).unwrap();
+        let routed = remove::routed_nets(&d);
+        let set = remove::candidates(&d, &libs, 0, Scope::All(&guard));
+        let members = remove::tree_members(&hier, &routed, &guard, &set);
+        let g = remove::group_with(
+            &hier,
+            &members,
+            &routed,
+            Scope::All(&guard),
+            InstOrigin::Repair,
+        );
+        let results: Vec<_> = (0..g.trees()).map(|k| g.tree(k)).collect();
+        let plan = g.finish(results);
+        assert!(plan.kept.is_empty(), "{case}: {:?}", plan.kept);
+        let mut taken: Vec<InstId> = plan.trees.iter().flat_map(|t| t.insts.clone()).collect();
+        taken.sort_unstable();
+        assert_eq!(taken, members, "{case}");
+        // The buffer the rule excludes is not a member; with no rule all three are.
+        let out = match case {
+            "port" => Some(all[2]),
+            "net" | "inst" | "hold" => Some(all[1]),
+            "clock" | "fixed" => Some(all[0]),
+            _ => None,
+        };
+        match out {
+            Some(i) => assert!(!members.contains(&i), "{case}: {members:?}"),
+            None => assert!(all.iter().all(|i| members.contains(i)), "{case}"),
+        }
+    }
+}

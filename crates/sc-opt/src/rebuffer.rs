@@ -1,0 +1,536 @@
+//! The plan of `opt.rebuffer` for one root: its old tree of buffers is judged, a new tree for the
+//! best required time at the driver is built by the dynamic program, and a third one that gives
+//! some of that required time back for less buffer area. One of the three is kept.
+//!
+//! The steps of [`plan_net`], all on plain data and the stage model, no timer and no database:
+//!
+//! 1. The old tree ([`Case::old`]) is evaluated by [`sc_buffer::tree::evaluate`], the model of a tree of
+//!    stages. Every tree, old or new, is judged by this one function; the Elmore numbers of the
+//!    dynamic program only choose candidates.
+//! 2. The timing pass: [`Vg::solve`] in mode `full` over the Steiner tree of the root and the
+//!    leaves, with the delay-pruned buffer list. Its solution `sol_best` is lowered to a
+//!    [`StageTree`] and evaluated: `best`. The slack frame: the timer's slack of the root plus
+//!    the required time of `best` less that of the old tree (`slack_best`), the slack moved by
+//!    the model's difference between the two trees; the offset of the driver cancels.
+//! 3. The relaxation, the rule of the `OpenROAD` resizer \[@openroad-rsz-source\] (public source, not a
+//!    paper): `relax = max(0, slack_best) / 4 + 0.01 (d_drv + crit(best))`, with `d_drv` the
+//!    delay of the stage of the driver in `best` and `crit` the delay from its output to the most
+//!    critical leaf ([`TreeEval::crit_ps`]).
+//! 4. The recovery pass (ours: one pass, the competitor runs five): [`Vg::solve_recover`] with
+//!    the floor `sol_best.q - relax` in the model of the dynamic program, then evaluated: `rec`.
+//! 5. The keep rule ([`choose`]): over old, best and rec by their evaluated numbers, exact
+//!    comparisons, those at or above the evaluated floor `best.q_root - relax` compete, the least
+//!    width in sites wins, ties go to the larger required time and then to the order old, best,
+//!    rec. `best` always competes.
+//!
+//! The strip of the old buffers is planned by the removal planner on exactly the tree buffers
+//! ([`remove::group_with`] under [`Scope::All`]); a tree it keeps is an error (`OPT0100`), since
+//! the members were chosen by the same rules ([`remove::tree_members`]).
+//!
+//! Work and memory: one net, one thread. The work is [`NetPlan::work`], the units of the dynamic
+//! programs of [`Out::work`](sc_buffer::vg::Out::work); the memory is the dynamic program of the
+//! net (bound in `sc_buffer::vg`) and the stage trees of the three candidates. The caller runs
+//! nets in parallel, so the peak is the number of threads times the largest net.
+
+use std::collections::BTreeSet;
+
+use sc_api::diag::Diagnostic;
+use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeEval, TreeSink, evaluate};
+use sc_buffer::vg::{Extra, Node, Recover, Shape, Solution, Source, Vg};
+use sc_buffer::{BufferCell, BuildKnobs, Src, StageModel, Term};
+use sc_core::geom::Point;
+use sc_core::id::{InstId, ModuleId, NetId, PinId};
+use sc_db::InstOrigin;
+use sc_steiner::Lut;
+
+use crate::codes::REBUFFER_DISAGREE;
+use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
+use crate::remove::{self, Guard, RemovePlan, Scope};
+use crate::segment::Hier;
+
+/// A sink of a stage of a walked tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkRef {
+    /// The leaf `Walk::leaves[k]`.
+    Leaf(u32),
+    /// The input of the buffer `Walk::bufs[j]`.
+    Buf(u32),
+}
+
+/// The tree of buffers below a root net: stage 0 is the root net, stage `j + 1` the net
+/// driven by `bufs[j]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Walk {
+    /// The member buffers in the order of discovery (depth first, pin ID order); ascending
+    /// instance IDs are [`Walk::insts`].
+    pub bufs: Vec<InstId>,
+    /// The input pin of each buffer.
+    pub bufs_in: Vec<PinId>,
+    /// The output pin of each buffer.
+    pub bufs_out: Vec<PinId>,
+    /// The nets of the stages: the root net, then the output net of each buffer.
+    pub nets: Vec<NetId>,
+    /// The sinks of each stage, in pin ID order.
+    pub stages: Vec<Vec<SinkRef>>,
+    /// The leaf pins: the pins on the nets of the tree that are not inputs of member buffers.
+    pub leaves: Vec<PinId>,
+}
+
+impl Walk {
+    /// The member buffers, ascending: the buffers a strip of the tree takes out.
+    #[must_use]
+    pub fn insts(&self) -> Vec<InstId> {
+        let mut v = self.bufs.clone();
+        v.sort_unstable();
+        v
+    }
+
+    /// The number of leaves under each stage, in the order of the stages.
+    #[must_use]
+    pub fn leaves_below(&self) -> Vec<u32> {
+        let mut n = vec![0_u32; self.stages.len()];
+        // A stage's buffers come after it in discovery order (a child stage is made when its
+        // input pin is met in the parent), so the reverse order sums children first.
+        for s in (0..self.stages.len()).rev() {
+            for k in &self.stages[s] {
+                n[s] += match *k {
+                    SinkRef::Leaf(_) => 1,
+                    SinkRef::Buf(j) => n[j as usize + 1],
+                };
+            }
+        }
+        n
+    }
+
+    /// The buffers nearest the root among those with at most `limit` leaves below them: the
+    /// roots of their own when the whole tree has more than `limit` leaves. They never overlap,
+    /// since none lies below another.
+    #[must_use]
+    pub fn small_subtrees(&self, limit: u32) -> Vec<usize> {
+        let below = self.leaves_below();
+        let mut out = Vec::new();
+        let mut stack: Vec<usize> = vec![0];
+        while let Some(s) = stack.pop() {
+            for k in self.stages[s].iter().rev() {
+                if let SinkRef::Buf(j) = *k {
+                    if below[j as usize + 1] <= limit {
+                        out.push(j as usize);
+                    } else {
+                        stack.push(j as usize + 1);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
+/// The tree below `root_net`: its sinks in pin ID order; the input pin of a buffer of `members`
+/// (ascending, [`remove::tree_members`]) is not a leaf but the start of a stage on the net that
+/// buffer drives. A pin that does not load its net (a driver) is not a sink.
+#[must_use]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "d the design, w the walk, p a pin, n a net, s a stage"
+)]
+pub fn walk(hier: &Hier<'_>, members: &[InstId], root_net: NetId) -> Walk {
+    let d = hier.design;
+    let mut w = Walk {
+        nets: vec![root_net],
+        stages: vec![Vec::new()],
+        ..Walk::default()
+    };
+    let mut seen: BTreeSet<NetId> = BTreeSet::from([root_net]);
+    let mut s = 0;
+    // Stages in creation order: the loop visits each once; a child stage is appended.
+    while s < w.nets.len() {
+        let net = w.nets[s];
+        for &p in hier.pins_of(net) {
+            if hier.pin_drives(d, p) != Some(false) {
+                continue;
+            }
+            let inst = *d.pins.inst.get(p.raw());
+            let member = members.binary_search(&inst).is_ok();
+            let io = member
+                .then(|| remove::member_pins(d, hier.libs, inst))
+                .flatten();
+            let out_net = io
+                .and_then(|(a, z)| (a == p).then_some(z))
+                .and_then(|z| (*d.pins.net.get(z.raw())).map(|n| (z, n)));
+            match (io, out_net) {
+                (Some((a, _)), Some((z, n))) if a == p && seen.insert(n) => {
+                    let j = u32::try_from(w.bufs.len()).unwrap_or(u32::MAX);
+                    w.bufs.push(inst);
+                    w.bufs_in.push(p);
+                    w.bufs_out.push(z);
+                    w.nets.push(n);
+                    w.stages.push(Vec::new());
+                    w.stages[s].push(SinkRef::Buf(j));
+                }
+                _ => {
+                    let k = u32::try_from(w.leaves.len()).unwrap_or(u32::MAX);
+                    w.leaves.push(p);
+                    w.stages[s].push(SinkRef::Leaf(k));
+                }
+            }
+        }
+        s += 1;
+    }
+    w
+}
+
+/// Everything the plan of one root reads.
+pub struct Case<'a> {
+    /// The net of the root: the net the leaves return to when the old buffers are stripped.
+    pub root_net: NetId,
+    /// The driver pin, or the first pin of the net for a port; names the root in messages.
+    pub root_pin: PinId,
+    /// The module the nets and buffers of the tree live in.
+    pub module: ModuleId,
+    /// The buffers of the old tree, ascending: the strip takes exactly these out.
+    pub tree_insts: Vec<InstId>,
+    /// The leaves of the tree: `Src::Pin` terminals at their places with the required time `q_ps`
+    /// in the frame of the root's arrival (the required time minus the arrival).
+    pub leaves: Vec<Term>,
+    /// Where the output pin of the driver is.
+    pub entry: Point,
+    /// The driver as the dynamic program reads it.
+    pub source: Source,
+    /// The stage of the driver as [`sc_buffer::tree::evaluate`] reads it, with no sinks.
+    pub root: RootStage,
+    /// The old tree as a tree of stages.
+    pub old: StageTree,
+    /// The slack in ps the timer gives the root pin, the smallest over its tags and edges.
+    pub slack_old: f64,
+    /// The buffers the dynamic program may use, each with `width_sites` as its cost.
+    pub buffers: &'a [BufferCell],
+    /// The knobs of the builder, with `full` set and the candidate step.
+    pub knobs: BuildKnobs,
+    /// The stage model.
+    pub model: &'a dyn StageModel,
+    /// The input slew in ps at which the dynamic program times a buffer: the target slew of the
+    /// buffer list (`sc_buffer::choose::target_slew`).
+    pub in_slew_ps: Option<f64>,
+}
+
+/// What the strip of a tree reads from the design.
+pub struct Strip<'a> {
+    /// The hierarchy index bound to the design the strip is made on.
+    pub hier: &'a Hier<'a>,
+    /// [`remove::routed_nets`] of the design.
+    pub routed: &'a BTreeSet<NetId>,
+    /// The keep set of the removal of every buffer.
+    pub guard: &'a Guard,
+}
+
+/// The tree that is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The old tree: nothing changes.
+    Old,
+    /// The tree of the timing pass.
+    Best,
+    /// The tree of the recovery pass.
+    Rec,
+}
+
+/// The plan of one root.
+#[derive(Clone, Debug)]
+pub struct NetPlan {
+    /// The net of the root.
+    pub root_net: NetId,
+    /// The root pin.
+    pub root_pin: PinId,
+    /// The tree kept.
+    pub pick: Pick,
+    /// The strip of the old buffers; empty when the old tree is kept.
+    pub strip: RemovePlan,
+    /// The new buffers and pin moves; empty when the old tree is kept.
+    pub build: BufferPlan,
+    /// The old tree by the model.
+    pub old: TreeEval,
+    /// The tree of the timing pass, `None` when the dynamic program found no solution.
+    pub best: Option<TreeEval>,
+    /// The tree of the recovery pass, `None` when it found none.
+    pub rec: Option<TreeEval>,
+    /// The slack of the root with the tree of the timing pass, in the slack frame.
+    pub slack_best: f64,
+    /// The relaxation in ps.
+    pub relax: f64,
+    /// The floor in the model of the dynamic program passed to the recovery pass, `None` when it
+    /// did not run.
+    pub dp_floor: Option<f64>,
+    /// The work units of the dynamic programs.
+    pub work: u64,
+    /// The candidate positions of the dynamic programs.
+    pub candidates: u64,
+    /// The number of buffers the old tree has.
+    pub old_buffers: usize,
+    /// The recovery pass gave up at [`RECOVER_WORK_CAP`]: the timing tree or the old tree is kept.
+    pub capped: bool,
+}
+
+/// The relaxation: a quarter of a positive slack plus 1 % of the delay of the driver stage and
+/// of the path to the most critical leaf, after the `OpenROAD` resizer. Never negative.
+#[must_use]
+pub fn relax(slack_best: f64, d_drv_ps: f64, crit_ps: f64) -> f64 {
+    slack_best.max(0.0) / 4.0 + 0.01 * (d_drv_ps + crit_ps)
+}
+
+/// The keep rule: among old, best and rec (when it exists) those with a required time at or
+/// above `best.q_root - relax` compete; the least width in sites wins, ties go to the larger
+/// required time, then to the order old, best, rec. All comparisons are exact.
+#[must_use]
+pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f64) -> Pick {
+    let floor = best.q_root - relax;
+    let mut all = vec![(Pick::Old, old), (Pick::Best, best)];
+    if let Some(r) = rec {
+        all.push((Pick::Rec, r));
+    }
+    let mut win: Option<(Pick, &TreeEval)> = None;
+    for (p, e) in all {
+        if e.q_root.total_cmp(&floor).is_lt() {
+            continue;
+        }
+        let better = win.is_none_or(|(_, w)| {
+            e.area_sites
+                .cmp(&w.area_sites)
+                .then(w.q_root.total_cmp(&e.q_root))
+                .is_lt()
+        });
+        if better {
+            win = Some((p, e));
+        }
+    }
+    win.map_or(Pick::Best, |(p, _)| p)
+}
+
+/// The strip of the old buffers of `case` by the removal planner.
+///
+/// # Errors
+/// `OPT0100` when the planner keeps the tree or a buffer of it.
+fn strip_of(case: &Case<'_>, strip: &Strip<'_>) -> Result<RemovePlan, Diagnostic> {
+    if case.tree_insts.is_empty() {
+        return Ok(RemovePlan::default());
+    }
+    let disagree = |why: String| {
+        Diagnostic::new(
+            REBUFFER_DISAGREE,
+            format!(
+                "root pin {}: the removal planner does not take out the tree: {why}",
+                case.root_pin
+            ),
+        )
+    };
+    let g = remove::group_with(
+        strip.hier,
+        &case.tree_insts,
+        strip.routed,
+        Scope::All(strip.guard),
+        InstOrigin::Repair,
+    );
+    if g.trees() != 1 {
+        return Err(disagree(format!(
+            "{} trees for the buffers of one",
+            g.trees()
+        )));
+    }
+    let first = g.tree(0);
+    let plan = g.finish(vec![first]);
+    if let Some(k) = plan.kept.first() {
+        return Err(disagree(k.why.text().to_owned()));
+    }
+    match plan.trees.as_slice() {
+        [t] if t.insts == case.tree_insts => Ok(plan),
+        _ => Err(disagree(
+            "the buffers it takes out are not the tree's".to_owned(),
+        )),
+    }
+}
+
+/// A solution of the dynamic program as the edit that builds it and as a tree of stages. The
+/// leaves that stay on the root net need no move; a buffer gets one new net, the same index as
+/// the buffer.
+fn lower(sol: &Solution, case: &Case<'_>) -> (BufferPlan, StageTree) {
+    let mut plan = BufferPlan {
+        net: Some(case.root_net),
+        ..BufferPlan::default()
+    };
+    let mut bufs: Vec<BufStage> = Vec::new();
+    let mut root_sinks: Vec<TreeSink> = Vec::new();
+    let mut stack: Vec<(u32, Option<u32>)> = vec![(sol.root, None)];
+    while let Some((n, dest)) = stack.pop() {
+        let mut put = |bufs: &mut Vec<BufStage>, s: TreeSink| match dest {
+            None => root_sinks.push(s),
+            Some(d) => bufs[d as usize].sinks.push(s),
+        };
+        match sol.arena[n as usize] {
+            Node::Leaf(i) => {
+                let t = &case.leaves[i as usize];
+                put(
+                    &mut bufs,
+                    TreeSink {
+                        at: t.at,
+                        cap_ff: t.cap_ff,
+                        load: Load::Leaf { q_ps: t.q_ps },
+                    },
+                );
+                if let (Some(d), Src::Pin(pin)) = (dest, t.src) {
+                    plan.moves.push(PinMove {
+                        pin,
+                        to: NetRef::New(d),
+                    });
+                }
+            }
+            Node::Join(a, b) => {
+                stack.push((b, dest));
+                stack.push((a, dest));
+            }
+            Node::Buf { at, buf, child, .. } => {
+                let cell = &case.buffers[buf as usize];
+                let j = u32::try_from(bufs.len()).unwrap_or(u32::MAX);
+                plan.nets.push(case.module);
+                plan.buffers.push(NewBuffer {
+                    module: case.module,
+                    cell: cell.cell,
+                    at,
+                    input: match dest {
+                        None => NetRef::Existing(case.root_net),
+                        Some(d) => NetRef::New(d),
+                    },
+                    output: NetRef::New(j),
+                });
+                put(
+                    &mut bufs,
+                    TreeSink {
+                        at: cell.in_at(at),
+                        cap_ff: cell.in_cap_ff,
+                        load: Load::Buf(j),
+                    },
+                );
+                bufs.push(BufStage {
+                    cell: cell.cell,
+                    out_at: cell.out_at(at),
+                    sites: cell.width_sites,
+                    sinks: Vec::new(),
+                });
+                stack.push((child, Some(j)));
+            }
+        }
+    }
+    let mut root = case.root.clone();
+    root.sinks = root_sinks;
+    (plan, StageTree { root, bufs })
+}
+
+/// The most work units of the area recovery of one net. A net past it keeps the tree of the
+/// timing run (`Pick::Best`) or its old tree: the recovery sets grow with the product of the
+/// subtree sets, and a tree of 40 to 60 leaves costs seconds of one thread. No published value:
+/// a departure, with its measurement inputs and numbers on the design page ("Constants of the
+/// recovery pass").
+pub const RECOVER_WORK_CAP: u64 = 100_000;
+
+/// The resolution of the required time in the area recovery, as a share of the relaxation: a
+/// solution is dropped when a kept one of no larger width and capacitance is at most this far
+/// below it in required time. The recovery gives back up to `relax` of required time, so the
+/// tolerance of one prune is a tenth of it, and the final tree is judged again by the exact
+/// model of a tree (`choose`). A tolerance prune of the kind of the approximations of
+/// \[@li05\] with a value of our own: a departure, with its measurement on the design page
+/// ("Constants of the recovery pass").
+pub const RECOVER_RES_SHARE: f64 = 0.1;
+
+/// The resolution of the open capacitance in fF per ps of the resolution of the required time.
+/// Ours, a departure measured on the design page ("Constants of the recovery pass"): it changes
+/// the work by 1 % and nothing else.
+pub const RECOVER_C_PER_PS: f64 = 0.1;
+
+/// The plan of the root of `case`: see the module documentation.
+///
+/// # Errors
+/// What the stage model reports; `STN0001` for the FLUTE tables; `OPT0100` when the planner
+/// does not take out the tree.
+pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnostic> {
+    let old = evaluate(case.model, &case.old)?;
+    let mut plan = NetPlan {
+        root_net: case.root_net,
+        root_pin: case.root_pin,
+        pick: Pick::Old,
+        strip: RemovePlan::default(),
+        build: BufferPlan::default(),
+        old,
+        best: None,
+        rec: None,
+        slack_best: case.slack_old,
+        relax: 0.0,
+        dp_floor: None,
+        work: 0,
+        candidates: 0,
+        old_buffers: case.tree_insts.len(),
+        capped: false,
+    };
+    let shape = Shape::new(case.entry, &case.leaves, &case.knobs, Lut::load()?);
+    let vg = Vg {
+        model: case.model,
+        buffers: case.buffers,
+        knobs: &case.knobs,
+        prune_by_cost: true,
+        in_slew_ps: case.in_slew_ps,
+    };
+    let extra = Extra::default();
+    let timing = vg.solve(case.source, &shape, &case.leaves, &extra)?;
+    plan.work += timing.work;
+    plan.candidates += timing.candidates;
+    let Some(sol_best) = timing.sol else {
+        return Ok(plan);
+    };
+    let (best_plan, best_tree) = lower(&sol_best, case);
+    let best = evaluate(case.model, &best_tree)?;
+    plan.slack_best = case.slack_old + best.q_root - old.q_root;
+    plan.relax = relax(plan.slack_best, best.d_drv_ps, best.crit_ps);
+    plan.best = Some(best);
+    // The floor is in the model of the dynamic program, from its own timing pass.
+    let floor = sol_best.q - plan.relax;
+    plan.dp_floor = Some(floor);
+    let rec_in = Recover {
+        floor,
+        r_min: match case.source {
+            Source::Driver(d) => Recover::r_min_of(case.model, d.cell, case.buffers),
+            Source::Stage => None,
+        },
+        quadratic: false,
+        work_cap: Some(RECOVER_WORK_CAP),
+        product_join: false,
+        max_sites: Some(
+            sol_best
+                .buffers()
+                .iter()
+                .map(|&(_, b)| u64::from(case.buffers[b as usize].width_sites))
+                .sum(),
+        ),
+        q_res_ps: plan.relax * RECOVER_RES_SHARE,
+        c_res_ff: plan.relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
+    };
+    let recovered = vg.solve_recover(case.source, &shape, &case.leaves, &extra, &rec_in)?;
+    plan.work += recovered.work;
+    plan.capped = recovered.sol.is_none() && recovered.work > RECOVER_WORK_CAP;
+    plan.candidates += recovered.candidates;
+    let rec = match recovered.sol {
+        Some(s) => {
+            let (p, t) = lower(&s, case);
+            Some((p, evaluate(case.model, &t)?))
+        }
+        None => None,
+    };
+    plan.rec = rec.as_ref().map(|r| r.1);
+    plan.pick = choose(&old, &best, plan.rec.as_ref(), plan.relax);
+    plan.build = match (plan.pick, rec) {
+        (Pick::Old, _) | (Pick::Rec, None) => BufferPlan::default(),
+        (Pick::Best, _) => best_plan,
+        (Pick::Rec, Some((p, _))) => p,
+    };
+    if plan.pick != Pick::Old {
+        plan.strip = strip_of(case, strip)?;
+    }
+    Ok(plan)
+}

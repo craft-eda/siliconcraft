@@ -24,6 +24,7 @@ pub mod knobs;
 pub mod names;
 pub mod plan;
 pub mod port;
+pub mod rebuffer;
 pub mod remove;
 pub mod run;
 pub mod segment;
