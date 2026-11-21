@@ -4364,7 +4364,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             text.contains("create_generated_clock -name clk_slow"),
             "{kit:?}: {text}"
         );
-        assert!(text.contains("*clk_slow*/Q]"), "{kit:?}: {text}");
+        assert!(
+            text.contains("[get_nets -hierarchical *clk_slow]"),
+            "{kit:?}: {text}"
+        );
     }
 
     #[test]

@@ -1659,7 +1659,10 @@ mod tests {
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
         );
-        assert!(text.contains("*clk_slow*/Q]"), "{text}");
+        assert!(
+            text.contains("[get_nets -hierarchical *clk_slow]"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1671,7 +1674,10 @@ mod tests {
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
         );
-        assert!(text.contains("*clk_slow*/Q]"), "{text}");
+        assert!(
+            text.contains("[get_nets -hierarchical *clk_slow]"),
+            "{text}"
+        );
     }
 
     #[test]
