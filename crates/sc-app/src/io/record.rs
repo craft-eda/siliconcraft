@@ -170,10 +170,7 @@ mod tests {
             row(RecordKind::Zero, "bad name", ""),
             row(RecordKind::Same, "a", ""),
         ]);
-        assert_eq!(
-            t,
-            "equiv-record 1\nconst u/q[3] 1\nmerge a b[0] inverted\n"
-        );
+        assert_eq!(t, "equiv-record 1\nconst u/q[3] 1\nmerge a b[0] inverted\n");
         assert_eq!((n, u), (2, 2));
     }
 }
