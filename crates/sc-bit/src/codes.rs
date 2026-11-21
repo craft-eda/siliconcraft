@@ -62,6 +62,8 @@ pub const BIT0119: Code = Code::error("BIT0119");
 pub const BIT0120: Code = Code::error("BIT0120");
 /// A load has a value from the graph.
 pub const BIT0121: Code = Code::error("BIT0121");
+/// A flop edit names an element that is not a flop.
+pub const BIT0122: Code = Code::error("BIT0122");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -249,6 +251,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0121,
         summary: "load has a value from the graph",
         explanation: "A member of a wire is an input of a fixed cell (a load) and the literal on that input is not the constant 0. The bits of a load come from the wire, not from the graph, so its input is a placeholder that no logic fills; a node there would put the bit in the graph and on the wire. The message names the wire and the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0122,
+        summary: "a flop edit names an element that is not a flop",
+        explanation: "An edit of the clock and enable of flops names a latch or a clock gate. Only a `dff` has a clock and an enable of its own to set. The message names the element and its kind. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

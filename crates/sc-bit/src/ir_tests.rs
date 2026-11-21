@@ -811,6 +811,100 @@ fn kill_cell_and_inst_remove_row_and_outputs() {
     assert_eq!(code(&ir.kill_inst(BInstId::new(9)).unwrap_err()), "DB0002");
 }
 
+fn plain_dff(ir: &mut BitIr, m: BModuleId, clk: Lit, name: &str) -> SeqId {
+    let spec = DffSpec {
+        clk,
+        d: Lit::FALSE,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    ir.dff(m, spec, name, None).unwrap().0
+}
+
+#[test]
+fn set_dff_controls_moves_a_flop_to_a_new_clock_and_enable() {
+    let (mut ir, m, [clk, g, e]) = base();
+    let spec = DffSpec {
+        clk,
+        d: e,
+        en: None,
+        async_ctrl: Some((g, SetReset::Reset)),
+        sync_ctrl: Some((e, SetReset::Set)),
+    };
+    let (s, _) = ir.dff(m, spec, "q", None).unwrap();
+    ir.set_dff_controls(&[(s, g, Some(e))]).unwrap();
+    let info = ir.seq_info(s);
+    assert_eq!(info.clk, Some(g));
+    assert_eq!(info.en, Some(e));
+    assert_eq!(info.data, e);
+    assert_eq!(info.async_ctrl, Some((g, SetReset::Reset)));
+    assert_eq!(info.sync_ctrl, Some((e, SetReset::Set)));
+    ir.set_dff_controls(&[(s, clk, None)]).unwrap();
+    let info = ir.seq_info(s);
+    assert_eq!(info.clk, Some(clk));
+    assert_eq!(info.en, None);
+    assert_eq!(info.async_ctrl, Some((g, SetReset::Reset)));
+}
+
+#[test]
+fn set_dff_controls_refuses_a_latch_with_bit0122_and_changes_nothing() {
+    let (mut ir, m, [clk, g, e]) = base();
+    let ok = plain_dff(&mut ir, m, clk, "ok");
+    let (latch, _) = ir.latch(m, e, g, "l", None).unwrap();
+    let err = ir
+        .set_dff_controls(&[(ok, g, None), (latch, g, None)])
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0122");
+    assert_eq!(err.message, format!("{latch} is a latch, not a flop"));
+    assert_eq!(ir.seq_info(ok).clk, Some(clk));
+}
+
+#[test]
+fn set_dff_controls_refuses_a_clock_gate_with_bit0122() {
+    let (mut ir, m, [clk, g, e]) = base();
+    let (cg, _) = ir.clock_gate(m, clk, e, Lit::FALSE, "cg", None).unwrap();
+    let err = ir.set_dff_controls(&[(cg, g, None)]).unwrap_err();
+    assert_eq!(code(&err), "BIT0122");
+    assert_eq!(err.message, format!("{cg} is a clock gate, not a flop"));
+}
+
+#[test]
+fn set_dff_controls_refuses_a_literal_of_another_module_with_bit0101() {
+    let (mut ir, m, [clk, g, _]) = base();
+    let s = plain_dff(&mut ir, m, clk, "r");
+    let o = ir.add_module("o");
+    let x = ir.add_input(o, "x", 0).unwrap();
+    let err = ir
+        .set_dff_controls(&[(s, g, None), (s, clk, Some(x))])
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0101");
+    assert_eq!(ir.seq_info(s).clk, Some(clk));
+    let err = ir.set_dff_controls(&[(s, x, None)]).unwrap_err();
+    assert_eq!(code(&err), "BIT0101");
+}
+
+#[test]
+fn set_dff_controls_refuses_a_deleted_flop_with_db0001() {
+    let (mut ir, m, [clk, g, _]) = base();
+    let s = plain_dff(&mut ir, m, clk, "r");
+    let node = ir.seq_info(s).node;
+    ir.kill_node(node).unwrap();
+    assert_eq!(
+        code(&ir.set_dff_controls(&[(s, g, None)]).unwrap_err()),
+        "DB0001"
+    );
+}
+
+#[test]
+fn set_dff_controls_refuses_an_element_out_of_range_with_db0002() {
+    let (mut ir, _, [_, g, _]) = base();
+    let err = ir
+        .set_dff_controls(&[(SeqId::new(9), g, None)])
+        .unwrap_err();
+    assert_eq!(code(&err), "DB0002");
+}
+
 #[test]
 fn self_loop_dff_can_be_killed() {
     let (mut ir, m, [clk, _, _]) = base();

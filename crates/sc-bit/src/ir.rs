@@ -14,7 +14,7 @@ use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
     BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0006, BIT0101, BIT0104, BIT0106, BIT0107,
-    BIT0111, BIT0112, BIT0114, BIT0115, BIT0116,
+    BIT0111, BIT0112, BIT0114, BIT0115, BIT0116, BIT0122,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
@@ -918,6 +918,53 @@ impl BitIr {
         let m = BModuleId::new(*self.nodes.module.get(node));
         self.check_lit(m, d)?;
         self.seqs.data.set(seq.raw(), d.raw());
+        Ok(())
+    }
+
+    /// Sets the clock and the enable of each flop of `edits` (`(element, clk, en)`), all or
+    /// nothing: every edit is checked before the first write. The data input and both
+    /// controls of the flop stay. This is not an indexed edit: a `UseIndex` built before it
+    /// is stale.
+    ///
+    /// # Errors
+    /// `DB0002` for an element out of range, `DB0001` for a deleted one, `BIT0122` for an
+    /// element that is not a `dff`, `BIT0101` for a literal that is not valid in the module of
+    /// the element.
+    pub fn set_dff_controls(
+        &mut self,
+        edits: &[(SeqId, Lit, Option<Lit>)],
+    ) -> Result<(), Diagnostic> {
+        for &(seq, clk, en) in edits {
+            if seq.raw() >= self.seqs.node.len() {
+                return Err(Diagnostic::new(DB0002, format!("{seq} is out of range")));
+            }
+            let node = *self.seqs.node.get(seq.raw());
+            if !*self.nodes.alive.get(node) {
+                return Err(Diagnostic::new(DB0001, format!("{seq} is deleted")));
+            }
+            let kind = *self.seqs.kind.get(seq.raw());
+            if kind != NodeKind::Dff {
+                let what = if kind == NodeKind::Latch {
+                    "latch"
+                } else {
+                    "clock gate"
+                };
+                return Err(Diagnostic::new(
+                    BIT0122,
+                    format!("{seq} is a {what}, not a flop"),
+                ));
+            }
+            let m = BModuleId::new(*self.nodes.module.get(node));
+            self.check_lit(m, clk)?;
+            if let Some(en) = en {
+                self.check_lit(m, en)?;
+            }
+        }
+        for &(seq, clk, en) in edits {
+            self.seqs
+                .ctrl
+                .set(seq.raw(), [clk.raw(), en.map_or(NONE, Lit::raw)]);
+        }
         Ok(())
     }
 
