@@ -2,6 +2,7 @@
 
 mod cells;
 mod cert;
+mod clock_gate_run;
 mod common;
 mod dontcare_cert;
 mod facts;
