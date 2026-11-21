@@ -73,6 +73,8 @@ pub const SYN0127: Code = Code::error("SYN0127");
 pub const SYN0128: Code = Code::error("SYN0128");
 /// A select took the other arm of a `dontcare` arm.
 pub const SYN0129: Code = Code::note("SYN0129");
+/// Register enables kept on the flop only for clock gating.
+pub const SYN0130: Code = Code::note("SYN0130");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -594,6 +596,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0129,
         summary: "select took the other arm of a dontcare",
         explanation: "A `mux` has don't-care bits in one arm. A `dontcare` may take any value, so the lowering takes the bits of the other arm there, which makes no gate. The note is raised once per module and counts the bits of the selects that did so. The Word IR leaves the don't-care bits open, so the self-check does not compare them. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0130,
+        summary: "enables kept on the flop for clock gating",
+        explanation: "With `synth.clock_gate.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that `synth.clock_gate` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that `synth.clock_gate` does not gate has the enable built by `synth.map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN0540,

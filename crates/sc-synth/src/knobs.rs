@@ -262,11 +262,13 @@ sc_api::knobs! {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
         /// lowering keeps every register enable on the flop (the clock gate counts as a carrier
         /// of the enable), so the enable reaches the pass as a literal; a register that no
-        /// gate takes keeps its enable and is built as any enable register. Off, the lowering
-        /// and the netlist are as without the pass.
+        /// gate takes keeps its enable and is built as any enable register. An enable that no
+        /// library flop carries is then built as logic after the logic optimisation, which did
+        /// not see it (`SYN0130`). Off, the lowering and the netlist are as without the pass.
         enable: bool = false, any, proposed, experimental, semantic;
         /// The fewest register bits of a group that get a gate of their own. The published
-        /// reference points are 0 (every group) and 10 instances.
+        /// reference points are 0 (every group) and 10 registers, in the published sources of two
+        /// clock gating tools (see the design page).
         min_width: i64 = 1, range(1, 1_000_000), proposed, experimental, semantic;
     }
 }

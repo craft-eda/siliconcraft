@@ -1785,7 +1785,6 @@ mod tests {
         for (name, about) in [
             ("activity", "The activity of the nets read by"),
             ("bit", "The Bit IR"),
-            ("clock_gate_run", "That `synth.clock_gate` ran"),
             ("ctree", "The clock tree record"),
             ("groute", "The global route of `route.global`"),
             ("hier", "The recorded hierarchy"),
@@ -1813,7 +1812,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 17);
+        assert_eq!(page.matches("### Extension `").count(), 16);
     }
 
     #[test]

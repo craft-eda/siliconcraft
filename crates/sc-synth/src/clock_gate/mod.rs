@@ -11,8 +11,10 @@
 //!    bit is in the class `NoLibraryGate` and the design is not touched.
 //! 2. Latches in clock-gate form become clock gates ([`take_clock_gates_with`]), so the
 //!    registers behind an RTL gate trace to a module input through it. This call is the
-//!    existing take of the map and keeps its own cost (a pass over the latches and their
-//!    readers).
+//!    existing take of the map and keeps its cost: a serial scan of the nodes of every module
+//!    for latches, then one `BitIr::reads_of` over the latches found. It runs once in a flow,
+//!    because the take of the map then finds no latch left that it can take. Its notes are
+//!    dropped: the map raises them.
 //! 3. The sequential elements of the design are listed by row (`BitIr::seq_count`, not by a walk
 //!    of every node) in chunks of `CHUNK` rows that run in parallel. A chunk looks at each flop
 //!    and latch (`key::look`), counts the classes of the bits that stay as they are, and returns
@@ -43,7 +45,6 @@
 mod check;
 mod key;
 mod prove;
-mod ran;
 mod record;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,11 +57,10 @@ use sc_check::CheckOpts;
 use sc_kernel::{Env, sort_by, try_map};
 
 pub use check::ClockGateRefinement;
-pub use ran::{CLOCK_GATE_RUN, GateRun};
 use record::apply_ops;
 pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, SharedRecord, Why};
 
-use crate::codes::{SYN1201, SYN1203, SYN1204, SYN1207, SYN1208, SYN1209, SYN1210};
+use crate::codes::{SYN0130, SYN1201, SYN1203, SYN1204, SYN1207, SYN1208, SYN1209, SYN1210};
 use crate::map::gates::take_clock_gates_with;
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
@@ -128,11 +128,6 @@ pub struct GateReport {
     pub gated_bits: u64,
     /// The latches in clock-gate form that became clock gates.
     pub rtl_gates_taken: u32,
-    /// The take notes (`SYN0419` to `SYN0422`) the run raised; 0 when the libraries have no
-    /// clock-gate cell, because the take does not run then.
-    pub take_notes: u32,
-    /// Whether the take of the RTL gates ran.
-    pub take_ran: bool,
     /// The solver calls (none until implications are asked).
     pub solver_calls: u64,
     /// Per module (module order) and class; a module without register bits is left out.
@@ -208,7 +203,6 @@ pub struct ClockGatePass<'a> {
     pub report: GateReport,
     /// The new gates of each module of `report.classes`.
     gates_by_module: Vec<u32>,
-    take_notes: Vec<Diagnostic>,
 }
 
 impl<'a> ClockGatePass<'a> {
@@ -221,7 +215,6 @@ impl<'a> ClockGatePass<'a> {
             record: SharedRecord::default(),
             report: GateReport::default(),
             gates_by_module: Vec::new(),
-            take_notes: Vec::new(),
         }
     }
 
@@ -231,9 +224,10 @@ impl<'a> ClockGatePass<'a> {
         self.record.clone()
     }
 
-    /// One note per non-empty class per module (module order, then class order), then the notes
-    /// of the latches in clock-gate form (`SYN0419` to `SYN0422`). When the libraries have no
-    /// clock-gate cell the only class note is `SYN1210`, once.
+    /// One note per non-empty class per module (module order, then class order). When the
+    /// libraries have no clock-gate cell the only class note is `SYN1210`, once. The notes of
+    /// the latches in clock-gate form that stay latches (`SYN0419` to `SYN0422`) are the map's;
+    /// the class `Latch` counts and names them here.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
@@ -257,7 +251,6 @@ impl<'a> ClockGatePass<'a> {
                 }
             }
         }
-        out.extend(self.take_notes.iter().cloned());
         out
     }
 
@@ -353,7 +346,6 @@ impl Pass<BitSubject> for ClockGatePass<'_> {
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.report = GateReport::default();
         self.gates_by_module.clear();
-        self.take_notes.clear();
         let mut record = GateRecord::default();
         let result = self.build(subject, &mut record, &env.live);
         *self.record.lock().unwrap_or_else(PoisonError::into_inner) = record;
@@ -476,10 +468,9 @@ impl ClockGatePass<'_> {
             .any(|c| gate_shape(c).is_some());
         if has_cell {
             let _take = live.phase("take");
-            let (notes, takes) = take_clock_gates_with(&mut subject.ir, self.lib)?;
-            self.report.take_notes = u32::try_from(notes.len()).unwrap_or(u32::MAX);
-            self.report.take_ran = true;
-            self.take_notes = notes;
+            // The notes of the latches it refuses are the map's: its take refuses the same
+            // latches again and raises each note once. Here they stay in the class `Latch`.
+            let (_, takes) = take_clock_gates_with(&mut subject.ir, self.lib)?;
             self.report.rtl_gates_taken = u32::try_from(takes.len()).unwrap_or(u32::MAX);
             record.takes = takes;
         }
@@ -580,4 +571,65 @@ impl ClockGatePass<'_> {
         let _apply = live.phase("apply");
         apply_ops(&mut subject.ir, &record.ops)
     }
+}
+
+/// The first names a note of [`enables_kept_for_gating`] gives.
+const NAMES: usize = 5;
+
+/// One `SYN0130` note per module (module order) for the flop bits whose enable the lowering
+/// keeps on the flop only because a clock gate can carry it: no usable flop of `lib` has an
+/// enable pin together with the asynchronous controls of the flop. The map builds such an
+/// enable as logic in front of the data pin, after the logic optimisation. The count does not
+/// include the enable that stays with a synchronous reset that wins over it.
+///
+/// Cost: one pass over the element rows.
+#[must_use]
+pub fn enables_kept_for_gating(ir: &sc_bit::BitIr, lib: &MatchLib) -> Vec<Diagnostic> {
+    let plain = crate::map::seq::carriers(lib);
+    let mut by_module: BTreeMap<u32, (u64, Vec<String>)> = BTreeMap::new();
+    for i in 0..ir.seq_count() {
+        let seq = SeqId::new(i);
+        let Some((m, n)) = ir.seq_live(seq) else {
+            continue;
+        };
+        if ir.node_kind(n) != NodeKind::Dff {
+            continue;
+        }
+        let info = ir.seq_info(seq);
+        if info.en.is_none() {
+            continue;
+        }
+        let (clear, preset) = match info.async_ctrl {
+            Some((_, sc_bit::SetReset::Reset)) => (true, false),
+            Some((_, sc_bit::SetReset::Set)) => (false, true),
+            None => (false, false),
+        };
+        if plain.enable(clear, preset) {
+            continue;
+        }
+        let e = by_module.entry(m.raw()).or_default();
+        e.0 += 1;
+        if e.1.len() < NAMES {
+            e.1.push(ir.str(ir.seq_name(seq)).to_owned());
+        }
+    }
+    by_module
+        .into_iter()
+        .map(|(m, (bits, first))| {
+            let module = ir.module_name(BModuleId::new(m)).to_owned();
+            let names = first.join(", ");
+            let names = if bits > first.len() as u64 {
+                format!("{names}, ...")
+            } else {
+                names
+            };
+            Diagnostic::new(
+                SYN0130,
+                format!(
+                    "module {module}: {bits} register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin ({names})"
+                ),
+            )
+            .with_payload(serde_json::json!({"module": module, "bits": bits, "first": first}))
+        })
+        .collect()
 }

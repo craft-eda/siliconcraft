@@ -600,7 +600,7 @@ fn the_result_is_the_same_at_any_thread_count() {
 }
 
 #[test]
-fn the_take_notes_come_from_the_pass() {
+fn the_pass_raises_no_take_note_and_counts_the_refused_latch() {
     let mut d = fx();
     let (clk, e, f, m) = (d.clk, d.e, d.f, d.m);
     let (_, q) = d.ir.latch(m, clk.not(), f, "cg_lat", None).unwrap();
@@ -608,11 +608,11 @@ fn the_take_notes_come_from_the_pass() {
     d.ir.add_output(m, "lq", 0, q).unwrap();
     d.bus("r", 3, g, Some(e));
     let (_, pass) = run(d.ir, 3);
+    // The notes of the take are the map's; the latch is counted and named in its class.
+    assert_eq!(note_of(&pass, "SYN0419"), Vec::<String>::new());
     assert_eq!(
-        note_of(&pass, "SYN0419"),
-        [
-            "module top: latch cg_lat gates a clock, but its output has 1 other readers, so it stays a latch and an AND"
-        ]
+        note_of(&pass, "SYN1209"),
+        ["module top: 1 latch bits are not gated: the pass gates flops only (cg_lat)"]
     );
     assert_eq!(pass.report.rtl_gates_taken, 0);
 }

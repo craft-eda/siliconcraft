@@ -211,28 +211,48 @@ fn a_second_run_adds_no_gate() {
     let mut c = ctx(&reg, true, Some(design()), true);
     assert_eq!(gate(&reg, &mut c).unwrap()["gates"], 1);
     let after_first = bit_of(&c);
+    let epoch = c.db.snapshot().epoch;
     let second = gate(&reg, &mut c).unwrap();
     assert_eq!(second["gates"], 0, "{second}");
     // The five gated flops have a gate output as their clock and no enable.
     assert_eq!(second["classes"]["no_enable"], 5, "{second}");
     assert!(bit_of(&c).content_eq(&after_first));
+    assert_eq!(c.db.snapshot().epoch, epoch);
 }
 
-/// The take notes reach the diagnostics of the step.
+/// The step raises no take note; its latch class names the latch it leaves.
 #[test]
-fn the_take_notes_are_emitted_by_the_step() {
+fn the_step_raises_no_take_note_and_counts_the_refused_latch() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(refused_gate()), true);
+    let before = c.db.snapshot().epoch;
     gate(&reg, &mut c).unwrap();
+    let diags = emitted(&mut c);
+    assert_eq!(codes(&diags, "SYN0419"), Vec::<String>::new());
     assert_eq!(
-        codes(&emitted(&mut c), "SYN0419"),
-        [
-            "module top: latch cg_lat gates a clock, but its output has 1 other readers, so it stays a latch and an AND"
-        ]
+        codes(&diags, "SYN1209"),
+        ["module top: 1 latch bits are not gated: the pass gates flops only (cg_lat)"]
     );
+    // Nothing was gated or taken, so nothing is committed.
+    assert_eq!(c.db.snapshot().epoch, before);
 }
 
-/// The step reports the refused gate; the take of the map raises nothing again.
+/// With the knob on and nothing gated the design and the epoch stay.
+#[test]
+fn a_run_that_gates_nothing_leaves_the_epoch() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()), true);
+    c.env
+        .knobs
+        .insert("synth.clock_gate.min_width".into(), KnobValue::Int(100));
+    let before = c.db.snapshot().epoch;
+    let out = gate(&reg, &mut c).unwrap();
+    assert_eq!(out["gates"], 0, "{out}");
+    assert_eq!(out["classes"]["below_width"], 5, "{out}");
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+/// The map raises the note of the refused gate, and the step before it does not.
 #[test]
 fn a_refused_gate_gives_one_syn0419_over_the_step_and_the_map() {
     let reg = registry();
@@ -287,7 +307,7 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
         &reg,
         &r,
         "ff_async_reset",
-        &["synth.lower"],
+        &[],
         &[
             ("synth.clock_gate.enable", KnobValue::Bool(true)),
             // `q` has 8 bits: below the width, so no gate takes it.
@@ -295,6 +315,16 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
             ("hier.mode", KnobValue::Str("keep".into())),
         ],
         None,
+    );
+    call_any(&reg, &mut c, "synth.lower", json!({})).unwrap();
+    // The lowering names the enables that it keeps on flops for the gating.
+    let kept = codes(&emitted(&mut c), "SYN0130");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0].starts_with("module ff_async_reset: 8 register bits keep their enable on the flop for clock gating, and no library flop carries it")
+            && kept[0].ends_with("(q[0], q[1], q[2], q[3], q[4], ...)"),
+        "{}",
+        kept[0]
     );
     let out = call_any(&reg, &mut c, "synth.clock_gate", json!({})).unwrap();
     assert_eq!(out["gates"], 0, "{out}");
@@ -307,7 +337,6 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
     );
     assert_eq!(cells["sky130_fd_sc_hd__dfrtp_1"], 8, "{cells:?}");
     assert_eq!(cells["sky130_fd_sc_hd__mux2_1"], 8, "{cells:?}");
-    let _ = emitted(&mut c);
     let checked = call_any(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["registers"], 16, "{checked}");
 }

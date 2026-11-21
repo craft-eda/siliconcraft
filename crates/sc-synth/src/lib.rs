@@ -44,8 +44,8 @@ pub use check::{
     check_golden_units, check_golden_with, golden_bit,
 };
 pub use clock_gate::{
-    CLOCK_GATE_RUN, ClassCount, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateClass,
-    GateEn, GateOp, GateRecord, GateReport, GateRun, RelKind, Relation, SharedRecord, Why,
+    ClassCount, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateClass, GateEn, GateOp,
+    GateRecord, GateReport, RelKind, Relation, SharedRecord, Why, enables_kept_for_gating,
 };
 pub use codes::CODES;
 pub use controls::{

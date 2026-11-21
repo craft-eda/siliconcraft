@@ -2944,20 +2944,26 @@ note = "The two-sided 95 % critical values for 1 to 30 degrees of freedom."
 
 [yosys-clockgate]
 authors = ["YosysHQ"]
-title = "Yosys: command help of clockgate"
+title = "clockgate - extract clock gating out of flip flops"
 url = "https://yosyshq.readthedocs.io/projects/yosys/en/latest/cmd/index_passes_techmap.html"
-note = "Option -min_net_size, the least number of flip-flops that share a clock and an enable."
+note = "Command reference, section Technology mapping. Option -min_net_size <n>: only transform sets of at least <n> eligible FFs."
+
+[yosys-clockgate-src]
+authors = ["YosysHQ"]
+title = "passes/techmap/clockgate.cc"
+url = "https://github.com/YosysHQ/yosys/blob/main/passes/techmap/clockgate.cc"
+note = "The default of min_net_size is 0: int min_net_size = 0;."
 
 [openroad-cgt]
 authors = ["The OpenROAD Project"]
-title = "OpenROAD: cgt, clock gating, README"
+title = "Clock gating"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/master/openroad/cgt/README.md"
-note = "Option -min_instances, the least number of instances per gate (10)."
+note = "README of cgt. Clock gates are inserted for at least 10 corresponding registers (user-configurable)."
 
 [hurst-dac2008]
 authors = ["Aaron P. Hurst"]
 title = "Automatic synthesis of clock gating logic with controlled netlist perturbation"
-venue = "Proceedings of the 45th Design Automation Conference (DAC)"
+venue = "Proceedings of the 45th annual Design Automation Conference"
 pages = "654-657"
 year = 2008
 doi = "10.1145/1391469.1391637"

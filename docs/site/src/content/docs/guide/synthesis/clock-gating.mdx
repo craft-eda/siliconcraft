@@ -20,6 +20,9 @@ a clock and an enable. It is off by default. Turn it on with a knob in the
 `[knobs]` table of the flow file, and run the step after `synth.logic_opt`
 and before `synth.map`:
 
+The help of the command has a complete flow. The two lines that matter are
+the knob and the step:
+
 ```toml
 [knobs]
 "synth.clock_gate.enable" = true
@@ -30,20 +33,28 @@ path = "clock_gate"
 command = "synth.clock_gate"
 ```
 
-With the knob on, `synth.lower` keeps the enable of every register on its
-flop. A register that no gate takes still gets its enable from the mapper.
+With the knob on and a usable clock-gate cell in the library,
+`synth.lower` keeps the enable of every register on its flop. A register
+that no gate takes still gets its enable from the mapper. Where no library
+flop carries the enable (a register with an asynchronous reset and an
+enable in sky130), the mapper builds it as a multiplexer in front of the
+data pin, after the logic optimisation. `synth.lower` names these registers
+in a note. They cost a little area and delay, so a width that gates few
+registers can lose.
 
 `min_width` is the fewest register bits that share a gate. A gate costs
 area and a clock tree level, so a small group may not pay. Try a few widths
 and compare the power.
 
 The step prints one note per module and class. Read them to see where the
-registers went: gated, no enable, in a group below the width, on a falling
-clock, or on a clock that is not traced to a module input. Every register
+registers went. A register is gated, has no enable, or is in a group below
+the width. It may be on a falling clock, on a clock that is not traced to a
+module input, or be a latch. The library may have no clock-gate cell. Every register
 bit is in exactly one class, and the output of the step counts them.
 
-To see the gain, run `power.replay` on the same trace with the step off and
-on, and compare the power of the clock network and the registers. The design
+To see the gain, run `power.replay` and then `power.report` on the same trace
+with the step off and on, and compare the power of the clock network and the
+registers. The design
 page [Clock gating](/design/frontend-and-synthesis/clock-gating/) gives the
 method and the checks. The options are in the
 [command reference](/reference/commands/synth-clock_gate/).
