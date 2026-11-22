@@ -48,7 +48,7 @@ Arrival, required time and slack.
 ### Recovery, removal and pulse width
 
 <GuideSection id="recovery-removal-and-pulse-width">
-Checks beside setup and hold. The deassertion of an asynchronous clear or preset, usually from a reset synchroniser, is timed against the clock of the register that it resets: the recovery check is like a setup check and the removal check like a hold check. Give the reset an input delay or let it come from a register, and the pin of the register appears in `timing.report` with the endpoint kind `async_pin` and the rows `library recovery time` and `library removal time`. The slack counts in the setup and hold figures. The paths from the reset pin through the clear arc to the output are not timed unless `timing.preset_clear_arcs` is set. Minimum pulse width is not checked, and its pins are listed with the note `TIM0509`.
+Checks beside setup and hold. The deassertion of an asynchronous clear or preset, usually from a reset synchroniser, is timed against the clock of the register that it resets: the recovery check is like a setup check and the removal check like a hold check. Give the reset an input delay or let it come from a register, and the pin of the register appears in `timing.report` with the endpoint kind `async_pin` and the rows `library recovery time` and `library removal time`. The slack counts in the setup and hold figures. The paths from the reset pin through the clear arc to the output are not timed unless `timing.preset_clear_arcs` is set. Minimum pulse width is not checked; a note lists its pins.
 </GuideSection>
 
 ### Tri-state buses
