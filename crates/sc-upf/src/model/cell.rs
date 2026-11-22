@@ -8,7 +8,7 @@ use super::supply::Real;
 use crate::expr::Expr;
 
 /// `{input_pin output_pin [enable_pin]}` of `-pin_groups` (7.4, 7.5).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PinGroup {
     /// The data input pin.
     pub input: String,
@@ -19,7 +19,7 @@ pub struct PinGroup {
 }
 
 /// `define_always_on_cell` (7.2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct AlwaysOnCell {
     /// `-cells`.
     pub cells: Vec<String>,
@@ -38,7 +38,7 @@ pub struct AlwaysOnCell {
 }
 
 /// `-type` of `define_diode_clamp`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClampType {
     /// A power clamp diode (the default).
     Power,
@@ -49,7 +49,7 @@ pub enum ClampType {
 }
 
 /// `define_diode_clamp` (7.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DiodeClamp {
     /// `-cells`.
     pub cells: Vec<String>,
@@ -72,7 +72,7 @@ impl DiodeClamp {
 }
 
 /// `high` or `low`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     /// `high`.
     High,
@@ -81,7 +81,7 @@ pub enum Level {
 }
 
 /// `-no_enable <high | low | hold>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoEnable {
     /// The output is 1 when the supply is down.
     High,
@@ -92,7 +92,7 @@ pub enum NoEnable {
 }
 
 /// `-valid_location` of `define_isolation_cell`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IsolationLocation {
     /// `source`.
     Source,
@@ -107,7 +107,7 @@ pub enum IsolationLocation {
 }
 
 /// `define_isolation_cell` (7.4).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct IsolationCell {
     /// `-cells`.
     pub cells: Vec<String>,
@@ -146,7 +146,7 @@ impl IsolationCell {
 }
 
 /// `-direction` of `define_level_shifter_cell`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShiftDirection {
     /// `low_to_high` (the default).
     LowToHigh,
@@ -157,7 +157,7 @@ pub enum ShiftDirection {
 }
 
 /// `-valid_location` of `define_level_shifter_cell`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShifterLocation {
     /// `source`.
     Source,
@@ -173,7 +173,7 @@ pub enum ShifterLocation {
 pub type Range = (Real, Real);
 
 /// `define_level_shifter_cell` (7.5).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LevelShifterCell {
     /// `-cells`.
     pub cells: Vec<String>,
@@ -226,7 +226,7 @@ impl LevelShifterCell {
 }
 
 /// `-type` of `define_power_switch_cell`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchType {
     /// `footer`: cuts the ground side.
     Footer,
@@ -235,7 +235,7 @@ pub enum SwitchType {
 }
 
 /// `define_power_switch_cell` (7.6).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PowerSwitchCell {
     /// `-cells`.
     pub cells: Vec<String>,
@@ -264,7 +264,7 @@ pub struct PowerSwitchCell {
 }
 
 /// `define_retention_cell` (7.7).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RetentionCell {
     /// `-cells`.
     pub cells: Vec<String>,
@@ -297,7 +297,7 @@ pub struct RetentionCell {
 }
 
 /// A cell definition command of Clause 7.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum CellDef {
     /// `define_always_on_cell`.
     AlwaysOn(AlwaysOnCell),

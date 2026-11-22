@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
-use sc_core::hier_name::HierPath;
+use sc_core::hier_name::{HierPath, seg};
 
 use crate::model::Direction;
 use crate::view::{DesignView, Name, ObjectKind, ScopeId};
@@ -44,6 +44,16 @@ pub(crate) struct MadeScope {
 #[derive(Default)]
 pub(crate) struct Made {
     scopes: BTreeMap<String, MadeScope>,
+    /// The scopes (by id) that `set_design_attributes` made a hard or soft macro (6.41), so
+    /// the leaf test of `find_objects` sees them (8.3.2 a 2, 4).
+    pub macros: BTreeSet<u32>,
+    /// As `macros`, for the soft macro mark; the two marks are kept apart (6.41).
+    pub soft_macros: BTreeSet<u32>,
+    /// The models that `set_design_attributes -models` made hard or soft macros: every
+    /// instance of them is one (6.41).
+    pub macro_models: BTreeSet<String>,
+    /// As `macro_models`, for the soft macro mark.
+    pub soft_macro_models: BTreeSet<String>,
 }
 
 impl Made {
@@ -57,6 +67,10 @@ impl Made {
 
     fn is_empty(&self) -> bool {
         self.scopes.is_empty()
+            && self.macros.is_empty()
+            && self.macro_models.is_empty()
+            && self.soft_macros.is_empty()
+            && self.soft_macro_models.is_empty()
     }
 }
 
@@ -226,6 +240,79 @@ impl Index {
     }
 }
 
+/// The instances of the design by module (or library cell), each list sorted by path. It is built
+/// once, in parallel over the subtrees of the scopes and collected in path order, so the result is
+/// the same at any thread count; its size is the number of instances. A lookup of the instances
+/// of a model below a scope is then two binary searches and the answer.
+pub(crate) fn instances_by_model(
+    view: &dyn DesignView,
+    threads: usize,
+) -> BTreeMap<Name, Vec<HierPath>> {
+    fn walk(view: &dyn DesignView, s: ScopeId, at: &HierPath) -> Vec<(Name, HierPath)> {
+        let mut out: Vec<(Name, HierPath)> = Vec::new();
+        for (n, m) in view
+            .objects(s, ObjectKind::Instance)
+            .iter()
+            .zip(view.instance_modules(s))
+        {
+            if let Ok(l) = seg(n) {
+                out.push((m.clone(), at.join(l)));
+            }
+        }
+        let below: Vec<Vec<(Name, HierPath)>> = view
+            .children(s)
+            .par_iter()
+            .map(|&c| {
+                let Ok(l) = seg(view.scope_name(c)) else {
+                    return Vec::new();
+                };
+                walk(view, c, &at.join(l))
+            })
+            .collect();
+        for b in below {
+            out.extend(b);
+        }
+        out
+    }
+    let run = || {
+        let root = HierPath::root();
+        let mut all = match view.scope(&root) {
+            Some(s) => walk(view, s, &root),
+            None => Vec::new(),
+        };
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the elements are totally ordered, so the sorted list is the same at any thread count"
+        )]
+        all.par_sort_unstable();
+        all
+    };
+    let all = if threads == 0 {
+        run()
+    } else {
+        match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+            Ok(pool) => pool.install(run),
+            Err(_) => run(),
+        }
+    };
+    let mut out: BTreeMap<Name, Vec<HierPath>> = BTreeMap::new();
+    for (m, p) in all {
+        out.entry(m).or_default().push(p);
+    }
+    out
+}
+
+/// Whether `p` is below `from` (not `from` itself).
+pub(crate) fn is_below(p: &HierPath, from: &HierPath) -> bool {
+    let mut a = p.segments();
+    for f in from.segments() {
+        if a.next() != Some(f) {
+            return false;
+        }
+    }
+    a.next().is_some()
+}
+
 // ---- patterns ------------------------------------------------------------------------------
 
 /// How the pattern is read.
@@ -245,7 +332,7 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    fn is_match(&self, name: &str) -> bool {
+    pub(crate) fn is_match(&self, name: &str) -> bool {
         match &self.re {
             Some(re) => re.is_match(name),
             None => name == self.prefix,
@@ -571,15 +658,27 @@ impl Search<'_> {
 
     fn is_macro(&self, s: ScopeId, e: Entry) -> bool {
         e.child != NONE
-            && self
-                .overlay
-                .view
-                .attributes(s, &Name::from(self.name(s, e)))
-                .iter()
-                .any(|(k, v)| {
-                    (k == "UPF_is_soft_macro" || k == "UPF_is_hard_macro")
-                        && v.eq_ignore_ascii_case("true")
-                })
+            && (self.overlay.made.macros.contains(&e.child)
+                || self.overlay.made.soft_macros.contains(&e.child)
+                || (e.kind == Kind::Instance
+                    && self
+                        .overlay
+                        .view
+                        .instance_modules(s)
+                        .get(e.i as usize)
+                        .is_some_and(|m| {
+                            self.overlay.made.macro_models.contains(m.as_ref())
+                                || self.overlay.made.soft_macro_models.contains(m.as_ref())
+                        }))
+                || self
+                    .overlay
+                    .view
+                    .attributes(s, &Name::from(self.name(s, e)))
+                    .iter()
+                    .any(|(k, v)| {
+                        (k == "UPF_is_soft_macro" || k == "UPF_is_hard_macro")
+                            && v.eq_ignore_ascii_case("true")
+                    }))
     }
 
     /// The names the search finds, relative to the current scope, in the order of a walk of the

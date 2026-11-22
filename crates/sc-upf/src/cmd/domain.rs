@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use sc_api::diag::Code;
 use sc_core::hier_name::{HierPath, seg};
 use sc_tclcore::{Exception, MoltResult, Value};
 
@@ -24,7 +25,7 @@ use crate::codes::{
 use crate::interp::{Host, I, Where, host};
 use crate::load::name_error;
 use crate::model::{
-    CommandKind, Direction, DomainCmd, DomainSupply, FuncType, Function, LogicConnection,
+    CommandKind, Direction, Domain, DomainCmd, DomainSupply, FuncType, Function, LogicConnection,
     LogicPort, PortRef, Ref, domains,
 };
 
@@ -482,14 +483,8 @@ fn deepest(set: &HashSet<HierPath>, path: &HierPath) -> Option<usize> {
 /// The checks that need every command: 5.7.2 and 5.7.9 for the instances the domains name, the
 /// atomic domains of 6.20, and the domains that never got `-elements`. Errors come in the order
 /// of the paths, so they are the same at any thread count.
-pub(crate) fn check_domains(h: &mut Host) {
-    let ds = domains(&h.model);
-    let place = |at: (u32, u32)| Where {
-        file: at.0,
-        line: at.1,
-        start: 0,
-        end: 0,
-    };
+pub(crate) fn domain_problems(ds: &[Domain]) -> Vec<((u32, u32), Code, String)> {
+    let mut out: Vec<((u32, u32), Code, String)> = Vec::new();
     // The explicit roots of the domains that are not composite, each with whether the domain
     // excludes it itself. Precedence ignores `-exclude_elements` (5.7.9), so the first check
     // takes every root; the extent of a domain (6.20 atomic domains) does not hold an excluded
@@ -504,7 +499,7 @@ pub(crate) fn check_domains(h: &mut Host) {
                 "the power domain `/{}` has no `-elements` and no `-subdomains`, so its extent is empty (6.20)",
                 d.name.as_flat()
             );
-            h.report_at(place(d.at), UPF0074, &msg);
+            out.push((d.at, UPF0074, msg));
         }
         let ex: HashSet<&HierPath> = d.exclude.iter().flatten().collect();
         for e in d.elements.iter().flatten() {
@@ -530,7 +525,7 @@ pub(crate) fn check_domains(h: &mut Host) {
                 ds[list[0].0].name.as_flat(),
                 ds[list[1].0].name.as_flat()
             );
-            h.report_at(place(ds[list[1].0].at), UPF0046, &msg);
+            out.push((ds[list[1].0].at, UPF0046, msg));
         }
     }
     for (i, d) in ds.iter().enumerate().filter(|(_, d)| d.atomic) {
@@ -571,10 +566,28 @@ pub(crate) fn check_domains(h: &mut Host) {
                         ds[j].name.as_flat(),
                         d.name.as_flat()
                     );
-                    h.report_at(place(ds[i.max(j)].at), UPF0047, &msg);
+                    out.push((ds[i.max(j)].at, UPF0047, msg));
                 }
             }
         }
+    }
+    out
+}
+
+/// The checks that need every command, reported at the place of the command that is wrong.
+pub(crate) fn check_domains(h: &mut Host) {
+    let ds = domains(&h.model);
+    for (at, code, msg) in domain_problems(&ds) {
+        h.report_at(
+            Where {
+                file: at.0,
+                line: at.1,
+                start: 0,
+                end: 0,
+            },
+            code,
+            &msg,
+        );
     }
 }
 

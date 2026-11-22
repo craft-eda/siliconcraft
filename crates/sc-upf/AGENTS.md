@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. The UPF reader for IEEE Std 1801-2018: it runs a UPF file as Tcl in the sandbox of `sc-tclcore`, registers every UPF command as a Tcl command that records into the model (`model/`), and keeps the scope (`scope.rs`). Resolution against the design (`DesignView`), the `Intent` and the writer come in later tasks of the plan.
+Layer 2, see `xtask/layers.toml`. The UPF reader for IEEE Std 1801-2018: it runs a UPF file as Tcl in the sandbox of `sc-tclcore`, registers every UPF command as a Tcl command that records into the model (`model/`), and keeps the scope (`scope.rs`). `resolve::resolve` (`resolve.rs`) turns the model and a `DesignView` into the `Intent` (`intent.rs`): domains by 5.7.2, attributes ranked by 5.7.7, the implicit supply ports of Liberty cells, strategies and supply connections as candidates with their class. The writer comes in a later task of the plan.
 
 - Depends on `sc-api`, `sc-core` (for `HierPath`), `sc-format` and `sc-tclcore`; never on `sc-db` or `sc-io`. The design reaches the reader through `DesignView` (`view.rs`), the files through `Files` (`load.rs`); the caller owns both (`Arc` and `Box`, because the interpreter context is `'static`).
 - Codes keep the prefix `UPF` (`codes.rs`). One meaning per code; a new failure is a new code.
@@ -17,6 +17,8 @@ Layer 2, see `xtask/layers.toml`. The UPF reader for IEEE Std 1801-2018: it runs
 - The sandbox has no files: `load_upf` goes through `Files`, which the caller limits to the folders it allows. The reader never panics on file content, never allocates by a count read from the file, and nests `load_upf` to `MAX_LOAD_DEPTH` and commands to `Limits::max_depth`.
 - The reader runs on a thread with the stack of `Limits::stack_bytes`. The interpreter is serial: UPF is ordered. Output is identical at any thread count.
 - `find_objects` runs against `find::Index`, one sorted table per scope, built once on the first call (in parallel per scope with `rayon`, collected in scope order) and never a design walk per call; `find::Overlay` checks the objects the file made, then the design. Patterns are compiled once per read. The checks that need all domain commands (5.7.9, atomic domains) run after the files (`check_domains`) on the element roots, never on leaves. `tests/measure.rs` (own process, counting allocator, ignored) shows the cost of one more `find_objects` is the same on a design 90 times larger.
+- `resolve` runs the domains in parallel and reads the design once, per scope, for the cells it uses; the result is identical at any thread count (`resolve_is_identical_at_1_and_8_threads`). A power model is kept as text and run by `apply_power_model` in the scope of each instance; the first query command starts phase 5 (only the commands of 11.1.1 run).
+- `Intent` and every type in it are `serde` types, encoded as postcard (the encoding of the `sc-db` extensions): no `HashMap` in the encoded form, so equal intents encode to equal bytes (`the_intent_round_trips_through_postcard_and_is_the_same_at_any_thread_count`). `apply_power_model` without `-elements` reads a table of the instances by module, built once per read, and costs two binary searches per model and the answer (`tests/measure.rs`, ignored). The library attributes of a cell come through `DesignView::cell_attributes`.
 - No silent drops: a command or option that is not read is an error or a note with its own code.
 
 ## Recurring mistakes

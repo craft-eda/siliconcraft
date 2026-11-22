@@ -21,6 +21,12 @@ mod supply;
 // Task 6a
 mod cell;
 mod strategy;
+// Task 6b
+mod attr;
+mod power_model;
+mod query;
+mod resolve;
+mod switch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +37,8 @@ use sc_core::hier_name::{Form, HierPath};
 use sc_format::ReadResult;
 use sc_upf::model::Direction;
 use sc_upf::{
-    DesignView, FileError, Files, Model, Name, ObjectKind, ReadOpts, ScopeId, SupplyPin, read,
+    DesignView, FileError, Files, LibAttr, Model, Name, ObjectKind, ReadOpts, ScopeId, SupplyPin,
+    read,
 };
 
 /// One scope of the test design.
@@ -54,6 +61,7 @@ pub struct View {
     top: String,
     scopes: Vec<Sc>,
     pins: BTreeMap<Name, Vec<SupplyPin>>,
+    lib: BTreeMap<Name, Vec<LibAttr>>,
 }
 
 impl View {
@@ -84,6 +92,7 @@ impl View {
             top: top.to_owned(),
             scopes: all,
             pins: BTreeMap::new(),
+            lib: BTreeMap::new(),
         };
         for i in 1..view.scopes.len() {
             let (parent, leaf) = view.scopes[i].path.split_leaf().unwrap();
@@ -176,6 +185,23 @@ impl View {
         self
     }
 
+    /// An attribute the library of `cell` implies: on `port` (and its select) or on the cell.
+    pub fn lib_attr(
+        mut self,
+        cell: &str,
+        port: Option<&str>,
+        part: Option<&str>,
+        name: &str,
+        value: &str,
+    ) -> View {
+        self.lib.entry(cell.into()).or_default().push(LibAttr {
+            port: port.map(Into::into),
+            part: part.map(str::to_owned),
+            name: name.to_owned(),
+            value: value.to_owned(),
+        });
+        self
+    }
 
     /// The supply pins of the library cell `cell`.
     #[must_use]
@@ -232,6 +258,9 @@ impl DesignView for View {
     }
     fn supply_pins(&self, cell: &Name) -> &[SupplyPin] {
         self.pins.get(cell).map_or(&[], Vec::as_slice)
+    }
+    fn cell_attributes(&self, cell: &Name) -> &[LibAttr] {
+        self.lib.get(cell).map_or(&[], Vec::as_slice)
     }
     fn attributes(&self, s: ScopeId, obj: &Name) -> &[(String, String)] {
         self.scopes[s.0 as usize]

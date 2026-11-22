@@ -21,7 +21,9 @@ use super::{CommandKind, Model};
 use crate::expr::Expr;
 
 /// The four kinds of strategy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub enum StrategyKind {
     /// `set_isolation` (6.45).
     Isolation,
@@ -50,7 +52,9 @@ impl StrategyKind {
 /// shifter, repeater: part, whole port, instance, domain) and 5.7.3 (retention: part of a
 /// signal, signal, process, instance, domain). The class is of the expanded name (5.7.9), so a
 /// name made by `find_objects` has the class of the object it found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub enum Granularity {
     /// A part of a multi-bit port or signal (`a[3]`, `a[3:0]`).
     Part,
@@ -74,7 +78,7 @@ pub enum Granularity {
 }
 
 /// A rooted name, from the top of the design, with an optional bit or range select.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Target {
     /// The path of the port, pin, net, process or instance.
     pub path: HierPath,
@@ -83,7 +87,7 @@ pub struct Target {
 }
 
 /// One element of an `-elements` or `-exclude_elements` list, with its class.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Element {
     /// The name.
     pub target: Target,
@@ -100,7 +104,7 @@ pub struct Element {
 pub type ElementList = Option<Vec<Element>>;
 
 /// A `-source` or `-sink`: a power domain (its primary supply set) or a supply set.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     /// A power domain made earlier.
     Domain(HierPath),
@@ -109,7 +113,7 @@ pub enum Endpoint {
 }
 
 /// `-applies_to <inputs | outputs | both>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppliesTo {
     /// Input ports.
     Inputs,
@@ -121,7 +125,7 @@ pub enum AppliesTo {
 }
 
 /// `-applies_to_boundary <lower | upper | both>`; the default is both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     /// The lower boundary.
     Lower,
@@ -132,7 +136,7 @@ pub enum Boundary {
 }
 
 /// `-location <self | other | parent | fanout>`; the default is `self`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
     /// `self`.
     SelfDomain,
@@ -145,7 +149,7 @@ pub enum Location {
 }
 
 /// `-rule <low_to_high | high_to_low | both>`; the default is both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     /// `low_to_high`.
     LowToHigh,
@@ -156,7 +160,7 @@ pub enum Rule {
 }
 
 /// The active level of an isolation signal; the default is high.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
     /// `high`.
     High,
@@ -165,7 +169,7 @@ pub enum Sense {
 }
 
 /// The level or edge of a save or restore signal or pin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     /// `high`.
     High,
@@ -179,7 +183,7 @@ pub enum Trigger {
 
 /// A clamp value: `0`, `1`, `any`, `Z`, `latch`, `known` (only `-update_any`) or a value that
 /// is legal for the type of the port (`255`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Clamp {
     /// `0`.
     Zero,
@@ -198,7 +202,9 @@ pub enum Clamp {
 }
 
 /// `-parameters` of `set_retention`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
 pub enum RetParam {
     /// `RET_SUP_COR`.
     RetSupCor,
@@ -213,7 +219,7 @@ pub enum RetParam {
 /// One pair of `-instance {{instance_name port_name}*}` (6.45, 6.46, 6.49; for `set_retention`
 /// `{instance_name [signal_name]}`): an instance that implements the strategy in the HDL
 /// design.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Implemented {
     /// The instance, from the top of the design. `None` for the empty string: the instance was
     /// created and then optimized away, and is not inferred again (8.3.4).
@@ -224,7 +230,7 @@ pub struct Implemented {
 }
 
 /// The options only `set_isolation` has.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Isolation {
     /// `-no_isolation`.
     pub no_isolation: bool,
@@ -241,7 +247,7 @@ pub struct Isolation {
 }
 
 /// The options only `set_level_shifter` has.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct LevelShifter {
     /// `-rule`.
     pub rule: Option<Rule>,
@@ -260,14 +266,14 @@ pub struct LevelShifter {
 }
 
 /// The options only `set_repeater` has.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Repeater {
     /// `-repeater_supply`.
     pub repeater_supply: Option<Ref>,
 }
 
 /// The options only `set_retention` has.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Retention {
     /// `-retention_supply`.
     pub retention_supply: Option<Ref>,
@@ -290,6 +296,7 @@ pub struct Retention {
 }
 
 /// The options of one kind of strategy.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
     reason = "one record per strategy command, not in a hot path"
@@ -306,7 +313,7 @@ pub enum Detail {
 }
 
 /// A strategy as one command gave it, or as the commands of one strategy fold to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Strategy {
     /// The kind.
     pub kind: StrategyKind,
@@ -354,7 +361,7 @@ pub struct Strategy {
 }
 
 /// What a command gave, to fold into the strategy (5.10).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct StrategyCmd {
     /// `-update` was given.
     pub update: bool,
@@ -373,7 +380,7 @@ pub struct Candidate<'a> {
 }
 
 /// A rule of the standard that a strategy breaks.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     /// Options that exclude each other are given together.
     Exclusive(String),
@@ -745,7 +752,7 @@ pub fn strategies(model: &Model) -> Vec<Strategy> {
 
 /// `set_retention_elements` (6.51): a named list of state elements whose state is kept
 /// together.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RetentionList {
     /// The path of the list: the scope and the name.
     pub name: HierPath,
@@ -762,7 +769,7 @@ pub struct RetentionList {
 }
 
 /// `-applies_to` of `set_retention_elements`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetentionFilter {
     /// `required`.
     Required,
@@ -775,7 +782,7 @@ pub enum RetentionFilter {
 }
 
 /// `-retention_purpose`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     /// `required`.
     Required,
@@ -784,7 +791,7 @@ pub enum Purpose {
 }
 
 /// `set_partial_on_translation` (6.47).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartialOn {
     /// `OFF`.
     Off,
@@ -795,7 +802,7 @@ pub enum PartialOn {
 /// `{port net_ref}` of a `-port_map`. The net reference is kept as written: a logic or supply
 /// net name or one of the symbolic references of 6.37 and 6.59 (`save_signal`,
 /// `retention_supply.power`, `~isolation_signal`); it is resolved with the strategy.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PortMap {
     /// The port of the model or cell.
     pub port: String,
@@ -804,7 +811,7 @@ pub struct PortMap {
 }
 
 /// `map_repeater_cell` (6.36).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MapRepeater {
     /// The repeater strategy: its name, unique in `domain` (5.3.3.3).
     pub strategy: HierPath,
@@ -819,7 +826,7 @@ pub struct MapRepeater {
 }
 
 /// `map_retention_cell` (6.37).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MapRetention {
     /// The retention strategies by name, in order.
     pub strategies: Vec<HierPath>,
@@ -840,7 +847,7 @@ pub struct MapRetention {
 }
 
 /// `use_interface_cell` (6.59).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct UseInterfaceCell {
     /// The name of the implementation.
     pub name: String,
@@ -867,7 +874,7 @@ pub struct UseInterfaceCell {
 }
 
 /// `name_format` (6.38): the affixes one command gave. No option is a reset to the defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct NameFormat {
     /// `-isolation_prefix`; the default is the empty string.
     pub isolation_prefix: Option<String>,

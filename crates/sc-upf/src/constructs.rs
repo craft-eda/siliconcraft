@@ -203,67 +203,101 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("command", "a command of an earlier UPF version that the standard does not define (UPF0002)";
         "set_isolation_control", "set_retention_control", "map_isolation_cell",
         "map_level_shifter_cell");
-    Error("command", "not read yet (UPF0009)";
-        "add_parameter", "apply_power_model",
-        "begin_power_model", "bind_checker", "create_hdl2upf_vct", "create_power_switch", "create_upf2hdl_vct", "define_power_model",
-        "end_power_model", "load_simstate_behavior", "load_upf_protected", "map_power_switch",
-        "save_upf", "set_design_attributes", "set_port_attributes",
-        "set_simstate_behavior",
-        "sim_assertion_control", "sim_corruption_control",
-        "sim_replay_control", "upf_query_object_properties",
-        "upf_query_object_type", "upf_object_in_class", "upf_query_object_pathname", "query_upf");
-    Error("add_parameter", "not read yet (UPF0009)";
-        "-type", "-default", "-description");
-    Error("apply_power_model", "not read yet (UPF0009)";
-        "-elements", "-supply_map", "-port_map", "-parameters");
-    Error("begin_power_model", "not read yet (UPF0009)";
-        "-for");
-    Error("bind_checker", "not read yet (UPF0009)";
-        "-module", "-elements", "-bind_to", "-arch", "-ports", "-parameters");
-    Error("create_hdl2upf_vct", "not read yet (UPF0009)";
-        "-table", "-hdl_type");
-    Error("create_power_switch", "not read yet (UPF0009)";
-        "-switch_type", "-output_supply_port", "-input_supply_port", "-control_port",
-        "-on_state", "-off_state", "-supply_set", "-on_partial_state", "-ack_port",
-        "-ack_delay", "-error_state", "-domain", "-instances", "-update");
-    Error("create_upf2hdl_vct", "not read yet (UPF0009)";
-        "-table", "-hdl_type");
-    Error("define_power_model", "not read yet (UPF0009)";
-        "-for");
-    Error("load_simstate_behavior", "not read yet (UPF0009)";
-        "-file");
-    Error("map_power_switch", "not read yet (UPF0009)";
-        "-port_map", "-lib_cells");
-    Error("save_upf", "not read yet (UPF0009)";
-        "-scope");
-    Error("set_design_attributes", "not read yet (UPF0009)";
-        "-models", "-elements", "-exclude_elements", "-attribute", "-is_soft_macro",
-        "-is_hard_macro", "-is_power_aware_model", "-switch_cell_type");
-    Error("set_port_attributes", "not read yet (UPF0009)";
-        "-model", "-elements", "-exclude_elements", "-ports", "-exclude_ports", "-applies_to",
+    Supported("command", "a switch made in the current scope with its ports; the rules of 6.22 on the type; `-update` adds `-instances` only";
+        "create_power_switch");
+    Supported("create_power_switch", "`coarse_grain` (the default), `fine_grain` or `both`";
+        "-switch_type");
+    Supported("create_power_switch", "ports with their nets, checked against the supply objects and logic nets; the ports are made at once";
+        "-output_supply_port", "-input_supply_port", "-control_port", "-ack_port", "-ack_delay");
+    Supported("create_power_switch", "states with Boolean expressions, parsed with the names rooted in the scope of the switch; one name space; one off state (UPF0124)";
+        "-on_state", "-off_state", "-on_partial_state", "-error_state");
+    Supported("create_power_switch", "a supply set made earlier and a power domain, whose scope holds the switch";
+        "-supply_set", "-domain");
+    Supported("create_power_switch", "instances of the design; with `-update` the only option allowed (UPF0125)";
+        "-instances", "-update");
+    Supported("command", "kept; the switches have to be made earlier (UPF0126) and the switch side of a pair has to be a port of each (UPF0127)";
+        "map_power_switch");
+    Supported("map_power_switch", "library cell names and port pairs, not checked against the library";
+        "-lib_cells", "-port_map");
+    Supported("command", "attributes of models or instances, kept; a macro mark is seen by the leaf test of `find_objects` at once";
+        "set_design_attributes");
+    Supported("set_design_attributes", "models as written (`.` is the module of the current scope) or instances, processes and signals; exclusive; absent and empty differ";
+        "-models", "-elements", "-exclude_elements");
+    Supported("set_design_attributes", "pairs and the options that are equivalent to a predefined attribute, kept as that attribute";
+        "-attribute", "-is_soft_macro", "-is_hard_macro", "-is_power_aware_model", "-switch_cell_type");
+    Supported("command", "attributes of ports of models or instances, kept with the class of precedence of 5.7.7";
+        "set_port_attributes");
+    Supported("set_port_attributes", "a model as written (`.` is the module of the current scope) or instances; ports by simple names with `-model`, else rooted names";
+        "-model", "-elements", "-exclude_elements", "-ports", "-exclude_ports");
+    Supported("set_port_attributes", "`inputs`, `outputs`, `inouts` or a list of them";
+        "-applies_to");
+    Supported("set_port_attributes", "pairs and the options that are equivalent to a predefined attribute, kept as that attribute; supply set references are checked";
         "-attribute", "-clamp_value", "-sink_off_clamp", "-source_off_clamp", "-driver_supply",
         "-receiver_supply", "-literal_supply", "-pg_type", "-related_power_port",
         "-related_ground_port", "-related_bias_ports", "-feedthrough", "-unconnected",
         "-is_analog", "-is_isolated");
-    Error("set_simstate_behavior", "not read yet (UPF0009)";
-        "-lib", "-models", "-elements", "-exclude_elements");
-    Error("sim_assertion_control", "not read yet (UPF0009)";
-        "-elements", "-exclude_elements", "-model", "-controlling_domain", "-control_expr",
-        "-type", "-transitive", "-domain");
-    Error("sim_corruption_control", "not read yet (UPF0009)";
-        "-type", "-elements", "-exclude_elements", "-model", "-domain", "-transitive");
-    Error("sim_replay_control", "not read yet (UPF0009)";
-        "-elements", "-exclude_elements", "-model", "-controlling_domain", "-transitive",
-        "-domain");
-    Error("upf_query_object_properties", "not read yet (UPF0009)";
+    Supported("command", "the commands of the model are kept as text and run by `apply_power_model`";
+        "define_power_model");
+    Supported("define_power_model", "the models the power model is for";
+        "-for");
+    Supported("command", "legacy; read as `define_power_model` with a note (UPF0038); the commands up to `end_power_model` of the same file are collected";
+        "begin_power_model", "end_power_model");
+    Supported("begin_power_model", "the models the power model is for";
+        "-for");
+    Supported("command", "runs the commands of the model in the scope of each instance, with the design top instance and module of that instance; the maps are checked";
+        "apply_power_model");
+    Supported("apply_power_model", "instances of the models of the power model; without it, the instances of those models below the current scope";
+        "-elements");
+    Supported("apply_power_model", "pairs, checked and kept as written";
+        "-supply_map", "-port_map");
+    Supported("apply_power_model", "pairs; each name has to be a parameter that the model defines with `add_parameter` (UPF0133)";
+        "-parameters");
+    Supported("command", "a parameter of the power model that runs; a Tcl parameter is a variable with the default or the `-parameters` value";
+        "add_parameter");
+    Supported("add_parameter", "`buildtime`, `runtime` or `rate`; a default is needed (UPF0035); a description";
+        "-type", "-default", "-description");
+    Supported("command", "deprecated; read as `load_upf` with a note (UPF0038)";
+        "load_upf_protected");
+    Supported("load_upf_protected", "as the options of `load_upf`; `-params` is `-parameters`; `-hide_globals` is an error (UPF0073)";
+        "-hide_globals", "-scope", "-params");
+    Supported("command", "queries over the model built so far (11.1); the first one starts phase 5, where only the commands of 11.1.1 run (UPF0144)";
+        "upf_query_object_properties", "upf_query_object_type", "upf_object_in_class",
+        "upf_query_object_pathname", "query_upf");
+    Supported("upf_query_object_properties", "the properties the reader has for the class of the object (UPF0142)";
         "-property");
-    Error("upf_object_in_class", "not read yet (UPF0009)";
+    Supported("upf_object_in_class", "a class of 10.6 (UPF0143)";
         "-class");
-    Error("upf_query_object_pathname", "not read yet (UPF0009)";
+    Supported("upf_query_object_pathname", "an ancestor handle";
         "-relative_to");
-    Error("query_upf", "not read yet (UPF0009)";
+    Supported("query_upf", "the objects of the design and of the file, in a scope or the extent of a domain";
         "-pattern", "-object_type", "-inst_type", "-direction", "-transitive", "-regexp",
         "-exact", "-ignore_case", "-non_leaf", "-leaf_only");
+    Ignored("command", "controls a simulator (Clause 9), ignored with a note (UPF0139); the options are not read";
+        "bind_checker", "create_hdl2upf_vct", "create_upf2hdl_vct", "load_simstate_behavior",
+        "set_simstate_behavior", "sim_assertion_control", "sim_corruption_control",
+        "sim_replay_control");
+    Ignored("bind_checker", "the command is ignored";
+        "-module", "-elements", "-bind_to", "-arch", "-ports", "-parameters");
+    Ignored("create_hdl2upf_vct", "the command is ignored";
+        "-table", "-hdl_type");
+    Ignored("create_upf2hdl_vct", "the command is ignored";
+        "-table", "-hdl_type");
+    Ignored("load_simstate_behavior", "the command is ignored";
+        "-file");
+    Ignored("set_simstate_behavior", "the command is ignored";
+        "-lib", "-models", "-elements", "-exclude_elements");
+    Ignored("sim_assertion_control", "the command is ignored";
+        "-elements", "-exclude_elements", "-model", "-controlling_domain", "-control_expr",
+        "-type", "-transitive", "-domain");
+    Ignored("sim_corruption_control", "the command is ignored";
+        "-type", "-elements", "-exclude_elements", "-model", "-domain", "-transitive");
+    Ignored("sim_replay_control", "the command is ignored";
+        "-elements", "-exclude_elements", "-model", "-controlling_domain", "-transitive",
+        "-domain");
+    Ignored("command", "writes a file, which the reader never does; ignored with a note (UPF0140)";
+        "save_upf");
+    Ignored("save_upf", "the command is ignored";
+        "-scope");
     // Task 6a
     Supported("command", "a candidate isolation strategy with the granularity class of each element; the filters and the precedence are applied with the connectivity of the design, later";
         "set_isolation");

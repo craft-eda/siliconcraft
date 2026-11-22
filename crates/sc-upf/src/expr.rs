@@ -37,7 +37,9 @@ use crate::scope::{NameError, Scope};
 pub const MAX_NEST: usize = 64;
 
 /// A relational operator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Rel {
     /// `<`
     Lt,
@@ -69,7 +71,9 @@ impl Rel {
 }
 
 /// An edge of the interval function (6.5.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Edge {
     /// `posedge`
     Posedge,
@@ -78,7 +82,9 @@ pub enum Edge {
 }
 
 /// The unit of a time literal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum TimeUnit {
     /// `fs`
     Fs,
@@ -122,7 +128,9 @@ impl TimeUnit {
 }
 
 /// A literal (5.4: logic values, voltages, times).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Literal {
     /// A number, such as a voltage: `0.8`, `1`.
     Number(Real),
@@ -148,7 +156,9 @@ pub enum Literal {
 }
 
 /// A name in an expression, rooted.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct Name {
     /// The object and handle, the path from the top of the design.
     pub target: Ref,
@@ -179,7 +189,9 @@ impl Name {
 }
 
 /// A parsed expression.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Expr {
     /// `!x`, logical negation.
     Not(Box<Expr>),
@@ -262,7 +274,7 @@ impl Expr {
 }
 
 /// Why a text is not an expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ExprError {
     /// The place, as a column from 1 in characters.
     pub pos: usize,

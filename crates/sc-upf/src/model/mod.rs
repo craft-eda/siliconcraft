@@ -8,15 +8,22 @@ use std::path::PathBuf;
 
 use sc_core::hier_name::HierPath;
 
+mod attr;
 mod domain;
+mod power_model;
 mod state;
 mod supply;
 // Task 6a
 mod cell;
 mod strategy;
 
+pub use attr::{DesignAttrs, PortAttrs, PortDir, PortName};
 pub use domain::{
     Domain, DomainCmd, DomainSupply, FuncType, LogicConnection, LogicPort, PortRef, domains,
+};
+pub use power_model::{
+    ApplyPowerModel, Grain, MapPowerSwitch, ParamType, Parameter, PowerModelDef, PowerSwitch,
+    SwitchAck, SwitchControl, SwitchState, SwitchStateKind, SwitchSupply,
 };
 pub use state::{
     LegacyPst, LegacyPstState, Legality, PowerExpr, PowerState, PowerStateGroup, PowerStates,
@@ -60,6 +67,8 @@ pub struct Recorded {
     pub line: u32,
     /// The current scope when the command ran, from the top of the design.
     pub scope: HierPath,
+    /// The power model whose commands ran this one (6.9), if any.
+    pub model: Option<String>,
     /// The command.
     pub kind: CommandKind,
 }
@@ -151,4 +160,18 @@ pub enum CommandKind {
     NameFormat(NameFormat),
     /// A cell definition of Clause 7.
     DefineCell(CellDef),
+    /// `create_power_switch` (6.22).
+    CreatePowerSwitch(PowerSwitch),
+    /// `map_power_switch` (6.35).
+    MapPowerSwitch(MapPowerSwitch),
+    /// `set_design_attributes` (6.41).
+    SetDesignAttributes(DesignAttrs),
+    /// `set_port_attributes` (6.48).
+    SetPortAttributes(PortAttrs),
+    /// `define_power_model` (6.28), also what `begin_power_model` is rewritten to.
+    DefinePowerModel(PowerModelDef),
+    /// `apply_power_model` (6.9).
+    ApplyPowerModel(ApplyPowerModel),
+    /// `add_parameter` (6.3), run by a power model.
+    AddParameter(Parameter),
 }

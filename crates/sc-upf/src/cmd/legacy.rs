@@ -299,3 +299,34 @@ pub(super) fn describe_state_transition(interp: &mut I, argv: &[Value]) -> MoltR
     );
     Ok(Value::empty())
 }
+
+const LOAD_UPF_PROTECTED: Spec = Spec {
+    name: "load_upf_protected",
+    usage: "load_upf_protected upf_file_name [-hide_globals] [-scope instance_name_list] [-params param_list]",
+    positional: (1, 1),
+    opts: &[
+        Opt::flag("-hide_globals"),
+        Opt::value("-scope"),
+        Opt::value("-params"),
+    ],
+};
+
+/// `load_upf_protected` (6.34, D.2.2.3): read as `load_upf` (Table D.1) with `-params` as
+/// `-parameters`, with a note.
+pub(super) fn load_upf_protected(interp: &mut I, argv: &[Value]) -> MoltResult {
+    let args = parse(interp, argv, &LOAD_UPF_PROTECTED)?;
+    supply::rewritten(host(interp), "load_upf_protected", "`load_upf`");
+    let mut out: Vec<Value> = vec![Value::from("load_upf"), args.positional[0].clone()];
+    if args.has("-hide_globals") {
+        out.push(Value::from("-hide_globals"));
+    }
+    if let Some(v) = args.value("-scope") {
+        out.push(Value::from("-scope"));
+        out.push(v.clone());
+    }
+    if let Some(v) = args.value("-params") {
+        out.push(Value::from("-parameters"));
+        out.push(v.clone());
+    }
+    crate::load::cmd_load_upf(interp, &out)
+}

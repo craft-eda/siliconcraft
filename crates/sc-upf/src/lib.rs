@@ -16,19 +16,23 @@ pub mod codes;
 mod constructs;
 pub mod expr;
 mod find;
+pub mod intent;
 mod interp;
 mod load;
 pub mod model;
+mod resolve;
 pub mod scope;
 pub mod split;
 pub mod view;
 
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS};
+pub use intent::{Intent, Place, Placed};
 pub use interp::MAX_DIAGS;
 pub use load::{FileError, Files, MAX_LOAD_DEPTH, ReadOpts, read};
 pub use model::{CommandKind, Model, Recorded};
+pub use resolve::{resolve, strategies_of};
 pub use scope::Scope;
-pub use view::{DesignView, EmptyView, Name, ObjectKind, ScopeId, SupplyPin};
+pub use view::{DesignView, EmptyView, LibAttr, Name, ObjectKind, ScopeId, SupplyPin};
 
 /// The names of the commands the reader registers: the commands of the standard and the
 /// commands of earlier UPF versions it refuses with a code of their own.

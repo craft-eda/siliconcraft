@@ -303,6 +303,23 @@ impl PartialOrd for HierPath {
     }
 }
 
+/// The flat text: canonical, so the encoding of equal paths is equal.
+#[cfg(feature = "serde")]
+impl serde::Serialize for HierPath {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_flat())
+    }
+}
+
+/// Reads the flat text back through [`HierPath::parse`], so a text that is no path is an error.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for HierPath {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(d)?;
+        HierPath::parse(Form::Flat, &text).map_err(|e| serde::de::Error::custom(format!("{e:?}")))
+    }
+}
+
 impl fmt::Debug for HierPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "HierPath({:?})", &*self.0)

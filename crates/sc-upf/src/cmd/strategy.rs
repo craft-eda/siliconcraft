@@ -234,12 +234,12 @@ pub(super) fn need<'a>(
 
 // ---- names -------------------------------------------------------------------------------------
 
-fn shown(path: &HierPath) -> String {
+pub(super) fn shown(path: &HierPath) -> String {
     format!("/{}", path.as_flat())
 }
 
 /// `a[3]` is the name `a` and the select `[3]`; an escaped `\[` belongs to the name.
-fn split_part(text: &str) -> (&str, Option<String>) {
+pub(super) fn split_part(text: &str) -> (&str, Option<String>) {
     if text.ends_with(']')
         && let Some(i) = text.rfind('[')
         && i > 0
@@ -251,7 +251,7 @@ fn split_part(text: &str) -> (&str, Option<String>) {
 }
 
 /// The path of a name (`.` is the current scope).
-fn resolve(h: &mut Host, text: &str) -> Result<HierPath, Exception> {
+pub(super) fn resolve(h: &mut Host, text: &str) -> Result<HierPath, Exception> {
     if text == "." {
         return Ok(h.scope.current.clone());
     }
@@ -305,7 +305,12 @@ fn classify(
 
 /// An element of `-elements` or `-exclude_elements`: an instance or a port (or pin), and for
 /// retention also a process, a signal or the name of a `set_retention_elements` list.
-fn element(h: &mut Host, cmd: &str, text: &str, retention: bool) -> Result<Element, Exception> {
+pub(super) fn element(
+    h: &mut Host,
+    cmd: &str,
+    text: &str,
+    retention: bool,
+) -> Result<Element, Exception> {
     let (base, part) = split_part(text);
     let path = resolve(h, base)?;
     let class = classify(&h.overlay(), &path, part.is_some(), retention);
@@ -342,7 +347,7 @@ fn element(h: &mut Host, cmd: &str, text: &str, retention: bool) -> Result<Eleme
     })
 }
 
-fn element_list(
+pub(super) fn element_list(
     h: &mut Host,
     cmd: &str,
     opt: &str,
@@ -353,7 +358,7 @@ fn element_list(
     list.iter().map(|w| element(h, cmd, w, retention)).collect()
 }
 
-fn opt_elements(
+pub(super) fn opt_elements(
     h: &mut Host,
     cmd: &str,
     args: &Args,

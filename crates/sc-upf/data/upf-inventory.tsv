@@ -155,6 +155,9 @@ load_upf	command	ieee1801-2018	6.33, p. 145
 -hide_globals	load_upf	ieee1801-2018	6.33, p. 145	
 -parameters	load_upf	ieee1801-2018	6.33, p. 145	
 load_upf_protected	command	ieee1801-2018	6.34, p. 146; D.2.2.3, p. 396	
+-hide_globals	load_upf_protected	ieee1801-2018	6.34, p. 146; D.2.2.3, p. 396	
+-scope	load_upf_protected	ieee1801-2018	6.34, p. 146; D.2.2.3, p. 396	
+-params	load_upf_protected	ieee1801-2018	6.34, p. 146; D.2.2.3, p. 396	
 map_power_switch	command	ieee1801-2018	6.35, p. 146	
 -port_map	map_power_switch	ieee1801-2018	6.35, p. 146	
 -lib_cells	map_power_switch	ieee1801-2018	6.35, p. 146	

@@ -201,6 +201,74 @@ pub const UPF0116: Code = Code::error("UPF0116");
 pub const UPF0117: Code = Code::error("UPF0117");
 /// A retention elements list is named in `-exclude_elements`.
 pub const UPF0118: Code = Code::error("UPF0118");
+/// Attribute command with a wrong combination of options.
+pub const UPF0119: Code = Code::error("UPF0119");
+/// Port attribute has two values at the highest precedence.
+pub const UPF0120: Code = Code::error("UPF0120");
+/// Design attribute set again.
+pub const UPF0121: Code = Code::note("UPF0121");
+/// Model of an attribute command is in no instance.
+pub const UPF0122: Code = Code::note("UPF0122");
+/// Power switch lacks a required option.
+pub const UPF0123: Code = Code::error("UPF0123");
+/// Power switch with more than one off state.
+pub const UPF0124: Code = Code::error("UPF0124");
+/// -update of a power switch gives more than -instances.
+pub const UPF0125: Code = Code::error("UPF0125");
+/// Power switch not defined.
+pub const UPF0126: Code = Code::error("UPF0126");
+/// Port map names a port the switch does not have.
+pub const UPF0127: Code = Code::error("UPF0127");
+/// Power model name already used.
+pub const UPF0128: Code = Code::error("UPF0128");
+/// Power model defined inside a power model.
+pub const UPF0129: Code = Code::error("UPF0129");
+/// Power model not defined.
+pub const UPF0130: Code = Code::error("UPF0130");
+/// Instance has a power model or a scoped file already.
+pub const UPF0131: Code = Code::error("UPF0131");
+/// Instance is not of a model of the power model.
+pub const UPF0132: Code = Code::error("UPF0132");
+/// Parameter not defined in the power model.
+pub const UPF0133: Code = Code::error("UPF0133");
+/// `Add_parameter` outside a power model.
+pub const UPF0134: Code = Code::error("UPF0134");
+/// Parameter defined twice.
+pub const UPF0135: Code = Code::error("UPF0135");
+/// Map pair names objects that do not fit.
+pub const UPF0136: Code = Code::error("UPF0136");
+/// `End_power_model` without `begin_power_model`.
+pub const UPF0137: Code = Code::error("UPF0137");
+/// `Begin_power_model` without `end_power_model`.
+pub const UPF0138: Code = Code::error("UPF0138");
+/// Simulation command ignored.
+pub const UPF0139: Code = Code::note("UPF0139");
+/// `Save_upf` ignored.
+pub const UPF0140: Code = Code::note("UPF0140");
+/// Handle not in the information model.
+pub const UPF0141: Code = Code::error("UPF0141");
+/// Property not valid for the object.
+pub const UPF0142: Code = Code::error("UPF0142");
+/// Class not valid.
+pub const UPF0143: Code = Code::error("UPF0143");
+/// UPF command after a query.
+pub const UPF0144: Code = Code::error("UPF0144");
+/// A power model without `-elements` applies to no instance.
+pub const UPF0145: Code = Code::note("UPF0145");
+/// `Begin_power_model` not a command of a file.
+pub const UPF0146: Code = Code::error("UPF0146");
+/// Model-only attribute set on instances.
+pub const UPF0147: Code = Code::error("UPF0147");
+/// Instance-only attribute set for a model.
+pub const UPF0148: Code = Code::error("UPF0148");
+/// Driver or receiver supply not for the current scope or simple port names.
+pub const UPF0149: Code = Code::error("UPF0149");
+/// Ack port without a supply set.
+pub const UPF0150: Code = Code::error("UPF0150");
+/// Name in a switch expression is no control port.
+pub const UPF0151: Code = Code::error("UPF0151");
+/// Part selects of one port overlap at one precedence.
+pub const UPF0152: Code = Code::error("UPF0152");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -685,6 +753,176 @@ pub const CODES: &[CodeInfo] = &[
         summary: "retention elements list in -exclude_elements",
         explanation: "5.9.1 g): `-exclude_elements` adds rooted names to the aggregate exclude list, and the marks of 5.9.3 are of elements of the design. The name of a `set_retention_elements` list is no such element, so the reader refuses it instead of dropping it. Name the elements of the list. The message names the list. Severity: error.",
     },
+    CodeInfo {
+        code: UPF0119,
+        summary: "attribute command with a wrong combination of options",
+        explanation: "6.41 a to d and 6.48: `set_design_attributes` needs `-models` or `-elements` and not both, `-exclude_elements` only with `-elements`, and at least one attribute; `set_port_attributes` takes `-model` with `-ports` and `-exclude_ports` only, never with `-elements` or `-exclude_elements`, and needs at least one attribute. The message names the command and the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0120,
+        summary: "port attribute has two values at the highest precedence",
+        explanation: "5.7.7: two `set_port_attributes` commands of the same precedence give different values for the same attribute of the same port. The rules do not give one value. The message names the port, the attribute, both values and both lines. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0121,
+        summary: "design attribute set again",
+        explanation: "6.41: an attribute of a model or instance is given again at the same precedence with another value. The later command applies. The message names the object, the attribute and both values. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0122,
+        summary: "model of an attribute command is in no instance",
+        explanation: "5.8, 6.41, 6.48: the model named by `-models` or `-model` is no module or library cell used by the design, so the command reaches no instance. The command is kept. The message names the model. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0123,
+        summary: "power switch lacks a required option",
+        explanation: "6.22: a coarse-grain or both-type switch needs `-output_supply_port`, a fine-grain switch needs `-instances`, a new switch needs at least one `-input_supply_port`, and every on state names an input port of the switch. The message names the switch and the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0124,
+        summary: "power switch with more than one off state",
+        explanation: "6.22: a power switch has a single `-off_state` expression. The message names the switch. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0125,
+        summary: "-update of a power switch gives more than -instances",
+        explanation: "6.22: `-update` only allows the addition of `-instances`. The message names the switch and the option. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0126,
+        summary: "power switch not defined",
+        explanation: "6.35: `map_power_switch` names a switch that no earlier `create_power_switch` made in the scope. The message names the switch. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0127,
+        summary: "port map names a port the switch does not have",
+        explanation: "6.35: the switch side of a `-port_map` pair is an input, output, control or acknowledge port of the switch, or a supply net of its supply set. The message names the pair and the switch. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0128,
+        summary: "power model name already used",
+        explanation: "6.11, 6.28: it is an error to have two power models with the same name. The message names the model. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0129,
+        summary: "power model defined inside a power model",
+        explanation: "6.28: a power model cannot hold the definition of another power model, with `define_power_model` or `begin_power_model`. The message names the command. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0130,
+        summary: "power model not defined",
+        explanation: "6.9: `apply_power_model` names a power model that no earlier `define_power_model` or `begin_power_model` made. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0131,
+        summary: "instance has a power model or a scoped file already",
+        explanation: "6.9, 6.33: a power model is applied once to an instance, and not to an instance that `load_upf -scope` loaded a file for, in either order. The message names the instance. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0132,
+        summary: "instance is not of a model of the power model",
+        explanation: "6.9: with `-elements`, the module of each instance has to be a model of `-for`, or the name of the power model without `-for`. The message names the instance and the models. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0133,
+        summary: "parameter not defined in the power model",
+        explanation: "6.9: `-parameters` names a parameter that the power model did not define with `add_parameter`. The message names the parameter and the model. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0134,
+        summary: "add_parameter outside a power model",
+        explanation: "6.3: parameters are defined for use within a power model, so `add_parameter` runs only in the commands of a power model that `apply_power_model` runs. The message names the parameter. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0135,
+        summary: "parameter defined twice",
+        explanation: "6.3 a: the parameter name is already defined in the power model. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0136,
+        summary: "map pair names objects that do not fit",
+        explanation: "6.9: a pair of `-supply_map` or `-port_map` implies `associate_supply_set`, `connect_logic_net` or `connect_supply_net`, which has to be legal; the objects are of kinds that do not go together or one is not there. The message names the pair. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0137,
+        summary: "end_power_model without begin_power_model",
+        explanation: "6.30: `end_power_model` ends the power model that `begin_power_model` opened earlier in the same file. There is none. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0138,
+        summary: "begin_power_model without end_power_model",
+        explanation: "6.11, 6.30: a power model of `begin_power_model` ends with the first `end_power_model` of the same file, and the file ended first. The message names the model. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0139,
+        summary: "simulation command ignored",
+        explanation: "Clause 9 and 6.12, 6.17, 6.32, 6.53, 6.55 to 6.57: the command controls a simulator (checkers, value conversion, simstate behaviour, assertion, corruption and replay control) and has no power intent for synthesis or place and route. It is read as ignored and its options are not read. The message names the command. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0140,
+        summary: "save_upf ignored",
+        explanation: "6.39: `save_upf` writes a UPF file of the power intent built so far. The reader writes no files and the intent does not change, so the command is ignored. The message names the command. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0141,
+        summary: "handle not in the information model",
+        explanation: "11.1: the handle of a query is not a handle of an object of the model built so far (a UPF object made by an earlier command, a power model, or an instance of the design), or it is not written as a handle (`/top/instance/name`, the design top module first). The message names the handle. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0142,
+        summary: "property not valid for the object",
+        explanation: "11.1.2.1: the property is not a property that the object of the handle has in this reader. The message names the property and the properties the object has. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0143,
+        summary: "class not valid",
+        explanation: "11.1.2.3: the class is not a class of the information model of 10.6. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0144,
+        summary: "UPF command after a query",
+        explanation: "11.1.1: the first query command starts phase 5, where only `set_scope`, `bind_checker`, `find_objects`, `load_upf` and the queries are available. The message names the command. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0145,
+        summary: "power model applies to no instance",
+        explanation: "6.9: `apply_power_model` without `-elements` applies the power model to every instance of its models below the current scope, and the design has none. The command is kept and changes nothing. The message names the model and the scope. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0146,
+        summary: "begin_power_model is not a command of a file",
+        explanation: "6.11, 6.30: a power model of `begin_power_model` is the text of the file up to the next `end_power_model` of the same file, so the command is read only as a command of the file itself. Inside a procedure, a loop, `if`, `eval` or `catch` there is no such text; use `define_power_model` there. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0147,
+        summary: "model-only attribute set on instances",
+        explanation: "5.6, Table 5: the attribute can only be specified for a model, with `set_port_attributes -model` or `set_design_attributes -models`, and the command gives it for instances (`-elements`, or `-ports` without `-model`). The message names the attribute and the command. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0148,
+        summary: "instance-only attribute set for a model",
+        explanation: "5.6, Table 5: the attribute can only be specified for instances, and the command gives it with `-model`. The message names the attribute and the command. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0149,
+        summary: "driver or receiver supply on other than the current instance or simple port names",
+        explanation: "5.6, Table 5: `UPF_driver_supply` and `UPF_receiver_supply` are specified with `-elements {.}` or with `-ports` that has only simple names. The command gives other elements or a port with a hierarchical name. The message names the attribute and the item. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0150,
+        summary: "acknowledge port without a supply set",
+        explanation: "6.22: when no supply set is associated with a switch, it is an error to specify an acknowledge port. The message names the switch. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0151,
+        summary: "name in a switch expression is no control port",
+        explanation: "6.22: any name in a Boolean expression of a power switch (a state or an acknowledge value) refers to a control port of the switch. The message names the name and the expression. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0152,
+        summary: "part selects of one port overlap at one precedence",
+        explanation: "5.7.7: two `set_port_attributes` commands give different values for one attribute of a port, with part selects that share a bit and the same precedence, so no value is the one that applies. The message names the port, the selects and the values. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -707,6 +945,6 @@ mod tests {
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");
         }
-        assert_eq!(CODES.len(), 96);
+        assert_eq!(CODES.len(), 130);
     }
 }

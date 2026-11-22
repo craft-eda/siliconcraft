@@ -12,7 +12,9 @@ use crate::expr::Expr;
 use crate::model::Ref;
 
 /// The kind of object a power state or transition is for (6.5, 6.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum StateObject {
     /// `-supply`: a supply set or a supply set handle.
     Supply,
@@ -41,7 +43,9 @@ impl StateObject {
 }
 
 /// `-legal` or `-illegal`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Legality {
     /// `-legal`; the default of a state or transition.
     Legal,
@@ -55,7 +59,9 @@ impl Legality {
 }
 
 /// `-simstate` (6.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Simstate {
     /// `NORMAL`
     Normal,
@@ -106,7 +112,7 @@ impl Simstate {
 
 /// `-power_expr` (6.5.5): two literal values, or a function with its parameters. Values keep
 /// their text (number and SI unit).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum PowerExpr {
     /// `{static dynamic}`.
     Literal {
@@ -125,7 +131,7 @@ pub enum PowerExpr {
 }
 
 /// One `-state` of `add_power_state`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PowerState {
     /// The name, simple or hierarchical (`ON.TURBO`, 6.5.1).
     pub name: String,
@@ -150,7 +156,7 @@ impl PowerState {
 }
 
 /// `add_power_state` (6.5); also what `add_pst_state` is rewritten to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PowerStates {
     /// The kind of the object, from the option or from the object (6.5.1).
     pub kind: StateObject,
@@ -165,7 +171,7 @@ pub struct PowerStates {
 }
 
 /// One `-transition` of `add_state_transition`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct StateTransition {
     /// The simple name.
     pub name: String,
@@ -188,7 +194,7 @@ impl StateTransition {
 }
 
 /// `add_state_transition` (6.7); also what `describe_state_transition` is rewritten to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct StateTransitions {
     /// The kind of the object.
     pub kind: StateObject,
@@ -203,7 +209,7 @@ pub struct StateTransitions {
 }
 
 /// `create_power_state_group` (6.21).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PowerStateGroup {
     /// The group, rooted (the path of its scope and its name).
     pub name: Ref,
@@ -213,7 +219,7 @@ pub struct PowerStateGroup {
 /// D.2.3.5). No current form can hold it (Table D.1 gives `-supply_expr` on a group, which 6.5.6 f
 /// does not allow), so the model keeps the table as written. The record is made when the files
 /// have ended; its file and line are those of `create_pst`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LegacyPst {
     /// The table, rooted.
     pub name: Ref,
@@ -226,7 +232,7 @@ pub struct LegacyPst {
 }
 
 /// One `add_pst_state` row of a [`LegacyPst`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LegacyPstState {
     /// The state name.
     pub name: String,

@@ -1188,6 +1188,28 @@ pub(super) fn rewritten(h: &mut Host, legacy: &str, current: &str) {
     );
 }
 
+/// Makes the supply port `path` that a power switch has in its own scope (6.22).
+pub(super) fn register_port(h: &mut Host, path: HierPath, name: &str, direction: Direction) {
+    h.made
+        .scope_mut(&path.split_leaf().map_or_else(HierPath::root, |(p, _)| p))
+        .supply_ports
+        .insert(name.to_owned(), direction);
+    h.supply.objects.insert(
+        path,
+        Obj {
+            kind: Kind::Port,
+            domain: None,
+            resolve: None,
+            reused: Vec::new(),
+        },
+    );
+}
+
+/// Whether a supply port, net or set is made at `path` by the file.
+pub(super) fn is_made(h: &Host, path: &HierPath) -> bool {
+    h.supply.objects.contains_key(path)
+}
+
 /// The kind of supply object the file made at `path`.
 pub(super) fn made_kind(h: &Host, path: &HierPath) -> Option<Kind> {
     h.supply.objects.get(path).map(|o| o.kind)

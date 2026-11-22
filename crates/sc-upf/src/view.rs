@@ -31,12 +31,27 @@ pub enum ObjectKind {
 }
 
 /// A supply pin of a library cell, from its `pg_type` pin.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyPin {
     /// The pin name.
     pub name: Name,
     /// The `pg_type` of the pin.
     pub pg_type: Name,
+}
+
+/// An attribute that the library of a cell implies (8.3.1, Annex F): the Liberty attribute is
+/// given as the UPF attribute it stands for, as `set_design_attributes -models` (no port) or as
+/// `set_port_attributes -model -ports` (a port, and its select for a part of a bus).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibAttr {
+    /// The pin the attribute is on; `None` for an attribute of the cell.
+    pub port: Option<Name>,
+    /// The select of a bus pin, `[3]` or `[3:0]`; `None` for the whole pin.
+    pub part: Option<String>,
+    /// The UPF attribute name (`UPF_is_hard_macro`, `UPF_related_power_port`, ...).
+    pub name: String,
+    /// The value.
+    pub value: String,
 }
 
 /// The design as the reader sees it. The slices are sorted by name.
@@ -65,6 +80,14 @@ pub trait DesignView: Send + Sync {
     fn supply_pins(&self, cell: &Name) -> &[SupplyPin];
     /// The attributes of the object `obj` of `s`, by name.
     fn attributes(&self, s: ScopeId, obj: &Name) -> &[(String, String)];
+    /// The attributes of the library cell `cell` other than its supply pins (`pg_type` pins
+    /// are [`DesignView::supply_pins`]): the Liberty attributes of Annex F as UPF attributes
+    /// (`is_macro_cell` as `UPF_is_hard_macro`, `related_power_pin` as
+    /// `UPF_related_power_port`, and so on). Sorted by pin, then name. A cell without any gives
+    /// the empty slice.
+    fn cell_attributes(&self, _cell: &Name) -> &[LibAttr] {
+        &[]
+    }
 }
 
 /// A design with a top module and nothing else.

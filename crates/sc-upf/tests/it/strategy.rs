@@ -136,6 +136,15 @@ fn strategies_are_kept_as_candidates_with_their_class() {
         .filter(|c| matches!(c.kind, CommandKind::SetStrategy(_)))
         .count();
     assert_eq!(cmds, 2);
+    // The resolved intent keeps both as candidates with the same classes: the whole domain
+    // for the first, nothing for the empty list.
+    let (i, _) = sc_upf::resolve(run.ok().0, &design(), 1).unwrap();
+    assert_eq!(i.strategies.len(), 2);
+    assert_eq!(i.strategies[0].candidates[0].class, Granularity::Domain);
+    assert_eq!(
+        i.strategies[1].candidates,
+        [] as [sc_upf::intent::StrategyCandidate; 0]
+    );
 }
 
 #[test]

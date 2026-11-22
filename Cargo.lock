@@ -5751,6 +5751,7 @@ dependencies = [
 name = "sc-upf"
 version = "0.0.0"
 dependencies = [
+ "postcard",
  "rayon",
  "regex",
  "sc-alloc-probe",
@@ -5758,6 +5759,7 @@ dependencies = [
  "sc-core",
  "sc-format",
  "sc-tclcore",
+ "serde",
 ]
 
 [[package]]

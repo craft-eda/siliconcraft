@@ -4,20 +4,23 @@
 //! A command checks all its arguments, then records ([`crate::interp::Host::record`]) as its
 //! last step, so an error leaves nothing of the command behind.
 
-// Task 6a
+pub(crate) mod attr;
 pub(crate) mod cell;
 pub(crate) mod domain;
 mod find;
 mod legacy;
+pub(crate) mod power_model;
+mod query;
 mod scope;
 pub(crate) mod state;
 pub(crate) mod strategy;
 pub(crate) mod supply;
+pub(crate) mod switch;
 mod utility;
 
-use sc_tclcore::{HostCommand, MoltResult, Value};
+use sc_tclcore::{HostCommand, Value};
 
-use crate::codes::{UPF0009, UPF0010, UPF0011, UPF0012, UPF0045};
+use crate::codes::{UPF0010, UPF0011, UPF0012, UPF0045, UPF0144};
 use crate::interp::{Host, I, host};
 
 /// An option of a command.
@@ -136,6 +139,15 @@ pub(crate) fn parse(
     spec: &Spec,
 ) -> Result<Args, sc_tclcore::Exception> {
     let h = host(interp);
+    if h.phase5 && !query::PHASE5.contains(&spec.name) {
+        return Err(h.raise(
+            UPF0144,
+            &format!(
+                "`{}` runs after a query command: only `set_scope`, `bind_checker`, `find_objects`, `load_upf` and the queries are available in phase 5 (11.1.1)",
+                spec.name
+            ),
+        ));
+    }
     let mut positional = Vec::new();
     let mut opts: Vec<(&'static str, Option<Value>)> = Vec::new();
     let mut i = 1;
@@ -222,15 +234,6 @@ fn is_number(word: &str) -> bool {
     word.parse::<f64>().is_ok()
 }
 
-/// A command of the standard that is not read yet.
-fn not_implemented(interp: &mut I, argv: &[Value]) -> MoltResult {
-    let name = argv[0].as_str().to_owned();
-    Err(host(interp).raise(
-        UPF0009,
-        &format!("`{name}` is a command of IEEE Std 1801-2018 that is not read yet, so its intent cannot be kept"),
-    ))
-}
-
 macro_rules! table {
     ($($name:expr => $run:expr),+ $(,)?) => {
         &[$(HostCommand { name: $name, run: $run }),+]
@@ -249,58 +252,58 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "set_retention_control" => legacy::earlier_version,
     "map_isolation_cell" => legacy::earlier_version,
     "map_level_shifter_cell" => legacy::earlier_version,
-    "add_parameter" => not_implemented,
+    "add_parameter" => power_model::add_parameter,
     "add_port_state" => legacy::add_port_state,
     "add_power_state" => state::add_power_state,
     "add_pst_state" => legacy::add_pst_state,
     "add_state_transition" => state::add_state_transition,
     "add_supply_state" => supply::add_supply_state,
-    "apply_power_model" => not_implemented,
+    "apply_power_model" => power_model::apply_power_model,
     "associate_supply_set" => supply::associate_supply_set,
-    "begin_power_model" => not_implemented,
-    "bind_checker" => not_implemented,
+    "begin_power_model" => power_model::begin_power_model,
+    "bind_checker" => utility::ignored_simulation,
     "connect_logic_net" => domain::connect_logic_net,
     "connect_supply_net" => supply::connect_supply_net,
     "connect_supply_set" => supply::connect_supply_set,
     "create_composite_domain" => domain::create_composite_domain,
-    "create_hdl2upf_vct" => not_implemented,
+    "create_hdl2upf_vct" => utility::ignored_simulation,
     "create_logic_net" => domain::create_logic_net,
     "create_logic_port" => domain::create_logic_port,
     "create_power_domain" => domain::create_power_domain,
     "create_power_state_group" => state::create_power_state_group,
-    "create_power_switch" => not_implemented,
+    "create_power_switch" => switch::create_power_switch,
     "create_pst" => legacy::create_pst,
     "create_supply_net" => supply::create_supply_net,
     "create_supply_port" => supply::create_supply_port,
     "create_supply_set" => supply::create_supply_set,
-    "create_upf2hdl_vct" => not_implemented,
-    "define_power_model" => not_implemented,
+    "create_upf2hdl_vct" => utility::ignored_simulation,
+    "define_power_model" => power_model::define_power_model,
     "describe_state_transition" => legacy::describe_state_transition,
-    "end_power_model" => not_implemented,
+    "end_power_model" => power_model::end_power_model,
     "find_objects" => find::find_objects,
-    "load_simstate_behavior" => not_implemented,
-    "load_upf_protected" => not_implemented,
-    "map_power_switch" => not_implemented,
+    "load_simstate_behavior" => utility::ignored_simulation,
+    "load_upf_protected" => legacy::load_upf_protected,
+    "map_power_switch" => switch::map_power_switch,
     "map_repeater_cell" => strategy::map_repeater_cell, // Task 6a
     "map_retention_cell" => strategy::map_retention_cell, // Task 6a
     "name_format" => strategy::name_format, // Task 6a
-    "save_upf" => not_implemented,
+    "save_upf" => utility::ignored_save_upf,
     "set_correlated" => supply::set_correlated,
-    "set_design_attributes" => not_implemented,
+    "set_design_attributes" => attr::set_design_attributes,
     "set_domain_supply_net" => legacy::set_domain_supply_net,
     "set_equivalent" => supply::set_equivalent,
     "set_isolation" => strategy::set_isolation, // Task 6a
     "set_level_shifter" => strategy::set_level_shifter, // Task 6a
     "set_partial_on_translation" => strategy::set_partial_on_translation, // Task 6a
-    "set_port_attributes" => not_implemented,
+    "set_port_attributes" => attr::set_port_attributes,
     "set_repeater" => strategy::set_repeater, // Task 6a
     "set_retention" => strategy::set_retention, // Task 6a
     "set_retention_elements" => strategy::set_retention_elements, // Task 6a
-    "set_simstate_behavior" => not_implemented,
+    "set_simstate_behavior" => utility::ignored_simulation,
     "set_variation" => supply::set_variation,
-    "sim_assertion_control" => not_implemented,
-    "sim_corruption_control" => not_implemented,
-    "sim_replay_control" => not_implemented,
+    "sim_assertion_control" => utility::ignored_simulation,
+    "sim_corruption_control" => utility::ignored_simulation,
+    "sim_replay_control" => utility::ignored_simulation,
     "use_interface_cell" => strategy::use_interface_cell, // Task 6a
     "define_always_on_cell" => cell::define_always_on_cell, // Task 6a
     "define_diode_clamp" => cell::define_diode_clamp, // Task 6a
@@ -308,9 +311,9 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "define_level_shifter_cell" => cell::define_level_shifter_cell, // Task 6a
     "define_power_switch_cell" => cell::define_power_switch_cell, // Task 6a
     "define_retention_cell" => cell::define_retention_cell, // Task 6a
-    "upf_query_object_properties" => not_implemented,
-    "upf_query_object_type" => not_implemented,
-    "upf_object_in_class" => not_implemented,
-    "upf_query_object_pathname" => not_implemented,
-    "query_upf" => not_implemented,
+    "upf_query_object_properties" => query::upf_query_object_properties,
+    "upf_query_object_type" => query::upf_query_object_type,
+    "upf_object_in_class" => query::upf_object_in_class,
+    "upf_query_object_pathname" => query::upf_query_object_pathname,
+    "query_upf" => query::query_upf,
 };

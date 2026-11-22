@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use sc_core::hier_name::HierPath;
 
 /// A number of the file: a finite real, `-0.0` normalised, equal by its bits.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Real(f64);
 
 impl Real {
@@ -59,7 +59,9 @@ impl Ord for Real {
 /// The name of a UPF object: the path of the object from the top of the design (resolved
 /// against the scope the command ran in, 5.3.3), and the parts of a supply handle after it
 /// (`PD.primary.power` is the path `PD` and the handle `primary`, `power`; 5.3.3.3).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct Ref {
     /// The path of the named object, from the top of the design.
     pub path: HierPath,
@@ -81,7 +83,9 @@ impl Ref {
 }
 
 /// The direction of a supply port (6.25).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Direction {
     /// `in`
     In,
@@ -107,7 +111,9 @@ impl Direction {
 }
 
 /// A function of a supply set (6.26).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Function {
     /// `power`
     Power,
@@ -153,7 +159,9 @@ impl Function {
 }
 
 /// How a supply net with several sources resolves (6.24).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Resolve {
     /// `unresolved`: at most one source; the default.
     Unresolved,
@@ -182,7 +190,7 @@ impl Resolve {
 }
 
 /// `create_supply_port` (6.25).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyPort {
     /// The simple name.
     pub name: String,
@@ -201,7 +209,7 @@ impl SupplyPort {
 }
 
 /// `create_supply_net` (6.24).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyNet {
     /// The simple name.
     pub name: String,
@@ -223,7 +231,7 @@ impl SupplyNet {
 
 /// `create_supply_set` (6.26): a supply set, or the refinement of one (`-update`). A command
 /// for a supply set handle (`PD.primary`) has a handle in `name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplySet {
     /// The set or the supply set handle.
     pub name: Ref,
@@ -235,7 +243,9 @@ pub struct SupplySet {
 }
 
 /// The net state of a supply state (3.1, 6.8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum NetState {
     /// `FULL_ON`
     FullOn,
@@ -265,7 +275,7 @@ impl NetState {
 }
 
 /// The value of a named supply state (6.8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateValue {
     /// `off`: the net state is OFF.
     Off,
@@ -295,7 +305,7 @@ impl StateValue {
 }
 
 /// One `-state {name value}` of `add_supply_state` (6.8).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyState {
     /// The simple name of the state.
     pub name: String,
@@ -304,7 +314,7 @@ pub struct SupplyState {
 }
 
 /// `add_supply_state` (6.8; also the form `add_port_state` is rewritten to).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyStates {
     /// The supply port, net or supply set function.
     pub object: Ref,
@@ -314,7 +324,7 @@ pub struct SupplyStates {
 
 /// `associate_supply_set` (6.10): the sets are made electrically equivalent function by
 /// function.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Association {
     /// The supply sets and supply set handles.
     pub sets: Vec<Ref>,
@@ -324,7 +334,7 @@ pub struct Association {
 
 /// `connect_supply_net` (6.14): a candidate connection of a net. Which pins it reaches is
 /// decided against the design later.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
     /// The net (or supply net handle).
     pub net: Ref,
@@ -343,7 +353,7 @@ pub struct Connection {
 }
 
 /// `connect_supply_set` (6.15): a candidate connection of a supply set.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SetConnection {
     /// The supply set or handle.
     pub set: Ref,
@@ -366,7 +376,9 @@ impl SetConnection {
 }
 
 /// What a supply declaration names: supply ports and nets, or supply sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum Members {
     /// `-nets`
     Nets,
@@ -375,7 +387,7 @@ pub enum Members {
 }
 
 /// `set_equivalent` (6.44).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Equivalence {
     /// `-nets` or `-sets`.
     pub members: Members,
@@ -397,7 +409,7 @@ impl Equivalence {
 }
 
 /// `set_correlated` (6.40).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Correlation {
     /// `-nets` or `-sets`.
     pub members: Members,
@@ -406,7 +418,7 @@ pub struct Correlation {
 }
 
 /// `set_variation` (6.54).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Variation {
     /// The supply ports, nets and supply set functions.
     pub supplies: Vec<Ref>,

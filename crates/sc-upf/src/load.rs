@@ -144,6 +144,13 @@ pub(crate) fn cmd_load_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
         let (abs, module) = scope_of(interp, t)?;
         {
             let h = host(interp);
+            if h.pmodels.applied.contains(&abs) {
+                let msg = format!(
+                    "`/{}` has a power model applied already (6.33)",
+                    abs.as_flat()
+                );
+                return Err(h.raise(crate::codes::UPF0131, &msg));
+            }
             if !h.scoped.insert(abs.clone()) {
                 let msg = format!("`{t}` already has a UPF file loaded with -scope");
                 return Err(h.raise(UPF0021, &msg));

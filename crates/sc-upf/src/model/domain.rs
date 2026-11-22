@@ -12,7 +12,7 @@ use super::{CommandKind, Model};
 
 /// A supply set handle of a domain made with `-supply {handle [ref]}`: with a `ref`, the
 /// association `associate_supply_set ref -handle domain.handle` is implied (6.20).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DomainSupply {
     /// The handle, a simple name; `primary` is the predefined one.
     pub handle: String,
@@ -22,7 +22,7 @@ pub struct DomainSupply {
 
 /// `-define_func_type {function pg_type_list}` (6.20): the `pg_types` a function of the primary
 /// supply set connects to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct FuncType {
     /// The supply function.
     pub function: Function,
@@ -31,7 +31,7 @@ pub struct FuncType {
 }
 
 /// One `create_power_domain` or `create_composite_domain` command.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DomainCmd {
     /// The path of the domain from the top of the design: the scope the command ran in and the
     /// name. A composite domain is made in the current scope too.
@@ -59,7 +59,7 @@ pub struct DomainCmd {
 }
 
 /// `create_logic_port` (6.19).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LogicPort {
     /// The name in the current scope.
     pub name: String,
@@ -69,7 +69,7 @@ pub struct LogicPort {
 
 /// A port named by `connect_logic_net`: the pin `pin` of the instance `instance`, or the port
 /// `pin` of the scope `instance` itself for a name without a `/`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PortRef {
     /// The instance, or the current scope, from the top of the design.
     pub instance: HierPath,
@@ -80,7 +80,7 @@ pub struct PortRef {
 }
 
 /// `connect_logic_net` (6.13).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LogicConnection {
     /// The path of the logic net.
     pub net: HierPath,
@@ -92,7 +92,7 @@ pub struct LogicConnection {
 
 /// A domain with its commands collapsed (8.3.2 b): lists are additive, the first command
 /// gives the place.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Domain {
     /// The path of the domain.
     pub name: HierPath,

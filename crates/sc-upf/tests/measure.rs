@@ -200,6 +200,28 @@ fn find_objects_cost_is_bound_by_the_index() {
     assert!(tl * 100.0 < first_t, "{tl} vs {first_t}");
 }
 
+const APPLY: &str = " if {$i == 0} {define_power_model CELL {}}\n set_scope c[expr {$i % 100}]/s[expr {$i / 100}]\n apply_power_model CELL\n set_scope /";
+
+#[test]
+#[ignore = "measure: run on demand"]
+fn apply_power_model_without_elements_cost_is_bound_by_the_answer() {
+    // Each call applies the model to the ten cells of one scope. The answer has the same size
+    // on both designs, so the cost of one more call is the same: the table of the instances by
+    // model is built once (it is in the first iterations, not in the difference).
+    let large = Arc::new(big(1000, 100, 10));
+    let small = Arc::new(big(100, 11, 10));
+    let (tl, al, first_t, _) = per_iteration(&large, APPLY);
+    let (ts, a_s, _, _) = per_iteration(&small, APPLY);
+    eprintln!(
+        "one more apply_power_model without -elements: large {:.1} us, {al} bytes; small {:.1} us, {a_s} bytes; first iteration, large {first_t:.4} s",
+        tl * 1e6,
+        ts * 1e6
+    );
+    assert!(al <= a_s + a_s / 10 + 4096, "{al} vs {a_s} bytes");
+    assert!(tl <= ts * 3.0 + 50e-6, "{tl} vs {ts} s");
+    assert!(tl * 100.0 < first_t, "{tl} vs {first_t}");
+}
+
 /// A domain with `n` elements, an update that repeats them all and an exclude list of half of
 /// them: wall time in seconds.
 fn long_lists(view: &Arc<Big>, n: usize, atomic: &str) -> f64 {

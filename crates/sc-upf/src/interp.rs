@@ -16,8 +16,11 @@ use sc_tclcore::{
 use crate::cmd::COMMANDS;
 use crate::cmd::cell::CellIndex; // Task 6a
 use crate::cmd::domain::DomainIndex;
+use crate::cmd::power_model::PowerModelIndex;
+use crate::cmd::state::StateIndex;
 use crate::cmd::strategy::StrategyIndex; // Task 6a
 use crate::cmd::supply::SupplyIndex;
+use crate::cmd::switch::SwitchIndex;
 use crate::codes::{
     UPF0001, UPF0004, UPF0005, UPF0006, UPF0007, UPF0008, UPF0015, UPF0025, UPF0026,
 };
@@ -82,6 +85,14 @@ pub(crate) struct Host {
     pub strategy: StrategyIndex,
     /// What the cell definition commands made so far.
     pub cells: CellIndex,
+    /// What the switch commands made so far.
+    pub switches: crate::cmd::switch::SwitchIndex,
+    /// What the power model commands made so far.
+    pub pmodels: crate::cmd::power_model::PowerModelIndex,
+    /// The power model whose commands run now (6.9).
+    pub applying: Option<String>,
+    /// A query ran: only the commands of 11.1.1 are available now.
+    pub phase5: bool,
     /// The ports and nets the file made, seen by later lookups (8.3.2 a).
     pub made: Made,
     /// The index of the design, built on the first `find_objects`.
@@ -117,6 +128,10 @@ impl Host {
             // Task 6a
             strategy: StrategyIndex::default(),
             cells: CellIndex::default(),
+            switches: SwitchIndex::default(),
+            pmodels: PowerModelIndex::default(),
+            applying: None,
+            phase5: false,
             made: Made::default(),
             index: None,
             patterns: Patterns::default(),
@@ -256,6 +271,7 @@ impl Host {
             file: self.cmd.file,
             line: self.cmd.line,
             scope: self.scope.current.clone(),
+            model: self.applying.clone(),
             kind,
         });
     }
@@ -429,6 +445,20 @@ pub(crate) fn run_text(interp: &mut I, file: u32, text: &str) -> Result<(), Exce
             start: u32::try_from(c.start).unwrap_or(u32::MAX),
             end: u32::try_from(c.end).unwrap_or(u32::MAX),
         };
+        host(interp).pmodels.direct =
+            crate::cmd::power_model::first_word(&text[c.start..c.end]) == "begin_power_model";
+        // The commands of a legacy power model are collected, not run (6.11, 6.30).
+        if let Some(r) = crate::cmd::power_model::collect(host(interp), &text[c.start..c.end]) {
+            if let Some(ex) = r {
+                let h = host(interp);
+                if h.fail.is_none() {
+                    h.fail = Some(h.cmd);
+                }
+                result = Err(ex);
+                break;
+            }
+            continue;
+        }
         match run_one(interp, &text[c.start..c.end]) {
             Ok(()) => host(interp).fail = None,
             Err(Ended::Return) => break,
@@ -441,6 +471,15 @@ pub(crate) fn run_text(interp: &mut I, file: u32, text: &str) -> Result<(), Exce
                 break;
             }
         }
+    }
+    if result.is_ok()
+        && let Some(ex) = crate::cmd::power_model::unended(host(interp), file)
+    {
+        let h = host(interp);
+        if h.fail.is_none() {
+            h.fail = Some(h.cmd);
+        }
+        result = Err(ex);
     }
     host(interp).cmd = saved;
     result
