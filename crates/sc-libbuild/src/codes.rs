@@ -474,6 +474,9 @@ pub const LB0145: Code = Code::warning("LB0145");
 /// A `default_operating_conditions` that names no `operating_conditions` group (warning).
 pub const LB0146: Code = Code::warning("LB0146");
 
+/// A `min_pulse_width` or `minimum_period` value is negative (error).
+pub const LB0147: Code = Code::error("LB0147");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1613,6 +1616,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "default operating conditions name no group",
         explanation: "A `default_operating_conditions` attribute names a condition that no `operating_conditions` group of the Liberty files of the build has (Liberty Reference Manual R-2020.09, p72). The compiled library stores no default instead of a name it cannot find. The message names the file and the name. Severity: warning.",
     },
+    CodeInfo {
+        code: LB0147,
+        summary: "negative pulse width or period",
+        explanation: "A `constraint_high` or `constraint_low` of a `min_pulse_width` group, or the `constraint` of a `minimum_period` group, is negative after unit conversion (Liberty Reference Manual R-2020.09, p312 and p314). The value is left out of the compiled group, which keeps its conditions. The message names the pin and the attribute. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1628,9 +1636,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0146 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 145);
-        for n in (1..=146).filter(|&n| n != 111) {
+        // LB0001 to LB0147 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 146);
+        for n in (1..=147).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

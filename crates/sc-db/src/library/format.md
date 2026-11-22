@@ -235,6 +235,24 @@ is not stored either. A power template and a timing template of one name are dif
 `validate` checks that every number is finite, the pin indices are in range, the functions are
 well formed, each arc has a rise or a fall table and the tables are well formed.
 
+# SDF conditions and pulse groups
+
+`TimingArc.sdf` is `None` for an arc whose Liberty timing group gives none of `sdf_cond`,
+`sdf_cond_start`, `sdf_cond_end` and `sdf_edges`, and an `SdfCond` otherwise (Liberty Reference
+Manual R-2020.09, p320, p327 and p328). `cond`, `cond_start` and `cond_end` are the texts as
+written, in the syntax of the Standard Delay Format; the build does not parse them. `edges` is
+one of `noedge`, `start_edge`, `end_edge` and `both_edges`, or `None` when the group does not
+give it (the published default is `noedge`). A group with several related pins gives each of its
+arcs the same value. The `when` condition of the arc is a separate field. A group that the build
+skips (`LB0017`, an unstored `timing_type`) takes its SDF attributes with it.
+
+`MasterPin.pulse` (`PinPulse`) has one `MinPulseWidth` per `min_pulse_width` group and one
+`MinPeriod` per `minimum_period` group of the pin, in file order (R-2020.09, p311 to p315):
+`high_ps` and `low_ps`, or `period_ps`, in ps and `None` when the group does not give the value,
+the `when` condition and the `sdf_cond` text as written. A negative value is left out (`LB0147`).
+The `mode` attribute of these groups is not stored. `validate` checks that every value is finite
+and not negative.
+
 # Thresholds and source units
 
 `Library.thresholds` is meaningful only for `DelayKind::Liberty`; a `DelayKind::Unit` library

@@ -34,6 +34,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -95,6 +96,7 @@ fn gate1(name: &str, area: f64, out: &str, bits: u64) -> Master {
         when: None,
         tables: Arc::default(),
         fit: None,
+        sdf: None,
     });
     m
 }

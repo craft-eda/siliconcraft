@@ -90,6 +90,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         related: Default::default(),
         power_down: None,
         low_power: Default::default(),
+        pulse: Default::default(),
     };
     let cell = Master {
         name: "CELL".into(),

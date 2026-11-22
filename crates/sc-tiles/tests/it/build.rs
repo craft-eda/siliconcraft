@@ -42,6 +42,7 @@ fn libset() -> LibSet {
         related: Default::default(),
         power_down: None,
         low_power: Default::default(),
+        pulse: Default::default(),
     };
     let master = Master {
         name: "CELL".into(),

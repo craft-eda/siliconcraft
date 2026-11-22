@@ -171,6 +171,7 @@ fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPi
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -529,6 +530,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     };
     let mut masters = Vec::new();
     let mut base = None;

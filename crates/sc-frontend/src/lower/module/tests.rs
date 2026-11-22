@@ -909,6 +909,7 @@ fn pin(name: &str, direction: PinDirection, use_: PinUse) -> MasterPin {
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -1057,6 +1058,7 @@ fn icg_set() -> LibSet {
         when: None,
         tables: Nldm::default().into(),
         fit: None,
+        sdf: None,
     };
     if let Some(mix) = masters.iter_mut().find(|m| m.name == "MIX") {
         mix.arcs = vec![arc(0, ArcKind::Combinational), arc(1, ArcKind::RisingEdge)];

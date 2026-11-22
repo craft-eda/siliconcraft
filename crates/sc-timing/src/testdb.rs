@@ -104,6 +104,7 @@ fn arc(from: u16, to: u16, kind: ArcKind, sense: Sense) -> TimingArc {
         when: None,
         tables: Arc::new(nldm(constant(10.0), constant(20.0))),
         fit: None,
+        sdf: None,
     }
 }
 
@@ -122,6 +123,7 @@ fn check_arc(from: u16, to: u16, kind: ArcKind) -> TimingArc {
         when: None,
         tables: Arc::new(n),
         fit: None,
+        sdf: None,
     }
 }
 

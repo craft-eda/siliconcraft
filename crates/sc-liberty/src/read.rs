@@ -14,13 +14,14 @@ use crate::model::{
     CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
     GateLeakage, Include, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance,
     IntrinsicParasitic, IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent,
-    Library, LutValues, OcvArc, OcvDerate, OcvDerateFactors, OcvDerateType, OcvPath, OcvRf,
-    OcvStat, OcvTable, OcvTableTemplate, OcvVariable, OperatingConditions, OutputCurrent,
-    OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin,
-    PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance, ReceiverTable, ReceiverTables,
-    RetentionCondition, Seq, SeqKind, SigmaType, SignalType, SwitchingGroup, Table, TableKind,
-    Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap,
-    VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection, locate,
+    Library, LutValues, MinPeriod, MinPulseWidth, OcvArc, OcvDerate, OcvDerateFactors,
+    OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable, OcvTableTemplate, OcvVariable,
+    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
+    PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
+    ReceiverTable, ReceiverTables, RetentionCondition, SdfEdges, Seq, SeqKind, SigmaType,
+    SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing,
+    TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad,
+    WireLoadRange, WireLoadSelection, locate,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -84,6 +85,8 @@ enum Frame {
     PowerTable(&'static str, Table),
     Leakage(LeakageBuild),
     InternalPower(InternalPower),
+    MinPulseWidth(MinPulseWidth),
+    MinPeriod(MinPeriod),
     WireLoad(WireLoad),
     WireLoadSelection(WireLoadSelection),
     InputVoltage(InputVoltage),
@@ -166,6 +169,8 @@ impl Frame {
             Frame::OcvFactors(_) => "ocv_derate_factors",
             Frame::Leakage(_) => "leakage_power",
             Frame::InternalPower(_) => "internal_power",
+            Frame::MinPulseWidth(_) => "min_pulse_width",
+            Frame::MinPeriod(_) => "minimum_period",
             Frame::WireLoad(_) => "wire_load",
             Frame::WireLoadSelection(_) => "wire_load_selection",
             Frame::InputVoltage(_) => "input_voltage",
@@ -214,6 +219,8 @@ impl Frame {
             Frame::Table(_, x) | Frame::PowerTable(_, x) => &mut x.span,
             Frame::Leakage(x) => &mut x.span,
             Frame::InternalPower(x) => &mut x.span,
+            Frame::MinPulseWidth(x) => &mut x.span,
+            Frame::MinPeriod(x) => &mut x.span,
             Frame::WireLoad(x) => &mut x.span,
             Frame::WireLoadSelection(x) => &mut x.span,
             Frame::InputVoltage(x) => &mut x.span,
@@ -1436,9 +1443,50 @@ fn timing_attr(t: &mut Timing, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "timing_sense" => t.timing_sense = Some(text(v)?),
         "when" => t.when = Some(text(v)?),
         "ocv_arc_depth" => set_once(&mut t.ocv_arc_depth, num(v)?)?,
+        "sdf_cond" => set_once(&mut t.sdf_cond, spanned(v)?)?,
+        "sdf_cond_start" => set_once(&mut t.sdf_cond_start, spanned(v)?)?,
+        "sdf_cond_end" => set_once(&mut t.sdf_cond_end, spanned(v)?)?,
+        "sdf_edges" => {
+            let w = spanned(v)?;
+            let Some(value) = SdfEdges::parse(&w.value) else {
+                return Err(Problem::bad(format!(
+                    "`{}` is not `noedge`, `start_edge`, `end_edge` or `both_edges` \
+                     (Reference Manual R-2020.09, p328)",
+                    w.value
+                )));
+            };
+            set_once(
+                &mut t.sdf_edges,
+                Spanned {
+                    value,
+                    span: w.span,
+                },
+            )?;
+        }
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
+}
+
+fn min_pulse_width_attr(g: &mut MinPulseWidth, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "constraint_high" => set_once(&mut g.constraint_high, num(v)?),
+        "constraint_low" => set_once(&mut g.constraint_low, num(v)?),
+        "when" => set_once(&mut g.when, spanned(v)?),
+        "sdf_cond" => set_once(&mut g.sdf_cond, spanned(v)?),
+        _ => Err(Problem::bad("unexpected statement shape")),
+    }
+}
+
+fn min_period_attr(g: &mut MinPeriod, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "constraint" => set_once(&mut g.constraint, num(v)?),
+        "when" => set_once(&mut g.when, spanned(v)?),
+        "sdf_cond" => set_once(&mut g.sdf_cond, spanned(v)?),
+        _ => Err(Problem::bad("unexpected statement shape")),
+    }
 }
 
 fn table_attr(t: &mut Table, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
@@ -1471,6 +1519,8 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Table(_, x) | Frame::PowerTable(_, x) => table_attr(x, name, stmt),
         Frame::Leakage(x) => leakage_attr(x, name, stmt),
         Frame::InternalPower(x) => internal_power_attr(x, name, stmt),
+        Frame::MinPulseWidth(x) => min_pulse_width_attr(x, name, stmt),
+        Frame::MinPeriod(x) => min_period_attr(x, name, stmt),
         Frame::WireLoad(x) => wire_load_attr(x, name, stmt),
         Frame::WireLoadSelection(x) => wire_load_selection_attr(x, name, stmt),
         Frame::OperatingConditions(x) => operating_conditions_attr(x, name, stmt),
@@ -1903,6 +1953,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         alive_during_partial_power_down: None,
         timing: Vec::new(),
         internal_power: Vec::new(),
+        min_pulse_width: Vec::new(),
+        minimum_period: Vec::new(),
         receiver_capacitance: Vec::new(),
         ccsn_first_stage: Vec::new(),
         ccsn_last_stage: Vec::new(),
@@ -2295,6 +2347,25 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             related_pg_pin: None,
             span,
         }),
+        ("pin", "min_pulse_width") => {
+            no_args(args)?;
+            Frame::MinPulseWidth(MinPulseWidth {
+                constraint_high: None,
+                constraint_low: None,
+                when: None,
+                sdf_cond: None,
+                span,
+            })
+        }
+        ("pin", "minimum_period") => {
+            no_args(args)?;
+            Frame::MinPeriod(MinPeriod {
+                constraint: None,
+                when: None,
+                sdf_cond: None,
+                span,
+            })
+        }
         ("pin", "internal_power") => Frame::InternalPower(InternalPower {
             related_pin: Vec::new(),
             when: None,
@@ -2511,6 +2582,10 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             ccsn_last_stage: Vec::new(),
             ocv_tables: Vec::new(),
             ocv_arc_depth: None,
+            sdf_cond: None,
+            sdf_cond_start: None,
+            sdf_cond_end: None,
+            sdf_edges: None,
             span,
         }),
         ("timing", _) => {
@@ -3177,6 +3252,8 @@ impl Reader {
             (Frame::Pin(p), Frame::Timing(t)) => p.timing.push(t),
             (Frame::Timing(t), Frame::Table(k, tb)) => t.tables.push((k, tb)),
             (Frame::Pin(p), Frame::InternalPower(g)) => p.internal_power.push(g),
+            (Frame::Pin(p), Frame::MinPulseWidth(g)) => p.min_pulse_width.push(g),
+            (Frame::Pin(p), Frame::MinPeriod(g)) => p.minimum_period.push(g),
             (Frame::Cell(c), Frame::Leakage(g)) => match g.value {
                 Some(value) => c.leakage.push(LeakageGroup {
                     has_mode: g.mode,

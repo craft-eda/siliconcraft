@@ -46,6 +46,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> Ma
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 

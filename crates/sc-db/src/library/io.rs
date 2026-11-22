@@ -418,6 +418,7 @@ mod tests {
             related: crate::library::RelatedPins::default(),
             power_down: None,
             low_power: crate::library::PinLowPower::default(),
+            pulse: crate::library::PinPulse::default(),
         }
     }
 

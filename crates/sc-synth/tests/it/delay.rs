@@ -69,6 +69,7 @@ fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> M
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -108,6 +109,7 @@ fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)])
                     rise_slew: None,
                     fall_slew: None,
                 })),
+                sdf: None,
             }
         })
         .collect();

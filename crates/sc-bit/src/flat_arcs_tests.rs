@@ -40,6 +40,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -60,6 +61,7 @@ fn arc(from: u16, to: u16, kind: ArcKind) -> TimingArc {
         when: None,
         tables: Arc::default(),
         fit: None,
+        sdf: None,
     }
 }
 

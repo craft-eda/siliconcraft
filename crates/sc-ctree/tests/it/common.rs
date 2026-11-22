@@ -47,6 +47,7 @@ fn pin(
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -66,6 +67,7 @@ fn arc(from: u16, to: u16, kind: ArcKind, sense: Sense) -> TimingArc {
         when: None,
         tables: Arc::new(Nldm::default()),
         fit: None,
+        sdf: None,
     }
 }
 

@@ -205,6 +205,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             related: sc_db::library::RelatedPins::default(),
             power_down: None,
             low_power: sc_db::library::PinLowPower::default(),
+            pulse: sc_db::library::PinPulse::default(),
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -233,6 +234,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
                 when: None,
                 tables: Arc::clone(&shared.tables),
                 fit: Some(Arc::clone(&shared.fit)),
+                sdf: None,
             });
         }
     }

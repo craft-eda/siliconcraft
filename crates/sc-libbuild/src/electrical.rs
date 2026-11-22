@@ -10,12 +10,14 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
     ArcKind, ClearPresetValue, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master,
-    MasterPin, Nldm, PinDirection, PinThresholds, PinUse, ScanSource, Sense, SeqKind, Sequential,
-    SpecialRole, Table, TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange,
-    WireLoadSelection, WireLoads,
+    MasterPin, MinPeriod, MinPulseWidth, Nldm, PinDirection, PinThresholds, PinUse, ScanSource,
+    SdfCond, SdfEdges, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar, Thresholds,
+    TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
 };
 use sc_format::{Span, Spanned};
-use sc_liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
+use sc_liberty::{
+    Cell, Library, Pin, SdfEdges as LibSdfEdges, SeqKind as LibSeqKind, TableKind, Timing,
+};
 use sc_liberty::{Table as LibTable, Template, expr};
 use sc_text::num::Num;
 
@@ -23,6 +25,7 @@ use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
     LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127, LB0128, LB0130,
+    LB0147,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -447,6 +450,7 @@ fn pin_fields(env: &Env<'_>, cell: &Cell, p: &Pin, mp: &mut MasterPin, ctx: &mut
     mp.max_fanout = pin_limit(p.max_fanout.as_ref(), 0, "max_fanout", p, env, ctx);
     mp.fanout_load = pin_limit(p.fanout_load.as_ref(), 0, "fanout_load", p, env, ctx);
     mp.thresholds = pin_thresholds(env, p, ctx);
+    pulse_groups(env, p, mp, ctx);
     let derived = match (mp.rise_cap_ff, mp.fall_cap_ff) {
         (Some(r), Some(f)) => Some(r.max(f)),
         (r, f) => r.or(f),
@@ -1236,6 +1240,7 @@ fn arcs(
         return;
     }
     let function = m.pins[usize::from(to)].function.clone();
+    let sdf = sdf_cond(t);
     for rel in &t.related_pin {
         let Some(&from) = index.get(rel) else {
             ctx.emit(
@@ -1288,6 +1293,94 @@ fn arcs(
             when: t.when.clone(),
             tables: tables.clone(),
             fit: None,
+            sdf: sdf.clone(),
+        });
+    }
+}
+
+/// The SDF attributes of a timing group as one value; `None` when the group gives none.
+fn sdf_cond(t: &Timing) -> Option<SdfCond> {
+    if t.sdf_cond.is_none()
+        && t.sdf_cond_start.is_none()
+        && t.sdf_cond_end.is_none()
+        && t.sdf_edges.is_none()
+    {
+        return None;
+    }
+    let text = |c: &Option<Spanned<String>>| c.as_ref().map(|c| c.value.clone());
+    Some(SdfCond {
+        cond: text(&t.sdf_cond),
+        cond_start: text(&t.sdf_cond_start),
+        cond_end: text(&t.sdf_cond_end),
+        edges: t.sdf_edges.as_ref().map(|e| match e.value {
+            LibSdfEdges::NoEdge => SdfEdges::NoEdge,
+            LibSdfEdges::StartEdge => SdfEdges::StartEdge,
+            LibSdfEdges::EndEdge => SdfEdges::EndEdge,
+            LibSdfEdges::BothEdges => SdfEdges::BothEdges,
+        }),
+    })
+}
+
+/// A time of a `min_pulse_width` or `minimum_period` group in ps; a negative value is left out
+/// with `LB0147`.
+fn pulse_time(
+    n: Option<&Num>,
+    what: &str,
+    p: &Pin,
+    env: &Env<'_>,
+    span: Span,
+    ctx: &mut Ctx,
+) -> Option<f64> {
+    let what = format!("pin {} {what}", p.name);
+    let v = scale(n?, env.units.time_exp10, &what, env, span, ctx)?;
+    if v < 0.0 {
+        ctx.emit(
+            LB0147,
+            format!("{what} is negative after unit conversion; it is left out"),
+            Some(span.loc(env.file)),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+/// The `min_pulse_width` and `minimum_period` groups of a pin, in file order.
+fn pulse_groups(env: &Env<'_>, p: &Pin, mp: &mut MasterPin, ctx: &mut Ctx) {
+    let text = |c: &Option<Spanned<String>>| c.as_ref().map(|c| c.value.clone());
+    for g in &p.min_pulse_width {
+        mp.pulse.min_pulse_width.push(MinPulseWidth {
+            high_ps: pulse_time(
+                g.constraint_high.as_ref(),
+                "min_pulse_width constraint_high",
+                p,
+                env,
+                g.span,
+                ctx,
+            ),
+            low_ps: pulse_time(
+                g.constraint_low.as_ref(),
+                "min_pulse_width constraint_low",
+                p,
+                env,
+                g.span,
+                ctx,
+            ),
+            when: text(&g.when),
+            sdf_cond: text(&g.sdf_cond),
+        });
+    }
+    for g in &p.minimum_period {
+        mp.pulse.minimum_period.push(MinPeriod {
+            period_ps: pulse_time(
+                g.constraint.as_ref(),
+                "minimum_period constraint",
+                p,
+                env,
+                g.span,
+                ctx,
+            ),
+            when: text(&g.when),
+            sdf_cond: text(&g.sdf_cond),
         });
     }
 }
@@ -3354,5 +3447,102 @@ pub(crate) mod tests {
             && usize::from(a.from) == clk
             && usize::from(a.to) == qi));
         assert!(m.arcs.iter().any(|a| a.kind == ArcKind::SetupRising));
+    }
+
+    const AB_LEF: &str = "MACRO g\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN B\n DIRECTION INPUT ;\n USE SIGNAL ;\n END B\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND g\n";
+
+    fn two_input(timing: &str, extra: &str) -> String {
+        format!(
+            "{TPL}\ncell (g) {{ pin (A) {{ direction : input; capacitance : 0.002; {extra} }} pin (B) {{ direction : input; capacitance : 0.002; }} pin (Y) {{ direction : output; {timing} }} }}"
+        )
+    }
+
+    #[test]
+    fn sdf_attributes_reach_the_compiled_arcs() {
+        let timing = format!(
+            "timing () {{ related_pin : \"A B\"; timing_type : combinational; timing_sense : non_unate; when : \"C\"; sdf_cond : \"C == 1'b1\"; sdf_cond_start : \"S == 1'b0\"; sdf_edges : both_edges; {OK_TABLE} }} \
+             timing () {{ related_pin : \"A\"; timing_type : combinational; timing_sense : non_unate; {OK_TABLE} }}"
+        );
+        let (m, d) = run(NS_PF, &two_input(&timing, ""), AB_LEF);
+        assert!(codes(&d).iter().all(|c| *c != "LB0147"), "{d:?}");
+        let a = &m[0].arcs;
+        assert_eq!(a.len(), 3);
+        let want = SdfCond {
+            cond: Some("C == 1'b1".into()),
+            cond_start: Some("S == 1'b0".into()),
+            cond_end: None,
+            edges: Some(SdfEdges::BothEdges),
+        };
+        // Both related pins of the first group carry the value; `when` stays its own field.
+        assert_eq!(
+            (a[0].sdf.as_ref(), a[0].when.as_deref()),
+            (Some(&want), Some("C"))
+        );
+        assert_eq!(
+            (a[1].sdf.as_ref(), a[1].when.as_deref()),
+            (Some(&want), Some("C"))
+        );
+        // The second group has none, and does not take the value of the first.
+        assert_eq!(a[2].sdf, None);
+    }
+
+    #[test]
+    fn each_sdf_edges_word_maps_to_its_value() {
+        for (w, v) in [
+            ("noedge", SdfEdges::NoEdge),
+            ("start_edge", SdfEdges::StartEdge),
+            ("end_edge", SdfEdges::EndEdge),
+            ("both_edges", SdfEdges::BothEdges),
+        ] {
+            let timing = format!(
+                "timing () {{ related_pin : \"A\"; timing_type : combinational; timing_sense : non_unate; sdf_edges : {w}; sdf_cond_end : \"E\"; {OK_TABLE} }}"
+            );
+            let (m, _) = run(NS_PF, &two_input(&timing, ""), AB_LEF);
+            let s = m[0].arcs[0].sdf.as_ref().unwrap();
+            assert_eq!(
+                (s.edges, s.cond_end.as_deref()),
+                (Some(v), Some("E")),
+                "{w}"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "short names of one table walk"
+    )]
+    fn pulse_and_period_groups_are_compiled_in_ps() {
+        let extra = "min_pulse_width () { constraint_high : 0.2; constraint_low : 0.3; when : \"SE\"; sdf_cond : \"SE == 1'b1\"; } minimum_period () { constraint : 0.8; sdf_cond : \"SE == 1'b0\"; }";
+        let (m, d) = run(NS_PF, &two_input("", extra), AB_LEF);
+        assert!(codes(&d).iter().all(|c| *c != "LB0147"), "{d:?}");
+        let p = &m[0].pins[0].pulse;
+        let w = &p.min_pulse_width[0];
+        assert_eq!((w.high_ps, w.low_ps), (Some(200.0), Some(300.0)));
+        assert_eq!(w.when.as_deref(), Some("SE"));
+        assert_eq!(w.sdf_cond.as_deref(), Some("SE == 1'b1"));
+        let q = &p.minimum_period[0];
+        assert_eq!(q.period_ps, Some(800.0));
+        assert_eq!(
+            (q.when.as_deref(), q.sdf_cond.as_deref()),
+            (None, Some("SE == 1'b0"))
+        );
+        assert_eq!(m[0].pins[1].pulse, sc_db::library::PinPulse::default());
+    }
+
+    #[test]
+    fn a_negative_pulse_width_is_left_out_with_lb0147() {
+        let extra = "min_pulse_width () { constraint_high : -0.2; constraint_low : 0.3; sdf_cond : \"x\"; }";
+        let (m, d) = run(NS_PF, &two_input("", extra), AB_LEF);
+        assert_eq!(codes(&d), ["LB0147"]);
+        assert!(
+            d[0].message
+                .contains("pin A min_pulse_width constraint_high"),
+            "{}",
+            d[0].message
+        );
+        let w = &m[0].pins[0].pulse.min_pulse_width[0];
+        assert_eq!((w.high_ps, w.low_ps), (None, Some(300.0)));
+        assert_eq!(w.sdf_cond.as_deref(), Some("x"));
     }
 }

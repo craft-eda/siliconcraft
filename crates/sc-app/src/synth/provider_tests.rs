@@ -66,6 +66,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         related: sc_db::library::RelatedPins::default(),
         power_down: None,
         low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
     }
 }
 
@@ -132,6 +133,7 @@ fn delay_arc(from: u16, to: u16, kind: ArcKind, sense: Sense) -> TimingArc {
             rise_slew: Some(s.clone()),
             fall_slew: Some(s),
         })),
+        sdf: None,
     }
 }
 
@@ -155,6 +157,7 @@ fn setup_arc(from: u16, to: u16) -> TimingArc {
             ..Nldm::default()
         }),
         fit: None,
+        sdf: None,
     }
 }
 

@@ -128,6 +128,7 @@ fn arc(from: u16, to: u16, kind: ArcKind, sense: Sense, tables: Nldm) -> TimingA
         when: None,
         tables: std::sync::Arc::new(tables),
         fit: None,
+        sdf: None,
     }
 }
 

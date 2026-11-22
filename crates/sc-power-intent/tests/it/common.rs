@@ -34,6 +34,7 @@ fn pin(name: &str, dir: PinDirection, supply: Option<PgType>) -> MasterPin {
         pad: None,
         antenna: PinAntenna::default(),
         internal: Vec::new(),
+        pulse: sc_db::library::PinPulse::default(),
         supply: supply.map(|t| PinSupply {
             pg_type: t,
             voltage_name: None,

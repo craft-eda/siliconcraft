@@ -296,6 +296,7 @@ mod tests {
             when: None,
             tables: Arc::default(),
             fit: None,
+            sdf: None,
         };
         let pin = |name: &str, direction| crate::library::MasterPin {
             name: name.to_owned(),
@@ -319,6 +320,7 @@ mod tests {
             related: crate::library::RelatedPins::default(),
             power_down: None,
             low_power: crate::library::PinLowPower::default(),
+            pulse: crate::library::PinPulse::default(),
         };
         let build = |sense| {
             let mut l = tiny("l", &["AND"], &["met1"]);
@@ -364,6 +366,7 @@ mod tests {
             related: crate::library::RelatedPins::default(),
             power_down: None,
             low_power: crate::library::PinLowPower::default(),
+            pulse: crate::library::PinPulse::default(),
         }
     }
 
@@ -376,6 +379,7 @@ mod tests {
             when: None,
             tables: Arc::default(),
             fit: None,
+            sdf: None,
         }
     }
 

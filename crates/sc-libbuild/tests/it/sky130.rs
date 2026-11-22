@@ -552,8 +552,9 @@ fn sky130_thresholds_and_units_are_read() {
 /// supply pin of the power groups (the format of the library) and with the default cell
 /// leakage, which the build applies to a cell that gives none, and with the scan roles of the
 /// scan flops, and with the low-power data of the cells (supply pins, related pins, roles,
-/// ranges, operating conditions).
-const SKY130_BODY_DIGEST: &str = "ba5bee406d5332594f3f1004cc9805a305c2b059048d56adefdf873f19187f99";
+/// ranges, operating conditions), and with the SDF conditions of the arcs and the pulse and
+/// period groups of the pins.
+const SKY130_BODY_DIGEST: &str = "e1656f1261cbd0c2fffbfe32669bf81482a0da859a63ca2f9953c8b68c78bf07";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

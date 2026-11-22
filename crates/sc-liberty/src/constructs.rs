@@ -255,7 +255,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "primary_output", "pulling_resistance", "pulse_clock", "restore_condition",
         "restore_edge_type", "save_condition", "switch_pin", "x_function", "fall_capacitance_range",
         "rise_capacitance_range", "input_ccb", "output_ccb", "max_cap", "max_trans",
-        "min_pulse_width", "minimum_period", "tlatch", "driver_waveform_rise",
+        "tlatch", "driver_waveform_rise",
         "driver_waveform_fall", "is_unconnected", "max_input_delta_overdrive_high",
         "max_input_delta_underdrive_high", "pull_up_function", "pull_down_function",
         "bus_hold_function", "open_drain_function", "open_source_function", "resistive_function",
@@ -265,11 +265,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("pin", "the scan roles of the flops come from the test roles of the pins";
         "signal_type");
     Ignored("pin", "test data lost"; "test_output_only");
-    Ignored("timing", "timing attribute lost"; "sdf_cond", "sim_opt",
+    Ignored("timing", "timing attribute lost"; "sim_opt",
         "violation_delay_degrade_pct", "related_output_pin", "clock_gating_flag",
         "default_timing", "fpga_arc_condition", "interdependence_id",
-        "output_signal_level_high", "output_signal_level_low", "sdf_cond_end", "sdf_cond_start",
-        "sdf_edges", "active_input_ccb", "active_output_ccb", "function", "mode",
+        "output_signal_level_high", "output_signal_level_low",
+        "active_input_ccb", "active_output_ccb", "function", "mode",
         "pin_name_map", "propagating_ccb", "reference_input", "wave_rise", "wave_fall",
         "wave_rise_time_interval", "wave_fall_time_interval", "cell_degradation",
         "sensitization_master", "when_end", "when_start",
@@ -455,10 +455,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("fall_power", "table attribute lost"; "float");
     Ignored("power", "table attribute lost"; "float");
     Ignored("rise_power", "table attribute lost"; "float");
-    Ignored("min_pulse_width", "data of a dropped group lost"; "constraint_high",
-        "constraint_low", "when", "sdf_cond", "mode");
-    Ignored("minimum_period", "data of a dropped group lost"; "constraint", "when", "sdf_cond",
-        "mode");
+    Supported("pin", "the least pulse width and period are stored on the compiled pin (`MasterPin.pulse`)";
+        "min_pulse_width", "minimum_period");
+    Supported("min_pulse_width", ""; "constraint_high", "constraint_low", "when", "sdf_cond");
+    Supported("minimum_period", ""; "constraint", "when", "sdf_cond");
+    Ignored("min_pulse_width", "check condition lost"; "mode");
+    Ignored("minimum_period", "check condition lost"; "mode");
+    Supported("timing", "the SDF conditions and edges are stored on the compiled arcs (`TimingArc.sdf`)";
+        "sdf_cond", "sdf_cond_start", "sdf_cond_end", "sdf_edges");
     Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "timing");
     Ignored("receiver_capacitance_fall", "data of a dropped group lost"; "segment", "values");
     Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "mode", "when");

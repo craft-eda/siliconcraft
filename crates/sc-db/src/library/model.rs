@@ -815,6 +815,8 @@ pub struct MasterPin {
     pub power_down: Option<Function>,
     /// The low-power roles and levels of the pin.
     pub low_power: PinLowPower,
+    /// The `min_pulse_width` and `minimum_period` groups of the pin.
+    pub pulse: PinPulse,
 }
 
 /// One `internal_power` group of a pin: the energy per transition of the pin, as tables over
@@ -1074,6 +1076,74 @@ pub struct TimingArc {
     pub tables: Arc<Nldm>,
     /// The fitted delay model, if the arc has one. Shared like `tables`.
     pub fit: Option<Arc<FittedDelay>>,
+    /// The Standard Delay Format conditions and edges of the Liberty timing group, as written.
+    /// `None` when the group gives none of `sdf_cond`, `sdf_cond_start`, `sdf_cond_end` and
+    /// `sdf_edges`. Every arc of a group with several related pins has the same value.
+    pub sdf: Option<SdfCond>,
+}
+
+/// The SDF attributes of a Liberty timing group (Reference Manual R-2020.09, p320, p327 and
+/// p328). The conditions are in the syntax of the Standard Delay Format and are kept as written;
+/// the `when` condition of the arc is the Liberty Boolean expression and is a separate field of
+/// the arc.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq)]
+pub struct SdfCond {
+    /// `sdf_cond`: the condition of the arc.
+    pub cond: Option<String>,
+    /// `sdf_cond_start`: the condition of the start event of a timing check.
+    pub cond_start: Option<String>,
+    /// `sdf_cond_end`: the condition of the end event of a timing check.
+    pub cond_end: Option<String>,
+    /// `sdf_edges`: the events of a timing check that carry an edge. `None` when the group does
+    /// not give it; the published default is `noedge`.
+    pub edges: Option<SdfEdges>,
+}
+
+/// The values of `sdf_edges` (Reference Manual R-2020.09, p328).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdfEdges {
+    /// `noedge`: no event has an edge.
+    NoEdge,
+    /// `start_edge`: the start event has an edge.
+    StartEdge,
+    /// `end_edge`: the end event has an edge.
+    EndEdge,
+    /// `both_edges`: both events have an edge.
+    BothEdges,
+}
+
+/// The `min_pulse_width` and `minimum_period` groups of a pin, in file order (Reference Manual
+/// R-2020.09, p311 to p315). The `mode` attribute of a group is not stored.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
+pub struct PinPulse {
+    /// The `min_pulse_width` groups.
+    pub min_pulse_width: Vec<MinPulseWidth>,
+    /// The `minimum_period` groups.
+    pub minimum_period: Vec<MinPeriod>,
+}
+
+/// A `min_pulse_width` group of a pin: the least width of a pulse, in ps.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct MinPulseWidth {
+    /// `constraint_high` in ps: the least width of a high pulse.
+    pub high_ps: Option<f64>,
+    /// `constraint_low` in ps: the least width of a low pulse.
+    pub low_ps: Option<f64>,
+    /// The Liberty `when` condition that enables the check, as written.
+    pub when: Option<String>,
+    /// `sdf_cond`: the enabling condition in SDF syntax, as written.
+    pub sdf_cond: Option<String>,
+}
+
+/// A `minimum_period` group of a pin: the least period of the clock, in ps.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct MinPeriod {
+    /// `constraint` in ps: the least period.
+    pub period_ps: Option<f64>,
+    /// The Liberty `when` condition that enables the check, as written.
+    pub when: Option<String>,
+    /// `sdf_cond`: the enabling condition in SDF syntax, as written.
+    pub sdf_cond: Option<String>,
 }
 
 /// The kind of a timing arc.

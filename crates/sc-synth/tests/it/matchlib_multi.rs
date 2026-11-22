@@ -648,6 +648,7 @@ fn an_arc_without_delay_data_is_absent() {
             when: None,
             tables: std::sync::Arc::new(Nldm::default()),
             fit: None,
+            sdf: None,
         }];
         built(vec![cell])
     };

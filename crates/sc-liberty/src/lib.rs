@@ -24,13 +24,14 @@ pub use model::{
     CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
     GateLeakage, Include, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance,
     IntrinsicParasitic, IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent,
-    Library, LutValues, OcvArc, OcvDerate, OcvDerateFactors, OcvDerateType, OcvPath, OcvRf,
-    OcvStat, OcvTable, OcvTableTemplate, OcvVariable, OperatingConditions, OutputCurrent,
-    OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin,
-    PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance, ReceiverTable, ReceiverTables,
-    RetentionCondition, Seq, SeqKind, SigmaType, SignalType, SwitchingGroup, Table, TableKind,
-    Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap,
-    VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
+    Library, LutValues, MinPeriod, MinPulseWidth, OcvArc, OcvDerate, OcvDerateFactors,
+    OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable, OcvTableTemplate, OcvVariable,
+    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
+    PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
+    ReceiverTable, ReceiverTables, RetentionCondition, SdfEdges, Seq, SeqKind, SigmaType,
+    SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing,
+    TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad,
+    WireLoadRange, WireLoadSelection,
 };
 pub use read::{read, read_with};
 

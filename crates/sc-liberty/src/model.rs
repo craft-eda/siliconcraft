@@ -932,6 +932,10 @@ pub struct Pin {
     pub timing: Vec<Timing>,
     /// The `internal_power` groups, in file order.
     pub internal_power: Vec<InternalPower>,
+    /// The `min_pulse_width` groups, in file order.
+    pub min_pulse_width: Vec<MinPulseWidth>,
+    /// The `minimum_period` groups, in file order.
+    pub minimum_period: Vec<MinPeriod>,
     /// The pin-level `receiver_capacitance` groups, in file order (Reference Manual R-2020.09,
     /// p316).
     pub receiver_capacitance: Vec<ReceiverCapacitance>,
@@ -1006,7 +1010,99 @@ pub struct Timing {
     /// `ocv_arc_depth` of the timing group; it overrides the cell and library value (User Guide
     /// Volume 1, R-2020.09, p699).
     pub ocv_arc_depth: Option<Num>,
+    /// `sdf_cond`: the condition of the arc in the syntax of the Standard Delay Format, as
+    /// written (Reference Manual R-2020.09, p320 and p327).
+    pub sdf_cond: Option<Spanned<String>>,
+    /// `sdf_cond_start`: the timing-check condition of the start event, as written (Reference
+    /// Manual R-2020.09, p320 and p327).
+    pub sdf_cond_start: Option<Spanned<String>>,
+    /// `sdf_cond_end`: the timing-check condition of the end event, as written (Reference
+    /// Manual R-2020.09, p320 and p327).
+    pub sdf_cond_end: Option<Spanned<String>>,
+    /// `sdf_edges`: which events of a timing check carry an edge (Reference Manual R-2020.09,
+    /// p320 and p328). `None` when the group does not give it; the published default is
+    /// `noedge`.
+    pub sdf_edges: Option<Spanned<SdfEdges>>,
     /// The timing group.
+    pub span: Span,
+}
+
+/// The values of `sdf_edges` (Reference Manual R-2020.09, p328): the events of a timing check
+/// that carry an edge specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdfEdges {
+    /// `noedge`: no event has an edge (the published default).
+    NoEdge,
+    /// `start_edge`: the start event has an edge.
+    StartEdge,
+    /// `end_edge`: the end event has an edge.
+    EndEdge,
+    /// `both_edges`: both events have an edge.
+    BothEdges,
+}
+
+impl SdfEdges {
+    /// Every value, in the order of the reference.
+    pub const ALL: [SdfEdges; 4] = [
+        SdfEdges::NoEdge,
+        SdfEdges::StartEdge,
+        SdfEdges::EndEdge,
+        SdfEdges::BothEdges,
+    ];
+
+    /// The value of a word of the reference; `None` for any other word.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<SdfEdges> {
+        Some(match word {
+            "noedge" => SdfEdges::NoEdge,
+            "start_edge" => SdfEdges::StartEdge,
+            "end_edge" => SdfEdges::EndEdge,
+            "both_edges" => SdfEdges::BothEdges,
+            _ => return None,
+        })
+    }
+
+    /// The word of the reference.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            SdfEdges::NoEdge => "noedge",
+            SdfEdges::StartEdge => "start_edge",
+            SdfEdges::EndEdge => "end_edge",
+            SdfEdges::BothEdges => "both_edges",
+        }
+    }
+}
+
+/// A `min_pulse_width` group of a pin (Reference Manual R-2020.09, p311 to p313): the least
+/// width of a pulse on the pin, in the time unit of the file, with the condition that enables
+/// the check. The `mode` attribute is not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinPulseWidth {
+    /// `constraint_high`: the least width of a high pulse.
+    pub constraint_high: Option<Num>,
+    /// `constraint_low`: the least width of a low pulse.
+    pub constraint_low: Option<Num>,
+    /// `when`: the enabling condition, as written.
+    pub when: Option<Spanned<String>>,
+    /// `sdf_cond`: the enabling condition in SDF syntax, as written (p313).
+    pub sdf_cond: Option<Spanned<String>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `minimum_period` group of a pin (Reference Manual R-2020.09, p314 and p315): the least
+/// period of the clock on the pin, in the time unit of the file, with the condition that
+/// enables the check. The `mode` attribute is not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinPeriod {
+    /// `constraint`: the least period.
+    pub constraint: Option<Num>,
+    /// `when`: the enabling condition, as written.
+    pub when: Option<Spanned<String>>,
+    /// `sdf_cond`: the enabling condition in SDF syntax, as written (p315).
+    pub sdf_cond: Option<Spanned<String>>,
+    /// The group.
     pub span: Span,
 }
 

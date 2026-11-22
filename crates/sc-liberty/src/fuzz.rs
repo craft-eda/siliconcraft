@@ -690,6 +690,33 @@ library (ocv) {
   }
 }
 "#,
+    r#"
+library (sdf) {
+  time_unit : "1ns";
+  delay_model : table_lookup;
+  cell (c) {
+    pin (z) { direction : output; function : "a & b";
+      timing () {
+        related_pin : "a";
+        when : "b";
+        sdf_cond : "b == 1'b1";
+        sdf_cond_start : "b == 1'b1";
+        sdf_cond_end : "a == 1'b0";
+        sdf_edges : both_edges;
+      }
+    }
+    pin (a) { direction : input;
+      min_pulse_width () {
+        constraint_high : 0.2;
+        constraint_low : 0.3;
+        when : "b";
+        sdf_cond : "b == 1'b1";
+      }
+      minimum_period () { constraint : 0.8; when : "b"; sdf_cond : "b == 1'b1"; }
+    }
+  }
+}
+"#,
     r"
 library (inc) {
   delay_model : table_lookup;

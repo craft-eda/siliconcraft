@@ -296,6 +296,7 @@ pub(crate) mod testlib {
             related: sc_db::library::RelatedPins::default(),
             power_down: None,
             low_power: sc_db::library::PinLowPower::default(),
+            pulse: sc_db::library::PinPulse::default(),
         }
     }
 
@@ -390,6 +391,7 @@ pub(crate) mod testlib {
             when: when.map(str::to_owned),
             tables: Arc::new(tables),
             fit,
+            sdf: None,
         }
     }
 

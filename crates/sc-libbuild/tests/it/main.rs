@@ -7,6 +7,7 @@ mod bus_order;
 mod io_cells;
 mod lowpower;
 mod scan;
+mod sdf;
 mod sky130;
 mod sram;
 mod synthetic_bytes;

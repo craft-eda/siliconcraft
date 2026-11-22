@@ -1365,6 +1365,7 @@ mod tests {
                 ..Nldm::default()
             }),
             fit: None,
+            sdf: None,
         }
     }
 

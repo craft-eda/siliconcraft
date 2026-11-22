@@ -1065,6 +1065,18 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         check_pin_pad(p, m, &pf)?;
         check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
         check_pin_low_power(p, m, &pf)?;
+        for (i, g) in p.pulse.min_pulse_width.iter().enumerate() {
+            let gf = format_args!("{pf}.pulse.min_pulse_width[{i}]");
+            for (v, n) in [(g.high_ps, "high_ps"), (g.low_ps, "low_ps")] {
+                opt_num(v, format_args!("{gf}.{n}"))?;
+                non_negative(v, format_args!("{gf}.{n}"))?;
+            }
+        }
+        for (i, g) in p.pulse.minimum_period.iter().enumerate() {
+            let gf = format_args!("{pf}.pulse.minimum_period[{i}].period_ps");
+            opt_num(g.period_ps, gf)?;
+            non_negative(g.period_ps, gf)?;
+        }
         for (i, a) in p.internal.iter().enumerate() {
             let af = format_args!("{pf}.internal[{i}]");
             for (k, &r) in a.related.iter().enumerate() {
@@ -1601,6 +1613,7 @@ mod tests {
             related: crate::library::RelatedPins::default(),
             power_down: None,
             low_power: crate::library::PinLowPower::default(),
+            pulse: crate::library::PinPulse::default(),
         }
     }
 
@@ -1680,6 +1693,7 @@ mod tests {
                     }),
                     fall_slew: None,
                 })),
+                sdf: None,
             }],
             family: Some(FamilyId::new(0)),
             footprint: FootprintId::new(0),
@@ -3413,6 +3427,75 @@ mod tests {
         l
     }
 
+    fn sdf_lib() -> Library {
+        let mut l = lib();
+        let m = &mut l.masters[0];
+        m.arcs[0].sdf = Some(SdfCond {
+            cond: Some("B == 1'b1".into()),
+            cond_start: Some("S == 1'b0".into()),
+            cond_end: None,
+            edges: Some(SdfEdges::EndEdge),
+        });
+        m.pins[0].pulse = PinPulse {
+            min_pulse_width: vec![MinPulseWidth {
+                high_ps: Some(200.0),
+                low_ps: None,
+                when: Some("SE".into()),
+                sdf_cond: Some("SE == 1'b1".into()),
+            }],
+            minimum_period: vec![MinPeriod {
+                period_ps: Some(800.0),
+                when: None,
+                sdf_cond: Some("SE == 1'b0".into()),
+            }],
+        };
+        l
+    }
+
+    #[test]
+    fn sclib_keeps_the_sdf_conditions() {
+        let l = sdf_lib();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        let a = back.masters[0].arcs[0].sdf.as_ref().unwrap();
+        assert_eq!(a.cond.as_deref(), Some("B == 1'b1"));
+        assert_eq!(a.cond_start.as_deref(), Some("S == 1'b0"));
+        assert_eq!(a.cond_end, None);
+        assert_eq!(a.edges, Some(SdfEdges::EndEdge));
+        let w = &back.masters[0].pins[0].pulse.min_pulse_width[0];
+        assert_eq!((w.high_ps, w.low_ps), (Some(200.0), None));
+        assert_eq!(w.sdf_cond.as_deref(), Some("SE == 1'b1"));
+        assert_eq!(
+            back.masters[0].pins[0].pulse.minimum_period[0].period_ps,
+            Some(800.0)
+        );
+        // Each field is part of the identity.
+        let base = l.digest().unwrap();
+        assert_ne!(base, lib().digest().unwrap());
+        for edit in [
+            (|l: &mut Library| l.masters[0].arcs[0].sdf.as_mut().unwrap().cond = None)
+                as fn(&mut Library),
+            |l| l.masters[0].arcs[0].sdf.as_mut().unwrap().cond_end = Some("x".into()),
+            |l| l.masters[0].arcs[0].sdf.as_mut().unwrap().edges = Some(SdfEdges::NoEdge),
+            |l| l.masters[0].pins[0].pulse.min_pulse_width[0].sdf_cond = None,
+            |l| l.masters[0].pins[0].pulse.minimum_period[0].sdf_cond = Some("y".into()),
+        ] {
+            let mut e = sdf_lib();
+            edit(&mut e);
+            assert_ne!(e.digest().unwrap(), base);
+        }
+        // A pulse width that is negative is refused.
+        let mut bad = sdf_lib();
+        bad.masters[0].pins[0].pulse.min_pulse_width[0].high_ps = Some(-1.0);
+        assert!(
+            encode(&bad, [7; 32], &meta())
+                .unwrap_err()
+                .to_string()
+                .contains("pulse.min_pulse_width[0].high_ps is negative")
+        );
+    }
+
     #[test]
     fn sclib_round_trips_the_low_power_data() {
         type Edit = fn(&mut Library);
@@ -3495,7 +3578,8 @@ mod tests {
     }
 
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
-    /// internal power groups, and with `LeakageState` as a record of its own. The format version
+    /// internal power groups, and with `LeakageState` as a record of its own, and with the SDF
+    /// conditions of the arcs and the pulse and period groups of the pins. The format version
     /// stays 1 before the first release candidate.
     #[test]
     fn golden_bytes() {
@@ -3503,11 +3587,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "00839ac618150871547dffe8025f80ebff1e9b2fa18e7fd4a2934ff5f1c3c2f4"
+            "52512d8adac3e57144715aa79323f7f2f2c5d9d56895f16217163cf0e9ea920a"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "6e537d5fcaec01a55b340c1df0bc6a27274f49f07db64efac9cda4629807a182"
+            "5fa4fe4f13bf99db04e6cca9ab74aa92ce18ecaa0feac5401efa154b3240e708"
         );
     }
 
