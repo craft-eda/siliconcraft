@@ -195,6 +195,7 @@ impl Command<Ctx> for ReadSdcCmd {
     type Params = ReadSdcParams;
     type Output = SdcRead;
 
+    /// Keeps the power intent: it stores constraints; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.read_sdc",
@@ -213,6 +214,7 @@ impl Command<Ctx> for ReadSdcCmd {
             "unresolved[].pattern",
             "unresolved[].reason",
         ])
+        .with_keeps_power_intent()
         .with_description(
             "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (the netlist top, or the Bit IR). The timing commands resolve them against the netlist later.\n\n\
             `mode` names the mode of the files (default: `default`). The timer resolves the constraints of each mode on their own.\n\n\

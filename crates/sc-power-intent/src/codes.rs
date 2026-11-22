@@ -27,6 +27,8 @@ pub const FILE_TOO_BIG: Code = Code::error("PWI0011");
 pub const INPUT_TOO_BIG: Code = Code::error("PWI0012");
 /// A change of the hierarchy would lose names of the power intent.
 pub const WOULD_LOSE_NAMES: Code = Code::error("PWI0013");
+/// A command that changes cells or nets cannot keep the power intent valid.
+pub const REFUSED: Code = Code::error("PWI0014");
 /// The copies of a module got the model attributes of the module.
 pub const ATTRS_COPIED: Code = Code::note("PWI0007");
 
@@ -91,6 +93,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WOULD_LOSE_NAMES,
         summary: "a change of the hierarchy would lose names of the power intent",
         explanation: "Before `design.uniquify` or `design.flatten` changes a design that has a power intent record, the command checks that every name of the record still resolves afterwards. It refuses, and the design is unchanged, when one would not. The message gives the first names and the count. Change the intent so that every name it uses exists in the changed design. Severity: error.",
+    },
+    CodeInfo {
+        code: REFUSED,
+        summary: "a command cannot keep the power intent valid",
+        explanation: "A command that adds, moves or removes cells or nets has no power domain rule yet: a new cell would land in a domain by the prefix of its name only. While the design has a power intent record with more than one power domain, or one that names anything that is not a top-level port (domain elements, strategy elements or instances, retention elements, connection elements, logic expressions, logic nets, switch instances, power model instances or any name of two parts or more), such a command refuses before it runs, and the design is unchanged. The message names the command, the domains and, for one domain, the first name below the top. Commands that only read, report or write, and the ones that keep the record valid, are not affected. Severity: error.",
     },
     CodeInfo {
         code: ATTRS_COPIED,

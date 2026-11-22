@@ -68,6 +68,7 @@ impl Command<Ctx> for ReadUpfCmd {
     type Params = ReadUpfParams;
     type Output = UpfRead;
 
+    /// Keeps the power intent: it makes the record.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.read_upf",
@@ -77,6 +78,7 @@ impl Command<Ctx> for ReadUpfCmd {
             &[],
             &["files"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Reads IEEE 1801-2018 (UPF) files as Tcl, in the order given, resolves their names against the netlist and keeps the result as the power intent record of the design: the power domains with their elements, the supplies, the power states, the switches, and the isolation, level shifter, repeater and retention strategies as candidates. The instances the files place by hand (`-instance`) are named in the strategies.\n\n\
             Read the netlist and load the libraries first. The supply pins of the library cells are the implicit supply ports of their instances. A design takes one read, so give all files in one call; a second read is an error. A failed read leaves the design as it was. The step reports the counts of the record and the notes of the read by code.",

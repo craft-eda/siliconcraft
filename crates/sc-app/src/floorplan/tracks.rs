@@ -130,6 +130,7 @@ impl Command<Ctx> for TracksCmd {
     type Params = TracksParams;
     type Output = TracksOut;
 
+    /// Keeps the power intent: it sets routing tracks only; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "floorplan.tracks",
@@ -139,6 +140,7 @@ impl Command<Ctx> for TracksCmd {
             &[],
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Makes the routing tracks of the layers that `tracks` names over the die, and removes the tracks those layers had. A rule gives a routing layer an offset and a pitch per axis in microns; several rules may name one layer and each adds its tracks. Without `tracks`, every routing layer takes its pitch and offset of the technology LEF (note `FLP0045`) and all tracks are replaced.\n\n\
             Per axis an offset of 0 is one pitch. The first track is the die's lower edge plus the offset, and there are (die side - offset) / pitch + 1 tracks; the first moves one pitch in when half the layer width reaches below the die, and the last is dropped when half the width reaches past it. An offset past the die side gives the layer no tracks (`FLP0048`). This is the rule of the reference floorplanner. A pattern equal to one already made for the layer and direction is made once.\n\n\

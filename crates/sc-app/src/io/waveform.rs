@@ -253,6 +253,7 @@ impl Command<Ctx> for ReadWaveformCmd {
     type Params = ReadWaveformParams;
     type Output = WaveformRead;
 
+    /// Keeps the power intent: it stores an activity annotation; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.read_waveform",
@@ -262,6 +263,7 @@ impl Command<Ctx> for ReadWaveformCmd {
             &[],
             &["path"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Reads a VCD or FST file of a gate-level simulation of the netlist and matches its signals to the nets of the design, with the matcher of `io.read_saif`. `power.report` then uses the measured activity of the matched nets and propagates the rest from them. The format is found from the content of the file.\n\n\
             `scope` is the scope of the file whose subtree is the top of the netlist, with `/` between the names. The window is `[begin, end]` in ticks of the file (the time scale is in the output); a change at `end` is counted, a change after it is not, and the value at `begin` is the last value at or before it. The nets are every net of every module below the top, with the hierarchical name (the instances, then the net). Every signal bit of the file (each bit of a vector signal, one entry for any other signal) ends in exactly one class, and every net of the design in exactly one class; each is counted and keeps its first names, and none is left out without a count.\n\n\

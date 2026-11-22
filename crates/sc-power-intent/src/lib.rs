@@ -2,6 +2,7 @@
 //! read, and the hook that keeps the names of the record valid.
 
 pub mod codes;
+mod guard;
 mod hook;
 mod paths;
 mod read;
@@ -9,6 +10,7 @@ mod record;
 mod view;
 
 pub use codes::CODES;
+pub use guard::guard;
 pub use hook::check_change;
 pub use read::{Counts, FolderFiles, MAX_FILE_BYTES, MAX_TOTAL_BYTES, read_upf};
 pub use record::{FORMAT, POWER_INTENT, PowerIntent};

@@ -314,6 +314,7 @@ impl Command<Ctx> for ReadSpefCmd {
     type Params = ReadSpefParams;
     type Output = SpefRead;
 
+    /// Keeps the power intent: it stores RC networks on existing nets; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.read_spef",
@@ -323,6 +324,7 @@ impl Command<Ctx> for ReadSpefCmd {
             &[],
             &["file"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Reads a SPEF file and stores one RC network for each of its nets, for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
             Names are the names of the design: a net is its name and bit, an instance its name, a pin the name of its cell pin and a port the name of a port of the top module. The units of the file are converted to fF and kOhm. Pin capacitances are not in the networks (the timer takes them from the library). Coupling capacitors are added to the capacitance to ground of their node on the net that lists them, because the database stores no coupling (`APP1432` says so).\n\n\

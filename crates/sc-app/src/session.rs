@@ -387,6 +387,23 @@ pub(crate) fn check_run_settings(p: &Prepared) -> Result<(), Diagnostic> {
     RunCx::new(p.res.global(), false).map(drop)
 }
 
+/// Refuses a mutation that changes cells or nets when the design has a power intent record that
+/// the mutation cannot keep valid. A query and a mutation with `keeps_power_intent` pass. This is
+/// the one check of the runner: the flow runner, the interactive session and the script front
+/// ends all run a command through `run_command`, and the viewer server runs queries only.
+///
+/// # Errors
+/// `PWI0014`, before the command runs.
+pub fn guard_command(
+    meta: &sc_api::command::CommandMeta,
+    design: &sc_db::Design,
+) -> Result<(), Diagnostic> {
+    if meta.kind != sc_api::command::CommandKind::Mutation || meta.keeps_power_intent {
+        return Ok(());
+    }
+    sc_power_intent::guard(design, meta.id)
+}
+
 fn run_command(
     reg: &Registry,
     ctx: &mut Ctx,
@@ -400,6 +417,7 @@ fn run_command(
         ));
     };
     let before = ctx.db.snapshot().design;
+    guard_command(&cmd.meta(), &before)?;
     let out = guard(|| cmd.run_json(ctx, params))?;
     // A command whose edits the clock tree record cannot follow, or that moves its sinks,
     // drops the trees; the note of the record names why (`CTR0101` to `CTR0103`).

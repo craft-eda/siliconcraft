@@ -46,6 +46,7 @@ impl Command<Ctx> for FlattenCmd {
     type Params = DesignFlattenParams;
     type Output = DesignFlattened;
 
+    /// Keeps the power intent: the hook of the record follows the instance paths, and `check_change` refuses a change that would lose names.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "design.flatten",
@@ -55,6 +56,7 @@ impl Command<Ctx> for FlattenCmd {
             &[],
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Moves every cell of every module instance into the top module. A cell or net is named by the path of instance names joined with `/` and its local name. Nets on the two sides of a module boundary are one net; it keeps the name of the shallowest level that names it. The expanded instances and the modules nothing else uses are deleted.\n\n\
             The logical hierarchy stays in the database: the tree of instances with the module of each, the definition it is a copy of (`design.uniquify` records its copies), the ports, pins and nets of each level, and the order of the netlist. A hierarchical netlist can be rebuilt from the flat design and this record.\n\n\
@@ -155,6 +157,7 @@ impl Command<Ctx> for KeepCmd {
     type Params = DesignKeepParams;
     type Output = DesignKept;
 
+    /// Keeps the power intent: it only sets a marker on a definition; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "design.keep",
@@ -164,6 +167,7 @@ impl Command<Ctx> for KeepCmd {
             &[],
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Marks the definition of `module` as a block or a multiply instantiated block (`mib`), or clears the marker (`none`). `design.flatten` does not expand an instance of a kept definition.\n\n\
             The copies of a multiply instantiated block stay identical: a database call that adds, deletes or reconnects an object inside one of them is `DB0021`. Moving a copy is not an edit. The marker is part of the design and of its checkpoints. The command can be undone.",

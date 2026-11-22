@@ -78,6 +78,7 @@ impl Command<Ctx> for ScenariosCmd {
     type Params = ScenariosParams;
     type Output = ScenariosOut;
 
+    /// Keeps the power intent: it declares scenarios only; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "timing.scenarios",
@@ -87,6 +88,7 @@ impl Command<Ctx> for ScenariosCmd {
             &[],
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Declares the scenarios of the design. A scenario is a corner (a library set of `lib.load`), a mode (the constraint files of one `mode` of `io.read_sdc`) and the checks it covers: `setup` (the late side), `hold` (the early side) or both. The list replaces the one declared before, and an empty list removes it.\n\n\
             Without a declaration the design has one implicit scenario: the first corner, the mode `default` (or the only mode, when the constraints have one other mode), setup and hold.\n\n\

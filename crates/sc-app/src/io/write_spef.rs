@@ -251,6 +251,7 @@ impl Command<Ctx> for WriteSpefCmd {
     type Params = WriteSpefParams;
     type Output = SpefWritten;
 
+    /// Keeps the power intent: it writes a file and changes no cell or net.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.write_spef",
@@ -260,6 +261,7 @@ impl Command<Ctx> for WriteSpefCmd {
             KNOBS_NO_MODEL,
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Writes the wires of the timer as SPEF to `path`. A net with a stored network (`route.extract`, `io.read_spef`) in the first RC corner of the design is written from it when the timer uses it: its nodes, resistors and capacitances to ground. Every other net that the Steiner wire model times has its Steiner tree and the unit RC, whatever `timing.wire` says (a SPEF file holds wires); that includes a net whose stored network the timer cannot use (`TIM0423`), so the file is what the timer times (`APP1437` gives their number). The output counts the nets of each source (`stored`, `estimated`, `unusable`).\n\n\
             Every pin of a net is a node, every Steiner point an internal node `<net>:<n>`, every tree edge one resistor, and the wire capacitance of an edge is split equally between its two nodes. Pin capacitances are not written: a reader takes them from the library. Nets of the clock network, which the timer keeps ideal, and nets without a driver or without a sink are not written from the estimate; a stored network is written for every net that has one. A port of a stored net that no single node without a pin stands for (the timer reads a port the same way) is in `*CONN` and names no node; `ports_without_node` counts them. Capacitances are in fF, resistances in kOhm, and every number is the exact value the timer uses. A net that is a bus bit is written as its bus name, brackets escaped, followed by the bit.\n\n\

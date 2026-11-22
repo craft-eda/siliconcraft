@@ -283,6 +283,7 @@ impl Command<Ctx> for ReadSaifCmd {
     type Params = ReadSaifParams;
     type Output = SaifRead;
 
+    /// Keeps the power intent: it stores an activity annotation; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.read_saif",
@@ -292,6 +293,7 @@ impl Command<Ctx> for ReadSaifCmd {
             &[],
             &["path"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Reads a backward SAIF file (IEEE Std 1801-2018, Annex I) and matches its entries to the nets of the design. `power.report` then uses the measured activity of the matched nets and propagates the rest from them.\n\n\
             `scope` is the instance path of the file whose subtree is the top of the netlist. The nets are every net of every module below the top, with the hierarchical name (the instances, then the net). Every entry of the file ends in exactly one class, and every net of the design in exactly one class; each is counted and keeps its first names, and none is left out without a count.\n\n\

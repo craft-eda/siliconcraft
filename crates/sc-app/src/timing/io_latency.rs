@@ -66,6 +66,7 @@ impl Command<Ctx> for SetIoLatencyCmd {
     type Params = SetIoLatencyParams;
     type Output = SetIoLatencyOut;
 
+    /// Keeps the power intent: it changes constraints only; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "timing.set_io_latency",
@@ -75,6 +76,7 @@ impl Command<Ctx> for SetIoLatencyCmd {
             KNOBS_NO_MODEL,
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "After clock tree synthesis a propagated clock has the latency of its tree at its register pins and none at the ports of the design, so an input delay counts from the clock edge. This command gives each real clock the median of the latency of its register clock pins as the latency of its I/O paths.\n\n\
             For each real clock that is propagated at register clock pins the command takes the late latency (source plus network) at the rising edge of each such pin, sorts the values and takes the one at index `(n - 1) / 2`: an even count takes the lower middle. The cost is linear in the number of pins and the value does not depend on the thread count. The median is a decision of ours, not a published default.\n\n\

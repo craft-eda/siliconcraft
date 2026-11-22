@@ -148,6 +148,7 @@ impl Command<Ctx> for ExtractCmd {
     type Params = ExtractParams;
     type Output = Extracted;
 
+    /// Keeps the power intent: it stores RC networks on existing nets; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "route.extract",
@@ -157,6 +158,7 @@ impl Command<Ctx> for ExtractCmd {
             &[],
             &["rules"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Extracts an RC network for every routed net from the route segments, the vias and the pins, and stores the networks in the database for an RC corner. The timer reads a stored network before its estimate, whatever `timing.wire` says, and `io.write_spef` writes it.\n\n\
             The resistance of a wire piece comes from the table `RESOVER 0` of the rules file for its metal, per um, times the length of the wire including its extensions, and for a wire wider than the default width of its layer it is scaled by the default width over the width; a via has its library resistance. The capacitance of a wire piece comes from the pattern tables of the rules file for its metal, width, spacing and the metals around it, and from the diagonal tables; a via adds none, as in OpenRCX. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\

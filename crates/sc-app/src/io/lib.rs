@@ -81,6 +81,7 @@ impl Command<Ctx> for LibLoadCmd {
     type Params = LibLoadParams;
     type Output = LibLoaded;
 
+    /// Keeps the power intent: it loads library masters; no cell or net of the design changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "lib.load",
@@ -90,6 +91,7 @@ impl Command<Ctx> for LibLoadCmd {
             &[],
             &["sclib", "corners[].sclib"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Loads compiled libraries (`.sclib` files) for one corner into the design. After it the design has masters with sizes, pins and timing, and the fact `library` holds.\n\n\
             The design takes one library set. A second load is an error. The files are listed in cell ID order, and the cells of two libraries must not share a name.\n\n\

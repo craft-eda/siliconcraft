@@ -194,6 +194,11 @@ pub struct CommandMeta {
     /// /v1/{cid}/cmd/{id}`) and whether it then reads the served timer. Only a query can be
     /// served (`APP0034`).
     pub serving: Serving,
+    /// True if the command never adds, moves or removes cells or nets, or if it keeps the power
+    /// intent record valid itself. The runner refuses a mutation without it when the design has
+    /// a power intent record that the mutation cannot keep valid (`PWI0014`). Default false. A
+    /// command that sets it says why in the doc comment of its meta. A query never needs it.
+    pub keeps_power_intent: bool,
 }
 
 impl CommandMeta {
@@ -245,7 +250,16 @@ impl CommandMeta {
             progress: &[],
             summary_metrics: &[],
             serving: Serving::No,
+            keeps_power_intent: false,
         }
+    }
+
+    /// Declares that the command keeps the power intent record valid. See
+    /// [`CommandMeta::keeps_power_intent`].
+    #[must_use]
+    pub const fn with_keeps_power_intent(mut self) -> Self {
+        self.keeps_power_intent = true;
+        self
     }
 
     /// Sets how the viewer server may run the command. See [`CommandMeta::serving`].

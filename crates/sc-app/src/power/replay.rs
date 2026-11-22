@@ -493,6 +493,7 @@ impl Command<Ctx> for ReplayCmd {
     type Params = ReplayParams;
     type Output = ReplayOut;
 
+    /// Keeps the power intent: it stores an activity annotation; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "power.replay",
@@ -502,6 +503,7 @@ impl Command<Ctx> for ReplayCmd {
             &[],
             &["waveform"],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Reads a VCD or FST file of an RTL simulation, pairs the ports and flops of the top module with the bits of the trace under `scope`, and evaluates the combinational logic of the netlist for every cycle with zero delay. The result is, for every net whose value the trace determines, the exact number of toggles and the exact time at 1; `power.report` then reports switching power from the toggles, and takes the nets the replay cannot determine (the clock network, the outputs of flops the trace has no register for, and what they reach) through the probabilistic propagation from the simulated nets.\n\n\
             `clock` is a one-bit signal directly in `scope` and the name of the clock port of the top module. A cycle is a rising edge of the clock in the window `[begin, end]` (ticks of the file); the value of a port or register in a cycle is the value it had just before the edge. A net toggles when its value in a cycle differs from the value in the cycle before; the first cycle is no toggle, a hazard inside a cycle is none (zero delay). The duration is the cycles times the mean period of the clock.\n\n\

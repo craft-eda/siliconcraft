@@ -207,6 +207,7 @@ impl Command<Ctx> for ReadGuidesCmd {
     type Params = ReadGuidesParams;
     type Output = GuidesRead;
 
+    /// Keeps the power intent: it stores route guides of existing nets; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "io.read_guides",
@@ -217,6 +218,7 @@ impl Command<Ctx> for ReadGuidesCmd {
             &["guides"],
         )
         .with_plain_strings(&["min_layer", "max_layer"])
+        .with_keeps_power_intent()
         .with_description(
             "Reads a guide file in the format of the ISPD 2018 detailed routing contest, per net its name as the DEF names it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in database units, and `)`, and stores it as the global route, in place of `route.global`, so `route.detailed` can follow the route of another tool on the same placement. The format does not state its grid: `tile_um` gives the side of a GCell, as for `route.global`, and every rectangle must cover whole GCells. A rectangle becomes one wire per row or column of its layer. A single GCell on a layer becomes a via to a neighbouring layer on which the net has the GCell, or a pin on the lowest layer; a single GCell with neither joins nothing and is counted in the note `RTE0030`. A rectangle on a routing layer below `min_layer` is the stack down to a pin, which pin access makes itself, and is counted in the note `RTE0031`.\n\n\
             A line of another form is `GDE0001`, a rectangle with bad corners `GDE0002`, a net named twice `GDE0003`, a net the design does not have `RTE0026`, any other layer outside `min_layer` to `max_layer` `RTE0027`, a rectangle outside the die `RTE0028`, a rectangle that does not cover whole GCells `RTE0032`. Nets with two or more connections and no guide are the warning `RTE0029`.",

@@ -15,7 +15,7 @@ use sc_testdata::{TWO_DOMAIN_TOP_UPF, TWO_DOMAIN_TOP_V};
 use sc_upf::model::StrategyKind;
 
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<MemorySink>>);
+pub(crate) struct Memory(pub(crate) Arc<Mutex<MemorySink>>);
 
 impl Sink for Memory {
     fn events(&mut self, e: &[Event]) -> Result<(), Diagnostic> {
@@ -31,12 +31,12 @@ impl Sink for Memory {
     }
 }
 
-fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
+pub(crate) fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
     let params = toml::Value::try_from(params).unwrap();
     format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n")
 }
 
-fn run(text: &str) -> (Session, RunReport, Memory) {
+pub(crate) fn run(text: &str) -> (Session, RunReport, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
     let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
@@ -58,7 +58,7 @@ fn run(text: &str) -> (Session, RunReport, Memory) {
 }
 
 /// The compiled sky130 library, built once for the tests of this file.
-fn sclib() -> &'static Path {
+pub(crate) fn sclib() -> &'static Path {
     static LIB: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
     &LIB.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -85,7 +85,7 @@ fn sclib() -> &'static Path {
 }
 
 /// The steps that load the library and read the two-domain netlist.
-fn netlist(dir: &Path) -> String {
+pub(crate) fn netlist(dir: &Path) -> String {
     let v = dir.join("top.v");
     std::fs::write(&v, TWO_DOMAIN_TOP_V).unwrap();
     [
@@ -103,17 +103,17 @@ fn netlist(dir: &Path) -> String {
     .concat()
 }
 
-fn upf_file(dir: &Path) -> PathBuf {
+pub(crate) fn upf_file(dir: &Path) -> PathBuf {
     let u = dir.join("top.upf");
     std::fs::write(&u, TWO_DOMAIN_TOP_UPF).unwrap();
     u
 }
 
-fn output<'a>(r: &'a RunReport, path: &str) -> &'a serde_json::Value {
+pub(crate) fn output<'a>(r: &'a RunReport, path: &str) -> &'a serde_json::Value {
     &r.outputs.iter().find(|o| o.0 == path).unwrap().1
 }
 
-fn diagnostics(sink: &Memory) -> Vec<(String, String)> {
+pub(crate) fn diagnostics(sink: &Memory) -> Vec<(String, String)> {
     sink.0
         .lock()
         .unwrap()
