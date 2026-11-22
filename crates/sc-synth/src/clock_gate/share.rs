@@ -16,10 +16,13 @@
 //!    sort; the groups after the first of a run of equal signatures are paired with the first.
 //!    One proof per pair (`try_map_costed`, costs computed in parallel): `Holds` merges the group
 //!    into the first, `Undecided` keeps the pair apart and marks it, `Refuted` (a collision of
-//!    the signatures) leaves the group for the next round. A round pairs the refuted groups of a
-//!    class with the lowest of them, so the merge is transitive over the whole class; a round
-//!    works on refuted groups only, and every round removes the first group of a class, so the
-//!    rounds are bounded by the work. A merged class that is still below the least width is not
+//!    the signatures) leaves the group for the next round. The counterexamples of the refuted
+//!    proofs of a class are patterns: the refuted groups are simulated under them (`next_round`),
+//!    groups with different patterns are different functions and are not paired again, and the
+//!    groups with equal patterns are paired with the lowest of them, so the merge is transitive
+//!    over the whole class; a round works on refuted groups only, and every round removes the
+//!    first group of a class, so the rounds are bounded by the work. A class of `n` groups that
+//!    the signatures do not tell apart costs about `n` proofs, not `n * (n - 1) / 2`. A merged class that is still below the least width is not
 //!    applied.
 //! 3. The gated groups: a group (with the groups merged into it) of at least the least width.
 //! 4. S2, with `implication` on: each group left below the least width looks for gated groups of
@@ -131,10 +134,26 @@ fn leaf(seed: u64, node: NodeId, word: u64) -> u64 {
 }
 
 /// 4 words of 64 patterns per literal of `lits` (literals of one module), by simulating the union
-/// cone of the literals: And and Xor nodes are computed in post-order (the fanins first, whatever
-/// their node IDs), every other node is a leaf with the pattern of [`leaf`]. The result is a
+/// cone of the literals (see [`simulate`]) with the leaf patterns of [`leaf`]. The result is a
 /// function of `ir`, `lits` and `seed`.
 pub(crate) fn signatures(ir: &BitIr, module: BModuleId, lits: &[Lit], seed: u64) -> Vec<[u64; 4]> {
+    simulate(ir, module, lits, 4, &|n, w| leaf(seed, n, w as u64))
+        .as_chunks::<4>()
+        .0
+        .to_vec()
+}
+
+/// `words` words of 64 patterns per literal of `lits` (literals of one module), flat (the words
+/// of a literal are next to each other), by simulating the union cone of the literals: And and
+/// Xor nodes are computed in post-order (the fanins first, whatever their node IDs), every other
+/// node is a leaf whose word `w` is `pattern(node, w)`.
+fn simulate(
+    ir: &BitIr,
+    module: BModuleId,
+    lits: &[Lit],
+    words: usize,
+    pattern: &dyn Fn(NodeId, usize) -> u64,
+) -> Vec<u64> {
     let mut visited: BTreeSet<NodeId> = BTreeSet::new();
     let mut order: Vec<NodeId> = Vec::new();
     let mut stack: Vec<(NodeId, bool)> = lits.iter().rev().map(|l| (l.node(), false)).collect();
@@ -159,28 +178,32 @@ pub(crate) fn signatures(ir: &BitIr, module: BModuleId, lits: &[Lit], seed: u64)
             .all(|&n| n.raw() == 0 || ir.node_module(n) == Some(module))
     );
     let nodes: Vec<NodeId> = visited.into_iter().collect();
-    let mut vals: Vec<[u64; 4]> = vec![[0; 4]; nodes.len()];
-    let value = |vals: &[[u64; 4]], l: Lit| -> [u64; 4] {
-        let at = nodes.binary_search(&l.node()).unwrap_or(0);
-        let v = vals.get(at).copied().unwrap_or([0; 4]);
-        if l.is_compl() { v.map(|w| !w) } else { v }
+    let mut vals: Vec<u64> = vec![0; nodes.len() * words];
+    let at_of = |n: NodeId| nodes.binary_search(&n).unwrap_or(0);
+    let value = |vals: &[u64], l: Lit, w: usize| -> u64 {
+        let v = vals.get(at_of(l.node()) * words + w).copied().unwrap_or(0);
+        if l.is_compl() { !v } else { v }
     };
     for &n in &order {
-        let v = match ir.node_kind(n) {
-            NodeKind::Const0 => [0; 4],
-            NodeKind::And | NodeKind::Xor => {
-                let [left, right] = ir.fanins(n);
-                let (x, y) = (value(&vals, left), value(&vals, right));
-                let xor = ir.node_kind(n) == NodeKind::Xor;
-                std::array::from_fn(|i| if xor { x[i] ^ y[i] } else { x[i] & y[i] })
-            }
-            _ => std::array::from_fn(|i| leaf(seed, n, i as u64)),
-        };
-        if let Ok(at) = nodes.binary_search(&n) {
-            vals[at] = v;
+        let at = at_of(n);
+        let kind = ir.node_kind(n);
+        for w in 0..words {
+            let v = match kind {
+                NodeKind::Const0 => 0,
+                NodeKind::And | NodeKind::Xor => {
+                    let [left, right] = ir.fanins(n);
+                    let (x, y) = (value(&vals, left, w), value(&vals, right, w));
+                    if kind == NodeKind::Xor { x ^ y } else { x & y }
+                }
+                _ => pattern(n, w),
+            };
+            vals[at * words + w] = v;
         }
     }
-    lits.iter().map(|&l| value(&vals, l)).collect()
+    lits.iter()
+        .flat_map(|&l| (0..words).map(move |w| (l, w)))
+        .map(|(l, w)| value(&vals, l, w))
+        .collect()
 }
 
 /// The groups in their order and the flops they cover.
@@ -339,7 +362,8 @@ pub(super) fn run(
         b: grp.en(member),
     };
     // Rounds: a round proves each pair against its first group. The groups refuted in a round
-    // (a collision of the signatures) are paired with the lowest of them in the next round.
+    // (a collision of the signatures) are split by the counterexamples (`next_round`) and the
+    // groups left together are paired with the lowest of them in the next round.
     let mut classes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut open_pairs: Vec<(usize, usize)> = Vec::new();
     let mut round = pairs;
@@ -351,26 +375,20 @@ pub(super) fn run(
             |&i| costs[i],
             |_, &i| ask(ir, &equal(&round[i]), opts, job),
         )?;
-        let mut refuted: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut refuted = Refuted::new();
         for (&(rep, member), (v, calls)) in round.iter().zip(verdicts) {
             out.solver_calls += calls;
             match v {
                 Verdict::Holds => classes.entry(rep).or_default().push(member),
                 Verdict::Undecided => open_pairs.push((rep, member)),
                 // `Loop` is never returned: `ask` passes `SYN0912` on as an error.
-                Verdict::Refuted(_) | Verdict::Loop => {
-                    refuted.entry(rep).or_default().push(member);
+                Verdict::Refuted { cex, .. } => {
+                    refuted.entry(rep).or_default().push((member, cex));
                 }
+                Verdict::Loop => {}
             }
         }
-        round = refuted
-            .into_values()
-            .filter(|members| members.len() >= 2)
-            .flat_map(|members| {
-                let first = members[0];
-                members.into_iter().skip(1).map(move |m| (first, m))
-            })
-            .collect();
+        round = next_round(ir, &grp, refuted, opts.prove.seed)?;
     }
     // A class is applied when it reaches the least width.
     let len = |i: usize| groups[i].len;
@@ -418,6 +436,83 @@ pub(super) fn run(
         implied(ir, &grp, &sigs, &absorbed, opts, job, &mut out)?;
     }
     Ok(out)
+}
+
+/// The groups refuted against the first group of a class, with the counterexample of each proof.
+type Refuted = BTreeMap<usize, Vec<(usize, Vec<(NodeId, bool)>)>>;
+
+/// Per leaf and word: the bits the counterexamples assign, and their values.
+type LeafBits = BTreeMap<NodeId, Vec<(u64, u64)>>;
+
+/// The pairs of the next round of S1. `refuted` holds, per first group of a class, the groups
+/// whose proof against it failed and the counterexample of that proof. The counterexamples
+/// are patterns for a simulation of the refuted groups (one bit per counterexample, a leaf a
+/// counterexample does not read is 0): two groups whose patterns differ are different functions,
+/// so they are not paired. The groups with the same pattern are paired with the lowest of them.
+/// A class of `n` groups that the signatures do not tell apart (enables that are rarely 1) costs
+/// `n - 1` proofs and one simulation of each group per round, not `n * (n - 1) / 2` proofs.
+///
+/// The leaf patterns of a class are built serially (one entry per leaf of a counterexample, which
+/// a proof already cost far more); the simulations run in parallel, one task per group.
+fn next_round(
+    ir: &BitIr,
+    grp: &Groups<'_>,
+    refuted: Refuted,
+    seed: u64,
+) -> Result<Vec<(usize, usize)>, Diagnostic> {
+    // Per class with at least two refuted groups: the leaf patterns and the groups.
+    let mut leaves: Vec<(usize, LeafBits)> = Vec::new();
+    let mut tasks: Vec<(usize, usize)> = Vec::new();
+    for (_, members) in refuted.into_iter().filter(|(_, m)| m.len() >= 2) {
+        let words = members.len().div_ceil(64);
+        // Per leaf and word: the bits a counterexample assigns, and their values.
+        let mut map = LeafBits::new();
+        for (j, (_, cex)) in members.iter().enumerate() {
+            for &(n, v) in cex {
+                let w = &mut map.entry(n).or_insert_with(|| vec![(0, 0); words])[j / 64];
+                w.0 |= 1 << (j % 64);
+                w.1 |= u64::from(v) << (j % 64);
+            }
+        }
+        for &(g, _) in &members {
+            tasks.push((leaves.len(), g));
+        }
+        leaves.push((words, map));
+    }
+    let patterns = try_map(&tasks, |_, &(c, g)| {
+        let (words, map) = &leaves[c];
+        Ok(simulate(
+            ir,
+            grp.module(g),
+            &[grp.en(g)],
+            *words,
+            &|n, w| {
+                let free = leaf(seed, n, w as u64);
+                map.get(&n).map_or(free, |v| (free & !v[w].0) | v[w].1)
+            },
+        ))
+    })?;
+    let mut next: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < tasks.len() {
+        let class = tasks[at].0;
+        let end = at + tasks[at..].partition_point(|t| t.0 == class);
+        let mut same: BTreeMap<&[u64], Vec<usize>> = BTreeMap::new();
+        for i in at..end {
+            same.entry(&patterns[i]).or_default().push(tasks[i].1);
+        }
+        let mut pairs: Vec<(usize, usize)> = same
+            .into_values()
+            .flat_map(|g| {
+                let first = g[0];
+                g.into_iter().skip(1).map(move |m| (first, m))
+            })
+            .collect();
+        pairs.sort_unstable();
+        next.extend(pairs);
+        at = end;
+    }
+    Ok(next)
 }
 
 /// One small group and the gated groups it asks about, with the cost of the proofs.
@@ -590,7 +685,7 @@ fn implied(
                     Verdict::Holds => proved.push(c),
                     Verdict::Undecided => open = true,
                     // `Loop` is never returned: `ask` passes `SYN0912` on as an error.
-                    Verdict::Refuted(_) | Verdict::Loop => {}
+                    Verdict::Refuted { .. } | Verdict::Loop => {}
                 }
             }
             // The tightest enable: the fewest ones in the signature, ties by group index.

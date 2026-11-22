@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeId, NodeKind};
-use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, id_key, pair};
+use sc_check::{CheckOpts, CutPoint, OutStatus, check_comb, comb_cut, id_key, pair};
 use sc_kernel::Job;
 use sc_sat::BatSolver;
 
@@ -27,8 +27,12 @@ use crate::hold::prove::{Cone, konst};
 pub(crate) enum Verdict {
     /// The relation holds for every value of the free signals.
     Holds,
-    /// It does not; the text says why.
-    Refuted(String),
+    /// It does not; the text says why, and `cex` gives a value to each leaf of the cone that the
+    /// counterexample reads (in node order of the leaf list of the copy).
+    Refuted {
+        why: String,
+        cex: Vec<(NodeId, bool)>,
+    },
     /// The solver used its budget without an answer.
     Undecided,
     /// The cone of the relation is on a loop through logic.
@@ -75,6 +79,7 @@ pub(crate) fn prove(
         RelKind::Equal => cone.out.xor(module, left, right, None)?,
         RelKind::Implies => cone.out.and(module, left, right.not(), None)?,
     };
+    let leaf_nodes = std::mem::take(&mut cone.leaf_nodes);
     let mut scratch = cone.out;
     scratch.add_output(module, "o", 0, bad)?;
     let mut zero = BitIr::new();
@@ -99,9 +104,16 @@ pub(crate) fn prove(
     )?;
     let verdict = match rep.outputs.first().map(|o| &o.1) {
         Some(OutStatus::Equal) => Verdict::Holds,
-        Some(OutStatus::Differs(cex)) => {
-            Verdict::Refuted(format!("a counterexample over {} free signals", cex.len()))
-        }
+        Some(OutStatus::Differs(cex)) => Verdict::Refuted {
+            why: format!("a counterexample over {} free signals", cex.len()),
+            cex: cex
+                .iter()
+                .filter_map(|&(point, v)| match point {
+                    CutPoint::Port { bit, .. } => leaf_nodes.get(bit as usize).map(|&n| (n, v)),
+                    _ => None,
+                })
+                .collect(),
+        },
         Some(OutStatus::Undecided) => Verdict::Undecided,
         None => {
             return Err(Diagnostic::new(

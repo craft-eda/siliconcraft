@@ -947,6 +947,8 @@ pub(crate) struct Cone<'a> {
     pub(crate) m: BModuleId,
     map: BTreeMap<NodeId, Lit>,
     pub(crate) leaves: u32,
+    /// The source node of each free input of the copy, by input index.
+    pub(crate) leaf_nodes: Vec<NodeId>,
     /// The substituted nodes that the copy read.
     used: Vec<NodeId>,
 }
@@ -964,6 +966,7 @@ impl<'a> Cone<'a> {
             m,
             map,
             leaves: 0,
+            leaf_nodes: Vec::new(),
             used: Vec::new(),
         }
     }
@@ -994,6 +997,7 @@ impl<'a> Cone<'a> {
                         } else {
                             let k = self.leaves;
                             self.leaves += 1;
+                            self.leaf_nodes.push(n);
                             self.out.add_input(self.m, "i", k)?
                         }
                     }

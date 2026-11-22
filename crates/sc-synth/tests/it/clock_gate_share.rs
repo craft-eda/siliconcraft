@@ -604,3 +604,26 @@ fn a_second_run_after_an_implied_join_gates_nothing() {
     assert_eq!(second.pass.report.total(GateClass::BelowWidth), 1);
     assert!(second.s.ir.content_eq(&first.s.ir));
 }
+
+#[test]
+fn a_class_of_signatures_that_tell_nothing_costs_a_proof_per_group_not_per_pair() {
+    let mut d = fx();
+    let clk = d.clk;
+    let k = rare(&mut d);
+    // Every enable is `k & y`: 1 on one value of 2^20 and more, so all signatures are 0 and the
+    // 40 enables are one class, yet no two are equal functions.
+    let groups: u32 = 40;
+    for g in 0..groups {
+        let y = input(&mut d, &format!("y{g}"));
+        let en = and(&mut d, k, y);
+        d.bus(&format!("r{g}_"), 3, clk, Some(en));
+    }
+    let done = share(d.ir, on(3));
+    assert_eq!(done.pass.report.gates, groups);
+    assert_eq!(done.relations, []);
+    // The counterexamples split the class after the first round: a few proofs per group, where
+    // a round per refuted group needs `groups * (groups - 1) / 2 = 780`.
+    let calls = done.pass.report.solver_calls;
+    assert!(calls >= u64::from(groups) - 1, "{calls}");
+    assert!(calls <= 3 * u64::from(groups), "{calls}");
+}

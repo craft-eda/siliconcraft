@@ -454,7 +454,7 @@ impl ClockGateRefinement {
                         after.module_name(r.m)
                     )));
                 }
-                Verdict::Refuted(why) => {
+                Verdict::Refuted { why, .. } => {
                     return Err(fail(&format!(
                         "relation {} in module {} does not hold: {why}",
                         text(i, r),
