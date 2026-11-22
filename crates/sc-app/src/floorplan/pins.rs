@@ -237,7 +237,7 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
             ),
         )]})
         .with_see_also(&["floorplan.place_pin", "floorplan.pin_check", "floorplan.init"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "IO0002", "PIN0001", "PIN0005", "PIN0007", "PIN0008", "PIN0009", "PIN0010", "PIN0011", "PIN0012", "PIN0013", "PIN0014", "PIN0015", "PIN0016", "PIN0044", "PIN0045", "PIN0046", "PIN0047", "PIN0048", "PIN0049", "PIN0050", "PIN0051", "PIN0052", "PIN0053", "PIN0054", "PIN0055", "PIN0056", "PIN0057", "PIN0058", "PIN0059", "PIN0060", "PIN0061", "PIN0062", "PIN0063", "PIN0064", "PIN0065", "PIN0066", "PIN0067", "PIN0068"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0155", "IO0002", "PIN0001", "PIN0005", "PIN0007", "PIN0008", "PIN0009", "PIN0010", "PIN0011", "PIN0012", "PIN0013", "PIN0014", "PIN0015", "PIN0016", "PIN0044", "PIN0045", "PIN0046", "PIN0047", "PIN0048", "PIN0049", "PIN0050", "PIN0051", "PIN0052", "PIN0053", "PIN0054", "PIN0055", "PIN0056", "PIN0057", "PIN0058", "PIN0059", "PIN0060", "PIN0061", "PIN0062", "PIN0063", "PIN0064", "PIN0065", "PIN0066", "PIN0067", "PIN0068"])
         .with_undoable(true)
         .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
     }
@@ -273,6 +273,9 @@ params = { file = "crates/sc-app/help/data/pins.toml" }
             &lib_refs,
             &existing,
         )?;
+        if let Some(rules) = &io.rules {
+            super::intent::pads(d, rules)?;
+        }
         let geometry = built.geometry.clone().or(stored);
         let mut slots_checked = false;
         if let (Some(req), Some(_)) = (&geometry, d.die) {

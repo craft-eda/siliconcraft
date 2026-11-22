@@ -313,6 +313,8 @@ pub const SUPPLY_NET_UNDECLARED: Code = Code::error("FLP0155");
 pub const SUPPLY_PORT_NO_NET: Code = Code::error("FLP0156");
 /// One supply rule serves every domain although the domains of the power intent differ in the nets of that use.
 pub const SUPPLY_RULE_ONE_FOR_ALL: Code = Code::error("FLP0157");
+/// A power domain whose primary supply has no supply net of the top scope: the grid rules are not compared for it.
+pub const DOMAIN_NO_TOP_SUPPLY: Code = Code::note("FLP0158");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1059,5 +1061,10 @@ pub const CODES: &[CodeInfo] = &[
         code: SUPPLY_RULE_ONE_FOR_ALL,
         summary: "one supply rule connects a pin name to one net in every domain",
         explanation: "A supply rule of the power grid connects the PG pins with its names to one net everywhere. The domains of the power intent have different nets for that use (power or ground), which need a different net for the same pin name per domain, and the grid has no per-domain rule. A net that all domains share passes. The message names the rule and the nets of each domain. Severity: error.",
+    },
+    CodeInfo {
+        code: DOMAIN_NO_TOP_SUPPLY,
+        summary: "a power domain has no supply net of the top scope for its primary supply",
+        explanation: "The grid names nets of the top module, so only the nets of the top scope in the power and ground functions of the primary supply set of a domain count. The primary supply set of this domain gives none: it has no supply set, or its nets are in a lower scope. The check of the supply rules against the domains (`FLP0157`) leaves the domain out. The message names the domain. Severity: note.",
     },
 ];

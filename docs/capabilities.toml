@@ -330,7 +330,7 @@ need = "Power intent input"
 reference = "upf"
 status = "in-progress"
 issues = [230]
-note = "`sc-upf` runs UPF files of IEEE Std 1801-2018 in the Tcl sandbox and reads the supply, domain, state, strategy, mapping and cell definition commands, with the legacy forms of Annex D; a command that is not read, a model element, an earlier-version command and a `UPF_` attribute in a netlist are errors with their own codes"
+note = "`sc-upf` runs UPF files of IEEE Std 1801-2018 in the Tcl sandbox and reads the supply, domain, state, strategy, mapping and cell definition commands, with the legacy forms of Annex D; a command that is not read, a model element, an earlier-version command and a `UPF_` attribute in a netlist are errors with their own codes; `io.write_upf` writes the record back as UPF that reads to the same record, and the power grid and the pad rules are checked against the supplies of the record"
 
 [[capability]]
 guide = "hierarchy/abstracts#writing-abstracts"

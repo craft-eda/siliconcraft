@@ -801,6 +801,8 @@ impl Command<Ctx> for PdnCmd {
     type Params = PdnParams;
     type Output = PdnOut;
 
+    /// Keeps the power intent: it adds special wiring and via definitions, no cell or net; with
+    /// a record it checks the supply nets of the grid against it.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "floorplan.pdn",
@@ -810,6 +812,7 @@ impl Command<Ctx> for PdnCmd {
             &[],
             &[],
         )
+        .with_keeps_power_intent()
         .with_description(
             "Builds the strategies of the power grid plan as special wiring and commits once.\n\n\
             Rails run along every row at the position and width of the cells' rail pins (shape `FOLLOWPIN`); straps repeat every pitch inside the region in net order (shape `STRIPE`). Where a horizontal and a vertical shape of one net on different layers cross, a via is made between each pair of adjacent routing layers between them, centred in the overlap: a stacked via. Each via is the via array of the plan for its layer pair, or else comes from a generate via rule of the library with as many cuts as fit. A plan with `connects` connects only those pairs, and parallel shapes of such a pair that overlap get a via along the overlap. Shapes stop at routing blockages, at the blockages of the strategy and at the shapes of placed macros; a crossing with a blockage on a layer of its stack gets no via (note `FLP0037`), so does a crossing that overlaps too little for one cut (note `FLP0042`), and so does a crossing where a via array of the plan leaves a wire it lands on (note `FLP0055`). Straps run over the rails of their nets that cross the region edge. The segments and vias are `FIXED`. What each strategy built is recorded under its name, so `floorplan.pdn_remove` can remove it.\n\n\
@@ -884,7 +887,7 @@ command = "floorplan.pdn"
 params = { strategies = ["core_ring"], replace = true }
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
-        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0153", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0153", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152", "FLP0155", "FLP0156", "FLP0157", "FLP0158"])
         .with_phases(&["plan", "straps", "vias", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
@@ -893,6 +896,10 @@ params = { strategies = ["core_ring"], replace = true }
 
     fn run(&self, ctx: &mut Ctx, p: PdnParams) -> Result<PdnOut, Diagnostic> {
         let snap = ctx.db.snapshot();
+        for n in super::intent::grid_notes(&snap.design) {
+            ctx.env.emit(n);
+        }
+        super::intent::grid(&snap.design)?;
         let plan = build_replace(&snap, &p.strategies, p.replace, &ctx.env.live)?;
         let commit = ctx.env.live.phase("commit");
         let mut t = ctx.db.begin();

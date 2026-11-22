@@ -18,6 +18,7 @@ use crate::registry::Registry;
 
 pub mod finish_io;
 pub mod halo;
+mod intent;
 pub mod macro_place;
 pub mod pdn;
 pub mod pins;

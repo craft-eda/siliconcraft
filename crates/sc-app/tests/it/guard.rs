@@ -94,8 +94,13 @@ fn every_mutation_without_the_flag_refuses() {
             }
         }
     }
-    assert!(refused > 50, "{refused}");
-    for id in ["io.read_upf", "design.uniquify", "design.flatten"] {
+    assert!(refused >= 50, "{refused}");
+    for id in [
+        "io.read_upf",
+        "design.uniquify",
+        "design.flatten",
+        "floorplan.pdn",
+    ] {
         assert!(kept.contains(&id), "{id}");
     }
     for id in ["place.global", "opt.buffer", "synth.map", "cts.build"] {

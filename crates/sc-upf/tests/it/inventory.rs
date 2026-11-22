@@ -117,3 +117,22 @@ fn a_command_runs_as_its_row_says() {
         }
     }
 }
+
+#[test]
+fn written_commands_are_supported_rows_the_writer_emits() {
+    let source = include_str!("../../src/write.rs");
+    let mut seen = BTreeSet::new();
+    for &(ctx, name) in sc_upf::WRITES {
+        let row = CONSTRUCTS
+            .iter()
+            .find(|c| c.context == ctx && c.name == name)
+            .unwrap_or_else(|| panic!("no row for {ctx}: {name}"));
+        assert_eq!(row.support, Support::Supported, "{name}");
+        assert!(seen.insert(name), "{name} is listed twice");
+        // The writer builds the text of the command from its name.
+        assert!(
+            source.contains(&format!("\"{name}")),
+            "{name} is not in write.rs"
+        );
+    }
+}

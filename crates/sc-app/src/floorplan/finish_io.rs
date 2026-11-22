@@ -128,7 +128,7 @@ params = { fill = true, corners = true, bond_pads = false, connect = true }
             ),
         )]})
         .with_see_also(&["floorplan.place_pads", "floorplan.pin_rules", "floorplan.pin_check", "floorplan.write_pin_rules"])
-        .with_diagnostics(&["FLP0080", "FLP0081", "FLP0090", "FLP0092", "FLP0098", "FLP0099", "FLP0100", "FLP0101", "FLP0102", "FLP0103", "FLP0104", "FLP0105", "FLP0106", "FLP0118", "FLP0119", "FLP0121", "FLP0122", "FLP0126", "FLP0127", "FLP0128", "PIN0068", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0055", "PIN0063", "FLP0009", "FLP0010"])
+        .with_diagnostics(&["FLP0080", "FLP0081", "FLP0090", "FLP0092", "FLP0098", "FLP0099", "FLP0100", "FLP0101", "FLP0102", "FLP0103", "FLP0104", "FLP0105", "FLP0106", "FLP0118", "FLP0119", "FLP0121", "FLP0122", "FLP0126", "FLP0127", "FLP0128", "PIN0068", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0055", "PIN0063", "FLP0009", "FLP0010", "FLP0155"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan],
@@ -161,6 +161,7 @@ params = { fill = true, corners = true, bond_pads = false, connect = true }
         }
         let snap = ctx.db.snapshot();
         let d = &snap.design;
+        super::intent::stored_pads(d)?;
         let (libs, top) = context(d)?;
         let plan = sc_floorplan::finish::plan(d, libs, top, &opts)?;
         notes.extend(plan.notes.iter().cloned());

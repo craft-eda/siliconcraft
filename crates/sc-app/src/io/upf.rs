@@ -15,6 +15,7 @@ use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(ReadUpfCmd));
+    reg.add(Box::new(WriteUpfCmd));
 }
 
 /// The parameters of `io.read_upf`.
@@ -149,5 +150,97 @@ params = { files = ["crates/sc-app/help/data/flat.upf"] }
             }
             Err(diags) => Err(fail(ctx, diags, "reading UPF")),
         }
+    }
+}
+
+/// The parameters of `io.write_upf`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteUpfParams {
+    /// The UPF file to write.
+    pub path: String,
+}
+
+/// The output of `io.write_upf`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UpfWritten {
+    /// The file written.
+    pub path: String,
+    /// The number of commands written.
+    pub commands: u32,
+}
+
+struct WriteUpfCmd;
+
+impl Command<Ctx> for WriteUpfCmd {
+    type Params = WriteUpfParams;
+    type Output = UpfWritten;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "io.write_upf",
+            "Write the power intent of the design as UPF",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Writes the power intent record of the design (see `io.read_upf`) as UPF commands to `path`: the power domains, supplies, power states, switches, strategies, cell definitions, power models and attributes. The file reads back to the same record. The commands are in the order of the files they came from, with rooted names and `set_scope` where the scope changes; the form is the current one of IEEE 1801-2018, except for a legacy power state table, which is written as `create_pst` and `add_pst_state` because no current form holds it, and for the supply states of an object when one has a minimum or maximum voltage, which are written as `add_port_state` because `add_supply_state` has no form for them. What a power model made when it was applied is not written, the `apply_power_model` is. The file and line of each command, and what comes from the design and its library, are not part of the file.\n\n\
+            A design without a record is `PWI0015`; a record that UPF cannot express is `PWI0016` and nothing is written. The step does not read the file back.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Write the power intent of a small design",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "intent"
+command = "io.read_upf"
+params = { files = ["crates/sc-app/help/data/flat.upf"] }
+
+[[step]]
+path = "write"
+command = "io.write_upf"
+params = { path = "out/help/flat_out.upf" }
+"#,
+            ),
+        ]})
+        .with_outputs(&["path"])
+        .with_see_also(&["io.read_upf"])
+        .with_diagnostics(&["IO0002", "PWI0015", "PWI0016"])
+        .with_facts(&[Fact::Netlist], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: WriteUpfParams) -> Result<UpfWritten, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let Some(rec) = sc_power_intent::PowerIntent::of(&snap.design) else {
+            return Err(Diagnostic::new(
+                sc_power_intent::codes::NO_RECORD,
+                "the design has no power intent record; read UPF files with `io.read_upf` first",
+            ));
+        };
+        let text = sc_upf::write(&rec.intent)
+            .map_err(|e| Diagnostic::new(sc_power_intent::codes::UNWRITABLE, e.to_string()))?;
+        drop(snap);
+        std::fs::write(&p.path, &text).map_err(|e| {
+            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.path))
+        })?;
+        let commands = text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("set_scope"))
+            .count();
+        Ok(UpfWritten {
+            path: p.path,
+            commands: u32::try_from(commands).unwrap_or(u32::MAX),
+        })
     }
 }

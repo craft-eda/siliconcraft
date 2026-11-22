@@ -31,6 +31,10 @@ pub const WOULD_LOSE_NAMES: Code = Code::error("PWI0013");
 pub const REFUSED: Code = Code::error("PWI0014");
 /// The copies of a module got the model attributes of the module.
 pub const ATTRS_COPIED: Code = Code::note("PWI0007");
+/// `io.write_upf` on a design with no power intent record.
+pub const NO_RECORD: Code = Code::error("PWI0015");
+/// The power intent record has something UPF cannot express.
+pub const UNWRITABLE: Code = Code::error("PWI0016");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -103,5 +107,15 @@ pub const CODES: &[CodeInfo] = &[
         code: ATTRS_COPIED,
         summary: "the copies of a module got its model attributes",
         explanation: "`design.uniquify` makes a copy of a module for each further instance. A UPF attribute that names the module as a model (`set_design_attributes -models`, `set_port_attributes -model`) holds for its copies as well, so the record gets the same attribute for each copy. The message gives the number of attributes and copies. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_RECORD,
+        summary: "the design has no power intent record to write",
+        explanation: "`io.write_upf` writes the power intent record of the design, and the design has none. Read UPF files with `io.read_upf` first. Severity: error.",
+    },
+    CodeInfo {
+        code: UNWRITABLE,
+        summary: "the power intent record cannot be written as UPF",
+        explanation: "The record holds a combination that no UPF command can express, for example a supply state with a net state and a minimum voltage, or a strategy whose bare names need two scopes. Nothing is written. The message says what the forms of UPF cannot hold. Severity: error.",
     },
 ];

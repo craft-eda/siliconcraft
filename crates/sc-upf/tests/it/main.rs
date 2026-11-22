@@ -27,6 +27,7 @@ mod power_model;
 mod query;
 mod resolve;
 mod switch;
+mod write;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -353,7 +354,11 @@ pub fn run_many(order: &[&str], main: &str, files: &[(&str, &str)], view: View) 
         opened: opened.clone(),
     };
     let paths: Vec<PathBuf> = order.iter().map(PathBuf::from).collect();
-    let result = read(&paths, Box::new(fs), Arc::new(view), &ReadOpts::default());
+    let view = Arc::new(view);
+    let result = read(&paths, Box::new(fs), view.clone(), &ReadOpts::default());
+    if let Ok((model, _)) = &result {
+        write::check_round_trip(model, &view);
+    }
     let opened = opened.lock().unwrap().clone();
     Run { result, opened }
 }
