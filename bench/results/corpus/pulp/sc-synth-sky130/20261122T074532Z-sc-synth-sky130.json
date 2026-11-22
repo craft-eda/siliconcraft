@@ -26198,6 +26198,7 @@
   "issues": {
     "buffer/timeout": 926,
     "check/timeout": 1384,
+    "clock_gate/timeout": 1521,
     "sweep/timeout": 1425,
     "sweep_flat/timeout": 1425
   }
