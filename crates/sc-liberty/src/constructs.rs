@@ -75,15 +75,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_volt_cell_rise", "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
         "k_volt_rise_propagation", "k_volt_rise_transition", "timing",
         "define_group");
-    Ignored("library", "operating point data lost"; "operating_conditions",
-        "default_operating_conditions", "nom_process", "nom_temperature",
-        "voltage_state_range_list",
+    Ignored("library", "operating point data lost"; "nom_process", "nom_temperature",
         "k_process_cell_fall", "k_process_cell_rise", "k_process_fall_propagation",
         "k_process_fall_transition", "k_process_pin_cap", "k_process_rise_propagation",
         "k_process_rise_transition");
     Ignored("library", "current model lost"; "output_current_template");
-    Ignored("library", "power data lost"; "switching_power_split_model",
-        "pg_current_template", "power_model");
+    Ignored("library", "power data lost"; "switching_power_split_model", "power_model");
     Supported("library", "the power data reaches the library build as read, in the units of the file";
         "nom_voltage", "leakage_power_unit", "power_lut_template");
     Supported("library", "the leakage of a cell that gives none, or a negative one (the library build applies it)";
@@ -100,54 +97,43 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_volt_wire_cap");
     Ignored("library", "variation data lost"; "ocv_table_template",
         "ocv_derate", "ocv_arc_depth", "va_parameters");
-    Ignored("cell", "cell attribute lost"; "statetable",
-        "driver_waveform_rise", "driver_waveform_fall",
-        "antenna_diode_type", "auxiliary_pad_cell", "base_name",
-        "contention_condition", "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type",
-        "fpga_isd", "interface_timing", "io_type", "is_pad", "is_pll_cell",
-        "is_soi", "map_only", "pad_type", "preferred",
-        "sensitization_master", "single_bit_degenerate", "timing_model_type",
+    Ignored("cell", "cell attribute lost"; "statetable", "driver_waveform_rise",
+        "driver_waveform_fall", "auxiliary_pad_cell", "base_name", "contention_condition",
+        "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type", "fpga_isd",
+        "interface_timing", "io_type", "is_pad", "is_pll_cell", "is_soi", "map_only", "pad_type",
+        "preferred", "sensitization_master", "single_bit_degenerate", "timing_model_type",
         "use_for_size_only", "physical_variant_cells", "pin_equal", "pin_name_map",
         "critical_area_table", "clear_condition", "clock_condition", "ff_bank", "latch_bank",
-        "fpga_condition", "generated_clock",
-        "intrinsic_parasitic", "lut", "mode_definition", "preset_condition", "retention_condition");
+        "fpga_condition", "generated_clock", "intrinsic_parasitic", "lut", "mode_definition",
+        "preset_condition");
     Supported("cell", "the scan roles of the flops come from the test cell"; "test_cell");
     Ignored("cell", "soft error rate data lost"; "soft_error_rate");
     Supported("cell", ""; "leakage_power", "cell_leakage_power");
-    Ignored("cell", "power data lost"; "power_cell_type",
-        "power_gating_cell", "dynamic_current", "leakage_current", "pg_setting_definition");
-    Ignored("cell", "operating point data lost"; "input_voltage_range", "output_voltage_range",
-        "ground_input_voltage_range", "ground_output_voltage_range");
-    Ignored("pg_pin", "power and ground connections lost"; "physical_connection", "direction",
-        "related_bias_pin");
+    Ignored("cell", "power data lost"; "dynamic_current", "leakage_current",
+        "pg_setting_definition");
+    Ignored("cell", "operating point data lost"; "ground_input_voltage_range",
+        "ground_output_voltage_range");
+    Ignored("pg_pin", "power and ground connections lost"; "physical_connection");
     Supported("pin", ""; "internal_power");
-    Ignored("pin", "power data lost"; "power_down_function",
-        "alive_during_power_up", "antenna_diode_related_power_pins", "permit_power_down", "alive_during_partial_power_down", "pg_function",
-        "power_gating_pin");
-    Ignored("pin", "pin attribute lost"; "related_bias_pin",
-        "nextstate_type", "input_signal_level", "isolation_cell_data_pin",
-        "isolation_cell_enable_pin", "level_shifter_data_pin",
-        "min_capacitance", "always_on", "internal_node", "state_function",
-        "antenna_diode_related_ground_pins",
-        "antenna_diode_type", "bit_width", "clamp_0_function", "clamp_1_function",
-        "clamp_z_function", "clamp_latch_function",
+    Ignored("pin", "power data lost"; "antenna_diode_related_power_pins");
+    Ignored("pin", "pin attribute lost"; "nextstate_type", "min_capacitance", "internal_node",
+        "state_function", "antenna_diode_related_ground_pins", "bit_width", "clamp_0_function",
+        "clamp_1_function", "clamp_z_function", "clamp_latch_function",
         "clock_isolation_cell_clock_pin", "complementary_pin", "connection_class", "data_in_type",
         "dont_fault", "driver_type", "driver_waveform", "fault_model", "has_builtin_pad",
         "has_pass_gate", "hysteresis", "illegal_clamp_condition", "input_map", "inverted_output",
         "is_analog", "is_pll_reference_pin", "is_pll_feedback_pin", "is_pll_output_pin",
-        "is_unbuffered", "is_isolated", "isolation_enable_condition", "level_shifter_enable_pin",
-        "map_to_logic", "min_fanout", "min_period", "min_pulse_width_high", "min_pulse_width_low",
-        "multicell_pad_pin", "output_signal_level", "output_signal_level_high",
-        "output_signal_level_low", "pin_func_type", "prefer_tied", "primary_output",
-        "pulling_resistance", "pulse_clock", "restore_action", "restore_condition",
-        "restore_edge_type", "save_action", "save_condition", "std_cell_main_rail",
-        "switch_function", "switch_pin", "x_function", "fall_capacitance_range", "retention_pin",
+        "is_unbuffered", "is_isolated", "map_to_logic", "min_fanout", "min_period",
+        "min_pulse_width_high", "min_pulse_width_low", "multicell_pad_pin",
+        "output_signal_level_high", "output_signal_level_low", "pin_func_type", "prefer_tied",
+        "primary_output", "pulling_resistance", "pulse_clock", "restore_condition",
+        "restore_edge_type", "save_condition", "switch_pin", "x_function", "fall_capacitance_range",
         "rise_capacitance_range", "input_ccb", "output_ccb", "max_cap", "max_trans",
         "min_pulse_width", "minimum_period", "tlatch", "driver_waveform_rise",
         "driver_waveform_fall", "is_unconnected", "max_input_delta_overdrive_high",
         "max_input_delta_underdrive_high", "pull_up_function", "pull_down_function",
-        "bus_hold_function", "open_drain_function", "open_source_function",
-        "resistive_function", "resistive_0_function", "resistive_1_function");
+        "bus_hold_function", "open_drain_function", "open_source_function", "resistive_function",
+        "resistive_0_function", "resistive_1_function");
     Error("pin", "the reference names this group without describing it"; "input_signal_swing",
         "output_signal_swing", "pin_capacitance");
     Supported("pin", "the scan roles of the flops come from the test roles of the pins";
@@ -228,10 +214,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_1", "index_2");
     Ignored("normalized_driver_waveform", "data of a dropped group lost";
         "driver_waveform_name", "index_1", "index_2", "values");
-    Ignored("operating_conditions", "data of a dropped group lost"; "calc_mode", "parameteri",
-        "tree_type");
-    Ignored("operating_conditions", "operating point data lost"; "process", "process_label",
-        "temperature", "voltage");
+    Ignored("operating_conditions", "data of a dropped group lost"; "parameteri");
     Ignored("output_current_template", "data of a dropped group lost"; "variable_1",
         "variable_2", "variable_3", "index_1", "index_2", "index_3", "index3");
     Ignored("part", "data of a dropped group lost"; "default_step_level", "fpga_isd",
@@ -239,19 +222,16 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "max_count", "valid_speed_grade", "valid_step_level", "speed_grade",
         "valid_step_levels");
     Ignored("speed_grade", "data of a dropped group lost"; "fpga_isd", "step_level");
-    Ignored("pg_current_template", "data of a dropped group lost"; "variable_1", "variable_2",
-        "variable_3", "variable_4", "index_1", "index_2", "index_3", "index_4");
     Ignored("power_lut_template", "template attribute lost"; "domain");
     Ignored("rise_net_delay", "data of a dropped group lost"; "index_1");
     Ignored("rise_transition_degradation", "data of a dropped group lost"; "index_1", "index_2",
         "values");
     Ignored("sensitization", "data of a dropped group lost"; "pin_names", "vector");
     Ignored("user_parameters", "data of a dropped group lost"; "parameteri");
-    Ignored("voltage_state_range_list", "operating point data lost"; "voltage_state_range");
     Ignored("wire_load_table", "data of a dropped group lost"; "fanout_area",
         "fanout_capacitance", "fanout_length", "fanout_resistance", "library");
     Ignored("cell", "electromigration data lost"; "em_temp_degradation_factor");
-    Ignored("cell", "physical data lost"; "is_macro_cell", "pin_opposite", "resource_usage");
+    Ignored("cell", "physical data lost"; "pin_opposite", "resource_usage");
     Ignored("cell", "threshold setting lost"; "slew_type", "threshold_voltage_group");
     Ignored("critical_area_table", "data of a dropped group lost"; "defect_type", "index_1",
         "values");
@@ -312,8 +292,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pg_pin", "power data lost"; "user_pg_type");
     Ignored("pg_pin", "power pin attribute lost"; "is_insulated", "tied_to");
     Ignored("preset_condition", "data of a dropped group lost"; "input", "required_condition");
-    Ignored("retention_condition", "power data lost"; "power_down_function");
-    Ignored("retention_condition", "data of a dropped group lost"; "required_condition");
     Supported("test_cell", ""; "ff", "pin");
     Ignored("test_cell", "data of a dropped group lost"; "ff_bank", "latch", "latch_bank",
         "statetable");
@@ -404,8 +382,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("retaining_rise", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
     Ignored("tlatch", "data of a dropped group lost"; "edge_type", "tdisable");
-    Ignored("dc_current", "data of a dropped group lost"; "related_switch_pin");
-    Ignored("dc_current", "power data lost"; "related_internal_pg_pin");
     Ignored("timing_based_variation", "data of a dropped group lost"; "va_parameters",
         "nominal_va_values", "va_rise_constraint", "va_fall_constraint");
     Ignored("timing_based_variation", "current model lost"; "va_compact_ccs_rise",
@@ -541,32 +517,25 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_2", "index_3", "values");
     // User Guide Volume 1 beyond the chapters cited before, and the CCS characterization guides.
     Ignored("library", "library setting lost"; "routing_layers", "piece_type", "piece_define");
-    Ignored("library", "operating point data lost"; "timing_range", "power_supply",
-        "k_process_nochange_rise", "k_process_nochange_fall", "k_volt_nochange_rise",
-        "k_volt_nochange_fall", "k_temp_nochange_rise", "k_temp_nochange_fall");
-    Ignored("power_supply", "operating point data lost"; "default_power_rail", "power_rail");
+    Ignored("library", "operating point data lost"; "timing_range", "k_process_nochange_rise",
+        "k_process_nochange_fall", "k_volt_nochange_rise", "k_volt_nochange_fall",
+        "k_temp_nochange_rise", "k_temp_nochange_fall");
     Ignored("operating_conditions", "operating point data lost"; "power_rail");
     Error("library", "scaled_cell groups hold derated cell timing, which would be lost; write a cell group";
         "scaled_cell");
     Error("cell", "include files are not supported"; "include_file");
     Ignored("wire_load", "interconnect delay data lost"; "interconnect_delay");
     Ignored("interconnect_delay", "data of a dropped group lost"; "values");
-    Ignored("cell", "cell attribute lost"; "vhdl_name", "is_decap_cell",
-        "is_tap_cell", "short");
+    Ignored("cell", "cell attribute lost"; "vhdl_name", "short");
     Ignored("cell", "physical data lost"; "driver_sites");
-    Ignored("cell", "power data lost"; "rail_connection", "dc_current");
-    Ignored("dc_current", "power data lost"; "related_pg_pin", "values");
-    Ignored("ff", "power data lost"; "power_down_function");
-    Ignored("latch", "power data lost"; "power_down_function");
+    Ignored("cell", "power data lost"; "rail_connection");
     Ignored("ff_bank", "power data lost"; "power_down_function");
     Ignored("latch_bank", "power data lost"; "power_down_function");
     Ignored("statetable", "power data lost"; "power_down_function");
-    Ignored("pg_pin", "power pin attribute lost"; "std_cell_main_rail", "permit_power_down",
-        "switch_function", "pg_function");
     Ignored("pin", "pin attribute lost"; "reference_input", "illegal_clamp_function");
     Error("pin", "bus_type is an attribute of a bus group, not of a pin"; "bus_type");
-    Ignored("pin", "operating point data lost"; "input_voltage_range", "output_voltage_range",
-        "output_signal_voltage_low", "output_signal_voltage_high");
+    Ignored("pin", "operating point data lost"; "output_signal_voltage_low",
+        "output_signal_voltage_high");
     Ignored("timing", "operating point data lost"; "output_signal_voltage_low",
         "output_signal_voltage_high");
     Ignored("pin", "noise model lost"; "steady_state_resistance_above_high",
@@ -647,17 +616,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "output_voltage_rise", "is_needed", "is_inverting", "stage_type", "miller_cap_rise",
         "miller_cap_fall", "dc_current", "output_voltage_fall", "propagated_noise_low",
         "propagated_noise_high", "input_signal_level");
-    Ignored("dc_current", "data of a dropped group lost"; "index_1", "index_2");
     Ignored("output_voltage_rise", "data of a dropped group lost"; "vector");
     Ignored("output_voltage_fall", "data of a dropped group lost"; "vector");
     Ignored("propagated_noise_low", "data of a dropped group lost"; "vector");
     Ignored("propagated_noise_high", "data of a dropped group lost"; "vector");
-    Ignored("bundle", "pin attribute lost"; "internal_node", "internal_power",
-        "inverted_output", "is_isolated", "isolation_enable_condition", "nextstate_type",
-        "signal_type");
+    Ignored("bundle", "pin attribute lost"; "internal_node", "internal_power", "inverted_output",
+        "is_isolated", "nextstate_type", "signal_type");
     Ignored("bus", "pin attribute lost"; "fanout_load", "internal_node", "inverted_output",
-        "is_isolated", "isolation_enable_condition", "reference_input", "related_ground_pin",
-        "related_power_pin", "retention_condition", "signal_type", "state_function",
+        "is_isolated", "reference_input", "retention_condition", "signal_type", "state_function",
         "ccsn_last_stage");
     Ignored("receiver_capacitance", "data of a dropped group lost"; "when", "mode", "char_when",
         "active_input_ccb");
@@ -728,6 +694,34 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("gate_leakage", "data of a dropped group lost"; "one_value", "zero_value");
     Ignored("lut_values", "data of a dropped group lost"; "index_1", "values");
     Ignored("cell", "memory description lost"; "memory");
+    Supported("library", ""; "operating_conditions", "default_operating_conditions",
+        "power_supply", "voltage_state_range_list", "pg_current_template");
+    Supported("operating_conditions", ""; "process", "temperature", "voltage", "tree_type",
+        "process_label", "calc_mode");
+    Supported("power_supply", ""; "default_power_rail", "power_rail");
+    Supported("voltage_state_range_list", ""; "voltage_state_range");
+    Supported("pg_current_template", ""; "variable_1", "variable_2", "variable_3", "variable_4",
+        "index_1", "index_2", "index_3", "index_4");
+    Supported("cell", ""; "input_voltage_range", "output_voltage_range", "retention_condition",
+        "power_cell_type", "power_gating_cell", "is_macro_cell", "is_decap_cell", "is_tap_cell",
+        "antenna_diode_type", "dc_current");
+    Supported("retention_condition", ""; "power_down_function", "required_condition");
+    Supported("dc_current", ""; "related_switch_pin", "related_pg_pin",
+        "related_internal_pg_pin", "values", "index_1", "index_2");
+    Supported("pg_pin", ""; "related_bias_pin", "std_cell_main_rail", "permit_power_down",
+        "switch_function", "pg_function");
+    Supported("pg_pin", ""; "direction");
+    Supported("pin", ""; "related_bias_pin", "power_down_function", "pg_function",
+        "switch_function", "isolation_cell_enable_pin", "isolation_cell_data_pin", "isolation_enable_condition",
+        "level_shifter_enable_pin", "level_shifter_data_pin", "input_voltage_range",
+        "output_voltage_range", "input_signal_level", "output_signal_level", "always_on",
+        "retention_pin", "save_action", "restore_action", "std_cell_main_rail",
+        "antenna_diode_type", "power_gating_pin", "permit_power_down",
+        "alive_during_power_up", "alive_during_partial_power_down");
+    Supported("bus", ""; "related_power_pin", "related_ground_pin", "isolation_enable_condition");
+    Supported("bundle", ""; "isolation_enable_condition");
+    Supported("ff", ""; "power_down_function");
+    Supported("latch", ""; "power_down_function");
     // First groups of files that are not logic libraries: a physical library (User Guide
     // Volume 2) is rejected as a whole with `LIB0010` and not inventoried.
     Error("top", "physical library construct, rejected with its file"; "phys_library",
@@ -798,11 +792,8 @@ mod tests {
             ("compact_ccs_retain_rise", "index_3"),
             ("compact_ccs_rise", "values"),
             ("poly_template", "variable_1_range"),
-            ("library", "power_supply"),
             ("library", "k_temp_nochange_fall"),
             ("cell", "memory"),
-            ("cell", "is_tap_cell"),
-            ("ff", "power_down_function"),
             ("timing", "steady_state_current_high"),
             ("timing", "tied_off"),
             ("timing", "noise_immunity_low"),

@@ -16,10 +16,11 @@ pub use codes::{
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{
-    Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, InternalPower, LeakageGroup, Library,
-    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, SignalType, Table, TableKind,
-    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange,
-    WireLoadSelection,
+    Bus, BusKind, BusType, Cell, CellAreaDef, DcCurrent, InputVoltage, InternalPower, LeakageGroup,
+    Library, OperatingConditions, OutputVoltage, PadSlots, PgCurrentTemplate, PgPin, Pin,
+    PinThresholds, PowerRail, PowerSupply, RetentionCondition, Seq, SeqKind, SignalType, Table,
+    TableKind, Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, VoltageStateRange,
+    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
 };
 pub use read::read;
 

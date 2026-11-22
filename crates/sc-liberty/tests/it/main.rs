@@ -2,6 +2,7 @@
 
 mod keywords;
 mod liberty_power;
+mod lowpower;
 mod sram_macros;
 mod test_cell;
 

@@ -8,10 +8,11 @@ use crate::codes::{
 };
 use crate::constructs;
 use crate::model::{
-    Bus, BusKind, BusType, Cell, CellAreaDef, InputVoltage, InternalPower, LeakageGroup, Library,
-    OutputVoltage, PadSlots, PgPin, Pin, PinThresholds, Seq, SeqKind, SignalType, Table, TableKind,
-    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, WireLoad, WireLoadRange,
-    WireLoadSelection,
+    Bus, BusKind, BusType, Cell, CellAreaDef, DcCurrent, InputVoltage, InternalPower, LeakageGroup,
+    Library, OperatingConditions, OutputVoltage, PadSlots, PgCurrentTemplate, PgPin, Pin,
+    PinThresholds, PowerRail, PowerSupply, RetentionCondition, Seq, SeqKind, SignalType, Table,
+    TableKind, Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, VoltageStateRange,
+    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -57,6 +58,12 @@ enum Frame {
     WireLoadSelection(WireLoadSelection),
     InputVoltage(InputVoltage),
     OutputVoltage(OutputVoltage),
+    OperatingConditions(OperatingConditions),
+    PowerSupply(PowerSupply),
+    VoltageStateRangeList(VoltageStateRangeList),
+    PgCurrentTemplate(PgCurrentTemplate),
+    RetentionCondition(RetentionCondition),
+    DcCurrent(DcCurrent),
 }
 
 impl Frame {
@@ -89,6 +96,12 @@ impl Frame {
             Frame::WireLoadSelection(_) => "wire_load_selection",
             Frame::InputVoltage(_) => "input_voltage",
             Frame::OutputVoltage(_) => "output_voltage",
+            Frame::OperatingConditions(_) => "operating_conditions",
+            Frame::PowerSupply(_) => "power_supply",
+            Frame::VoltageStateRangeList(_) => "voltage_state_range_list",
+            Frame::PgCurrentTemplate(_) => "pg_current_template",
+            Frame::RetentionCondition(_) => "retention_condition",
+            Frame::DcCurrent(_) => "dc_current",
         }
     }
 
@@ -112,6 +125,15 @@ impl Frame {
             Frame::WireLoadSelection(x) => &mut x.span,
             Frame::InputVoltage(x) => &mut x.span,
             Frame::OutputVoltage(x) => &mut x.span,
+            Frame::OperatingConditions(x) => &mut x.span,
+            Frame::PowerSupply(x) => &mut x.span,
+            Frame::VoltageStateRangeList(x) => &mut x.span,
+            Frame::PgCurrentTemplate(x) => &mut x.span,
+            Frame::RetentionCondition(x) => &mut x.span,
+            Frame::DcCurrent(x) => {
+                x.table.span.end = end;
+                &mut x.span
+            }
         };
         span.end = end;
     }
@@ -209,6 +231,23 @@ fn nums(args: &[Value<'_>]) -> Res<Vec<Num>> {
         }
     }
     Ok(out)
+}
+
+/// The two numbers of a complex attribute such as `input_voltage_range (low, high)`.
+fn range(stmt: &Stmt<'_, '_>) -> Res<(Num, Num)> {
+    let v = nums(complex(stmt)?)?;
+    match <[Num; 2]>::try_from(v) {
+        Ok([low, high]) => Ok((low, high)),
+        Err(_) => Err(Problem::bad("expected `(low, high)`, two numbers")),
+    }
+}
+
+/// The two values of a complex attribute such as `retention_pin (pin_class, disable_value)`.
+fn pair(stmt: &Stmt<'_, '_>) -> Res<(Spanned<String>, Spanned<String>)> {
+    let [a, b] = complex(stmt)? else {
+        return Err(Problem::bad("expected two values"));
+    };
+    Ok((spanned(a)?, spanned(b)?))
 }
 
 /// The number of a simple attribute with the span of the statement.
@@ -328,6 +367,9 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.default_wire_load_mode = Some(m);
         }
         "pulling_resistance_unit" => l.pulling_resistance_unit = Some(spanned(simple(stmt)?)?),
+        "default_operating_conditions" => {
+            l.default_operating_conditions = Some(spanned(simple(stmt)?)?);
+        }
         "define_cell_area" => define_cell_area(l, stmt, span)?,
         "voltage_unit" => l.voltage_unit = Some(spanned(simple(stmt)?)?),
         "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
@@ -469,6 +511,17 @@ fn template_attr(t: &mut Template, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
 
 fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     match name {
+        "input_voltage_range" => {
+            c.input_voltage_range = Some(range(stmt)?);
+            return Ok(());
+        }
+        "output_voltage_range" => {
+            c.output_voltage_range = Some(range(stmt)?);
+            return Ok(());
+        }
+        _ => {}
+    }
+    match name {
         "area" => c.area = Some(num(simple(stmt)?)?),
         "cell_footprint" => c.footprint = Some(text(simple(stmt)?)?),
         "dont_use" => c.dont_use = boolean(simple(stmt)?)?,
@@ -488,7 +541,126 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "switch_cell_type" => c.switch_cell_type = Some(text(simple(stmt)?)?),
         "bus_naming_style" => c.bus_naming_style = Some(spanned(simple(stmt)?)?),
         "cell_leakage_power" => c.cell_leakage_power = Some(num(simple(stmt)?)?),
+        "power_cell_type" => c.power_cell_type = Some(spanned(simple(stmt)?)?),
+        "power_gating_cell" => c.power_gating_cell = Some(spanned(simple(stmt)?)?),
+        "is_macro_cell" => c.is_macro_cell = Some(boolean(simple(stmt)?)?),
+        "is_decap_cell" => c.is_decap_cell = Some(boolean(simple(stmt)?)?),
+        "is_tap_cell" => c.is_tap_cell = Some(boolean(simple(stmt)?)?),
+        "antenna_diode_type" => c.antenna_diode_type = Some(spanned(simple(stmt)?)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn operating_conditions_attr(
+    o: &mut OperatingConditions,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "process" => o.process = Some(num(v)?),
+        "temperature" => o.temperature = Some(num(v)?),
+        "voltage" => o.voltage = Some(num(v)?),
+        "tree_type" => o.tree_type = Some(spanned(v)?),
+        "process_label" => o.process_label = Some(spanned(v)?),
+        "calc_mode" => o.calc_mode = Some(spanned(v)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn power_supply_attr(p: &mut PowerSupply, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    match name {
+        "default_power_rail" => p.default_power_rail = Some(spanned(simple(stmt)?)?),
+        "power_rail" => {
+            let [n, v] = complex(stmt)? else {
+                return Err(Problem::bad("expected `(name, voltage)`"));
+            };
+            p.power_rails.push(PowerRail {
+                name: text(n)?,
+                voltage: num(v)?,
+                span,
+            });
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+/// `voltage_state_range (pg_state, nom)`, `(pg_state, min, max)` or `(pg_state, min, nom, max)`
+/// (Reference Manual R-2020.09, p93).
+fn voltage_state_range_attr(
+    l: &mut VoltageStateRangeList,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+    span: Span,
+) -> Res<()> {
+    if name != "voltage_state_range" {
+        return Err(Problem::bad("unexpected statement shape"));
+    }
+    let [state, values @ ..] = complex(stmt)? else {
+        return Err(Problem::bad("expected `(pg_state, voltages)`"));
+    };
+    let mut n = values.iter().map(num);
+    let (min, nom, max) = match values.len() {
+        1 => (None, n.next().transpose()?, None),
+        2 => {
+            let min = n.next().transpose()?;
+            (min, None, n.next().transpose()?)
+        }
+        3 => {
+            let min = n.next().transpose()?;
+            let nom = n.next().transpose()?;
+            (min, nom, n.next().transpose()?)
+        }
+        _ => {
+            return Err(Problem::bad(
+                "expected `(pg_state, nom)`, `(pg_state, min, max)` or `(pg_state, min, nom, max)`",
+            ));
+        }
+    };
+    l.ranges.push(VoltageStateRange {
+        state: text(state)?,
+        min,
+        nom,
+        max,
+        span,
+    });
+    Ok(())
+}
+
+fn pg_current_template_attr(t: &mut PgCurrentTemplate, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "variable_1" | "variable_2" | "variable_3" | "variable_4" => {
+            t.variables.push(text(simple(stmt)?)?);
+        }
+        "index_1" | "index_2" | "index_3" | "index_4" => t.index.push(nums(complex(stmt)?)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn retention_condition_attr(
+    r: &mut RetentionCondition,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    let v = spanned(simple(stmt)?)?;
+    match name {
+        "power_down_function" => r.power_down_function = Some(v),
+        "required_condition" => r.required_condition = Some(v),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn dc_current_attr(d: &mut DcCurrent, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "related_switch_pin" => d.related_switch_pin = Some(spanned(simple(stmt)?)?),
+        "related_pg_pin" => d.related_pg_pin = Some(spanned(simple(stmt)?)?),
+        "related_internal_pg_pin" => d.related_internal_pg_pin = Some(spanned(simple(stmt)?)?),
+        _ => return table_attr(&mut d.table, name, stmt),
     }
     Ok(())
 }
@@ -533,6 +705,7 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "clocked_on_also" | "enable_also" => s.clocked_on_also = Some(v),
         "clear_preset_var1" => s.clear_preset_var1 = Some(v),
         "clear_preset_var2" => s.clear_preset_var2 = Some(v),
+        "power_down_function" => s.power_down_function = Some(v),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -567,7 +740,28 @@ fn test_pin_attr(p: &mut TestPin, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm for each pin attribute")]
 fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    // The complex attributes first: the others are `name : value ;`.
+    match name {
+        "input_voltage_range" => {
+            p.input_voltage_range = Some(range(stmt)?);
+            return Ok(());
+        }
+        "output_voltage_range" => {
+            p.output_voltage_range = Some(range(stmt)?);
+            return Ok(());
+        }
+        "retention_pin" => {
+            p.retention_pin = Some(pair(stmt)?);
+            return Ok(());
+        }
+        "power_gating_pin" => {
+            p.power_gating_pin = Some(pair(stmt)?);
+            return Ok(());
+        }
+        _ => {}
+    }
     let v = simple(stmt)?;
     match name {
         "direction" => p.direction = Some(text(v)?),
@@ -593,6 +787,27 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
         "related_ground_pin" => p.related_ground_pin = Some(text(v)?),
         "input_voltage" => p.input_voltage = Some(text(v)?),
         "output_voltage" => p.output_voltage = Some(text(v)?),
+        "related_bias_pin" => p.related_bias_pin = Some(spanned(v)?),
+        "power_down_function" => p.power_down_function = Some(spanned(v)?),
+        "pg_function" => p.pg_function = Some(spanned(v)?),
+        "switch_function" => p.switch_function = Some(spanned(v)?),
+        "isolation_cell_enable_pin" => p.isolation_cell_enable_pin = Some(boolean(v)?),
+        "isolation_cell_data_pin" => p.isolation_cell_data_pin = Some(boolean(v)?),
+        "isolation_enable_condition" => p.isolation_enable_condition = Some(spanned(v)?),
+        "level_shifter_enable_pin" => p.level_shifter_enable_pin = Some(boolean(v)?),
+        "level_shifter_data_pin" => p.level_shifter_data_pin = Some(boolean(v)?),
+        "input_signal_level" => p.input_signal_level = Some(spanned(v)?),
+        "output_signal_level" => p.output_signal_level = Some(spanned(v)?),
+        "always_on" => p.always_on = Some(boolean(v)?),
+        "save_action" => p.save_action = Some(spanned(v)?),
+        "restore_action" => p.restore_action = Some(spanned(v)?),
+        "std_cell_main_rail" => p.std_cell_main_rail = Some(boolean(v)?),
+        "antenna_diode_type" => p.antenna_diode_type = Some(spanned(v)?),
+        "permit_power_down" => p.permit_power_down = Some(boolean(v)?),
+        "alive_during_power_up" => p.alive_during_power_up = Some(boolean(v)?),
+        "alive_during_partial_power_down" => {
+            p.alive_during_partial_power_down = Some(boolean(v)?);
+        }
         "input_threshold_pct_rise" => p.thresholds.input_rise = Some(num_at(stmt, span)?),
         "input_threshold_pct_fall" => p.thresholds.input_fall = Some(num_at(stmt, span)?),
         "slew_lower_threshold_pct_rise" => {
@@ -683,21 +898,28 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::InternalPower(x) => internal_power_attr(x, name, stmt),
         Frame::WireLoad(x) => wire_load_attr(x, name, stmt),
         Frame::WireLoadSelection(x) => wire_load_selection_attr(x, name, stmt),
-        Frame::PgPin(x) => match name {
-            "pg_type" => {
-                x.pg_type = text(simple(stmt)?)?;
-                Ok(())
+        Frame::OperatingConditions(x) => operating_conditions_attr(x, name, stmt),
+        Frame::PowerSupply(x) => power_supply_attr(x, name, stmt, span),
+        Frame::VoltageStateRangeList(x) => voltage_state_range_attr(x, name, stmt, span),
+        Frame::PgCurrentTemplate(x) => pg_current_template_attr(x, name, stmt),
+        Frame::RetentionCondition(x) => retention_condition_attr(x, name, stmt),
+        Frame::DcCurrent(x) => dc_current_attr(x, name, stmt),
+        Frame::PgPin(x) => {
+            let v = simple(stmt)?;
+            match name {
+                "pg_type" => x.pg_type = text(v)?,
+                "voltage_name" => x.voltage_name = Some(text(v)?),
+                "is_pad" => x.is_pad = boolean(v)?,
+                "pg_function" => x.pg_function = Some(spanned(v)?),
+                "switch_function" => x.switch_function = Some(spanned(v)?),
+                "related_bias_pin" => x.related_bias_pin = Some(spanned(v)?),
+                "std_cell_main_rail" => x.std_cell_main_rail = Some(boolean(v)?),
+                "direction" => x.direction = Some(spanned(v)?),
+                "permit_power_down" => x.permit_power_down = Some(boolean(v)?),
+                _ => return Err(Problem::bad("unexpected statement shape")),
             }
-            "voltage_name" => {
-                x.voltage_name = Some(text(simple(stmt)?)?);
-                Ok(())
-            }
-            "is_pad" => {
-                x.is_pad = boolean(simple(stmt)?)?;
-                Ok(())
-            }
-            _ => Err(Problem::bad("unexpected statement shape")),
-        },
+            Ok(())
+        }
         Frame::InputVoltage(x) => {
             let v = Some(num(simple(stmt)?)?);
             match name {
@@ -764,9 +986,39 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         input_voltage: None,
         output_voltage: None,
         thresholds: PinThresholds::default(),
+        related_bias_pin: None,
+        power_down_function: None,
+        pg_function: None,
+        switch_function: None,
+        isolation_cell_enable_pin: None,
+        isolation_cell_data_pin: None,
+        isolation_enable_condition: None,
+        level_shifter_enable_pin: None,
+        level_shifter_data_pin: None,
+        input_voltage_range: None,
+        output_voltage_range: None,
+        input_signal_level: None,
+        output_signal_level: None,
+        always_on: None,
+        retention_pin: None,
+        save_action: None,
+        restore_action: None,
+        std_cell_main_rail: None,
+        antenna_diode_type: None,
+        power_gating_pin: None,
+        permit_power_down: None,
+        alive_during_power_up: None,
+        alive_during_partial_power_down: None,
         timing: Vec::new(),
         internal_power: Vec::new(),
         span,
+    };
+    let no_args = |args: &[Value<'_>]| {
+        if args.is_empty() {
+            Ok(())
+        } else {
+            Err(Problem::bad("expected no argument"))
+        }
     };
     Ok(match (context, name) {
         ("library" | "cell", "type") => Frame::Type(BusType {
@@ -864,6 +1116,57 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             ranges: Vec::new(),
             span,
         }),
+        ("library", "operating_conditions") => Frame::OperatingConditions(OperatingConditions {
+            name: one_arg(args)?,
+            process: None,
+            temperature: None,
+            voltage: None,
+            tree_type: None,
+            process_label: None,
+            calc_mode: None,
+            span,
+        }),
+        ("library", "power_supply") => {
+            no_args(args)?;
+            Frame::PowerSupply(PowerSupply {
+                default_power_rail: None,
+                power_rails: Vec::new(),
+                span,
+            })
+        }
+        ("library", "voltage_state_range_list") => {
+            Frame::VoltageStateRangeList(VoltageStateRangeList {
+                name: one_arg(args)?,
+                ranges: Vec::new(),
+                span,
+            })
+        }
+        ("library", "pg_current_template") => Frame::PgCurrentTemplate(PgCurrentTemplate {
+            name: one_arg(args)?,
+            variables: Vec::new(),
+            index: Vec::new(),
+            span,
+        }),
+        ("cell", "retention_condition") => {
+            no_args(args)?;
+            Frame::RetentionCondition(RetentionCondition {
+                power_down_function: None,
+                required_condition: None,
+                span,
+            })
+        }
+        ("cell", "dc_current") => Frame::DcCurrent(DcCurrent {
+            related_switch_pin: None,
+            related_pg_pin: None,
+            related_internal_pg_pin: None,
+            table: Table {
+                template: one_arg(args)?,
+                index: Vec::new(),
+                values: Vec::new(),
+                span,
+            },
+            span,
+        }),
         ("library", "cell") => Frame::Cell(Cell {
             name: one_arg(args)?,
             area: None,
@@ -892,6 +1195,16 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             seq: None,
             has_statetable: false,
             test_cell: None,
+            input_voltage_range: None,
+            output_voltage_range: None,
+            retention_condition: None,
+            power_cell_type: None,
+            power_gating_cell: None,
+            is_macro_cell: None,
+            is_decap_cell: None,
+            is_tap_cell: None,
+            antenna_diode_type: None,
+            dc_current: Vec::new(),
             span,
         }),
         ("cell", "test_cell") => Frame::TestCell(TestCell {
@@ -912,6 +1225,12 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             pg_type: String::new(),
             voltage_name: None,
             is_pad: false,
+            pg_function: None,
+            switch_function: None,
+            related_bias_pin: None,
+            std_cell_main_rail: None,
+            direction: None,
+            permit_power_down: None,
             span,
         }),
         ("cell", "ff" | "latch") | ("test_cell", "ff") => {
@@ -932,6 +1251,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 clocked_on_also: None,
                 clear_preset_var1: None,
                 clear_preset_var2: None,
+                power_down_function: None,
                 span,
             })
         }
@@ -1040,6 +1360,11 @@ impl<'f> Reader<'f> {
                         voltage_maps: Vec::new(),
                         input_voltages: Vec::new(),
                         output_voltages: Vec::new(),
+                        operating_conditions: Vec::new(),
+                        default_operating_conditions: None,
+                        power_supply: None,
+                        voltage_state_range_lists: Vec::new(),
+                        pg_current_templates: Vec::new(),
                         span,
                     })),
                     Err(p) => {
@@ -1104,6 +1429,9 @@ impl<'f> Reader<'f> {
         if let Frame::Table(_, t) | Frame::PowerTable(_, t) = &frame {
             self.check_table(t);
         }
+        if let Frame::DcCurrent(d) = &frame {
+            self.check_table(&d.table);
+        }
         let Some(parent) = self.stack.last_mut() else {
             if let Frame::Library(l) = frame {
                 if l.delay_model.is_none() {
@@ -1135,6 +1463,36 @@ impl<'f> Reader<'f> {
             (Frame::Library(l), Frame::InputVoltage(v)) => l.input_voltages.push(v),
             (Frame::Library(l), Frame::OutputVoltage(v)) => l.output_voltages.push(v),
             (Frame::Cell(c), Frame::Pin(p)) => c.pins.push(p),
+            (Frame::Library(l), Frame::OperatingConditions(o)) => l.operating_conditions.push(o),
+            (Frame::Library(l), Frame::VoltageStateRangeList(v)) => {
+                l.voltage_state_range_lists.push(v);
+            }
+            (Frame::Library(l), Frame::PgCurrentTemplate(t)) => l.pg_current_templates.push(t),
+            (Frame::Library(l), Frame::PowerSupply(p)) => {
+                if l.power_supply.is_some() {
+                    let at = p.span;
+                    self.error(
+                        LIB0007,
+                        "a library can have only one `power_supply` group".to_owned(),
+                        at,
+                    );
+                } else {
+                    l.power_supply = Some(p);
+                }
+            }
+            (Frame::Cell(c), Frame::RetentionCondition(r)) => {
+                if c.retention_condition.is_some() {
+                    let at = r.span;
+                    self.error(
+                        LIB0007,
+                        "a cell can have only one `retention_condition` group".to_owned(),
+                        at,
+                    );
+                } else {
+                    c.retention_condition = Some(r);
+                }
+            }
+            (Frame::Cell(c), Frame::DcCurrent(d)) => c.dc_current.push(d),
             (Frame::Cell(c), Frame::PgPin(p)) => c.pg_pins.push(p),
             (Frame::Cell(c), Frame::Seq(s)) => {
                 if c.seq.is_some() {
@@ -1933,9 +2291,8 @@ library (tiny) {
 
     #[test]
     fn noise_and_power_constructs_of_the_user_guides_are_ignored_with_a_note() {
-        let src = "library (l) { delay_model : table_lookup; power_supply () { default_power_rail : VDD; \
-            power_rail (VDD, 1.0); } k_volt_nochange_rise : 0.0; \
-            cell (c) { is_decap_cell : true; memory () { type : ram; } \
+        let src = "library (l) { delay_model : table_lookup; k_volt_nochange_rise : 0.0; \
+            cell (c) { memory () { type : ram; } \
             pin (p) { min_input_noise_width : 0.0; max_input_noise_width : 1.0; \
             hyperbolic_noise_low () { height_coefficient : 0.4; } \
             timing () { steady_state_resistance_high : 1.0; tied_off : true; \
@@ -1948,9 +2305,7 @@ library (tiny) {
         assert!(d.iter().all(|d| d.severity() == Severity::Note), "{d:?}");
         let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
         for want in [
-            "ignored `power_supply` in `library` (1 time): operating point data lost",
             "ignored `k_volt_nochange_rise` in `library` (1 time): operating point data lost",
-            "ignored `is_decap_cell` in `cell` (1 time): cell attribute lost",
             "ignored `memory` in `cell` (1 time): memory description lost",
             "ignored `min_input_noise_width` in `pin` (1 time): noise model lost",
             "ignored `max_input_noise_width` in `pin` (1 time): noise model lost",
@@ -1964,7 +2319,7 @@ library (tiny) {
         ] {
             assert!(msgs.contains(&want), "missing {want:?} in {msgs:#?}");
         }
-        assert_eq!(d.len(), 13, "{msgs:#?}");
+        assert_eq!(d.len(), 11, "{msgs:#?}");
     }
 
     #[test]

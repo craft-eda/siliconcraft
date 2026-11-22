@@ -64,7 +64,107 @@ pub struct Library {
     pub input_voltages: Vec<InputVoltage>,
     /// The `output_voltage` groups, in file order.
     pub output_voltages: Vec<OutputVoltage>,
+    /// The `operating_conditions` groups, in file order (Reference Manual R-2020.09, p72).
+    pub operating_conditions: Vec<OperatingConditions>,
+    /// `default_operating_conditions`: the name of the `operating_conditions` group that
+    /// applies when nothing selects one (Reference Manual R-2020.09, p17).
+    pub default_operating_conditions: Option<Spanned<String>>,
+    /// The `power_supply` group (User Guide Volume 1, R-2020.09, p51).
+    pub power_supply: Option<PowerSupply>,
+    /// The `voltage_state_range_list` groups, in file order (Reference Manual R-2020.09, p93).
+    pub voltage_state_range_lists: Vec<VoltageStateRangeList>,
+    /// The `pg_current_template` groups, in file order (Reference Manual R-2020.09, p82).
+    pub pg_current_templates: Vec<PgCurrentTemplate>,
     /// The `library` group.
+    pub span: Span,
+}
+
+/// An `operating_conditions` group (Reference Manual R-2020.09, p72 to p73). A value the group
+/// does not give is `None`. `voltage` is in the voltage unit of the file, `temperature` in the
+/// unit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperatingConditions {
+    /// The group name.
+    pub name: String,
+    /// `process`: the process scaling factor.
+    pub process: Option<Num>,
+    /// `temperature`.
+    pub temperature: Option<Num>,
+    /// `voltage`: the operating voltage.
+    pub voltage: Option<Num>,
+    /// `tree_type`, as written (`best_case_tree`, `balanced_tree` or `worst_case_tree`).
+    pub tree_type: Option<Spanned<String>>,
+    /// `process_label`: the name of the process.
+    pub process_label: Option<Spanned<String>>,
+    /// `calc_mode`: the name of the associated process mode.
+    pub calc_mode: Option<Spanned<String>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// The `power_supply` group (User Guide Volume 1, R-2020.09, p51): the supply rails of the
+/// library and their nominal voltages, in the voltage unit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowerSupply {
+    /// `default_power_rail`: the rail that applies to a pin without a supply name.
+    pub default_power_rail: Option<Spanned<String>>,
+    /// The `power_rail (name, voltage)` attributes, in file order.
+    pub power_rails: Vec<PowerRail>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `power_rail (name, voltage)` attribute of a `power_supply` group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowerRail {
+    /// The rail name.
+    pub name: String,
+    /// The nominal voltage.
+    pub voltage: Num,
+    /// The statement.
+    pub span: Span,
+}
+
+/// A `voltage_state_range_list` group (Reference Manual R-2020.09, p93): the voltage ranges of
+/// the states of one power rail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoltageStateRangeList {
+    /// The group name: a supply name that a `voltage_map` gives a voltage.
+    pub name: String,
+    /// The `voltage_state_range` attributes, in file order.
+    pub ranges: Vec<VoltageStateRange>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `voltage_state_range (pg_state, ...)` attribute: it takes the nominal voltage, the minimum
+/// and the maximum, or all three (Reference Manual R-2020.09, p93). A value the statement does
+/// not give is `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoltageStateRange {
+    /// The state name of the power rail.
+    pub state: String,
+    /// The minimum operating voltage.
+    pub min: Option<Num>,
+    /// The nominal operating voltage.
+    pub nom: Option<Num>,
+    /// The maximum operating voltage.
+    pub max: Option<Num>,
+    /// The statement.
+    pub span: Span,
+}
+
+/// A `pg_current_template` group (Reference Manual R-2020.09, p82 to p83): the shape of the
+/// current waveforms of power and ground pins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PgCurrentTemplate {
+    /// The template name.
+    pub name: String,
+    /// `variable_1` to `variable_4`, in order.
+    pub variables: Vec<String>,
+    /// `index_1` to `index_4`, in order.
+    pub index: Vec<Vec<Num>>,
+    /// The group.
     pub span: Span,
 }
 
@@ -306,7 +406,61 @@ pub struct Cell {
     /// The `test_cell` group: the cell as it works in test mode, with the roles of its test
     /// pins (Reference Manual R-2020.09, p218 to p222).
     pub test_cell: Option<TestCell>,
+    /// `input_voltage_range (low, high)`: the voltage range the input pins of the cell accept
+    /// (Reference Manual R-2020.09, p122), in the voltage unit of the file.
+    pub input_voltage_range: Option<(Num, Num)>,
+    /// `output_voltage_range (low, high)`: the voltage range of the output pins (Reference
+    /// Manual R-2020.09, p122).
+    pub output_voltage_range: Option<(Num, Num)>,
+    /// The `retention_condition` group (Reference Manual R-2020.09, p215).
+    pub retention_condition: Option<RetentionCondition>,
+    /// `power_cell_type`, as written (`stdcell` or `macro`; Reference Manual R-2020.09, p117).
+    pub power_cell_type: Option<Spanned<String>>,
+    /// `power_gating_cell`: the name of the power-switch cell (Reference Manual R-2020.09,
+    /// p117).
+    pub power_gating_cell: Option<Spanned<String>>,
+    /// `is_macro_cell` (Reference Manual R-2020.09, p114).
+    pub is_macro_cell: Option<bool>,
+    /// `is_decap_cell` (User Guide Volume 1, R-2020.09, p112).
+    pub is_decap_cell: Option<bool>,
+    /// `is_tap_cell` (User Guide Volume 1, R-2020.09, p112).
+    pub is_tap_cell: Option<bool>,
+    /// `antenna_diode_type`, as written (`power`, `ground` or `power_and_ground`; Reference
+    /// Manual R-2020.09, p101).
+    pub antenna_diode_type: Option<Spanned<String>>,
+    /// The cell-level `dc_current` groups, in file order (User Guide Volume 1, R-2020.09, p475).
+    pub dc_current: Vec<DcCurrent>,
     /// The cell group.
+    pub span: Span,
+}
+
+/// A `retention_condition` group (Reference Manual R-2020.09, p215): when the primary supply is
+/// off (`power_down_function`), the control pins must hold `required_condition` for the cell to
+/// keep its state. Both are Boolean expressions, as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetentionCondition {
+    /// `power_down_function`.
+    pub power_down_function: Option<Spanned<String>>,
+    /// `required_condition`.
+    pub required_condition: Option<Spanned<String>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A cell-level `dc_current` group (User Guide Volume 1, R-2020.09, p469 to p471): the steady
+/// state current of a coarse-grain switch cell, in the current unit of the file. The table has
+/// the local `index_1` and `index_2` when the group gives them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DcCurrent {
+    /// `related_switch_pin`: the switch pin of the cell.
+    pub related_switch_pin: Option<Spanned<String>>,
+    /// `related_pg_pin`: the supply pin the current comes from.
+    pub related_pg_pin: Option<Spanned<String>>,
+    /// `related_internal_pg_pin`: the virtual supply pin that carries the current.
+    pub related_internal_pg_pin: Option<Spanned<String>>,
+    /// `index_1`, `index_2` and `values`; its template name is the group argument.
+    pub table: Table,
+    /// The group.
     pub span: Span,
 }
 
@@ -385,6 +539,23 @@ pub struct PgPin {
     pub voltage_name: Option<String>,
     /// `is_pad`: the supply pin is the pad (Reference Manual R-2020.09, p111).
     pub is_pad: bool,
+    /// `pg_function`: the Boolean expression of a virtual or derived supply pin over supply
+    /// pins and signal pins, as written (User Guide Volume 1, R-2020.09, p469).
+    pub pg_function: Option<Spanned<String>>,
+    /// `switch_function`: when a virtual supply pin is switched off, as written (User Guide
+    /// Volume 1, R-2020.09, p469).
+    pub switch_function: Option<Spanned<String>>,
+    /// `related_bias_pin`: the well pin that biases this supply pin (Reference Manual
+    /// R-2020.09, p209).
+    pub related_bias_pin: Option<Spanned<String>>,
+    /// `std_cell_main_rail` (User Guide Volume 1, R-2020.09, p416).
+    pub std_cell_main_rail: Option<bool>,
+    /// `direction`, as written (`internal` for a supply pin not visible at the cell boundary;
+    /// User Guide Volume 1, R-2020.09, p473).
+    pub direction: Option<Spanned<String>>,
+    /// `permit_power_down`: the supply pin of an isolation cell may be powered down (User
+    /// Guide Volume 1, R-2020.09, p441).
+    pub permit_power_down: Option<bool>,
     /// The group.
     pub span: Span,
 }
@@ -422,6 +593,9 @@ pub struct Seq {
     pub clear_preset_var1: Option<Spanned<String>>,
     /// `clear_preset_var2` of an `ff`: the same for the second state variable.
     pub clear_preset_var2: Option<Spanned<String>>,
+    /// `power_down_function`: when the supply of the state element is off, as written (User
+    /// Guide Volume 1, R-2020.09, p487).
+    pub power_down_function: Option<Spanned<String>>,
     /// The group.
     pub span: Span,
 }
@@ -552,6 +726,60 @@ pub struct Pin {
     pub output_voltage: Option<String>,
     /// The pin-level threshold attributes.
     pub thresholds: PinThresholds,
+    /// `related_bias_pin`: the well pin that biases this pin (Reference Manual R-2020.09,
+    /// p213).
+    pub related_bias_pin: Option<Spanned<String>>,
+    /// `power_down_function`: when the output is off because a supply is off, as written
+    /// (Reference Manual R-2020.09, p267). It names supply pins as variables.
+    pub power_down_function: Option<Spanned<String>>,
+    /// `pg_function` of a virtual supply pin, as written (Reference Manual R-2020.09, p266).
+    pub pg_function: Option<Spanned<String>>,
+    /// `switch_function`, as written (Reference Manual R-2020.09, p279).
+    pub switch_function: Option<Spanned<String>>,
+    /// `isolation_cell_enable_pin` (Reference Manual R-2020.09, p259).
+    pub isolation_cell_enable_pin: Option<bool>,
+    /// `isolation_cell_data_pin` (Reference Manual R-2020.09, p259).
+    pub isolation_cell_data_pin: Option<bool>,
+    /// `isolation_enable_condition`, as written (Reference Manual R-2020.09, p260).
+    pub isolation_enable_condition: Option<Spanned<String>>,
+    /// `level_shifter_enable_pin` (Reference Manual R-2020.09, p260).
+    pub level_shifter_enable_pin: Option<bool>,
+    /// `level_shifter_data_pin` (Reference Manual R-2020.09, p260).
+    pub level_shifter_data_pin: Option<bool>,
+    /// `input_voltage_range (low, high)` of the pin (User Guide Volume 1, R-2020.09, p410), in
+    /// the voltage unit of the file.
+    pub input_voltage_range: Option<(Num, Num)>,
+    /// `output_voltage_range (low, high)` of the pin (User Guide Volume 1, R-2020.09, p410).
+    pub output_voltage_range: Option<(Num, Num)>,
+    /// `input_signal_level`: the name of a supply of the library (Reference Manual R-2020.09,
+    /// p252).
+    pub input_signal_level: Option<Spanned<String>>,
+    /// `output_signal_level`: the name of a supply of the library (Reference Manual R-2020.09,
+    /// p266).
+    pub output_signal_level: Option<Spanned<String>>,
+    /// `always_on` of the pin (Reference Manual R-2020.09, p230).
+    pub always_on: Option<bool>,
+    /// `retention_pin (pin_class, disable_value)`: the class (`restore`, `save` or
+    /// `save_restore`) and the value of the pin in normal mode, as written (Reference Manual
+    /// R-2020.09, p282).
+    pub retention_pin: Option<(Spanned<String>, Spanned<String>)>,
+    /// `save_action`, as written (`L`, `H`, `R` or `F`; Reference Manual R-2020.09, p273).
+    pub save_action: Option<Spanned<String>>,
+    /// `restore_action`, as written (Reference Manual R-2020.09, p270).
+    pub restore_action: Option<Spanned<String>>,
+    /// `std_cell_main_rail` (Reference Manual R-2020.09, p278).
+    pub std_cell_main_rail: Option<bool>,
+    /// `antenna_diode_type` of the pin, as written (Reference Manual R-2020.09, p231).
+    pub antenna_diode_type: Option<Spanned<String>>,
+    /// `power_gating_pin (class, default_level)`, as written (Reference Manual R-2020.09,
+    /// p281).
+    pub power_gating_pin: Option<(Spanned<String>, Spanned<String>)>,
+    /// `permit_power_down` (Reference Manual R-2020.09, p209).
+    pub permit_power_down: Option<bool>,
+    /// `alive_during_power_up` (Reference Manual R-2020.09, p230).
+    pub alive_during_power_up: Option<bool>,
+    /// `alive_during_partial_power_down` (Reference Manual R-2020.09, p229).
+    pub alive_during_partial_power_down: Option<bool>,
     /// The timing groups.
     pub timing: Vec<Timing>,
     /// The `internal_power` groups, in file order.

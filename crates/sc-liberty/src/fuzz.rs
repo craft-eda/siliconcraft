@@ -283,6 +283,119 @@ library (pads) {
   cell (FILL) { area : 10; pad_cell : true; is_filler_cell : true; }
 }
 "#,
+    r#"
+library (lowpower) {
+  delay_model : table_lookup;
+  default_operating_conditions : worst;
+  operating_conditions (worst) {
+    calc_mode : worst;
+    process : 1.5;
+    process_label : "ss";
+    temperature : 70;
+    voltage : 4.75;
+    tree_type : worst_case_tree;
+  }
+  power_supply () {
+    default_power_rail : VDD0;
+    power_rail (VDD1, 5.0);
+    power_rail (VDD2, 3.3);
+  }
+  voltage_state_range_list (VDD) {
+    voltage_state_range (normal, 0.81, 0.9, 0.99);
+    voltage_state_range (under_drive, 0.665, 0.77);
+    voltage_state_range (on, 0.7);
+  }
+  pg_current_template (my_template) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    variable_3 : total_output_net_capacitance;
+    variable_4 : time;
+    index_1 ("100.0000, 200.0000");
+    index_2 ("0.0, 0.0");
+    index_3 ("0.0, 0.0");
+    index_4 ("0.0, 0.0");
+  }
+  cell (ret) {
+    retention_cell : my_style;
+    is_macro_cell : true;
+    is_decap_cell : false;
+    is_tap_cell : true;
+    power_cell_type : macro;
+    power_gating_cell : "gate";
+    antenna_diode_type : power_and_ground;
+    input_voltage_range (1.0, 2.0);
+    output_voltage_range ("1.0, 2.5");
+    pg_pin (VDD) {
+      pg_type : primary_power;
+      voltage_name : VDD;
+      std_cell_main_rail : true;
+      related_bias_pin : VPB;
+      permit_power_down : true;
+      direction : input;
+    }
+    pg_pin (VVDD) {
+      pg_type : internal_power;
+      direction : output;
+      switch_function : "CTL";
+      pg_function : "VDD * !CTL";
+    }
+    dc_current (ivt1) {
+      related_switch_pin : CTL;
+      related_pg_pin : VDD;
+      related_internal_pg_pin : VVDD;
+      index_1 ("0.1, 0.2");
+      index_2 ("0.3, 0.4");
+      values ("1, 2, 3, 4");
+    }
+    retention_condition () {
+      power_down_function : "!VDD+VSS";
+      required_condition : "!CK * !RET";
+    }
+    ff ("IQ", "IQN") {
+      clocked_on : "CK";
+      next_state : "D";
+      power_down_function : "!VDD";
+    }
+    pin (SAVE) {
+      direction : input;
+      retention_pin (save, 1);
+      save_action : R;
+      restore_action : F;
+      always_on : true;
+      power_gating_pin ("power_pin_1", 0);
+    }
+    pin (Q) {
+      direction : output;
+      function : "IQ";
+      input_signal_level : VDD;
+      output_signal_level : VDD1;
+      isolation_cell_enable_pin : true;
+      isolation_cell_data_pin : false;
+      isolation_enable_condition : "en";
+      level_shifter_enable_pin : false;
+      level_shifter_data_pin : true;
+      input_voltage_range (0.5, 1.0);
+      output_voltage_range (0.5, 1.2);
+      std_cell_main_rail : false;
+      antenna_diode_type : ground;
+      permit_power_down : false;
+      alive_during_power_up : true;
+      alive_during_partial_power_down : false;
+      related_bias_pin : VNB;
+      power_down_function : "!VDD + VSS";
+      pg_function : "VDD";
+      switch_function : "CTL";
+    }
+    bus (B) {
+      bus_type : t;
+      direction : output;
+      related_power_pin : VDD;
+      related_ground_pin : VSS;
+      isolation_enable_condition : "en";
+    }
+  }
+}
+"#,
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.
