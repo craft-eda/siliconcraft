@@ -239,7 +239,7 @@ command = "synth.check"
             golden,
             design,
             (libs, &lib),
-            LowerOpts::for_flow(datapath, gating, &lib),
+            LowerOpts::for_golden(datapath, gating, &lib),
             subject,
             (&limits, UNIT_COST, hold.as_ref()),
             &ctx.env.job,

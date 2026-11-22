@@ -591,7 +591,10 @@ command = "place.split_ties"
                 return Err(Diagnostic::from(e));
             }
         };
-        drop(t.commit("place.split_ties"));
+        let change = t.commit("place.split_ties");
+        for note in change.notes {
+            ctx.env.emit(note);
+        }
         out.ties_added = added;
         out.ties_removed = plan.dead_insts.len() as u64;
         out.pins_moved = plan

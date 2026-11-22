@@ -582,6 +582,9 @@ fn check(
                 deleted.insert(*inst);
             }
             Op::DeleteNets { nets: n } => nets.extend(n.iter().copied()),
+            // A region that names a removed net ends with it (note `DB0016`): its mark, not
+            // the netlist, changes.
+            Op::DissolveDpRegion { .. } => {}
             other => {
                 let text = format!("{other:?}");
                 let name = text.split([' ', '(', '{']).next().unwrap_or("").to_owned();
@@ -589,7 +592,7 @@ fn check(
                     "a",
                     format!(
                         "operation `{name}` is not allowed in a buffer removal (allowed: \
-                         Connect, DeleteInst, DeleteNets)"
+                         Connect, DeleteInst, DeleteNets, DissolveDpRegion)"
                     ),
                 ));
             }

@@ -150,6 +150,10 @@ pub(super) fn remove_trees(
     };
     let delta = HierDelta::of(&snap.design, txn.design(), txn.ops());
     let change = txn.commit("remove buffers");
+    // A mark that went with a removed net is told, not lost.
+    for note in change.notes {
+        ctx.env.emit(note);
+    }
     out.trees = p.trees.len() as u64;
     out.buffers = r.buffers as u64;
     out.moved = r.moved as u64;

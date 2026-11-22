@@ -16,7 +16,7 @@ use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::LiveProgress;
-use sc_synth::codes::{SYN0005, SYN0414, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0414, SYN0506, SYN0507, SYN0546};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
     CostKind, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
@@ -742,6 +742,51 @@ command = "synth.map"
         };
         // The literal table, for the hints of `synth.check` and later readers.
         let commit = ctx.env.live.phase("commit");
+        // The boundary nets of the arithmetic regions by role. A role literal is a demand of
+        // the cover, so its net exists; a constant has none and the port holds its value.
+        for (bm, r, ports) in bit.arith_regions() {
+            if r.raw() >= t.design().dp_regions.len() || !t.design().dp_regions.is_alive(r) {
+                continue;
+            }
+            let Some(nets) = s.lit_nets.module(bm) else {
+                continue;
+            };
+            // The net of a role is the net of its literal, or the net of the complement when the
+            // cover made the signal in the other polarity (the port says so). A constant has no
+            // net: the port holds its value. Any other signal must have a net.
+            let mut v = Vec::with_capacity(ports.len());
+            for &(role, l) in ports {
+                if l.node().raw() == 0 {
+                    v.push((role, None, l.is_compl()));
+                    continue;
+                }
+                let found = nets
+                    .net(l)
+                    .map(|n| (n, false))
+                    .or_else(|| nets.net(l.not()).map(|n| (n, true)));
+                // A node whose function is constant has no net: the port holds its value.
+                if found.is_none()
+                    && let Some(&value) = s.constants.get(&(bm.raw(), l.raw()))
+                {
+                    v.push((role, None, value));
+                    continue;
+                }
+                let Some((n, inverted)) = found else {
+                    drop(t);
+                    return Err(Diagnostic::new(
+                        SYN0546,
+                        format!(
+                            "the signal of the role {role:?} of the arithmetic region {r} has no net in the netlist"
+                        ),
+                    ));
+                };
+                v.push((role, Some(n), inverted));
+            }
+            if let Err(e) = t.set_dp_ports(r, v) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+        }
         if let Err(e) = t.set_extension(Arc::new(StoredLitNets::new(&s.lit_nets))) {
             drop(t);
             return Err(Diagnostic::from(e));

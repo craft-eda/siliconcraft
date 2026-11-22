@@ -426,9 +426,26 @@ command = "synth.remove_unread"
             return Ok(out);
         }
         let mut t = ctx.db.begin();
-        if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
+        let mut ir = subject.ir;
+        for n in super::marks::prune_notes(&mut ir) {
+            ctx.env.emit(n);
+        }
+        let bit = Arc::new(ir);
+        if let Err(e) = t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>) {
             drop(t);
             return Err(Diagnostic::from(e));
+        }
+        // A region that lost a boundary signal ends here, with its note.
+        match super::marks::dissolve_lost(&mut t, &bit) {
+            Ok(notes) => {
+                for n in notes {
+                    ctx.env.emit(n);
+                }
+            }
+            Err(e) => {
+                drop(t);
+                return Err(e);
+            }
         }
         // The relations the pass applied, appended as one more run of the record.
         if !rows.is_empty() {

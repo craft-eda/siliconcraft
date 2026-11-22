@@ -1630,3 +1630,296 @@ fn the_area_remap_leaves_cells_with_two_outputs() {
     scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
     assert_eq!(insts(&c), before);
 }
+
+// ---- the arithmetic mark ----------------------------------------------------------------------
+
+/// `o = (a & b) & c`, the gates in the region 0 of the design, and the signal `t = a & b` as the
+/// role `Sum(0)` of an adder record when `marked`. Without the role a 3-input AND absorbs `t`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c are inputs, t and o gates, m the module"
+)]
+fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
+    let reg = registry();
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let r0 = sc_core::id::DpRegionId::new(0);
+    let t = ir.and(m, a, b, Some(r0)).unwrap();
+    let o = ir.and(m, t, c, Some(r0)).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    if marked {
+        ir.set_arith_ports(
+            m,
+            r0,
+            vec![(sc_db::Role::A(0), a), (sc_db::Role::Sum(0), t)],
+        );
+    }
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    let mut tx = c.db.begin();
+    tx.set_libs(sky130().clone()).unwrap();
+    let rec = sc_db::ArithRecord {
+        kind: sc_db::ArithKind::Add,
+        width: 1,
+        parent: None,
+    };
+    tx.add_dp_region_with("add", rec);
+    tx.set_extension(Arc::new(ir)).unwrap();
+    let _ = tx.commit("setup");
+    (c, t)
+}
+
+#[test]
+fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
+    let reg = registry();
+    let (mut c, t) = chain_in_region(true);
+    call(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let table = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let net_t = table.modules[0].net(t).expect("the role signal has a net");
+    let r0 = sc_core::id::DpRegionId::new(0);
+    let ports = snap.design.dp_regions.ports(r0);
+    let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
+    assert_eq!(roles, vec![sc_db::Role::A(0), sc_db::Role::Sum(0)]);
+    assert_eq!(ports[1].1, Some(net_t));
+    assert!(snap.design.nets.is_alive(net_t));
+    // The cells of the region carry its tag.
+    let tagged = (0..snap.design.insts.len())
+        .filter(|&i| snap.design.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(r0))
+        .count();
+    assert!(tagged >= 2, "{tagged}");
+    // The comparison with the Bit IR passed, so the netlist is the circuit.
+    // Without the role the same circuit maps to fewer cells: nothing forces `t`.
+    let (mut plain, t2) = chain_in_region(false);
+    call(&reg, &mut plain).unwrap();
+    let snap2 = plain.db.snapshot();
+    let table2 = snap2
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let cells = |s: &sc_db::Design| {
+        (0..s.insts.len())
+            .filter(|&i| s.insts.is_alive(sc_core::id::InstId::new(i)))
+            .count()
+    };
+    assert!(
+        table2.modules[0].net(t2).is_none() || cells(&snap2.design) < cells(&snap.design),
+        "the role costs a cell or the plain map kept the net anyway"
+    );
+}
+
+/// A 16-bit `a + b` and `a - b` (or only the ones in `kinds`), lowered with or without the marks
+/// and mapped by the command.
+fn mapped_adders(kinds: &[(&'static str, sc_word::OpKind)], marks: bool) -> Ctx {
+    let mut c = lowered_adders(kinds, marks, |_| {});
+    call(&registry(), &mut c).unwrap();
+    c
+}
+
+/// The same, lowered and stored but not mapped yet; `tweak` edits the Bit IR first.
+#[allow(clippy::many_single_char_names, clippy::similar_names)]
+fn lowered_adders(
+    kinds: &[(&'static str, sc_word::OpKind)],
+    marks: bool,
+    tweak: impl FnOnce(&mut sc_bit::BitIr),
+) -> Ctx {
+    use sc_word::{OpSpec, ValueId, WordIr};
+    let mut w = WordIr::new();
+    let m = w.add_module("top").unwrap();
+    let val = |w: &WordIr, op: sc_word::OpId| ValueId::new(w.op_results(op).start);
+    let input = |w: &mut WordIr, name: &str| {
+        let op = w
+            .add_op(m, OpSpec::Input { name, width: 16 }, None, None)
+            .unwrap();
+        val(w, op)
+    };
+    let a = input(&mut w, "a");
+    let b = input(&mut w, "b");
+    let mut outs = Vec::new();
+    for &(name, kind) in kinds {
+        let op = w
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push((name, val(&w, op)));
+    }
+    for (name, v) in outs {
+        w.add_op(m, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    let lib = sc_synth::MatchLib::new(sky130(), &sc_synth::DontUse::none()).unwrap();
+    let opts = sc_synth::LowerOpts {
+        arith_regions: marks.then_some(0),
+        ..sc_synth::LowerOpts::default()
+    };
+    let mut lowered = sc_synth::lower(&w, sky130(), &lib, &opts).unwrap();
+    assert_eq!(lowered.regions.len(), if marks { kinds.len() } else { 0 });
+    tweak(&mut lowered.bit);
+    let reg = registry();
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    t.set_libs(sky130().clone()).unwrap();
+    for (name, rec) in &lowered.regions {
+        t.add_dp_region_with(name, *rec);
+    }
+    t.set_extension(Arc::new(lowered.bit)).unwrap();
+    let _ = t.commit("setup");
+    c
+}
+
+#[test]
+fn a_role_with_no_net_is_syn0544() {
+    // A role on a gate that nothing reads and that is removed: the cover makes no net for it.
+    let mut c = lowered_adders(&[("s", sc_word::OpKind::Add)], true, |ir| {
+        let m = ir.modules()[0];
+        let ins: Vec<_> = ir
+            .nodes_of(m)
+            .into_iter()
+            .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::Input))
+            .map(|n| sc_bit::Lit::new(n, false))
+            .collect();
+        let g = ir.and(m, ins[0], ins[1], None).unwrap();
+        let mut ports = ir.arith_ports(m, sc_core::id::DpRegionId::new(0)).to_vec();
+        ports.push((sc_db::Role::Cout, g));
+        ir.set_arith_ports(m, sc_core::id::DpRegionId::new(0), ports);
+        ir.kill_node(g.node()).unwrap();
+    });
+    let e = call(&registry(), &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0546", "{}", e.message);
+    assert!(
+        e.message.contains("Cout") && e.message.contains("has no net in the netlist"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_subtract_alone_gets_no_inverter_for_its_marks() {
+    // `a - b` is `a + !b + 1`. The operands are primary inputs: a role on `b` must demand the
+    // input as it is (the port says it is complemented), not an inverter of it.
+    let kinds = [("d", sc_word::OpKind::Sub)];
+    let count = |c: &Ctx| {
+        let d = c.db.snapshot().design;
+        let libs = sky130();
+        (0..d.insts.len())
+            .filter(|&i| d.insts.is_alive(sc_core::id::InstId::new(i)))
+            .filter(|&i| match *d.insts.master.get(i) {
+                sc_db::MasterRef::LibCell(l) => libs.master(l).name.contains("inv"),
+                sc_db::MasterRef::Module(_) => false,
+            })
+            .count()
+    };
+    let hist = |c: &Ctx| {
+        let d = c.db.snapshot().design;
+        let libs = sky130();
+        let mut h = std::collections::BTreeMap::new();
+        for i in 0..d.insts.len() {
+            if d.insts.is_alive(sc_core::id::InstId::new(i))
+                && let sc_db::MasterRef::LibCell(l) = *d.insts.master.get(i)
+            {
+                *h.entry(libs.master(l).name.clone()).or_insert(0u32) += 1;
+            }
+        }
+        h
+    };
+    let (cw, cwo) = (mapped_adders(&kinds, true), mapped_adders(&kinds, false));
+    let (with, without) = (count(&cw), count(&cwo));
+    assert!(
+        with <= without + 1,
+        "the marks cost {} inverters\n{:?}\n{:?}",
+        with.saturating_sub(without),
+        hist(&cw),
+        hist(&cwo)
+    );
+}
+
+/// A role on a node whose function is constant (not by structure: `(a & b) & (a & !b)`) has no
+/// net after the mapping, because the cover drives it from the constant. The port holds the
+/// value; this was `SYN0546` on a region of `cvfpu.full` (the sum bit of a counter tree).
+#[test]
+fn a_role_on_a_node_that_is_constant_by_function_gets_a_constant_port() {
+    let mut c = lowered_adders(&[("s", sc_word::OpKind::Add)], true, |ir| {
+        let m = ir.modules()[0];
+        let ins: Vec<_> = ir
+            .nodes_of(m)
+            .into_iter()
+            .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::Input))
+            .map(|n| sc_bit::Lit::new(n, false))
+            .collect();
+        let p = ir.and(m, ins[0], ins[1], None).unwrap();
+        let q = ir.and(m, ins[0], ins[1].not(), None).unwrap();
+        let zero = ir.and(m, p, q, None).unwrap();
+        assert_ne!(zero, sc_bit::Lit::FALSE, "constant by function only");
+        let r0 = sc_core::id::DpRegionId::new(0);
+        let mut ports = ir.arith_ports(m, r0).to_vec();
+        ports.push((sc_db::Role::Cout, zero));
+        ir.set_arith_ports(m, r0, ports);
+    });
+    call(&registry(), &mut c).unwrap();
+    let d = c.db.snapshot().design;
+    let ports = d.dp_regions.ports(sc_core::id::DpRegionId::new(0));
+    let cout = ports
+        .iter()
+        .find(|p| p.0 == sc_db::Role::Cout)
+        .expect("the carry-out is a port");
+    assert_eq!((cout.1, cout.2), (None, false), "the constant 0");
+}
+
+#[test]
+fn map_emits_dp_ports_for_every_live_adder_region() {
+    use sc_word::OpKind;
+    let c = mapped_adders(&[("s", OpKind::Add), ("d", OpKind::Sub)], true);
+    let d = c.db.snapshot().design;
+    for k in 0..2 {
+        let r = sc_core::id::DpRegionId::new(k);
+        assert!(d.dp_regions.is_alive(r));
+        let ports = d.dp_regions.ports(r);
+        // 16 bits of each operand and of the sum; the carry-in is a constant and has no net.
+        let count = |f: fn(&sc_db::Role) -> bool| ports.iter().filter(|p| f(&p.0)).count();
+        assert_eq!(count(|x| matches!(x, sc_db::Role::A(_))), 16);
+        assert_eq!(count(|x| matches!(x, sc_db::Role::B(_))), 16);
+        assert_eq!(count(|x| matches!(x, sc_db::Role::Sum(_))), 16);
+        assert!(ports.iter().all(|p| p.1.is_none_or(|n| d.nets.is_alive(n))));
+    }
+    // The carry-in is a constant: the port holds its value, 0 for the sum and 1 for the
+    // difference (`a + !b + 1`).
+    let cin = |k: u32| {
+        let ports = d.dp_regions.ports(sc_core::id::DpRegionId::new(k));
+        let p = ports.iter().find(|p| p.0 == sc_db::Role::Cin).copied();
+        p.expect("the carry-in is a port")
+    };
+    assert_eq!((cin(0).1, cin(0).2), (None, false));
+    assert_eq!((cin(1).1, cin(1).2), (None, true));
+    // The operand `a` of the sum is read as it is: its port is not complemented.
+    let add = d.dp_regions.ports(sc_core::id::DpRegionId::new(0));
+    assert!(
+        add.iter()
+            .filter(|p| matches!(p.0, sc_db::Role::A(_)))
+            .all(|p| !p.2),
+        "an operand that the adder reads as it is has a plain port"
+    );
+}

@@ -528,3 +528,87 @@ fn a_loop_in_a_module_through_a_cell_with_no_timing_data_comes_with_the_note_of_
 const NOTE_0: &str = "the library cell #0 of a fixed cell has outputs that read every input \
 in the loop checks: the library set has no data for the cell (fixed cells of it in the modules \
 of the tree: 1)";
+
+/// A leaf with the adder-like gates `g = a & b`, `y = g ^ a` in a region with a record and the
+/// roles `A(0)`, `B(0)` and `Sum(0)`, and a top with two instances of it.
+#[allow(clippy::many_single_char_names)]
+fn marked_leaf_pair() -> Ctx {
+    use sc_db::{ArithKind, ArithRecord, Role};
+    let mut c = ctx(None, &["top"], true, true);
+    let mut t = c.db.begin();
+    let rec = ArithRecord {
+        kind: ArithKind::Add,
+        width: 1,
+        parent: None,
+    };
+    // The region 0 of `ctx` is plain: the adder is the region 1.
+    let r1 = t.add_dp_region_with("leaf.add0", rec);
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let b = ir.add_input(leaf, "b", 0).unwrap();
+    let g = ir.and(leaf, a, b, Some(r1)).unwrap();
+    let y = ir.xor(leaf, g, a, Some(r1)).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    ir.set_arith_ports(
+        leaf,
+        r1,
+        vec![(Role::A(0), a), (Role::B(0), b), (Role::Sum(0), y)],
+    );
+    let top = ir.add_module("top");
+    let ta = ir.add_input(top, "a", 0).unwrap();
+    let tb = ir.add_input(top, "b", 0).unwrap();
+    let (_, o1) = ir.inst(top, leaf, "u1", &[ta, tb]).unwrap();
+    let (_, o2) = ir.inst(top, leaf, "u2", &[ta, tb.not()]).unwrap();
+    ir.add_output(top, "y", 0, o1[0]).unwrap();
+    ir.add_output(top, "z", 0, o2[0]).unwrap();
+    t.set_extension(Arc::new(ir)).unwrap();
+    let _ = t.commit("bit");
+    c
+}
+
+#[test]
+fn inline_maps_adder_roles_into_the_flat_module() {
+    use sc_db::Role;
+    let mut c = marked_leaf_pair();
+    inline(&mut c).unwrap();
+    let bit = bit_of(&c);
+    let m = bit.modules()[0];
+    let regions: Vec<_> = bit.arith_regions().collect();
+    // One region for each occurrence of the leaf, each with its record in the design.
+    assert_eq!(regions.len(), 2);
+    let d = c.db.snapshot().design;
+    let mut seen = std::collections::BTreeSet::new();
+    for (rm, r, ports) in regions {
+        assert_eq!(rm, m);
+        assert!(seen.insert(r));
+        assert!(d.dp_regions.is_alive(r));
+        let rec = d.dp_regions.record(r).expect("the copy has the record");
+        assert_eq!(rec.width, 1);
+        let sum = ports.iter().find(|p| p.0 == Role::Sum(0)).unwrap().1;
+        // The sum of each copy is a gate tagged with the copy.
+        assert_eq!(bit.node_dp_region(sum.node()), Some(r));
+        let a = ports.iter().find(|p| p.0 == Role::A(0)).unwrap().1;
+        assert!(bit.is_alive(a.node()));
+    }
+}
+
+#[test]
+fn remove_unread_keeps_adder_roles() {
+    use sc_db::Role;
+    let mut c = marked_leaf_pair();
+    inline(&mut c).unwrap();
+    let n_before = bit_of(&c).arith_regions().count();
+    registry()
+        .command("synth.remove_unread")
+        .unwrap()
+        .run_json(&mut c, json!({}))
+        .unwrap();
+    let after = bit_of(&c);
+    // Both outputs are read, so no role is lost and no region is dissolved.
+    assert_eq!(after.arith_regions().count(), n_before);
+    for (_, _, ports) in after.arith_regions() {
+        assert!(ports.iter().any(|p| p.0 == Role::Sum(0)));
+        assert!(ports.iter().all(|(_, l)| after.is_alive(l.node())));
+    }
+}

@@ -552,3 +552,62 @@ fn a_negative_ripple_is_an_error() {
         assert_eq!(e.code().as_str(), "OPT0070", "{mode}");
     }
 }
+
+/// A mark that goes with a removed net is told: `opt.remove_buffers` takes out a buffer whose
+/// output net is a boundary net of an arithmetic region, the region is dissolved in the same
+/// commit and the note `DB0016` reaches the command's diagnostics.
+#[test]
+fn removing_a_buffer_on_a_role_net_dissolves_the_region_with_a_note() {
+    use sc_db::{ArithKind, ArithRecord, Role};
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let names: Vec<String> = out["hold"]["inserted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!names.is_empty(), "{out}");
+    let snap = c.db.snapshot();
+    let buf = inst(&snap.design, &names[0]).unwrap();
+    // Every net of the buffer is a role of one adder region: the one it drives goes with it.
+    let nets: Vec<_> = snap
+        .design
+        .pins_of(buf)
+        .into_iter()
+        .filter_map(|p| *snap.design.pins.net.get(p.raw()))
+        .collect();
+    let region = {
+        let mut t = c.db.begin();
+        for nm in &names {
+            t.set_inst_origin(inst(&snap.design, nm).unwrap(), InstOrigin::Repair)
+                .unwrap();
+        }
+        let r = t.add_dp_region_with(
+            "add",
+            ArithRecord {
+                kind: ArithKind::Add,
+                width: 1,
+                parent: None,
+            },
+        );
+        let roles = nets
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (Role::Sum(i as u32), Some(*n), false))
+            .collect();
+        t.set_dp_ports(r, roles).unwrap();
+        let _ = t.commit("mark");
+        r
+    };
+    let _ = emitted(&mut c);
+    call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    let d = c.db.snapshot().design;
+    assert!(!d.dp_regions.is_alive(region), "the region is dissolved");
+    let notes = emitted(&mut c);
+    assert!(
+        notes.iter().any(|n| n.code().as_str() == "DB0016"),
+        "{notes:?}"
+    );
+}

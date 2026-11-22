@@ -362,6 +362,30 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "lower.fused_trees"
+stage = "synth"
+label = "lower: addend trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.tree_addends_max"
+stage = "synth"
+label = "lower: addends of the largest tree"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.tree_width_max"
+stage = "synth"
+label = "lower: width of the largest tree"
+unit = "bit"
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.modules"
 stage = "synth"
 label = "sweep: modules"

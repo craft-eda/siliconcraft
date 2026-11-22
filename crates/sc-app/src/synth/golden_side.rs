@@ -47,7 +47,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<Arc<Gold
     let flat = HierKnobs::from_values(&ctx.env.knobs)?.mode == "flat";
     // The lowering of `synth.lower`, so the hold facts and the relations are asked of the same circuit.
     let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
-    let lower = LowerOpts::for_flow(datapath, gating, &lib);
+    let lower = LowerOpts::for_golden(datapath, gating, &lib);
     let g = golden_bit(golden, design, (libs, &lib), &lower, flat, None).map_err(first)?;
     Ok(Arc::new(GoldBase::new(
         g.bit,

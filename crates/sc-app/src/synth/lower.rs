@@ -58,9 +58,30 @@ pub struct Lowering {
     pub instances: u32,
     /// The number of tri-state port bits.
     pub tri_ports: u32,
+    /// The number of addend trees: sums of several operands, products, shifts and extensions
+    /// that one counter tree and one final adder compute (with `datapath.arith_marks` on).
+    pub fused_trees: u32,
+    /// The number of addends of the largest addend tree.
+    pub tree_addends_max: u32,
+    /// The width in bits of the largest addend tree (the most addends, then the widest).
+    pub tree_width_max: u32,
 }
 
 struct LowerCmd;
+
+/// The addend trees of the lowering: how many, and the most addends of one with its width.
+fn trees(out: &mut Lowering, lowered: &sc_synth::Lowered) {
+    let mut best = (0usize, 0u32);
+    for (k, a) in lowered.region_addends.iter().enumerate() {
+        if a.is_empty() {
+            continue;
+        }
+        out.fused_trees += 1;
+        best = best.max((a.len(), lowered.regions[k].1.width));
+    }
+    out.tree_addends_max = u32::try_from(best.0).unwrap_or(u32::MAX);
+    out.tree_width_max = best.1;
+}
 
 /// The counts of a Bit IR.
 fn counts(bit: &BitIr) -> Lowering {
@@ -74,6 +95,9 @@ fn counts(bit: &BitIr) -> Lowering {
         cells: 0,
         instances: 0,
         tri_ports: 0,
+        fused_trees: 0,
+        tree_addends_max: 0,
+        tree_width_max: 0,
     };
     let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     for m in bit.modules() {
@@ -122,6 +146,7 @@ fn propagate_constants(
     ctx: &mut Ctx,
     bit: &mut BitIr,
     design: &sc_db::Design,
+    regions: &sc_db::DpRegionTable,
     word: &WordIr,
     opts: Option<&CheckOpts>,
 ) -> Result<Tops, Diagnostic> {
@@ -130,7 +155,7 @@ fn propagate_constants(
     let before = bit.clone();
     let tied = propagate_port_constants(bit, &tops, &kept)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
-    let report = sc_bit::verify_with(bit, &design.dp_regions, design.libs.as_deref());
+    let report = sc_bit::verify_with(bit, regions, design.libs.as_deref());
     refuse(ctx, report.diags, SYN0001, "result")?;
     tied.verify_premises(bit, &tops, &kept)
         .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
@@ -166,8 +191,33 @@ fn propagate_constants(
 }
 
 /// Commits the Bit IR and the record of the applied boundaries in one transaction.
-fn commit(ctx: &mut Ctx, bit: BitIr, tops: Tops) -> Result<(), Diagnostic> {
+fn commit(
+    ctx: &mut Ctx,
+    bit: BitIr,
+    tops: Tops,
+    base: u32,
+    regions: &[(String, sc_db::ArithRecord)],
+    addends: &[Vec<sc_db::Addend>],
+) -> Result<(), Diagnostic> {
     let mut t = ctx.db.begin();
+    // The regions of the adders come first: the tags of the Bit IR name them. The first one
+    // takes the ID the lowering was given.
+    for (i, (name, rec)) in regions.iter().enumerate() {
+        let id = t.add_dp_region_with(name, *rec);
+        if let Some(a) = addends.get(i).filter(|a| !a.is_empty())
+            && let Err(e) = t.set_dp_addends(id, a.clone())
+        {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        if id.raw() != base + u32::try_from(i).unwrap_or(u32::MAX) {
+            drop(t);
+            return Err(Diagnostic::new(
+                SYN0001,
+                "the arithmetic regions of the lowering do not follow the regions of the design",
+            ));
+        }
+    }
     if let Err(e) = t
         .set_extension(Arc::new(bit))
         .and_then(|()| t.set_extension(Arc::new(tops)))
@@ -193,6 +243,9 @@ fn record(ctx: &mut Ctx, out: &Lowering) {
         ("cells", out.cells),
         ("instances", out.instances),
         ("tri_ports", out.tri_ports),
+        ("fused_trees", out.fused_trees),
+        ("tree_addends_max", out.tree_addends_max),
+        ("tree_width_max", out.tree_width_max),
     ] {
         ctx.env
             .events
@@ -265,6 +318,10 @@ command = "synth.lower"
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the steps of the command in the order of the runner: verify, lower, check, commit"
+    )]
     fn run(&self, ctx: &mut Ctx, _: LowerParams) -> Result<Lowering, Diagnostic> {
         let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
         let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
@@ -300,11 +357,17 @@ command = "synth.lower"
         // With clock gating on, every register enable stays on its flop, so the step reads it
         // as a literal; the map builds the enable of a flop that no gate takes.
         let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
+        let marks = datapath.arith_marks;
+        let arith_base = design.dp_regions.len().max(ctx.db.high_water().dp_regions);
         let mut lowered = match lower_live(
             word,
             libs,
             &lib,
-            &LowerOpts::for_flow(datapath, gating, &lib),
+            &LowerOpts {
+                // The regions of the adders go after the regions the design has.
+                arith_regions: marks.then_some(arith_base),
+                ..LowerOpts::for_flow(datapath, gating, &lib)
+            },
             &|d, n| ctx.env.live.progress(d, n),
             &ctx.env.live,
         ) {
@@ -312,9 +375,12 @@ command = "synth.lower"
             Err(diags) => return Err(fail(ctx, diags, "lowering")),
         };
         drop(lowering);
+        let regions = design
+            .dp_regions
+            .extended_to(arith_base + u32::try_from(lowered.regions.len()).unwrap_or(0));
         ctx.env.job.check()?;
         let result = ctx.env.live.phase("verify_result");
-        let report = sc_bit::verify_with(&lowered.bit, &design.dp_regions, design.libs.as_deref());
+        let report = sc_bit::verify_with(&lowered.bit, &regions, design.libs.as_deref());
         refuse(ctx, report.diags, SYN0001, "result")?;
         drop(result);
         if gating {
@@ -322,7 +388,8 @@ command = "synth.lower"
                 ctx.env.emit(d);
             }
         }
-        let out = counts(&lowered.bit);
+        let mut out = counts(&lowered.bit);
+        trees(&mut out, &lowered);
         let ops: u64 = word
             .modules()
             .into_iter()
@@ -349,14 +416,27 @@ command = "synth.lower"
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(1)).next_u64(),
         });
-        let tops_rec =
-            propagate_constants(ctx, &mut lowered.bit, design, word, check_opts.as_ref())?;
+        let tops_rec = propagate_constants(
+            ctx,
+            &mut lowered.bit,
+            design,
+            &regions,
+            word,
+            check_opts.as_ref(),
+        )?;
         let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {
             ctx.env.emit(d);
         }
-        commit(ctx, lowered.bit, tops_rec)?;
+        commit(
+            ctx,
+            lowered.bit,
+            tops_rec,
+            arith_base,
+            &lowered.regions,
+            &lowered.region_addends,
+        )?;
         Ok(out)
     }
 }

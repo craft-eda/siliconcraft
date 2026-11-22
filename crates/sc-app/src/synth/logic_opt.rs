@@ -344,9 +344,25 @@ command = "synth.logic_opt"
             ctx.env.emit(d);
         }
         let mut t = ctx.db.begin();
-        if let Err(e) = t.set_extension(Arc::new(work)) {
+        for n in super::marks::prune_notes(&mut work) {
+            ctx.env.emit(n);
+        }
+        let work = Arc::new(work);
+        if let Err(e) = t.set_extension(work.clone() as Arc<dyn sc_db::Extension>) {
             drop(t);
             return Err(Diagnostic::from(e));
+        }
+        // A region that lost a boundary signal ends here, with its note.
+        match super::marks::dissolve_lost(&mut t, &work) {
+            Ok(notes) => {
+                for n in notes {
+                    ctx.env.emit(n);
+                }
+            }
+            Err(e) => {
+                drop(t);
+                return Err(e);
+            }
         }
         let _ = t.commit("synth.logic_opt");
         Ok(out)

@@ -10,6 +10,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
+use sc_core::id::DpRegionId;
 use sc_kernel::Ctx;
 use sc_synth::codes::{SYN0001, SYN1001};
 use sc_synth::inline::{arc_notes, build_flat, plan_flat, single_top};
@@ -63,6 +64,7 @@ fn add_regions(
     t: &mut sc_db::Txn<'_>,
     design: &sc_db::Design,
     plan: &sc_bit::flat::FlatPlan<'_>,
+    hwm: u32,
 ) -> Result<(Option<u32>, u32), Diagnostic> {
     let mut missing: Option<u32> = None;
     let mut names = Vec::with_capacity(plan.region_count() as usize);
@@ -88,10 +90,42 @@ fn add_regions(
             ),
         ));
     }
+    // The record of an arithmetic region goes to each copy of it; the parent is the copy of the
+    // parent region in the same occurrence, when it has one.
+    let mut listed: Vec<(u32, DpRegionId)> = Vec::with_capacity(names.len());
+    plan.for_each_region(|occ, old| listed.push((occ, old)));
+    let index: std::collections::HashMap<(u32, DpRegionId), u32> = listed
+        .iter()
+        .enumerate()
+        .map(|(i, &key)| (key, u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    let base = t.design().dp_regions.len().max(hwm);
     let mut first: Option<u32> = None;
     let mut made = 0u32;
-    for name in &names {
-        let id = t.add_dp_region(name);
+    for (k, name) in names.iter().enumerate() {
+        let (occ, old) = listed[k];
+        let id = match design.dp_regions.record(old) {
+            Some(rec) => {
+                let parent = rec.parent.and_then(|p| index.get(&(occ, p)).copied());
+                // The new ids follow each other from the first one, so the parent is known.
+                let parent_id = parent.map(|i| DpRegionId::new(base + i));
+                t.add_dp_region_with(
+                    name,
+                    sc_db::ArithRecord {
+                        parent: parent_id,
+                        ..*rec
+                    },
+                )
+            }
+            None => t.add_dp_region(name),
+        };
+        // The addends go with the record to the copy; the roles name them.
+        let addends = design.dp_regions.addends(old);
+        if !addends.is_empty()
+            && let Err(e) = t.set_dp_addends(id, addends.to_vec())
+        {
+            return Err(Diagnostic::from(e));
+        }
         if *first.get_or_insert(id.raw()) + made != id.raw() {
             return Err(Diagnostic::new(
                 SYN0001,
@@ -164,6 +198,10 @@ command = "synth.inline"
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "plan, build, verify and commit in order"
+    )]
     fn run(&self, ctx: &mut Ctx, _: InlineParams) -> Result<Inlining, Diagnostic> {
         let hier = HierKnobs::from_values(&ctx.env.knobs)?;
         ctx.env.job.check()?;
@@ -200,8 +238,9 @@ command = "synth.inline"
         let plan = plan_flat(bit, top, &kept, design.libs.as_deref())?;
         drop(phase);
         let phase = ctx.env.live.phase("build");
+        let hwm = ctx.db.high_water().dp_regions;
         let mut t = ctx.db.begin();
-        let (first, made) = match add_regions(&mut t, design, &plan) {
+        let (first, made) = match add_regions(&mut t, design, &plan, hwm) {
             Ok(x) => x,
             Err(d) => {
                 drop(t);
@@ -250,9 +289,28 @@ command = "synth.inline"
                 .events
                 .metric(None, &format!("synth.inline.{name}"), v);
         }
-        if let Err(e) = t.set_extension(Arc::new(flat)) {
+        let flat = Arc::new(flat);
+        if let Err(e) = t.set_extension(flat.clone() as Arc<dyn sc_db::Extension>) {
             drop(t);
             return Err(Diagnostic::from(e));
+        }
+        // An arithmetic region of a copy whose boundary signals did not all come across has no
+        // ports: it is dissolved with its note, never kept half.
+        if let Some(first) = first {
+            for k in 0..made {
+                let r = DpRegionId::new(first + k);
+                if t.design().dp_regions.record(r).is_some()
+                    && flat.arith_ports(sc_bit::BModuleId::new(0), r).is_empty()
+                {
+                    match t.dissolve_dp_region(r) {
+                        Ok(n) => ctx.env.emit(n),
+                        Err(e) => {
+                            drop(t);
+                            return Err(Diagnostic::from(e));
+                        }
+                    }
+                }
+            }
         }
         let _ = t.commit("synth.inline");
         Ok(out)

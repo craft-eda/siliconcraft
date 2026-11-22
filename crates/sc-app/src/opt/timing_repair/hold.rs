@@ -1107,6 +1107,9 @@ fn remove_surplus(
     }
     let delta = HierDelta::of(design, txn.design(), txn.ops());
     let change = txn.commit("opt.repair_timing hold removal");
+    for note in &change.notes {
+        ctx.env.emit(note.clone());
+    }
     hs.commit = Some((snap.epoch, change.epoch, delta));
     hs.keep(hier, snap.epoch);
     *commits += 1;

@@ -420,7 +420,11 @@ fn try_once(
         drop(txn);
         return Err(e);
     }
-    let _ = txn.commit("opt.repair_design recover");
+    // The regions that name a net of the removed buffers go in this commit: the nets are deleted
+    // at the end of the recovery, and a failure in between must not leave a record that names a
+    // net with no driver. An undo of the try brings the regions back with the buffers.
+    txn.dissolve_regions_on_nets(&plan.nets());
+    let notes = txn.commit("opt.repair_design recover").notes;
     st.commits += 1;
     drop(edit);
     let after = ctx.db.snapshot();
@@ -438,6 +442,10 @@ fn try_once(
         .map(|c| c.inst)
         .collect();
     if bad.iter().all(|i| !removed.contains(i)) {
+        // The try is kept: the marks that went with it are told.
+        for note in notes {
+            ctx.env.emit(note);
+        }
         return Ok(Tried::Kept(took as u64, plan.nets()));
     }
     let undo = ctx.env.live.phase("undo");
@@ -546,7 +554,10 @@ pub(super) fn recover(
             drop(txn);
             return Err(e.into());
         }
-        let _ = txn.commit("opt.repair_design recover nets");
+        let change = txn.commit("opt.repair_design recover nets");
+        for note in change.notes {
+            ctx.env.emit(note);
+        }
         st.commits += 1;
     }
     Ok(out)
