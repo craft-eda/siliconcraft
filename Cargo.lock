@@ -8095,6 +8095,7 @@ dependencies = [
  "sc-text",
  "sc-tiles",
  "sc-timing",
+ "sc-upf",
  "sc-verilog",
  "sc-wave",
  "sc-word",

@@ -7,12 +7,13 @@ description: The UPF reader for IEEE Std 1801-2018.
 
 `io.read_upf` reads UPF files for a design that is already in the database. The reader is `sc-upf`; it runs the files in the Tcl sandbox of `sc-tclcore` and builds a model of the commands, with the file, the line and the scope of each. See the [design page](/design/power-intent/) for the decisions behind it.
 
-<!-- TODO(Task 7): check io.read_upf, the report it prints and the second-read refusal against the code -->
-<!-- TODO(Task 9): check io.write_upf against the code, then say that the writer writes the record in current forms and the legacy power state table as written -->
+`io.read_upf` takes `files`, a list of UPF files, and needs the library and the netlist of the design. It keeps the result as the power intent record of the design and prints the counts of the record (power domains, supply ports, nets and sets, strategies by kind, power states and switches) and the notes of the read by code. A design takes one read: a second `io.read_upf` on a design that has a record is an error (`PWI0001`), so all files go in one call. A failed read leaves the design as it was.
+
+`io.write_upf` writes the record to a file. It writes the current forms of the standard, with rooted names and the commands in the order of the files they came from, except for the legacy power state table, which it writes as `create_pst` and `add_pst_state`, and a supply state with a minimum or maximum voltage, which it writes as `add_port_state`. A design without a record is `PWI0015`, and a record that no UPF command can express is `PWI0016` with nothing written.
 
 ## Round trip
 
-<!-- TODO(Task 9): the round trip (read, write, read gives the same record) after the writer exists -->
+The file that `io.write_upf` writes reads back to the same record, and a second write gives the same text. The file and line of each command and what comes from the design and its library are not in the file; the reader makes them again.
 
 ## Files and resolution
 
@@ -40,9 +41,7 @@ The table of Tcl commands is the [Tcl coverage](/coverage/tcl/) page.
 
 ## Commands
 
-Every command of Clauses 6, 7 and 11.1 and of Annex D has a row, and every option has a row under its command. A row is supported, or an error with its code. The reader has 72 command rows: 44 supported, 4 refused as commands of earlier versions and 24 that are not read (`UPF0009`), among them `load_upf_protected`, `begin_power_model` and `end_power_model` of Annex D.
-
-<!-- TODO(coverage generator): there is no entry for UPF in the FORMATS table of xtask-stack yet, so the page coverage/upf is not generated; add it and check the link below -->
+Every command of Clauses 6, 7 and 11.1 and of Annex D has a row, and every option has a row under its command. A row is supported, ignored with a note, or an error with its code.
 
 The per-construct list is the [UPF coverage](/coverage/upf/) page, generated from the construct table.
 
@@ -58,11 +57,15 @@ The per-construct list is the [UPF coverage](/coverage/upf/) page, generated fro
 | Strategies | `set_isolation`, `set_level_shifter`, `set_repeater`, `set_retention`, `set_retention_elements`, `set_partial_on_translation` | Supported. Kept as candidates with the granularity class of each element. |
 | Mappings | `name_format`, `map_repeater_cell`, `map_retention_cell`, `use_interface_cell` | Supported. |
 | Cell definitions (Clause 7) | `define_always_on_cell`, `define_diode_clamp`, `define_isolation_cell`, `define_level_shifter_cell`, `define_power_switch_cell`, `define_retention_cell` | Supported. The cells and pins are not checked against the library. |
-| Not read | `add_parameter`, `apply_power_model`, `begin_power_model`, `bind_checker`, `create_hdl2upf_vct`, `create_power_switch`, `create_upf2hdl_vct`, `define_power_model`, `end_power_model`, `load_simstate_behavior`, `load_upf_protected`, `map_power_switch`, `save_upf`, `set_design_attributes`, `set_port_attributes`, `set_simstate_behavior`, `sim_assertion_control`, `sim_corruption_control`, `sim_replay_control`, `upf_query_object_properties`, `upf_query_object_type`, `upf_object_in_class`, `upf_query_object_pathname`, `query_upf` | Error (`UPF0009`) for the command and each of its options. |
+| Switches | `create_power_switch`, `map_power_switch` | Supported. The rules of 6.22 on the switch type and the states are checked; `-update` adds `-instances` only. |
+| Attributes | `set_design_attributes`, `set_port_attributes` | Supported. Kept with the rank of precedence of 5.7.7. |
+| Power models | `define_power_model`, `apply_power_model`, `add_parameter`; `begin_power_model`, `end_power_model` | Supported. The commands of a model are kept as text and run by `apply_power_model` in the scope of each instance. `begin_power_model` and `end_power_model` are read as `define_power_model` with a note (`UPF0038`). |
+| Queries (11.1) | `upf_query_object_properties`, `upf_query_object_type`, `upf_object_in_class`, `upf_query_object_pathname`, `query_upf` | Supported over the model built so far. The first query starts the phase in which only the commands of 11.1.1 run (`UPF0144`). |
+| Protected files | `load_upf_protected` | Deprecated; read as `load_upf` with a note (`UPF0038`). |
+| Simulation | `bind_checker`, `create_hdl2upf_vct`, `create_upf2hdl_vct`, `load_simstate_behavior`, `set_simstate_behavior`, `sim_assertion_control`, `sim_corruption_control`, `sim_replay_control` | Ignored with a note (`UPF0139`); the options are not read. |
+| Files written | `save_upf` | Ignored with a note (`UPF0140`): the reader never writes a file. |
 | Earlier versions | `set_isolation_control`, `set_retention_control`, `map_isolation_cell`, `map_level_shifter_cell` | Error (`UPF0002`). |
 | Any other command | | Error (`UPF0001`): not a command of the standard. A tool-specific command is the same case. |
-
-<!-- TODO(Task 6b): move the commands of the "Not read" row to the families above as the reader reads them; the simulation commands and the queries may be classified as ignored with a note, say which -->
 
 Other refusals: `-model`, `-models` and `-lib` on a command where they select elements are `UPF0045`; a legacy or deprecated option is read in its current form with a note (`UPF0100`), and `-update_any` is kept as written (`UPF0104`).
 
@@ -79,13 +82,17 @@ The codes have the prefix `UPF`. The [code reference](/reference/codes/) lists e
 
 | Range | Subject |
 |---|---|
-| `UPF0001` to `UPF0026` | The reader: commands, Tcl errors, limits, arguments, files, `load_upf`, scopes and names. `UPF0024` is retired. |
+| `UPF0001` to `UPF0026` | The reader: commands, Tcl errors, limits, arguments, files, `load_upf`, scopes and names. One number of the range is retired. |
 | `UPF0027` to `UPF0043` | Supply commands. |
-| `UPF0044` to `UPF0055` | Domains, logic ports and nets, `find_objects`. `UPF0048` is retired. |
+| `UPF0044` to `UPF0055` | Domains, logic ports and nets, `find_objects`. One number of the range is retired. |
 | `UPF0056` to `UPF0079` | Expressions, power states, transitions, groups and the legacy table; also `UPF0072` (`-update` in another scope), `UPF0073` (`load_upf -hide_globals`) and `UPF0074` (a power domain without elements). |
 | `UPF0100` to `UPF0118` | Strategies, mappings and cell definitions, and legacy options. |
+| `UPF0119` to `UPF0122`, `UPF0147` to `UPF0149`, `UPF0152` | Design and port attributes. |
+| `UPF0123` to `UPF0127`, `UPF0150`, `UPF0151` | Power switches and their port maps. |
+| `UPF0128` to `UPF0138`, `UPF0145`, `UPF0146` | Power models, applying them, and the maps of strategies and models. |
+| `UPF0139` to `UPF0144` | Ignored commands and the queries of 11.1. |
 
-<!-- TODO(Task 7, 8, 9): the codes of sc-power-intent (second read, name that cannot be followed, the guard) and of sc-floorplan (the grid check) and the range table, after those tasks -->
+The record of the database has its own codes, `PWI0001` to `PWI0016`: the second read (`PWI0001`), a design without a top module or without a library (`PWI0002`, `PWI0003`), a name that cannot be followed after a change of the hierarchy (`PWI0004`, `PWI0013`), a hierarchy that cannot be read as scopes (`PWI0005`, `PWI0006`, `PWI0009`) and the limits of the hierarchy and of the files (`PWI0008`, `PWI0010` to `PWI0012`), the copies of a module (`PWI0007`), the guard (`PWI0014`) and the writer (`PWI0015`, `PWI0016`). The check of the power grid and the pad rules against the record has `FLP0155` to `FLP0157`.
 
 A retired number is never used again. The Verilog reader raises `VLG0007` for a `UPF_` attribute in a netlist [@ieee1801-2018, p. 67].
 
@@ -103,6 +110,6 @@ The model that the reader builds holds, for each command that ran, the file, the
 - the cell mappings and the cell definitions of Clause 7;
 - name formats.
 
-<!-- TODO(Task 7): the power_intent record of the database: its section, its format byte, DB0106, names of hooks after uniquify and flatten, the design and port attributes from UPF and Liberty -->
+The record lives in the database as the extension `power_intent`. Its section `power_intent.record` has a format byte (`1`) and the canonical encoding of the resolved intent, and a checkpoint with another byte, trailing data, a name that is not a path or an encoding that does not give the same bytes is `DB0106`. `design.uniquify` and `design.flatten` check before they commit that every name of the record still resolves; a change that would lose one is refused (`PWI0013`). The attributes of instances, models and ports come from three places, with the rank of 5.7.7 [@ieee1801-2018, p. 69]: the design, the library cells and the UPF file, and a UPF value wins at equal rank.
 
 Values stay as written; defaults are accessors. Names are paths, never text joined with `/`.

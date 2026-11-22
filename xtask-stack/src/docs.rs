@@ -1923,6 +1923,7 @@ mod tests {
             ),
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
+            ("power_intent", "The power intent of the design"),
             ("rtl", "The RTL sources"),
             ("scan", "The scan chain record"),
             (

@@ -48,6 +48,7 @@ sc-replay = { path = "../crates/sc-replay" }
 sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
 sc-saif = { path = "../crates/sc-saif" }
+sc-upf = { path = "../crates/sc-upf" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-spef = { path = "../crates/sc-spef" }
 sc-steiner = { path = "../crates/sc-steiner" }

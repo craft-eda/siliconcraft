@@ -114,8 +114,9 @@ guide = "preparing/power-intent#power-domains-in-the-database"
 name = "Power domains and voltage areas in the data model"
 need = "Multi-voltage design data"
 reference = "odb power domains, upf"
-status = "planned"
+status = "in-progress"
 issues = [129]
+note = "Power domains are in the data model as the power intent record of the design, read from UPF; voltage areas are not"
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"
@@ -324,13 +325,13 @@ issues = [229]
 note = "`io.write_gds` writes GDS, plain or gzip; OASIS is not written"
 
 [[capability]]
-guide = "preparing/power-intent#reading-a-power-intent-file"
+guide = "preparing/power-intent#reading-power-intent"
 name = "Power intent file (UPF) reader"
 need = "Power intent input"
 reference = "upf"
-status = "in-progress"
+status = "done"
 issues = [230]
-note = "`sc-upf` runs UPF files of IEEE Std 1801-2018 in the Tcl sandbox and reads the supply, domain, state, strategy, mapping and cell definition commands, with the legacy forms of Annex D; a command that is not read, a model element, an earlier-version command and a `UPF_` attribute in a netlist are errors with their own codes; `io.write_upf` writes the record back as UPF that reads to the same record, and the power grid and the pad rules are checked against the supplies of the record"
+note = "`io.read_upf` runs UPF files of IEEE Std 1801-2018 in a Tcl sandbox, resolves their names against the netlist with its hierarchy and keeps the result as a record of the design; `io.write_upf` writes the record back as UPF that reads to the same record; the names of the record follow `design.uniquify` and `design.flatten`; a step that changes cells or nets refuses on a record with more than one power domain; the power grid and the pad rules are checked against the supplies of the record; a model element, a command of an earlier version and a `UPF_` attribute in a netlist are errors with their own codes"
 
 [[capability]]
 guide = "hierarchy/abstracts#writing-abstracts"

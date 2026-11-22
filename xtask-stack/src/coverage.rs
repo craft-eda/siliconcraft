@@ -229,6 +229,18 @@ pub const FORMATS: &[Format] = &[
         reference: "IEEE Std 1364-2005 clause 18 (value change dump files), four state format. The repository does not hold the text, so the clause numbers are from the published structure of the clause and are not checked against it, and no pages are given. Rows with the version extra are forms the clause does not show that the reader handles. The FST reader has no inventory.",
         edition: "IEEE 1364-2005 cl. 18",
     },
+    Format {
+        name: "UPF",
+        table: sc_upf::CONSTRUCTS,
+        inventory: sc_upf::INVENTORY,
+        page: "upf.md",
+        title: "UPF coverage",
+        source: "sc_upf::CONSTRUCTS",
+        versions: sc_upf::VERSIONS,
+        writes: &[],
+        reference: "IEEE Std 1801-2018. Every command of Clauses 6, 7 and 11.1 and of Annex D has a row, and every option has a row under its command. Rows cite the clause and the printed page.",
+        edition: "IEEE 1801-2018",
+    },
 ];
 
 impl Format {

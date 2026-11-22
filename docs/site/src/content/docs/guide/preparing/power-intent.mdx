@@ -1,6 +1,7 @@
 ---
 title: Power intent
 description: Power domains and voltage areas, and the file that describes them.
+requires: getting-started
 sidebar:
   order: 6
 ---
@@ -15,12 +16,170 @@ Power intent says which parts of a design run on which supply and how they switc
 Domains and voltage areas as database objects.
 </GuideSection>
 
-## Reading a power intent file
+## Reading power intent
 
-{/* TODO(Tasks 7 to 9): write this section when io.read_upf, the guard and io.write_upf exist. Cover reading a file, the report, what the guard means for a flow and the written file. */}
+<GuideSection id="reading-power-intent" written>
+Power intent comes in UPF files (IEEE Std 1801-2018). `io.read_upf` reads them for a design that is already in the database and keeps the result as the power intent record of the design. The record is what the checks, the grid and the writer use later.
 
-<GuideSection id="reading-a-power-intent-file">
-The UPF reader.
+You need three things before the read: the compiled library (`lib.load`), a netlist with its hierarchy (`io.read_verilog`) and the UPF files. UPF names objects as paths through the hierarchy, so read it before `design.uniquify` or `design.flatten`; both keep the names of the record valid when they run later. Synthesis does not read UPF: a synthesized netlist with its hierarchy and the UPF go in together.
+</GuideSection>
+
+### Read the files
+
+<GuideSection id="read-the-files" written>
+The example is the two-domain design of the test data. It has the always-on module `top` and the switched block `u_sw`, with hand-placed isolation and level shifter cells on the outputs of `u_sw`. Its UPF has two power domains. The flow reads the netlist and the UPF, then writes the intent back:
+
+```toml write title="out/power_intent.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-testdata/data/upf/two_domain/top.v"] }
+
+[[step]]
+path = "intent"
+command = "io.read_upf"
+params = { files = ["crates/sc-testdata/data/upf/two_domain/top.upf"] }
+
+[[step]]
+path = "write"
+command = "io.write_upf"
+params = { path = "out/two_domain.upf" }
+```
+
+`--to intent` stops the run after the read and `--print-output` prints the output of that step:
+
+```sh run
+target/debug/sc run out/power_intent.toml --to intent --run-dir out/power_intent_read --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ intent
+{
+  "domains": 2,
+  "supply_ports": 3,
+  "supply_nets": 4,
+  "supply_sets": 2,
+  "strategies": {
+    "isolation": 1,
+    "level_shifter": 1,
+    "repeater": 0,
+    "retention": 0
+  },
+  "power_states": 6,
+  "switches": 1,
+  "notes": {}
+}
+```
+
+The whole flow also writes the intent back:
+
+```sh run
+target/debug/sc run out/power_intent.toml --run-dir out/power_intent --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ intent
+✓ write
+{
+  "path": "out/two_domain.upf",
+  "commands": 24
+}
+```
+
+`files` takes a list. One interpreter runs the files in the order given, each from the top of the design, so a later file can refine what an earlier one made. A design takes one read: give all the files in one call. A file may load another with `load_upf`; the loaded file is found next to the file that loads it. A failed read leaves the design as it was.
+</GuideSection>
+
+### Read the output
+
+<GuideSection id="read-the-output" written>
+The output of `io.read_upf` counts what the record holds: the power domains, the supply ports, nets and sets, the power states and the switches. The strategies are counted by kind. They are candidates: the record keeps them as the file gave them and does not decide which strategy applies to which port. `notes` counts the notes of the read by code, for example the commands the reader ignored because they only control a simulator.
+
+If a count differs from what you expect, look at the UPF file first, because the counts are the commands that the files made.
+</GuideSection>
+
+### Check the grid against the intent
+
+<GuideSection id="check-the-grid-against-the-intent" written>
+With a record in the design, the supply nets of the power grid and of the pad rules must be supplies that the UPF declares. `floorplan.pdn` compares the nets of the supply rules with the supply nets and ports of the record. `floorplan.pin_rules`, `floorplan.place_pads` and `floorplan.finish_io` do the same for the nets of the pad rules. Name the nets of `floorplan.supply_nets` after the supply nets of the UPF.
+
+Run the floorplan steps (`floorplan.init`, `floorplan.supply_nets`, `floorplan.pdn_plan`) before `io.read_upf`, because they refuse afterwards on a multi-domain record. One supply rule gives all domains the same net, so it works only for a net that every domain shares, a common ground for example. If the domains differ in their power nets, `floorplan.pdn` stops with the nets that differ. The [design page](/design/power-intent/) says why the grid has no rule per domain.
+</GuideSection>
+
+### Write the intent back
+
+<GuideSection id="write-the-intent-back" written>
+`io.write_upf` writes the record as UPF to the file `path`. Use it to hand the intent to another tool. The file is in the current form of the standard. The commands follow the order of the files they came from and use full names, so the file does not depend on the scope of the source files. The legacy power state table (`create_pst`) and a supply state with a minimum or maximum voltage (`add_port_state`) are written in their legacy forms, because no current form holds them.
+
+The written file reads back to the same record. This flow shows it: it reads the file written above and prints the same counts as the first read.
+
+```toml write title="out/power_intent_again.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-testdata/data/upf/two_domain/top.v"] }
+
+[[step]]
+path = "intent"
+command = "io.read_upf"
+params = { files = ["out/two_domain.upf"] }
+```
+
+```sh run
+target/debug/sc run out/power_intent_again.toml --run-dir out/power_intent_again --print-output
+```
+
+```text out
+✓ load
+✓ netlist
+✓ intent
+{
+  "domains": 2,
+  "supply_ports": 3,
+  "supply_nets": 4,
+  "supply_sets": 2,
+  "strategies": {
+    "isolation": 1,
+    "level_shifter": 1,
+    "repeater": 0,
+    "retention": 0
+  },
+  "power_states": 6,
+  "switches": 1,
+  "notes": {}
+}
+```
+
+The file and the line of each command, and what comes from the design and its library, are not part of the written file.
+</GuideSection>
+
+### What the guard means for a flow
+
+<GuideSection id="what-the-guard-means-for-a-flow" written>
+While the design has a record with more than one power domain, a step that inserts, moves or removes cells or nets refuses before it runs, and the design stays as it was. The same holds for a record with one domain that names anything below the top-level ports, such as the elements of the domain or the instances of a strategy. A design without UPF runs every step.
+
+With a multi-domain record the flow can still read, check, report and write the intent. These steps run:
+
+- loading libraries and reading constraints (SDC), parasitics, switching activity, waveforms and route guides,
+- `design.uniquify`, `design.flatten` and `design.keep`, which keep the names of the record valid,
+- `floorplan.pdn`, `floorplan.tracks` and `floorplan.pin_rules`,
+- `route.extract`, `power.replay` and the timing steps that only set scenarios or I/O latency,
+- every query and report, and `io.write_upf`.
+
+Synthesis, placement, buffering, optimisation, clock tree synthesis, tap and fill and routing refuse. To run them, implement the design without UPF, or give it a record with one domain that names only top-level ports. The [design page](/design/power-intent/) says why the rule is strict and the [command reference](/reference/commands/) has the page of each command.
 </GuideSection>
 
 ## Constants that break power intent
