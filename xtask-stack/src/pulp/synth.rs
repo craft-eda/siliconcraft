@@ -50,7 +50,21 @@ pub(crate) const EQUIV_STEP: &str = "equiv";
 pub(crate) const TIMING_STEP: &str = "timing_summary";
 
 /// The files of the run of the netlist check that are kept in the log folder.
-const EQUIV_KEPT: [&str; 3] = ["verdict.json", "stats.json", "report.txt"];
+const EQUIV_KEPT: [&str; 6] = [
+    "verdict.json",
+    "stats.json",
+    "report.txt",
+    "rounds.jsonl",
+    "drops.tsv",
+    "register-unmatched.txt",
+];
+
+/// The step that writes the sign-off record (`io.write_equiv_record`) of a flow with `--equiv`,
+/// after the netlist and before [`EQUIV_STEP`]. The flow of the corpus is flat only.
+pub(crate) const EQUIV_RECORD_STEP: &str = "equiv_record";
+
+/// The record file of [`EQUIV_RECORD_STEP`], next to the netlist.
+const EQUIV_RECORD_FILE: &str = "out/equiv-record";
 
 /// One variant of [`EQUIV_TABLE`]: the knobs `equiv.clock` and `equiv.resets`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -337,6 +351,7 @@ impl Options {
     pub(crate) fn steps(&self) -> Vec<&'static str> {
         let mut v = steps_of(self.buffering);
         if self.equiv.is_some() {
+            v.push(EQUIV_RECORD_STEP);
             v.push(EQUIV_STEP);
         }
         v
@@ -915,9 +930,16 @@ fn back_steps_with(
             .iter()
             .map(|l| l.to_string_lossy().into_owned())
             .collect();
+        text += &crate::corpus::step_text(
+            EQUIV_RECORD_STEP,
+            "io.write_equiv_record",
+            &serde_json::json!({ "out": EQUIV_RECORD_FILE }),
+        )?;
+        text.push('\n');
         let mut params = serde_json::json!({
             "top": e.top,
             "netlist": "out/netlist.v",
+            "record": EQUIV_RECORD_FILE,
             "liberty": liberty,
             "out_dir": "out/equiv",
         });
@@ -2080,15 +2102,20 @@ fn buffering_row(
     buffering::assemble(name, &parts, Some(area_um2), Some(shape)).map(Some)
 }
 
-/// The verdict, the statistics and the report of the netlist check stay with the logs.
-fn read_equiv(env: &Env, work: &Path) -> Option<EquivRow> {
-    env.o.equiv.as_ref()?;
-    let from = work.join("out/equiv/equiv");
-    let to = work.join("equiv");
-    let _ = std::fs::create_dir_all(&to);
+/// Copies the files of [`EQUIV_KEPT`] that the check wrote in `from` to `to`; it runs whether
+/// the step ended, failed or stopped on a budget, and a file the check did not write is left out.
+fn keep_equiv_files(from: &Path, to: &Path) {
+    let _ = std::fs::create_dir_all(to);
     for f in EQUIV_KEPT {
         let _ = std::fs::copy(from.join(f), to.join(f));
     }
+}
+
+/// The verdict and the files of the netlist check stay with the logs ([`EQUIV_KEPT`]).
+fn read_equiv(env: &Env, work: &Path) -> Option<EquivRow> {
+    env.o.equiv.as_ref()?;
+    let to = work.join("equiv");
+    keep_equiv_files(&work.join("out/equiv/equiv"), &to);
     std::fs::read_to_string(to.join("verdict.json"))
         .ok()
         .and_then(|t| equiv_row(&t).ok())
@@ -2927,6 +2954,10 @@ mod tests {
                         }
                     }
                     if s.target_id.starts_with("sc-synth-equiv-") {
+                        // A file from before the record has no `equiv_record` step.
+                        if steps.contains(&EQUIV_RECORD_STEP) {
+                            expected.push(EQUIV_RECORD_STEP);
+                        }
                         expected.push(EQUIV_STEP);
                     }
                     // Sweeps since the timing columns time the netlist after the flow:
@@ -3979,6 +4010,88 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(text.contains("\"/view.lib\""), "{text}");
         assert!(text.contains("cell = \"v\""), "{text}");
         assert!(text.contains("out/netlist.v"), "{text}");
+        // The record comes after the netlist and before the check, which gets its path.
+        let paths: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("path = \""))
+            .map(|l| l.trim_end_matches('"'))
+            .collect();
+        let tail = &paths[paths.len() - 3..];
+        assert_eq!(tail, ["verilog", EQUIV_RECORD_STEP, EQUIV_STEP]);
+        assert!(
+            text.contains("command = \"io.write_equiv_record\""),
+            "{text}"
+        );
+        assert!(text.contains("out = \"out/equiv-record\""), "{text}");
+        assert!(text.contains("record = \"out/equiv-record\""), "{text}");
+        // Without the check the flow has neither the step nor the parameter.
+        let plain = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap();
+        assert!(!plain.contains("equiv_record"), "{plain}");
+        assert!(!plain.contains("io.write_equiv_record"), "{plain}");
+        assert!(!plain.contains("record ="), "{plain}");
+    }
+
+    #[test]
+    fn the_steps_of_a_sweep_have_the_record_only_with_equiv() {
+        let mut o = Options {
+            corpus: Corpus::Pulp,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: None,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Full,
+            threads: 1,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: false,
+            keep_netlist: false,
+        };
+        assert!(!o.steps().contains(&EQUIV_RECORD_STEP));
+        o.equiv = Some(EquivRun {
+            time_s: None,
+            engine: "induct".into(),
+            table: BTreeMap::new(),
+        });
+        let steps = o.steps();
+        let n = steps.len();
+        assert_eq!(steps[n - 3..], ["verilog", EQUIV_RECORD_STEP, EQUIV_STEP]);
+    }
+
+    #[test]
+    fn the_equiv_folder_keeps_every_file_even_of_a_stopped_check() {
+        assert_eq!(
+            EQUIV_KEPT,
+            [
+                "verdict.json",
+                "stats.json",
+                "report.txt",
+                "rounds.jsonl",
+                "drops.tsv",
+                "register-unmatched.txt"
+            ]
+        );
+        let dir = std::env::temp_dir().join(format!("sc-equiv-kept-{}", std::process::id()));
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        // A check that stopped on a budget wrote no verdict; the others are kept.
+        for f in EQUIV_KEPT.iter().filter(|f| **f != "verdict.json") {
+            std::fs::write(from.join(f), f).unwrap();
+        }
+        keep_equiv_files(&from, &to);
+        for f in EQUIV_KEPT.iter().filter(|f| **f != "verdict.json") {
+            assert_eq!(std::fs::read_to_string(to.join(f)).unwrap(), *f);
+        }
+        assert!(!to.join("verdict.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const TABLE: &str = "[[variant]]\nid = \"a.b\"\nclock = [\"clk_i\", \"posedge\"]\n\
