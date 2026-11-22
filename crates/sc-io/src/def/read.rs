@@ -369,6 +369,7 @@ struct Reader<'a> {
     groups: Vec<Group>,
     special: HashSet<(String, Option<i32>)>,
     special_wiring: Vec<crate::def::model::SpecialNet>,
+    special_supplies: Vec<crate::def::model::SpecialSupply>,
     vias: Vec<crate::def::model::DefVia>,
     gcell_grid: Vec<Spanned<crate::def::model::GcellLine>>,
     nondefault_rules: Vec<crate::def::model::NonDefaultRule>,
@@ -451,6 +452,7 @@ impl<'a> Reader<'a> {
             groups: Vec::new(),
             special: HashSet::new(),
             special_wiring: Vec::new(),
+            special_supplies: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),
             nondefault_rules: Vec::new(),
@@ -1278,7 +1280,7 @@ impl<'a> Reader<'a> {
         self.name_bit_of(t.span(), c.text(t))
     }
 
-    fn use_value(c: &mut Cur<'_>, ctx: &str) -> Result<NetUse, Bad> {
+    pub(super) fn use_value(c: &mut Cur<'_>, ctx: &str) -> Result<NetUse, Bad> {
         let t = c.word("a use")?;
         let text = String::from_utf8_lossy(c.text(t)).into_owned();
         if constructs::find(ctx, &text).is_none() {
@@ -1640,7 +1642,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Skips the rest of a connection after an error.
-    fn skip_to_close(c: &mut Cur<'_>) {
+    pub(super) fn skip_to_close(c: &mut Cur<'_>) {
         while let Some(t) = c.next() {
             if c.is(t, ")") {
                 break;
@@ -2195,6 +2197,7 @@ impl Reader<'_> {
             .map(|(name, bit)| NameBit { name, bit })
             .collect();
         def.special_wiring = std::mem::take(&mut self.special_wiring);
+        def.special_supplies = std::mem::take(&mut self.special_supplies);
         def.vias = std::mem::take(&mut self.vias);
         def.gcell_grid = std::mem::take(&mut self.gcell_grid);
         def.nondefault_rules = std::mem::take(&mut self.nondefault_rules);
@@ -2719,7 +2722,28 @@ END NETS
                 "{read_now}: {diags:#?}"
             );
         }
-        assert_eq!(folded(&diags, &DEF0003, "USE"), 2);
+        // The use and the wildcard connections of special nets are read.
+        assert!(!diags.iter().any(|x| x.code() == DEF0003
+            && x.payload["construct"] == "USE"
+            && x.payload["context"] == "SPECIALNETS"));
+        let supplies: Vec<_> = d
+            .special_supplies
+            .iter()
+            .map(|s| {
+                (
+                    s.name.value.name.as_str(),
+                    s.use_.clone(),
+                    s.pins[0].value.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            supplies,
+            [
+                ("VDD", Some(NetUse::Power), "VDD"),
+                ("vss", Some(NetUse::Ground), "VSS")
+            ]
+        );
         assert_eq!(folded(&diags, &DEF0003, "PROPERTYDEFINITIONS"), 1);
         assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 3);
         assert_eq!(d.special_wiring.len(), 1);
@@ -2733,6 +2757,25 @@ END NETS
         let body = "SPECIALNETS 1 ;\n - vdd ( * VDD ) ;\nEND SPECIALNETS\nNETS 2 ;\n - vdd ( u1 A ) ;\n - n ( u1 Y ) ;\nEND NETS\n";
         let n = ok(&def(body)).0.nets.unwrap();
         assert!(n[0].special && !n[1].special);
+    }
+
+    #[test]
+    fn special_connections_of_a_component_pin_are_noted() {
+        let body = "SPECIALNETS 1 ;\n - vdd ( * VPWR ) ( u1 VDD ) ( PIN vdd ) ( * VPB ) + USE POWER ;\nEND SPECIALNETS\n";
+        let (d, diags) = ok(&def(body));
+        assert_eq!(folded(&diags, &DEF0003, "(compName pinName)"), 2);
+        assert!(diags.iter().all(|x| x.code() != DEF0004));
+        let pins: Vec<_> = d.special_supplies[0]
+            .pins
+            .iter()
+            .map(|p| p.value.as_str())
+            .collect();
+        assert_eq!(pins, ["VPWR", "VPB"]);
+        // A connection that is not closed is an error.
+        let e = err(&def(
+            "SPECIALNETS 1 ;\n - vdd ( * VPWR extra ) ;\nEND SPECIALNETS\n",
+        ));
+        assert_eq!(with_code(&e, &DEF0005).len(), 1);
     }
 
     #[test]
@@ -3099,7 +3142,6 @@ END NETS
             ("BLOCKAGES", "PROPERTY"),
             ("top", "FILLS"),
             ("SPECIALNETS wiring", "PROPERTY"),
-            ("SPECIALNETS", "USE"),
             ("NETS wiring", "PROPERTY"),
             ("NETS wiring", "SHIELD"),
             ("top", "SCANCHAINS"),

@@ -154,6 +154,8 @@ SOURCE	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p3
 FIXEDBUMP	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
 ORIGINAL	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p31, Multiple Statements and Keywords Removed from SPECIALNETS	removed in 6.0
 USE	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+(* pin)	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
+(compName pinName)	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
 PATTERN	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	
 ESTCAP	SPECIALNETS	5.8	LEF/DEF 5.8 p613, Special Nets; LEF/DEF 6.0 What's New p31, Multiple Statements and Keywords Removed from SPECIALNETS	removed in 6.0
 WEIGHT	SPECIALNETS	6.0	LEF/DEF 6.0 p608, Special Nets	

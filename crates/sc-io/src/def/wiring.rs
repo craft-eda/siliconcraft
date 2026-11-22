@@ -1,10 +1,11 @@
 //! The routing of DEF: regular and special wiring, `VIAS` and `GCELLGRID` (LEF/DEF 6.0,
 //! Regular Wiring Statement, Special Wiring Statement, Vias, gcell grid).
 
-use super::{Bad, Class, Cur, Flow, Reader, bad, group_span, short, split, unescape};
+use super::{Bad, Class, Cur, Flow, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016};
 use crate::def::model::{
-    DefTrackDir, DefVia, DefViaRule, GcellLine, Pt, SpecialNet, Wire, WireItem, WireStatus,
+    DefTrackDir, DefVia, DefViaRule, GcellLine, Pt, SpecialNet, SpecialSupply, Wire, WireItem,
+    WireStatus,
 };
 use crate::def::scan::Tok;
 use crate::{Span, Spanned};
@@ -291,9 +292,22 @@ impl Reader<'_> {
         };
         self.special
             .insert((name.value.name.clone(), name.value.bit));
-        // The connections are not read: special pins carry no logic.
+        // The `( * pin )` connections bind the supply pins of the cells; the others are noted.
+        let mut supply_pins: Vec<Spanned<String>> = Vec::new();
+        let mut use_ = None;
         let mut wires = Vec::new();
         let mut failed = false;
+        while c.peek().is_some() {
+            match self.special_conn(&mut c) {
+                Ok(Some(p)) => supply_pins.push(p),
+                Ok(None) => {}
+                Err(b) => {
+                    self.report(b);
+                    failed = true;
+                    break;
+                }
+            }
+        }
         let mut path_status = WireStatus::Routed;
         let mut once: Option<WireStatus> = None;
         let mut shape: Option<String> = None;
@@ -320,6 +334,18 @@ impl Reader<'_> {
                 continue;
             }
             let mut gc = Cur::new(src, &toks[g.range()], gspan);
+            if kw == "USE" {
+                let r = Self::use_value(&mut gc, "NETS USE");
+                match self.entry(r) {
+                    Some(u) if use_.is_none() => use_ = Some(u),
+                    Some(_) => {
+                        self.report(dup("a special net has one USE", gspan));
+                        failed = true;
+                    }
+                    None => failed = true,
+                }
+                continue;
+            }
             let r = self.special_group(
                 &kw,
                 &mut gc,
@@ -328,6 +354,13 @@ impl Reader<'_> {
             );
             failed |= !self.taken(r);
         }
+        if !failed && !supply_pins.is_empty() {
+            self.special_supplies.push(SpecialSupply {
+                name: name.clone(),
+                use_,
+                pins: supply_pins,
+            });
+        }
         if !failed && !wires.is_empty() {
             self.special_wiring.push(SpecialNet {
                 name,
@@ -335,6 +368,35 @@ impl Reader<'_> {
             });
         }
         Ok(())
+    }
+
+    /// `( * pin )` gives the pin name; `( comp pin )` and `( PIN pin )` are noted and give
+    /// `None`.
+    fn special_conn(&mut self, c: &mut Cur<'_>) -> Result<Option<Spanned<String>>, Bad> {
+        let open = c.expect("(")?;
+        let first = c.word("a component name")?;
+        let second = c.word("a pin name")?;
+        let close = match c.next() {
+            Some(t) if c.is(t, ")") => t,
+            Some(t) => {
+                Self::skip_to_close(c);
+                return Err(bad(
+                    format!("unexpected `{}` in a connection", short(c.text(t))),
+                    t.span(),
+                ));
+            }
+            None => return Err(bad("a connection is missing its `)`", open.span())),
+        };
+        let span = Span::from_range(open.start, close.end);
+        if c.is(first, "*") {
+            self.classify("SPECIALNETS", "(* pin)", span);
+            return Ok(Some(Spanned {
+                value: String::from_utf8_lossy(c.text(second)).into_owned(),
+                span: second.span(),
+            }));
+        }
+        self.classify("SPECIALNETS", "(compName pinName)", span);
+        Ok(None)
     }
 
     /// One supported option group of special wiring.

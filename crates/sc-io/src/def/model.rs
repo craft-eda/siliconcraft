@@ -250,6 +250,18 @@ pub struct SpecialNet {
     pub wiring: Vec<Wire>,
 }
 
+/// The supply connections of a net of `SPECIALNETS`: the pin names of its `( * pin )`
+/// connections, which connect every pin of that name, and its `USE`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecialSupply {
+    /// The net name.
+    pub name: Spanned<NameBit>,
+    /// The `USE` of the net.
+    pub use_: Option<NetUse>,
+    /// The pin names of the `( * pin )` connections, in file order.
+    pub pins: Vec<Spanned<String>>,
+}
+
 /// The status of wiring: `ROUTED`, `FIXED`, `COVER` or the 5.8 `NOSHIELD`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WireStatus {
@@ -454,6 +466,8 @@ pub struct Def {
     pub special_nets: Vec<NameBit>,
     /// The nets of `SPECIALNETS` that have wiring, in file order.
     pub special_wiring: Vec<SpecialNet>,
+    /// The nets of `SPECIALNETS` with a `( * pin )` connection, in file order.
+    pub special_supplies: Vec<SpecialSupply>,
     /// `VIAS`.
     pub vias: Vec<DefVia>,
     /// `GCELLGRID` statements.
@@ -487,6 +501,7 @@ impl Def {
             nets: None,
             special_nets: Vec::new(),
             special_wiring: Vec::new(),
+            special_supplies: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),
             nondefault_rules: Vec::new(),

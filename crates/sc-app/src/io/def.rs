@@ -163,6 +163,11 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
             Ok((s, d)) => {
                 diags.extend(d);
                 let _ = t.commit(id);
+                if let Err(e) = bind_supplies(ctx, &model) {
+                    // The read as a whole fails: take its commit back.
+                    let _ = ctx.db.undo();
+                    return Err(e);
+                }
                 for d in diags {
                     ctx.env.emit(d);
                 }
@@ -186,6 +191,63 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
             }
         }
     }
+}
+
+/// Binds the supply pins that the `( * pin )` connections of `SPECIALNETS` name: the nets with
+/// `USE POWER` or `USE GROUND` become the supply nets of the design, as `floorplan.supply_nets`
+/// declares them, so the checker and the router see a power pin of a cell on its rail. A design
+/// that has supply nets already keeps them. The warning for pins the file leaves unconnected is not given.
+///
+/// # Errors
+/// The errors of `sc_floorplan::pdn::supply::supply_nets`.
+fn bind_supplies(ctx: &mut Ctx, model: &def::Def) -> Result<(), Diagnostic> {
+    let mut decl: Vec<sc_floorplan::pdn::data::Supply> = Vec::new();
+    for s in &model.special_supplies {
+        let use_ = match s.use_ {
+            Some(def::NetUse::Power) => SupplyUse::Power,
+            Some(def::NetUse::Ground) => SupplyUse::Ground,
+            _ => continue,
+        };
+        if s.name.value.bit.is_some() {
+            continue;
+        }
+        let pins = s.pins.iter().map(|p| p.value.clone());
+        match decl.iter_mut().find(|d| d.net == s.name.value.name) {
+            Some(d) => d
+                .pins
+                .extend(pins.filter(|p| !d.pins.contains(p)).collect::<Vec<_>>()),
+            None => decl.push(sc_floorplan::pdn::data::Supply {
+                net: s.name.value.name.clone(),
+                use_,
+                pins: pins.collect(),
+            }),
+        }
+    }
+    let snap = ctx.db.snapshot();
+    let declared = sc_floorplan::pdn::data_of(&snap.design).is_some_and(|d| !d.supplies.is_empty());
+    if decl.is_empty() || declared {
+        return Ok(());
+    }
+    let plan = sc_floorplan::pdn::supply::supply_nets(&snap, &decl)?;
+    let top = snap.design.top.ok_or_else(|| {
+        Diagnostic::new(sc_floorplan::codes::NO_TOP, "the design has no top module")
+    })?;
+    let mut t = ctx.db.begin();
+    let applied = (|| {
+        for n in &plan.add_nets {
+            t.add_net(n, top)?;
+        }
+        t.set_extension(std::sync::Arc::new(plan.data.clone()))?;
+        Ok::<(), sc_db::DbError>(())
+    })();
+    if let Err(e) = applied {
+        drop(t);
+        return Err(Diagnostic::from(e));
+    }
+    let _ = t.commit("io.read_def");
+    // The warning `FLP0020` for the pins that the file leaves unconnected (the bulk pins of
+    // a cell, for example) is not given: the file states what it connects.
+    Ok(())
 }
 
 /// The DEF version `io.write_def` writes.

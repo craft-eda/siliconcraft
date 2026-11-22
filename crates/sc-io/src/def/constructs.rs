@@ -91,8 +91,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("NETS wiring", "route properties are lost"; "PROPERTY");
     Supported("SPECIALNETS", "special wiring"; "COVER", "FIXED", "ROUTED");
     Error("SPECIALNETS", "shield wiring is not supported"; "SHIELD");
-    Ignored("SPECIALNETS", "special net data is lost; the connections are not read"; "VOLTAGE",
-        "SOURCE", "FIXEDBUMP", "ORIGINAL", "USE", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
+    Supported("SPECIALNETS", "the use and the pin names of the wildcard connections"; "USE",
+        "(* pin)");
+    Ignored("SPECIALNETS", "the connection of a component pin or an I/O pin is lost";
+        "(compName pinName)");
+    Ignored("SPECIALNETS", "special net data is lost"; "VOLTAGE",
+        "SOURCE", "FIXEDBUMP", "ORIGINAL", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
         "SYNTHESIZED");
     Supported("SPECIALNETS wiring", ""; "NEW", "SHAPE", "RECT", "VIA", "DO", "BY", "STEP");
     Error("SPECIALNETS wiring", "multi-patterning masks are not supported"; "MASK");

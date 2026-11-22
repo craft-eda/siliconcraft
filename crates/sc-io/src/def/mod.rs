@@ -17,8 +17,8 @@ pub use load::{DefSummary, LoadOptions, Mode, load};
 pub use model::{
     Blockage, Component, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Def, DefBlockageKind, DefDir,
     DefOrient, DefRegionKind, DefTrackDir, DefVia, DefViaRule, GcellLine, Group, NameBit, Net,
-    NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row, SpecialNet, Tracks, Wire, WireItem,
-    WireStatus,
+    NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row, SpecialNet, SpecialSupply, Tracks,
+    Wire, WireItem, WireStatus,
 };
 pub use read::read;
 pub use write::{

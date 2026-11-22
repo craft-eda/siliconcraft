@@ -790,7 +790,7 @@ mod tests {
     }
 
     /// Checks that some DEF seed has every Supported keyword row as a whole token. A row
-    /// whose name starts with a lowercase letter names a grammar slot, not a keyword, and is
+    /// whose name starts with a lowercase letter or a `(` names a grammar slot, not a keyword, and is
     /// skipped.
     fn assert_def_covered(table: &[Construct], seeds: &[&str]) {
         let tokens: std::collections::HashSet<&str> = seeds
@@ -798,7 +798,8 @@ mod tests {
             .flat_map(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '&')))
             .collect();
         for c in table.iter().filter(|c| {
-            c.support == Support::Supported && !c.name.starts_with(|n: char| n.is_lowercase())
+            c.support == Support::Supported
+                && !c.name.starts_with(|n: char| n.is_lowercase() || n == '(')
         }) {
             assert!(
                 tokens.contains(c.name),

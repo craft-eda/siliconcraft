@@ -106,3 +106,28 @@ fn a_short_is_reported_with_its_code_layer_and_rectangle() {
         err.2.message
     );
 }
+
+#[test]
+fn rails_do_not_short_against_their_own_power_pins() {
+    // The special nets of the file connect the supply pins of the cells with `( * pin )`, so
+    // the rails of the file and the pins of the cells are one net.
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = loaded(ROUTED, dir.path());
+    let out = run(
+        &standard(),
+        "route.check",
+        &mut ctx,
+        json!({"require": "report", "scope": "all"}),
+    )
+    .unwrap();
+    let shorts = out["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["code"] == "DRC0001")
+        .count();
+    assert_eq!(shorts, 0, "{out}");
+    let supplies = sc_floorplan::pdn::supply::supply_pins(&ctx.db.snapshot().design).unwrap();
+    let pins: Vec<_> = supplies.iter().map(|s| s.pins.clone()).collect();
+    assert_eq!(pins, [vec!["VPWR".to_owned()], vec!["VGND".to_owned()]]);
+}

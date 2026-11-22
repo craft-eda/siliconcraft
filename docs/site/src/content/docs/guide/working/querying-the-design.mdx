@@ -1912,11 +1912,6 @@ target/debug/sc run out/drc.toml --to check --print-output --run-dir out/d-check
 ```json out
 ✓ load
 ✓ place
-note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-  --> bench/reference/routed-def/routed.def:94:24
-   |
-94 |     - VDD ( * VPWR ) + USE POWER
-   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
   --> bench/reference/routed-def/routed.def:36:7
    |
@@ -1931,23 +1926,14 @@ note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 ti
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note[DRC0090]: 16 rule violations: 16 ns_metal
 note: 12 more DRC0101 in the run record
 {
   "shapes": 3201,
-  "polygons": 1263,
+  "polygons": 1245,
   "windows": 8,
-  "violations": 34,
+  "violations": 16,
   "rules": [
-    {
-      "code": "DRC0001",
-      "rule": "short",
-      "title": "Short",
-      "count": 18,
-      "layers": {
-        "met1": 18
-      }
-    },
     {
       "code": "DRC0012",
       "rule": "ns_metal",
@@ -1963,11 +1949,6 @@ note: 12 more DRC0101 in the run record
       "layer": "li1",
       "kind": "routing",
       "count": 16
-    },
-    {
-      "layer": "met1",
-      "kind": "routing",
-      "count": 18
     }
   ]
 }
@@ -1982,11 +1963,6 @@ target/debug/sc run out/drc.toml --to markers --print-output --run-dir out/d-mar
 ```json out
 ✓ load
 ✓ place
-note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-  --> bench/reference/routed-def/routed.def:94:24
-   |
-94 |     - VDD ( * VPWR ) + USE POWER
-   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
   --> bench/reference/routed-def/routed.def:36:7
    |
@@ -2001,7 +1977,7 @@ note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 ti
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note[DRC0090]: 16 rule violations: 16 ns_metal
 note: 12 more DRC0101 in the run record
 ✓ markers
 {
@@ -2082,11 +2058,6 @@ target/debug/sc run out/drc.toml --to shorts --print-output --run-dir out/d-shor
 ```json out
 ✓ load
 ✓ place
-note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-  --> bench/reference/routed-def/routed.def:94:24
-   |
-94 |     - VDD ( * VPWR ) + USE POWER
-   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
   --> bench/reference/routed-def/routed.def:36:7
    |
@@ -2101,14 +2072,14 @@ note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 ti
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note[DRC0090]: 16 rule violations: 16 ns_metal
 note: 12 more DRC0101 in the run record
 ✓ markers
 ✓ shorts
 {
   "items": [],
   "next": null,
-  "count": 18
+  "count": 0
 }
 ```
 
@@ -2121,11 +2092,6 @@ target/debug/sc run out/drc.toml --to marker --print-output --run-dir out/d-mark
 ```json out
 ✓ load
 ✓ place
-note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
-  --> bench/reference/routed-def/routed.def:94:24
-   |
-94 |     - VDD ( * VPWR ) + USE POWER
-   |                        ^^^^^^^^^
 note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
   --> bench/reference/routed-def/routed.def:36:7
    |
@@ -2140,7 +2106,7 @@ note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 ti
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+note[DRC0090]: 16 rule violations: 16 ns_metal
 note: 12 more DRC0101 in the run record
 ✓ markers
 ✓ shorts
