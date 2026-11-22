@@ -61,7 +61,7 @@ sc run out/flow.tcl --run-dir out/tclrun \
   --set 'cts.cells=["sky130_fd_sc_hd__clkbuf_4","sky130_fd_sc_hd__clkbuf_8"]'
 ```
 
-The examples on this page are not run when the docs are built, because the `sc` of the docs build has no Tcl. A release build of `sc` runs Tcl scripts; a build from source needs the cargo feature `tcl` (`cargo build --release -p sc-cli --features tcl`).
+The examples on this page are not run when the docs are built.
 
 The script is a run like a flow, with one run directory that holds the record of every step and `config.lock`. Its `script.json` holds the script with its digest, the files it sourced and the version of the Tcl interpreter. `puts` writes its line to the run log, next to the results of the steps.
 </GuideSection>

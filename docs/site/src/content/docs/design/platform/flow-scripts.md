@@ -24,7 +24,7 @@ The core is the module `script` of `sc-app`. It needs the private step entry poi
 
 ### One script is one run
 
-`sc run <file>` picks the front end by the file extension (`.tcl` for Tcl); any other file is a TOML flow. A build without the front end of the extension gives `APP1301`, naming the extension and the cargo feature that enables it.
+`sc run <file>` picks the front end by the file extension (`.tcl` for Tcl); any other file is a TOML flow.
 
 A script is one run: one run id, one session, one run directory, no child process, no journal and no step cache. `--from`, `--to`, `--input-run` and `-i` select or resume the steps of a TOML flow and are `APP1302` with a script.
 
@@ -82,7 +82,7 @@ The same script, inputs, knobs and build give the same calls in the same order: 
 
 ## The Tcl front end
 
-Tcl is the first front end: the crate `sc-tcl`, behind the cargo feature `tcl` of `sc-cli`. The feature is off by default. The release builds of `sc` that the `cargo xtask` commands make turn it on, and `cargo xtask ci` tests `sc-cli` with it besides the default build. A build without it gives `APP1301` for a `.tcl` file and has no symbol of the interpreter; a test of `sc-cli` reads the `sc` binary of the build and checks both ways.
+Tcl is the first front end: the crate `sc-tcl`, linked into every build of `sc`.
 
 ### The interpreter
 

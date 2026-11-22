@@ -1967,7 +1967,7 @@ need = "Tcl scripting"
 reference = "Tcl"
 status = "in-progress"
 issues = [1376]
-note = "Tcl scripts run behind the cargo feature `tcl`: every command is a Tcl command with `-name value` options and every Tcl 8.6 command is supported or refused on the coverage page."
+note = "Tcl scripts run in every build: every command is a Tcl command with `-name value` options and every Tcl 8.6 command is supported or refused on the coverage page."
 
 [[capability]]
 guide = "working/diagnostics-and-logs#diagnostics-and-codes"

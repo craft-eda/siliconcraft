@@ -208,8 +208,7 @@ fn script_option(m: &ArgMatches, interactive: bool) -> Option<Diagnostic> {
     interactive.then(|| sc_app::script::flow_option("-i"))
 }
 
-/// `sc run SCRIPT`: a run option of TOML flows is `APP1302`; a script of a language whose
-/// front end this build has runs, else `APP1301`.
+/// `sc run SCRIPT`: a run option of TOML flows is `APP1302`; else the script runs.
 #[allow(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
@@ -223,7 +222,6 @@ fn run_script(
     host: &Host,
     notes: Vec<Diagnostic>,
     file: &str,
-    lang: &sc_app::script::Language,
     io: &mut Io,
 ) -> i32 {
     let interactive = m
@@ -235,19 +233,12 @@ fn run_script(
     if let Some(d) = script_option(m, interactive) {
         return io.fail(d);
     }
-    #[cfg(feature = "tcl")]
-    if lang.extension == sc_tcl::NAME {
-        return run_tcl(reg, build, workers, m, host, notes, file, io);
-    }
-    #[cfg(not(feature = "tcl"))]
-    let _ = (reg, build, workers, host, notes);
-    io.fail(sc_app::script::missing_front_end(Path::new(file), lang))
+    run_tcl(reg, build, workers, m, host, notes, file, io)
 }
 
 /// Runs the Tcl flow script `file` with plain output, like [`run_plain`]: the run directory,
 /// the trace and `phases.json`. The exit code is 1 if an error ended the script, else 0: a
 /// failed call that the script caught does not fail the run.
-#[cfg(feature = "tcl")]
 #[allow(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
@@ -377,9 +368,9 @@ pub(crate) fn run(
     };
     let interactive = file.is_none() || flag("interactive");
     if let Some(f) = &file
-        && let Some(lang) = sc_app::script::language_of(Path::new(f))
+        && sc_app::script::language_of(Path::new(f)).is_some()
     {
-        return run_script(reg, build, workers, m, host, notes, f, lang, io);
+        return run_script(reg, build, workers, m, host, notes, f, io);
     }
     if interactive && !host.interactive {
         return io.fail(Diagnostic::new(

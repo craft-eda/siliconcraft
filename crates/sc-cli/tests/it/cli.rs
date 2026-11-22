@@ -388,8 +388,7 @@ fn a_flow_without_steps_is_app0419() {
     assert!(!d.path().join(".sc").exists());
 }
 
-/// `sc run` with a `.tcl` script and no Tcl front end in the build is `APP1301`, naming the
-/// extension and the feature; a run option of TOML flows with it is `APP1302` first. No run
+/// `sc run` with a `.tcl` script and a run option of TOML flows is `APP1302`. No run
 /// directory is claimed.
 #[test]
 fn a_flow_script_with_a_flow_option_is_app1302() {
@@ -397,16 +396,6 @@ fn a_flow_script_with_a_flow_option_is_app1302() {
     let script = write(d.path(), "flow.tcl", "place.global\n");
     let run = d.path().join("run");
     let run = run.to_str().unwrap();
-    #[cfg(not(feature = "tcl"))]
-    {
-        let (code, out, err) = go(&["--run-dir", run, "run", &script]);
-        assert_eq!(code, 1, "{err}");
-        assert_eq!(out, "");
-        assert!(
-            err.contains("APP1301") && err.contains("`.tcl`") && err.contains("`tcl`"),
-            "{err}"
-        );
-    }
     for option in [["--from", "a"], ["--to", "a"], ["--input-run", "x"]] {
         let (code, _, err) = go(&["--run-dir", run, "run", &script, option[0], option[1]]);
         assert_eq!(code, 1, "{err}");
@@ -418,10 +407,9 @@ fn a_flow_script_with_a_flow_option_is_app1302() {
     assert!(!Path::new(run).exists());
 }
 
-/// With the feature `tcl`, `sc run flow.tcl` runs the script: the steps of its calls, `puts`
+/// `sc run flow.tcl` runs the script: the steps of its calls, `puts`
 /// in the run log, `script.json` with the front end. The exit status comes from the error
 /// that ended the script, not from a failed call it caught.
-#[cfg(feature = "tcl")]
 #[test]
 fn sc_run_runs_a_tcl_flow_script() {
     let d = tempfile::tempdir().unwrap();
@@ -451,16 +439,6 @@ fn sc_run_runs_a_tcl_flow_script() {
     let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &script]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("APP1318") && err.contains("`open`"), "{err}");
-}
-
-/// A build without the feature `tcl` has no symbol of the interpreter; with it, it has.
-#[test]
-fn the_sc_binary_has_the_interpreter_only_with_the_feature() {
-    let bin = std::fs::read(env!("CARGO_BIN_EXE_sc")).unwrap();
-    let has = bin
-        .windows(b"molt_forked".len())
-        .any(|w| w == b"molt_forked");
-    assert_eq!(has, cfg!(feature = "tcl"));
 }
 
 /// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.

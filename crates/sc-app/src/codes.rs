@@ -310,8 +310,8 @@ pub const DEF_SUPPLY_PINS_UNCONNECTED: Code = Code::note("APP1444");
 /// than one.
 pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
 
-/// A flow script has an extension whose front end this build does not have.
-pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
+// `APP1301` (a flow script has an extension whose front end the build does not have) is retired
+// and never reused: every build has the Tcl front end.
 /// A run option of TOML flows is given with a flow script.
 pub const SCRIPT_FLOW_OPTION: Code = Code::error("APP1302");
 /// A script call names no command of the call table.
@@ -1331,11 +1331,6 @@ pub const CODES: &[CodeInfo] = &[
         code: PARAM_LABEL,
         summary: "command parameter is named `label`",
         explanation: "A command declares a parameter `label`. Flow scripts add `label` to every command of the call table: it sets the last part of the step path of a call. A command parameter of that name could not be told apart from it. Rename the parameter. Severity: error.",
-    },
-    CodeInfo {
-        code: SCRIPT_FRONT_END_MISSING,
-        summary: "no front end for the extension of the flow script",
-        explanation: "`sc run` picks the front end of a flow script by the file extension, and this build was made without the cargo feature of that front end. The message names the extension and the feature. Use a build with the feature, or write the flow as TOML. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_FLOW_OPTION,

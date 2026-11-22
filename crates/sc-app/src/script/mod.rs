@@ -42,41 +42,21 @@ use crate::store::{CheckpointStore, tool_version};
 use crate::stream::StreamListener;
 use crate::stream::file::StreamWriter;
 
-/// A script language this tool knows, with the cargo feature that builds its front end.
+/// A script language this tool knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Language {
     /// The file extension of its scripts, without the dot.
     pub extension: &'static str,
-    /// The cargo feature of `sc-cli` that builds its front end.
-    pub feature: &'static str,
 }
 
 /// The script languages, by extension. A file with another extension is a TOML flow.
-pub const LANGUAGES: &[Language] = &[Language {
-    extension: "tcl",
-    feature: "tcl",
-}];
+pub const LANGUAGES: &[Language] = &[Language { extension: "tcl" }];
 
 /// The script language of `path`, or `None` for a TOML flow.
 #[must_use]
 pub fn language_of(path: &Path) -> Option<&'static Language> {
     let ext = path.extension()?.to_str()?;
     LANGUAGES.iter().find(|l| l.extension == ext)
-}
-
-/// The error for a script of `lang` in a build without its front end.
-#[must_use]
-pub fn missing_front_end(path: &Path, lang: &Language) -> Diagnostic {
-    Diagnostic::new(
-        codes::SCRIPT_FRONT_END_MISSING,
-        format!(
-            "`{}` is a flow script with the extension `.{}`, and this build has no front end \
-             for it; build `sc` with the cargo feature `{}`",
-            path.display(),
-            lang.extension,
-            lang.feature
-        ),
-    )
 }
 
 /// The error for the run option `option` (such as `--from`) given with a flow script.

@@ -344,7 +344,7 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
     let icd = std::env::var("SC_LVP_ICD").ok();
     let seed = test_env(icd.as_deref());
     testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
-    testcache::nextest(root, &scope, &["--features", "highlight,tcl"], &seed, cache)
+    testcache::nextest(root, &scope, &["--features", "highlight"], &seed, cache)
 }
 
 fn isolated_tests(root: &std::path::Path) -> Result<()> {
