@@ -5650,12 +5650,21 @@ dependencies = [
  "sc-db",
  "sc-format",
  "sc-kernel",
+ "sc-tclcore",
  "sc-word",
  "sc-worker",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-tclcore"
+version = "0.0.0"
+dependencies = [
+ "molt-forked",
+ "sc-api",
 ]
 
 [[package]]

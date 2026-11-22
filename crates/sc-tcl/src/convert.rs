@@ -8,6 +8,7 @@
 use molt_forked::Value as Tcl;
 use molt_forked::dict::dict_new;
 use sc_app::script::{ParamType, Value};
+use sc_tclcore::{OutOfRange, float_text, int_of as int};
 
 /// The Tcl value of `v`.
 #[must_use]
@@ -27,28 +28,6 @@ pub fn to_tcl(v: &Value) -> Tcl {
             Tcl::from(d)
         }
     }
-}
-
-/// The shortest text that reads back to the bits of `f`. Rust's `Debug` form of a float is the
-/// shortest round-trip text and keeps a `.0` or an exponent.
-#[must_use]
-pub fn float_text(f: f64) -> String {
-    format!("{f:?}")
-}
-
-/// An integer that does not fit a script integer: its text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutOfRange(pub String);
-
-/// The integer of `v`: `Ok(None)` if it is not an integer.
-fn int(v: &Tcl) -> Result<Option<i64>, OutOfRange> {
-    if let Ok(i) = v.as_int() {
-        return Ok(Some(i));
-    }
-    if v.as_bignum().is_ok() {
-        return Err(OutOfRange(v.as_str().trim().to_owned()));
-    }
-    Ok(None)
 }
 
 /// The core value of the Tcl text `v` for a parameter of type `ty`. Text that does not read as

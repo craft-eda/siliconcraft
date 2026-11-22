@@ -16,14 +16,17 @@ use std::path::{Path, PathBuf};
 use molt_forked::__private::{execute_builtin, is_builtin};
 use molt_forked::interp::CommandKind;
 use molt_forked::{
-    CommandSet, Exception, Interp, InterpBuilder, MoltResult, ResultCode, StandardLibrary,
-    Value as Tcl, check_args,
+    CommandSet, Exception, Interp, MoltResult, ResultCode, Value as Tcl, check_args,
 };
 use sc_api::diag::Diagnostic;
 use sc_app::codes;
 use sc_app::script::{Call, Entry, ParamType, ScriptError, ScriptRun, Value};
 
-use crate::convert::{OutOfRange, from_tcl, to_tcl};
+use sc_tclcore::{
+    Limits, OutOfRange, STACK_BYTES, Sandbox, TclLimitError, glob_filter, runnable_names,
+};
+
+use crate::convert::{from_tcl, to_tcl};
 use crate::coverage::refused;
 use crate::{StackUse, TclLimits};
 
@@ -58,11 +61,6 @@ const HANDLED: &[&str] = &[
     "source",
     "while",
 ];
-
-/// The interpreter's own recursion limit, per nested command of ours: it counts nested
-/// evaluations, command substitutions and expression operators, of which a nested command
-/// takes up to three in common code (a procedure body, an `if` body, a substitution).
-const LEVELS_PER_COMMAND: usize = 4;
 
 /// What the commands of a script share: the run and the state of the dispatch.
 pub(crate) struct Ctx {
@@ -162,14 +160,17 @@ pub(crate) fn evaluate(
     let commands = CommandSet::new(execute, kind, NAMES, &[]);
     // Ours bounds the nesting of commands (fatal); the interpreter's own limit bounds what
     // nests without a command (substitutions, expression operators), above ours so that ours
-    // ends a plain recursion first.
-    let mut interp = InterpBuilder::new(cx, commands)
-        .name("sc")
-        .standard_library(StandardLibrary::Full)
-        .recursion_limit(limits.max_depth.saturating_mul(LEVELS_PER_COMMAND))
-        .build();
-    let result = interp.eval(&text);
-    let mut cx = interp.into_context();
+    // ends a plain recursion first. The sandbox sets both, and an empty `env`.
+    let mut sandbox = Sandbox::with_commands(
+        cx,
+        commands,
+        Limits {
+            max_depth: limits.max_depth,
+            stack_bytes: STACK_BYTES,
+        },
+    );
+    let result = sandbox.interp_mut().eval(&text);
+    let mut cx = sandbox.into_context();
     let used = StackUse {
         depth: cx.deepest,
         bytes: cx.stack_top.saturating_sub(cx.stack_low),
@@ -222,16 +223,13 @@ fn ending(cx: &mut Ctx, result: MoltResult) -> Result<(), ScriptError> {
     Err(ScriptError::front_end(d))
 }
 
-/// The code of a limit of the interpreter (`MOLT LIMIT NESTING` or `MOLT LIMIT SIZE`), if
-/// `ex` is one.
+/// The code of a limit of the sandbox, if `ex` is one.
 fn limit_code(ex: &Exception) -> Option<sc_api::diag::Code> {
-    if !ex.is_error() {
-        return None;
-    }
-    match ex.error_code().as_str() {
-        molt_forked::limits::NESTING => Some(codes::SCRIPT_TCL_NESTING),
-        molt_forked::limits::SIZE => Some(codes::SCRIPT_TCL_SIZE),
-        _ => None,
+    match TclLimitError::of(ex)? {
+        TclLimitError::Nesting => Some(codes::SCRIPT_TCL_NESTING),
+        TclLimitError::Size => Some(codes::SCRIPT_TCL_SIZE),
+        // Only the plain sandbox raises it; this dispatch counts its own depth (APP1319).
+        TclLimitError::Depth => None,
     }
 }
 
@@ -464,14 +462,7 @@ fn cmd_puts(interp: &mut I, argv: &[Tcl]) -> MoltResult {
 /// the functions of the core, the procedures and the registry commands.
 fn cmd_info_commands(interp: &mut I, argv: &[Tcl]) -> MoltResult {
     check_args(2, argv, 2, 3, "?pattern?")?;
-    let mut names: Vec<String> = Vec::new();
-    for v in &interp.command_names() {
-        let n = v.as_str();
-        let runnable = interp.has_proc(n) || !refused(n);
-        if runnable && !names.iter().any(|x| x == n) {
-            names.push(n.to_owned());
-        }
-    }
+    let mut names = runnable_names(interp, refused);
     names.extend(
         interp
             .context()
@@ -481,18 +472,7 @@ fn cmd_info_commands(interp: &mut I, argv: &[Tcl]) -> MoltResult {
             .map(|e| e.name.clone()),
     );
     if let Some(pattern) = argv.get(2) {
-        let all = std::mem::take(&mut names);
-        for n in all {
-            let m = interp.eval_value(&Tcl::from(vec![
-                Tcl::from("string"),
-                Tcl::from("match"),
-                pattern.clone(),
-                Tcl::from(n.as_str()),
-            ]))?;
-            if m.as_bool()? {
-                names.push(n);
-            }
-        }
+        names = glob_filter(interp, pattern, names)?;
     }
     Ok(Tcl::from(
         names.into_iter().map(Tcl::from).collect::<Vec<_>>(),
@@ -572,19 +552,7 @@ fn cmd_parray(interp: &mut I, argv: &[Tcl]) -> MoltResult {
         .map(|k| k.as_str().to_owned())
         .collect();
     if let Some(p) = argv.get(2) {
-        let pattern = p.as_str().to_owned();
-        let all = std::mem::take(&mut keys);
-        for k in all {
-            let m = interp.eval_value(&Tcl::from(vec![
-                Tcl::from("string"),
-                Tcl::from("match"),
-                Tcl::from(pattern.as_str()),
-                Tcl::from(k.as_str()),
-            ]))?;
-            if m.as_bool()? {
-                keys.push(k);
-            }
-        }
+        keys = glob_filter(interp, p, keys)?;
     }
     keys.sort();
     let width = keys

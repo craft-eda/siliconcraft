@@ -23,27 +23,15 @@ use sc_app::session::CancelHandle;
 use sc_app::sink::Sink;
 use sc_app::stream::StreamListener;
 
-pub use convert::{OutOfRange, float_text, from_tcl, to_tcl};
-pub use coverage::{CONSTRUCTS, INVENTORY, OURS, VERSIONS, refused, row};
+pub use convert::{from_tcl, to_tcl};
+pub use coverage::{CONSTRUCTS, OURS, refused, row};
+pub use sc_tclcore::{
+    DEFAULT_MAX_DEPTH, INVENTORY, MOLT_REV, MOLT_VERSION, OutOfRange, STACK_BYTES, VERSIONS,
+    float_text,
+};
 
 /// The name of the front end, as `script.json` records it.
 pub const NAME: &str = "tcl";
-
-/// The version of molt-forked in `Cargo.lock`.
-pub const MOLT_VERSION: &str = "0.6.0";
-
-/// The git rev of molt-forked in `Cargo.lock`.
-pub const MOLT_REV: &str = "0c960aebc56218744cb3ba2986bf2fe083050ebc";
-
-/// The default of [`TclLimits::max_depth`]: Tcl's own default recursion limit
-/// (`interp recursionlimit`).
-pub const DEFAULT_MAX_DEPTH: usize = 1000;
-
-/// The stack of the thread that runs the interpreter: room for [`DEFAULT_MAX_DEPTH`] nested
-/// commands (about 4 KB each, measured) and the interpreter's own recursion limit of four
-/// levels per command (about 1 KB each), with more than three times that to spare; see the
-/// design page.
-pub const STACK_BYTES: usize = 32 << 20;
 
 /// The limits of the Tcl front end, besides the core's call limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,24 +102,17 @@ pub fn execute(
     cancel: CancelHandle,
     limits: TclLimits,
 ) -> Result<(ScriptReport, StackUse), Diagnostic> {
-    // One thread, joined at once: the order of work does not change.
-    let thread = std::thread::Builder::new()
-        .name("tcl".to_owned())
-        .stack_size(STACK_BYTES)
-        .spawn(move || {
-            let mut front = Tcl {
-                limits,
-                used: StackUse::default(),
-            };
-            execute_script(reg, inv, &mut front, extra(), live, cancel).map(|r| (r, front.used))
-        })
-        .map_err(|e| {
-            Diagnostic::new(
-                sc_format::IO0002,
-                format!("cannot start the thread of the Tcl interpreter: {e}"),
-            )
-        })?;
-    thread
-        .join()
-        .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    let started = sc_tclcore::run_on_stack(STACK_BYTES, move || {
+        let mut front = Tcl {
+            limits,
+            used: StackUse::default(),
+        };
+        execute_script(reg, inv, &mut front, extra(), live, cancel).map(|r| (r, front.used))
+    });
+    started.map_err(|e| {
+        Diagnostic::new(
+            sc_format::IO0002,
+            format!("cannot start the thread of the Tcl interpreter: {e}"),
+        )
+    })?
 }
