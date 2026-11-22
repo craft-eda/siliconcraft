@@ -1441,11 +1441,6 @@ title = "OpenROAD-flow-scripts: asap7 platform configuration"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/d4559fcdd0b460bada482e3f91d36c3bbcf0587c/flow/platforms/asap7/config.mk"
 note = "flow/platforms/asap7/config.mk at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c: CORNER ?= BC (BC best case, WC worst case, TC typical case); LIB_FILES are the files of the corner; the TC files are the RVT TT NLDM files of the AO, INVBUF, OA, SEQ and SIMPLE libraries."
 
-[openroad-rsz]
-authors = ["The OpenROAD Project"]
-title = "OpenROAD: resizer, user guide"
-url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/rsz/README.md"
-
 [openroad-ifp]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: initial floorplanning, user guide"
