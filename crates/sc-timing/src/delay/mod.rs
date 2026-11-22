@@ -1414,9 +1414,9 @@ mod tests {
             "SEQ",
             a_y(1.0),
             vec![
-                mk(ArcKind::RecoveryRising),
-                mk(ArcKind::RecoveryRising),
-                mk(ArcKind::RemovalFalling),
+                mk(ArcKind::NonSeqSetupRising),
+                mk(ArcKind::NonSeqSetupRising),
+                mk(ArcKind::NonSeqHoldRising),
                 mk(ArcKind::MinPulseWidth),
                 mk(ArcKind::Combinational),
             ],
@@ -1428,8 +1428,8 @@ mod tests {
         assert_eq!(
             msgs,
             [
-                "2 arcs of kind RecoveryRising are not timed",
-                "1 arcs of kind RemovalFalling are not timed",
+                "2 arcs of kind NonSeqSetupRising are not timed",
+                "1 arcs of kind NonSeqHoldRising are not timed",
                 "1 arcs of kind MinPulseWidth are not timed",
             ]
         );

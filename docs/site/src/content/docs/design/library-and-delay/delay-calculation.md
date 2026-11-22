@@ -23,7 +23,7 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 
 Arcs that share one table record or one fit in the library share one packed copy. Each arc keeps the fit and the tables of its own library, so a set with two threshold-voltage libraries needs no global choice.
 
-`TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that the timer does not time: recovery and removal, minimum pulse width and non-sequential checks. They stay in the arc list.
+`TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that the timer does not time: minimum pulse width and non-sequential checks. They stay in the arc list.
 
 ### Admitted packed construction
 
@@ -115,7 +115,7 @@ Measured on sky130 `sky130_fd_sc_hd`, corner `tt_025C_1v80` (437 cells, 1363 arc
 
 - At every grid point of 20 combinational arcs, both rise and fall, `lookup` and the correlate calculator return the stored delay bit for bit (test `sky130_correlate_equals_table_at_grid_points`).
 - Every arc with a delay table has a fit, so `TIM0302` is not reported (count 0). The 42 asynchronous clear and preset arcs have a table for one output edge only and a fit for that edge only.
-- The library has 29 + 15 recovery arcs, 29 + 15 removal arcs, 12 + 12 non-sequential arcs and 113 minimum pulse width arcs, which give seven `TIM0304` notes.
+- The library has 12 + 12 non-sequential arcs and 113 minimum pulse width arcs, which give three `TIM0304` notes; its 29 + 15 recovery arcs and 29 + 15 removal arcs are timed.
 
 The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode the spec names for placement and the delay loops of synthesis; its error on the pinned designs is measured below and is large, from the gain clamp. The spec also named it for the optimisation loops; for every loop that checks or repairs design rules the measurement in "Design rules read the tables" reverses that. A delay-only loop keeps estimate mode only where its own page argues for it.
 

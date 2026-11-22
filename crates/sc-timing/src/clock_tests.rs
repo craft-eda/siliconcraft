@@ -777,10 +777,10 @@ fn preset_clear_arcs_knob_times_the_reset_path() {
     );
 }
 
-/// Pins with recovery, removal or minimum pulse width checks are listed as not checked, one
-/// note per kind with its issue; they are not endpoints and never pass.
+/// A clear pin with recovery and removal checks is an endpoint of its own kind and has slacks;
+/// a pin with a minimum pulse width check is listed as not checked, and never passes.
 #[test]
-fn recovery_endpoint_unchecked_tim0509() {
+fn recovery_endpoint_is_timed_and_pulse_width_is_unchecked_tim0509() {
     let snap = design(
         &[(
             "u_r",
@@ -814,15 +814,15 @@ fn recovery_endpoint_unchecked_tim0509() {
     assert_eq!(
         msgs,
         [
-            "1 pins have recovery or removal checks, which the timer does not do; they \
-             are not checked; first: `u_r/RB`",
             "1 pins have minimum pulse width checks, which the timer does not do; they \
              are not checked; first: `u_r/CK`",
         ]
     );
     let rb = at(&mut t, "u_r/RB");
-    assert!(t.endpoints().iter().all(|e| e.vertex != rb));
-    assert!(t.slack(rb, SC, El::Late).unwrap().is_none());
+    let ep = t.endpoints().iter().find(|e| e.vertex == rb).unwrap();
+    assert_eq!(ep.kind, crate::checks::EndKind::AsyncPin);
+    assert!(t.slack(rb, SC, El::Late).unwrap().is_some());
+    assert!(t.slack(rb, SC, El::Early).unwrap().is_some());
 }
 
 /// `-multiply_by 3` of 1000 ps is 1000/3 ps, held exactly: the closest edges of the master and

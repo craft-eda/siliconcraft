@@ -46,6 +46,8 @@ pub enum EndKind {
     IcgEnable,
     /// The data pin of a latch.
     LatchD,
+    /// An asynchronous clear or preset pin: the recovery and removal checks.
+    AsyncPin,
 }
 
 /// A place where paths end and are checked.

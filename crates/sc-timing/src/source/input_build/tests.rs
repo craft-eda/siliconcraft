@@ -1177,7 +1177,7 @@ fn packed_error_message_and_all_notes_remain_under_the_outer_guard() {
                             pair.packed.as_ref().unwrap().outcome().unwrap();
                         assert_eq!(actual, packed);
                         assert_eq!(actual_notes, notes);
-                        assert_eq!(notes.len(), 7);
+                        assert_eq!(notes.len(), 3);
                     }
                     (e, _) => panic!("unexpected packed result {e:?}"),
                 }

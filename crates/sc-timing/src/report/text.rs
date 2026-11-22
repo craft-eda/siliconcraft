@@ -116,6 +116,7 @@ fn describe_end(p: &Path) -> String {
         ),
         EndKind::LatchD => format!("level-sensitive latch clocked by {}", c.clock_name),
         EndKind::IcgEnable => format!("clock gating enable clocked by {}", c.clock_name),
+        EndKind::AsyncPin => format!("asynchronous clear or preset clocked by {}", c.clock_name),
     }
 }
 
@@ -193,6 +194,8 @@ fn rows(p: &Path, o: ReportOpts) -> Vec<Row> {
         let label = match c.label {
             CheckLabel::LibSetup => "library setup time",
             CheckLabel::LibHold => "library hold time",
+            CheckLabel::LibRecovery => "library recovery time",
+            CheckLabel::LibRemoval => "library removal time",
             CheckLabel::OutputDelay => "output external delay",
             CheckLabel::TimeBorrowed => "time borrowed from endpoint",
             CheckLabel::MaxDelay => "maximum delay, no capture clock",

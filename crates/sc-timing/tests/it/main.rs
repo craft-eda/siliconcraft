@@ -1,5 +1,6 @@
 //! The integration tests of `sc-timing`: one binary, one module per former test file.
 
+mod async_checks;
 mod ceff_measure;
 mod ceff_sky130;
 mod common;

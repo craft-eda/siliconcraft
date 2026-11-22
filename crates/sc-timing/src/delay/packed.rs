@@ -393,11 +393,7 @@ fn aligned<'a>(a: &Master, b: &'a Master) -> Result<std::borrow::Cow<'a, Master>
 }
 
 /// The kinds that the timer does not time.
-pub(super) const UNTIMED: [ArcKind; 7] = [
-    ArcKind::RecoveryRising,
-    ArcKind::RecoveryFalling,
-    ArcKind::RemovalRising,
-    ArcKind::RemovalFalling,
+pub(super) const UNTIMED: [ArcKind; 3] = [
     ArcKind::NonSeqSetupRising,
     ArcKind::NonSeqHoldRising,
     ArcKind::MinPulseWidth,

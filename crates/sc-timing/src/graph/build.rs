@@ -87,12 +87,12 @@ fn role(kind: LibArcKind, latch: bool, preset_clear: bool) -> Role {
         LibArcKind::SetupRising
         | LibArcKind::SetupFalling
         | LibArcKind::HoldRising
-        | LibArcKind::HoldFalling => Role::Check,
-        LibArcKind::RecoveryRising
+        | LibArcKind::HoldFalling
+        | LibArcKind::RecoveryRising
         | LibArcKind::RecoveryFalling
         | LibArcKind::RemovalRising
-        | LibArcKind::RemovalFalling
-        | LibArcKind::NonSeqSetupRising
+        | LibArcKind::RemovalFalling => Role::Check,
+        LibArcKind::NonSeqSetupRising
         | LibArcKind::NonSeqHoldRising
         | LibArcKind::MinPulseWidth => Role::Skip,
     }

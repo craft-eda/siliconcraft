@@ -145,13 +145,13 @@ pub struct CaptureOut {
     pub clock: Option<String>,
     /// The capture edge at the clock source, `rise` or `fall`.
     pub edge: String,
-    /// `flop`, `output_port`, `latch` or `clock_gate`.
+    /// `flop`, `output_port`, `latch`, `clock_gate` or `async_pin`.
     pub kind: String,
     /// The instance of a register, or the port.
     pub name: String,
     /// The library cell of a register.
     pub cell: Option<String>,
-    /// `lib_setup`, `lib_hold`, `output_delay`, `time_borrowed` (the setup check of a latch,
+    /// `lib_setup`, `lib_hold`, `lib_recovery`, `lib_removal`, `output_delay`, `time_borrowed` (the setup check of a latch,
     /// against the opening edge plus the time borrowed) or `max_delay` (a maximum delay at an
     /// output port without an output delay, with no capture clock).
     pub check: String,
@@ -315,6 +315,7 @@ pub(super) fn path_out_with(
                     EndKind::Output => "output_port",
                     EndKind::LatchD => "latch",
                     EndKind::IcgEnable => "clock_gate",
+                    EndKind::AsyncPin => "async_pin",
                 }
                 .to_owned(),
                 name: c.name.clone(),
@@ -322,6 +323,8 @@ pub(super) fn path_out_with(
                 check: match cap.label {
                     CheckLabel::LibSetup => "lib_setup",
                     CheckLabel::LibHold => "lib_hold",
+                    CheckLabel::LibRecovery => "lib_recovery",
+                    CheckLabel::LibRemoval => "lib_removal",
                     CheckLabel::OutputDelay => "output_delay",
                     CheckLabel::TimeBorrowed => "time_borrowed",
                     CheckLabel::MaxDelay => "max_delay",

@@ -2268,6 +2268,12 @@ pub(crate) fn endpoints_of(
             };
         }
         let kind = match info[v].cell {
+            _ if check
+                .iter()
+                .all(|&a| crate::checks::flop::is_async_check(graph, lib, a)) =>
+            {
+                EndKind::AsyncPin
+            }
             Some(c) if lib.cell(c).clock_gate => EndKind::IcgEnable,
             Some(c) if lib.cell(c).latch => EndKind::LatchD,
             _ => EndKind::FlopD,
@@ -2426,8 +2432,8 @@ fn first_names(names: &[String]) -> String {
 }
 
 /// One `TIM0509` per kind of library check the timer does not do, naming the pins that have
-/// one in vertex order: recovery and removal, non-sequential setup and hold and
-/// minimum pulse width. These pins are not endpoints and are never counted as passing.
+/// one in vertex order: non-sequential setup and hold and minimum pulse width. These pins are
+/// not endpoints and are never counted as passing.
 fn checks_not_done(
     lib: &PackedLib,
     info: &[VInfo],
@@ -2435,16 +2441,7 @@ fn checks_not_done(
     names: &dyn crate::source::Names,
 ) -> Vec<Diagnostic> {
     use sc_db::library::ArcKind as K;
-    let kinds: [(&str, &[K]); 3] = [
-        (
-            "recovery or removal",
-            &[
-                K::RecoveryRising,
-                K::RecoveryFalling,
-                K::RemovalRising,
-                K::RemovalFalling,
-            ],
-        ),
+    let kinds: [(&str, &[K]); 2] = [
         (
             "non-sequential setup or hold",
             &[K::NonSeqSetupRising, K::NonSeqHoldRising],

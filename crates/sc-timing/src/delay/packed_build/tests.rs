@@ -211,7 +211,7 @@ fn complete_materialization_covers_unused_unicode_large_shared_and_distinct_tabl
         libs: vec![],
     });
     for (arcs, shared, elements, notes) in [
-        (7, true, 1, true),
+        (3, true, 1, true),
         (29, false, 3, false),
         (57, false, 1, false),
         (113, true, 1, false),
@@ -283,7 +283,7 @@ fn late_error_is_charged_and_every_reserve_failure_is_fixed() {
         "notes",
     ];
     let covered = Cell::new(0u16);
-    for (libs, late) in [(libs, true), (fixture(7, false, 1, true), false)] {
+    for (libs, late) in [(libs, true), (fixture(3, false, 1, true), false)] {
         let job = Job::default();
         let used = Cell::new(0);
         let mut attempts = 0;
@@ -309,7 +309,7 @@ fn late_error_is_charged_and_every_reserve_failure_is_fixed() {
                         true
                     }
                     Ok((_, notes)) if !late => {
-                        assert_eq!(notes.len(), 7);
+                        assert_eq!(notes.len(), 3);
                         true
                     }
                     _ => panic!("wrong injected failure outcome"),
@@ -410,7 +410,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
         }
     }
     for malformed in [false, true] {
-        let mut libs = fixture(7, true, 1, true);
+        let mut libs = fixture(3, true, 1, true);
         if malformed {
             Arc::make_mut(
                 &mut Arc::make_mut(&mut libs.libs[0].library).masters[0].arcs[0].tables,
@@ -432,7 +432,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
                 })
                 .unwrap();
             match admitted.outcome() {
-                Ok((_, notes)) => assert_eq!(notes.len(), 7),
+                Ok((_, notes)) => assert_eq!(notes.len(), 3),
                 Err(PackedFailureRef::Diagnostic(d)) => assert_eq!(d.code().as_str(), "TIM0001"),
                 _ => panic!("unexpected outcome"),
             }
@@ -447,7 +447,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
     // first; compare observed storage rather than assuming a runtime byte count.
     let baseline = Cell::new(None);
     for packed in [false, true] {
-        let libs = fixture(7, true, 1, true);
+        let libs = fixture(3, true, 1, true);
         let job = Job::default();
         let used = Cell::new(0);
         let live = Cell::new(None);
@@ -466,7 +466,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
                             Ok::<_, ()>(guard)
                         })
                         .unwrap();
-                    assert_eq!(admitted.outcome().unwrap().1.len(), 7);
+                    assert_eq!(admitted.outcome().unwrap().1.len(), 3);
                     std::hint::black_box(&admitted);
                     std::panic::resume_unwind(payload);
                 }
@@ -490,15 +490,15 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
 }
 
 #[test]
-fn all_seven_notes_and_usable_and_unusable_fit_bounds_match() {
+fn all_three_notes_and_usable_and_unusable_fit_bounds_match() {
     for usable in [false, true] {
-        let mut libs = fixture(7, false, 1, true);
+        let mut libs = fixture(3, false, 1, true);
         if !usable {
             Arc::make_mut(&mut libs.libs[0].library).masters[0].pins[0].cap_ff = 0.0;
         }
         verify(&libs);
         let (packed, notes) = PackedLib::build(&libs).unwrap();
-        assert_eq!(notes.len(), 7);
+        assert_eq!(notes.len(), 3);
         assert_eq!(packed.fits.len(), usize::from(usable));
         assert!(notes.iter().all(|n| n.code().as_str() == "TIM0304"));
     }

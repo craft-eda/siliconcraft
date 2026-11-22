@@ -1126,10 +1126,10 @@ fn hold_is_not_timed_with_the_model() {
         .iter()
         .find(|d| d.code().as_str() == "TIM0516")
         .unwrap_or_else(|| panic!("{notes:?}"));
-    // The two flops and the two output ports.
+    // The two flops, the clear pin of one of them and the two output ports.
     assert_eq!(
         w.message,
-        "the hold checks of 4 endpoints are not timed: `timing.buffered` is on, and hold is not \
+        "the hold checks of 5 endpoints are not timed: `timing.buffered` is on, and hold is not \
          timed on a timer with the buffered-net model"
     );
     assert!(

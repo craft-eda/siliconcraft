@@ -243,6 +243,8 @@ pub fn check_label(check: &str) -> &'static str {
     match check {
         "lib_setup" => "library setup time",
         "lib_hold" => "library hold time",
+        "lib_recovery" => "library recovery time",
+        "lib_removal" => "library removal time",
         "output_delay" => "output external delay",
         "time_borrowed" => "time borrowed from endpoint",
         "max_delay" => "max delay",

@@ -342,7 +342,8 @@ pub struct Capture {
     /// What the uncertainty adds to the required time in ps.
     #[serde(default)]
     pub uncertainty: f64,
-    /// `lib_setup`, `lib_hold`, `output_delay`, `time_borrowed` or `max_delay`.
+    /// `lib_setup`, `lib_hold`, `lib_recovery`, `lib_removal`, `output_delay`, `time_borrowed` or
+    /// `max_delay`.
     #[serde(default)]
     pub check: String,
     /// What the check adds to the required time in ps.

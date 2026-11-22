@@ -1117,9 +1117,9 @@ guide = "timing/timing-analysis#recovery-removal-and-pulse-width"
 name = "Recovery, removal, minimum pulse width, data-to-data checks"
 need = "Async and pulse checks"
 reference = "OpenSTA"
-status = "planned"
+status = "in-progress"
 issues = [847, 124]
-note = "Pins with these checks are listed as not checked (`TIM0509`)"
+note = "Recovery and removal are timed at asynchronous clear and preset pins; minimum pulse width and non-sequential checks are listed as not checked (`TIM0509`)"
 
 [[capability]]
 guide = "preparing/timing-constraints#exceptions-and-case-analysis"

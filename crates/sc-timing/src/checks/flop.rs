@@ -80,15 +80,33 @@ impl CheckEnv<'_> {
     }
 }
 
-/// Which side a library check arc is on, and the clock edge at the pin it is taken on.
-fn check_kind(k: LibArcKind) -> Option<(bool, Rf)> {
+/// Which side a library check arc is on, the clock edge at the pin it is taken on and whether
+/// it is a recovery or removal check (the setup-like and hold-like checks of an asynchronous
+/// clear or preset pin, which read the same way).
+fn check_kind(k: LibArcKind) -> Option<(bool, Rf, bool)> {
     match k {
-        LibArcKind::SetupRising => Some((true, Rf::Rise)),
-        LibArcKind::SetupFalling => Some((true, Rf::Fall)),
-        LibArcKind::HoldRising => Some((false, Rf::Rise)),
-        LibArcKind::HoldFalling => Some((false, Rf::Fall)),
+        LibArcKind::SetupRising => Some((true, Rf::Rise, false)),
+        LibArcKind::SetupFalling => Some((true, Rf::Fall, false)),
+        LibArcKind::HoldRising => Some((false, Rf::Rise, false)),
+        LibArcKind::HoldFalling => Some((false, Rf::Fall, false)),
+        LibArcKind::RecoveryRising => Some((true, Rf::Rise, true)),
+        LibArcKind::RecoveryFalling => Some((true, Rf::Fall, true)),
+        LibArcKind::RemovalRising => Some((false, Rf::Rise, true)),
+        LibArcKind::RemovalFalling => Some((false, Rf::Fall, true)),
         _ => None,
     }
+}
+
+/// Whether the library check arc `arc` is a recovery or removal check.
+#[must_use]
+pub fn is_async_check(graph: &Graph, lib: &PackedLib, arc: crate::types::ArcId) -> bool {
+    let ArcKind::Check(model) = graph.arcs.kind[arc.0 as usize] else {
+        return false;
+    };
+    let ArcModel::Lib(a) = graph.models[model as usize] else {
+        return false;
+    };
+    check_kind(lib.arcs[a as usize].kind).is_some_and(|k| k.2)
 }
 
 /// True when some clock reaches the capture side of endpoint `ep`: a clock at the clock pin of
@@ -116,6 +134,12 @@ pub enum CheckLabel {
     LibSetup,
     /// The hold time of a register, latch or clock gate.
     LibHold,
+    /// The recovery time of an asynchronous clear or preset pin: its deassertion against the
+    /// capturing clock, setup-like.
+    LibRecovery,
+    /// The removal time of an asynchronous clear or preset pin: its deassertion against the
+    /// capturing clock, hold-like.
+    LibRemoval,
     /// The output delay of a port.
     OutputDelay,
     /// The time a latch borrowed after its opening edge: the setup check of a latch is
@@ -532,7 +556,7 @@ fn register_required(
             continue;
         };
         let rec = &env.lib.arcs[lib_arc as usize];
-        let Some((is_setup, pin_edge)) = check_kind(rec.kind) else {
+        let Some((is_setup, pin_edge, is_async)) = check_kind(rec.kind) else {
             continue;
         };
         let ck = VertexId(env.graph.arcs.from[arc.0 as usize]);
@@ -607,7 +631,11 @@ fn register_required(
                         max.unwrap_or_else(|| plus(launch.t0 + rel.setup, shift) + width),
                         -value,
                         -unc,
-                        CheckLabel::LibSetup,
+                        if is_async {
+                            CheckLabel::LibRecovery
+                        } else {
+                            CheckLabel::LibSetup
+                        },
                         El::Early,
                     )
                 } else {
@@ -615,7 +643,11 @@ fn register_required(
                         plus(launch.t0 - rel.hold, shift) + width,
                         value,
                         unc,
-                        CheckLabel::LibHold,
+                        if is_async {
+                            CheckLabel::LibRemoval
+                        } else {
+                            CheckLabel::LibHold
+                        },
                         El::Late,
                     )
                 };
