@@ -126,6 +126,10 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ShiftXAmountIsZero` | An x shift amount shifts by 0. | `check_shift_x_amount` |
 | `DynSliceXIndexIsZero` | An x index reads at 0. | `check_select_x_index` |
 | `TwoStateKeepsX` | The two-state conversion keeps an x bit. | `check_two_state` |
+| `FuseDropsBorrow` | A fused sum builds a subtracted bit without the borrow in the constant. | `check_fused_sums_values` |
+| `FuseReversesTerms` | A fused sum places its addends in reverse order. | `check_fused_sums_structure_is_pinned` |
+| `FuseDropsProductRow` | A fused sum leaves out the first row of each product. | `check_fused_sums_values` |
+| `FuseSignBitPositive` | A fused sum weighs the sign bit of a sign extension positive. | `check_fused_sums_values` |
 | `AsyncResetOnXIgnored` | An x reset is ignored by the stored value. | `check_async_reset_x_merges` |
 | `UnresetGoldStartsZero` | An unreset gold register starts at 0. | `check_unreset_gold_starts_free` |
 | `UnresetGoldStartsX` | An unreset gold register starts at x. | `check_unreset_gold_starts_free` |

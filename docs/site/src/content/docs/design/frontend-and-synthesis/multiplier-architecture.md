@@ -1,6 +1,6 @@
 ---
 title: Multiplier architecture
-description: The one description of how a `*` is built, bit by bit, that synthesis and the gold model of the equivalence check both follow.
+description: The one description of how a `*` and a sum of several terms are built, bit by bit, that synthesis and the gold model of the equivalence check both follow.
 ---
 
 ## Decision
@@ -9,7 +9,7 @@ A `*` is built in a named architecture. One architecture exists, `dadda_bk`: par
 
 The reason is the proof. A product built as an array on one side and as a counter tree on the other shares no internal point but the operands and the result. A SAT sweep of the lowered product against ripple rows takes about 8 times longer for each further bit of width (the sweep tests of `sc-synth`, `tests/it/lower_mul.rs`, which stay at 8 x 8 or less for that reason), and on ibex-small (gold array, engine `both`, 1500 s) the induction proved 168 of 428 outputs, against all 428 with the multiplier result cut on both sides ([Search](/design/equivalence-check/search/)). Built the same way, every counter of one side has a counter of the other with the same function, the sweep merges them one by one, and the product costs the proof about what an adder costs. A checker that rebuilds the reference multiplier in the architecture synthesis used does the same.
 
-The architecture only decides the structure, never the function: every architecture computes the product modulo $2^w$. A gold model built in an architecture that synthesis did not use is still correct; it can only make the proof slower or leave it undecided. The array (`array`) stays in the gold model for cross-checks, chosen by the knob `equiv.gold_mul`.
+The architecture only decides the structure, never the function: every architecture computes the product modulo $2^w$. A gold model built in an architecture that synthesis did not use is still correct; it can only make the proof slower or leave it undecided. The array (`array`) stays in the gold model for cross-checks, chosen by the knob `equiv.gold_mul`. The sums that contain a product follow the same rule, in the section [Sums](#sums).
 
 ## The operator
 
@@ -103,9 +103,21 @@ The adder of `a` and `b` (`w` bits each) with a carry-in `cin` is the Brent-Kung
 
 The carry into a position passes through at most $2 \lceil \log_2 M \rceil - 1$ prefix operators. Only the gates that a sum reads need to exist, and constants fold; neither changes the function of a cell, which is the group generate and propagate of its range.
 
+## Sums
+
+A sum of several terms, or a sum with a product, is one counter tree and one final adder in synthesis (`sc-synth`, `lower/tree.rs`), never a chain of adders: the sum modulo $2^w$ does not depend on where the carries are resolved. The gold model builds the same tree (`sc-equiv-model`, `blast/fuse.rs`, `Rules::fuse_sums`, on by default). Without it the gold side is the product followed by separate adders, and the product shares no counter with the fused tree of the netlist: its counters sit in other columns. The rules, in the order that decides which counter takes which bits:
+
+- A tree has a root, an `add`, `sub` or unary `-` that no `add`, `sub` or unary `-` (or constant shift under one) reads. A value inside it has exactly one reader and the width of the root. Readers are every use of the value: operands, ports, register data and controls, latches, clock gates and instance connections.
+- Collecting goes in operand order. `add` takes all its operands. `sub` takes the first and then the second with the sign flipped; unary `-` flips the sign. `mul` is a product with its sign and shift. A shift by a constant adds to the shift (a total of $w$ or more drops the addend). A zero or sign extension of a narrower value is one addend with its extension. Everything else is a plain addend. Wiring that changes nothing (a one-operand concatenation, a slice of the whole width, a replication once) is no node: the collection looks through it.
+- A tree with three addends or a product is built; with fewer plain addends the op stays an adder.
+- Rows go in addend order. A bit $i$ of a plain addend is at column $i$ plus the shift; a subtracted bit is the complemented bit and a borrow $-2^c$ in the constant; the top bit of a sign extension counts with the negative weight. A product by a constant is the shifted copies of the other factor at the canonical signed digits of the constant. A product of two sign extensions is the Baugh-Wooley rows with the two sign rows subtracted and no constant row of its own (the borrows come through the subtraction), rows of $a$ first; any other product is the unsigned rows, with the columns from $w$ dropped. A constant 0 bit is dropped and a constant 1 bit joins the constant.
+- The constant is one integer modulo $2^w$, placed as one 1 at the end of each column whose bit is set. The Dadda stages of [One stage of the tree](#one-stage-of-the-tree) follow, with a full adder that has a constant 1 input built as the xnor and the or of its two other inputs, and the Brent-Kung adder of rows 0 and 1.
+
+The x rail follows the chain: the root is x, in every result bit, when an x bit sits in a placed bit of any addend or in any bit of a product factor; a bit that a constant shift drops cannot make x. In the two-valued encoding each result bit that may be x is a fresh free input, as for the other arithmetic operators.
+
 ## Scope
 
-`add` of three or more operands goes through the same matrix and tree in synthesis, but this page covers `*` only; the gold model builds other sums with its own adders.
+The gold model builds a sum that is not a tree (two plain addends, or a value with another reader) with its own adders, as synthesis does.
 
 ## The x rails
 
@@ -117,7 +129,14 @@ The architecture builds the value of the product. The x rule of the gold model d
 - Both sides are compared with this page on fixed widths (the unsigned and the Baugh-Wooley forms; the constant form and the adder with a carry-in are covered by the equality tests only): a reference written from this page in each test simulates the operands on 64 patterns and gives the signature of every counter sum and carry, of every carry of the adder; the test of each side requires each of those signatures among the nodes it built (`sc-equiv-model`, `tests/it/blast_mul.rs`; `sc-synth`, `tests/it/lower_mul.rs`). A wrong order of the bits a counter takes moves a signature, and the test fails (`a_wrong_counter_order_moves_the_points`); so does a half adder taken at `n = d + 2` in the gold builder, which the equality test does not see.
 - ibex-small (the gold RTL of `ibex_top` against our sky130 netlist of `bench synth-area`, no cut, `dadda_bk`, engine `both`, 1500 s, the default conflict budgets, `equiv.checker = own`, load average 20 at the start and 14 at the end): `equivalent`, 428 of 428 outputs proved and certified (the array gave 168 of 428 on the same inputs and budgets). Round 1 of the induction: 106 calls, 93 counterexamples, none out of conflicts, 573 candidates dropped; 3 rounds, 4115 lemmas. Induction 89 s, certificate check 675 s, the whole run 789 s, peak RSS 353 MiB. The model has 618836 AND gates and 6224 latches.
 
+## Evidence of the sums
+
+- The fused gold sum equals the chain of two-operand ops and integer arithmetic on every input up to 8 bits for every shape of the rules (plain, `sub`, unary `-`, constant shifts including a shift of the width, zero and sign extensions, unsigned products, constant factors, products of sign extensions with the sum of their widths below, at and above $w$, a repeated addend, a value with another reader), and on random patterns up to 64 bits (`sc-equiv-model`, `tests/it/rules_fuse.rs`). The x rails equal the chain, bit by bit, with sparse x on the inputs. Four sums have their circuit pinned, so a change of the order of the addends or of the rows shows. Seeded faults of the builder (the borrow dropped, the addends in reverse order, the first row of each product dropped, the sign bit weighed positive) each fail a named check (`tests/it/mutations.rs`).
+- Synthesis and the gold model find the same trees: the same widths and the same addends in the same order, for sixteen sums written once as an expression and built as Word IR and as a gold model (`sc-app`, `tests/it/fuse_drift.rs`).
+- Sign-off of a 32 bit multiply-accumulate `y = c + b + a * m` with registered inputs and output (sky130, synthesis at the defaults, `equiv.netlist`, 8 threads, one run at a time): gold with separate adders 4 of 32 outputs proved in 39 s and stops on the bounded search limit; with the fused gold 32 of 32 in 4 s, signed or unsigned. The multiplier unit of cv32e40p (`cv32e40p_mult`) goes from 3 of 35 to 34 of 35 outputs. cv32e40p (`cv32e40p_core`, the multiplier tree of its `int_result` and `short_mac`, sky130, load average 35 to 80): 121 of 232 outputs in 5019 s before, 232 of 232 in 1029 s after, peak RSS 691 MiB against 737 MiB. In the first run the covering batches and the paired loop of the induction exhaust in round 1 on the register pairs whose cones hold the multiply-accumulate (488 exhausted calls, 2.1 M conflicts in the paired loop); with the fused gold the same loops end with none.
+
 ## What would change it
 
 - A second architecture in synthesis (Booth recoding, a Wallace tree, a timing-driven tree, another final adder): it gets a name and its own section here, and the gold model gets the same builder.
 - A logic optimisation that removes the internal points of the tree: the shared points are then gone from the netlist and the architecture no longer helps the proof.
+- A change of the collection or row rules in synthesis: the gold builder and the drift test change with it.
