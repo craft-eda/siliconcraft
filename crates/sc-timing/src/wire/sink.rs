@@ -115,14 +115,24 @@ pub fn sink_ceff(
     let (d, s) = (progress(drv, rf), progress(sink, rf));
     let want = drv_slew * drv.derate;
     // A step (a driver slew of 0) is a ramp of a millionth of the pole.
-    let dt = ramp_for(&point, d.lo, d.hi, want).max(1e-6 * elmore);
+    let thr = [d.lo, d.hi, d.out];
+    let dt = driver_cached(DriverKey::new(0, &drive, thr, want, 0.0), || {
+        ramp_for(&point, d.lo, d.hi, want)
+    })
+    .max(1e-6 * elmore);
     let at_sink = point.through(elmore);
     let span = |r: &Response| r.crossing(s.hi, 0.0, dt) - r.crossing(s.lo, 0.0, dt);
-    let grow = (span(&at_sink) - span(&point)) / sink.derate;
+    // The driving point does not depend on the sink: its span and crossing are cached.
+    let thr_s = [d.lo, s.lo, s.hi];
+    let point_span = driver_cached(DriverKey::new(1, &drive, thr_s, want, dt), || span(&point));
+    let grow = (span(&at_sink) - point_span) / sink.derate;
     // `span(&point)` is the driver slew when the pins have the same thresholds and a ramp was
     // found; it is measured all the same, so a step and other thresholds take the same path.
     let slew = (drv_slew + grow).max(drv_slew);
-    let delay = at_sink.crossing(s.inp, 0.0, dt) - point.crossing(d.out, 0.0, dt);
+    let point_out = driver_cached(DriverKey::new(2, &drive, thr, want, dt), || {
+        point.crossing(d.out, 0.0, dt)
+    });
+    let delay = at_sink.crossing(s.inp, 0.0, dt) - point_out;
     if delay.is_finite() && slew.is_finite() {
         SinkOut {
             delay,
@@ -135,6 +145,73 @@ pub fn sink_ceff(
             ..bypass
         }
     }
+}
+
+/// What a question about the driver side of a net depends on: the kind of question, the driver
+/// model, the thresholds, the slew to match and the ramp; not the sink. The sinks of one net,
+/// timed one after the other, ask the same questions.
+#[derive(Clone, Copy, PartialEq)]
+struct DriverKey([u64; 10]);
+
+impl DriverKey {
+    fn new(kind: u64, drive: &Drive, thr: [f64; 3], want: f64, dt: f64) -> Self {
+        Self([
+            kind,
+            drive.rd.to_bits(),
+            drive.pi.r.to_bits(),
+            drive.pi.c1.to_bits(),
+            drive.pi.c2.to_bits(),
+            thr[0].to_bits(),
+            thr[1].to_bits(),
+            thr[2].to_bits(),
+            want.to_bits(),
+            dt.to_bits(),
+        ])
+    }
+
+    fn slot(&self) -> usize {
+        let h = self.0.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, w| {
+            (h ^ w).wrapping_mul(0x0100_0000_01b3).rotate_left(23)
+        });
+        usize::try_from(h % DRIVER_CACHE as u64).unwrap_or(0)
+    }
+}
+
+type DriverCache = Vec<Option<(DriverKey, f64)>>;
+
+thread_local! {
+    static DRIVER_CACHE_CELL: std::cell::RefCell<DriverCache> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Entries of the per-thread cache of the driver side (direct mapped).
+const DRIVER_CACHE: usize = 8192;
+
+/// The value of `f` through a per-thread cache. `f` is a pure function of the key, so a hit gives
+/// the bits a fresh evaluation gives, at any thread count and order.
+fn driver_cached(key: DriverKey, f: impl FnOnce() -> f64) -> f64 {
+    let i = key.slot();
+    DRIVER_CACHE_CELL.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_empty() {
+            c.resize(DRIVER_CACHE, None);
+        }
+        if let Some((k, v)) = c[i]
+            && k == key
+        {
+            return v;
+        }
+        let v = f();
+        c[i] = Some((key, v));
+
+        v
+    })
+}
+
+/// Empties the cache of this thread, for the tests.
+#[cfg(test)]
+fn clear_driver_cache() {
+    DRIVER_CACHE_CELL.with(|c| c.borrow_mut().clear());
 }
 
 /// The response of the driving point to the source of the driver model: `None` when the

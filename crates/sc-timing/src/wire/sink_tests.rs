@@ -306,3 +306,55 @@ fn the_ramp_search_agrees_with_a_long_bisection() {
         assert!((dt - long).abs() < 1e-5 * long, "{dt} {long}");
     }
 }
+
+type Case = (f64, f64, f64, f64, f64, f64, bool, Rf);
+
+/// The cache of the driver side gives the bits of a fresh evaluation, also when other drivers,
+/// slews and sinks come in between.
+#[test]
+fn the_driver_cache_gives_the_bits_of_a_fresh_evaluation() {
+    let t = thr();
+    let u = PinThr {
+        slew_lower: [10.0; 2],
+        slew_upper: [90.0; 2],
+        derate: 0.5,
+        ..thr()
+    };
+    // (rd, c2, r, c1, drv_slew, elmore, other sink thresholds, edge)
+    let cases: Vec<Case> = vec![
+        (2.0, 0.01, 0.5, 0.02, 40.0, 3.0, false, Rf::Rise),
+        (2.0, 0.01, 0.5, 0.02, 40.0, 9.0, true, Rf::Rise),
+        (2.0, 0.01, 0.5, 0.02, 41.0, 3.0, false, Rf::Rise),
+        (2.0, 0.01, 0.5, 0.02, 40.0, 3.0, false, Rf::Fall),
+        (2.5, 0.01, 0.5, 0.02, 40.0, 3.0, false, Rf::Rise),
+        (2.0, 0.01, 0.6, 0.02, 40.0, 3.0, false, Rf::Rise),
+        (2.0, 0.02, 0.5, 0.02, 40.0, 3.0, false, Rf::Rise),
+        (2.0, 0.01, 0.5, 0.03, 40.0, 3.0, false, Rf::Rise),
+        (2.0, 0.01, 0.5, 0.02, 40.0, 3.0, true, Rf::Rise),
+        // A step: the duration is a millionth of the pole, so it follows the sink.
+        (2.0, 0.01, 0.5, 0.02, 0.0, 3.0, false, Rf::Rise),
+        (2.0, 0.01, 0.5, 0.02, 0.0, 9.0, false, Rf::Rise),
+    ];
+    let run = |order: Vec<usize>| -> Vec<(usize, SinkOut)> {
+        clear_driver_cache();
+        order
+            .into_iter()
+            .map(|i| {
+                let (rd, c2, r, c1, slew, el, other, rf) = cases[i];
+                let sink = if other { &u } else { &t };
+                (i, sink_ceff(el, slew, driven(rd, c2, r, c1), &t, sink, rf))
+            })
+            .collect()
+    };
+    let n = cases.len();
+    // One case at a time on an empty cache.
+    let fresh: Vec<SinkOut> = (0..n).map(|i| run(vec![i])[0].1).collect();
+    // All of them, several times over, on one thread: the cache is hit.
+    let order: Vec<usize> = (0..3).flat_map(|_| (0..n).chain((0..n).rev())).collect();
+    for (i, got) in run(order) {
+        let w = fresh[i];
+        assert_eq!(got.delay.to_bits(), w.delay.to_bits(), "delay of case {i}");
+        assert_eq!(got.slew.to_bits(), w.slew.to_bits(), "slew of case {i}");
+        assert_eq!(got.fallback, w.fallback, "fallback of case {i}");
+    }
+}
