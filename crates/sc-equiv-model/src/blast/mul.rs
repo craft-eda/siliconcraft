@@ -115,13 +115,13 @@ fn digits(c: &[bool]) -> Vec<(usize, bool)> {
 }
 
 /// "The matrix": columns of bits in placement order and the constant `K` modulo `2^m`.
-struct Matrix {
+pub(super) struct Matrix {
     cols: Vec<Vec<Lit>>,
     k: Vec<bool>,
 }
 
 impl Matrix {
-    fn new(m: usize) -> Matrix {
+    pub(super) fn new(m: usize) -> Matrix {
         Matrix {
             cols: vec![Vec::new(); m],
             k: vec![false; m],
@@ -129,7 +129,7 @@ impl Matrix {
     }
 
     /// `K = K + 2^c` modulo `2^m`.
-    fn add_const(&mut self, c: usize) {
+    pub(super) fn add_const(&mut self, c: usize) {
         for bit in self.k.iter_mut().skip(c) {
             *bit = !*bit;
             if *bit {
@@ -139,7 +139,7 @@ impl Matrix {
     }
 
     /// Places the bit `l` at column `c`.
-    fn place(&mut self, c: usize, l: Lit) {
+    pub(super) fn place(&mut self, c: usize, l: Lit) {
         if c >= self.cols.len() || l == Lit::FALSE {
             return;
         }
@@ -149,6 +149,57 @@ impl Matrix {
             self.cols[c].push(l);
         }
     }
+
+    /// `K = K - 2^c` modulo `2^m`.
+    fn sub_pow(&mut self, c: usize) {
+        for bit in self.k.iter_mut().skip(c) {
+            if *bit {
+                *bit = false;
+                return;
+            }
+            *bit = true;
+        }
+    }
+
+    /// Adds the bit `l` at column `c`, or with `neg` subtracts it: `-l 2^c` is `!l 2^c - 2^c`.
+    pub(super) fn put(&mut self, c: usize, l: Lit, neg: bool) {
+        if c >= self.cols.len() {
+            return;
+        }
+        if !neg {
+            self.place(c, l);
+        } else if l == Lit::TRUE {
+            self.sub_pow(c);
+        } else if l != Lit::FALSE {
+            self.cols[c].push(!l);
+            self.sub_pow(c);
+        }
+    }
+}
+
+/// The `m` low bits of the sum of a matrix, as synthesis builds it.
+pub(super) fn sum_matrix(aig: &mut AigBuilder, mat: Matrix) -> Vec<Lit> {
+    Gates { aig }.sum(mat)
+}
+
+/// The partial product of two literals, folded.
+pub(super) fn pp(aig: &mut AigBuilder, a: Lit, b: Lit) -> Lit {
+    Gates { aig }.pp(a, b)
+}
+
+/// The canonical signed digits of a constant, `(position, negative)`.
+pub(super) fn csd_digits(c: &[bool]) -> Vec<(usize, bool)> {
+    digits(c)
+}
+
+/// The constant value of the bits, if all are constants.
+pub(super) fn const_value(l: &[Lit]) -> Option<Vec<bool>> {
+    l.iter().map(|x| konst(*x)).collect()
+}
+
+/// `n` when `a` is a sign extension of its `n` low bits (see the page).
+pub(super) fn sign_w(a: &[Lit]) -> Option<usize> {
+    sign_width(a)
 }
 
 impl Gates<'_> {
@@ -326,6 +377,11 @@ impl Gates<'_> {
 
     /// A full adder: sum `x ^ y ^ z`, carry `x & y | z & (x ^ y)`.
     fn full(&mut self, x: Lit, y: Lit, z: Lit) -> (Lit, Lit) {
+        if z == Lit::TRUE {
+            let t = self.xor(x, y);
+            let c = self.or(x, y);
+            return (!t, c);
+        }
         let t = self.xor(x, y);
         let s = self.xor(t, z);
         let g = self.and(x, y);

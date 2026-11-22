@@ -58,6 +58,16 @@ pub enum Mutation {
     LabelXzTaintDropped,
     /// The conversion to a two-state value keeps an x bit instead of reading 0.
     TwoStateKeepsX,
+    /// A fused sum builds a subtracted bit as a complemented bit without the borrow in the
+    /// constant row.
+    FuseDropsBorrow,
+    /// A fused sum places its terms in reverse order (the function is the same, the structure
+    /// is not the one synthesis builds).
+    FuseReversesTerms,
+    /// A fused sum leaves out the first row of each product.
+    FuseDropsProductRow,
+    /// A fused sum counts the sign bit of a sign extension with a positive weight.
+    FuseSignBitPositive,
     /// A conversion to a two-state type reads an x bit as 0 (the rule before the don't care rule). Mapping level.
     ConversionReadsZero,
     /// A conversion to a two-state type makes every bit x, also a defined one. Mapping level.
@@ -91,6 +101,9 @@ pub struct Rules {
     mutation: Option<Mutation>,
     /// The architecture of `*`: a structure, never a function (`blast::mul`).
     mul: MulArch,
+    /// Whether a sum of several terms, or a sum with a product, is one counter tree and one
+    /// final adder, as synthesis lowers it (`blast::fuse`): a structure, never a function.
+    fuse_sums: bool,
 }
 
 impl Rules {
@@ -101,6 +114,7 @@ impl Rules {
             #[cfg(feature = "mutation-controls")]
             mutation: None,
             mul: MulArch::default(),
+            fuse_sums: true,
         }
     }
 
@@ -117,6 +131,20 @@ impl Rules {
         self.mul
     }
 
+    /// The same rules with fused sums on (`true`, the default) or off: every `+`, `-` and unary
+    /// `-` is then its own adder. The function of the model does not change.
+    #[must_use]
+    pub fn with_fuse_sums(mut self, on: bool) -> Rules {
+        self.fuse_sums = on;
+        self
+    }
+
+    /// Whether sums are fused into counter trees (`blast::fuse`).
+    #[must_use]
+    pub fn fuse_sums(&self) -> bool {
+        self.fuse_sums
+    }
+
     /// The exact rules with one seeded fault.
     #[cfg(feature = "mutation-controls")]
     #[must_use]
@@ -124,6 +152,7 @@ impl Rules {
         Rules {
             mutation: Some(mutation),
             mul: MulArch::default(),
+            fuse_sums: true,
         }
     }
 

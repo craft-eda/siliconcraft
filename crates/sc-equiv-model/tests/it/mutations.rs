@@ -23,7 +23,7 @@ compile_error!("tests/it/mutations.rs needs the feature mutation-controls");
 
 use crate::rules;
 
-use rules::{arith, logic, seq};
+use rules::{arith, fuse, logic, seq};
 use sc_equiv_model::rules::{Mutation, Rules};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -385,7 +385,29 @@ fn all_checks() -> Vec<Check> {
             panicking!(arith::check_division_costs),
         ),
     ];
-    [logic, seq, arith].concat()
+    let fuse: &[Check] = &[
+        (
+            "fuse::check_fused_sums_values",
+            fuse::check_fused_sums_values,
+        ),
+        (
+            "fuse::check_fused_sums_x_rails_match_the_chain",
+            fuse::check_fused_sums_x_rails_match_the_chain,
+        ),
+        (
+            "fuse::check_fused_sums_two_valued_free_bits",
+            fuse::check_fused_sums_two_valued_free_bits,
+        ),
+        (
+            "fuse::check_fused_sums_structure_is_pinned",
+            fuse::check_fused_sums_structure_is_pinned,
+        ),
+        (
+            "fuse::check_fused_sums_look_through_wiring",
+            fuse::check_fused_sums_look_through_wiring,
+        ),
+    ];
+    [logic, seq, arith, fuse].concat()
 }
 
 /// Where a mutation is checked.
@@ -415,6 +437,10 @@ fn place(m: Mutation) -> Place {
         | Mutation::ClockGateLatchIgnored
         | Mutation::ResetXMakesAllX
         | Mutation::TwoStateKeepsX
+        | Mutation::FuseDropsBorrow
+        | Mutation::FuseReversesTerms
+        | Mutation::FuseDropsProductRow
+        | Mutation::FuseSignBitPositive
         | Mutation::LabelXzTaintDropped => Place::Model,
         Mutation::UniqueViolationKeepsOld
         | Mutation::JumpOnXNotTaken
@@ -436,6 +462,19 @@ fn place(m: Mutation) -> Place {
 /// Model-level mutations, each with the check that must fail under it (one of possibly several
 /// that fail).
 const MODEL_LEVEL: &[(Mutation, &str)] = &[
+    (Mutation::FuseDropsBorrow, "fuse::check_fused_sums_values"),
+    (
+        Mutation::FuseReversesTerms,
+        "fuse::check_fused_sums_structure_is_pinned",
+    ),
+    (
+        Mutation::FuseDropsProductRow,
+        "fuse::check_fused_sums_values",
+    ),
+    (
+        Mutation::FuseSignBitPositive,
+        "fuse::check_fused_sums_values",
+    ),
     (
         Mutation::IfOnXTakesElse,
         "logic::check_if_form_merges_like_cond",
@@ -600,6 +639,10 @@ model_mutation_tests! {
     model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
     model_mutation_label_xz_taint_dropped_is_caught => Mutation::LabelXzTaintDropped,
     model_mutation_two_state_keeps_x_is_caught => Mutation::TwoStateKeepsX,
+    model_mutation_fuse_drops_borrow_is_caught => Mutation::FuseDropsBorrow,
+    model_mutation_fuse_reverses_terms_is_caught => Mutation::FuseReversesTerms,
+    model_mutation_fuse_drops_product_row_is_caught => Mutation::FuseDropsProductRow,
+    model_mutation_fuse_sign_bit_positive_is_caught => Mutation::FuseSignBitPositive,
 }
 
 /// The table and the tests above agree: every model-level mutation has a test, and only those.
@@ -659,7 +702,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 31, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 35, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");
@@ -697,6 +740,7 @@ fn every_rule_check_is_run() {
         ("logic", include_str!("rules/logic.rs")),
         ("seq", include_str!("rules/seq.rs")),
         ("arith", include_str!("rules/arith.rs")),
+        ("fuse", include_str!("rules/fuse.rs")),
     ] {
         for line in src.lines() {
             let t = line.trim_start();

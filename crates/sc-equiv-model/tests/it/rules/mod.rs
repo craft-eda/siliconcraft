@@ -6,5 +6,6 @@
 //! clause and table; the files are filled by the blasters.
 
 pub mod arith;
+pub mod fuse;
 pub mod logic;
 pub mod seq;

@@ -10,6 +10,7 @@ mod model;
 mod mutations;
 mod rules;
 mod rules_arith;
+mod rules_fuse;
 mod rules_logic;
 mod rules_seq;
 mod tristate;

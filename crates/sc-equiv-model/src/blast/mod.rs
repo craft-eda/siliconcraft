@@ -20,6 +20,7 @@ use crate::ir::{Bit4, Module, Op, SigId};
 use crate::rules::Rules;
 
 pub mod arith;
+pub mod fuse;
 pub mod logic;
 pub mod mul;
 pub mod tristate;
@@ -373,8 +374,21 @@ fn comb_inner(
             ));
         }
     }
+    let fuse_plan = if rules.fuse_sums() {
+        fuse::plan(m)
+    } else {
+        fuse::Plan::default()
+    };
+    let eff: BTreeMap<usize, crate::ir::Node> = fuse_plan
+        .roots
+        .iter()
+        .map(|(i, f)| (*i, fuse::root_node(m, *i, f)))
+        .collect();
     let reads = |i: usize| -> Vec<SigId> {
-        let n = &m.nodes[i];
+        if fuse_plan.inner.contains(&i) {
+            return Vec::new();
+        }
+        let n = eff.get(&i).unwrap_or(&m.nodes[i]);
         let mut r = n.args.clone();
         if let Op::Tristate { en, d } = n.op {
             r.push(en);
@@ -418,7 +432,17 @@ fn comb_inner(
     let mut dividers = arith::DivCache::default();
     let mut done = 0usize;
     while let Some(Reverse(i)) = queue.pop() {
-        let n = &m.nodes[i];
+        if fuse_plan.inner.contains(&i) {
+            done += 1;
+            for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
+                waiting[u] -= 1;
+                if waiting[u] == 0 {
+                    queue.push(Reverse(u));
+                }
+            }
+            continue;
+        }
+        let n = eff.get(&i).unwrap_or(&m.nodes[i]);
         let first_var = aig.num_vars();
         let args: Vec<&[XLit]> = reads(i)
             .iter()
@@ -458,6 +482,14 @@ fn comb_inner(
             },
         );
         let bits = match OpClass::of(&n.op) {
+            _ if fuse_plan.roots.contains_key(&i) => fuse::blast(
+                &fuse_plan.roots[&i],
+                &args,
+                width as usize,
+                matches!(enc, Encoding::Two),
+                rules,
+                aig,
+            ),
             OpClass::Logic => {
                 logic::blast(&n.op, &args, width, enc, &rules, aig).map_err(|e| e.at_node(i))?
             }
