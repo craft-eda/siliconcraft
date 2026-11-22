@@ -204,6 +204,10 @@ fn decl_error(msg: String) -> Diagnostic {
 /// `FLP0009`, `FLP0010` without a library or top module, `FLP0019` for a bad declaration,
 /// `FLP0024` when strategies are built, `FLP0021` when a net's pattern matches a pin of the
 /// other use.
+#[allow(
+    clippy::too_many_lines,
+    reason = "checks, one pass over the cells and the plan"
+)]
 pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagnostic> {
     let (d, libs, top) = super::context(snap)?;
     if nets.is_empty() {
