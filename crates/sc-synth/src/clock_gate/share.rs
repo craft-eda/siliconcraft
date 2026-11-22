@@ -9,9 +9,10 @@
 //!
 //! 1. Signatures: 4 words of 64 patterns per enable literal, by chunks of `SIG_CHUNK` groups
 //!    (many small tasks for work stealing), for the groups whose family has at least two groups.
-//!    The cone is simulated in post-order, so a Bit IR edited by `replace_uses` (a fanin with a
-//!    higher node ID) gives the right function. A leaf pattern is a function of the seed, the
-//!    node ID and the word only, so the result does not depend on the threads.
+//!    The union cone is simulated on the shared kernel (`sc_check::ConeSim`, tables sized by
+//!    the cone), so a Bit IR edited by `replace_uses` (a fanin with a higher node ID) gives the
+//!    right function. A leaf pattern is a function of the seed and the node ID only, so the
+//!    result does not depend on the threads or on which literals share a cone.
 //! 2. S1: the groups of a family are sorted by `(family, signature, group)` with the parallel
 //!    sort; the groups after the first of a run of equal signatures are paired with the first.
 //!    One proof per pair (`try_map_costed`, costs computed in parallel): `Holds` merges the group
@@ -56,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_check::CheckOpts;
+use sc_check::{CheckOpts, ConeSim, Patterns, keyed};
 use sc_kernel::{Job, sort_by, try_map, try_map_costed};
 
 use super::prove::{Verdict, cone_cost, prove};
@@ -121,89 +122,51 @@ pub(super) struct Shared {
     pub solver_calls: u64,
 }
 
-fn splitmix(x: u64) -> u64 {
-    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+/// The rows of the patterns of a cone: one per leaf, keyed by the leaf node (a leaf has the
+/// same row in every cone that reads it), with the bits `assigned` takes from a counterexample
+/// (`(mask, value)` per word) in place of the seeded ones.
+fn leaf_patterns(
+    cone: &ConeSim<'_>,
+    seed: u64,
+    words: u32,
+    assigned: Option<&LeafBits>,
+) -> Patterns {
+    let mut pats = keyed(
+        seed,
+        cone.leaves().iter().map(|n| u64::from(n.raw())),
+        words,
+    );
+    if let Some(map) = assigned {
+        for (i, n) in cone.leaves().iter().enumerate() {
+            if let (Some(bits), Ok(i)) = (map.get(n), u32::try_from(i)) {
+                for (d, &(mask, v)) in pats.row_mut(i).iter_mut().zip(bits) {
+                    *d = (*d & !mask) | v;
+                }
+            }
+        }
+    }
+    pats
 }
 
-/// The pattern of a leaf: a function of the seed, the node and the word.
-fn leaf(seed: u64, node: NodeId, word: u64) -> u64 {
-    splitmix(splitmix(seed ^ u64::from(node.raw())) ^ word)
-}
-
-/// 4 words of 64 patterns per literal of `lits` (literals of one module), by simulating the union
-/// cone of the literals (see [`simulate`]) with the leaf patterns of [`leaf`]. The result is a
-/// function of `ir`, `lits` and `seed`.
-pub(crate) fn signatures(ir: &BitIr, module: BModuleId, lits: &[Lit], seed: u64) -> Vec<[u64; 4]> {
-    simulate(ir, module, lits, 4, &|n, w| leaf(seed, n, w as u64))
-        .as_chunks::<4>()
-        .0
-        .to_vec()
-}
-
-/// `words` words of 64 patterns per literal of `lits` (literals of one module), flat (the words
-/// of a literal are next to each other), by simulating the union cone of the literals: And and
-/// Xor nodes are computed in post-order (the fanins first, whatever their node IDs), every other
-/// node is a leaf whose word `w` is `pattern(node, w)`.
-fn simulate(
+/// 4 words of 64 patterns per literal of `lits` (literals of one module), by simulating the
+/// union cone of the literals on the shared kernel with seeded leaf patterns. The result is a
+/// function of `ir`, `lits` and `seed`, and of the cone of each literal alone (a leaf has the
+/// same patterns in every cone).
+///
+/// # Errors
+/// The errors of the cone (a loop, a node of another module).
+pub(crate) fn signatures(
     ir: &BitIr,
     module: BModuleId,
     lits: &[Lit],
-    words: usize,
-    pattern: &dyn Fn(NodeId, usize) -> u64,
-) -> Vec<u64> {
-    let mut visited: BTreeSet<NodeId> = BTreeSet::new();
-    let mut order: Vec<NodeId> = Vec::new();
-    let mut stack: Vec<(NodeId, bool)> = lits.iter().rev().map(|l| (l.node(), false)).collect();
-    while let Some((n, expanded)) = stack.pop() {
-        if expanded {
-            order.push(n);
-            continue;
-        }
-        if !visited.insert(n) {
-            continue;
-        }
-        if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
-            stack.push((n, true));
-            stack.extend(ir.fanins(n).iter().map(|f| (f.node(), false)));
-        } else {
-            order.push(n);
-        }
-    }
-    debug_assert!(
-        order
-            .iter()
-            .all(|&n| n.raw() == 0 || ir.node_module(n) == Some(module))
-    );
-    let nodes: Vec<NodeId> = visited.into_iter().collect();
-    let mut vals: Vec<u64> = vec![0; nodes.len() * words];
-    let at_of = |n: NodeId| nodes.binary_search(&n).unwrap_or(0);
-    let value = |vals: &[u64], l: Lit, w: usize| -> u64 {
-        let v = vals.get(at_of(l.node()) * words + w).copied().unwrap_or(0);
-        if l.is_compl() { !v } else { v }
-    };
-    for &n in &order {
-        let at = at_of(n);
-        let kind = ir.node_kind(n);
-        for w in 0..words {
-            let v = match kind {
-                NodeKind::Const0 => 0,
-                NodeKind::And | NodeKind::Xor => {
-                    let [left, right] = ir.fanins(n);
-                    let (x, y) = (value(&vals, left, w), value(&vals, right, w));
-                    if kind == NodeKind::Xor { x ^ y } else { x & y }
-                }
-                _ => pattern(n, w),
-            };
-            vals[at * words + w] = v;
-        }
-    }
-    lits.iter()
-        .flat_map(|&l| (0..words).map(move |w| (l, w)))
-        .map(|(l, w)| value(&vals, l, w))
-        .collect()
+    seed: u64,
+) -> Result<Vec<[u64; 4]>, Diagnostic> {
+    let cone = ConeSim::new(ir, module, lits)?;
+    let vals = cone.run(&leaf_patterns(&cone, seed, 4, None))?;
+    Ok(lits
+        .iter()
+        .map(|&l| std::array::from_fn(|w| vals.word(l, u32::try_from(w).unwrap_or(0)).unwrap_or(0)))
+        .collect())
 }
 
 /// The groups in their order and the flops they cover.
@@ -319,7 +282,7 @@ pub(super) fn run(
                 })
                 .collect();
             let lits: Vec<Lit> = need.iter().map(|&i| grp.en(i)).collect();
-            let got = signatures(ir, BModuleId::new(m), &lits, opts.prove.seed);
+            let got = signatures(ir, BModuleId::new(m), &lits, opts.prove.seed)?;
             for (&i, s) in need.iter().zip(got) {
                 sig[i - lo] = s;
             }
@@ -447,7 +410,7 @@ type LeafBits = BTreeMap<NodeId, Vec<(u64, u64)>>;
 /// The pairs of the next round of S1. `refuted` holds, per first group of a class, the groups
 /// whose proof against it failed and the counterexample of that proof. The counterexamples
 /// are patterns for a simulation of the refuted groups (one bit per counterexample, a leaf a
-/// counterexample does not read is 0): two groups whose patterns differ are different functions,
+/// counterexample does not assign takes its seeded pattern): two groups whose patterns differ are different functions,
 /// so they are not paired. The groups with the same pattern are paired with the lowest of them.
 /// A class of `n` groups that the signatures do not tell apart (enables that are rarely 1) costs
 /// `n - 1` proofs and one simulation of each group per round, not `n * (n - 1) / 2` proofs.
@@ -481,16 +444,13 @@ fn next_round(
     }
     let patterns = try_map(&tasks, |_, &(c, g)| {
         let (words, map) = &leaves[c];
-        Ok(simulate(
-            ir,
-            grp.module(g),
-            &[grp.en(g)],
-            *words,
-            &|n, w| {
-                let free = leaf(seed, n, w as u64);
-                map.get(&n).map_or(free, |v| (free & !v[w].0) | v[w].1)
-            },
-        ))
+        let en = grp.en(g);
+        let cone = ConeSim::new(ir, grp.module(g), &[en])?;
+        let width = u32::try_from(*words).unwrap_or(u32::MAX);
+        let vals = cone.run(&leaf_patterns(&cone, seed, width, Some(map)))?;
+        Ok((0..width)
+            .map(|w| vals.word(en, w).unwrap_or(0))
+            .collect::<Vec<u64>>())
     })?;
     let mut next: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;

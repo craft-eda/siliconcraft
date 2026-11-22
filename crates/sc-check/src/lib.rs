@@ -33,8 +33,8 @@ pub use codes::{
 pub use cut::{Cut, CutPoint, Pair, Pairs, SeqPin, TriPin, comb_cut, id_key, pair};
 pub use index::LocalIndex;
 pub use knobs::CheckKnobs;
-pub use patterns::{Patterns, patterns};
-pub use sim::{Values, simulate};
+pub use patterns::{Patterns, keyed, patterns};
+pub use sim::{ConeSim, Values, simulate};
 pub use sweep::{
     CheckOpts, CheckReport, Hint, MEMBER_TRIES, OutStatus, PairIndex, Stop, check_comb,
     check_comb_hinted, check_comb_outputs, check_comb_stop, check_simulated,

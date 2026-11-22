@@ -55,6 +55,15 @@ impl Patterns {
         &self.rows[i as usize * w..(i as usize + 1) * w]
     }
 
+    /// The row of input `i`, to change.
+    ///
+    /// # Panics
+    /// Panics when `i` is not an input.
+    pub fn row_mut(&mut self, i: u32) -> &mut [u64] {
+        let w = self.words as usize;
+        &mut self.rows[i as usize * w..(i as usize + 1) * w]
+    }
+
     /// The value of input `i` in pattern `p` (word `p / 64`, bit `p % 64`).
     ///
     /// # Panics
@@ -70,9 +79,19 @@ impl Patterns {
 /// inputs. The same arguments give the same patterns on every machine.
 #[must_use]
 pub fn patterns(seed: u64, inputs: u32, words: u32) -> Patterns {
-    let mut rows = Vec::with_capacity(inputs as usize * words as usize);
-    for i in 0..inputs {
-        let mut state = mix(seed ^ mix(u64::from(i)));
+    keyed(seed, (0..inputs).map(u64::from), words)
+}
+
+/// `words` words of random patterns, one row per key. The row of a key is a function of the
+/// seed and the key alone, so it does not depend on the other keys or on the order: a row
+/// keyed by a node ID is the same in every cone that reads the node. `patterns` keys the rows
+/// by their number.
+#[must_use]
+pub fn keyed(seed: u64, keys: impl IntoIterator<Item = u64>, words: u32) -> Patterns {
+    let keys = keys.into_iter();
+    let mut rows = Vec::with_capacity(keys.size_hint().0 * words as usize);
+    for key in keys {
+        let mut state = mix(seed ^ mix(key));
         for _ in 0..words {
             state = state.wrapping_add(GOLDEN);
             rows.push(mix(state));

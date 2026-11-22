@@ -401,12 +401,27 @@ impl<'ir> SimGraph<'ir> {
         topo: &Topo,
         cut: &Cut,
     ) -> Result<SimGraph<'ir>, Diagnostic> {
+        let inputs: Vec<Lit> = cut.inputs.iter().map(|p| p.1).collect();
+        SimGraph::over(ix, ir, topo, &inputs)
+    }
+
+    /// The graph of the module of `ix` over `topo` with the nodes of `inputs` as its inputs
+    /// (row `i` of the patterns is `inputs[i]`).
+    ///
+    /// # Errors
+    /// As [`SimGraph::new`].
+    pub(crate) fn over(
+        ix: &Arc<LocalIndex>,
+        ir: &'ir BitIr,
+        topo: &Topo,
+        inputs: &[Lit],
+    ) -> Result<SimGraph<'ir>, Diagnostic> {
         let widest = topo.counts.iter().max().map_or(0, |&c| c as usize);
         SimGraph::build(
             ix,
             ir,
             topo,
-            cut,
+            inputs,
             ix.len() <= SERIAL_NODES || widest <= SERIAL_NODES,
         )
     }
@@ -417,7 +432,7 @@ impl<'ir> SimGraph<'ir> {
         ix: &Arc<LocalIndex>,
         _ir: &'ir BitIr,
         topo: &Topo,
-        cut: &Cut,
+        inputs: &[Lit],
         ordered: bool,
     ) -> Result<SimGraph<'ir>, Diagnostic> {
         let refused = |e: sc_sim::BuildError| match e {
@@ -427,7 +442,7 @@ impl<'ir> SimGraph<'ir> {
             e => Diagnostic::new(CHK0103, format!("the simulation graph is wrong: {e}")),
         };
         let mut input_of = vec![ABSENT; ix.len()];
-        for (i, (_, l)) in cut.inputs.iter().enumerate() {
+        for (i, l) in inputs.iter().enumerate() {
             if let Some(k) = ix.get(l.node()) {
                 input_of[k] = u32::try_from(i).unwrap_or(ABSENT);
             }
@@ -470,7 +485,7 @@ impl<'ir> SimGraph<'ir> {
                         format!("{n} is a source of the logic and is not a cut input"),
                     ));
                 }
-                sources.push((at as usize, i, cut.inputs[i as usize].1.is_compl()));
+                sources.push((at as usize, i, inputs[i as usize].is_compl()));
             }
         }
         let edge = |e: u32| {
@@ -500,7 +515,7 @@ impl<'ir> SimGraph<'ir> {
             index: Arc::clone(ix),
             slots: Arc::from(slot),
             sources,
-            inputs: cut.inputs.len(),
+            inputs: inputs.len(),
             _ir: PhantomData,
         })
     }
@@ -550,6 +565,70 @@ pub(crate) fn simulate_in(
     SimGraph::new(ix, ir, topo, cut)?.run(pats)
 }
 
+/// The values of the union cone of some literals of one module, on the shared kernel. Every
+/// table is sized by the cone and its leaves, never by the module: the cost follows the cone.
+///
+/// The leaves are the nodes of the cone that are not And, Xor or constant nodes, ascending by
+/// node ID; row `i` of the patterns of [`ConeSim::run`] is leaf `i`.
+pub struct ConeSim<'ir> {
+    graph: SimGraph<'ir>,
+    leaves: Vec<NodeId>,
+}
+
+impl<'ir> ConeSim<'ir> {
+    /// The graph of the cone of `lits`, literals of module `m`.
+    ///
+    /// # Errors
+    /// `CHK0103` for a literal outside the circuit or in another module, `CHK0105` for a
+    /// deleted node, `CHK0106` for a gate that reads a node of another module, `CHK0102` for a
+    /// combinational loop in the cone.
+    pub fn new(ir: &'ir BitIr, m: BModuleId, lits: &[Lit]) -> Result<ConeSim<'ir>, Diagnostic> {
+        let nodes = LocalIndex::cone_nodes(ir, m, lits.iter().copied())?;
+        let leaves: Vec<NodeId> = nodes
+            .iter()
+            .copied()
+            .filter(|&n| {
+                !matches!(
+                    ir.node_kind(n),
+                    NodeKind::And | NodeKind::Xor | NodeKind::Const0
+                )
+            })
+            .collect();
+        let ix = Arc::new(LocalIndex::of_nodes(nodes));
+        let topo = topo_in(ir, &ix)?;
+        let inputs: Vec<Lit> = leaves.iter().map(|&n| Lit::new(n, false)).collect();
+        Ok(ConeSim {
+            graph: SimGraph::over(&ix, ir, &topo, &inputs)?,
+            leaves,
+        })
+    }
+
+    /// The leaves of the cone, ascending: the node of each row of the patterns.
+    #[must_use]
+    pub fn leaves(&self) -> &[NodeId] {
+        &self.leaves
+    }
+
+    /// The values of the cone under `pats`, one row per leaf.
+    ///
+    /// # Errors
+    /// `CHK0103` when the patterns do not have a row per leaf, or the values do not fit in
+    /// memory addressing.
+    pub fn run(&self, pats: &Patterns) -> Result<Values, Diagnostic> {
+        if pats.inputs() as usize != self.leaves.len() {
+            return Err(Diagnostic::new(
+                CHK0103,
+                format!(
+                    "the patterns have {} rows, but the cone has {} leaves",
+                    pats.inputs(),
+                    self.leaves.len()
+                ),
+            ));
+        }
+        self.graph.run(pats)
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
@@ -562,6 +641,10 @@ mod tests {
     use super::*;
     use crate::cut::comb_cut;
     use crate::patterns::patterns;
+
+    fn cut_lits(cut: &Cut) -> Vec<Lit> {
+        cut.inputs.iter().map(|p| p.1).collect()
+    }
 
     /// `n` inputs, then `gates` AND and XOR gates over the last 8 nodes, so that the module is
     /// deep, with the last gate as the output.
@@ -633,7 +716,7 @@ mod tests {
         let level_of = |l: Lit| topo.level[ix.get(l.node()).unwrap()];
         assert_eq!([g2, g3, g1, g4].map(level_of), [1, 2, 3, 4]);
         for ordered in [false, true] {
-            let v = SimGraph::build(&ix, &ir, &topo, &cut, ordered)
+            let v = SimGraph::build(&ix, &ir, &topo, &cut_lits(&cut), ordered)
                 .unwrap()
                 .run(&pats)
                 .unwrap();
@@ -657,11 +740,11 @@ mod tests {
             let pats = patterns(3, n, 13);
             let ix = Arc::new(LocalIndex::new(&ir, m));
             let topo = check_cut(&ir, &ix, &cut, &pats).unwrap();
-            let by_level = SimGraph::build(&ix, &ir, &topo, &cut, false)
+            let by_level = SimGraph::build(&ix, &ir, &topo, &cut_lits(&cut), false)
                 .unwrap()
                 .run(&pats)
                 .unwrap();
-            let in_order = SimGraph::build(&ix, &ir, &topo, &cut, true)
+            let in_order = SimGraph::build(&ix, &ir, &topo, &cut_lits(&cut), true)
                 .unwrap()
                 .run(&pats)
                 .unwrap();
