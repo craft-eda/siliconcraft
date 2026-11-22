@@ -1,0 +1,96 @@
+//! What the reader asks of the design: scopes, objects and supply pins.
+//!
+//! The trait is the one of the plan. It has no database type: the caller (`sc-power-intent`)
+//! implements it on the design, builds its tables once and owns them (`Arc`), because the
+//! interpreter context is `'static`. Names are sorted, so a lookup bisects.
+
+use sc_core::hier_name::HierPath;
+
+/// A name of an object of the design.
+pub type Name = Box<str>;
+
+/// A scope of the design: an instance of a module with its own objects. The root path is the
+/// top scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScopeId(pub u32);
+
+/// The kinds of object a scope holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectKind {
+    /// An instance: a child scope or a leaf cell.
+    Instance,
+    /// A port of the module.
+    Port,
+    /// A net.
+    Net,
+    /// A process (behavioural block).
+    Process,
+}
+
+/// A supply pin of a library cell, from its `pg_type` pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplyPin {
+    /// The pin name.
+    pub name: Name,
+    /// The `pg_type` of the pin.
+    pub pg_type: Name,
+}
+
+/// The design as the reader sees it. The slices are sorted by name.
+pub trait DesignView: Send + Sync {
+    /// The module at the top of the design.
+    fn top_module(&self) -> &str;
+    /// The scope at `path`, from the top of the design; the root path is the top scope. `None`
+    /// if there is no such scope (a leaf cell instance is no scope).
+    fn scope(&self, path: &HierPath) -> Option<ScopeId>;
+    /// The module of the instance of scope `s`.
+    fn module_of(&self, s: ScopeId) -> &str;
+    /// The child scopes of `s`.
+    fn children(&self, s: ScopeId) -> &[ScopeId];
+    /// The objects of `kind` in `s`, by name.
+    fn objects(&self, s: ScopeId, kind: ObjectKind) -> &[Name];
+    /// The supply pins of the library cell `cell`.
+    fn supply_pins(&self, cell: &Name) -> &[SupplyPin];
+    /// The attributes of the object `obj` of `s`, by name.
+    fn attributes(&self, s: ScopeId, obj: &Name) -> &[(String, String)];
+}
+
+/// A design with a top module and nothing else.
+#[derive(Clone, Debug)]
+pub struct EmptyView {
+    top: String,
+}
+
+impl EmptyView {
+    /// A design whose top module is `top`.
+    #[must_use]
+    pub fn new(top: &str) -> Self {
+        EmptyView {
+            top: top.to_owned(),
+        }
+    }
+}
+
+impl DesignView for EmptyView {
+    fn top_module(&self) -> &str {
+        &self.top
+    }
+    fn scope(&self, path: &HierPath) -> Option<ScopeId> {
+        path.is_root().then_some(ScopeId(0))
+    }
+    fn module_of(&self, _: ScopeId) -> &str {
+        &self.top
+    }
+    fn children(&self, _: ScopeId) -> &[ScopeId] {
+        &[]
+    }
+    fn objects(&self, _: ScopeId, _: ObjectKind) -> &[Name] {
+        &[]
+    }
+    fn supply_pins(&self, _: &Name) -> &[SupplyPin] {
+        &[]
+    }
+    fn attributes(&self, _: ScopeId, _: &Name) -> &[(String, String)] {
+        &[]
+    }
+}

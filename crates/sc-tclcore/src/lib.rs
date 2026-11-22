@@ -31,7 +31,7 @@ pub use coverage::{HOST_OUTPUT, INVENTORY, LOOPS, TCL_COMMANDS, VERSIONS, is_hos
 pub use limits::{
     DEFAULT_MAX_DEPTH, LEVELS_PER_COMMAND, Limits, STACK_BYTES, TclLimitError, run_on_stack,
 };
-pub use molt_forked::{CommandSet, Exception, Interp, MoltResult, Value};
+pub use molt_forked::{CommandSet, Exception, Interp, MoltResult, ResultCode, Value};
 pub use sandbox::{Core, HostCommand, Sandbox, TclError, glob_filter, kind_of, runnable_names};
 
 /// The version of molt-forked in `Cargo.lock`.

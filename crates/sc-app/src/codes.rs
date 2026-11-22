@@ -1560,6 +1560,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_saif::codes::CODES],
         },
         CrateCodes {
+            krate: "sc-upf",
+            about: "The UPF reader (`UPF`).",
+            codes: &[sc_upf::codes::CODES],
+        },
+        CrateCodes {
             krate: "sc-replay",
             about: "The replay of a simulation trace on a netlist (`RPL`).",
             codes: &[sc_replay::codes::CODES],

@@ -4918,6 +4918,7 @@ dependencies = [
  "sc-text",
  "sc-tiles",
  "sc-timing",
+ "sc-upf",
  "sc-verilog",
  "sc-wave",
  "sc-word",
@@ -5744,6 +5745,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "sc-upf"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-format",
+ "sc-tclcore",
 ]
 
 [[package]]

@@ -181,3 +181,32 @@ fn variables_loops_and_procedures_run() {
     assert_eq!(r.unwrap(), "");
     assert_eq!(seen, ["16 3"]);
 }
+
+#[test]
+fn an_observer_sees_the_refusals_a_script_catches() {
+    use crate::{COMMANDS, Rec};
+    use sc_tclcore::{STACK_BYTES, Sandbox, run_on_stack};
+
+    fn observe(rec: &mut Rec, e: &TclError) {
+        rec.seen.push(format!("{e:?}"));
+    }
+    let seen = run_on_stack(STACK_BYTES, || {
+        let mut sb =
+            Sandbox::with_observer(Rec::default(), COMMANDS, Limits::default(), Some(observe));
+        let r = sb.run("catch {nosuch 1}\ncatch {exec x}\ncatch {proc rec {} {}}\nrec ok");
+        assert!(r.is_ok(), "{r:?}");
+        sb.into_host().seen
+    })
+    .unwrap();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(
+        seen[0].contains("Unknown") && seen[0].contains("nosuch"),
+        "{seen:?}"
+    );
+    assert!(
+        seen[1].contains("Refused") && seen[1].contains("exec"),
+        "{seen:?}"
+    );
+    assert!(seen[2].contains("Reserved"), "{seen:?}");
+    assert_eq!(seen[3], "ok");
+}

@@ -1,0 +1,230 @@
+//! The UPF commands as Tcl commands. Each family has its module; this one has the table, the
+//! option parser every command uses, and the commands that are not read yet.
+//!
+//! A command checks all its arguments, then records ([`crate::interp::Host::record`]) as its
+//! last step, so an error leaves nothing of the command behind.
+
+mod legacy;
+mod scope;
+mod utility;
+
+use sc_tclcore::{HostCommand, MoltResult, Value};
+
+use crate::codes::{UPF0009, UPF0010, UPF0011, UPF0012};
+use crate::interp::{Host, I, host};
+
+/// An option of a command.
+pub(crate) struct Opt {
+    pub name: &'static str,
+    pub value: bool,
+}
+
+impl Opt {
+    /// An option with a value.
+    pub const fn value(name: &'static str) -> Opt {
+        Opt { name, value: true }
+    }
+    /// An option without a value.
+    pub const fn flag(name: &'static str) -> Opt {
+        Opt { name, value: false }
+    }
+}
+
+/// What a command takes.
+pub(crate) struct Spec {
+    pub name: &'static str,
+    pub usage: &'static str,
+    /// The fewest and the most positional arguments.
+    pub positional: (usize, usize),
+    pub opts: &'static [Opt],
+}
+
+/// The arguments of a call, sorted out.
+pub(crate) struct Args {
+    pub positional: Vec<Value>,
+    opts: Vec<(&'static str, Option<Value>)>,
+}
+
+impl Args {
+    /// True if the option `name` was given.
+    pub fn has(&self, name: &str) -> bool {
+        self.opts.iter().any(|(n, _)| *n == name)
+    }
+
+    /// The value of the option `name`, if it was given with one.
+    pub fn value(&self, name: &str) -> Option<&Value> {
+        self.opts
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, v)| v.as_ref())
+    }
+}
+
+/// Sorts `argv` by `spec`: a word that starts with `-` is an option of the command (an option
+/// the command does not have is [`UPF0011`], one given twice [`UPF0012`], one without its
+/// value or too few or too many positional arguments [`UPF0010`]); the others are positional.
+pub(crate) fn parse(
+    interp: &mut I,
+    argv: &[Value],
+    spec: &Spec,
+) -> Result<Args, sc_tclcore::Exception> {
+    let h = host(interp);
+    let mut positional = Vec::new();
+    let mut opts: Vec<(&'static str, Option<Value>)> = Vec::new();
+    let mut i = 1;
+    while i < argv.len() {
+        let word = argv[i].as_str();
+        i += 1;
+        if word.len() > 1 && word.starts_with('-') && !is_number(word) {
+            let Some(o) = spec.opts.iter().find(|o| o.name == word) else {
+                return Err(h.raise(
+                    UPF0011,
+                    &format!(
+                        "`{word}` is not an option of `{}` in IEEE Std 1801-2018; usage: {}",
+                        spec.name, spec.usage
+                    ),
+                ));
+            };
+            if opts.iter().any(|(n, _)| *n == o.name) {
+                return Err(h.raise(
+                    UPF0012,
+                    &format!("`{}` has the option `{word}` twice", spec.name),
+                ));
+            }
+            if o.value {
+                let Some(v) = argv.get(i) else {
+                    return Err(h.raise(
+                        UPF0010,
+                        &format!(
+                            "`{}`: the option `{word}` has no value; usage: {}",
+                            spec.name, spec.usage
+                        ),
+                    ));
+                };
+                i += 1;
+                opts.push((o.name, Some(v.clone())));
+            } else {
+                opts.push((o.name, None));
+            }
+        } else {
+            positional.push(argv[i - 1].clone());
+        }
+    }
+    let (lo, hi) = spec.positional;
+    if positional.len() < lo || positional.len() > hi {
+        return Err(h.raise(
+            UPF0010,
+            &format!(
+                "`{}` takes {} argument{}, not {}; usage: {}",
+                spec.name,
+                if lo == hi {
+                    lo.to_string()
+                } else {
+                    format!("{lo} to {hi}")
+                },
+                if hi == 1 { "" } else { "s" },
+                positional.len(),
+                spec.usage
+            ),
+        ));
+    }
+    Ok(Args { positional, opts })
+}
+
+/// A word such as `-1` or `-2.5` is a value, not an option.
+fn is_number(word: &str) -> bool {
+    word.parse::<f64>().is_ok()
+}
+
+/// A command of the standard that is not read yet.
+fn not_implemented(interp: &mut I, argv: &[Value]) -> MoltResult {
+    let name = argv[0].as_str().to_owned();
+    Err(host(interp).raise(
+        UPF0009,
+        &format!("`{name}` is a command of IEEE Std 1801-2018 that is not read yet, so its intent cannot be kept"),
+    ))
+}
+
+macro_rules! table {
+    ($($name:expr => $run:expr),+ $(,)?) => {
+        &[$(HostCommand { name: $name, run: $run }),+]
+    };
+}
+
+/// Every command of the reader: the commands of the standard (Clauses 6, 7 and 11.1 and
+/// Annex D) and the commands of earlier UPF versions, which have a code of their own.
+pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
+    crate::interp::RUN => crate::interp::cmd_run,
+    "upf_version" => utility::upf_version,
+    "set_design_top" => scope::set_design_top,
+    "set_scope" => scope::set_scope,
+    "load_upf" => crate::load::cmd_load_upf,
+    "set_isolation_control" => legacy::earlier_version,
+    "set_retention_control" => legacy::earlier_version,
+    "map_isolation_cell" => legacy::earlier_version,
+    "map_level_shifter_cell" => legacy::earlier_version,
+    "add_parameter" => not_implemented,
+    "add_port_state" => not_implemented,
+    "add_power_state" => not_implemented,
+    "add_pst_state" => not_implemented,
+    "add_state_transition" => not_implemented,
+    "add_supply_state" => not_implemented,
+    "apply_power_model" => not_implemented,
+    "associate_supply_set" => not_implemented,
+    "begin_power_model" => not_implemented,
+    "bind_checker" => not_implemented,
+    "connect_logic_net" => not_implemented,
+    "connect_supply_net" => not_implemented,
+    "connect_supply_set" => not_implemented,
+    "create_composite_domain" => not_implemented,
+    "create_hdl2upf_vct" => not_implemented,
+    "create_logic_net" => not_implemented,
+    "create_logic_port" => not_implemented,
+    "create_power_domain" => not_implemented,
+    "create_power_state_group" => not_implemented,
+    "create_power_switch" => not_implemented,
+    "create_pst" => not_implemented,
+    "create_supply_net" => not_implemented,
+    "create_supply_port" => not_implemented,
+    "create_supply_set" => not_implemented,
+    "create_upf2hdl_vct" => not_implemented,
+    "define_power_model" => not_implemented,
+    "describe_state_transition" => not_implemented,
+    "end_power_model" => not_implemented,
+    "find_objects" => not_implemented,
+    "load_simstate_behavior" => not_implemented,
+    "load_upf_protected" => not_implemented,
+    "map_power_switch" => not_implemented,
+    "map_repeater_cell" => not_implemented,
+    "map_retention_cell" => not_implemented,
+    "name_format" => not_implemented,
+    "save_upf" => not_implemented,
+    "set_correlated" => not_implemented,
+    "set_design_attributes" => not_implemented,
+    "set_domain_supply_net" => not_implemented,
+    "set_equivalent" => not_implemented,
+    "set_isolation" => not_implemented,
+    "set_level_shifter" => not_implemented,
+    "set_partial_on_translation" => not_implemented,
+    "set_port_attributes" => not_implemented,
+    "set_repeater" => not_implemented,
+    "set_retention" => not_implemented,
+    "set_retention_elements" => not_implemented,
+    "set_simstate_behavior" => not_implemented,
+    "set_variation" => not_implemented,
+    "sim_assertion_control" => not_implemented,
+    "sim_corruption_control" => not_implemented,
+    "sim_replay_control" => not_implemented,
+    "use_interface_cell" => not_implemented,
+    "define_always_on_cell" => not_implemented,
+    "define_diode_clamp" => not_implemented,
+    "define_isolation_cell" => not_implemented,
+    "define_level_shifter_cell" => not_implemented,
+    "define_power_switch_cell" => not_implemented,
+    "define_retention_cell" => not_implemented,
+    "upf_query_object_properties" => not_implemented,
+    "upf_query_object_type" => not_implemented,
+    "upf_object_in_class" => not_implemented,
+    "upf_query_object_pathname" => not_implemented,
+    "query_upf" => not_implemented,
+};

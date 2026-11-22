@@ -33,6 +33,7 @@ pub struct Core<C: 'static> {
     depth: usize,
     max_depth: usize,
     commands: &'static [HostCommand<C>],
+    observer: Option<fn(&mut C, &TclError)>,
 }
 
 /// A failure of a script, by kind.
@@ -167,11 +168,26 @@ impl<C: 'static> Sandbox<Core<C>> {
     /// procedures. `host` is the context of the host's commands.
     #[must_use]
     pub fn new(host: C, commands: &'static [HostCommand<C>], limits: Limits) -> Self {
+        Sandbox::with_observer(host, commands, limits, None)
+    }
+
+    /// Like [`Sandbox::new`], and `observer` sees every refusal the dispatch itself makes
+    /// (a refused host service, an unknown command, a procedure with the name of a host
+    /// command, the nesting limit of commands) when it happens, also when the script catches
+    /// the error. A host that must not let a script step over such an error keeps them.
+    #[must_use]
+    pub fn with_observer(
+        host: C,
+        commands: &'static [HostCommand<C>],
+        limits: Limits,
+        observer: Option<fn(&mut C, &TclError)>,
+    ) -> Self {
         let core = Core {
             host,
             depth: 0,
             max_depth: limits.max_depth,
             commands,
+            observer,
         };
         let set = CommandSet::new(execute::<C>, kind::<C>, &[], &[]);
         Sandbox::with_commands(core, set, limits)
@@ -213,10 +229,18 @@ fn refusal(code: &str, command: &str, message: String) -> Exception {
 fn execute<C: 'static>(name: &str, interp: &mut Interp<Core<C>>, argv: &[Value]) -> MoltResult {
     let core = interp.context_mut();
     if core.depth >= core.max_depth {
-        return Err(TclLimitError::Depth.exception(format!(
+        let message = format!(
             "commands nest deeper than {}, the recursion limit of the sandbox",
             core.max_depth
-        )));
+        );
+        observe(
+            interp,
+            &TclError::Limit {
+                kind: TclLimitError::Depth,
+                message: message.clone(),
+            },
+        );
+        return Err(TclLimitError::Depth.exception(message));
     }
     core.depth += 1;
     let result = dispatch(name, interp, argv);
@@ -231,11 +255,11 @@ fn dispatch<C: 'static>(name: &str, interp: &mut Interp<Core<C>>, argv: &[Value]
         && commands.iter().any(|c| c.name == target.as_str())
     {
         let t = target.as_str();
-        let message = TclError::Reserved {
+        let err = TclError::Reserved {
             command: t.to_owned(),
-        }
-        .message();
-        return Err(refusal(RESERVED, t, message));
+        };
+        observe(interp, &err);
+        return Err(refusal(RESERVED, t, err.message()));
     }
     if let Some(c) = commands.iter().find(|c| c.name == name) {
         return (c.run)(interp, argv);
@@ -245,11 +269,11 @@ fn dispatch<C: 'static>(name: &str, interp: &mut Interp<Core<C>>, argv: &[Value]
     }
     let proc = interp.has_proc(name);
     if !proc && is_host_service(name) {
-        let message = TclError::Refused {
+        let err = TclError::Refused {
             command: name.to_owned(),
-        }
-        .message();
-        return Err(refusal(REFUSED, name, message));
+        };
+        observe(interp, &err);
+        return Err(refusal(REFUSED, name, err.message()));
     }
     if !proc && let Some(result) = execute_builtin(name, interp, argv) {
         return result;
@@ -257,11 +281,19 @@ fn dispatch<C: 'static>(name: &str, interp: &mut Interp<Core<C>>, argv: &[Value]
     if proc && let Some(result) = interp.try_execute_proc(name, argv) {
         return result;
     }
-    let message = TclError::Unknown {
+    let err = TclError::Unknown {
         command: name.to_owned(),
+    };
+    observe(interp, &err);
+    Err(refusal(UNKNOWN, name, err.message()))
+}
+
+/// Tells the observer of the host, if there is one, about a refusal of the dispatch.
+fn observe<C: 'static>(interp: &mut Interp<Core<C>>, err: &TclError) {
+    let core = interp.context_mut();
+    if let Some(observer) = core.observer {
+        observer(&mut core.host, err);
     }
-    .message();
-    Err(refusal(UNKNOWN, name, message))
 }
 
 fn kind<C: 'static>(name: &str, interp: &Interp<Core<C>>) -> Option<CommandKind> {
