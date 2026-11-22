@@ -29,8 +29,28 @@ Mapping layers to stream numbers.
 
 ## Delay files
 
-<GuideSection id="delay-files">
-The SDF writer.
+<GuideSection id="delay-files" written>
+A gate-level simulator reads delays and timing checks from an SDF file. `io.write_sdf` writes them for the netlist that `io.write_verilog` writes, with the same instance and pin names, so the simulator finds every cell. The file holds the delays and limits the timer computes. See the [SDF format page](/formats/sdf/) and the [SDF writer design page](/design/formats-and-io/sdf-writer/).
+
+Write the netlist and the delays in the same flow, after the step that last changes the design:
+
+```toml
+[[step]]
+path = "netlist"
+command = "io.write_verilog"
+params = { out = "out/top.v", hierarchy = "stored" }
+
+[[step]]
+path = "sdf"
+command = "io.write_sdf"
+params = { path = "out/top.sdf", min_corner = "ff", typ_corner = "tt", max_corner = "ss" }
+```
+
+Choose the corners first. Each value in the file is `min:typ:max`. `min_corner` fills the first place from the early side of that corner, `typ_corner` and `max_corner` fill the others from the late side. A simulator that runs a hold-critical test reads the minimum and one that runs a setup-critical test the maximum. The corners are those of the scenarios of the mode. With one corner or none the file has single values of the late side. With several modes, name the mode and write one file for each.
+
+For real interconnect delays set `timing.wire = steiner` on a placed design, or read extracted parasitics first (`route.extract`, `io.read_spef`); with `timing.wire = none` the net delays are zero. The knob `sdf.divider` sets the character between the levels of a hierarchical name and `sdf.timescale` the unit of the file.
+
+Read the output counts. `iopaths`, `checks` and `interconnects` are what the file holds, and `net_source` says where the interconnect delays come from. `unexpressed` lists what the file leaves out because SDF cannot hold it, by code; the simulator keeps the value of its own cell model for those. `untimed` counts what the timer had no value for. Every count with a warning names the cells and arcs. Run the simulation with the file as the annotation of the top instance and check that the simulator reports no unmatched instance.
 </GuideSection>
 
 ## Routed design outputs

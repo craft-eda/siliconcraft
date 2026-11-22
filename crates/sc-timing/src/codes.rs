@@ -405,6 +405,8 @@ pub const SDF_EDGES_DEFAULT: Code = Code::note("TIM0821");
 pub const SDF_EDGES_CLASH: Code = Code::warning("TIM0822");
 /// An `sdf_edges` asks for a start edge on an arc that has no clock edge.
 pub const SDF_EDGE_UNUSED: Code = Code::warning("TIM0823");
+/// The design has no scenario in the mode a timer is asked for.
+pub const SCENARIO_NO_MODE: Code = Code::error("TIM0820");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1947,6 +1949,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An arc whose `sdf_edges` is `start_edge` or `both_edges` is not a clock-to-output arc (it is combinational, a clear or a preset), so it has no clock edge to write. The path is written without an edge and annotates both input edges of the cell model. The message counts the arcs and names the first by cell and arc. Severity: warning.",
     },
     CodeInfo {
+        code: SCENARIO_NO_MODE,
+        summary: "no scenario in the mode asked for",
+        explanation: "A timer was asked for the scenarios of one mode and the design has none in it: no declared scenario is in that mode, or the constraints have no such mode. The message names the mode and the modes of the scenarios. Name a mode the design has. Severity: error.",
+    },
+    CodeInfo {
         code: SDF_SELF_NET,
         summary: "an interconnect with the same pin at both ends",
         explanation: "The timer has a net delay from a pin to itself, which happens for a bidirectional pin split into a driver and a sink. SDF has no such interconnect, so it is left out. The message counts them and names the first. Severity: warning.",
@@ -2004,7 +2011,7 @@ mod tests {
                 "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
                 "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810",
                 "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817",
-                "TIM0818", "TIM0819", "TIM0821", "TIM0822", "TIM0823"
+                "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823"
             ]
         );
     }

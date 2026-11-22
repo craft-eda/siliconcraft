@@ -15,6 +15,7 @@ One page per format. Each says what is read and written, whether a written file 
 | [SDC](/formats/sdc/) | yes | no |
 | [Bookshelf](/formats/bookshelf/) | yes | yes |
 | [SPEF](/formats/spef/) | no | yes |
+| [SDF](/formats/sdf/) | no | yes |
 | [SAIF](/formats/saif/) | yes | no |
 | [GDS stream and layer map](/formats/gds/) | layer map only | GDS |
 | [RTL frontend](/formats/rtl/) | yes | no |

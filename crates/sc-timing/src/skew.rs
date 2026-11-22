@@ -121,7 +121,13 @@ impl ClockNetworkTimer {
             &sc_db::DesignPlacement::new(snap),
             &mut crate::para::Estimator::new(),
             (knobs, wire, None),
-            (true, mode),
+            (
+                true,
+                mode.map_or(
+                    crate::timer::ModeSel::Design,
+                    crate::timer::ModeSel::Corner0,
+                ),
+            ),
             job,
         )?;
         Ok((Self { t }, notes))

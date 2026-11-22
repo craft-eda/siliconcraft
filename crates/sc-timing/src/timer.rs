@@ -346,6 +346,17 @@ pub(crate) fn same_generation(
     ))
 }
 
+/// The scenarios a timer is built for.
+#[derive(Clone, Copy)]
+pub(crate) enum ModeSel<'a> {
+    /// The scenarios of the design, which must be in one mode.
+    Design,
+    /// One scenario in the first corner, with the constraints of the mode.
+    Corner0(&'a str),
+    /// The scenarios of the design that are in the mode.
+    Scenarios(&'a str),
+}
+
 impl Timer {
     /// A timer for the design of `snap` and its stored constraints.
     ///
@@ -407,7 +418,30 @@ impl Timer {
             placement,
             para,
             (knobs, wire, buffered),
-            (false, None),
+            (false, ModeSel::Design),
+            job,
+        )
+    }
+
+    /// As [`Timer::new`] for the scenarios of the mode `mode` (every corner the design declares
+    /// for it), for a design whose scenarios are in several modes. The wire model is on the
+    /// committed placement, as in [`Timer::new_buffered`].
+    ///
+    /// # Errors
+    /// As [`Timer::new`]; `TIM0820` when the design has no scenario in `mode`.
+    pub fn new_in_mode(
+        snap: &Snapshot,
+        mode: &str,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_scoped(
+            snap,
+            &DesignPlacement::new(snap),
+            &mut Estimator::new(),
+            (knobs, wire, None),
+            (false, ModeSel::Scenarios(mode)),
             job,
         )
     }
@@ -419,7 +453,7 @@ impl Timer {
         placement: &dyn PlacementView,
         para: &mut Estimator,
         (knobs, wire, buffered): (&TimingKnobs, &WireKnobs, Option<&Buffered>),
-        (clock_only, mode): (bool, Option<&str>),
+        (clock_only, mode): (bool, ModeSel<'_>),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
@@ -431,8 +465,9 @@ impl Timer {
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
         let (views, cons) = match mode {
-            Some(m) => Views::of_mode(&snap.design, m)?,
-            None => Views::of_design(&snap.design)?,
+            ModeSel::Corner0(m) => Views::of_mode(&snap.design, m)?,
+            ModeSel::Scenarios(m) => Views::of_design_in(&snap.design, Some(m))?,
+            ModeSel::Design => Views::of_design(&snap.design)?,
         };
         let (t, mut notes) = Timer::build(
             Box::new(src),

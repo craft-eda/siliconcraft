@@ -99,6 +99,21 @@ pub(super) fn ident(name: &str) -> Res<String> {
     }
 }
 
+/// The name the written netlist gives to `name`: the text of the identifier `ident` writes,
+/// without the escape (`\r/b ` is the name `r/b`). Other formats that must name the same
+/// objects as the netlist (the SDF writer) take the name from here, so they refuse the names the
+/// netlist writer refuses.
+///
+/// # Errors
+/// `VLG0202` for a name that is empty or has ASCII white space.
+pub fn written_name(name: &str) -> Res<String> {
+    let id = ident(name)?;
+    Ok(match id.strip_prefix('\\') {
+        Some(escaped) => escaped.strip_suffix(' ').unwrap_or(escaped).to_owned(),
+        None => id,
+    })
+}
+
 fn is_const_name(name: &str) -> bool {
     name == "<const0>" || name == "<const1>"
 }
@@ -1011,6 +1026,16 @@ endmodule";
         let leaf = text.find("module leaf").unwrap();
         let top = text.find("module top").unwrap();
         assert!(leaf < top);
+    }
+
+    #[test]
+    fn written_name_is_the_name_the_netlist_declares() {
+        for n in ["u1", "u1/u2/x", "wire", "9lives", "q[3]", "a.b$"] {
+            assert_eq!(written_name(n).unwrap(), n);
+        }
+        for n in ["", "a b", "a\tb"] {
+            assert_eq!(written_name(n).unwrap_err().code().as_str(), "VLG0202");
+        }
     }
 
     #[test]

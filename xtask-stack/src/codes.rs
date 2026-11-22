@@ -113,6 +113,7 @@ mod tests {
             ("sc-io", vec!["BKS", "DEF", "GDS", "LEF", "SDC", "VLG"]),
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-spef", vec!["SPF"]),
+            ("sc-sdf", vec!["SDF"]),
             ("sc-saif", vec!["SAF"]),
             ("sc-wave", vec!["WAV"]),
             ("sc-rcx-rules", vec!["RCX"]),

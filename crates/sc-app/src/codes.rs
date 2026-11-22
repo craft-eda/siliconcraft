@@ -306,6 +306,9 @@ pub const SDC_WRITE_MODE_UNNAMED: Code = Code::error("APP1443");
 pub const POWER_NETS_OUT: Code = Code::error("APP1440");
 /// `io.read_def` found supply pins of cells that no `SPECIALNETS` connection of the file names.
 pub const DEF_SUPPLY_PINS_UNCONNECTED: Code = Code::note("APP1444");
+/// `io.write_sdf` is not told which mode to write and the scenarios of the design are in more
+/// than one.
+pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1140,6 +1143,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A net of the SPEF file is found in the design by its name, or by the ports of its `*CONN` when the design names that net after its port. A second net of the file reached the same net of the design, so `io.read_spef` keeps the first and leaves the second out. The message gives the number of such nets, and the first with the two names. Severity: warning.",
     },
     CodeInfo {
+        code: SDF_WRITE_MODES,
+        summary: "io.write_sdf needs a mode",
+        explanation: "The scenarios of the design are in more than one mode and `io.write_sdf` was not given a `mode`. One SDF file holds the delays and checks of one mode (the timer times one mode at a time), in the corners that `min_corner`, `typ_corner` and `max_corner` name. The message lists the modes of the scenarios. Name one with `mode` and write one file for each. Severity: error.",
+    },
+    CodeInfo {
         code: SPEF_WRITE_UNUSABLE,
         summary: "SPEF written from the estimate for an unusable stored network",
         explanation: "`io.write_spef` writes what the timer uses. The timer ignores a stored network that it cannot use (`TIM0423`: a loop, a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file has the estimate for that net. The message gives the number of such nets. Severity: note.",
@@ -1553,6 +1561,11 @@ pub fn registered() -> Vec<CrateCodes> {
             krate: "sc-spef",
             about: "The SPEF reader and writer (`SPF`).",
             codes: &[sc_spef::codes::CODES],
+        },
+        CrateCodes {
+            krate: "sc-sdf",
+            about: "The SDF writer (`SDF`).",
+            codes: &[sc_sdf::codes::CODES],
         },
         CrateCodes {
             krate: "sc-saif",

@@ -20,4 +20,4 @@ pub use crate::codes::{
 };
 pub use load::{LoadSummary, load};
 pub use models::{Selection, Written, used_cells, write_cells, write_masters, write_models};
-pub use write::{WRITTEN, write, write_counted};
+pub use write::{WRITTEN, write, write_counted, written_name};

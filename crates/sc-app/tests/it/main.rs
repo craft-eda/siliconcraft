@@ -28,6 +28,7 @@ mod io_gds;
 mod io_gds_chunks;
 mod io_pin_check;
 mod io_rules;
+mod io_sdf;
 mod io_write_sdc;
 mod kit_floorplan;
 mod lib_corners;

@@ -57,7 +57,7 @@ pub mod wire;
 pub use codes::CODES;
 pub use graph::Graph;
 pub use incr::cone::{ConeStats, Delta, Move};
-pub use knobs::{HfnKnobs, TimingKnobs, WireKnobs};
+pub use knobs::{HfnKnobs, SdfKnobs, TimingKnobs, WireKnobs};
 pub use para::{BufWireKind, Estimator, ParaStats};
 pub use path::{Path, PathFilter};
 pub use prop::wire::Buffered;

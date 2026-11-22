@@ -131,6 +131,23 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the SDF file of `io.write_sdf`. The corners of the three columns are parameters
+    /// of the command, because a knob has no free-text kind.
+    pub struct SdfKnobs in "sdf" {
+        /// The character between the levels of a hierarchical name in the file (the `DIVIDER`
+        /// of the header, IEEE Std 1497-2001 5.2.7). A name that has the character in it is
+        /// written with a backslash before it. Proposed: `/` is the divider of the flat names
+        /// of the database; `.` is the one the standard names as its default and some simulators
+        /// expect.
+        divider: String = "/", one_of("/", "."), proposed, experimental, semantic;
+        /// The unit of every time in the file (the `TIMESCALE` of the header, 5.2.11). A time is
+        /// written exactly in this unit, so a coarser unit loses no digits but writes a small
+        /// number such as `0.0125` in `1ns`. Proposed: `1ps` is the unit of the timer.
+        timescale: String = "1ps", one_of("1ps", "10ps", "100ps", "1ns"), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the timing of high-fanout nets before buffering.
     pub struct HfnKnobs in "timing.hfn" {
         /// The number of load terminals (sink pins and output ports) from which a net is a

@@ -3051,3 +3051,10 @@ authors = ["The OpenROAD Project"]
 title = "Design for Test"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/master/src/dft/README.md"
 note = "Commands scan_replace, execute_dft_plan and scan_opt."
+
+[ieee1497-2001]
+title = "IEEE Standard for Standard Delay Format (SDF) for the Electronic Design Process"
+venue = "IEEE Std 1497-2001"
+publisher = "IEEE"
+year = 2001
+note = "ISBN 0-7381-3074-5 (print), 0-7381-3075-3 (PDF). Approved 5 December 2001, published 14 December 2001."

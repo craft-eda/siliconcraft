@@ -31,7 +31,7 @@ use sc_db::{Corner, Design, ScenarioDef};
 use sc_kernel::Job;
 
 use crate::checks::latch::Seeds;
-use crate::codes::{IMPLICIT_SCENARIO_MODE, NO_LIBRARY, SCENARIO_MODES};
+use crate::codes::{IMPLICIT_SCENARIO_MODE, NO_LIBRARY, SCENARIO_MODES, SCENARIO_NO_MODE};
 use crate::delay::PackedLib;
 use crate::graph::{Graph, Values};
 use crate::incr::Pending;
@@ -111,11 +111,28 @@ impl Views {
     /// constraint files are in other modes than `default`. `TIM0803` when the scenarios are in
     /// more than one mode.
     pub(crate) fn of_design(d: &Design) -> Result<(Views, Cow<'_, Constraints>), Diagnostic> {
+        Views::of_design_in(d, None)
+    }
+
+    /// [`Views::of_design`] for the scenarios of the mode `only` (all the corners the design
+    /// declares for it), when it is given: for a design whose scenarios are in several modes.
+    /// With no scenario declared, the implicit scenario is of that mode.
+    ///
+    /// # Errors
+    /// As [`Views::of_design`]; `TIM0820` when the design has no such mode.
+    pub(crate) fn of_design_in<'a>(
+        d: &'a Design,
+        only: Option<&str>,
+    ) -> Result<(Views, Cow<'a, Constraints>), Diagnostic> {
         if d.libs.is_none() || d.corners.is_empty() {
             return Err(Diagnostic::new(NO_LIBRARY, "the design has no library set"));
         }
         let modes = d.constraints.modes();
-        if d.scenarios.is_empty() && modes.len() > 1 && !modes.contains(&DEFAULT_MODE) {
+        if only.is_none()
+            && d.scenarios.is_empty()
+            && modes.len() > 1
+            && !modes.contains(&DEFAULT_MODE)
+        {
             return Err(Diagnostic::new(
                 IMPLICIT_SCENARIO_MODE,
                 format!(
@@ -125,7 +142,30 @@ impl Views {
                 ),
             ));
         }
-        let scenarios = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+        let mut scenarios = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+        if let Some(m) = only {
+            if d.scenarios.is_empty()
+                && (modes.contains(&m) || (modes.is_empty() && m == DEFAULT_MODE))
+            {
+                m.clone_into(&mut scenarios[0].mode);
+            }
+            scenarios.retain(|s| s.mode == m);
+            if scenarios.is_empty() {
+                let mut have: Vec<&str> = if d.scenarios.is_empty() {
+                    modes.clone()
+                } else {
+                    d.scenarios.iter().map(|s| s.mode.as_str()).collect()
+                };
+                have.dedup();
+                return Err(Diagnostic::new(
+                    SCENARIO_NO_MODE,
+                    format!(
+                        "the design has no scenario in the mode `{m}` (modes of its scenarios: {})",
+                        have.join(", ")
+                    ),
+                ));
+            }
+        }
         let mode = scenarios[0].mode.clone();
         if let Some(other) = scenarios.iter().find(|s| s.mode != mode) {
             return Err(Diagnostic::new(

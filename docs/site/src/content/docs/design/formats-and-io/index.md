@@ -17,6 +17,7 @@ flowchart TD
   ties -->|"no constant nets"| out["DEF and Bookshelf writers"]
   db --> vout["Verilog writer"]
   db -->|"net parasitics"| spef["SPEF writer"]
+  db -->|"delays and checks"| sdfw["SDF writer"]
   db -->|"placed and routed layout"| gds["GDS stream out"]
 ```
 
@@ -28,6 +29,7 @@ flowchart TD
 4. [Tie cells](/design/formats-and-io/tie-cells/): the step that removes constant nets before DEF or Bookshelf is written.
 5. [SDC reader](/design/formats-and-io/sdc-reader/): the Tcl subset that the constraint reader accepts.
 6. [SPEF reader and writer](/design/formats-and-io/spef/): the parasitics reader and writer.
-7. [SAIF reader](/design/formats-and-io/saif/): the switching activity reader.
-7. [GDS stream out](/design/formats-and-io/gds-stream-out/): the layout stream writer and its layer map.
-8. [Waveform reader](/design/formats-and-io/waveform-reader/): the VCD and FST reader for activity and sampling.
+7. [SDF writer](/design/formats-and-io/sdf-writer/): the delays and timing checks of the timer for a gate-level simulator.
+8. [SAIF reader](/design/formats-and-io/saif/): the switching activity reader.
+9. [GDS stream out](/design/formats-and-io/gds-stream-out/): the layout stream writer and its layer map.
+10. [Waveform reader](/design/formats-and-io/waveform-reader/): the VCD and FST reader for activity and sampling.
