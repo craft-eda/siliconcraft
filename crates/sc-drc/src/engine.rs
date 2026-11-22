@@ -161,7 +161,7 @@ fn root(p: &mut [u32], mut i: u32) -> u32 {
 )]
 /// The polygons of one run of shapes (one layer and owner): groups of shape indexes, each
 /// sorted, in the order of their first shape.
-fn components(shapes: &[Shape], run: &[u32], cut: bool) -> Vec<Vec<u32>> {
+pub(crate) fn components(shapes: &[Shape], run: &[u32], cut: bool) -> Vec<Vec<u32>> {
     if cut {
         let mut v: Vec<u32> = run.to_vec();
         v.sort_by_key(|&i| (shapes[i as usize].rect, i));

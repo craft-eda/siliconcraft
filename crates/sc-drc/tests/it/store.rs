@@ -10,7 +10,7 @@ use sc_kernel::Job;
 
 use crate::common::{tech, wire};
 
-fn rules() -> sc_drc::Tech {
+pub fn rules() -> sc_drc::Tech {
     tech(5, |r| {
         r[0].spacing_tables.push(SpacingTable::ParallelRunLength {
             lengths: vec![0, 500],
@@ -43,7 +43,7 @@ fn rules() -> sc_drc::Tech {
 
 /// A layout from a fixed stream: few nets with long wires on both metals (polygons that cross
 /// many windows), cuts (some equal), fixed obstructions and violations of several kinds.
-fn layout(n: u32) -> Vec<Shape> {
+pub fn layout(n: u32) -> Vec<Shape> {
     let mut s = Vec::new();
     let mut x: u64 = 99;
     let mut next = |m: u64| {
@@ -76,7 +76,7 @@ fn layout(n: u32) -> Vec<Shape> {
 }
 
 /// `got` equals `want`; a difference names its size and the first violations that differ.
-fn same(got: &[Violation], want: &[Violation], what: &str) {
+pub fn same(got: &[Violation], want: &[Violation], what: &str) {
     if got == want {
         return;
     }
@@ -89,12 +89,12 @@ fn same(got: &[Violation], want: &[Violation], what: &str) {
     );
 }
 
-fn whole(shapes: &[Shape]) -> Vec<Violation> {
+pub fn whole(shapes: &[Shape]) -> Vec<Violation> {
     let (e, _) = Engine::build(rules(), shapes.to_vec(), Scope::Routed).unwrap();
     sc_drc::check_full(&e, Partition::Adaptive).unwrap()
 }
 
-fn tiled(shapes: &[Shape], parts: u64) -> Vec<Violation> {
+pub fn tiled(shapes: &[Shape], parts: u64) -> Vec<Violation> {
     let s = Store::build(rules(), shapes.to_vec(), Scope::Routed).unwrap();
     let w = s.windows_of(parts);
     s.check_windows(&w, &Job::default()).unwrap().violations
@@ -265,7 +265,7 @@ fn the_anchor_of_a_polygon_is_the_least_lower_left_corner_of_its_shapes() {
 }
 
 /// What `mark_engine` reads of an engine: the pieces meeting `q` per layer with their owners.
-fn pieces(e: &Engine, q: Rect) -> Vec<(u16, Owner, Rect, bool)> {
+pub fn pieces(e: &Engine, q: Rect) -> Vec<(u16, Owner, Rect, bool)> {
     let mut v = Vec::new();
     for l in 0..e.tech.layers.len() {
         for (p, _, piece) in e.maxrects(l as u16, q) {

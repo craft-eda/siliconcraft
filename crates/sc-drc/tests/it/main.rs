@@ -17,3 +17,4 @@ mod measure;
 mod right_way;
 mod rules;
 mod store;
+mod store_edit;

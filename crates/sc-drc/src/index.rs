@@ -262,6 +262,20 @@ impl Bins {
         }
     }
 
+    /// The numbers of the bins a rectangle on `layer` touches; none for a layer without a grid.
+    #[must_use]
+    pub fn bins_of(&self, layer: u16, rect: Rect) -> Vec<usize> {
+        let mut v = Vec::new();
+        self.for_bins(layer, rect, |b| v.push(b));
+        v
+    }
+
+    /// True when `layer` has a grid of bins.
+    #[must_use]
+    pub fn has_grid(&self, layer: u16) -> bool {
+        usize::from(layer) < self.grids.len()
+    }
+
     /// Consecutive bin ranges of about `grain` entries each, as (first, end) bin numbers: tasks
     /// of about equal cost.
     #[must_use]
