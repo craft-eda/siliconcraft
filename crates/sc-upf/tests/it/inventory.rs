@@ -75,9 +75,12 @@ fn a_command_runs_as_its_row_says() {
             // unknown or not read yet.
             Support::Supported => {
                 if let Err(d) = &r.result {
-                    // A usage error, or a required option that is missing (UPF0035).
+                    // A usage error, or a required option that is missing (UPF0035, UPF0112,
+                    // UPF0114).
                     assert!(
-                        codes(d).iter().all(|c| *c == "UPF0010" || *c == "UPF0035"),
+                        codes(d)
+                            .iter()
+                            .all(|c| ["UPF0010", "UPF0035", "UPF0112", "UPF0114"].contains(c)),
                         "{}: {d:?}",
                         c.name
                     );

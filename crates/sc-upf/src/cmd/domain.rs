@@ -69,6 +69,15 @@ pub(super) fn subdomains_of<'a>(h: &'a Host, path: &HierPath) -> Option<&'a BTre
         .map(|i| &i.subdomains)
 }
 
+// Task 6a
+/// Whether the domain `path` has the supply set handle `name` from `-supply`.
+pub(super) fn domain_has_handle(h: &Host, path: &HierPath, name: &str) -> bool {
+    h.domains
+        .map
+        .get(path)
+        .is_some_and(|i| i.handles.contains(name))
+}
+
 /// The handle `hd` of a domain: for a domain the file made, the first part is `primary` or a
 /// handle of `-supply`, or the name of a strategy (checked when strategies are read). A handle
 /// of a name that is no domain is checked by its own command.

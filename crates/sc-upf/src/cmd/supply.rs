@@ -259,6 +259,11 @@ pub(super) fn require(h: &mut Host, cmd: &str, r: &Ref) -> Result<(), Exception>
     Err(h.raise(UPF0032, &msg))
 }
 
+/// Whether the supply object the file made at `path` is a supply set: `None` if there is none.
+pub(super) fn made_set(h: &Host, path: &HierPath) -> Option<bool> {
+    h.supply.objects.get(path).map(|o| o.kind == Kind::Set)
+}
+
 /// A supply set the file made, or a handle (checked later).
 pub(super) fn require_set(h: &mut Host, cmd: &str, r: &Ref) -> Result<(), Exception> {
     if r.handle.is_empty() {

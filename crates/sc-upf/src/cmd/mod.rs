@@ -4,11 +4,14 @@
 //! A command checks all its arguments, then records ([`crate::interp::Host::record`]) as its
 //! last step, so an error leaves nothing of the command behind.
 
+// Task 6a
+pub(crate) mod cell;
 pub(crate) mod domain;
 mod find;
 mod legacy;
 mod scope;
 pub(crate) mod state;
+pub(crate) mod strategy;
 pub(crate) mod supply;
 mod utility;
 
@@ -278,33 +281,33 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "load_simstate_behavior" => not_implemented,
     "load_upf_protected" => not_implemented,
     "map_power_switch" => not_implemented,
-    "map_repeater_cell" => not_implemented,
-    "map_retention_cell" => not_implemented,
-    "name_format" => not_implemented,
+    "map_repeater_cell" => strategy::map_repeater_cell, // Task 6a
+    "map_retention_cell" => strategy::map_retention_cell, // Task 6a
+    "name_format" => strategy::name_format, // Task 6a
     "save_upf" => not_implemented,
     "set_correlated" => supply::set_correlated,
     "set_design_attributes" => not_implemented,
     "set_domain_supply_net" => legacy::set_domain_supply_net,
     "set_equivalent" => supply::set_equivalent,
-    "set_isolation" => not_implemented,
-    "set_level_shifter" => not_implemented,
-    "set_partial_on_translation" => not_implemented,
+    "set_isolation" => strategy::set_isolation, // Task 6a
+    "set_level_shifter" => strategy::set_level_shifter, // Task 6a
+    "set_partial_on_translation" => strategy::set_partial_on_translation, // Task 6a
     "set_port_attributes" => not_implemented,
-    "set_repeater" => not_implemented,
-    "set_retention" => not_implemented,
-    "set_retention_elements" => not_implemented,
+    "set_repeater" => strategy::set_repeater, // Task 6a
+    "set_retention" => strategy::set_retention, // Task 6a
+    "set_retention_elements" => strategy::set_retention_elements, // Task 6a
     "set_simstate_behavior" => not_implemented,
     "set_variation" => supply::set_variation,
     "sim_assertion_control" => not_implemented,
     "sim_corruption_control" => not_implemented,
     "sim_replay_control" => not_implemented,
-    "use_interface_cell" => not_implemented,
-    "define_always_on_cell" => not_implemented,
-    "define_diode_clamp" => not_implemented,
-    "define_isolation_cell" => not_implemented,
-    "define_level_shifter_cell" => not_implemented,
-    "define_power_switch_cell" => not_implemented,
-    "define_retention_cell" => not_implemented,
+    "use_interface_cell" => strategy::use_interface_cell, // Task 6a
+    "define_always_on_cell" => cell::define_always_on_cell, // Task 6a
+    "define_diode_clamp" => cell::define_diode_clamp, // Task 6a
+    "define_isolation_cell" => cell::define_isolation_cell, // Task 6a
+    "define_level_shifter_cell" => cell::define_level_shifter_cell, // Task 6a
+    "define_power_switch_cell" => cell::define_power_switch_cell, // Task 6a
+    "define_retention_cell" => cell::define_retention_cell, // Task 6a
     "upf_query_object_properties" => not_implemented,
     "upf_query_object_type" => not_implemented,
     "upf_object_in_class" => not_implemented,

@@ -186,7 +186,7 @@ fn describe(k: StateObject) -> &'static str {
 
 // ---- expressions ----------------------------------------------------------------------------------
 
- fn parse_expr(
+pub(super) fn parse_expr(
     h: &mut Host,
     cmd: &str,
     opt: &str,

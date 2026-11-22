@@ -162,6 +162,46 @@ pub const UPF0078: Code = Code::error("UPF0078");
 /// A legacy PST command is kept as its own record.
 pub const UPF0079: Code = Code::note("UPF0079");
 
+// Task 6a
+/// A deprecated or legacy option is read in its current form.
+pub const UPF0100: Code = Code::note("UPF0100");
+/// Lists that have to be of the same length are not.
+pub const UPF0101: Code = Code::error("UPF0101");
+/// A retention elements list is made twice.
+pub const UPF0102: Code = Code::error("UPF0102");
+/// `set_partial_on_translation` with two values.
+pub const UPF0103: Code = Code::error("UPF0103");
+/// A deprecated option without a replacement is kept as written.
+pub const UPF0104: Code = Code::note("UPF0104");
+/// `name_format` gives an affix twice.
+pub const UPF0105: Code = Code::error("UPF0105");
+/// A cell definition conflicts with itself or an earlier one.
+pub const UPF0106: Code = Code::error("UPF0106");
+/// A mapping names a strategy that is not defined.
+pub const UPF0107: Code = Code::error("UPF0107");
+/// A retention element is no instance, signal, process or list.
+pub const UPF0108: Code = Code::error("UPF0108");
+/// A strategy names a supply set or handle that does not exist.
+pub const UPF0109: Code = Code::error("UPF0109");
+/// A legacy or deprecated option is given with its replacement.
+pub const UPF0110: Code = Code::error("UPF0110");
+/// Options of a strategy exclude each other.
+pub const UPF0111: Code = Code::error("UPF0111");
+/// A strategy or mapping lacks a required option.
+pub const UPF0112: Code = Code::error("UPF0112");
+/// A retention parameter is given with its negation.
+pub const UPF0113: Code = Code::error("UPF0113");
+/// A cell definition lacks a required option.
+pub const UPF0114: Code = Code::error("UPF0114");
+/// Options of a cell definition exclude each other.
+pub const UPF0115: Code = Code::error("UPF0115");
+/// An isolation cell definition lacks `-power` or `-ground`.
+pub const UPF0116: Code = Code::error("UPF0116");
+/// Two definitions of a level-shifter cell conflict.
+pub const UPF0117: Code = Code::error("UPF0117");
+/// A retention elements list is named in `-exclude_elements`.
+pub const UPF0118: Code = Code::error("UPF0118");
+
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -543,12 +583,108 @@ pub const CODES: &[CodeInfo] = &[
         code: UPF0078,
         summary: "power state refers to itself through other states",
         explanation: "6.5.6 q: the logic expression of a power state refers to that state through the logic expressions of other power states, of the same object or of others, by terms `object == state`. The direct reference is `UPF0061`. The message names the state. Severity: error.",
-    },    CodeInfo {
+    },
+    CodeInfo {
         code: UPF0079,
         summary: "legacy PST command kept as its own record",
         explanation: "Annex D: `create_pst` and `add_pst_state` are legacy commands. Table D.1 replaces them with a power state group and `-supply_expr`, but 6.5.6 f does not allow a supply expression on a group, and 6.5.6 e does not allow a logic expression of a group to name supply nets. No current form can hold a power state table, so the reader keeps the table as its own record of the legacy commands. The message names the command. Severity: note.",
     },
-
+    // Task 6a
+    CodeInfo {
+        code: UPF0100,
+        summary: "deprecated or legacy option read in its current form",
+        explanation: "Annex D lists `-use_equivalence` (D.2.2.5 to D.2.2.7), `-isolation_power_net` and `-isolation_ground_net` (D.2.3.8), and `-retention_power_net` and `-retention_ground_net` (D.2.3.9). The reader reads `-use_equivalence` as `-use_functional_equivalence` and the pair of nets as a supply set made of them (`create_supply_set` with the functions power and ground) given to `-isolation_supply` or `-retention_supply`, as Table D.1 says. The message names the option and its replacement. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0101,
+        summary: "lists of different length",
+        explanation: "6.45 and Clause 7: lists that go together have the same length (`-clamp_value`, `-isolation_signal`, `-isolation_sense` and `-isolation_supply` of one strategy, a single value counts for any length; the input and output voltage ranges of a level-shifter cell; `-enable` and `-isolated_pins` of an always-on cell). The message names the options and the lengths. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0102,
+        summary: "retention elements list made twice",
+        explanation: "6.51: the name of a `set_retention_elements` list is unique within the current scope. The message names the list. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0103,
+        summary: "set_partial_on_translation with different values",
+        explanation: "6.47: it is an error to call the command with different values in one UPF description. The message names both values. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0104,
+        summary: "deprecated option kept as written",
+        explanation: "6.59 marks `-update_any` of `use_interface_cell` as deprecated and Annex D gives no replacement, so the reader keeps the option as written. The message names the option. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0105,
+        summary: "name_format affix given twice",
+        explanation: "6.38: it is an error to specify an affix more than once. An affix that an earlier `name_format` command gave is given again without a reset in between (`name_format` without options resets the formats). The message names the affix. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0106,
+        summary: "cell definition conflicts with another",
+        explanation: "Clause 7 and 7.7: it is an error if conflicting information is specified in several commands, and if the save and restore function of a retention cell name the same pin with the same level or edge. The message names the command, the cell and the reason. The reader compares the definitions of one command for one cell; the definitions of a level-shifter cell are compared by UPF0117. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0107,
+        summary: "strategy of a mapping is not defined",
+        explanation: "6.36, 6.37, 6.59: the strategy that `map_repeater_cell`, `map_retention_cell` or `use_interface_cell` names has to be defined by an earlier command of the right kind, for the domain given. The message names the strategy and the domain. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0108,
+        summary: "retention element not found",
+        explanation: "6.50, 6.51: an element of a retention strategy or list is an instance, a named process, a signal (a state element) or the name of a `set_retention_elements` list. The name is none of them. The message names it. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0109,
+        summary: "strategy supply is no supply set or handle that exists",
+        explanation: "A supply option of a strategy (`-isolation_supply`, `-input_supply`, `-output_supply`, `-internal_supply`, `-repeater_supply`, `-retention_supply`, `-inverter_supply_set`, or a `-source` or `-sink` that is no domain) names no supply set made by an earlier command. A handle of a domain the file made is `primary`, a handle given with `-supply`, or `<strategy>.<name>` of a strategy of that domain with a name of 5.3.3.2 for its kind (5.3.3.3). A handle of a name that is no supply set and no domain is checked when its own command is read, as for the supply commands. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0110,
+        summary: "legacy or deprecated option given with its replacement",
+        explanation: "Annex D: `-use_equivalence` is the old name of `-use_functional_equivalence`, and the pairs `-isolation_power_net` and `-isolation_ground_net`, `-retention_power_net` and `-retention_ground_net` are read as `-isolation_supply` and `-retention_supply`. The command gives the old option and the one it is read as. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0111,
+        summary: "options of a strategy exclude each other",
+        explanation: "6.45, 6.46, 6.49: `-no_isolation` and `-no_shift` exclude the options that need an isolation or a shift, and the options of 6.49 that the clause names. The message names the option and the ones it excludes. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0112,
+        summary: "strategy or mapping lacks a required option",
+        explanation: "The command needs an option, or a combination of options, that 6.36, 6.37, 6.45 to 6.50 or 6.59 name (`-domain`, `-elements`, `-strategy`, `-lib_cells`, `-save_signal` with `-restore_signal`, `-isolation_sense` with `-isolation_signal`, and the like). A strategy is checked when the files have ended, because an `-update` can still add the option. The message names what is needed. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0113,
+        summary: "retention parameter given with its negation",
+        explanation: "6.50: `-parameters` names `RET_SUP_COR` with `NO_RET_SUP_COR`, or `SAV_RES_COR` with `NO_SAV_RES_COR`. The message names the strategy. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0114,
+        summary: "cell definition lacks a required option",
+        explanation: "7.2 to 7.7: the definition command needs an option, or a combination of options, that its clause names (`-cells`, `-power` and `-ground`, one of `-enable`, `-pin_groups` and `-no_enable`, the input voltage range of a level-shifter cell and the output range that goes with it, and the like). The message names the command and what is needed. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0115,
+        summary: "options of a cell definition exclude each other",
+        explanation: "7.4 to 7.6: the options of the definition command that its clause makes exclusive (`-enable`, `-pin_groups` and `-no_enable`; `-ground` with `-input_ground_pin`; a clamp cell with the other supply pin; a header with the ground pair). The message names the options. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0116,
+        summary: "isolation cell without both -power and -ground",
+        explanation: "7.4: for all isolation cells other than the clamp cells of `-clamp_cell`, both `-power` and `-ground` shall be specified. The message names the missing option. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0117,
+        summary: "level-shifter cell definitions conflict",
+        explanation: "7.5 and Clause 7: a cell is defined by one command for each stage (`-multi_stage`) and for each of its power and ground parts. Two definitions of the same cell, stage and part that differ are conflicting information. The message names the cell and the part. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0118,
+        summary: "retention elements list in -exclude_elements",
+        explanation: "5.9.1 g): `-exclude_elements` adds rooted names to the aggregate exclude list, and the marks of 5.9.3 are of elements of the design. The name of a `set_retention_elements` list is no such element, so the reader refuses it instead of dropping it. Name the elements of the list. The message names the list. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -571,6 +707,6 @@ mod tests {
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");
         }
-        assert_eq!(CODES.len(), 77);
+        assert_eq!(CODES.len(), 96);
     }
 }

@@ -11,18 +11,34 @@ use sc_core::hier_name::HierPath;
 mod domain;
 mod state;
 mod supply;
+// Task 6a
+mod cell;
+mod strategy;
 
 pub use domain::{
     Domain, DomainCmd, DomainSupply, FuncType, LogicConnection, LogicPort, PortRef, domains,
 };
 pub use state::{
-    LegacyPst, LegacyPstState, Legality, PowerExpr, PowerState, PowerStateGroup, PowerStates, Simstate, StateObject,
-    StateTransition, StateTransitions,
+    LegacyPst, LegacyPstState, Legality, PowerExpr, PowerState, PowerStateGroup, PowerStates,
+    Simstate, StateObject, StateTransition, StateTransitions,
 };
 pub use supply::{
     Association, Connection, Correlation, Direction, Equivalence, Function, Members, NetState,
     Real, Ref, Resolve, SetConnection, StateValue, SupplyNet, SupplyPort, SupplySet, SupplyState,
     SupplyStates, Variation,
+};
+// Task 6a
+pub use cell::{
+    AlwaysOnCell, CellDef, ClampType, DiodeClamp, IsolationCell, IsolationLocation, Level,
+    LevelShifterCell, NoEnable, PinGroup, PowerSwitchCell, Range, RetentionCell, ShiftDirection,
+    ShifterLocation, SwitchType,
+};
+pub use strategy::{
+    AppliesTo, Boundary, Candidate, Clamp, Detail, Element, ElementList, Endpoint, Granularity,
+    Implemented, Isolation, LevelShifter, Location, MapRepeater, MapRetention, NameFormat,
+    PartialOn, PortMap, Problem, Purpose, Repeater, RetParam, Retention, RetentionFilter,
+    RetentionList, Rule, Sense, Strategy, StrategyCmd, StrategyKind, Target, Trigger,
+    UseInterfaceCell, strategies,
 };
 
 /// What the file recorded.
@@ -118,4 +134,21 @@ pub enum CommandKind {
     CreatePowerStateGroup(PowerStateGroup),
     /// `create_pst` with its `add_pst_state` rows (6.6, 6.23, Annex D), kept as its own record.
     LegacyPst(LegacyPst),
+    // Task 6a
+    /// `set_isolation`, `set_level_shifter`, `set_repeater` or `set_retention`.
+    SetStrategy(StrategyCmd),
+    /// `set_retention_elements` (6.51).
+    SetRetentionElements(RetentionList),
+    /// `set_partial_on_translation` (6.47).
+    SetPartialOnTranslation(PartialOn),
+    /// `map_repeater_cell` (6.36).
+    MapRepeaterCell(MapRepeater),
+    /// `map_retention_cell` (6.37).
+    MapRetentionCell(MapRetention),
+    /// `use_interface_cell` (6.59).
+    UseInterfaceCell(UseInterfaceCell),
+    /// `name_format` (6.38).
+    NameFormat(NameFormat),
+    /// A cell definition of Clause 7.
+    DefineCell(CellDef),
 }

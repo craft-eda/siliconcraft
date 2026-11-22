@@ -14,7 +14,9 @@ use sc_tclcore::{
 };
 
 use crate::cmd::COMMANDS;
+use crate::cmd::cell::CellIndex; // Task 6a
 use crate::cmd::domain::DomainIndex;
+use crate::cmd::strategy::StrategyIndex; // Task 6a
 use crate::cmd::supply::SupplyIndex;
 use crate::codes::{
     UPF0001, UPF0004, UPF0005, UPF0006, UPF0007, UPF0008, UPF0015, UPF0025, UPF0026,
@@ -75,6 +77,11 @@ pub(crate) struct Host {
     pub domains: DomainIndex,
     /// What the state commands made so far.
     pub states: StateIndex,
+    // Task 6a
+    /// What the strategy commands made so far.
+    pub strategy: StrategyIndex,
+    /// What the cell definition commands made so far.
+    pub cells: CellIndex,
     /// The ports and nets the file made, seen by later lookups (8.3.2 a).
     pub made: Made,
     /// The index of the design, built on the first `find_objects`.
@@ -107,6 +114,9 @@ impl Host {
             supply: SupplyIndex::default(),
             domains: DomainIndex::default(),
             states: StateIndex::default(),
+            // Task 6a
+            strategy: StrategyIndex::default(),
+            cells: CellIndex::default(),
             made: Made::default(),
             index: None,
             patterns: Patterns::default(),
@@ -522,6 +532,8 @@ fn execute_with(
     if failure.is_none() {
         crate::cmd::domain::check_domains(&mut host);
         crate::cmd::state::record_psts(&mut host);
+        // Task 6a
+        crate::cmd::strategy::check_strategies(&mut host);
     }
     finish(host, failure)
 }

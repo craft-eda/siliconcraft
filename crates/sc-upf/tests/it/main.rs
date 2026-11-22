@@ -18,6 +18,9 @@ mod inventory;
 mod split;
 mod state;
 mod supply;
+// Task 6a
+mod cell;
+mod strategy;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

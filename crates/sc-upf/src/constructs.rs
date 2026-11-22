@@ -207,13 +207,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "add_parameter", "apply_power_model",
         "begin_power_model", "bind_checker", "create_hdl2upf_vct", "create_power_switch", "create_upf2hdl_vct", "define_power_model",
         "end_power_model", "load_simstate_behavior", "load_upf_protected", "map_power_switch",
-        "map_repeater_cell", "map_retention_cell", "name_format", "save_upf", "set_design_attributes", "set_isolation",
-        "set_level_shifter", "set_partial_on_translation", "set_port_attributes",
-        "set_repeater", "set_retention", "set_retention_elements", "set_simstate_behavior",
+        "save_upf", "set_design_attributes", "set_port_attributes",
+        "set_simstate_behavior",
         "sim_assertion_control", "sim_corruption_control",
-        "sim_replay_control", "use_interface_cell", "define_always_on_cell",
-        "define_diode_clamp", "define_isolation_cell", "define_level_shifter_cell",
-        "define_power_switch_cell", "define_retention_cell", "upf_query_object_properties",
+        "sim_replay_control", "upf_query_object_properties",
         "upf_query_object_type", "upf_object_in_class", "upf_query_object_pathname", "query_upf");
     Error("add_parameter", "not read yet (UPF0009)";
         "-type", "-default", "-description");
@@ -237,50 +234,17 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-file");
     Error("map_power_switch", "not read yet (UPF0009)";
         "-port_map", "-lib_cells");
-    Error("map_repeater_cell", "not read yet (UPF0009)";
-        "-domain", "-elements", "-exclude_elements", "-lib_cells");
-    Error("map_retention_cell", "not read yet (UPF0009)";
-        "-domain", "-elements", "-exclude_elements", "-lib_cells", "-lib_cell_type",
-        "-lib_model_name", "-port_map");
-    Error("name_format", "not read yet (UPF0009)";
-        "-isolation_prefix", "-isolation_suffix", "-level_shift_prefix", "-level_shift_suffix",
-        "-implicit_supply_suffix", "-implicit_logic_prefix", "-implicit_logic_suffix");
     Error("save_upf", "not read yet (UPF0009)";
         "-scope");
     Error("set_design_attributes", "not read yet (UPF0009)";
         "-models", "-elements", "-exclude_elements", "-attribute", "-is_soft_macro",
         "-is_hard_macro", "-is_power_aware_model", "-switch_cell_type");
-    Error("set_isolation", "not read yet (UPF0009)";
-        "-domain", "-elements", "-exclude_elements", "-source", "-sink", "-diff_supply_only",
-        "-use_functional_equivalence", "-applies_to", "-applies_to_boundary",
-        "-applies_to_clamp", "-applies_to_sink_off_clamp", "-applies_to_source_off_clamp",
-        "-no_isolation", "-force_isolation", "-location", "-clamp_value", "-isolation_signal",
-        "-isolation_sense", "-isolation_supply", "-name_prefix", "-name_suffix", "-instance",
-        "-update", "-isolation_power_net", "-isolation_ground_net", "-use_equivalence");
-    Error("set_level_shifter", "not read yet (UPF0009)";
-        "-domain", "-elements", "-exclude_elements", "-source", "-sink",
-        "-use_functional_equivalence", "-applies_to", "-applies_to_boundary", "-rule",
-        "-threshold", "-no_shift", "-force_shift", "-location", "-input_supply",
-        "-output_supply", "-internal_supply", "-name_prefix", "-name_suffix", "-instance",
-        "-update", "-use_equivalence");
     Error("set_port_attributes", "not read yet (UPF0009)";
         "-model", "-elements", "-exclude_elements", "-ports", "-exclude_ports", "-applies_to",
         "-attribute", "-clamp_value", "-sink_off_clamp", "-source_off_clamp", "-driver_supply",
         "-receiver_supply", "-literal_supply", "-pg_type", "-related_power_port",
         "-related_ground_port", "-related_bias_ports", "-feedthrough", "-unconnected",
         "-is_analog", "-is_isolated");
-    Error("set_repeater", "not read yet (UPF0009)";
-        "-domain", "-elements", "-exclude_elements", "-source", "-sink",
-        "-use_functional_equivalence", "-applies_to", "-applies_to_boundary",
-        "-repeater_supply", "-name_prefix", "-name_suffix", "-instance", "-update",
-        "-use_equivalence");
-    Error("set_retention", "not read yet (UPF0009)";
-        "-domain", "-elements", "-exclude_elements", "-retention_supply", "-no_retention",
-        "-save_signal", "-restore_signal", "-save_condition", "-restore_condition",
-        "-retention_condition", "-use_retention_as_primary", "-parameters", "-instance",
-        "-update", "-retention_power_net", "-retention_ground_net");
-    Error("set_retention_elements", "not read yet (UPF0009)";
-        "-elements", "-applies_to", "-exclude_elements", "-retention_purpose", "-transitive");
     Error("set_simstate_behavior", "not read yet (UPF0009)";
         "-lib", "-models", "-elements", "-exclude_elements");
     Error("sim_assertion_control", "not read yet (UPF0009)";
@@ -291,32 +255,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("sim_replay_control", "not read yet (UPF0009)";
         "-elements", "-exclude_elements", "-model", "-controlling_domain", "-transitive",
         "-domain");
-    Error("use_interface_cell", "not read yet (UPF0009)";
-        "-strategy", "-domain", "-lib_cells", "-port_map", "-elements", "-exclude_elements",
-        "-applies_to_clamp", "-update_any", "-force_function", "-inverter_supply_set");
-    Error("define_always_on_cell", "not read yet (UPF0009)";
-        "-cells", "-power", "-ground", "-power_switchable", "-ground_switchable",
-        "-isolated_pins", "-enable");
-    Error("define_diode_clamp", "not read yet (UPF0009)";
-        "-cells", "-type", "-power", "-ground", "-data_pins");
-    Error("define_isolation_cell", "not read yet (UPF0009)";
-        "-cells", "-power", "-ground", "-enable", "-clamp_cell", "-pin_groups", "-no_enable",
-        "-always_on_pins", "-aux_enables", "-power_switchable", "-ground_switchable",
-        "-valid_location", "-non_dedicated");
-    Error("define_level_shifter_cell", "not read yet (UPF0009)";
-        "-cells", "-input_voltage_range", "-output_voltage_range",
-        "-ground_input_voltage_range", "-ground_output_voltage_range", "-direction",
-        "-input_power_pin", "-output_power_pin", "-input_ground_pin", "-output_ground_pin",
-        "-ground", "-power", "-enable", "-pin_groups", "-valid_location", "-bypass_enable",
-        "-multi_stage");
-    Error("define_power_switch_cell", "not read yet (UPF0009)";
-        "-cells", "-type", "-stage_1_enable", "-stage_1_output", "-power_switchable",
-        "-ground_switchable", "-stage_2_enable", "-stage_2_output", "-always_on_pins",
-        "-gate_bias_pin", "-power", "-ground");
-    Error("define_retention_cell", "not read yet (UPF0009)";
-        "-cells", "-power", "-ground", "-cell_type", "-always_on_pins", "-restore_function",
-        "-save_function", "-restore_check", "-save_check", "-retention_check", "-hold_check",
-        "-always_on_components", "-power_switchable", "-ground_switchable");
     Error("upf_query_object_properties", "not read yet (UPF0009)";
         "-property");
     Error("upf_object_in_class", "not read yet (UPF0009)";
@@ -326,6 +264,193 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("query_upf", "not read yet (UPF0009)";
         "-pattern", "-object_type", "-inst_type", "-direction", "-transitive", "-regexp",
         "-exact", "-ignore_case", "-non_leaf", "-leaf_only");
+    // Task 6a
+    Supported("command", "a candidate isolation strategy with the granularity class of each element; the filters and the precedence are applied with the connectivity of the design, later";
+        "set_isolation");
+    Supported("set_isolation", "a power domain made earlier; also needed with `-update`";
+        "-domain");
+    Supported("set_isolation", "element lists of instances and ports, kept as roots with their class (part, whole port, instance); absent and empty differ; additive with `-update`";
+        "-elements", "-exclude_elements");
+    Supported("set_isolation", "a power domain (its primary supply set) or a supply set, kept as written";
+        "-source", "-sink");
+    Supported("set_isolation", "TRUE or FALSE, TRUE without a value; the defaults are TRUE";
+        "-diff_supply_only", "-use_functional_equivalence");
+    Supported("set_isolation", "filters, kept as written: direction, boundary and clamp value requirements";
+        "-applies_to", "-applies_to_boundary", "-applies_to_clamp", "-applies_to_sink_off_clamp",
+        "-applies_to_source_off_clamp");
+    Supported("set_isolation", "kept; with `-no_isolation` the options of 6.45 that it excludes are an error (UPF0111)";
+        "-no_isolation", "-force_isolation");
+    Supported("set_isolation", "`self` (the default), `other`, `parent` or `fanout`";
+        "-location");
+    Supported("set_isolation", "one value or a list; the lists of these options have the same length (UPF0101)";
+        "-clamp_value", "-isolation_signal", "-isolation_sense", "-isolation_supply");
+    Supported("set_isolation", "kept as written";
+        "-name_prefix", "-name_suffix");
+    Supported("set_isolation", "pairs of an instance and a port; the instance has to be in the design; the empty string is kept (8.3.4)";
+        "-instance");
+    Supported("set_isolation", "refines the strategy of the same name in the same domain, from any scope (5.10)";
+        "-update");
+    Supported("set_isolation", "legacy; read as `-isolation_supply` with a supply set of the two nets, with a note (UPF0100)";
+        "-isolation_power_net", "-isolation_ground_net");
+    Supported("set_isolation", "deprecated; read as `-use_functional_equivalence`, with a note (UPF0100)";
+        "-use_equivalence");
+    Supported("command", "a candidate level-shifter strategy, kept like an isolation strategy";
+        "set_level_shifter");
+    Supported("set_level_shifter", "a power domain made earlier; also needed with `-update`";
+        "-domain");
+    Supported("set_level_shifter", "element lists, kept as roots with their class; absent and empty differ";
+        "-elements", "-exclude_elements");
+    Supported("set_level_shifter", "a power domain or a supply set, kept as written";
+        "-source", "-sink");
+    Supported("set_level_shifter", "TRUE or FALSE, TRUE without a value";
+        "-use_functional_equivalence");
+    Supported("set_level_shifter", "filters, kept as written";
+        "-applies_to", "-applies_to_boundary", "-rule", "-threshold");
+    Supported("set_level_shifter", "kept; with `-no_shift` the options of 6.46 that it excludes are an error (UPF0111)";
+        "-no_shift", "-force_shift");
+    Supported("set_level_shifter", "`self` (the default), `other`, `parent` or `fanout`";
+        "-location");
+    Supported("set_level_shifter", "supply sets, kept as written";
+        "-input_supply", "-output_supply", "-internal_supply");
+    Supported("set_level_shifter", "kept as written";
+        "-name_prefix", "-name_suffix");
+    Supported("set_level_shifter", "pairs of an instance and a port; the empty string is kept (8.3.4)";
+        "-instance");
+    Supported("set_level_shifter", "refines the strategy of the same name in the same domain, from any scope (5.10)";
+        "-update");
+    Supported("set_level_shifter", "deprecated; read as `-use_functional_equivalence`, with a note (UPF0100)";
+        "-use_equivalence");
+    Supported("command", "a candidate repeater strategy, kept like an isolation strategy";
+        "set_repeater");
+    Supported("set_repeater", "a power domain made earlier; also needed with `-update`";
+        "-domain");
+    Supported("set_repeater", "element lists, kept as roots with their class; absent and empty differ";
+        "-elements", "-exclude_elements");
+    Supported("set_repeater", "a power domain or a supply set, kept as written";
+        "-source", "-sink");
+    Supported("set_repeater", "TRUE or FALSE, TRUE without a value";
+        "-use_functional_equivalence");
+    Supported("set_repeater", "filters, kept as written";
+        "-applies_to", "-applies_to_boundary");
+    Supported("set_repeater", "the supply set that powers the buffer";
+        "-repeater_supply");
+    Supported("set_repeater", "kept as written";
+        "-name_prefix", "-name_suffix");
+    Supported("set_repeater", "pairs of an instance and a port; the empty string is kept (8.3.4)";
+        "-instance");
+    Supported("set_repeater", "refines the strategy of the same name in the same domain, from any scope (5.10)";
+        "-update");
+    Supported("set_repeater", "deprecated; read as `-use_functional_equivalence`, with a note (UPF0100)";
+        "-use_equivalence");
+    Supported("command", "a candidate retention strategy; elements are instances, processes, signals or names of `set_retention_elements` lists, each with its class (5.7.3); conditions are kept as text";
+        "set_retention");
+    Supported("set_retention", "a power domain made earlier; also needed with `-update`";
+        "-domain");
+    Supported("set_retention", "element lists, kept as roots with their class; absent and empty differ";
+        "-elements", "-exclude_elements");
+    Supported("set_retention", "the supply set of the retention logic";
+        "-retention_supply");
+    Supported("set_retention", "kept; the whole file has to give `-save_signal` with `-restore_signal`, or `-retention_condition`, unless `-no_retention` (UPF0112)";
+        "-no_retention", "-save_signal", "-restore_signal", "-use_retention_as_primary");
+    Supported("set_retention", "Boolean expressions, kept as text";
+        "-save_condition", "-restore_condition", "-retention_condition");
+    Supported("set_retention", "`RET_SUP_COR`, `NO_RET_SUP_COR`, `SAV_RES_COR` and `NO_SAV_RES_COR`; a parameter with its negation is an error (UPF0113)";
+        "-parameters");
+    Supported("set_retention", "pairs of an instance and an optional signal; the empty string is kept (8.3.4)";
+        "-instance");
+    Supported("set_retention", "refines the strategy of the same name in the same domain, from any scope (5.10)";
+        "-update");
+    Supported("set_retention", "legacy; read as `-retention_supply` with a supply set of the two nets, with a note (UPF0100)";
+        "-retention_power_net", "-retention_ground_net");
+    Supported("command", "a named list of retention elements, unique in the scope";
+        "set_retention_elements");
+    Supported("set_retention_elements", "kept as roots with their class";
+        "-elements", "-exclude_elements");
+    Supported("set_retention_elements", "kept as written";
+        "-applies_to", "-retention_purpose");
+    Supported("set_retention_elements", "TRUE or FALSE, TRUE without a value; the default is TRUE";
+        "-transitive");
+    Supported("command", "`OFF` or `FULL_ON`; a second value is an error (UPF0103)";
+        "set_partial_on_translation");
+    Supported("command", "kept; no option resets the formats; an affix given twice is an error (UPF0105)";
+        "name_format");
+    Supported("name_format", "kept as written";
+        "-isolation_prefix", "-isolation_suffix", "-level_shift_prefix", "-level_shift_suffix",
+        "-implicit_supply_suffix", "-implicit_logic_prefix", "-implicit_logic_suffix");
+    Supported("command", "kept; the repeater strategy has to be defined for the domain (UPF0107)";
+        "map_repeater_cell");
+    Supported("map_repeater_cell", "a power domain made earlier";
+        "-domain");
+    Supported("map_repeater_cell", "element lists, kept with their class; `-elements {}` is an error";
+        "-elements", "-exclude_elements");
+    Supported("map_repeater_cell", "library cell names, not checked against the library";
+        "-lib_cells");
+    Supported("command", "kept; the retention strategies have to be defined for the domain (UPF0107); one of `-lib_cells`, `-lib_cell_type` and `-lib_model_name` is needed (6.37)";
+        "map_retention_cell");
+    Supported("map_retention_cell", "a power domain made earlier";
+        "-domain");
+    Supported("map_retention_cell", "element lists, kept with their class";
+        "-elements", "-exclude_elements");
+    Supported("map_retention_cell", "library cell names and a cell type, not checked against the library";
+        "-lib_cells", "-lib_cell_type");
+    Supported("map_retention_cell", "the model and its port map go together; net references are kept as written";
+        "-lib_model_name", "-port_map");
+    Supported("command", "kept; at most one isolation and one level-shifter strategy, defined for the domain (UPF0107)";
+        "use_interface_cell");
+    Supported("use_interface_cell", "strategies and the domain";
+        "-strategy", "-domain");
+    Supported("use_interface_cell", "library cell names, not checked against the library";
+        "-lib_cells");
+    Supported("use_interface_cell", "pairs of a port and a net reference, kept as written";
+        "-port_map");
+    Supported("use_interface_cell", "element lists, kept with their class";
+        "-elements", "-exclude_elements");
+    Supported("use_interface_cell", "a clamp value filter; `any` is allowed";
+        "-applies_to_clamp");
+    Supported("use_interface_cell", "deprecated; Annex D gives no replacement, so it is kept as written, with a note (UPF0104)";
+        "-update_any");
+    Supported("use_interface_cell", "kept";
+        "-force_function");
+    Supported("use_interface_cell", "supply sets, kept as written";
+        "-inverter_supply_set");
+    Supported("command", "a cell definition, kept; the cells and pins are not checked against the library; a second definition of a cell by this command has to agree (UPF0106)";
+        "define_always_on_cell", "define_diode_clamp", "define_isolation_cell",
+        "define_power_switch_cell", "define_retention_cell");
+    Supported("command", "a cell definition, kept; the cells and pins are not checked against the library; definitions of one cell are not compared, since a cell has several";
+        "define_level_shifter_cell");
+    Supported("define_always_on_cell", "cells and pins; the cell needs `-power_switchable` or `-ground_switchable`";
+        "-cells", "-power", "-ground", "-power_switchable", "-ground_switchable");
+    Supported("define_always_on_cell", "pin lists and one enable expression (kept as text, empty for none) per list (UPF0101)";
+        "-isolated_pins", "-enable");
+    Supported("define_diode_clamp", "cells and pins; the type decides which of `-power` and `-ground` is needed; the default type is power";
+        "-cells", "-type", "-power", "-ground", "-data_pins");
+    Supported("define_isolation_cell", "cells and pins; one of `-enable`, `-pin_groups` and `-no_enable`; a clamp cell has one supply pin, any other isolation cell has both (UPF0116)";
+        "-cells", "-power", "-ground", "-enable", "-clamp_cell", "-pin_groups", "-no_enable",
+        "-always_on_pins", "-aux_enables", "-power_switchable", "-ground_switchable");
+    Supported("define_isolation_cell", "`source`, `sink` (the default), `on`, `off` or `any`; a flag";
+        "-valid_location", "-non_dedicated");
+    Supported("define_level_shifter_cell", "voltage ranges as pairs; input and output ranges go together and have the same count (UPF0101); a range or ground range is needed (UPF0114); two definitions of one cell, stage and part have to agree (UPF0117)";
+        "-input_voltage_range", "-output_voltage_range", "-ground_input_voltage_range",
+        "-ground_output_voltage_range");
+    Supported("define_level_shifter_cell", "`low_to_high` (the default), `high_to_low` or `both`; `source`, `sink` (the default), `either` or `any`; the stage from 1";
+        "-direction", "-valid_location", "-multi_stage");
+    Supported("define_level_shifter_cell", "cells and pins; `-power` and `-ground` exclude the pins of their side; `-enable` and `-pin_groups` exclude each other";
+        "-cells", "-input_power_pin", "-output_power_pin", "-input_ground_pin",
+        "-output_ground_pin", "-ground", "-power", "-enable", "-pin_groups");
+    Supported("define_level_shifter_cell", "an expression, kept as text";
+        "-bypass_enable");
+    Supported("define_power_switch_cell", "cells and pins; a header has the power pair, a footer the ground pair";
+        "-cells", "-type", "-power_switchable", "-ground_switchable", "-power", "-ground",
+        "-always_on_pins", "-gate_bias_pin");
+    Supported("define_power_switch_cell", "expressions, kept as text; a stage 2 output needs the stage 2 enable";
+        "-stage_1_enable", "-stage_1_output", "-stage_2_enable", "-stage_2_output");
+    Supported("define_retention_cell", "cells and pins";
+        "-cells", "-power", "-ground", "-cell_type", "-always_on_pins", "-hold_check",
+        "-always_on_components", "-power_switchable", "-ground_switchable");
+    Supported("define_retention_cell", "a pin and its level or edge; the same pin and level for both is an error (UPF0106)";
+        "-restore_function", "-save_function");
+    Supported("define_retention_cell", "expressions, kept as text";
+        "-restore_check", "-save_check", "-retention_check");
 };
 
 /// The inventory of the reference, one command or option per line.
