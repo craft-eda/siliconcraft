@@ -29,6 +29,8 @@ pub(super) enum Skip {
     Constant,
     Guarded,
     Shape,
+    /// A net, the driver or a pin of the net is `dont_touch`: [`Source::touched`] names them.
+    DontTouch,
 }
 
 /// A net that gets a tree.
@@ -127,6 +129,8 @@ pub(super) struct Source<'a> {
     /// `select = stage`: the root also has to be one stage of the largest buffer, besides
     /// meeting the limits of its driver.
     pub root_stage: bool,
+    /// The objects `set_dont_touch` marks.
+    pub dont_touch: &'a sc_db::dont_touch::DontTouch,
 }
 
 fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
@@ -140,6 +144,41 @@ fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
 }
 
 impl Source<'_> {
+    /// The marked objects a tree or a resize on flat net `flat` would change: its design
+    /// nets, its driver and the instances of its pins, with the fix each stops. The pins of a
+    /// marked instance stay on their net, so a tree (which moves pins) is not built.
+    pub(super) fn touched(&self, flat: u32) -> Vec<(sc_opt::Object, sc_opt::Fix)> {
+        use sc_opt::{Fix, Object};
+        let dt = self.dont_touch;
+        let mut out = Vec::new();
+        if dt.is_empty() {
+            return out;
+        }
+        let nets = self.timer.design_nets(flat);
+        for &n in &nets {
+            if dt.net(n) {
+                out.push((Object::Net(n), Fix::Buffer));
+            }
+        }
+        let d = self.design;
+        for &n in &nets {
+            for &p in self.hier.pins_of(n) {
+                let inst = *d.pins.inst.get(p.raw());
+                if dt.inst(inst) {
+                    let fix = if self.hier.pin_drives(d, p) == Some(true) {
+                        Fix::Resize
+                    } else {
+                        Fix::Buffer
+                    };
+                    out.push((Object::Inst(inst), fix));
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Reads flat net `flat`, or says why it gets no tree.
     pub(super) fn classify(
         &self,
@@ -154,6 +193,9 @@ impl Source<'_> {
             NetKind::Data => {}
         }
         let root = *self.timer.design_nets(flat).first().ok_or(Skip::Shape)?;
+        if !self.touched(flat).is_empty() {
+            return Err(Skip::DontTouch);
+        }
         let segs = match self.hier.segments(root) {
             Ok(s) => s,
             Err(SegError::MultiDriver(_)) => return Err(Skip::Multi),

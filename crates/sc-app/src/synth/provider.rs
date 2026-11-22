@@ -902,6 +902,12 @@ impl NetlistTiming {
             .is_some_and(|f| self.timer.graph().nets.tie[f as usize])
     }
 
+    /// The cells and nets the constraints mark `set_dont_touch`.
+    #[must_use]
+    pub fn dont_touch(&self) -> sc_db::dont_touch::DontTouch {
+        self.timer.dont_touch()
+    }
+
     /// The gain unit of the tree regime of a net that `cell` drives: the timer's own
     /// (`Timer::tree_unit_ff`), the one source of the regime for the recovery of the step.
     #[must_use]

@@ -193,6 +193,14 @@ A resize and a buffer tree on a net are the first move kinds of `sc-opt`. A move
 
 Buffers keep the function. Inserted buffers get names that the netlist import reads as gates, so `synth.check` and the equivalence sign-off see them as logic, not as fixed cells. The buffers this step adds carry the instance origin `Repair` (see Repair on the placement); other steps recognise buffers by function (`sc_synth::is_buffer`).
 
+### `set_dont_touch`
+
+The constraints mark instances and nets with `set_dont_touch`; `Timer::dont_touch` resolves them to design instances and nets once per command (a later `false` unmarks; every design net of a marked flat net is marked). No step changes a marked object: a marked instance is not resized, not removed and its pins do not move, a marked net gets no buffer and loses no pin, and a region of the remap holds no gate that is marked or has a pin on a marked net. The reading is strict on purpose: moving a pin changes its instance, so a net with a pin of a marked instance gets no tree.
+
+The check has one home, `sc_opt::guard`. The candidate steps ask it before they plan (a net that a marked object touches is not classified for a tree, a resize of a marked instance is not proposed, a marked gate is no gate of a region, a removal keeps a tree that has a marked member or net), `sc_opt::apply` refuses any plan that still changes a marked object (`OPT0091`, a fault of the step), and each step names every object that stopped a fix once (`OPT0090`, in object order). The edits of clock tree synthesis are not asked: the marks are not read there. Mapping from the bit IR makes new cells and names no existing object; the remap of `synth.map` with a scope and `opt.remap_timing` take marked gates out of their regions.
+
+The rule has no published source. It follows the common meaning of the constraint in optimisation tools (no change of the object, no buffer on the net) and is checked by tests that read an SDC and assert that the marked objects are as they were.
+
 ### Knobs
 
 | Knob | Default | Source |

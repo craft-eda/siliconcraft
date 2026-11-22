@@ -275,6 +275,7 @@ params = {}
         )] })
         .with_see_also(&["synth.map", "opt.repair_timing", "opt.buffer"])
         .with_diagnostics(&[
+            "OPT0090",
             "APP1439", "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084",
             "OPT0085", "OPT0086", "OPT0087", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0461", "SYN0465",
             "TIM0101", "KRN0002", "KRN0003",
@@ -564,6 +565,9 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         halo,
     };
     let mut st = RoundState::new(&snap0.design, fixed)?;
+    // The marked cells and nets are no gates of a region and are not sized.
+    let marks = prov.dont_touch();
+    let mut blocked = st.exclude_marked(&snap0.design, &marks);
     let mut noted_epsilon = false;
     let mut made: BTreeSet<InstId> = BTreeSet::new();
     let mut round = 0u32;
@@ -663,6 +667,13 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         grow_only.extend(drivers_of(t.design(), st.view(), &rep.leaf_nets, &|i| {
             st.is_gate(i)
         }));
+        grow_only.retain(|&i| {
+            let free = !marks.inst(i);
+            if !free {
+                blocked.add(sc_opt::Object::Inst(i), sc_opt::Fix::Resize);
+            }
+            free
+        });
         let resized = {
             let pl = |n| prov.port_load_ff(n);
             let rv = RoundView {
@@ -925,6 +936,12 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         }
     }
     out.end = cur;
+    {
+        let end = ctx.db.snapshot();
+        for d in blocked.diagnostics("opt.remap_timing", &end.design, &end.design) {
+            ctx.env.emit(d);
+        }
+    }
     stop.clone_into(&mut out.stop);
     out.table_rebuilds = prov.table_rebuilds();
     out.timer_rebuilds = prov
@@ -1026,6 +1043,7 @@ fn recover_area(
 ) -> Result<Recovery, Diagnostic> {
     let _phase = ctx.env.live.phase("recover");
     let mut out = Recovery::default();
+    let marks = prov.dont_touch();
     let mut base = input.base;
     loop {
         let snap = ctx.db.snapshot();
@@ -1046,6 +1064,9 @@ fn recover_area(
             let MasterRef::LibCell(cur) = *d.insts.master.get(i.raw()) else {
                 continue;
             };
+            if marks.inst(i) {
+                continue;
+            }
             let Some(to) = input.sizes.smaller(cur).next() else {
                 continue;
             };

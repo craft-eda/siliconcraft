@@ -759,7 +759,15 @@ fn edit_hold(
     touched.dedup();
     let mut names = Names::scan(design, &touched);
     let mut txn = ctx.db.begin();
-    let applied = match apply(&mut txn, libs, &mut names, &plans, &sizes, InstOrigin::Hold) {
+    let applied = match apply(
+        &mut txn,
+        libs,
+        &mut names,
+        &plans,
+        &sizes,
+        InstOrigin::Hold,
+        &hs.known_marks(),
+    ) {
         Ok(a) => a,
         Err(e) => {
             drop(txn);
@@ -1073,7 +1081,13 @@ fn remove_surplus(
     };
     let hier = hs.get(snap.epoch, design, libs)?;
     let routed = remove::routed_nets(design);
-    let plan = remove::plan_routed_of(&hier, &set, &routed, InstOrigin::Hold);
+    let mut plan = remove::plan_routed_of(&hier, &set, &routed, InstOrigin::Hold);
+    let marks = hs.known_marks();
+    if !marks.is_empty() {
+        let mut g = sc_opt::Guard::new(design, &marks);
+        plan.keep_dont_touch(&mut g);
+        hs.blocked.merge(g.finish());
+    }
     if plan.trees.is_empty() {
         hs.keep(hier, snap.epoch);
         return Ok((Vec::new(), 0.0));
@@ -1344,7 +1358,16 @@ pub(super) fn body(
         drop(stages);
         let mut left = LeftCount::default();
         let with_move = evals.iter().filter(|e| !matches!(e, Eval::Left(_))).count() as u64;
-        let (moves, _) = admit(evals, &mut left);
+        let (mut moves, _) = admit(evals, &mut left);
+        let marks = hs.marks(tr.timer());
+        if !marks.is_empty() {
+            let mut g = sc_opt::Guard::new(&snap.design, &marks);
+            moves
+                .inserts
+                .retain(|i| g.plans(std::slice::from_ref(&i.plan), sc_opt::Fix::HoldBuffer).len() == 1);
+            moves.sizes.retain(|s| g.resizes(std::slice::from_ref(&s.plan)).len() == 1);
+            hs.blocked.merge(g.finish());
+        }
         out.left_out.clock += left.clock;
         out.left_out.fixed += left.fixed;
         out.left_out.shape += left.port + left.shape;
@@ -1646,6 +1669,8 @@ pub(super) fn body(
         }
         drop(live);
     }
+    let end = ctx.db.snapshot();
+    hs.emit_blocked(ctx, "opt.repair_timing", &end.design);
     let Some(start) = start else {
         // No baseline row was sent, so there is no loop to stop.
         out.hold = Some(extra);

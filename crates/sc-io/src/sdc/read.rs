@@ -1355,6 +1355,7 @@ mod tests {
                 Cmd::SetLoad { .. } | Cmd::SetLoadOf { .. } => "set_load",
                 Cmd::SetSense { .. } => "set_sense",
                 Cmd::SetDisableClockGatingCheck { .. } => "set_disable_clock_gating_check",
+                Cmd::SetDontTouch { .. } => "set_dont_touch",
                 Cmd::SetDrivingCell { .. } => "set_driving_cell",
                 Cmd::SetInputTransition { .. } => "set_input_transition",
                 Cmd::SetCaseAnalysis { .. } => "set_case_analysis",
@@ -1803,12 +1804,12 @@ mod tests {
     }
 
     #[test]
-    fn puts_and_optimisation_directives_are_ignored_with_a_note() {
-        let src = "puts \"Applying\"\nset_size_only -all_instances [get_cells -h *u_size_only*] true\nset_dont_touch [get_cells *x*]\nset_dont_touch [get_cells *y*]";
+    fn puts_and_size_only_are_ignored_with_a_note() {
+        let src = "puts \"Applying\"\nset_size_only -all_instances [get_cells -h *u_size_only*] true\nset_size_only [get_cells *y*]";
         let (c, n) = notes(src);
         assert!(c.is_empty(), "{c:?}");
         let got: Vec<&str> = n.iter().map(|n| n.0.as_str()).collect();
-        assert_eq!(got, ["SDC0003", "SDC0003", "SDC0022", "SDC0003"]);
+        assert_eq!(got, ["SDC0003", "SDC0003", "SDC0022"]);
         assert!(
             n[0].1.contains("ignored `puts` in `top` (1 time)"),
             "{}",
@@ -1819,11 +1820,38 @@ mod tests {
             "{}",
             n[0].1
         );
-        assert!(n[1].1.contains("`set_size_only`"), "{}", n[1].1);
         assert!(
-            n[3].1.contains("`set_dont_touch` in `top` (2 times)"),
+            n[1].1.contains("`set_size_only` in `top` (2 times)"),
             "{}",
-            n[3].1
+            n[1].1
+        );
+    }
+
+    #[test]
+    fn dont_touch_is_stored_with_its_value() {
+        let (c, n) = notes("set_dont_touch [get_cells *x*]\nset_dont_touch [get_nets n1] false\nset_dont_touch u1 1");
+        assert!(n.is_empty(), "{n:?}");
+        let [
+            Cmd::SetDontTouch { value: true, objects: a },
+            Cmd::SetDontTouch { value: false, objects: b },
+            Cmd::SetDontTouch { value: true, objects: _ },
+        ] = &c[..]
+        else {
+            panic!("{c:?}");
+        };
+        let (ObjSpec::Query(a), ObjSpec::Query(b)) = (&a[0], &b[0]) else {
+            panic!();
+        };
+        assert_eq!((a.kind, b.kind), (QueryKind::Cells, QueryKind::Nets));
+        assert_eq!(codes(&errs("set_dont_touch")), ["SDC0010"]);
+        assert_eq!(codes(&errs("set_dont_touch a true b")), ["SDC0014"]);
+        assert_eq!(codes(&errs("set_dont_touch -x a")), ["SDC0006"]);
+        let d = errs("set_dont_touch a maybe");
+        assert_eq!(codes(&d), ["SDC0020"]);
+        assert!(
+            d[0].message.contains("must be true, false, 1 or 0"),
+            "{}",
+            d[0].message
         );
     }
 

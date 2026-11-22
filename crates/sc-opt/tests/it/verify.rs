@@ -67,6 +67,7 @@ fn run_flat(f: &mut Flat, mutate: impl FnOnce(&mut Txn<'_>, &Ctx)) -> Result<Ver
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let ctx = Ctx {
@@ -243,6 +244,7 @@ fn a_connect_port_op() {
         &[],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let nn = t.add_net("elsewhere", u.m1).unwrap();
@@ -293,6 +295,7 @@ fn run_up(
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     mutate(&mut t, &done);

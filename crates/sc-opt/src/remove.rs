@@ -43,6 +43,8 @@ pub enum Keep {
     Fixed,
     /// The members drive each other in a loop.
     Loop,
+    /// A member, the root net or a net a member drives is `dont_touch`.
+    DontTouch,
 }
 
 impl Keep {
@@ -57,6 +59,7 @@ impl Keep {
             Keep::OtherDriver => "a net of the tree has another driver or a bidirectional pin",
             Keep::Fixed => "a buffer of the tree is fixed",
             Keep::Loop => "the buffers drive each other in a loop",
+            Keep::DontTouch => "a buffer or a net of the tree is dont_touch",
         }
     }
 }
@@ -95,6 +98,33 @@ pub struct RemovePlan {
 }
 
 impl RemovePlan {
+    /// Moves the trees that touch a marked object (a member, the root net or a net a member
+    /// drives) to the trees that stay, with [`Keep::DontTouch`], and records the objects in
+    /// `guard` as blocking [`crate::Fix::Remove`].
+    pub fn keep_dont_touch(&mut self, guard: &mut crate::Guard<'_>) {
+        let trees = std::mem::take(&mut self.trees);
+        let mut stay = Vec::new();
+        for t in trees {
+            let mut free = guard.net_free(t.root, crate::Fix::Remove);
+            for &i in &t.insts {
+                free &= guard.inst_free(i, crate::Fix::Remove);
+            }
+            for &n in &t.nets {
+                free &= guard.net_free(n, crate::Fix::Remove);
+            }
+            if free {
+                self.trees.push(t);
+            } else {
+                stay.push(Kept {
+                    root: Some(t.root),
+                    insts: t.insts,
+                    why: Keep::DontTouch,
+                });
+            }
+        }
+        self.kept.splice(0..0, stay);
+    }
+
     /// The buffers that go.
     #[must_use]
     pub fn buffers(&self) -> usize {

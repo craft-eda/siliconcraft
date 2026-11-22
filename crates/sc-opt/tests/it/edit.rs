@@ -57,6 +57,7 @@ fn a_buffer_takes_two_of_three_sinks() {
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert_eq!(
@@ -112,6 +113,7 @@ fn names_skip_what_the_module_has_and_nets_are_scalar() {
         &[plan.clone(), plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     );
     let done = done.unwrap();
     let _ = t.commit("buffer");
@@ -177,6 +179,7 @@ fn the_upward_insert_keeps_the_port_net() {
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert!(
@@ -226,6 +229,7 @@ fn a_resize_to_the_same_function_passes() {
         &[],
         &[r],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert_eq!(done.resized, 1);
@@ -261,6 +265,7 @@ fn a_failed_apply_leaves_the_epoch() {
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
@@ -290,6 +295,7 @@ fn a_resize_from_the_wrong_cell_is_refused() {
         &[],
         &[r],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
@@ -311,6 +317,7 @@ fn an_inverter_in_a_plan_is_opt0027() {
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0027");
@@ -334,6 +341,7 @@ fn plans_out_of_net_order_are_opt0025() {
         &[plan, second],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
@@ -354,7 +362,121 @@ fn an_unscanned_module_is_opt0026() {
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0026");
+}
+
+/// A plan or a resize that changes a `dont_touch` object is refused by `apply` (`OPT0091`) and
+/// the transaction is left for the caller to drop.
+#[test]
+fn apply_refuses_a_marked_instance_and_a_marked_net() {
+    use sc_db::dont_touch::DontTouch;
+    let mut f = flat();
+    let snap = f.w.db.snapshot();
+    let r = ResizePlan {
+        inst: f.drv,
+        from: cell(&f.w.libs, "INV1"),
+        to: cell(&f.w.libs, "INV2"),
+    };
+    let mut dt = DontTouch::none();
+    dt.set_inst(f.drv, true);
+    let mut names = Names::scan(&snap.design, &[]);
+    let mut t = f.w.db.begin();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[],
+        &[r],
+        sc_db::InstOrigin::Repair,
+        &dt,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0091");
+    assert!(
+        e.message
+            .starts_with("the edit plan changes the dont_touch instance `"),
+        "{}",
+        e.message
+    );
+    drop(t);
+    // A buffer that moves a pin off a marked net.
+    let (plan, snap) = plain(&f, &[0, 1]);
+    let net = (*snap.design.pins.net.get(plan.moves[0].pin.raw())).unwrap();
+    let mut dt = DontTouch::none();
+    dt.set_net(net, true);
+    let mut names = Names::scan(&snap.design, &[f.top]);
+    let mut t = f.w.db.begin();
+    let e = apply(
+        &mut t,
+        &f.w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+        &dt,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0091");
+    assert!(
+        e.message
+            .starts_with("the edit plan changes the dont_touch net `"),
+        "{}",
+        e.message
+    );
+}
+
+/// The guard leaves out what touches a marked object and names each object once, instances
+/// before nets, whatever the number of fixes it stopped.
+#[test]
+fn the_guard_filters_plans_and_notes_each_object_once() {
+    use sc_db::dont_touch::DontTouch;
+    use sc_opt::{Fix, Guard};
+    let f = flat();
+    let (plan, snap) = plain(&f, &[0, 1]);
+    let net = (*snap.design.pins.net.get(plan.moves[0].pin.raw())).unwrap();
+    let sink = *snap.design.pins.inst.get(plan.moves[1].pin.raw());
+    let r = ResizePlan {
+        inst: sink,
+        from: cell(&f.w.libs, "INV1"),
+        to: cell(&f.w.libs, "INV2"),
+    };
+    let mut dt = DontTouch::none();
+    dt.set_net(net, true);
+    dt.set_inst(sink, true);
+    let mut g = Guard::new(&snap.design, &dt);
+    assert!(
+        g.plans(&[plan.clone(), plan.clone()], Fix::Buffer)
+            .is_empty()
+    );
+    assert!(g.resizes(&[r]).is_empty());
+    let b = g.finish();
+    assert_eq!(b.len(), 2);
+    let notes = b.diagnostics("opt.test", &snap.design, &snap.design);
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|n| n.code().as_str() == "OPT0090"));
+    assert!(
+        notes[0].message.starts_with("`opt.test` left instance `"),
+        "{}",
+        notes[0].message
+    );
+    assert!(
+        notes[0]
+            .message
+            .contains("it is dont_touch, so no resize and no buffer was made"),
+        "{}",
+        notes[0].message
+    );
+    assert!(
+        notes[1].message.starts_with("`opt.test` left net `"),
+        "{}",
+        notes[1].message
+    );
+    // Nothing marked: the plans pass unchanged.
+    let none = DontTouch::none();
+    let mut g = Guard::new(&snap.design, &none);
+    assert_eq!(g.plans(&[plan.clone()], Fix::Buffer), vec![plan]);
+    assert!(g.finish().is_empty());
 }

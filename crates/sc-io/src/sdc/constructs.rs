@@ -42,6 +42,7 @@ pub const PARSED: &[&str] = &[
     "current_design",
     "set_sense",
     "set_disable_clock_gating_check",
+    "set_dont_touch",
 ];
 
 /// The general-purpose and Tcl dialect commands among the evaluated ones, and the spellings and
@@ -105,9 +106,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "Tcl dialect form for the capacitance of a library pin, `library/cell/pin`; not in SDC 2.2"; "load_of");
     Supported("top", "stored as a constraint, not in SDC 2.2"; "set_disable_clock_gating_check");
     Supported("set_disable_clock_gating_check argument", ""; "object_list");
+    Supported("top", "stored as a constraint, not in SDC 2.2; optimisation and mapping leave the objects as they are"; "set_dont_touch");
+    Supported("set_dont_touch argument", ""; "object_list", "value");
     Ignored("top", "printing has no effect on timing"; "puts");
-    Ignored("top", "an optimisation directive, it does not change timing";
-        "set_size_only", "set_dont_touch");
+    Ignored("top", "an optimisation directive, it does not change timing"; "set_size_only");
     Warned("top", "the clock transition is not applied"; "set_clock_transition");
     Warned("top", "the check is not done"; "set_data_check", "set_min_pulse_width");
     Warned("top", "the ideal latency is not applied, so the ideal network keeps zero latency";
@@ -622,6 +624,7 @@ mod tests {
                         | "set_max_fanout"
                         | "set_sense"
                         | "set_disable_clock_gating_check"
+                        | "set_dont_touch"
                 )
             })
         {
@@ -957,6 +960,10 @@ mod tests {
                 value: _,
                 objects: _,
             } => args("set_case_analysis", &["value", "port_or_pin_list"]),
+            Cmd::SetDontTouch {
+                value: _,
+                objects: _,
+            } => args("set_dont_touch", &["object_list", "value"]),
             Cmd::SetPropagatedClock { objects: _ } => {
                 args("set_propagated_clock", &["object_list"])
             }
@@ -1229,6 +1236,10 @@ mod tests {
                 pins: Vec::new(),
             },
             Cmd::SetDisableClockGatingCheck {
+                objects: Vec::new(),
+            },
+            Cmd::SetDontTouch {
+                value: true,
                 objects: Vec::new(),
             },
             Cmd::SetLoadOf {

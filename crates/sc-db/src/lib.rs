@@ -11,6 +11,7 @@ pub mod corners;
 pub mod csr;
 pub mod db;
 pub mod design;
+pub mod dont_touch;
 pub mod dp_region;
 pub use dp_region::{Addend, Addends, ArithKind, ArithRecord, Ext, Role};
 pub mod error;

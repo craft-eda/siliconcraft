@@ -1807,6 +1807,33 @@ impl Timer {
         &self.graph
     }
 
+    /// The cells and nets the constraints mark `set_dont_touch`, as design instances and nets,
+    /// in command order (a later `false` unmarks). Every design net of a marked flat net is
+    /// marked. Empty for a source that is not the netlist.
+    #[must_use]
+    pub fn dont_touch(&self) -> sc_db::dont_touch::DontTouch {
+        use crate::cons::Touch;
+        let mut out = sc_db::dont_touch::DontTouch::none();
+        let Some(nl) = self.src.as_netlist() else {
+            return out;
+        };
+        for rec in &self.res.dont_touch {
+            match rec.object {
+                Touch::Cell(c) => {
+                    if let Some(i) = nl.inst_of_cell(c) {
+                        out.set_inst(i, rec.value);
+                    }
+                }
+                Touch::Net(n) => {
+                    for &d in nl.members_of(n) {
+                        out.set_net(sc_core::id::NetId::new(d), rec.value);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The resolved constraints.
     #[must_use]
     pub fn resolved(&self) -> &Resolved {

@@ -41,6 +41,7 @@ mod drc;
 mod ideal;
 mod io;
 pub mod log;
+mod touch;
 pub mod paths;
 mod query;
 mod rel;
@@ -54,6 +55,7 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
+pub use touch::{Touch, TouchRec};
 pub use log::QueryLog;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
@@ -301,6 +303,8 @@ pub struct Resolved {
     pub drc: Vec<DrcLimit>,
     /// The `set_sense` of clocks, in command order.
     pub sense: Vec<SenseRec>,
+    /// The `set_dont_touch` commands, one record per object, in command order.
+    pub dont_touch: Vec<TouchRec>,
     /// The timing exceptions, one per command and check, in command order.
     pub exceptions: Vec<Exception>,
     /// The exceptions as the propagation reads them.
@@ -932,6 +936,7 @@ impl Cx<'_> {
                 objects,
             } => self.ideal_network(k, r, *no_propagate, objects),
             Cmd::SetPropagatedClock { objects } => self.propagated_clock(k, r, objects),
+            Cmd::SetDontTouch { value, objects } => self.dont_touch(k, r, *value, objects),
             // Applied before the walk, by `case_analysis`: it changes the graph.
             Cmd::SetCaseAnalysis { value, objects } => {
                 if self.only_case {

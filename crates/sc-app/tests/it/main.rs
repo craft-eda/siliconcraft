@@ -31,6 +31,7 @@ mod openroad_pad;
 mod opt_buffer;
 mod opt_buffer_rows;
 mod opt_buffer_trees;
+mod opt_dont_touch;
 mod opt_edit;
 mod opt_place_changed;
 mod opt_remap_timing;

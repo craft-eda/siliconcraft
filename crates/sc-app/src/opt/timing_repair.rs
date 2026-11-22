@@ -428,6 +428,7 @@ params = {}
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
         .with_diagnostics(&[
+            "OPT0090", "OPT0091",
             "APP1426",
             "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0058", "OPT0049", "OPT0050",
             "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "OPT0060", "OPT0061", "OPT0062",
@@ -724,6 +725,8 @@ struct RoundState<'a> {
     below: &'a [(usize, f64)],
     /// The directions of the sizes changed so far.
     dirs: &'a Dirs,
+    /// The objects `set_dont_touch` marks.
+    marks: &'a sc_db::dont_touch::DontTouch,
 }
 
 /// A move chosen for a stage, with its claims.
@@ -739,6 +742,8 @@ struct Prop {
 
 /// The result of the proposals of a round.
 struct Proposed {
+    /// The fixes the marked instances stopped.
+    blocked: sc_opt::Blocked,
     moves: Vec<(ResizePlan, Dir, f64)>,
     endpoints: u64,
     stages: u64,
@@ -786,7 +791,12 @@ fn propose(
     rd_in: &RoundState<'_>,
     inp: &RoundIn<'_>,
 ) -> Result<Proposed, Diagnostic> {
-    let RoundState { phase, below, dirs } = *rd_in;
+    let RoundState {
+        phase,
+        below,
+        dirs,
+        marks,
+    } = *rd_in;
     let design = &snap.design;
     let Some(libs) = design.libs.as_deref() else {
         return Err(Diagnostic::new(
@@ -946,6 +956,7 @@ fn propose(
     drop(resolve);
     let won = drop_read_conflicts(won);
     let mut moves = Vec::with_capacity(won.len());
+    let mut blocked = sc_opt::Blocked::default();
     for p in won {
         if let Move::Resize {
             inst,
@@ -954,6 +965,10 @@ fn propose(
             dir,
         } = p.cand.mv
         {
+            if marks.inst(inst) {
+                blocked.add(sc_opt::Object::Inst(inst), sc_opt::Fix::Resize);
+                continue;
+            }
             let area = |c| libs.master(c).area_um2.unwrap_or(0.0);
             moves.push((ResizePlan { inst, from, to }, dir, area(to) - area(from)));
         }
@@ -966,6 +981,7 @@ fn propose(
         with_candidate,
         left,
         limit_pins,
+        blocked,
     })
 }
 
@@ -990,7 +1006,15 @@ fn edit(
     hs.record(ctx, "opt.repair_timing", round, work);
     let mut names = Names::none();
     let mut txn = ctx.db.begin();
-    if let Err(e) = apply(&mut txn, libs, &mut names, &[], plans, InstOrigin::Repair) {
+    if let Err(e) = apply(
+        &mut txn,
+        libs,
+        &mut names,
+        &[],
+        plans,
+        InstOrigin::Repair,
+        &hs.known_marks(),
+    ) {
         drop(txn);
         return Err(e);
     }
@@ -1561,13 +1585,16 @@ fn body(
                 },
             );
         }
+        let marks = hs.marks(tr.timer());
         let round_state = RoundState {
             phase,
             below: &below,
             dirs: &dirs,
+            marks: &marks,
         };
         let prop = propose(ctx, tr, &snap, &committed, &round_state, &inp)?;
         drop(guard);
+        hs.blocked.merge(prop.blocked.clone());
         out.left_out.clock += prop.left.clock;
         out.left_out.sequential += prop.left.sequential;
         out.left_out.fixed += prop.left.fixed;
@@ -1779,6 +1806,8 @@ fn body(
         }
         drop(live);
     }
+    let end = ctx.db.snapshot();
+    hs.emit_blocked(ctx, "opt.repair_timing", &end.design);
     let Some(start) = start else {
         // No baseline row was sent, so there is no loop to stop.
         return Ok(out);

@@ -6,6 +6,7 @@
 //! - `port`: [`port_buffer()`], the buffer behind an input port.
 //! - `names`: [`Names`], the next `g<k>` and `sc_hfn<k>`.
 //! - `edit`: [`apply()`].
+//! - `guard`: the `set_dont_touch` check of every edit ([`Guard`], [`Blocked`]).
 //! - `verify`: [`verify()`].
 //! - `remove`: taking inserted buffers out again, and the check of that edit.
 //! - `buffers`: [`usable_buffers`].
@@ -18,6 +19,7 @@
 pub mod buffers;
 pub mod codes;
 pub mod edit;
+pub mod guard;
 pub mod knobs;
 pub mod names;
 pub mod plan;
@@ -32,6 +34,7 @@ pub mod verify;
 pub use buffers::usable_buffers;
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
+pub use guard::{Blocked, Fix, Guard, Object};
 pub use knobs::{OptBufferKnobs, OptKnobs, OptRemapTimingKnobs, OptRepairTimingKnobs};
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};

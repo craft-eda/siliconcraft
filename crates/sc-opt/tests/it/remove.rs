@@ -49,7 +49,16 @@ fn with_tree() -> (Flat, Design) {
     };
     let mut names = Names::scan(&before, &[f.top]);
     let mut t = f.w.db.begin();
-    apply(&mut t, &libs, &mut names, &[plan], &[], InstOrigin::Repair).unwrap();
+    apply(
+        &mut t,
+        &libs,
+        &mut names,
+        &[plan],
+        &[],
+        InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
+    )
+    .unwrap();
     let _ = t.commit("tree");
     (f, before)
 }

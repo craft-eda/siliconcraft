@@ -262,6 +262,11 @@ impl NetlistSource {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The design instance of the cell at this index of [`GraphInput::cells`].
+    pub(crate) fn inst_of_cell(&self, c: u32) -> Option<InstId> {
+        self.flat.cell_inst.get(c as usize).map(|&i| InstId::new(i))
+    }
+
     /// The flat net of design net `n`, which is its index in [`GraphInput::nets`].
     pub(crate) fn flat_net_of(&self, n: NetId) -> Option<u32> {
         self.flat

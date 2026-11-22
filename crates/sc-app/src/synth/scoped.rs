@@ -310,6 +310,56 @@ impl RoundState {
         })
     }
 
+    /// Takes the gates out that `dont_touch` marks, or that have a pin on a marked net: a
+    /// region never holds them, so a marked net stays a leaf net and nothing replaces a marked
+    /// instance. Returns the objects that stopped the remap. One pass over the pins of the
+    /// design, once per command, and only when a net is marked.
+    pub(crate) fn exclude_marked(
+        &mut self,
+        d: &sc_db::Design,
+        dt: &sc_db::dont_touch::DontTouch,
+    ) -> sc_opt::Blocked {
+        use sc_opt::{Blocked, Fix, Object};
+        let mut blocked = Blocked::default();
+        if dt.is_empty() {
+            return blocked;
+        }
+        let mut hit: BTreeSet<InstId> = BTreeSet::new();
+        if dt.nets().next().is_some() {
+            for p in 0..d.pins.len() {
+                if let Some(n) = *d.pins.net.get(p)
+                    && dt.net(n)
+                {
+                    let inst = *d.pins.inst.get(p);
+                    if self.is_gate(inst) {
+                        hit.insert(inst);
+                        blocked.add(Object::Net(n), Fix::Remap);
+                    }
+                }
+            }
+        }
+        for i in dt.insts() {
+            if self.is_gate(i) {
+                hit.insert(i);
+                blocked.add(Object::Inst(i), Fix::Remap);
+            }
+        }
+        let mut by_module: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for i in hit {
+            by_module
+                .entry(d.insts.parent.get(i.raw()).raw())
+                .or_default()
+                .push(i.raw());
+        }
+        for (m, ids) in by_module {
+            if let Some(list) = self.list(ModuleId::new(m)) {
+                take_out(list, &ids);
+            }
+        }
+        self.gates.retain(|(_, g)| !g.is_empty());
+        blocked
+    }
+
     /// The net view after the rounds so far.
     pub(crate) fn view(&self) -> &NetView {
         &self.view
@@ -852,6 +902,11 @@ pub(crate) fn plan(
     let bounds_phase = env.live.phase("bounds");
     let mut prov = provider(env, snap).map_err(one)?;
     drop(bounds_phase);
+    // The marked cells and nets of `set_dont_touch` are no gates of a region.
+    let blocked = st.exclude_marked(design, &prov.dont_touch());
+    for d in blocked.diagnostics("synth.map", design, design) {
+        env.emit(d);
+    }
     let pk = ProviderKnobs::from_values(&env.knobs).map_err(one)?;
     #[allow(
         clippy::expect_used,

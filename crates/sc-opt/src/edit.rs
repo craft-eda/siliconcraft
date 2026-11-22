@@ -11,10 +11,11 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId};
 use sc_db::library::{FnVar, Function, Master, PinDirection};
+use sc_db::dont_touch::DontTouch;
 use sc_db::{InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
-use crate::codes::{BAD_PLAN, PLAN_NOT_A_BUFFER};
+use crate::codes::{BAD_PLAN, DONT_TOUCH_EDIT, PLAN_NOT_A_BUFFER};
 use crate::names::Names;
 use crate::plan::{BufferPlan, NetRef, ResizePlan};
 
@@ -66,6 +67,36 @@ fn bad_plan(why: String) -> Diagnostic {
     Diagnostic::new(BAD_PLAN, format!("the edit plan is malformed: {why}"))
 }
 
+fn check_dont_touch(
+    txn: &Txn<'_>,
+    plans: &[BufferPlan],
+    resizes: &[ResizePlan],
+    dt: &DontTouch,
+) -> Result<(), Diagnostic> {
+    if dt.is_empty() {
+        return Ok(());
+    }
+    let d = txn.design();
+    let hit = plans
+        .iter()
+        .flat_map(|p| crate::guard::plan_hits(d, dt, p))
+        .chain(resizes.iter().filter_map(|r| crate::guard::resize_hit(dt, r)))
+        .next();
+    match hit {
+        None => Ok(()),
+        Some(o) => {
+            let (kind, name) = match o {
+                crate::guard::Object::Inst(i) => ("instance", txn.name(*d.insts.name.get(i.raw()))),
+                crate::guard::Object::Net(n) => ("net", txn.name(*d.nets.name.get(n.raw()))),
+            };
+            Err(Diagnostic::new(
+                DONT_TOUCH_EDIT,
+                format!("the edit plan changes the dont_touch {kind} `{name}`"),
+            ))
+        }
+    }
+}
+
 /// Applies `plans` and then `resizes` to `txn`, in the order given. Names come from `names`,
 /// which must have been scanned for every module the plans put a net or a buffer in. Every new
 /// buffer gets `origin`: `InstOrigin::Repair` for the design-rule steps, which may take it out
@@ -77,7 +108,8 @@ fn bad_plan(why: String) -> Diagnostic {
 /// `DB` codes when the database refuses an operation, `OPT0027` for a buffer that is no buffer,
 /// `OPT0025` for a malformed plan (a new net out of range, an instance that has another cell
 /// than the plan says, plans out of net order), `OPT0026` for a module whose names were not
-/// scanned.
+/// scanned, `OPT0091` for a plan that changes an object of `dont_touch` (the callers filter
+/// with [`crate::Guard`] first).
 pub fn apply(
     txn: &mut Txn<'_>,
     libs: &LibSet,
@@ -85,7 +117,9 @@ pub fn apply(
     plans: &[BufferPlan],
     resizes: &[ResizePlan],
     origin: InstOrigin,
+    dont_touch: &DontTouch,
 ) -> Result<Applied, Diagnostic> {
+    check_dont_touch(txn, plans, resizes, dont_touch)?;
     let mut out = Applied::default();
     let mut last: Option<NetId> = None;
     for plan in plans {

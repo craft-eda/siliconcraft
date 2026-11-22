@@ -134,6 +134,7 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
             &[plan],
             &[],
             sc_db::InstOrigin::Repair,
+            &sc_db::dont_touch::DontTouch::none(),
         )?;
         verify(&hier, &t)?;
     }

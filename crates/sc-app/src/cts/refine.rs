@@ -656,6 +656,7 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
             &plans,
             &resizes,
             sc_db::InstOrigin::Netlist,
+            &sc_db::dont_touch::DontTouch::none(),
         )?;
         for &(inst, at) in &applied.buffers {
             t.place(inst, at, Orient::N, PlaceStatus::Placed)?;

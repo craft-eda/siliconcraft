@@ -170,6 +170,10 @@ pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 pub const STAGE_NETS: Code = Code::note("OPT0088");
 /// `opt.logical_trees` does not read `opt.buffer.topology` and `opt.buffer.mode`.
 pub const LOGICAL_IGNORES: Code = Code::note("OPT0089");
+/// A `set_dont_touch` object stopped a fix of a step.
+pub const DONT_TOUCH_BLOCKED: Code = Code::note("OPT0090");
+/// An edit plan changes a `set_dont_touch` object.
+pub const DONT_TOUCH_EDIT: Code = Code::error("OPT0091");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -607,6 +611,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "After `opt.repair_timing` took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
+        code: DONT_TOUCH_BLOCKED,
+        summary: "a dont_touch object stopped a fix",
+        explanation: "The constraints mark an instance or a net with `set_dont_touch`, and a step of the optimiser had a fix that would have changed it: a resize, a buffer or buffer tree, a hold buffer, the removal of inserted buffers or the remap of a region. The fix was left out and the object is as it was. There is one note per object and step, in object order; the message names the object, its module, the step and the fixes. Severity: note.",
+    },
+    CodeInfo {
+        code: DONT_TOUCH_EDIT,
+        summary: "an edit plan changes a dont_touch object",
+        explanation: "A plan given to the edit API resizes a marked instance, or buffers a marked net or moves a pin of a marked instance or net. A step filters its plans before the edit, so this is a fault of the step; the edit makes no change. The message names the object. Severity: error.",
+    },
+    CodeInfo {
         code: TIMING_UNDO,
         summary: "timing repair could not undo a round",
         explanation: "`opt.repair_timing` takes a round back with the undo of the database and the undo failed. The message gives the reason. The command takes back its other commits. Severity: error.",
@@ -633,6 +647,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 81);
+        assert_eq!(CODES.len(), 83);
     }
 }

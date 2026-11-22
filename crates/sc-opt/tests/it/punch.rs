@@ -78,6 +78,7 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let v = verify(&hier, &t).unwrap();
@@ -344,6 +345,7 @@ fn a_guarded_module_refuses_the_port() {
         &[plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert!(e.message.contains("m1"), "{}", e.message);
@@ -452,6 +454,7 @@ fn fixed_loads_over_a_stage_do_not_leave_the_sinks_unbuffered() {
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();

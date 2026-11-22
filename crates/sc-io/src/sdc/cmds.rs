@@ -76,6 +76,7 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
         "set_disable_clock_gating_check",
         set_disable_clock_gating_check,
     ),
+    ("set_dont_touch", set_dont_touch),
 ];
 
 fn src_span(s: Span) -> SrcSpan {
@@ -1062,6 +1063,32 @@ fn set_disable_clock_gating_check(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let v = a.need(cx, 0, "the cells or pins")?;
     let objects = cx.some_objects(v, "the object list")?;
     Ok(Cmd::SetDisableClockGatingCheck { objects })
+}
+
+/// `set_dont_touch objects [true|false]`: the cells and nets, and whether they are marked (the
+/// default) or unmarked.
+fn set_dont_touch(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    a.at_most(cx, 2)?;
+    let objects = {
+        let v = a.need(cx, 0, "the cells or nets")?;
+        cx.some_objects(v, "the object list")?
+    };
+    let value = match a.pos.get(1) {
+        None => true,
+        Some(v) => match cx.string(v, "the value of `set_dont_touch`")?.as_str() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => {
+                return cx.fail(
+                    SDC0020,
+                    "the value of `set_dont_touch` must be true, false, 1 or 0",
+                    v.span(),
+                );
+            }
+        },
+    };
+    Ok(Cmd::SetDontTouch { value, objects })
 }
 
 fn set_propagated_clock(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {

@@ -206,6 +206,7 @@ params = {}
         )] })
         .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
         .with_diagnostics(&[
+            "OPT0090", "OPT0091",
             "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011",
@@ -320,6 +321,7 @@ params = {}
         )] })
         .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
         .with_diagnostics(&[
+            "OPT0090", "OPT0091",
             "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0006", "OPT0007", "OPT0008",
             "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0014", "OPT0016", "OPT0045",
@@ -467,6 +469,7 @@ params = {}
         )] })
         .with_see_also(&["opt.buffer", "opt.repair_design", "opt.remove_buffers", "place.legalize"])
         .with_diagnostics(&[
+            "OPT0090", "OPT0091",
             "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
             "OPT0013", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022", "OPT0023",
@@ -574,6 +577,7 @@ params = {}
         )] })
         .with_see_also(&["opt.buffer_trees", "opt.buffer", "opt.remove_buffers", "design.uniquify"])
         .with_diagnostics(&[
+            "OPT0090", "OPT0091",
             "APP1426",
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
             "OPT0013", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022",
@@ -1033,6 +1037,8 @@ fn run_inner(
         if let Some(o) = ex.overlay_out.take() {
             *o = st.overlay.take();
         }
+        let end = ctx.db.snapshot();
+        st.hier.emit_blocked(ctx, tin.label, &end.design);
         record(ctx, &out);
         return Ok(out);
     }
@@ -1109,6 +1115,8 @@ fn run_inner(
     } else {
         rep.left
     };
+    let end = ctx.db.snapshot();
+    st.hier.emit_blocked(ctx, tin.label, &end.design);
     if def_out.is_none()
         && let Some(o) = ex.overlay_out.take()
     {
@@ -1231,6 +1239,7 @@ fn stale(
     // round follows to put it back. `threshold`: the net has at least `timing.hfn.threshold`
     // load terminals. `stage`: one stage of the largest allowed buffer cannot carry it, the rule
     // of the selection itself.
+    let marks = st.hier.marks(tm);
     let flats_of = |tm: &sc_timing::Timer, t: &sc_opt::remove::Tree| -> Vec<u32> {
         let mut flats: Vec<u32> = std::iter::once(t.root)
             .chain(t.nets.iter().copied())
@@ -1241,7 +1250,7 @@ fn stale(
         flats
     };
     let (out, did) = match rule {
-        None => remove_trees(ctx, snap, hier, marked, Some(&viol), &|_| true)?,
+        None => remove_trees(ctx, snap, hier, marked, Some(&viol), &|_| true, &marks, &mut st.hier.blocked)?,
         Some(tin) if tin.select == Select::Threshold => {
             let th = usize::try_from(tin.hk.threshold).unwrap_or(usize::MAX);
             let restored = |t: &sc_opt::remove::Tree| {
@@ -1249,7 +1258,7 @@ fn stale(
                 // Each buffer input is a load of the net above it, and goes with the tree.
                 sinks.saturating_sub(t.insts.len()) >= th
             };
-            remove_trees(ctx, snap, hier, marked, Some(&viol), &restored)?
+            remove_trees(ctx, snap, hier, marked, Some(&viol), &restored, &marks, &mut st.hier.blocked)?
         }
         Some(tin) => {
             let guard = Ready::guard(tm, &ctx.env.job)?;
@@ -1265,6 +1274,7 @@ fn stale(
                 logical: tin.logical,
                 slacks: &[],
                 root_stage: true,
+                dont_touch: &marks,
             };
             let inputs = rd.driver_inputs();
             let model = rd
@@ -1285,7 +1295,7 @@ fn stale(
                     .stage_check_joined(&ix, &flats, &own, &bufs, &model, &knobs)
                     .unwrap_or(true)
             };
-            remove_trees(ctx, snap, hier, marked, Some(&viol), &restored)?
+            remove_trees(ctx, snap, hier, marked, Some(&viol), &restored, &marks, &mut st.hier.blocked)?
         }
     };
     Ok((out, did, viol, first))
@@ -1456,6 +1466,7 @@ fn trees(
     for n in notes {
         ctx.env.emit(n);
     }
+    let marks = st.hier.marks(tm);
     let before = sc_timing::drc::DrcNets::All;
     let rep = tm
         .drc_ready(sc_timing::Scenario(0))?
@@ -1498,6 +1509,7 @@ fn trees(
         logical,
         slacks: &slacks,
         root_stage: t.select == Select::Stage,
+        dont_touch: &marks,
     };
     let ix = tm.drc_index();
     let inputs = tm.driver_inputs();
@@ -1528,12 +1540,18 @@ fn trees(
         |_, &n| Ok::<_, Diagnostic>(source.classify(&ix, n)),
     )?;
     let mut jobs: Vec<NetJob> = Vec::new();
-    for c in classified {
+    for (c, &chosen_net) in classified.into_iter().zip(&chosen) {
         out.nets_selected += 1;
         match c {
             Ok(j) => jobs.push(j),
+            Err(Skip::DontTouch) => {
+                for (o, f) in source.touched(chosen_net) {
+                    st.hier.blocked.add(o, f);
+                }
+            }
             Err(s) => {
                 let c = match s {
+                    Skip::DontTouch => continue,
                     Skip::Clock => &mut out.skipped.clock,
                     Skip::Ideal => &mut out.skipped.ideal,
                     Skip::Fixed => &mut out.skipped.fixed,
@@ -1631,6 +1649,7 @@ fn trees(
         &[],
         st.place,
         t.trees_only,
+        &marks,
     ) {
         Ok(a) => a,
         Err(e) => {

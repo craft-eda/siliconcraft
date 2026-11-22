@@ -406,7 +406,13 @@ fn try_once(
     let (v0, s0) = before;
     let edit = ctx.env.live.phase("edit");
     let insts: Vec<InstId> = cands.iter().map(|c| c.inst).collect();
-    let plan = sc_opt::remove::plan_routed(hier, &insts, routed);
+    let mut plan = sc_opt::remove::plan_routed(hier, &insts, routed);
+    let marks = st.hier.known_marks();
+    if !marks.is_empty() {
+        let mut g = sc_opt::Guard::new(hier.design, &marks);
+        plan.keep_dont_touch(&mut g);
+        st.hier.blocked.merge(g.finish());
+    }
     let took = plan.buffers();
     if took == 0 {
         return Ok(Tried::Worse(insts.into_iter().collect()));

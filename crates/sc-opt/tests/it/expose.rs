@@ -131,6 +131,7 @@ pub(crate) fn applies_with(
         std::slice::from_ref(&b.plan),
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -674,6 +675,7 @@ fn a_failed_pull_leaves_the_plan_as_it_was() {
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();

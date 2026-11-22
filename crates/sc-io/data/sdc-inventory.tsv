@@ -512,7 +512,9 @@ set_disable_clock_gating_check	top	extra	not in SDC 2.2; a command of the Tcl di
 object_list	set_disable_clock_gating_check argument	extra	command argument of the Tcl dialect; the cells or pins	
 puts	top	extra	Tcl command that prints text, not in SDC 2.2; ignored because printing has no effect on timing	
 set_size_only	top	extra	not in SDC 2.2; an optimisation directive of the Tcl dialect, ignored because it does not change timing	
-set_dont_touch	top	extra	not in SDC 2.2; an optimisation directive of the Tcl dialect, ignored because it does not change timing	
+set_dont_touch	top	extra	not in SDC 2.2; a command of the Tcl dialect that keeps optimisation and mapping away from cells and nets	
+object_list	set_dont_touch argument	extra	command argument of the Tcl dialect; the cells or nets	
+value	set_dont_touch argument	extra	command argument of the Tcl dialect; true or false, true when absent	
 -logical_stop_propagation	set_sense	extra	Tcl dialect option that no held reference defines; an error	
 -filter	get_cells	extra	Tcl dialect option; keeps the objects that a filter expression holds for	
 -filter	get_pins	extra	Tcl dialect option; keeps the objects that a filter expression holds for	

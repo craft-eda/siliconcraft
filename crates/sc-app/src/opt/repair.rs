@@ -180,6 +180,10 @@ pub(super) struct HierState {
     seen: HierWork,
     /// The commit that the index has not been patched by yet.
     pub commit: Option<Commit>,
+    /// The objects `set_dont_touch` marks, read from the first timer of the command.
+    dont_touch: Option<sc_db::dont_touch::DontTouch>,
+    /// The fixes the marked objects stopped, for the notes at the end of the command.
+    pub blocked: sc_opt::Blocked,
 }
 
 impl HierState {
@@ -188,6 +192,25 @@ impl HierState {
         Self {
             fresh,
             ..Self::default()
+        }
+    }
+
+    /// The marked objects of the command: read from `timer` on the first call.
+    pub(super) fn marks(&mut self, timer: &sc_timing::Timer) -> sc_db::dont_touch::DontTouch {
+        self.dont_touch.get_or_insert_with(|| timer.dont_touch()).clone()
+    }
+
+    /// The marked objects read so far: empty before the first timer of the command.
+    pub(super) fn known_marks(&self) -> sc_db::dont_touch::DontTouch {
+        self.dont_touch.clone().unwrap_or_default()
+    }
+
+    /// Emits `OPT0090` for each object that stopped a fix since the last call, in object
+    /// order, and forgets them: an object is named once per command.
+    pub(super) fn emit_blocked(&mut self, ctx: &mut Ctx, step: &str, design: &Design) {
+        let blocked = std::mem::take(&mut self.blocked);
+        for d in blocked.diagnostics(step, design, design) {
+            ctx.env.emit(d);
         }
     }
 
@@ -271,8 +294,17 @@ pub(super) fn apply_placed(
     resizes: &[ResizePlan],
     place: bool,
     centre: bool,
+    marks: &sc_db::dont_touch::DontTouch,
 ) -> Result<sc_opt::Applied, Diagnostic> {
-    let applied = apply(txn, libs, names, plans, resizes, sc_db::InstOrigin::Repair)?;
+    let applied = apply(
+        txn,
+        libs,
+        names,
+        plans,
+        resizes,
+        sc_db::InstOrigin::Repair,
+        marks,
+    )?;
     if place {
         for &(inst, at) in &applied.buffers {
             let mut at = at;
@@ -1040,6 +1072,7 @@ pub(super) fn repair(
         };
         let (guard, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
         let tm = Ready::of(&guard);
+        let marks = st.hier.marks(tm.timer());
         let counts = DrcCounts::of(&rep);
         if round == 1 && inp.first_notes {
             for n in timer_notes {
@@ -1094,12 +1127,21 @@ pub(super) fn repair(
             logical: inp.logical,
             slacks: &[],
             root_stage: false,
+            dont_touch: &marks,
         };
         let ix = tm.drc_index();
-        let work: Vec<(NetViol, NetJob)> = viols
-            .into_iter()
-            .filter_map(|v| source.classify(&ix, v.net).ok().map(|j| (v, j)))
-            .collect();
+        let mut work: Vec<(NetViol, NetJob)> = Vec::new();
+        for v in viols {
+            match source.classify(&ix, v.net) {
+                Ok(j) => work.push((v, j)),
+                Err(super::source::Skip::DontTouch) => {
+                    for (o, f) in source.touched(v.net) {
+                        st.hier.blocked.add(o, f);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         drop(ix);
         let (bufs, buf_notes) = buffer_list(&tm, libs, inp.ids);
         if round == 1 && inp.first_notes {
@@ -1333,7 +1375,7 @@ pub(super) fn repair(
         let mut names = Names::scan(design, &touched);
         let mut txn = ctx.db.begin();
         let applied = match apply_placed(
-            &mut txn, libs, &mut names, &plans, &resizes, st.place, false,
+            &mut txn, libs, &mut names, &plans, &resizes, st.place, false, &marks,
         ) {
             Ok(a) => a,
             Err(e) => {

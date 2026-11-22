@@ -648,6 +648,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         &plans,
         &[],
         sc_db::InstOrigin::Netlist,
+        &sc_db::dont_touch::DontTouch::none(),
     )?;
     // Ports, and the buffers with their nets, in plan order.
     let mut base = 0;

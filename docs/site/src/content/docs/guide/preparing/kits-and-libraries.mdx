@@ -62,3 +62,13 @@ Test kits for several nodes and the flow that belongs to each.
 <GuideSection id="cells-the-tool-must-not-touch">
 Dont-use and dont-touch marks on library cells and instances.
 </GuideSection>
+
+A library cell the flow must not choose is excluded with the Liberty `dont_use` flag or the knob `synth.dont_use`. An instance or a net the flow must leave as it is gets `set_dont_touch` in the SDC file:
+
+```tcl
+set_dont_touch [get_cells u_sync/*]
+set_dont_touch [get_nets rst_n]
+set_dont_touch [get_cells u_keep] false
+```
+
+A marked instance is not resized, removed or remapped, and none of its pins moves. A marked net gets no buffer and loses no pin, so a net that touches a marked instance gets no buffer tree either. A later command with `false` unmarks. Each step that left an object as it was says so once in its notes (`OPT0090`). Read [`io.read_sdc`](/reference/commands/) for the command and the design page on sizing and buffering for the reasoning.

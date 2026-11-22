@@ -262,6 +262,7 @@ fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let d = t.design();
@@ -475,6 +476,7 @@ fn upward_the_parent_gets_clusters_and_the_child_a_buffer_in_front_of_its_port_n
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -982,6 +984,7 @@ fn a_long_two_point_net_gets_a_repeater_chain_meeting_the_limits() {
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -1067,6 +1070,7 @@ fn a_long_wire_to_a_small_fixed_port_gets_repeaters() {
         &[b.plan],
         &[],
         sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();

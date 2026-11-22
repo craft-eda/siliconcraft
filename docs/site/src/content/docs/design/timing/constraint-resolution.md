@@ -114,6 +114,10 @@ A maximum delay `-from` an input port without an input delay (and not a clock so
 
 `set_sense` on clocks gives `Resolved::sense`, one record per pin. `-stop_propagation` ends the clock at the pin: the pin is reached and no arc beyond it carries the clock. `-positive` and `-negative` give the clock the polarity at the pin, rising or falling relative to its source, in place of what the arcs before it gave; with `-clocks` only those clocks are affected. `-type data` and `-clock_leaf` are `TIM0227`. `set_disable_clock_gating_check` must name objects that exist and changes nothing, since the timer makes no gating checks (`TIM0230`).
 
+### Dont-touch
+
+`set_dont_touch` takes cells and nets (one tier, so a bare name that is both a cell and a net is `TIM0204` and a query says which) and gives `Resolved::dont_touch`, one record per object in command order. It changes no timing. `Timer::dont_touch` turns the records into design instances and nets, a later `false` unmarking an object.
+
 ### I/O delays
 
 Without `-add_delay`, a new delay replaces the earlier ones of the same port, direction, minimum or maximum, and rise or fall, whatever their clock. With it, delays of another clock or clock edge stay next to it, and one of the same clock and edge is replaced. `-clock_fall` refers the delay to the falling clock edge. A delay on a port of the wrong direction is `TIM0220`.
