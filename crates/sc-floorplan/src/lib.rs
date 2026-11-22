@@ -13,6 +13,7 @@ pub mod macro_place;
 pub mod pads;
 pub mod pdn;
 pub mod ring;
+pub mod supply_intent;
 pub mod tap;
 pub mod tap_record;
 pub mod tracks;

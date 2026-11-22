@@ -307,6 +307,12 @@ pub const PAD_STRAP_DROPPED: Code = Code::note("FLP0152");
 pub const PIN_STACKS: Code = Code::note("FLP0153");
 /// Sites that no tap reaches and that have no free site for one.
 pub const TAP_UNSERVED: Code = Code::note("FLP0154");
+/// A supply net of the power grid or the pad rules that the power intent does not declare.
+pub const SUPPLY_NET_UNDECLARED: Code = Code::error("FLP0155");
+/// A supply port of the power intent that no net of the power grid carries.
+pub const SUPPLY_PORT_NO_NET: Code = Code::error("FLP0156");
+/// One supply rule serves every domain although the domains of the power intent differ in the nets of that use.
+pub const SUPPLY_RULE_ONE_FOR_ALL: Code = Code::error("FLP0157");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1038,5 +1044,20 @@ pub const CODES: &[CodeInfo] = &[
         code: PAD_STRAP_DROPPED,
         summary: "a pin shape of a core supply pad gets no strap",
         explanation: "A pad strap is placed where it and its stack of vias to the ring band touch nothing of another net on any layer; it starts in the middle of its pin shape and slides inside the shape, to either side, in steps of a quarter of its width, to the nearest such place. This pin shape has none, so it gets no strap, and the pad is connected by its other pin shapes (a pad that keeps none is `FLP0145`). The message names the pad, the shape and the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: SUPPLY_NET_UNDECLARED,
+        summary: "a supply net of the grid or the pad rules is not in the power intent",
+        explanation: "The power intent declares the supply nets of the design. A supply net of the power grid (`floorplan.supply_nets`) or of the pad rules (the net of a supply role, a chip net of `io_ring_nets`) that it does not declare would be wired with no meaning in the intent. The message names the net and where it is used. Severity: error.",
+    },
+    CodeInfo {
+        code: SUPPLY_PORT_NO_NET,
+        summary: "a supply port of the power intent has no net in the power grid",
+        explanation: "A supply port of the power intent has to be fed by a supply net of the power grid. This port connects to no net, or to a net the grid does not have, so no wire reaches it. The message names the port and the net, if any. Severity: error.",
+    },
+    CodeInfo {
+        code: SUPPLY_RULE_ONE_FOR_ALL,
+        summary: "one supply rule connects a pin name to one net in every domain",
+        explanation: "A supply rule of the power grid connects the PG pins with its names to one net everywhere. The domains of the power intent have different nets for that use (power or ground), which need a different net for the same pin name per domain, and the grid has no per-domain rule. A net that all domains share passes. The message names the rule and the nets of each domain. Severity: error.",
     },
 ];
