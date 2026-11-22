@@ -850,6 +850,8 @@ default_ocv_derate_distance_group	library	2020.09	UG1 p707, default_ocv_derate_d
 ocv_derate_distance_group	cell	2020.09	UG1 p707, ocv_derate_distance_group Attribute	
 sigma_type	ocv_sigma_cell_rise	2020.09	RM p357, sigma_type Simple Attribute	
 sigma_type	ocv_sigma_rise_transition	2020.09	RM p357, sigma_type Simple Attribute	
+sigma_type	ocv_sigma_rise_constraint	2020.09	UG1 p704, LVF Models For Cell Delay, Transition, and Constraint; RM p360, ocv_sigma_rise_constraint Group	not given in this group
+sigma_type	ocv_sigma_fall_constraint	2020.09	UG1 p704, LVF Models For Cell Delay, Transition, and Constraint	not given in this group
 sigma_type	ocv_sigma_retaining_rise	2020.09	UG1 p716, sigma_type Attribute	
 sigma_type	ocv_sigma_retaining_fall	2020.09	UG1 p716, sigma_type Attribute	
 sigma_type	ocv_sigma_retain_rise_slew	2020.09	UG1 p716, sigma_type Attribute	

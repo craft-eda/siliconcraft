@@ -620,6 +620,76 @@ library (ccs_noise_power) {
   }
 }
 "#,
+    r#"
+library (ocv) {
+  delay_model : table_lookup;
+  ocv_arc_depth : 1.0;
+  default_ocv_derate_group : adv;
+  default_ocv_derate_distance_group : dist;
+  ocv_table_template (tpl) { variable_1 : path_depth; variable_2 : path_distance; index_1 ("1, 2"); index_2 ("1, 2"); }
+  ocv_derate (adv) {
+    ocv_derate_factors (tpl) {
+      rf_type : rise_and_fall; derate_type : early; path_type : clock_and_data;
+      index_1 ("1, 2"); index_2 ("1, 2"); values ("0.9, 0.9", "0.8, 0.8");
+    }
+  }
+  cell (c) {
+    ocv_arc_depth : 2.0;
+    ocv_derate_group : adv;
+    ocv_derate_distance_group : dist;
+    ocv_derate (local) {
+      ocv_derate_factors (scalar) { rf_type : rise; derate_type : late; path_type : data; values ("1.1"); }
+    }
+    pin (z) {
+      direction : output;
+      timing () {
+        related_pin : "a";
+        ocv_arc_depth : 3.0;
+      ocv_sigma_cell_rise (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_cell_fall (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_rise_transition (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_fall_transition (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_rise_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_fall_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_retaining_rise (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_retaining_fall (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_retain_rise_slew (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_sigma_retain_fall_slew (t) { sigma_type : early_and_late; index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_cell_rise (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_cell_fall (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_rise_transition (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_fall_transition (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_rise_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_fall_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_retaining_rise (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_retaining_fall (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_retain_rise_slew (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_mean_shift_retain_fall_slew (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_cell_rise (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_cell_fall (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_rise_transition (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_fall_transition (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_rise_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_fall_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_retaining_rise (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_retaining_fall (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_retain_rise_slew (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_skewness_retain_fall_slew (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_cell_rise (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_cell_fall (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_rise_transition (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_fall_transition (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_rise_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_fall_constraint (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_retaining_rise (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_retaining_fall (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_retain_rise_slew (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      ocv_std_dev_retain_fall_slew (t) { index_1 ("0.1, 0.2"); index_2 ("1, 2"); index_3 ("1, 2"); values ("1, 2, 3, 4, 5, 6, 7, 8"); }
+      }
+    }
+  }
+}
+"#,
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.

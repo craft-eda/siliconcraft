@@ -36,6 +36,10 @@ pub const LIB0015: Code = Code::error("LIB0015");
 pub const LIB0016: Code = Code::error("LIB0016");
 /// A Liberty `signal_type` value that is not in the published reference (error).
 pub const LIB0017: Code = Code::error("LIB0017");
+/// A Liberty group that lacks an attribute or a group the reference requires (error).
+pub const LIB0018: Code = Code::error("LIB0018");
+/// An `ocv_table_template` whose `variable_2` equals its `variable_1` (error).
+pub const LIB0024: Code = Code::error("LIB0024");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -172,6 +176,26 @@ pub const CODES: &[CodeInfo] = &[
                       scan chain goes through the cell, so the reader does not guess one. The \
                       message names the word. Severity: error.",
     },
+    CodeInfo {
+        code: LIB0018,
+        summary: "Liberty group without a part the reference requires",
+        explanation: "An `ocv_table_template` group has no `variable_1`, an `ocv_derate` \
+                      group has no `ocv_derate_factors` group, or an `ocv_derate_factors` \
+                      group lacks `rf_type`, `derate_type` or `path_type` (Liberty User \
+                      Guide Volume 1, R-2020.09, p697 and p698). The reference gives these \
+                      no defaults, so the reader does not choose a value. The message names \
+                      the group and the missing part. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0024,
+        summary: "Liberty OCV table template with one variable twice",
+        explanation: "An `ocv_table_template` group gives the same word (`path_depth` or \
+                      `path_distance`) as `variable_1` and as `variable_2` (Liberty User \
+                      Guide Volume 1, R-2020.09, p697). The two axes of the table would \
+                      then vary the same quantity, so the reader rejects the template and \
+                      does not drop an axis. The message names the template and the word. \
+                      Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -189,6 +213,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 17);
+        assert_eq!(CODES.len(), 19);
     }
 }

@@ -83,6 +83,19 @@ pub struct Library {
     pub compact_lut_templates: Vec<CompactLutTemplate>,
     /// The `dc_current_template` groups, in file order (Reference Manual R-2020.09, p56).
     pub dc_current_templates: Vec<DcCurrentTemplate>,
+    /// The `ocv_table_template` groups, in file order (User Guide Volume 1, R-2020.09, p697).
+    pub ocv_table_templates: Vec<OcvTableTemplate>,
+    /// The `ocv_derate` groups, in file order; when two have one name the last one applies
+    /// (User Guide Volume 1, R-2020.09, p698).
+    pub ocv_derates: Vec<OcvDerate>,
+    /// `default_ocv_derate_group`: the `ocv_derate` group of a cell that names none (User Guide
+    /// Volume 1, R-2020.09, p699).
+    pub default_ocv_derate_group: Option<Spanned<String>>,
+    /// `default_ocv_derate_distance_group` (User Guide Volume 1, R-2020.09, p707).
+    pub default_ocv_derate_distance_group: Option<Spanned<String>>,
+    /// `ocv_arc_depth` of the library; 1.0 when no group gives one (User Guide Volume 1,
+    /// R-2020.09, p699).
+    pub ocv_arc_depth: Option<Num>,
     /// The `library` group.
     pub span: Span,
 }
@@ -503,6 +516,16 @@ pub struct Cell {
     pub intrinsic_parasitic: Vec<IntrinsicParasitic>,
     /// The `leakage_current` groups, in file order (Reference Manual R-2020.09, p194).
     pub leakage_current: Vec<LeakageCurrent>,
+    /// The `ocv_derate` groups of the cell, in file order (User Guide Volume 1, R-2020.09,
+    /// p697).
+    pub ocv_derates: Vec<OcvDerate>,
+    /// `ocv_derate_group`: the `ocv_derate` group that applies to the cell (User Guide
+    /// Volume 1, R-2020.09, p699).
+    pub ocv_derate_group: Option<Spanned<String>>,
+    /// `ocv_derate_distance_group` (User Guide Volume 1, R-2020.09, p707).
+    pub ocv_derate_distance_group: Option<Spanned<String>>,
+    /// `ocv_arc_depth` of the cell (User Guide Volume 1, R-2020.09, p699).
+    pub ocv_arc_depth: Option<Num>,
     /// The cell group.
     pub span: Span,
 }
@@ -924,6 +947,13 @@ pub struct Timing {
     /// The `ccsn_last_stage` groups of the timing group, in file order (User Guide Volume 1,
     /// R-2020.09, p652).
     pub ccsn_last_stage: Vec<CcsnStage>,
+    /// The statistical tables (`ocv_sigma_*`, `ocv_mean_shift_*`, `ocv_skewness_*`,
+    /// `ocv_std_dev_*`) of the timing group, in file order (User Guide Volume 1, R-2020.09,
+    /// p705 and p722).
+    pub ocv_tables: Vec<OcvTable>,
+    /// `ocv_arc_depth` of the timing group; it overrides the cell and library value (User Guide
+    /// Volume 1, R-2020.09, p699).
+    pub ocv_arc_depth: Option<Num>,
     /// The timing group.
     pub span: Span,
 }
@@ -1355,4 +1385,165 @@ pub struct GateLeakage {
     pub one_value: Option<Num>,
     /// The group.
     pub span: Span,
+}
+
+/// A variable of an `ocv_table_template` group (User Guide Volume 1, R-2020.09, p697).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcvVariable {
+    /// `path_depth`: the number of cells in a path.
+    PathDepth,
+    /// `path_distance`: the distance a path spans, in the distance unit of the library.
+    PathDistance,
+}
+
+/// An `ocv_table_template` group (User Guide Volume 1, R-2020.09, p697 and p707): the axes of an
+/// `ocv_derate_factors` table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcvTableTemplate {
+    /// The template name.
+    pub name: String,
+    /// `variable_1`; always given in a library that reads without errors (`LIB0018`).
+    pub variable_1: Option<OcvVariable>,
+    /// `variable_2`, optional.
+    pub variable_2: Option<OcvVariable>,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `index_2`.
+    pub index_2: Option<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An `ocv_derate` group (User Guide Volume 1, R-2020.09, p697): a set of derating tables.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcvDerate {
+    /// The group name.
+    pub name: String,
+    /// The `ocv_derate_factors` groups, in file order; at least one.
+    pub factors: Vec<OcvDerateFactors>,
+    /// The group.
+    pub span: Span,
+}
+
+/// `rf_type` of an `ocv_derate_factors` group (User Guide Volume 1, R-2020.09, p698).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcvRf {
+    /// `rise`.
+    Rise,
+    /// `fall`.
+    Fall,
+    /// `rise_and_fall`.
+    RiseAndFall,
+}
+
+/// `derate_type` of an `ocv_derate_factors` group (User Guide Volume 1, R-2020.09, p698).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcvDerateType {
+    /// `early`.
+    Early,
+    /// `late`.
+    Late,
+}
+
+/// `path_type` of an `ocv_derate_factors` group (User Guide Volume 1, R-2020.09, p698).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcvPath {
+    /// `clock`.
+    Clock,
+    /// `data`.
+    Data,
+    /// `clock_and_data`.
+    ClockAndData,
+}
+
+/// An `ocv_derate_factors` group (User Guide Volume 1, R-2020.09, p698): a table of derating
+/// factors. The group argument names an `ocv_table_template`; it may name none that exists (the
+/// manual's scalar tables are written `ocv_derate_factors (scalar)`), so the reader does not look
+/// it up. A group that gives indices has its value count checked (`LIB0009`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcvDerateFactors {
+    /// The group argument.
+    pub template: String,
+    /// `rf_type`; always given in a library that reads without errors (`LIB0018`).
+    pub rf_type: Option<OcvRf>,
+    /// `derate_type`; always given in a library that reads without errors.
+    pub derate_type: Option<OcvDerateType>,
+    /// `path_type`; always given in a library that reads without errors.
+    pub path_type: Option<OcvPath>,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `index_2`.
+    pub index_2: Option<Vec<Num>>,
+    /// `values`, row-major.
+    pub values: Vec<Num>,
+    /// The group.
+    pub span: Span,
+}
+
+/// The kind of statistic of a variation table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcvStat {
+    /// `ocv_sigma_*`: the variation at one sigma (User Guide Volume 1, R-2020.09, p708).
+    Sigma,
+    /// `ocv_mean_shift_*`: the offset of the mean from the nominal value (p722 to p725).
+    MeanShift,
+    /// `ocv_skewness_*`: the skewness of the distribution (p722 to p725).
+    Skewness,
+    /// `ocv_std_dev_*`: the standard deviation of the distribution (p722 to p725).
+    StdDev,
+}
+
+/// The nominal table a variation table belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcvArc {
+    /// `*_cell_rise`.
+    CellRise,
+    /// `*_cell_fall`.
+    CellFall,
+    /// `*_rise_transition`.
+    RiseTransition,
+    /// `*_fall_transition`.
+    FallTransition,
+    /// `*_rise_constraint`.
+    RiseConstraint,
+    /// `*_fall_constraint`.
+    FallConstraint,
+    /// `*_retaining_rise`.
+    RetainingRise,
+    /// `*_retaining_fall`.
+    RetainingFall,
+    /// `*_retain_rise_slew`.
+    RetainRiseSlew,
+    /// `*_retain_fall_slew`.
+    RetainFallSlew,
+}
+
+/// `sigma_type` of a sigma table (Reference Manual R-2020.09, p357): the arrival time the table
+/// applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SigmaType {
+    /// `early`.
+    Early,
+    /// `late`.
+    Late,
+    /// `early_and_late`.
+    EarlyAndLate,
+}
+
+/// A variation table of a timing group (`ocv_sigma_*`, `ocv_mean_shift_*`, `ocv_skewness_*` or
+/// `ocv_std_dev_*`): a lookup table of one to three indices or a scalar (User Guide Volume 1,
+/// R-2020.09, p705 to p708 and p722 to p725). The axes come from the template named by the group argument or
+/// from the indices the group gives; a group with its own indices has its value count checked
+/// (`LIB0009`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcvTable {
+    /// Which statistic.
+    pub stat: OcvStat,
+    /// Which nominal table it belongs to.
+    pub arc: OcvArc,
+    /// `sigma_type`; `None` means `early_and_late`, the published default (Reference Manual
+    /// R-2020.09, p357). Only the sigma tables of delays, transitions and retain arcs have it.
+    pub sigma_type: Option<Spanned<SigmaType>>,
+    /// The template name, the local indices, the values and the span.
+    pub table: Table,
 }

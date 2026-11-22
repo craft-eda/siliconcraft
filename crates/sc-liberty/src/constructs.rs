@@ -59,6 +59,107 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "cell_fall", "rise_transition", "fall_transition", "rise_constraint",
         "fall_constraint");
     Supported("table", ""; "values", "index_1", "index_2");
+    Supported("library", ""; "ocv_table_template", "ocv_derate", "ocv_arc_depth",
+        "default_ocv_derate_group", "default_ocv_derate_distance_group");
+    Supported("cell", ""; "ocv_derate", "ocv_arc_depth", "ocv_derate_group",
+        "ocv_derate_distance_group");
+    Supported("ocv_table_template", ""; "variable_1", "variable_2", "index_1", "index_2");
+    Supported("ocv_derate", ""; "ocv_derate_factors");
+    Supported("ocv_derate_factors", ""; "rf_type", "derate_type", "path_type", "index_1", "index_2",
+        "values");
+    Supported("timing", ""; "ocv_arc_depth",
+        "ocv_sigma_cell_rise",
+        "ocv_sigma_cell_fall",
+        "ocv_sigma_rise_transition",
+        "ocv_sigma_fall_transition",
+        "ocv_sigma_rise_constraint",
+        "ocv_sigma_fall_constraint",
+        "ocv_sigma_retaining_rise",
+        "ocv_sigma_retaining_fall",
+        "ocv_sigma_retain_rise_slew",
+        "ocv_sigma_retain_fall_slew",
+        "ocv_mean_shift_cell_rise",
+        "ocv_mean_shift_cell_fall",
+        "ocv_mean_shift_rise_transition",
+        "ocv_mean_shift_fall_transition",
+        "ocv_mean_shift_rise_constraint",
+        "ocv_mean_shift_fall_constraint",
+        "ocv_mean_shift_retaining_rise",
+        "ocv_mean_shift_retaining_fall",
+        "ocv_mean_shift_retain_rise_slew",
+        "ocv_mean_shift_retain_fall_slew",
+        "ocv_skewness_cell_rise",
+        "ocv_skewness_cell_fall",
+        "ocv_skewness_rise_transition",
+        "ocv_skewness_fall_transition",
+        "ocv_skewness_rise_constraint",
+        "ocv_skewness_fall_constraint",
+        "ocv_skewness_retaining_rise",
+        "ocv_skewness_retaining_fall",
+        "ocv_skewness_retain_rise_slew",
+        "ocv_skewness_retain_fall_slew",
+        "ocv_std_dev_cell_rise",
+        "ocv_std_dev_cell_fall",
+        "ocv_std_dev_rise_transition",
+        "ocv_std_dev_fall_transition",
+        "ocv_std_dev_rise_constraint",
+        "ocv_std_dev_fall_constraint",
+        "ocv_std_dev_retaining_rise",
+        "ocv_std_dev_retaining_fall",
+        "ocv_std_dev_retain_rise_slew",
+        "ocv_std_dev_retain_fall_slew");
+    Supported("ocv_sigma_cell_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_cell_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_rise_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_fall_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_rise_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_fall_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_retaining_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_retaining_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_retain_rise_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_retain_fall_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_cell_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_cell_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_rise_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_fall_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_rise_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_fall_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_retaining_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_retaining_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_retain_rise_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_mean_shift_retain_fall_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_cell_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_cell_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_rise_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_fall_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_rise_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_fall_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_retaining_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_retaining_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_retain_rise_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_skewness_retain_fall_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_cell_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_cell_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_rise_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_fall_transition", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_rise_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_fall_constraint", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_retaining_rise", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_retaining_fall", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_retain_rise_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_std_dev_retain_fall_slew", ""; "index_1", "index_2", "index_3", "values");
+    Supported("ocv_sigma_cell_rise", ""; "sigma_type");
+    Supported("ocv_sigma_cell_fall", ""; "sigma_type");
+    Supported("ocv_sigma_rise_transition", ""; "sigma_type");
+    Supported("ocv_sigma_fall_transition", ""; "sigma_type");
+    Supported("ocv_sigma_retaining_rise", ""; "sigma_type");
+    Supported("ocv_sigma_retaining_fall", ""; "sigma_type");
+    Supported("ocv_sigma_retain_rise_slew", ""; "sigma_type");
+    Supported("ocv_sigma_retain_fall_slew", ""; "sigma_type");
+    Error("ocv_sigma_rise_constraint", "the reference says not to give `sigma_type` in a constraint table (User Guide Volume 1, p704)";
+        "sigma_type");
+    Error("ocv_sigma_fall_constraint", "the reference says not to give `sigma_type` in a constraint table (User Guide Volume 1, p704)";
+        "sigma_type");
     Error("library", "include files are not supported"; "include_file");
     Error("library", "model groups hold cell data, which would be lost; write a cell group";
         "model");
@@ -122,8 +223,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("library", "wire capacitance and resistance scale factors lost";
         "k_process_wire_cap", "k_temp_rise_wire_resistance", "k_temp_wire_cap",
         "k_volt_wire_cap");
-    Ignored("library", "variation data lost"; "ocv_table_template",
-        "ocv_derate", "ocv_arc_depth", "va_parameters");
+    Ignored("library", "variation data lost"; "va_parameters");
     Ignored("cell", "cell attribute lost"; "statetable", "driver_waveform_rise",
         "driver_waveform_fall", "auxiliary_pad_cell", "base_name", "contention_condition",
         "dont_fault", "driver_type", "driver_waveform", "fpga_cell_type", "fpga_isd",
@@ -365,23 +465,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("receiver_capacitance_rise", "characterization setting lost"; "char_when");
     Ignored("timing", "characterization setting lost"; "char_config", "char_when",
         "char_when_rise", "char_when_fall");
-    Ignored("timing", "variation data lost"; "ocv_sigma_cell_fall", "ocv_sigma_cell_rise",
-        "ocv_sigma_fall_constraint", "ocv_sigma_fall_transition", "ocv_sigma_rise_constraint",
-        "ocv_sigma_rise_transition", "ocv_sigma_retaining_fall", "ocv_sigma_retaining_rise",
-        "ocv_sigma_retain_fall_slew", "ocv_sigma_retain_rise_slew", "ocv_mean_shift_cell_rise",
-        "ocv_mean_shift_cell_fall", "ocv_mean_shift_rise_transition",
-        "ocv_mean_shift_fall_transition", "ocv_mean_shift_rise_constraint",
-        "ocv_mean_shift_fall_constraint", "ocv_mean_shift_retaining_rise",
-        "ocv_mean_shift_retaining_fall", "ocv_mean_shift_retain_rise_slew",
-        "ocv_mean_shift_retain_fall_slew", "ocv_skewness_cell_rise", "ocv_skewness_cell_fall",
-        "ocv_skewness_rise_transition", "ocv_skewness_fall_transition",
-        "ocv_skewness_rise_constraint", "ocv_skewness_fall_constraint", "timing_based_variation",
-        "ocv_skewness_retaining_rise", "ocv_skewness_retaining_fall",
-        "ocv_skewness_retain_rise_slew", "ocv_skewness_retain_fall_slew", "ocv_std_dev_cell_rise",
-        "ocv_std_dev_cell_fall", "ocv_std_dev_rise_transition", "ocv_std_dev_fall_transition",
-        "ocv_std_dev_rise_constraint", "ocv_std_dev_fall_constraint", "ocv_std_dev_retaining_rise",
-        "ocv_std_dev_retaining_fall", "ocv_std_dev_retain_rise_slew",
-        "ocv_std_dev_retain_fall_slew");
+    Ignored("timing", "variation data lost"; "timing_based_variation");
     Ignored("timing", "timing table lost"; "retaining_fall", "retaining_rise");
     Ignored("timing", "threshold setting lost"; "retain_fall_slew", "retain_rise_slew");
     Ignored("table", "table attribute lost"; "intermediate_values");
@@ -389,8 +473,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "pin attribute lost"; "min_transition", "ground_input_voltage_range",
         "ground_output_voltage_range");
     Ignored("pin", "power pin attribute lost"; "input_signal_level_low", "input_signal_level_high");
-    Ignored("ocv_sigma_cell_fall", "variation data lost"; "sigma_type");
-    Ignored("ocv_sigma_fall_transition", "variation data lost"; "sigma_type");
     Ignored("retaining_fall", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
     Ignored("retaining_rise", "data of a dropped group lost"; "index_1", "index_2", "index_3",
@@ -400,76 +482,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "nominal_va_values", "va_rise_constraint", "va_fall_constraint");
     Ignored("timing_based_variation", "current model lost"; "va_compact_ccs_rise",
         "va_compact_ccs_fall", "va_compact_ccs_retain_rise", "va_compact_ccs_retain_fall");
-    Ignored("ocv_derate", "variation data lost"; "ocv_derate_factors");
     Ignored("statetable", "data of a dropped group lost"; "table");
-    Ignored("ocv_table_template", "data of a dropped group lost"; "variable_1", "variable_2",
-        "index_1", "index_2");
-    Ignored("cell", "variation data lost"; "ocv_derate", "ocv_arc_depth", "ocv_derate_group",
-        "ocv_derate_distance_group");
     Ignored("cell", "cell attribute lost"; "is_differential_level_shifter");
-    Ignored("ocv_derate_factors", "data of a dropped group lost"; "rf_type", "path_type",
-        "index_1", "index_2", "values");
-    Ignored("ocv_derate_factors", "variation data lost"; "derate_type");
-    Ignored("ocv_sigma_cell_rise", "variation data lost"; "sigma_type");
-    Ignored("ocv_sigma_rise_transition", "variation data lost"; "sigma_type");
-    Ignored("ocv_sigma_retaining_rise", "variation data lost"; "sigma_type");
-    Ignored("ocv_sigma_retaining_fall", "variation data lost"; "sigma_type");
-    Ignored("ocv_sigma_retain_rise_slew", "variation data lost"; "sigma_type");
-    Ignored("ocv_sigma_retain_fall_slew", "variation data lost"; "sigma_type");
     Ignored("cell_degradation", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
-    Ignored("ocv_sigma_cell_fall", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_cell_rise", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_fall_constraint", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_fall_transition", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_rise_constraint", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_rise_transition", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_retaining_fall", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_retaining_rise", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_retain_fall_slew", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_sigma_retain_rise_slew", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_mean_shift_cell_rise", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_mean_shift_cell_fall", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_mean_shift_rise_transition", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_fall_transition", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_rise_constraint", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_fall_constraint", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_retaining_rise", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_retaining_fall", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_retain_rise_slew", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_mean_shift_retain_fall_slew", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_cell_rise", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_skewness_cell_fall", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "values");
-    Ignored("ocv_skewness_rise_transition", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_fall_transition", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_rise_constraint", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_fall_constraint", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
     Ignored("receiver_capacitance", "multisegment receiver model lost";
         "receiver_capacitance_fall", "receiver_capacitance_rise");
     Ignored("va_compact_ccs_rise", "data of a dropped group lost"; "va_values");
@@ -494,34 +510,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_1", "index_2");
     Ignored("propagation_lut_template", "data of a dropped group lost"; "variable_1",
         "variable_2", "variable_3", "index_1", "index_2", "index_3");
-    Ignored("ocv_std_dev_cell_rise", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_cell_fall", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_rise_transition", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_fall_transition", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_rise_constraint", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_fall_constraint", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_retaining_rise", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_retaining_fall", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_retain_rise_slew", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_std_dev_retain_fall_slew", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_retaining_rise", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_retaining_fall", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_retain_rise_slew", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
-    Ignored("ocv_skewness_retain_fall_slew", "data of a dropped group lost"; "index_1",
-        "index_2", "index_3", "values");
     // User Guide Volume 1 beyond the chapters cited before, and the CCS characterization guides.
     Ignored("library", "library setting lost"; "routing_layers", "piece_type", "piece_define");
     Ignored("library", "operating point data lost"; "timing_range", "k_process_nochange_rise",
@@ -663,7 +651,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("va_compact_ccs_retain_fall", "variation data lost"; "values");
     Ignored("va_rise_constraint", "variation data lost"; "values");
     Ignored("va_fall_constraint", "variation data lost"; "values");
-    Ignored("timing", "variation data lost"; "ocv_arc_depth");
     Error("timing", "bus timing arcs are not supported"; "related_bus_equivalent",
         "related_bus_pins");
     Error("timing", "linear and piecewise delay models are not supported, only table_lookup is";
@@ -771,10 +758,6 @@ mod tests {
             ("pin", "resistive_1_function"),
             ("timing", "wave_rise_sampling_index"),
             ("timing", "wave_fall_sampling_index"),
-            ("timing", "ocv_std_dev_cell_rise"),
-            ("timing", "ocv_std_dev_retain_fall_slew"),
-            ("timing", "ocv_skewness_retaining_rise"),
-            ("timing", "ocv_skewness_retain_fall_slew"),
             ("timing_based_variation", "va_compact_ccs_retain_rise"),
             ("timing_based_variation", "va_compact_ccs_retain_fall"),
             ("timing", "char_when"),

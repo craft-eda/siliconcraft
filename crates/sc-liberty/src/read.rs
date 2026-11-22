@@ -4,7 +4,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
-    LIB0014, LIB0015, LIB0016, LIB0017,
+    LIB0014, LIB0015, LIB0016, LIB0017, LIB0018, LIB0024,
 };
 use crate::constructs;
 use crate::model::{
@@ -12,12 +12,13 @@ use crate::model::{
     CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
     GateLeakage, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance, IntrinsicParasitic,
     IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent, Library, LutValues,
-    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
-    PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
-    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, SwitchingGroup,
-    Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance,
-    VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange,
-    WireLoadSelection,
+    OcvArc, OcvDerate, OcvDerateFactors, OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable,
+    OcvTableTemplate, OcvVariable, OperatingConditions, OutputCurrent, OutputCurrentTemplate,
+    OutputVoltage, PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail,
+    PowerSupply, ReceiverCapacitance, ReceiverTable, ReceiverTables, RetentionCondition, Seq,
+    SeqKind, SigmaType, SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin,
+    Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange,
+    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -113,6 +114,11 @@ enum Frame {
     ReceiverCapacitance(ReceiverCapacitance),
     /// A `receiver_capacitance1_*` or `receiver_capacitance2_*` group: its name and the table.
     ReceiverTable(&'static str, ReceiverTable),
+    OcvTableTemplate(OcvTableTemplate),
+    OcvDerate(OcvDerate),
+    OcvFactors(OcvDerateFactors),
+    /// A variation table of a timing group: its group name and the table.
+    OcvTable(&'static str, OcvTable),
 }
 
 impl Frame {
@@ -142,7 +148,11 @@ impl Frame {
             | Frame::CompactCcs(name, _)
             | Frame::ReceiverTable(name, _)
             | Frame::Ccsn(name, _)
+            | Frame::OcvTable(name, _)
             | Frame::VectorGroup(name, _) => name,
+            Frame::OcvTableTemplate(_) => "ocv_table_template",
+            Frame::OcvDerate(_) => "ocv_derate",
+            Frame::OcvFactors(_) => "ocv_derate_factors",
             Frame::Leakage(_) => "leakage_power",
             Frame::InternalPower(_) => "internal_power",
             Frame::WireLoad(_) => "wire_load",
@@ -229,6 +239,10 @@ impl Frame {
             Frame::CompactCcs(_, x) => &mut x.span,
             Frame::ReceiverCapacitance(x) => &mut x.span,
             Frame::ReceiverTable(_, x) => &mut x.span,
+            Frame::OcvTableTemplate(x) => &mut x.span,
+            Frame::OcvDerate(x) => &mut x.span,
+            Frame::OcvFactors(x) => &mut x.span,
+            Frame::OcvTable(_, x) => &mut x.table.span,
         };
         span.end = end;
     }
@@ -416,6 +430,29 @@ fn define_cell_area(l: &mut Library, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
     Ok(())
 }
 
+fn leakage_power_unit(l: &mut Library, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    let u = spanned(simple(stmt)?)?;
+    let t = u.value.trim();
+    let split = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(t.len());
+    let (value, unit) = t.split_at(split);
+    let (Some(value), true) = (
+        Num::parse(value),
+        unit.chars().all(|c| c.is_ascii_alphabetic()) && !unit.is_empty(),
+    ) else {
+        return Err(Problem::bad(format!(
+            "`{}` is not a number followed by a unit, such as `1nW`",
+            u.value
+        )));
+    };
+    l.leakage_power_unit = Some(Spanned {
+        value: (value, unit.to_owned()),
+        span,
+    });
+    Ok(())
+}
+
 fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match name {
         "time_unit" => l.time_unit = Some(spanned(simple(stmt)?)?),
@@ -446,6 +483,16 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
             l.thresholds.slew_upper_fall = Some(num_at(stmt, span)?);
         }
         "slew_derate_from_library" => l.thresholds.slew_derate = Some(num_at(stmt, span)?),
+        "ocv_arc_depth" => set_once(&mut l.ocv_arc_depth, num(simple(stmt)?)?)?,
+        "default_ocv_derate_group" => {
+            set_once(&mut l.default_ocv_derate_group, spanned(simple(stmt)?)?)?;
+        }
+        "default_ocv_derate_distance_group" => {
+            set_once(
+                &mut l.default_ocv_derate_distance_group,
+                spanned(simple(stmt)?)?,
+            )?;
+        }
         "default_max_transition" => l.default_max_transition = Some(num_at(stmt, span)?),
         "default_max_capacitance" => l.default_max_capacitance = Some(num_at(stmt, span)?),
         "default_max_fanout" => l.default_max_fanout = Some(num_at(stmt, span)?),
@@ -470,27 +517,7 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
         "current_unit" => l.current_unit = Some(spanned(simple(stmt)?)?),
         "nom_voltage" => l.nom_voltage = Some(num_at(stmt, span)?),
         "default_cell_leakage_power" => l.default_cell_leakage_power = Some(num_at(stmt, span)?),
-        "leakage_power_unit" => {
-            let u = spanned(simple(stmt)?)?;
-            let t = u.value.trim();
-            let split = t
-                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-                .unwrap_or(t.len());
-            let (value, unit) = t.split_at(split);
-            let (Some(value), true) = (
-                Num::parse(value),
-                unit.chars().all(|c| c.is_ascii_alphabetic()) && !unit.is_empty(),
-            ) else {
-                return Err(Problem::bad(format!(
-                    "`{}` is not a number followed by a unit, such as `1nW`",
-                    u.value
-                )));
-            };
-            l.leakage_power_unit = Some(Spanned {
-                value: (value, unit.to_owned()),
-                span,
-            });
-        }
+        "leakage_power_unit" => leakage_power_unit(l, stmt, span)?,
         "voltage_map" => {
             let [n, v] = complex(stmt)? else {
                 return Err(Problem::bad("expected `(name, value)`"));
@@ -642,6 +669,11 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "is_decap_cell" => c.is_decap_cell = Some(boolean(simple(stmt)?)?),
         "is_tap_cell" => c.is_tap_cell = Some(boolean(simple(stmt)?)?),
         "antenna_diode_type" => c.antenna_diode_type = Some(spanned(simple(stmt)?)?),
+        "ocv_arc_depth" => set_once(&mut c.ocv_arc_depth, num(simple(stmt)?)?)?,
+        "ocv_derate_group" => set_once(&mut c.ocv_derate_group, spanned(simple(stmt)?)?)?,
+        "ocv_derate_distance_group" => {
+            set_once(&mut c.ocv_derate_distance_group, spanned(simple(stmt)?)?)?;
+        }
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -1392,6 +1424,7 @@ fn timing_attr(t: &mut Timing, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "timing_type" => t.timing_type = Some(text(v)?),
         "timing_sense" => t.timing_sense = Some(text(v)?),
         "when" => t.when = Some(text(v)?),
+        "ocv_arc_depth" => set_once(&mut t.ocv_arc_depth, num(v)?)?,
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -1461,6 +1494,10 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::CompactCcs(_, x) => compact_ccs_attr(x, name, stmt),
         Frame::ReceiverCapacitance(x) => receiver_capacitance_attr(x, name, stmt),
         Frame::ReceiverTable(_, x) => receiver_table_attr(x, name, stmt),
+        Frame::OcvTableTemplate(x) => ocv_table_template_attr(x, name, stmt),
+        Frame::OcvDerate(_) => Err(Problem::bad("unexpected statement shape")),
+        Frame::OcvFactors(x) => ocv_factors_attr(x, name, stmt),
+        Frame::OcvTable(_, x) => ocv_table_attr(x, name, stmt),
         Frame::PgPin(x) => {
             let v = simple(stmt)?;
             match name {
@@ -1500,6 +1537,293 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
             Ok(())
         }
     }
+}
+
+/// The 40 variation tables of a timing group: the group name, the statistic and the nominal table.
+const OCV_TABLES: &[(&str, OcvStat, OcvArc)] = &[
+    ("ocv_sigma_cell_rise", OcvStat::Sigma, OcvArc::CellRise),
+    ("ocv_sigma_cell_fall", OcvStat::Sigma, OcvArc::CellFall),
+    (
+        "ocv_sigma_rise_transition",
+        OcvStat::Sigma,
+        OcvArc::RiseTransition,
+    ),
+    (
+        "ocv_sigma_fall_transition",
+        OcvStat::Sigma,
+        OcvArc::FallTransition,
+    ),
+    (
+        "ocv_sigma_rise_constraint",
+        OcvStat::Sigma,
+        OcvArc::RiseConstraint,
+    ),
+    (
+        "ocv_sigma_fall_constraint",
+        OcvStat::Sigma,
+        OcvArc::FallConstraint,
+    ),
+    (
+        "ocv_sigma_retaining_rise",
+        OcvStat::Sigma,
+        OcvArc::RetainingRise,
+    ),
+    (
+        "ocv_sigma_retaining_fall",
+        OcvStat::Sigma,
+        OcvArc::RetainingFall,
+    ),
+    (
+        "ocv_sigma_retain_rise_slew",
+        OcvStat::Sigma,
+        OcvArc::RetainRiseSlew,
+    ),
+    (
+        "ocv_sigma_retain_fall_slew",
+        OcvStat::Sigma,
+        OcvArc::RetainFallSlew,
+    ),
+    (
+        "ocv_mean_shift_cell_rise",
+        OcvStat::MeanShift,
+        OcvArc::CellRise,
+    ),
+    (
+        "ocv_mean_shift_cell_fall",
+        OcvStat::MeanShift,
+        OcvArc::CellFall,
+    ),
+    (
+        "ocv_mean_shift_rise_transition",
+        OcvStat::MeanShift,
+        OcvArc::RiseTransition,
+    ),
+    (
+        "ocv_mean_shift_fall_transition",
+        OcvStat::MeanShift,
+        OcvArc::FallTransition,
+    ),
+    (
+        "ocv_mean_shift_rise_constraint",
+        OcvStat::MeanShift,
+        OcvArc::RiseConstraint,
+    ),
+    (
+        "ocv_mean_shift_fall_constraint",
+        OcvStat::MeanShift,
+        OcvArc::FallConstraint,
+    ),
+    (
+        "ocv_mean_shift_retaining_rise",
+        OcvStat::MeanShift,
+        OcvArc::RetainingRise,
+    ),
+    (
+        "ocv_mean_shift_retaining_fall",
+        OcvStat::MeanShift,
+        OcvArc::RetainingFall,
+    ),
+    (
+        "ocv_mean_shift_retain_rise_slew",
+        OcvStat::MeanShift,
+        OcvArc::RetainRiseSlew,
+    ),
+    (
+        "ocv_mean_shift_retain_fall_slew",
+        OcvStat::MeanShift,
+        OcvArc::RetainFallSlew,
+    ),
+    (
+        "ocv_skewness_cell_rise",
+        OcvStat::Skewness,
+        OcvArc::CellRise,
+    ),
+    (
+        "ocv_skewness_cell_fall",
+        OcvStat::Skewness,
+        OcvArc::CellFall,
+    ),
+    (
+        "ocv_skewness_rise_transition",
+        OcvStat::Skewness,
+        OcvArc::RiseTransition,
+    ),
+    (
+        "ocv_skewness_fall_transition",
+        OcvStat::Skewness,
+        OcvArc::FallTransition,
+    ),
+    (
+        "ocv_skewness_rise_constraint",
+        OcvStat::Skewness,
+        OcvArc::RiseConstraint,
+    ),
+    (
+        "ocv_skewness_fall_constraint",
+        OcvStat::Skewness,
+        OcvArc::FallConstraint,
+    ),
+    (
+        "ocv_skewness_retaining_rise",
+        OcvStat::Skewness,
+        OcvArc::RetainingRise,
+    ),
+    (
+        "ocv_skewness_retaining_fall",
+        OcvStat::Skewness,
+        OcvArc::RetainingFall,
+    ),
+    (
+        "ocv_skewness_retain_rise_slew",
+        OcvStat::Skewness,
+        OcvArc::RetainRiseSlew,
+    ),
+    (
+        "ocv_skewness_retain_fall_slew",
+        OcvStat::Skewness,
+        OcvArc::RetainFallSlew,
+    ),
+    ("ocv_std_dev_cell_rise", OcvStat::StdDev, OcvArc::CellRise),
+    ("ocv_std_dev_cell_fall", OcvStat::StdDev, OcvArc::CellFall),
+    (
+        "ocv_std_dev_rise_transition",
+        OcvStat::StdDev,
+        OcvArc::RiseTransition,
+    ),
+    (
+        "ocv_std_dev_fall_transition",
+        OcvStat::StdDev,
+        OcvArc::FallTransition,
+    ),
+    (
+        "ocv_std_dev_rise_constraint",
+        OcvStat::StdDev,
+        OcvArc::RiseConstraint,
+    ),
+    (
+        "ocv_std_dev_fall_constraint",
+        OcvStat::StdDev,
+        OcvArc::FallConstraint,
+    ),
+    (
+        "ocv_std_dev_retaining_rise",
+        OcvStat::StdDev,
+        OcvArc::RetainingRise,
+    ),
+    (
+        "ocv_std_dev_retaining_fall",
+        OcvStat::StdDev,
+        OcvArc::RetainingFall,
+    ),
+    (
+        "ocv_std_dev_retain_rise_slew",
+        OcvStat::StdDev,
+        OcvArc::RetainRiseSlew,
+    ),
+    (
+        "ocv_std_dev_retain_fall_slew",
+        OcvStat::StdDev,
+        OcvArc::RetainFallSlew,
+    ),
+];
+
+fn ocv_table(name: &str) -> Option<&'static (&'static str, OcvStat, OcvArc)> {
+    OCV_TABLES.iter().find(|t| t.0 == name)
+}
+
+fn ocv_variable(v: &Value<'_>) -> Res<OcvVariable> {
+    match text(v)?.as_str() {
+        "path_depth" => Ok(OcvVariable::PathDepth),
+        "path_distance" => Ok(OcvVariable::PathDistance),
+        w => Err(Problem::bad(format!(
+            "`{w}` is not `path_depth` or `path_distance`"
+        ))),
+    }
+}
+
+fn ocv_table_template_attr(t: &mut OcvTableTemplate, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "variable_1" => set_once(&mut t.variable_1, ocv_variable(simple(stmt)?)?),
+        "variable_2" => set_once(&mut t.variable_2, ocv_variable(simple(stmt)?)?),
+        "index_1" => set_once(&mut t.index_1, nums(complex(stmt)?)?),
+        "index_2" => set_once(&mut t.index_2, nums(complex(stmt)?)?),
+        _ => Err(Problem::bad("unexpected statement shape")),
+    }
+}
+
+fn ocv_factors_attr(f: &mut OcvDerateFactors, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "rf_type" => {
+            let v = simple(stmt)?;
+            let w = match text(v)?.as_str() {
+                "rise" => OcvRf::Rise,
+                "fall" => OcvRf::Fall,
+                "rise_and_fall" => OcvRf::RiseAndFall,
+                w => {
+                    return Err(Problem::bad(format!(
+                        "`{w}` is not `rise`, `fall` or `rise_and_fall`"
+                    )));
+                }
+            };
+            set_once(&mut f.rf_type, w)
+        }
+        "derate_type" => {
+            let v = simple(stmt)?;
+            let w = match text(v)?.as_str() {
+                "early" => OcvDerateType::Early,
+                "late" => OcvDerateType::Late,
+                w => {
+                    return Err(Problem::bad(format!("`{w}` is not `early` or `late`")));
+                }
+            };
+            set_once(&mut f.derate_type, w)
+        }
+        "path_type" => {
+            let v = simple(stmt)?;
+            let w = match text(v)?.as_str() {
+                "clock" => OcvPath::Clock,
+                "data" => OcvPath::Data,
+                "clock_and_data" => OcvPath::ClockAndData,
+                w => {
+                    return Err(Problem::bad(format!(
+                        "`{w}` is not `clock`, `data` or `clock_and_data`"
+                    )));
+                }
+            };
+            set_once(&mut f.path_type, w)
+        }
+        "index_1" => set_once(&mut f.index_1, nums(complex(stmt)?)?),
+        "index_2" => set_once(&mut f.index_2, nums(complex(stmt)?)?),
+        "values" => {
+            f.values.extend(nums(complex(stmt)?)?);
+            Ok(())
+        }
+        _ => Err(Problem::bad("unexpected statement shape")),
+    }
+}
+
+fn ocv_table_attr(t: &mut OcvTable, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    if name == "sigma_type" {
+        let v = simple(stmt)?;
+        let w = match text(v)?.as_str() {
+            "early" => SigmaType::Early,
+            "late" => SigmaType::Late,
+            "early_and_late" => SigmaType::EarlyAndLate,
+            w => {
+                return Err(Problem::bad(format!(
+                    "`{w}` is not `early`, `late` or `early_and_late`"
+                )));
+            }
+        };
+        return set_once(
+            &mut t.sigma_type,
+            Spanned {
+                value: w,
+                span: v.span,
+            },
+        );
+    }
+    table_attr(&mut t.table, name, stmt)
 }
 
 fn table_kind(name: &str) -> Option<TableKind> {
@@ -1648,6 +1972,47 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 span,
             },
         ),
+        ("library", "ocv_table_template") => Frame::OcvTableTemplate(OcvTableTemplate {
+            name: one_arg(args)?,
+            variable_1: None,
+            variable_2: None,
+            index_1: None,
+            index_2: None,
+            span,
+        }),
+        ("library" | "cell", "ocv_derate") => Frame::OcvDerate(OcvDerate {
+            name: one_arg(args)?,
+            factors: Vec::new(),
+            span,
+        }),
+        ("ocv_derate", "ocv_derate_factors") => Frame::OcvFactors(OcvDerateFactors {
+            template: one_arg(args)?,
+            rf_type: None,
+            derate_type: None,
+            path_type: None,
+            index_1: None,
+            index_2: None,
+            values: Vec::new(),
+            span,
+        }),
+        ("timing", _) if ocv_table(name).is_some() => {
+            let &(group, stat, arc) =
+                ocv_table(name).ok_or_else(|| Problem::bad("not a table group"))?;
+            Frame::OcvTable(
+                group,
+                OcvTable {
+                    stat,
+                    arc,
+                    sigma_type: None,
+                    table: Table {
+                        template: one_arg(args)?,
+                        index: Vec::new(),
+                        values: Vec::new(),
+                        span,
+                    },
+                },
+            )
+        }
         ("library", "dc_current_template") => Frame::DcCurrentTemplate(DcCurrentTemplate {
             name: one_arg(args)?,
             variables: Vec::new(),
@@ -2063,6 +2428,10 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             dynamic_current: Vec::new(),
             intrinsic_parasitic: Vec::new(),
             leakage_current: Vec::new(),
+            ocv_derates: Vec::new(),
+            ocv_derate_group: None,
+            ocv_derate_distance_group: None,
+            ocv_arc_depth: None,
             span,
         }),
         ("cell", "test_cell") => Frame::TestCell(TestCell {
@@ -2129,6 +2498,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             receiver_capacitance: Vec::new(),
             ccsn_first_stage: Vec::new(),
             ccsn_last_stage: Vec::new(),
+            ocv_tables: Vec::new(),
+            ocv_arc_depth: None,
             span,
         }),
         ("timing", _) => {
@@ -2237,6 +2608,11 @@ impl<'f> Reader<'f> {
                         base_curves: Vec::new(),
                         compact_lut_templates: Vec::new(),
                         dc_current_templates: Vec::new(),
+                        ocv_table_templates: Vec::new(),
+                        ocv_derates: Vec::new(),
+                        default_ocv_derate_group: None,
+                        default_ocv_derate_distance_group: None,
+                        ocv_arc_depth: None,
                         span,
                     })),
                     Err(p) => {
@@ -2333,6 +2709,65 @@ impl<'f> Reader<'f> {
             ),
             Frame::LutValues(l) => {
                 self.check_shape(&[l.index_1.as_ref()], l.values.len(), l.span);
+            }
+            Frame::OcvTable(_, t) => self.check_table(&t.table),
+            Frame::OcvTableTemplate(t) => {
+                if t.variable_1.is_none() {
+                    self.error(
+                        LIB0018,
+                        format!("`ocv_table_template` `{}` has no `variable_1`", t.name),
+                        t.span,
+                    );
+                }
+                if let (Some(v1), Some(v2)) = (t.variable_1, t.variable_2)
+                    && v1 == v2
+                {
+                    let word = match v1 {
+                        OcvVariable::PathDepth => "path_depth",
+                        OcvVariable::PathDistance => "path_distance",
+                    };
+                    self.error(
+                        LIB0024,
+                        format!(
+                            "`ocv_table_template` `{}` gives `{word}` as `variable_1` and as \
+                             `variable_2`",
+                            t.name
+                        ),
+                        t.span,
+                    );
+                }
+            }
+            Frame::OcvDerate(d) => {
+                if d.factors.is_empty() {
+                    self.error(
+                        LIB0018,
+                        format!(
+                            "`ocv_derate` `{}` has no `ocv_derate_factors` group",
+                            d.name
+                        ),
+                        d.span,
+                    );
+                }
+            }
+            Frame::OcvFactors(f) => {
+                for (missing, what) in [
+                    (f.rf_type.is_none(), "rf_type"),
+                    (f.derate_type.is_none(), "derate_type"),
+                    (f.path_type.is_none(), "path_type"),
+                ] {
+                    if missing {
+                        self.error(
+                            LIB0018,
+                            format!("`ocv_derate_factors` `{}` has no `{what}`", f.template),
+                            f.span,
+                        );
+                    }
+                }
+                self.check_shape(
+                    &[f.index_1.as_ref(), f.index_2.as_ref()],
+                    f.values.len(),
+                    f.span,
+                );
             }
             Frame::CompactCcsPower(c) => {
                 // The last index that is given in a row holds the names of the curve
@@ -2448,6 +2883,11 @@ impl<'f> Reader<'f> {
             (Frame::Library(l), Frame::CompactLutTemplate(t)) => l.compact_lut_templates.push(t),
             (Frame::OutputCurrent(_, o), Frame::Vector(_, v)) => o.vectors.push(v),
             (Frame::Library(l), Frame::DcCurrentTemplate(t)) => l.dc_current_templates.push(t),
+            (Frame::Library(l), Frame::OcvTableTemplate(t)) => l.ocv_table_templates.push(t),
+            (Frame::Library(l), Frame::OcvDerate(d)) => l.ocv_derates.push(d),
+            (Frame::Cell(c), Frame::OcvDerate(d)) => c.ocv_derates.push(d),
+            (Frame::OcvDerate(d), Frame::OcvFactors(f)) => d.factors.push(f),
+            (Frame::Timing(t), Frame::OcvTable(_, o)) => t.ocv_tables.push(o),
             (Frame::VectorGroup(_, g), Frame::Vector(_, v)) => g.vectors.push(v),
             (Frame::PgCurrent(p), Frame::Vector(_, v)) => p.vectors.push(v),
             (Frame::PgCurrent(p), Frame::CompactCcsPower(c)) => p.compact_ccs_power.push(c),
@@ -3333,7 +3773,7 @@ library (tiny) {
             pin (p) { is_unconnected : true; pull_up_function : \"!A\"; \
             max_input_delta_overdrive_high : 0.3; driver_waveform_rise : w; \
             electromigration () { } \
-            timing () { ocv_std_dev_cell_rise (t) { } \
+            timing () { timing_based_variation () { } \
             wave_rise_sampling_index : 2; } } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
@@ -3347,7 +3787,7 @@ library (tiny) {
             "ignored `is_unconnected` in `pin` (1 time): pin attribute lost",
             "ignored `pull_up_function` in `pin` (1 time): pin attribute lost",
             "ignored `driver_waveform_rise` in `pin` (1 time): pin attribute lost",
-            "ignored `ocv_std_dev_cell_rise` in `timing` (1 time): variation data lost",
+            "ignored `timing_based_variation` in `timing` (1 time): variation data lost",
             "ignored `wave_rise_sampling_index` in `timing` (1 time): timing attribute lost",
         ] {
             assert!(msgs.contains(&want), "missing {want:?} in {msgs:#?}");

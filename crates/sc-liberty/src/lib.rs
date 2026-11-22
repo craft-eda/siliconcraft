@@ -12,7 +12,7 @@ pub mod scan;
 
 pub use codes::{
     CODES, LIB0001, LIB0002, LIB0003, LIB0004, LIB0005, LIB0006, LIB0007, LIB0008, LIB0009,
-    LIB0010, LIB0011, LIB0012, LIB0013, LIB0014, LIB0015, LIB0016, LIB0017,
+    LIB0010, LIB0011, LIB0012, LIB0013, LIB0014, LIB0015, LIB0016, LIB0017, LIB0018, LIB0024,
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{
@@ -20,12 +20,13 @@ pub use model::{
     CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
     GateLeakage, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance, IntrinsicParasitic,
     IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent, Library, LutValues,
-    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
-    PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
-    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, SwitchingGroup,
-    Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance,
-    VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange,
-    WireLoadSelection,
+    OcvArc, OcvDerate, OcvDerateFactors, OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable,
+    OcvTableTemplate, OcvVariable, OperatingConditions, OutputCurrent, OutputCurrentTemplate,
+    OutputVoltage, PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail,
+    PowerSupply, ReceiverCapacitance, ReceiverTable, ReceiverTables, RetentionCondition, Seq,
+    SeqKind, SigmaType, SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin,
+    Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange,
+    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
 };
 pub use read::read;
 
