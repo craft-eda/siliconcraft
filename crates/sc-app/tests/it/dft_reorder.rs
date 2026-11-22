@@ -404,6 +404,7 @@ fn report_counts_the_cells_it_leaves_out_of_the_wirelength() {
     let _ = notes(&mut c);
     let rep = go(&mut c, "dft.report").unwrap();
     assert_eq!(rep["scan_wl_left_out_cells"], 0);
+    assert_eq!(rep["unscanned_classes"], serde_json::json!({}), "{rep}");
     assert!(notes(&mut c).iter().all(|n| n.0 != "DFT0058"));
     // An unplaced cell: the wirelength is left out for the report, and the report says so.
     let f2 = inst(&c.db.snapshot().design, "f2");

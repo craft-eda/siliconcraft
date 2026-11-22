@@ -4,6 +4,8 @@
 //! A query. The scan wirelength is reported when the design is flat and placed; otherwise the
 //! fields are left out.
 
+use std::collections::BTreeMap;
+
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
@@ -76,6 +78,8 @@ pub struct Reported {
     pub scan_wl_left_out_cells: u64,
     /// The flops that are not scanned, by class; classes with none are left out.
     pub unscanned: Vec<UnscannedOut>,
+    /// The number of flops that are not scanned, by class; the same classes as `unscanned`.
+    pub unscanned_classes: BTreeMap<String, u64>,
     /// Each chain.
     pub chain_list: Vec<ChainReport>,
 }
@@ -230,6 +234,10 @@ command = "dft.report"
                 first: first.clone(),
             })
             .collect();
+        let unscanned_classes: BTreeMap<String, u64> = unscanned
+            .iter()
+            .map(|u| (u.class.clone(), u.count))
+            .collect();
         let port = |e: ScanEnd| {
             let (ScanEnd::Port(p) | ScanEnd::SharedPort { port: p, .. }) = e;
             design.port_names(p.raw()).0
@@ -266,6 +274,7 @@ command = "dft.report"
             scan_wl_um: wl.as_ref().map(|w| um(w.iter().sum(), dpm)),
             scan_wl_left_out_cells: left_out,
             unscanned,
+            unscanned_classes,
             chain_list,
         })
     }

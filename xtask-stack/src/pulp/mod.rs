@@ -25,6 +25,7 @@ pub(crate) mod results;
 pub(crate) mod routed_reference;
 pub(crate) mod rtl_bench;
 pub(crate) mod rtl_macros;
+pub(crate) mod scan;
 pub(crate) mod sdc_overlay;
 pub(crate) mod set;
 pub(crate) mod signoff;

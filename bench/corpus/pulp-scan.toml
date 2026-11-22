@@ -1,0 +1,15 @@
+# The scan enable port of a PULP variant whose RTL has a test enable port
+# (`cargo xtask bench corpus synth|pnr --set dft.scan=true`). A clock gate of the RTL takes that
+# port at its test pin, so `dft.insert` uses it as the scan enable (it is 1 in shift and 0 in
+# functional mode) and the clock gates are open in shift. A variant without a row gets a scan
+# enable port of its own. Written by hand from the top module of the pinned package.
+
+[[variant]]
+id = "ibex.minimal"
+scan_enable = "test_en_i"
+# `ibex_top` passes `test_en_i` to the test pin of `prim_clock_gating` of the core clock.
+
+[[variant]]
+id = "ibex.full"
+scan_enable = "test_en_i"
+# The same top module as `ibex.minimal`.

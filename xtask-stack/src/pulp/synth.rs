@@ -207,12 +207,23 @@ const BACK_STEPS: [(&str, &str, &[Buffering]); 17] = [
 
 /// The synthesis steps of the flow in `mode` as `(path, command)`, in order. `bench corpus pnr`
 /// takes its synthesis steps from here.
+#[cfg(test)]
 pub(crate) fn back_steps_of(mode: Buffering) -> Vec<(&'static str, &'static str)> {
-    BACK_STEPS
+    back_steps_scan(mode, false)
+}
+
+/// The steps of the flow in `mode` with the steps of the scan variant when `scan` ([`super::scan`]).
+pub(crate) fn back_steps_scan(mode: Buffering, scan: bool) -> Vec<(&'static str, &'static str)> {
+    let steps: Vec<(&'static str, &'static str)> = BACK_STEPS
         .iter()
         .filter(|(_, _, modes)| runs_in(mode, modes))
         .map(|(p, c, _)| (*p, *c))
-        .collect()
+        .collect();
+    if scan {
+        super::scan::in_synth(steps)
+    } else {
+        steps
+    }
 }
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
@@ -349,7 +360,11 @@ pub(crate) struct Options {
 impl Options {
     /// The steps of a variant in order.
     pub(crate) fn steps(&self) -> Vec<&'static str> {
-        let mut v = steps_of(self.buffering);
+        let scan = super::scan::on(&self.extra_sets);
+        let mut v = steps_scan(self.buffering, scan);
+        if scan {
+            v.extend(super::scan::SHIFT.map(|(p, _)| p));
+        }
         if self.equiv.is_some() {
             v.push(EQUIV_RECORD_STEP);
             v.push(EQUIV_STEP);
@@ -376,6 +391,18 @@ fn recorded_mode(mode: Option<&str>) -> Buffering {
         Some("delay-map" | "uniquify") => Buffering::DelayMap,
         _ => Buffering::Off,
     }
+}
+
+/// The steps of the flow in `mode`, with the steps of the scan variant when `scan`: the shift
+/// report steps are not in them (a flow adds them at its end).
+pub(crate) fn steps_scan(mode: Buffering, scan: bool) -> Vec<&'static str> {
+    if !scan {
+        return steps_of(mode);
+    }
+    ["load", "read", "elaborate"]
+        .into_iter()
+        .chain(back_steps_scan(mode, true).into_iter().map(|(p, _)| p))
+        .collect()
 }
 
 /// The steps of the flow in `mode`.
@@ -881,24 +908,31 @@ fn back_steps(
     mode: Buffering,
     signoff: bool,
 ) -> Result<String> {
-    back_steps_with(&Constraints::one(sdc), equiv, mode, signoff)
+    back_steps_with(&Constraints::one(sdc), equiv, mode, signoff, None, None)
 }
 
 /// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
 /// (`synth.map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
-/// placement to `SIGNOFF_DIR/design.def`.
+/// placement to `SIGNOFF_DIR/design.def`. With `scan` (the file of the shift mode) the steps of
+/// the scan variant are in the list.
 fn back_steps_with(
     cons: &Constraints,
     equiv: Option<EquivStep<'_>>,
     mode: Buffering,
     signoff: bool,
+    scan: Option<&Path>,
+    enable: Option<&str>,
 ) -> Result<String> {
     let mut text = String::new();
-    for (path, command, modes) in BACK_STEPS {
-        if !runs_in(mode, modes) {
-            continue;
-        }
-        let params = if path == "sweep_flat" {
+    let mut list = back_steps_scan(mode, scan.is_some());
+    if scan.is_some() {
+        list.extend(super::scan::SHIFT);
+    }
+    let shift_file = scan.map(Path::to_path_buf).unwrap_or_default();
+    for (path, command) in list {
+        let params = if let Some(p) = super::scan::params(path, &shift_file, enable) {
+            p
+        } else if path == "sweep_flat" {
             serde_json::json!({"flat_only": true})
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
@@ -912,6 +946,9 @@ fn back_steps_with(
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
+        if path == super::scan::TIMING_SHIFT {
+            text += DRC_KNOBS;
+        }
         if command == "timing.drc" || command == "opt.logical_trees" {
             // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
@@ -1010,7 +1047,7 @@ pub(crate) fn equiv_sets(entry: &EquivEntry) -> Result<Vec<String>> {
 }
 
 /// A map of strings as a TOML inline table, the form `--set` reads.
-fn toml_inline_table(m: &BTreeMap<String, String>) -> Result<String> {
+pub(crate) fn toml_inline_table(m: &BTreeMap<String, String>) -> Result<String> {
     let mut parts = Vec::with_capacity(m.len());
     for (k, v) in m {
         parts.push(format!(
@@ -1226,7 +1263,37 @@ fn run_steps(
             steps.push(row);
             return (steps, Some(fail), outputs);
         };
-        let mut argv = step_argv(env.sc, &all, i, sets);
+        let mut step_sets = sets.to_vec();
+        if *step == super::scan::SHIFT_SDC
+            && let Err(e) = super::scan::write_shift_sdc(
+                &work.join(super::scan::SHIFT_SDC_FILE),
+                &outputs,
+                &env.o.extra_sets,
+            )
+        {
+            let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
+            steps.push(row);
+            return (steps, Some(fail), outputs);
+        }
+        if *step == EQUIV_STEP && super::scan::on(&env.o.extra_sets) {
+            let scan_sets = outputs
+                .get(super::scan::INSERT_STEP)
+                .context("no printed output of `dft_insert`")
+                .and_then(super::scan::equiv_sets);
+            match scan_sets {
+                Ok(l) => {
+                    for x in l {
+                        step_sets.extend(["--set".to_owned(), x]);
+                    }
+                }
+                Err(e) => {
+                    let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
+                    steps.push(row);
+                    return (steps, Some(fail), outputs);
+                }
+            }
+        }
+        let mut argv = step_argv(env.sc, &all, i, &step_sets);
         argv.push("--print-output".into());
         let capture = env.o.profile.as_ref().and_then(|p| {
             start_capture(
@@ -1984,8 +2051,11 @@ fn prepare(
             _ => BTreeMap::new(),
         },
     };
-    let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), &table, stage)?;
+    let scan = super::scan::on(&env.o.extra_sets);
+    let (dont_use, lifted) = super::scan::dont_use(env.dont_use, scan);
+    let mut sets = set_args(v, &dont_use, env.o.equiv.as_ref(), &table, stage)?;
     sets.extend(thread_set(env.o.threads));
+    sets.extend(super::scan::flow_sets(scan));
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
@@ -2007,10 +2077,24 @@ fn prepare(
         libertys: libs.libertys.clone(),
         black_boxes: libs.black_boxes.as_ref(),
     });
+    let shift_sdc = work.join(super::scan::SHIFT_SDC_FILE);
+    let enable = if scan {
+        super::scan::enable_of(env.root, &v.id)?
+    } else {
+        None
+    };
+    let back = back_steps_with(
+        &cons,
+        equiv,
+        env.o.buffering,
+        env.o.signoff,
+        scan.then_some(shift_sdc.as_path()),
+        enable.as_deref(),
+    )?;
     let flow = flow_text_with(
         &job,
         &libs.sclibs,
-        &back_steps_with(&cons, equiv, env.o.buffering, env.o.signoff)?,
+        &(super::scan::note(scan, lifted) + &back),
         libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
@@ -2406,6 +2490,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         bail!(
             "--record needs --buffering full: the other modes are measurements of the cost of buffering"
         );
+    }
+    if o.corpus != Corpus::Pulp && super::scan::on(&o.extra_sets) {
+        bail!("--set dft.scan=true is for the PULP corpus only");
     }
     if o.corpus == Corpus::RtlBench && (o.equiv.is_some() || o.signoff) {
         bail!("--equiv and --signoff need the clock and the constraints of the PULP corpus");
@@ -3546,7 +3633,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "unresolved": [{"pattern": "u/*/SR", "reason": "inside the pad"}],
             })
         );
-        let text = back_steps_with(&cons, None, Buffering::Off, false).unwrap();
+        let text = back_steps_with(&cons, None, Buffering::Off, false, None, None).unwrap();
         assert!(text.contains("files = [\"/s.tcl\", \"/c.sdc\"]"), "{text}");
         // A timed flow ends with the summary of the timer, before the netlist check.
         assert!(text.contains("path = \"timing_summary\""), "{text}");
@@ -4636,5 +4723,65 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 .collect();
             assert_eq!(paths, want, "{m:?}");
         }
+    }
+
+    #[test]
+    fn the_scan_variant_adds_its_steps_to_the_synthesis_flow() {
+        let mut o = Options {
+            corpus: Corpus::Pulp,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: Some(1),
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Full,
+            threads: 1,
+            extra_sets: vec!["dft.scan=true".to_owned()],
+            period_ps: None,
+            signoff: false,
+            keep_netlist: false,
+        };
+        let steps = o.steps();
+        let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
+        assert_eq!(at("dft_check"), at("uniquify") + 1);
+        assert_eq!(at("dft_insert"), at("uniquify") + 2);
+        assert_eq!(at("dft_check_after"), at("uniquify") + 3);
+        assert_eq!(at("dft_check_netlist"), at("verilog") + 1);
+        assert_eq!(at("dft_stil"), at("verilog") + 2);
+        assert_eq!(at("dft_report"), at("verilog") + 3);
+        assert_eq!(
+            &steps[at("verilog") + 4..],
+            ["shift_sdc", "shift_scenarios", "timing_shift"]
+        );
+        // The text has the shift file and the commands; without the knob none of them.
+        let cons = Constraints::one(Path::new("/w/s.sdc"));
+        let on = back_steps_with(
+            &cons,
+            None,
+            Buffering::Full,
+            false,
+            Some(Path::new("/w/shift.sdc")),
+            Some("test_en_i"),
+        )
+        .unwrap();
+        for c in ["dft.check", "dft.insert", "io.write_stil", "dft.report"] {
+            assert!(on.contains(&format!("command = \"{c}\"")), "{c}");
+        }
+        assert!(on.contains("files = [\"/w/shift.sdc\"]"), "{on}");
+        assert!(on.contains("scan_enable = \"test_en_i\""), "{on}");
+        let off = back_steps_with(&cons, None, Buffering::Full, false, None, None).unwrap();
+        assert!(!off.contains("dft."), "{off}");
+        assert!(!off.contains("shift"), "{off}");
+        // Without the knob the step list is the one of the flow.
+        o.extra_sets.clear();
+        assert_eq!(o.steps(), steps_of(o.buffering));
     }
 }

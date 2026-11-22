@@ -102,6 +102,10 @@ pub struct Inserted {
     pub unscanned: Vec<UnscannedOut>,
     /// The ports added to the top module.
     pub ports_created: Vec<String>,
+    /// The scan enable port of the record: created, or an existing port of the top module.
+    pub scan_enable: String,
+    /// The test mode port of the record; none when nothing reads one.
+    pub test_mode: Option<String>,
     /// Clock gates whose tied test pin was wired to the test signal.
     pub gates_rewired: u64,
     /// Clock gates whose test enable was kept as it was.
@@ -350,7 +354,16 @@ knobs = { "dft.chains" = 1 }
                 first: first.clone(),
             })
             .collect();
+        let (scan_enable, test_mode) = match ScanRecord::of(&after.design) {
+            Some(r) => (
+                name(&after.design, r.ports.scan_enable),
+                r.ports.test_mode.map(|p| name(&after.design, p)),
+            ),
+            None => (String::new(), None),
+        };
         Ok(Inserted {
+            scan_enable,
+            test_mode,
             scanned: report.chains.iter().map(|c| c.length as u64).sum(),
             chains: report
                 .chains

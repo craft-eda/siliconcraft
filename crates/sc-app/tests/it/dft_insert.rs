@@ -46,6 +46,9 @@ fn map_check_insert_check_is_clean() {
     assert_eq!(out["chains"][0]["name"], "chain0");
     assert_eq!(out["chains"][0]["length"], 1);
     assert_eq!(out["chains"][0]["scan_in"], "scan_in_0");
+    // The ports of the record, which the corpus flow reads for its constants.
+    assert_eq!(out["scan_enable"], "scan_en");
+    assert!(out["test_mode"].is_null(), "{out}");
     assert_eq!(
         out["ports_created"],
         json!(["scan_en", "scan_in_0", "scan_out_0"])
@@ -90,6 +93,7 @@ fn named_ports_are_used_and_a_second_run_is_an_error() {
     )
     .unwrap();
     assert_eq!(out["ports_created"], json!(["se", "si", "so"]));
+    assert_eq!(out["scan_enable"], "se");
     let e = run(&mut c, "dft.insert", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "DFT0031");
     // The check takes the same names before the insertion: here the record holds them.

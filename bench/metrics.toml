@@ -14195,3 +14195,764 @@ ignore = true
 [[metric]]
 key = "*.work_decades"
 ignore = true
+
+[[metric]]
+key = "dft_report.chains"
+stage = "synth"
+label = "dft_report: chains"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_report.scan_flops"
+stage = "synth"
+label = "dft_report: scan flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_report.chain_len_max"
+stage = "synth"
+label = "dft_report: longest chain"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "dft_report.scan_wl_um"
+stage = "synth"
+label = "dft_report: scan wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "dft_report.unscanned_classes.*"
+stage = "synth"
+label = "dft_report: unscanned flops by class"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "scan_report.chains"
+stage = "routing"
+label = "scan_report: chains"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "scan_report.scan_flops"
+stage = "routing"
+label = "scan_report: scan flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "scan_report.chain_len_max"
+stage = "routing"
+label = "scan_report: longest chain"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "scan_report.scan_wl_um"
+stage = "routing"
+label = "scan_report: scan wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "scan_report.unscanned_classes.*"
+stage = "routing"
+label = "scan_report: unscanned flops by class"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_insert.scanned"
+stage = "synth"
+label = "dft_insert: scan flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_insert.added_cells"
+stage = "synth"
+label = "dft_insert: added cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_insert.mux_cells"
+stage = "synth"
+label = "dft_insert: chain cells through a multiplexer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_reorder.chains"
+stage = "placement"
+label = "dft_reorder: chains"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "dft_reorder.chain_len_max"
+stage = "placement"
+label = "dft_reorder: longest chain"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "dft_reorder.scan_wl_before_um"
+stage = "placement"
+label = "dft_reorder: scan wirelength before"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "dft_reorder.scan_wl_after_um"
+stage = "placement"
+label = "dft_reorder: scan wirelength after"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "dft_check.chain_cells"
+ignore = true
+
+[[metric]]
+key = "dft_check.chains"
+ignore = true
+
+[[metric]]
+key = "dft_check.flops"
+ignore = true
+
+[[metric]]
+key = "dft_check.gates.logic"
+ignore = true
+
+[[metric]]
+key = "dft_check.gates.no_test_pin"
+ignore = true
+
+[[metric]]
+key = "dft_check.gates.open"
+ignore = true
+
+[[metric]]
+key = "dft_check.gates.tied_off"
+ignore = true
+
+[[metric]]
+key = "dft_check.gates.total"
+ignore = true
+
+[[metric]]
+key = "dft_check.links"
+ignore = true
+
+[[metric]]
+key = "dft_check.links_proved"
+ignore = true
+
+[[metric]]
+key = "dft_check.links_undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check.scannable"
+ignore = true
+
+[[metric]]
+key = "dft_check.undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check.unscanned"
+ignore = true
+
+[[metric]]
+key = "dft_check.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.chain_cells"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.chains"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.flops"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.gates.logic"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.gates.no_test_pin"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.gates.open"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.gates.tied_off"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.gates.total"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.links"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.links_proved"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.links_undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.scannable"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.unscanned"
+ignore = true
+
+[[metric]]
+key = "dft_check_after.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.chain_cells"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.chains"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.flops"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.gates.logic"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.gates.no_test_pin"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.gates.open"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.gates.tied_off"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.gates.total"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.links"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.links_proved"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.links_undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.scannable"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.unscanned"
+ignore = true
+
+[[metric]]
+key = "dft_check_placed.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "dft_insert.chains"
+ignore = true
+
+[[metric]]
+key = "dft_insert.chains.*.inverting"
+ignore = true
+
+[[metric]]
+key = "dft_insert.chains.*.length"
+ignore = true
+
+[[metric]]
+key = "dft_insert.chains.*.segments"
+ignore = true
+
+[[metric]]
+key = "dft_insert.gates_kept"
+ignore = true
+
+[[metric]]
+key = "dft_insert.gates_rewired"
+ignore = true
+
+[[metric]]
+key = "dft_insert.held_ports"
+ignore = true
+
+[[metric]]
+key = "dft_insert.ports_created"
+ignore = true
+
+[[metric]]
+key = "dft_insert.reset_fixes"
+ignore = true
+
+[[metric]]
+key = "dft_insert.reset_gates"
+ignore = true
+
+[[metric]]
+key = "dft_insert.unscanned"
+ignore = true
+
+[[metric]]
+key = "dft_insert.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.buffers_removed"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.cells_moved"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chain_cells"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chain_list"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chain_list.*.length"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chain_list.*.moved_in"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chain_list.*.scan_wl_after_um"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chain_list.*.scan_wl_before_um"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.chains_kept"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.groups"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.groups_rebalanced"
+ignore = true
+
+[[metric]]
+key = "dft_reorder.links_rewired"
+ignore = true
+
+[[metric]]
+key = "dft_report.chain_len_min"
+ignore = true
+
+[[metric]]
+key = "dft_report.chain_list"
+ignore = true
+
+[[metric]]
+key = "dft_report.chain_list.*.fixed"
+ignore = true
+
+[[metric]]
+key = "dft_report.chain_list.*.inversions"
+ignore = true
+
+[[metric]]
+key = "dft_report.chain_list.*.length"
+ignore = true
+
+[[metric]]
+key = "dft_report.chain_list.*.scan_wl_um"
+ignore = true
+
+[[metric]]
+key = "dft_report.inversions"
+ignore = true
+
+[[metric]]
+key = "dft_report.scan_wl_left_out_cells"
+ignore = true
+
+[[metric]]
+key = "dft_report.unscanned"
+ignore = true
+
+[[metric]]
+key = "dft_report.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "dft_stil.bytes"
+ignore = true
+
+[[metric]]
+key = "dft_stil.cells"
+ignore = true
+
+[[metric]]
+key = "dft_stil.chains"
+ignore = true
+
+[[metric]]
+key = "dft_stil.clocks"
+ignore = true
+
+[[metric]]
+key = "dft_stil.period_ps"
+ignore = true
+
+[[metric]]
+key = "dft_stil.signals"
+ignore = true
+
+[[metric]]
+key = "scan_report.chain_len_min"
+ignore = true
+
+[[metric]]
+key = "scan_report.chain_list"
+ignore = true
+
+[[metric]]
+key = "scan_report.chain_list.*.fixed"
+ignore = true
+
+[[metric]]
+key = "scan_report.chain_list.*.inversions"
+ignore = true
+
+[[metric]]
+key = "scan_report.chain_list.*.length"
+ignore = true
+
+[[metric]]
+key = "scan_report.chain_list.*.scan_wl_um"
+ignore = true
+
+[[metric]]
+key = "scan_report.inversions"
+ignore = true
+
+[[metric]]
+key = "scan_report.scan_wl_left_out_cells"
+ignore = true
+
+[[metric]]
+key = "scan_report.unscanned"
+ignore = true
+
+[[metric]]
+key = "scan_report.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "scan_stil.bytes"
+ignore = true
+
+[[metric]]
+key = "scan_stil.cells"
+ignore = true
+
+[[metric]]
+key = "scan_stil.chains"
+ignore = true
+
+[[metric]]
+key = "scan_stil.clocks"
+ignore = true
+
+[[metric]]
+key = "scan_stil.period_ps"
+ignore = true
+
+[[metric]]
+key = "scan_stil.signals"
+ignore = true
+
+[[metric]]
+key = "shift_scenarios.scenarios"
+ignore = true
+
+[[metric]]
+key = "shift_scenarios.scenarios.*.checks"
+ignore = true
+
+[[metric]]
+key = "shift_sdc.by_command.*"
+ignore = true
+
+[[metric]]
+key = "shift_sdc.commands"
+ignore = true
+
+[[metric]]
+key = "shift_sdc.ignored"
+ignore = true
+
+[[metric]]
+key = "shift_sdc.warned"
+ignore = true
+
+[[metric]]
+key = "timing_shift.checks"
+ignore = true
+
+[[metric]]
+key = "timing_shift.checks.*.histogram.counts"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.hold.failing"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.hold.tns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.hold.wns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.period"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.setup.failing"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.setup.tns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.clocks.*.setup.wns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.endpoints"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios.*.hold.failing"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios.*.hold.tns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios.*.hold.wns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios.*.setup.failing"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios.*.setup.tns"
+ignore = true
+
+[[metric]]
+key = "timing_shift.scenarios.*.setup.wns"
+ignore = true
+[[metric]]
+key = "dft_check_netlist.chain_cells"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.chains"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.flops"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.gates.logic"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.gates.no_test_pin"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.gates.open"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.gates.tied_off"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.gates.total"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.links"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.links_proved"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.links_undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.scannable"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.undecided"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.unscanned"
+ignore = true
+
+[[metric]]
+key = "dft_check_netlist.unscanned.*.first"
+ignore = true
+
+[[metric]]
+key = "scan_check.chain_cells"
+ignore = true
+
+[[metric]]
+key = "scan_check.chains"
+ignore = true
+
+[[metric]]
+key = "scan_check.flops"
+ignore = true
+
+[[metric]]
+key = "scan_check.gates.logic"
+ignore = true
+
+[[metric]]
+key = "scan_check.gates.no_test_pin"
+ignore = true
+
+[[metric]]
+key = "scan_check.gates.open"
+ignore = true
+
+[[metric]]
+key = "scan_check.gates.tied_off"
+ignore = true
+
+[[metric]]
+key = "scan_check.gates.total"
+ignore = true
+
+[[metric]]
+key = "scan_check.links"
+ignore = true
+
+[[metric]]
+key = "scan_check.links_proved"
+ignore = true
+
+[[metric]]
+key = "scan_check.links_undecided"
+ignore = true
+
+[[metric]]
+key = "scan_check.scannable"
+ignore = true
+
+[[metric]]
+key = "scan_check.undecided"
+ignore = true
+
+[[metric]]
+key = "scan_check.unscanned"
+ignore = true
+
+[[metric]]
+key = "scan_check.unscanned.*.first"
+ignore = true

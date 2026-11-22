@@ -167,8 +167,8 @@ pub(crate) const KEPT_FRONT_DEF: &str = "front.def";
 /// The synthesis steps, as `bench corpus synth` runs them in the buffering mode of `order`
 /// (full for `synthesis`, logical for `placed`): taken from `synth.rs` (`back_steps_of`), so the
 /// two flows cannot differ.
-fn synth_steps(order: BufferOrder) -> Vec<(&'static str, &'static str)> {
-    super::synth::back_steps_of(order.buffering())
+fn synth_steps(order: BufferOrder, scan: bool) -> Vec<(&'static str, &'static str)> {
+    super::synth::back_steps_scan(order.buffering(), scan)
 }
 
 /// The steps between the pins and the second global placement of the order `placed`: the
@@ -290,13 +290,14 @@ const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 18] = [
+const TIMED_STEPS: [&str; 19] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
     "timing_hold",
     "io_latency",
     "timing_route",
+    "timing_shift",
     "power",
     "repair",
     "repair_legal",
@@ -675,6 +676,7 @@ fn place_steps(
     grid: bool,
     timing: &[&str],
     order: BufferOrder,
+    scan: bool,
 ) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
     if order == BufferOrder::Placed
@@ -759,7 +761,14 @@ fn place_steps(
     } else {
         v.extend(FILL_STEPS);
     }
+    if scan {
+        v.extend(super::scan::handoff());
+    }
     v.push(POWER_STEP);
+    if scan {
+        super::scan::in_place(&mut v);
+        v.extend(super::scan::SHIFT);
+    }
     v
 }
 
@@ -790,7 +799,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 || step == POWER_STEP.0 {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
-        || named(&synth_steps(BufferOrder::Synthesis))
+        || named(&synth_steps(BufferOrder::Synthesis, false))
         || step == super::synth::TREES_LOGICAL
         || timing::SYNTH_TIMING_STEPS.contains(&step)
         // The step of the files from before the flow steps had their own names.
@@ -822,7 +831,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     {
         Some("placement")
     } else {
-        None
+        super::scan::stage_of(step)
     }
 }
 
@@ -853,6 +862,7 @@ pub(crate) fn steps_with(
         grid,
         &TIMING_STEPS,
         BufferOrder::Synthesis,
+        false,
     )
 }
 
@@ -868,13 +878,14 @@ pub(crate) fn steps_timed(
     grid: bool,
     timing: &[&str],
     order: BufferOrder,
+    scan: bool,
 ) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
-        .chain(synth_steps(order).into_iter().map(|(p, _)| p))
+        .chain(synth_steps(order, scan).into_iter().map(|(p, _)| p))
         .chain(
-            place_steps(cts, route, macros, grid, timing, order)
+            place_steps(cts, route, macros, grid, timing, order, scan)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -888,8 +899,9 @@ fn front_place_steps(
     grid: bool,
     timing: &[&str],
     order: BufferOrder,
+    scan: bool,
 ) -> Vec<(&'static str, &'static str)> {
-    let mut v = place_steps(false, false, macros, grid, timing, order);
+    let mut v = place_steps(false, false, macros, grid, timing, order, scan);
     let end = v
         .iter()
         .position(|(p, _)| *p == FRONT_AFTER)
@@ -906,13 +918,14 @@ pub(crate) fn front_steps(
     grid: bool,
     timing: &[&str],
     order: BufferOrder,
+    scan: bool,
 ) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
-        .chain(synth_steps(order).into_iter().map(|(p, _)| p))
+        .chain(synth_steps(order, scan).into_iter().map(|(p, _)| p))
         .chain(
-            front_place_steps(macros, grid, timing, order)
+            front_place_steps(macros, grid, timing, order, scan)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -926,7 +939,11 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
         return FRONT_STEPS
             .iter()
             .copied()
-            .chain(synth_steps(env.o.buffer_order).into_iter().map(|(p, _)| p))
+            .chain(
+                synth_steps(env.o.buffer_order, false)
+                    .into_iter()
+                    .map(|(p, _)| p),
+            )
             .chain(
                 chip::steps(macros != MacroFlow::None)
                     .into_iter()
@@ -934,12 +951,14 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
             )
             .collect();
     }
+    let scan = super::scan::on(&env.o.extra_sets);
     if env.o.front.measures() {
         return front_steps(
             macros,
             env.pdn.is_some(),
             &env.o.timing(),
             env.o.buffer_order,
+            scan,
         );
     }
     let mut all = steps_timed(
@@ -949,6 +968,7 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
         env.pdn.is_some(),
         &env.o.timing(),
         env.o.buffer_order,
+        scan,
     );
     if env.o.rtl_trace.is_some() {
         all.extend(RTL_STEPS.iter().map(|s| s.0));
@@ -968,8 +988,10 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         // The step that times an rtl-bench variant with constraints (`bench corpus synth`).
         (super::synth::TIMING_STEP, "timing.summary"),
     ];
-    v.extend(synth_steps(BufferOrder::Synthesis));
-    v.extend(synth_steps(BufferOrder::Placed));
+    v.extend(synth_steps(BufferOrder::Synthesis, false));
+    v.extend(synth_steps(BufferOrder::Placed, false));
+    // The steps of the scan variant, and the scan flow's own list.
+    v.extend(super::scan::all_steps());
     for macros in [
         MacroFlow::None,
         MacroFlow::Mixed,
@@ -978,7 +1000,15 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
     ] {
         for (cts, route, grid) in [(true, true, true), (false, false, false)] {
             for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
-                v.extend(place_steps(cts, route, macros, grid, &TIMING_STEPS, order));
+                v.extend(place_steps(
+                    cts,
+                    route,
+                    macros,
+                    grid,
+                    &TIMING_STEPS,
+                    order,
+                    false,
+                ));
             }
         }
     }
@@ -1014,9 +1044,19 @@ pub(crate) const KEPT_FLOORPLAN: &str = "floorplan.json";
 /// The stream the flow wrote (`io.write_gds`, the last step of a routed flow), kept beside the
 /// routed DEF so that `bench upload` carries it.
 pub(crate) const KEPT_GDS: &str = "design.gds.gz";
+/// The test protocol of the netlist hand-off of the scan variant (`dft_stil`), kept beside the
+/// netlist.
+pub(crate) const KEPT_NETLIST_STIL: &str = "netlist.stil";
+/// The test protocol at the end of the scan variant (`scan_stil`).
+pub(crate) const KEPT_SCAN_STIL: &str = "scan.stil";
+/// The DEF with its scan chains at the end of the scan variant (`scan_def`).
+pub(crate) const KEPT_SCAN_DEF: &str = "scan.def";
 /// The files of `<kept run>/out/` copied to the variant folder before `clean_kept` deletes `out/`.
-pub(crate) const KEPT_OUTPUTS: [&str; 8] = [
+pub(crate) const KEPT_OUTPUTS: [&str; 11] = [
     KEPT_NETLIST,
+    KEPT_NETLIST_STIL,
+    KEPT_SCAN_STIL,
+    KEPT_SCAN_DEF,
     KEPT_TREES_NETLIST,
     KEPT_DEF,
     KEPT_FRONT_DEF,
@@ -1906,6 +1946,13 @@ pub(crate) struct FloorplanRecord {
     /// replay steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rtl_trace: Vec<crate::timing::RtlTrace>,
+    /// The scan variant (`--set dft.scan=true`): its steps are in the flow; false is left out of
+    /// the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scan: bool,
+    /// The scan enable port that the table of the variant names (`bench/corpus/pulp-scan.toml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_enable: Option<String>,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -1967,6 +2014,8 @@ impl FloorplanRecord {
             front: false,
             buffer_order: BufferOrder::Synthesis,
             rtl_trace: Vec::new(),
+            scan: super::scan::on(extra_sets),
+            scan_enable: None,
         }
     }
 }
@@ -2020,18 +2069,26 @@ fn back_steps_with(
     timing: &[&str],
 ) -> Result<String> {
     let mut text = String::new();
-    for (path, command) in synth_steps(fp.buffer_order) {
-        let params = if path == "sweep_flat" {
-            serde_json::json!({"flat_only": true})
-        } else if command == "io.write_verilog" {
-            serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
-        } else if command == "io.read_sdc" {
-            cons.params()
-        } else if command == "opt.logical_trees" {
-            serde_json::json!({"select": "stage"})
-        } else {
-            serde_json::json!({})
-        };
+    let shift_file = cons
+        .files
+        .first()
+        .map(|f| f.with_file_name(super::scan::SHIFT_SDC_FILE))
+        .unwrap_or_default();
+    for (path, command) in synth_steps(fp.buffer_order, fp.scan) {
+        let params =
+            if let Some(p) = super::scan::params(path, &shift_file, fp.scan_enable.as_deref()) {
+                p
+            } else if path == "sweep_flat" {
+                serde_json::json!({"flat_only": true})
+            } else if command == "io.write_verilog" {
+                serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+            } else if command == "io.read_sdc" {
+                cons.params()
+            } else if command == "opt.logical_trees" {
+                serde_json::json!({"select": "stage"})
+            } else {
+                serde_json::json!({})
+            };
         text += &crate::corpus::step_text(path, command, &params)?;
         if command == "timing.drc" || command == "opt.logical_trees" {
             text += DRC_NO_WIRE_KNOBS;
@@ -2041,7 +2098,13 @@ fn back_steps_with(
     let steps_of_flow = if fp.chip.is_some() {
         chip::steps(fp.macros.is_some())
     } else if fp.front {
-        front_place_steps(fp.macro_flow(), fp.pdn.is_some(), timing, fp.buffer_order)
+        front_place_steps(
+            fp.macro_flow(),
+            fp.pdn.is_some(),
+            timing,
+            fp.buffer_order,
+            fp.scan,
+        )
     } else {
         place_steps(
             cts.is_some(),
@@ -2050,6 +2113,7 @@ fn back_steps_with(
             fp.pdn.is_some(),
             timing,
             fp.buffer_order,
+            fp.scan,
         )
     };
     let mut steps_of_flow = steps_of_flow;
@@ -2066,7 +2130,9 @@ fn back_steps_with(
             continue;
         }
         let chip_params = chip::params(fp, tap, path, command)?;
+        let scan_params = super::scan::params(path, &shift_file, fp.scan_enable.as_deref());
         let params = match command {
+            _ if scan_params.is_some() => scan_params.unwrap_or_default(),
             _ if chip_params.is_some() => chip_params.unwrap_or_default(),
             "io.write_gds" => tap.gds_params().unwrap_or_default(),
             "finish.fillers" => tap.fill_params(),
@@ -2224,7 +2290,7 @@ fn back_steps_with(
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 // With a clock tree only: without one the clocks are ideal.
-                "timing_route" | "power" if cts.is_some() => {
+                "timing_route" | "power" | "timing_shift" if cts.is_some() => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 p if is_rtl_power(p) && cts.is_some() => {
@@ -2577,6 +2643,9 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     fp.pdn = env.pdn.cloned();
     fp.front = env.o.front.measures();
     fp.buffer_order = env.o.buffer_order;
+    if fp.scan {
+        fp.scan_enable = super::scan::enable_of(env.root, &v.id)?;
+    }
     fp.rtl_trace = env.o.rtl_trace.clone().unwrap_or_default();
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;
@@ -2615,10 +2684,13 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         env.timer_knobs,
         &env.o.timing(),
     )?;
+    let (dont_use, lifted) = super::scan::dont_use(env.dont_use, fp.scan);
+    let back = super::scan::note(fp.scan, lifted) + &back;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
-    let sets = set_args(v, env.dont_use, env.buffering_kit, env.equiv)?;
+    let mut sets = set_args(v, &dont_use, env.buffering_kit, env.equiv)?;
+    sets.extend(super::scan::flow_sets(fp.scan));
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     let macros = fp.macro_flow();
     Ok(Prepared {
@@ -2801,6 +2873,18 @@ fn run_thread(
             failure = Some(fail);
             break;
         };
+        if *step == super::scan::SHIFT_SDC
+            && let Err(e) = super::scan::write_shift_sdc(
+                &p.work.join(super::scan::SHIFT_SDC_FILE),
+                &outputs,
+                &env.o.extra_sets,
+            )
+        {
+            let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
+            rows.push(row);
+            failure = Some(fail);
+            break;
+        }
         let load = load_average();
         let mut argv = step_argv(env.sc, &p.flow, &all, i, &sets);
         argv.push("--print-output".into());
@@ -3460,6 +3544,9 @@ fn select_pnr<'a>(
     reason = "the sweep set-up and the result file in one place, as `synth.rs`'s `run`"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
+    if o.corpus != Corpus::Pulp && super::scan::on(&o.extra_sets) {
+        bail!("--set dft.scan=true is for the PULP corpus only");
+    }
     if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
         bail!("--set run.threads is refused: the thread count is the option --threads");
     }
@@ -4838,6 +4925,7 @@ mod tests {
                 false,
                 &[pick],
                 BufferOrder::Synthesis,
+                false,
             );
             for other in TIMING_STEPS {
                 assert_eq!(v.contains(&other), other == pick, "{pick}: {v:?}");
@@ -4850,6 +4938,7 @@ mod tests {
             false,
             &[],
             BufferOrder::Synthesis,
+            false,
         );
         // The timing of the routed design is a step of the routing, not a repair of the timing
         // steps.
@@ -4869,6 +4958,7 @@ mod tests {
             false,
             &TIMING_STEPS,
             BufferOrder::Synthesis,
+            false,
         );
         assert!(no_cts.contains(&"timing_gp") && no_cts.contains(&"timing_legal"));
         assert!(!no_cts.contains(&"timing_cts"), "{no_cts:?}");
@@ -6229,7 +6319,13 @@ mod tests {
 
     #[test]
     fn the_front_flow_ends_with_the_measuring_point_def_and_a_global_route() {
-        let steps = front_steps(MacroFlow::None, true, &TIMING_STEPS, BufferOrder::Synthesis);
+        let steps = front_steps(
+            MacroFlow::None,
+            true,
+            &TIMING_STEPS,
+            BufferOrder::Synthesis,
+            false,
+        );
         let n = steps.len();
         assert_eq!(
             steps[n - 5..],
@@ -6903,7 +6999,7 @@ mod tests {
     fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
         assert_eq!(stage_of("remap"), stage_of("uniquify"));
         assert_eq!(stage_of("remap"), Some("synth"));
-        let steps = synth_steps(BufferOrder::Synthesis);
+        let steps = synth_steps(BufferOrder::Synthesis, false);
         let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
@@ -6928,7 +7024,7 @@ mod tests {
         use crate::pulp::synth::{Buffering, back_steps_of};
         // The flow of today is the full mode, step for step.
         assert_eq!(
-            synth_steps(BufferOrder::Synthesis),
+            synth_steps(BufferOrder::Synthesis, false),
             back_steps_of(Buffering::Full)
         );
         // The text of the flow says the same as synth's own text for those steps.
@@ -6967,7 +7063,7 @@ mod tests {
             ("check", "synth.check"),
             ("verilog", "io.write_verilog"),
         ];
-        assert_eq!(synth_steps(BufferOrder::Synthesis), pinned);
+        assert_eq!(synth_steps(BufferOrder::Synthesis, false), pinned);
         // And their text, built here by hand: the step text of each, the knobs of the rule
         // checks, a blank line.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
@@ -7003,8 +7099,16 @@ mod tests {
     fn rebuffer_puts_the_steps_at_the_reference_slots() {
         for macros in [MacroFlow::None, MacroFlow::Mixed] {
             for v in [
-                steps_timed(true, true, macros, true, &TIMING_STEPS, BufferOrder::Placed),
-                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed),
+                steps_timed(
+                    true,
+                    true,
+                    macros,
+                    true,
+                    &TIMING_STEPS,
+                    BufferOrder::Placed,
+                    false,
+                ),
+                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed, false),
             ] {
                 let at = |n: &str| v.iter().position(|p| *p == n).unwrap_or(usize::MAX);
                 assert_eq!(at("rebuffer_coarse"), at("trees_verilog") + 1, "{macros:?}");
@@ -7021,6 +7125,7 @@ mod tests {
             false,
             &[],
             BufferOrder::Placed,
+            false,
         );
         let at = |n: &str| v.iter().position(|p| *p == n).unwrap();
         assert_eq!(at("rebuffer_final"), at("repair") + 1);
@@ -7101,7 +7206,15 @@ mod tests {
             MacroFlow::Auto,
         ] {
             for v in [
-                steps_timed(true, true, macros, true, &TIMING_STEPS, BufferOrder::Placed),
+                steps_timed(
+                    true,
+                    true,
+                    macros,
+                    true,
+                    &TIMING_STEPS,
+                    BufferOrder::Placed,
+                    false,
+                ),
                 steps_timed(
                     false,
                     false,
@@ -7109,8 +7222,9 @@ mod tests {
                     false,
                     &TIMING_STEPS,
                     BufferOrder::Placed,
+                    false,
                 ),
-                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed),
+                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed, false),
             ] {
                 let at = |n: &str| v.iter().position(|s| *s == n).unwrap_or(usize::MAX);
                 let pins = at("pins");
@@ -7130,8 +7244,9 @@ mod tests {
                     true,
                     &TIMING_STEPS,
                     BufferOrder::Synthesis,
+                    false,
                 ),
-                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Synthesis),
+                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Synthesis, false),
             ] {
                 for n in NEW {
                     assert!(!v.contains(&n), "{macros:?} {n}");
@@ -7144,14 +7259,14 @@ mod tests {
     fn the_placed_order_synthesis_is_the_logical_mode() {
         use crate::pulp::synth::{Buffering, TREES_LOGICAL, back_steps_of};
         assert_eq!(
-            synth_steps(BufferOrder::Placed),
+            synth_steps(BufferOrder::Placed, false),
             back_steps_of(Buffering::Logical)
         );
         assert_eq!(
-            synth_steps(BufferOrder::Synthesis),
+            synth_steps(BufferOrder::Synthesis, false),
             back_steps_of(Buffering::Full)
         );
-        let names: Vec<&str> = synth_steps(BufferOrder::Placed)
+        let names: Vec<&str> = synth_steps(BufferOrder::Placed, false)
             .into_iter()
             .map(|(p, _)| p)
             .collect();
@@ -7644,5 +7759,148 @@ mod tests {
         assert!(!plain.contains("buffer_order"), "{plain}");
         let back: FloorplanRecord = serde_json::from_str(&plain).unwrap();
         assert_eq!(back.buffer_order, BufferOrder::Synthesis);
+    }
+
+    /// The lists of the steps of every flow shape, one line each, in the form of
+    /// `scan-base-steps.txt`.
+    fn step_lists(sets: &[String]) -> String {
+        use crate::pulp::synth::{Buffering, steps_scan};
+        let scan = crate::pulp::scan::on(sets);
+        let mut out = String::new();
+        for (n, m) in [
+            ("off", Buffering::Off),
+            ("full", Buffering::Full),
+            ("logical", Buffering::Logical),
+        ] {
+            let _ = writeln!(out, "SYNTH {n}: {}", steps_scan(m, scan).join(" "));
+        }
+        for macros in [
+            MacroFlow::None,
+            MacroFlow::Mixed,
+            MacroFlow::Manual,
+            MacroFlow::Auto,
+        ] {
+            for (cts, route, grid) in [(true, true, true), (false, false, false)] {
+                for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
+                    let v = steps_timed(cts, route, macros, grid, &TIMING_STEPS, order, scan);
+                    let _ = writeln!(out, "PNR {macros:?} {cts} {order:?}: {}", v.join(" "));
+                }
+            }
+            for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
+                let v = front_steps(macros, true, &TIMING_STEPS, order, scan);
+                let _ = writeln!(out, "FRONT {macros:?} {order:?}: {}", v.join(" "));
+            }
+        }
+        out
+    }
+
+    /// Without `dft.scan` (absent, or false) every step list is the one of the commit before the
+    /// scan variant (`scan-base-steps.txt`, captured from it), not the output of this code.
+    #[test]
+    fn scan_off_step_list_is_unchanged() {
+        let base = include_str!("scan-base-steps.txt");
+        assert_eq!(step_lists(&[]), base);
+        assert_eq!(step_lists(&["dft.scan=false".to_owned()]), base);
+        assert_eq!(
+            step_lists(&["dft.scan=true".to_owned(), "dft.scan=false".to_owned()]),
+            base
+        );
+        // The text of the flow has none of the steps either, and the record file does not name
+        // the knob.
+        let text = back_steps_with(
+            &crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc")),
+            &test_fp(),
+            &tap(),
+            Some(&cts_data()),
+            None,
+            "",
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        for (p, _) in crate::pulp::scan::all_steps() {
+            assert!(!text.contains(&format!("path = \"{p}\"")), "{p}");
+        }
+        assert!(!serde_json::to_string(&test_fp()).unwrap().contains("scan"));
+    }
+
+    #[test]
+    fn scan_on_inserts_the_dft_steps_in_order() {
+        let on = ["dft.scan=true".to_owned()];
+        let at = |v: &[&str], n: &str| {
+            v.iter()
+                .position(|s| *s == n)
+                .unwrap_or_else(|| panic!("no {n} in {v:?}"))
+        };
+        let v = steps_timed(
+            true,
+            true,
+            MacroFlow::None,
+            true,
+            &TIMING_STEPS,
+            BufferOrder::Synthesis,
+            crate::pulp::scan::on(&on),
+        );
+        // The insertion follows the uniquification, the hand-off the netlist.
+        let u = at(&v, "uniquify");
+        for (k, n) in ["dft_check", "dft_insert", "dft_check_after"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(at(&v, n), u + 1 + k, "{n}");
+        }
+        assert_eq!(at(&v, "remap"), u + 4);
+        let w = at(&v, "verilog");
+        assert_eq!(at(&v, "dft_check_netlist"), w + 1);
+        assert_eq!(at(&v, "dft_stil"), w + 2);
+        assert_eq!(at(&v, "dft_report"), w + 3);
+        assert_eq!(at(&v, "flatten"), w + 4);
+        // The reorder and its check follow the second pins, the repair follows them.
+        let p = at(&v, "pins_again");
+        assert_eq!(at(&v, "dft_reorder"), p + 1);
+        assert_eq!(at(&v, "dft_check_placed"), p + 2);
+        assert_eq!(at(&v, "repair"), p + 3);
+        // The hand-off of the tester comes before the power report, the shift report ends the flow.
+        let power = at(&v, "power");
+        assert_eq!(
+            v[power - 4..power].to_vec(),
+            ["scan_check", "scan_def", "scan_stil", "scan_report"]
+        );
+        assert_eq!(
+            v[power + 1..].to_vec(),
+            ["shift_sdc", "shift_scenarios", "timing_shift"]
+        );
+        // The synthesis flow without a uniquification inserts after the map.
+        let off = crate::pulp::synth::steps_scan(crate::pulp::synth::Buffering::Off, true);
+        assert_eq!(at(&off, "dft_check"), at(&off, "map") + 1);
+        // Every step of the text has its command, and the steps that name a file or a mode
+        // have their parameters.
+        let mut fp = test_fp();
+        fp.scan = true;
+        let text = back_steps_with(
+            &crate::pulp::synth::Constraints::one(Path::new("/w/flow.sdc")),
+            &fp,
+            &tap(),
+            Some(&cts_data()),
+            None,
+            "",
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        for (p, c) in crate::pulp::scan::all_steps() {
+            assert!(
+                text.contains(&format!("path = \"{p}\"\ncommand = \"{c}\"")),
+                "{p}"
+            );
+        }
+        assert!(text.contains("out/scan.def"), "{text}");
+        assert!(text.contains("files = [\"/w/shift.sdc\"]"), "{text}");
+        assert!(text.contains("mode = \"shift\""), "{text}");
+        assert!(text.contains("scenario = \"shift\""), "{text}");
+        // The record file names the variant.
+        assert!(
+            serde_json::to_string(&fp)
+                .unwrap()
+                .contains("\"scan\":true")
+        );
     }
 }
