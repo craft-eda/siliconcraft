@@ -1168,4 +1168,23 @@ mod prove {
         assert_eq!(g.trees, sc_synth::TreeCounts::default());
         assert_eq!(g.bit.node_count(), chained_nodes(&ir));
     }
+
+    /// A root that is chained already and comes back unproved is an internal fault of the check,
+    /// `SYN0133`, not a loop. A new root is taken with its note. Mutation: the length test of
+    /// `chain_unproved` removed fails the first assertion.
+    #[test]
+    fn a_chained_root_that_comes_back_is_syn0133() {
+        use sc_synth::lower::prove::chain_unproved;
+        let (ir, ..) = build_ir(&[8, 8, 8], &abc);
+        let l = logged(&ir);
+        let root = l.tree_log[0].root;
+        let note = |m: &str| Diagnostic::new(sc_synth::codes::SYN0132, m.to_owned());
+        let mut chain = std::collections::BTreeSet::new();
+        let mut notes = Vec::new();
+        chain_unproved(&mut chain, vec![(root, note("a"))], &mut notes).unwrap();
+        assert_eq!((chain.len(), notes.len()), (1, 1));
+        let e = chain_unproved(&mut chain, vec![(root, note("b"))], &mut notes).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN0133");
+        assert!(e.message.contains("counter tree again"), "{}", e.message);
+    }
 }

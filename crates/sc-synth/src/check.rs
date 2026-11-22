@@ -20,10 +20,9 @@ use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
 
-use crate::codes::SYN0131;
 use crate::codes::SYN1117;
 use crate::hold::{HoldCheck, HoldInputs};
-use crate::lower::prove::prove_lowered;
+use crate::lower::prove::{chain_unproved, prove_lowered};
 use crate::lower::{LowerOpts, Lowered, lower};
 use crate::map::import::{Pass, compare_netlist};
 use crate::map::units::UNIT_COST;
@@ -391,19 +390,7 @@ fn lower_proved(
             };
             return Ok((lowered, counts, notes));
         }
-        let before = opts.chain_roots.len();
-        for (root, note) in done.unproved {
-            opts.chain_roots.insert(root);
-            notes.push(note);
-        }
-        if opts.chain_roots.len() == before {
-            // A root that is chained cannot come back as a tree: the lowering is wrong, and the
-            // loop would not end.
-            return Err(vec![Diagnostic::new(
-                SYN0131,
-                "a sum that is lowered as chained adders is a counter tree again",
-            )]);
-        }
+        chain_unproved(&mut opts.chain_roots, done.unproved, &mut notes).map_err(|d| vec![d])?;
     }
 }
 

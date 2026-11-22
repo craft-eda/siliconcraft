@@ -80,6 +80,8 @@ pub const SYN0131: Code = Code::error("SYN0131");
 /// A counter tree of the golden side of `synth.check` is not proved and is lowered as chained
 /// adders.
 pub const SYN0132: Code = Code::note("SYN0132");
+/// The golden side of `synth.check` lowered a chained sum as a counter tree again.
+pub const SYN0133: Code = Code::error("SYN0133");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -664,6 +666,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0132,
         summary: "a counter tree of the golden side is not proved and is chained adders",
         explanation: "The proof of a counter tree of the golden side of `synth.check` (see `SYN0131`) did not finish or does not apply to this tree: the sum is wider than 127 bits, the final adder is not decided within the conflicts of `sat.inproc_conflicts`, doubled while the calls fit in `check.escalation_conflicts`, or the Word IR ops or the counter tree have a shape that the proof does not read. The golden side lowers this sum as chained adders instead, so a fault of the tree of the netlist is a difference that the comparison finds, as before; nothing is accepted without proof. Trees with a product are not covered by the proof and give no note. The message names the Word IR op of the sum, its width, its module and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0133,
+        summary: "a chained sum came back as a counter tree on the golden side",
+        explanation: "When the proof of a counter tree of the golden side of `synth.check` does not finish (`SYN0132`), the root of the sum is lowered as chained adders and the golden side is lowered again. A root that was set to chained adders was proved again as a counter tree, or no root was new, so another lowering would give the same circuit and the loop would not end. This is a fault of the lowering, not of the design or the netlist; the check stops. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0540,

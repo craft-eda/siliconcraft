@@ -39,7 +39,7 @@
     reason = "a b c adder inputs, s sum, p parity, n node, k coefficient, w width"
 )]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeKind};
@@ -49,7 +49,7 @@ use sc_word::{OpId, OpKind, ValueId, WordIr};
 
 use super::mul::Matrix;
 use super::{Lowerer, R};
-use crate::codes::{SYN0131, SYN0132};
+use crate::codes::{SYN0131, SYN0132, SYN0133};
 
 /// The budgets of the proof of a tree, both read from knobs that exist (`sat.inproc_conflicts`
 /// and `check.escalation_conflicts`): the call of the final adder gets `conflicts`, and when it
@@ -799,4 +799,29 @@ pub fn prove_lowered(
         }
     }
     Ok(out)
+}
+
+/// Puts the roots of the unproved trees into `chain` and their notes into `notes`, so the next
+/// lowering makes them chained adders.
+///
+/// # Errors
+/// `SYN0133` when no root is new: a root that is chained cannot come back as a tree, so the
+/// lowering would repeat itself and the loop of the caller would not end.
+pub fn chain_unproved(
+    chain: &mut BTreeSet<OpId>,
+    unproved: Vec<(OpId, Diagnostic)>,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<(), Diagnostic> {
+    let before = chain.len();
+    for (root, note) in unproved {
+        chain.insert(root);
+        notes.push(note);
+    }
+    if chain.len() == before {
+        return Err(Diagnostic::new(
+            SYN0133,
+            "a sum that is lowered as chained adders is a counter tree again",
+        ));
+    }
+    Ok(())
 }
