@@ -54,6 +54,8 @@ pub enum ExtraError {
     UseBeforeDefinition(usize),
     /// This gate reads a variable that is neither a model variable nor an extra gate.
     Undefined(usize),
+    /// The variables of the extra gates do not fit in 32 bits.
+    TooMany,
 }
 
 impl std::fmt::Display for ExtraError {
@@ -63,6 +65,7 @@ impl std::fmt::Display for ExtraError {
                 write!(f, "extra gate {g} reads itself or a later extra gate")
             }
             Self::Undefined(g) => write!(f, "extra gate {g} reads a variable that does not exist"),
+            Self::TooMany => write!(f, "the extra gates do not fit in 32-bit variables"),
         }
     }
 }
@@ -94,6 +97,9 @@ impl Extras {
     /// extra gate.
     pub fn new(base: u32, gates: Vec<(Lit, Lit)>) -> Result<Self, ExtraError> {
         let last = u64::from(base) + gates.len() as u64;
+        if last >= u64::from(u32::MAX) {
+            return Err(ExtraError::TooMany);
+        }
         for (k, &(x, y)) in gates.iter().enumerate() {
             let own = u64::from(base) + 1 + k as u64;
             for l in [x, y] {
@@ -130,13 +136,16 @@ impl Extras {
     /// The variable of extra gate `k`.
     #[must_use]
     pub fn var(&self, k: usize) -> u32 {
-        self.base + 1 + u32::try_from(k).unwrap_or(0)
+        // `new` keeps `base + len` below `u32::MAX`, so the sum is exact for every gate of the
+        // list; it saturates (to a variable that is no gate) for an index past it.
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        self.base.saturating_add(1).saturating_add(k)
     }
 
     /// The operands of the extra gate with variable `v`, `None` for a model variable.
     #[must_use]
     pub fn node(&self, v: u32) -> Option<(Lit, Lit)> {
-        let k = v.checked_sub(self.base + 1)?;
+        let k = v.checked_sub(self.base.checked_add(1)?)?;
         self.gates.get(k as usize).copied()
     }
 
@@ -202,23 +211,6 @@ pub fn witness_with(
         }
     }
     Ok(build_with(model, extras, lemmas, rails, first))
-}
-
-/// The witness literals `pairs` (model or extra literals) as AIGER literals of the written
-/// witness `w`, for `sc_equiv_cert::check::Options::points`. `map` is the second result of
-/// [`witness_with`]. A pair with a literal outside `map` is dropped (a point only ever helps).
-#[must_use]
-pub fn points(w: &Aig, map: &[Lit], pairs: &[(Lit, Lit)]) -> Vec<(u32, u32)> {
-    let files = sc_equiv_aig::write::file_vars(w);
-    let conv = |l: Lit| -> Option<u32> {
-        let m = *map.get(l.var() as usize)?;
-        let v = u32::try_from(*files.get(m.var() as usize)?).ok()?;
-        Some(2 * v + u32::from(m.is_negated() ^ l.is_negated()))
-    };
-    pairs
-        .iter()
-        .filter_map(|&(a, b)| Some((conv(a)?, conv(b)?)))
-        .collect()
 }
 
 /// The witness without the check that the model's bads are proved.
@@ -349,6 +341,11 @@ mod tests {
             Extras::new(3, vec![(v(1), v(2)), (v(4), !v(9))]),
             Err(ExtraError::Undefined(1))
         );
+        assert_eq!(
+            Extras::new(u32::MAX - 1, vec![(v(1), v(2))]),
+            Err(ExtraError::TooMany)
+        );
+        assert_eq!(Extras::none(u32::MAX).node(5), None);
         assert_eq!(
             ExtraError::Undefined(1).to_string(),
             "extra gate 1 reads a variable that does not exist"

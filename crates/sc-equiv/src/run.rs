@@ -2127,7 +2127,6 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         )
     } else {
         let c = cone::cut_with(&m.model, &extras, &proves, first, &lemmas, &rails);
-        extras = c.extras.clone();
         // Every proved index names a bad of `model.aig`, so the cut holds one bad per index;
         // anything else would certify bads the cut does not hold.
         if c.aig.bads().len() != proves.len() {
@@ -2157,6 +2156,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         if !put_model(st, "model-partial.aig", &cx.layout.model_partial(), &c.aig) {
             return none;
         }
+        extras = c.extras;
         (
             Some(c.aig),
             cx.layout.model_partial(),

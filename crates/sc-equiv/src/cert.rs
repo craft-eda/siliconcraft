@@ -229,7 +229,7 @@ pub fn check(
 /// pinned certifaiger script `check_script`, and writes the checker log to `log`.
 ///
 /// `points` are candidate cut points as AIGER literals of the witness (`Options::points`; a hint,
-/// a wrong pair only costs its claim; empty unless the search supplies some).
+/// a wrong pair only costs its claim). The run passes none today.
 ///
 /// The log has the line `checker: own`, the outcome, and one line per obligation with its
 /// claims and failed claims. The work files (a CNF and a proof pipe per worker) are in a fresh

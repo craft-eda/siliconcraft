@@ -216,6 +216,12 @@ pub(crate) fn cut_with(
     lemmas: &[Candidate],
     rails: &RailMap,
 ) -> Cut {
+    // Extras built against another model would alias its gates (see `witness_with`).
+    assert_eq!(
+        extras.base(),
+        aig.num_vars(),
+        "the extra gates follow another model"
+    );
     let vars = aig.num_vars() as usize;
     let inside = cone_marks(aig, extras, keep, first, lemmas, rails);
     let names: Vec<&str> = aig.inputs().map(|(name, _)| name).collect();
@@ -663,20 +669,21 @@ mod tests {
         assert_eq!(kept, 0);
     }
 
-    /// The fixture with one extra gate `e = a & !b` (`wrong`: `a & b`), a sum bit as a tree
-    /// rebuilt from a record would define it, and the lemmas `a == c`, `b == c`, `d == 0` and
-    /// `e == x` (the model's own `a & !b`). The cut model, the witness and the number of lemmas
-    /// and of extra gates the cut keeps.
+    /// The fixture with one extra gate `g = !a & !c` (`wrong`: `!a & c`), so that `e = !g` is
+    /// `a | c` (`wrong`: `a | !c`), and the lemmas `a == c`, `b == c`, `d == 0` and `e == a`.
+    /// The lemma holds only because of `a == c`, and no model gate is `e`, so a dropped or
+    /// constant extra gate fails it. The cut model, the witness and the number of lemmas and
+    /// of extra gates the cut keeps.
     fn extra_cert(wrong: bool) -> (Aig, Aig, usize, usize) {
         let fx = fixture();
         let l = &fx.l;
         let rails = RailMap::new();
         let base = fx.m.num_vars();
-        let def = (l["a"], if wrong { l["b"] } else { !l["b"] });
+        let def = (!l["a"], if wrong { l["c"] } else { !l["c"] });
         let extras = Extras::new(base, vec![def]).unwrap();
-        let e = Lit::new(extras.var(0), false);
+        let e = Lit::new(extras.var(0), true);
         let mut set = class_lemmas(&fx);
-        set.push(Candidate::Equal(e, fx.x));
+        set.push(Candidate::Equal(e, l["a"]));
         let c = cut_with(&fx.m, &extras, &[0], fx.first, &set, &rails);
         let (kept, kr) = lemmas(&c, &set, &rails);
         let first = c.lit(fx.first).unwrap();
@@ -692,8 +699,8 @@ mod tests {
     fn a_lemma_over_an_extra_gate_is_proved() {
         let (m, w, kept, extras) = extra_cert(false);
         assert_eq!((kept, extras), (4, 1));
-        // The cone alone has no `x`: the lemma pulled the gate `x` and the extra gate in.
-        assert_eq!(m.num_ands(), 2);
+        // The cut model has no gate for `e`: it is a gate of the witness only.
+        assert_eq!(m.num_ands(), 1);
         let r = check(&read(&m), &read(&w), &Dpll, &Options::default()).unwrap();
         assert_eq!(r.failed_kinds(), vec![]);
     }
@@ -744,6 +751,15 @@ mod tests {
         assert_eq!(names(&c), ["first", "a"]);
         assert_eq!(c.extras.len(), 0);
         assert_eq!(lemmas(&c, &set, &rails).0, []);
+    }
+
+    /// Extra gates built against a smaller model would alias gates of this one: refused.
+    #[test]
+    #[should_panic(expected = "the extra gates follow another model")]
+    fn extras_of_another_model_are_refused_by_the_cut() {
+        let (m, [_, f, a, b, ..]) = model();
+        let ex = Extras::new(m.num_vars() - 1, vec![(a, b)]).unwrap();
+        let _ = cut_with(&m, &ex, &[0], f, &[], &RailMap::new());
     }
 
     /// The extra gate is no gate of the cut model, but it is one of the witness, and the cut
