@@ -1,6 +1,6 @@
 ---
 title: Design decisions
-description: How the tool is built, as twelve groups of decision records.
+description: How the tool is built, as thirteen groups of decision records.
 ---
 
 Each page under this section records one design decision as it stands now:
@@ -57,4 +57,5 @@ The groups follow the order in which their steps first appear in the flow. Platf
 9. [Clock tree synthesis](/design/cts/): the clock graph, tree building, refinement, useful skew and what the timer must provide.
 10. [Routing](/design/routing/): global and detailed routing, pin access, repair and how they are verified.
 11. [Power](/design/power/): leakage, internal and switching power per instance and the activity of the nets.
-12. [Equivalence check](/design/equivalence-check/): the settings and rules that the independent sequential equivalence check follows.
+12. [Power intent](/design/power-intent/): UPF as the one source of power intent, the sandboxed reader, the candidates for the connectivity step and the guard.
+13. [Equivalence check](/design/equivalence-check/): the settings and rules that the independent sequential equivalence check follows.

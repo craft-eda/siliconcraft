@@ -328,8 +328,9 @@ guide = "preparing/power-intent#reading-a-power-intent-file"
 name = "Power intent file (UPF) reader"
 need = "Power intent input"
 reference = "upf"
-status = "planned"
+status = "in-progress"
 issues = [230]
+note = "`sc-upf` runs UPF files of IEEE Std 1801-2018 in the Tcl sandbox and reads the supply, domain, state, strategy, mapping and cell definition commands, with the legacy forms of Annex D; a command that is not read, a model element, an earlier-version command and a `UPF_` attribute in a netlist are errors with their own codes"
 
 [[capability]]
 guide = "hierarchy/abstracts#writing-abstracts"

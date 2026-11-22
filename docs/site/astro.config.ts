@@ -283,6 +283,11 @@ export default defineConfig({
               items: ["design/power", "design/power/power-analysis"],
             },
             {
+              label: "Power intent",
+              collapsed: true,
+              items: ["design/power-intent"],
+            },
+            {
               label: "Equivalence",
               collapsed: true,
               items: [{ autogenerate: { directory: "design/equivalence-check" } }],

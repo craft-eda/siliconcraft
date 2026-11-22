@@ -13,9 +13,9 @@ Every compiled cell carries its low-power data, read from Liberty on the one pat
 - Pin roles: the enable and data pins of isolation and level shifter cells [@liberty-rm, p. 259, p. 260], retention and power gating pins [@liberty-rm, p. 281, p. 282], the `isolation_enable_condition`, the save and restore actions, the always-on flag, the voltage ranges and `input_signal_level`. An isolation cell has one enable pin and at least one data pin (`LB0133`); a level shifter has a data pin (`LB0134`); a pin has one role (`LB0140`).
 - Ranges: a pin range overrides the cell range for that pin [@liberty-rm, p. 122; @liberty-ug1, p. 410] and the note `LB0136` says so.
 - Cell data: the retention condition, the power cell types and the macro, decap, tap and antenna diode flags. A flag that disagrees with the LEF class is a warning (`LB0137`) and the LEF class stays the class of the master.
-- Operating conditions: the groups with their voltages in volts, and the default name [@liberty-rm, p. 72].
+- Operating conditions: the groups with their voltages in volts, the process label, the calculation mode, and the default name [@liberty-rm, p. 72].
 
-`Master::special` stays the list of cell roles that synthesis reads. The I/O cells read their supply data from these fields (`PinPad` keeps the pad marker, the drive current, the levels and the Liberty file).
+The supply pins of a cell are also the implicit supply ports that the UPF reader sees for that cell (see [power intent](/design/power-intent/)). `Master::special` stays the list of cell roles that synthesis reads. The I/O cells read their supply data from these fields (`PinPad` keeps the pad marker, the drive current, the levels and the Liberty file).
 
 A `pg_pin` without `pg_type` (`LB0138`) or with a value the reference does not list (`LB0139`) is an error, because the reference gives no default [@liberty-rm, p. 210].
 

@@ -188,6 +188,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 |---|---|
 | Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). |
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
+| Always-on | A cell, pin or supply that stays powered while the power domain around it is switched off, so it can hold or pass a signal in the off state. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
 | BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
 | Capture | The step of a scan test where the flops take their functional next state for one clock, so the logic between them is tested. It follows a shift. |
@@ -212,9 +213,11 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Generated clock | A clock derived from a master clock (`create_generated_clock`): its edges are edges of the master as its source pin sees it, divided, multiplied or picked by number, optionally inverted; its latency adds the source latency of the master. |
 | Hanan grid | The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only. |
 | HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. |
+| Isolation | A cell that clamps a signal that leaves a switched-off power domain to a fixed value (0, 1 or the latched value), so the domains it feeds see a defined level. |
 | LEF | Library Exchange Format: technology layers and abstract cell geometry. |
 | Legalisation | Snapping a global placement to rows and sites without overlap. |
 | Level clustering | A clock tree built level by level: sinks clustered under electrical limits, each cluster driven by one buffer, the buffers clustered again up to the root (Han, Kahng, Li, 2020); in `cts.build` each cluster is a DME subtree. | `sc_cts::LevelCluster` |
+| Level shifter | A cell that converts a signal from the voltage of one supply to the voltage of another. |
 | Liberty | The text format for cell timing, power and function characterisation (`.lib`). |
 | Lockup latch | A latch between two scan flops on different clocks or clock edges. It holds the shifted value for half a clock, so a skew between the two clocks cannot lose or repeat a bit. |
 | Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. |
@@ -231,9 +234,13 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Path group | A set of paths reported together with one worst slack. Today the group is the capture clock. | `sc_timing::path::PathGroup` |
 | PDK | Process design kit. |
 | Pi model | A reduced load of a net: a capacitor `C2` at the driver, a resistor `R` and a capacitor `C1` behind it, matching the first three terms of the driving-point admittance (O'Brien and Savarino, 1989). | `sc_timing::wire::pi` |
+| Power domain | A set of instances treated as one group for power management; they usually share a primary supply set. UPF `create_power_domain` makes one. |
+| Power state | A named state of a supply set, power domain or group, defined by an expression over supply states or logic. |
+| Power switch | A cell or a set of cells that connects an input supply to an output supply under a control port, so a supply net can be switched off. |
 | POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. |
 | Prim-Dijkstra | A spanning tree that adds the pin and tree node that minimise `alpha * path length + distance`: Prim's tree at `alpha = 0`, Dijkstra's shortest-path tree at `alpha = 1`. |
 | Propagated clock | A clock whose latency at a clock pin is the delay of its network (buffers, inverters, gates and wires) from its source, with the slew the network gives, instead of the latency of the constraints; `set_propagated_clock` or `timing.clocks = propagated`. An ideal clock has the latency of the constraints and slew 0. |
+| Retention | The keeping of the value of a register while its power domain is off, in a cell with a backup supply, and its restore when the domain is on again. |
 | Scan cell | A flop with a multiplexer in front of its data input: it takes the functional data, or the scan in value when scan enable is active. |
 | Scan chain | Scan cells connected in a row, the scan out of each one to the scan in of the next, so a test can shift values into and out of the flops. |
 | Scan DEF | The `SCANCHAINS` section of a DEF file: the order of the scan cells of each chain and the pins where it starts and ends. |
@@ -243,6 +250,8 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
 | Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
 | STIL | Standard Test Interface Language (IEEE 1450): a text format for the signals, scan structures and procedures of a test. |
+| Supply net | A net that carries a supply voltage; it connects supply ports and the supply pins of cells. |
+| Supply set | A bundle of supply nets with named functions (power, ground, bias), made by `create_supply_set` and used as the supply of a power domain or a strategy. |
 | Tapping point | The point on the wire between two merged subtrees that gives both the same Elmore delay (Tsay, 1993); outside the wire, a detour lengthens the wire to the faster side. | `sc_cts::merge::split` |
 | Test mode | A state of the design, held by a port, in which test logic is active and some functional paths are blocked. |
 | Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
@@ -264,3 +273,4 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | OTLP | The OpenTelemetry protocol, an optional export for spans and metrics. |
 | SARIF | Static Analysis Results Interchange Format, an export format for diagnostics. |
 | Tracy | Frame and zone profiler with live attach; our primary profiler. |
+| UPF | Unified Power Format, IEEE Std 1801: the text format, written as Tcl, that states power intent: domains, supplies, states and the cells that protect the signals between domains. |

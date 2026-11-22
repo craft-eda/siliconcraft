@@ -23,6 +23,25 @@ The reader reads the `wire_load` groups (`area`, `capacitance`, `resistance`, `s
 
 The reader reads the power data of a library: `nom_voltage`, `leakage_power_unit`, `power_lut_template` groups, the cell attribute `cell_leakage_power`, the `leakage_power` groups of a cell (`value`, `when`, `related_pg_pin`) and the `internal_power` groups of a pin (`related_pin`, `when`, `related_pg_pin` and the `rise_power`, `fall_power` and `power` tables) [@liberty-rm]. A power table keeps up to three indices, as the template gives them. A `leakage_power` group without `value` is `LIB0015`, and an `internal_power` group that gives one kind of table twice is `LIB0016`. A group without `related_pin` is kept with an empty list. `power_level` and `mode` of a leakage group are ignored with a note (`LIB0005`).
 
+## Low-power and supply constructs
+
+The reader reads the supply and low-power data of cells into its parse model, and the library build compiles it into every master (design page [low-power cell data](/design/library-and-delay/low-power-cell-data/)):
+
+- Library: `operating_conditions` and `default_operating_conditions`, `power_supply` with its rails, `voltage_state_range_list` and `pg_current_template`.
+- Cell: `input_voltage_range` and `output_voltage_range`, `retention_condition`, `power_cell_type`, `power_gating_cell`, `is_macro_cell`, `is_decap_cell`, `is_tap_cell`, `antenna_diode_type` and the `dc_current` groups.
+- `pg_pin`: `pg_type`, `voltage_name`, `direction`, `pg_function`, `switch_function`, `related_bias_pin`, `std_cell_main_rail` and `permit_power_down`.
+- Pin: the related power, ground and bias pins, `power_down_function`, and the isolation, level shifter, always-on, retention and power gating attributes. A bus takes `related_power_pin`, `related_ground_pin` and `isolation_enable_condition`. The `ff` and `latch` groups take `power_down_function`; `ff_bank`, `latch_bank` and `statetable` ignore it with a note (`LIB0005`).
+
+A table or attribute of the wrong type, arity or repeat is `LIB0007`; the shape of a `dc_current` table is `LIB0009`. The constructs of this area that the build does not store are still ignored with a note: `pg_setting_definition`, the ground voltage ranges, `switch_pin`, the save and restore conditions, `user_pg_type`, `physical_connection`, `is_insulated`, `tied_to` and the power rail of an operating condition (`LIB0005`).
+
+## CCS timing, noise and power
+
+The reader reads the groups of the three CCS characterization guides into the parse model: the output current templates and vectors, the compact CCS tables, the receiver capacitance tables, the noise stages (`ccsn_first_stage`, `ccsn_last_stage`), the dynamic current and switching groups, the `pg_current` tables, the intrinsic parasitics and capacitances, the leakage currents and the gate leakage. A vector group takes its `index_1` and `index_2` as one number each; compact rows must match the length of their `index_3`, and the `curve_y` of a curve must match its `curve_x` (`LIB0009`). A duplicate curve identifier is `LIB0007`. The multisegment receiver capacitances, the `ccs_retain_*` groups, `active_input_ccb`, `input_ccb`, `output_ccb`, the cell memory groups and the `event` group are ignored with a note (`LIB0005`) [@liberty-ug1, p. 547; @liberty-ug1, p. 553; @liberty-ug1, p. 661; @liberty-rm, p. 147]. No timer or library build uses the CCS data.
+
+## OCV and statistical tables
+
+The reader reads the `ocv_table_template`, `ocv_derate` and `ocv_derate_factors` groups, the 40 variation tables of a timing group (each name gives its statistic, its arc and its rise or fall) and the `sigma_type` of a table. A required part that is missing is `LIB0018`. A template with `variable_2` equal to `variable_1` is `LIB0024`. A `sigma_type` in a constraint table is an error (`LIB0004`) [@liberty-ug1, p. 704; @liberty-rm, p. 360]. The `timing_based_variation` groups with their `va_parameters` and the third variable of an `lu_table_template` are ignored with a note (`LIB0005`); a variation table that takes its axes from a template with three variables is not shape-checked.
+
 ## include_file
 
 An `include_file (name);` statement in a `library` or `cell` group is read as if the statements of the file stood at that place [@liberty-ug1, p. 31]. The reader opens no file: the caller gives a resolver (`read_with`). A read without a resolver that meets the statement is `LIB0022`. The statements of an included file must balance, so a file cannot close a group of the including file. The reference does not allow `include_file` inside an included file [@liberty-ug1, p. 31]; an `include_file` inside an included file is `LIB0026`. The limits of one read:
@@ -36,5 +55,9 @@ An `include_file (name);` statement in a `library` or `cell` group is read as if
 | A file the resolver cannot open | none | `LIB0019`, naming the file and the reason |
 
 The resolver for files on disk (`FolderIncludes`) takes a file name only, no path, looks it up in the folder of the including file and opens regular files that lie inside the folders of the Liberty files of the read, after links are resolved. The library build and the equivalence check use it. A diagnostic of an included file names that file with a span in it, and the folded notes are per path. The statement anywhere else is an unknown construct (`LIB0006`) and no file is opened.
+
+## ECSM
+
+ECSM groups are not read. None of the published references at hand describes them, so the inventory has no row for them, and a group of that kind is an unknown construct (`LIB0006`). A test fails when an ECSM row appears in the inventory, so the groups are implemented when a reference is added.
 
 See the [Liberty coverage](/coverage/liberty/) and the codes with prefix `LIB` in the [code reference](/reference/codes/). Code: `crates/sc-liberty/src/`.

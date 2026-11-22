@@ -106,6 +106,7 @@ title = "IEEE Standard for Design and Verification of Low-Power, Energy-Aware El
 venue = "IEEE Std 1801-2018"
 publisher = "IEEE"
 year = 2018
+note = "ISBN 978-1-5044-5258-8 (PDF). Revision of IEEE Std 1801-2015. Approved 27 September 2018, published 29 March 2019."
 
 [ieee1364-1-2002]
 title = "IEEE Standard for Verilog Register Transfer Level Synthesis"
