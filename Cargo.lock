@@ -4912,6 +4912,7 @@ dependencies = [
  "sc-sat",
  "sc-spef",
  "sc-steiner",
+ "sc-stil",
  "sc-synth",
  "sc-testdata",
  "sc-text",
@@ -5104,7 +5105,9 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-kernel",
+ "sc-replay",
  "sc-sat",
+ "sc-stil",
  "sc-text",
  "serde",
  "serde_json",
@@ -5592,6 +5595,13 @@ dependencies = [
  "sc-api",
  "sc-bookshelf",
  "sc-core",
+]
+
+[[package]]
+name = "sc-stil"
+version = "0.0.0"
+dependencies = [
+ "sc-stil",
 ]
 
 [[package]]

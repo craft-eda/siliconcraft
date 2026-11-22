@@ -3021,7 +3021,13 @@ edition = "IEEE Std 1450-1999"
 publisher = "IEEE"
 year = 1999
 note = "Superseded by IEEE Std 1450-2023."
-uncited = true
+
+[stil14501]
+authors = ["IEEE"]
+title = "IEEE Standard for Extensions to Standard Test Interface Language (STIL) (IEEE Std 1450-1999) for Semiconductor Design Environments"
+edition = "IEEE Std 1450.1-2005"
+publisher = "IEEE"
+year = 2005
 
 [hirech98]
 authors = ["M. Hirech", "J. Beausang", "X. Gu"]

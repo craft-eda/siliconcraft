@@ -644,6 +644,15 @@ issues = [1462, 1463]
 note = "`synth.check` reads a netlist with a scan record in functional mode (test ports held, test ports left out of the comparison, every cell the insertion added resolved to a wire or a constant), `dft.check` proves every link of every chain under the shift constants, with the recorded inversion, across module boundaries, and the external sign-off holds the test ports at constants (`equiv.constants`) and leaves out the outputs that only the netlist has (`equiv.ignore_outputs`), each named in its result"
 
 [[capability]]
+guide = "synthesis/test-insertion#checking-the-result"
+name = "STIL test protocol"
+need = "Hand the scan chains to a tool that makes test patterns"
+reference = "io.write_stil"
+status = "done"
+issues = [1464]
+note = "`io.write_stil` writes the chains of the scan record as STIL: signals, scan structures with the inversion of each cell, one waveform table, the test setup that holds the test mode and the resets, the load and unload procedure that pulses every scan clock in one vector, and one capture procedure for each clock. No patterns are written. A test parser and a shift simulation through the netlist check the text"
+
+[[capability]]
 guide = "synthesis/equivalence-checking#checks-inside-the-tool"
 name = "Equivalence checking inside the tool (SAT sweeping)"
 need = "Prove each synthesis step"

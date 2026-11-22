@@ -14,6 +14,7 @@ sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
 sc-sat = { path = "../sc-sat" }
+sc-stil = { path = "../sc-stil" }
 sc-text = { path = "../sc-text" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
@@ -22,4 +23,6 @@ postcard = { version = "=1.1.3", default-features = false, features = ["use-std"
 
 [dev-dependencies]
 sc-db = { path = "../sc-db", features = ["testing"] }
+sc-replay = { path = "../sc-replay" }
+sc-stil = { path = "../sc-stil", features = ["testing"] }
 tempfile = "3.27.0"

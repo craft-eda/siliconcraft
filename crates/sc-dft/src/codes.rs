@@ -103,6 +103,10 @@ pub const SHIFT_LINK_REFUTED: Code = Code::error("DFT0046");
 pub const SHIFT_CELL_REFUTED: Code = Code::error("DFT0047");
 /// A link of a chain is not decided within the budget.
 pub const SHIFT_UNDECIDED: Code = Code::warning("DFT0048");
+/// The test period of the STIL protocol is the default, because the knob was not given.
+pub const DEFAULT_TEST_PERIOD: Code = Code::note("DFT0049");
+/// The design has no scan record, so there is no protocol to write.
+pub const NO_RECORD: Code = Code::error("DFT0050");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -345,6 +349,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SHIFT_UNDECIDED,
         summary: "a link of a chain is not decided",
         explanation: "The shift proof could not decide a link: the solver used its budget of `sat.inproc_conflicts` conflicts, the cone is larger than the limit, or the library gives the cell no function the proof can read. The link is neither proved nor refuted and is counted. The message names the chain and the positions, counted from 0. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEFAULT_TEST_PERIOD,
+        summary: "the test period is the default",
+        explanation: "`io.write_stil` writes the period of a test vector from the knob `dft.test_period_ns`. The knob was not given, so the protocol takes its default, 100 ns. The message gives the period. Give the knob to choose the test clock of the tester. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_RECORD,
+        summary: "the design has no scan record",
+        explanation: "`io.write_stil` writes the protocol of the scan chains in the scan record, which `dft.insert` makes. The design has none, so there are no chains to describe. Run `dft.insert` first. Severity: error.",
     },
 ];
 

@@ -197,6 +197,21 @@ pub(crate) fn flops(w: &mut World, n: usize) -> Vec<InstId> {
         .collect()
 }
 
+/// One scan flop per entry of `cells` (`sdfxtp_1` or `sdfqn_1`), each with its output on a net of
+/// its own.
+pub(crate) fn sflop_chain(w: &mut World, cells: &[&str]) -> Vec<InstId> {
+    cells
+        .iter()
+        .enumerate()
+        .map(|(i, cell)| {
+            let q = format!("q{i}");
+            w.nets(&[&q]);
+            let pin = if *cell == "sdfqn_1" { "QN" } else { "Q" };
+            w.sflop(&format!("f{i:02}"), cell, "clk", "d", pin, &q)
+        })
+        .collect()
+}
+
 pub(crate) fn names(w: &World, c: &sc_dft::Chain) -> Vec<String> {
     c.cells.iter().map(|x| w.name_of(x.inst)).collect()
 }

@@ -21,6 +21,7 @@
 "sc-bit" = 1
 "sc-irtext" = 1
 "sc-spef" = 1
+"sc-stil" = 1
 "sc-saif" = 1
 "sc-rcx-rules" = 1
 "sc-wave" = 1
@@ -78,7 +79,7 @@
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-check" = ["sc-sat"]
-"sc-dft" = ["sc-sat"]
+"sc-dft" = ["sc-sat", "sc-replay"]
 "sc-floorplan" = ["sc-drc"]
 "sc-macro" = ["sc-floorplan", "sc-place"]
 "sc-synth" = ["sc-sat", "sc-check", "sc-dft"]

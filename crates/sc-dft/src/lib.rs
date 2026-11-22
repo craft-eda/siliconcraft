@@ -8,6 +8,7 @@ pub mod insert;
 pub mod record;
 pub mod rules;
 pub mod shift;
+pub mod stil;
 
 pub use codes::CODES;
 pub use insert::{

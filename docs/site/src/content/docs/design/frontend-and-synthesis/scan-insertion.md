@@ -1,11 +1,11 @@
 ---
 title: Scan insertion
-description: The scan chain record, the scan rule check, the stitching of the chains and the proofs of the result, with the choices behind them.
+description: The scan chain record, the scan rule check, the stitching of the chains, the proofs of the result and the STIL test protocol, with the choices behind them.
 ---
 
 ## Decision
 
-Scan insertion is a set of steps on the mapped netlist. This page covers four parts: the record that holds the chains, the rule check that says which flops can be scanned, the stitching that builds the chains, and the proofs that the result computes the same function as before and that every link of every chain shifts. All live in the crate `sc-dft`. The rules and the scan structures come from the scan design chapter of Wang, Wu and Wen [@wang06]: scan cells, scan architectures and scan design rules.
+Scan insertion is a set of steps on the mapped netlist. This page covers five parts: the record that holds the chains, the rule check that says which flops can be scanned, the stitching that builds the chains, the proofs that the result computes the same function as before and that every link of every chain shifts, and the STIL test protocol. All but the STIL writer live in the crate `sc-dft`; the writer is `sc-stil`. The rules and the scan structures come from the scan design chapter of Wang, Wu and Wen [@wang06]: scan cells, scan architectures and scan design rules.
 
 ```mermaid
 flowchart LR
@@ -118,6 +118,48 @@ The links are proved in parallel, costliest first (the cost is the size of the m
 - A measured cost of the proof on a design with millions of links would turn the cone limit into a size that is measured per design, or share one solver per module.
 - A design whose scan data runs through logic that the constants do not resolve (a buffer tree from a repair step is fine; a gate is not) would need the trace of the test ports to follow that logic.
 - A resolved cell that the external sign-off finds wrong would move the resolution from bookkeeping into a proof.
+
+## STIL test protocol
+
+### Decision
+
+`io.write_stil` writes the test protocol of the chains in the record as STIL, the text form that tools which make test patterns read: IEEE Std 1450-1999 [@stil1450] with the design statements of IEEE Std 1450.1-2005 [@stil14501]. It is the hand-off to such a tool; no patterns are written. The model and the writer are the narrow crate `sc-stil`, which has no database; `sc-dft` maps the record and the netlist to that model (`sc_dft::stil::protocol`), and `io.write_stil` in `sc-app` writes the file.
+
+The header is `STIL 1.0 { Design 2005; }`. The file has:
+
+- `Signals`: one for each port bit of the top module, with its direction, and `SignalGroups` `_pi` (inputs), `_po` (outputs), `_si` (scan ins) and `_so` (scan outs).
+- `Timing`: one waveform table. A vector applies the inputs at time 0, compares the outputs at a quarter of the period and pulses a clock from a half to three quarters of the period, so a scan out is read before the clock edge that moves the data on. The period is the knob `dft.test_period_ns`; times are whole picoseconds, rounded down.
+- `ScanStructures`: per chain its length, scan in, scan out, scan enable (a 1450.1 statement), clock and cells in order. A `!` before a cell name means the scan data is inverted between the cell before it (the scan in, for the first cell) and that cell; `ScanInversion` of the chain is the inversion between scan in and scan out. The `inverted` flag of the record means the scan out of a cell is the complement of its state. So the `!` goes on the cell after an inverting cell, and `ScanInversion` is the parity of all inversions on the chain, 0 or 1. The inversion of the last cell shows only in `ScanInversion`. A `!` on the first cell is never written, because the record has no inversion between the scan in and the first cell. The placement follows `ScanStructures` of IEEE Std 1450-1999 [@stil1450].
+- `MacroDefs` `test_setup`: every scan clock at 0, the scan enable at 0, and the test mode and each held port at its value in shift, so an asynchronous reset that a top input drives is inactive.
+- `Procedures` `load_unload`: the scan enable at 1, the held ports whose capture value differs back at their shift value, then one `Shift` vector in which `_si` and `_so` take the scan data and every scan clock of the record pulses. All scan clocks pulse in the one vector, so chains of different clocks shift together.
+- `Procedures` `capture_<clock>`, one for each scan clock: a vector that forces `_pi` and compares `_po`, then a vector with the scan enable at 0, every held port at its capture value and one pulse of that clock. With one clock the procedure `capture` is written as well, with the same vectors. The group names `_pi` and `_po` are a convention of the written subset, not keywords of the standard.
+
+A chain with falling-edge cells before rising-edge cells in one clock (`dft.mix = edges`) shifts correctly with this pulse; a test runs it.
+
+The text is canonical. Signals, groups, chains, blocks and the assignments of a vector are in name order, cells and vectors in their order, every name is quoted and every time is exact, so the text is the same at any thread count. The names `test_setup` and `load_unload` are the names that tools look for; STIL does not fix them.
+
+### The crate
+
+The crates.io index was searched on 2026-11-22 for `stil`, `ieee1450`, `standard test interface language` and `stil scan atpg`. The one crate named `stil` (0.4.3) makes static site indexes and has nothing to do with the format; no other result reads or writes STIL. So the model, the writer and the test parser are ours, and have no dependency, so there is nothing for the licence check to pass. The writer names, for each block, the standard it follows (1450-1999, or 1450.1 for the design statements: `Design 2005` and `ScanEnable`). It gives no clause numbers, because the standard text was not at hand when it was written.
+
+### Evidence
+
+No STIL reader is available to us. Three checks stand in for one:
+
+- A test parser of the written subset (`sc_stil::testing`, behind the feature `testing`) reads the text back. It refuses anything outside the subset, and it checks that the groups are those of the signals and chains and that each `ScanLength` is the number of cells. The parser reads a `!` as the inversion of the cell before it and `ScanInversion` as the inversion of the last cell. The test `stil_round_trips_through_the_test_parser` shows the model read back equals the model written, in canonical order.
+- A golden file of a two-chain design (`crates/sc-dft/tests/golden/two_chains.stil`) holds the text as a whole.
+- The shift simulation (`crates/sc-dft/tests/it/shift_sim.rs`) loads, shifts and unloads 100 random patterns with a fixed seed through the netlist, driven by the parsed `load_unload` and `test_setup`. The netlist side is the flat netlist of `sc-replay` with a zero-delay evaluation of the library functions. The expected values come from the parsed protocol only: the order of the cells and the `!` marks. After the load every cell holds its pattern bit; during the unload the scan out shows the bits, inverted as the marks say. Through cells with only a complement output the run is clean; a flipped mark at any one cell, and a held reset missing from `test_setup`, each fail it. A second test, `the_marks_give_the_stored_state_of_every_cell`, compares the state of every cell in the netlist with the value the parsed protocol gives it (the scan in data with the marks applied cumulatively), so a `!` on the wrong cell fails it.
+
+### Scale
+
+The writer is linear in the size of the protocol. The map from the record is linear in the chain cells, plus the module index of the rule check (built in parallel), and serial otherwise: it is the size of the record and the port list.
+
+### What would change it
+
+- An external STIL reader, or the input rules of the tool that makes the patterns, that rejects a statement we write: the writer would follow the tool, and the guide would name the level of the file.
+- A chain across clocks with lockup latches: the shift vector and the `!` marks would need the clock phase of each segment.
+- Patterns written by this tool (a `Pattern` block) would add a section; the procedures would stay.
+- A tester that needs another waveform (the clock rising at the vector start, or an output strobe at another time) would make the four times of the waveform table knobs.
 
 ## What would change it
 

@@ -108,6 +108,62 @@ Constraints of the test mode.
 
 ## Checking the result
 
-<GuideSection id="checking-the-result">
-Reports on chains and coverage.
+<GuideSection id="checking-the-result" written>
+Checking the chains and handing the test protocol to a pattern tool.
 </GuideSection>
+
+**The chain report.** `dft.check` after the insertion is the report on
+the chains. Its output counts the chains and their cells, and the links
+it proved. Each chain has one link more than it has cells: the way into
+each cell and the way out of the last one. Run it again after every step
+that edits the netlist, such as `opt.repair_design` or
+`opt.remap_timing`. A chain that a step broke fails the step and names
+the chain and the position.
+
+```toml
+[[step]]
+path = "check"
+command = "dft.check"
+```
+
+**Writing the protocol.** `io.write_stil` writes the test protocol of the
+chains as STIL, the text form that tools which make test patterns read.
+It needs the chains, so run it after `dft.insert`:
+
+```toml
+[[step]]
+path = "stil"
+command = "io.write_stil"
+knobs = { "dft.test_period_ns" = 50.0 }
+params = { out = "out/top.stil" }
+```
+
+`dft.test_period_ns` is the period of the test clock of the tester, in
+nanoseconds. When you do not give it, the period is 100 ns and the step
+says so in a note.
+
+The file has no test patterns. It describes how to drive the chains:
+
+- `Signals` lists the ports of the top module.
+- `ScanStructures` lists each chain with its length, its scan ports, its
+  scan enable, its clock and its cells in order. A `!` before a cell
+  says the data is inverted on its way from the cell before it, and
+  `ScanInversion` says whether the chain inverts as a whole.
+- `test_setup` puts the design in test mode: the clocks and the scan
+  enable at 0, the test mode at 1, and the resets that come from ports
+  at their inactive level.
+- `load_unload` sets the scan enable to 1 and shifts. Every scan clock
+  pulses in the same vector.
+- `capture_<clock>` forces the inputs, compares the outputs, holds the
+  scan enable at 0 and pulses that clock once. With one clock the file has `capture` as well.
+
+**Handing off.** Give the pattern tool the netlist, from
+`io.write_verilog`, the libraries and the STIL file. The file is STIL
+1.0 with the design statements of IEEE 1450.1, as the design page
+explains. Write the protocol from the netlist you hand over: the chains
+follow `design.flatten`, so write it after the last step that changes
+the cells of the chains. A chain length, a cell order or a `!` that does
+not match the netlist makes the patterns fail on the tester.
+
+The design page has the method and the checks behind the file: [Scan
+insertion](/design/frontend-and-synthesis/scan-insertion/).

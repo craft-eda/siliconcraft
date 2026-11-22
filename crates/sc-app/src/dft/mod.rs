@@ -9,6 +9,7 @@ use crate::registry::Registry;
 
 mod check;
 mod insert;
+mod stil;
 
 sc_api::knobs! {
     /// Knobs of the design for test steps.
@@ -37,6 +38,8 @@ sc_api::knobs! {
         gate_test_enable: String = "scan_enable", one_of("scan_enable", "test_mode"), proposed, experimental, semantic;
         /// What `dft.insert` does with an asynchronous set or reset that is driven from inside the design: `hold_inactive` puts a gate on the test mode in front of it so it is inactive in test; `off` leaves it, and the rule check then fails.
         reset_fix: String = "hold_inactive", one_of("hold_inactive", "off"), proposed, experimental, semantic;
+        /// The period of a test vector in the STIL protocol of `io.write_stil`, in nanoseconds: the period of the test clock of the tester. A vector applies the inputs at time 0, compares the outputs at a quarter of the period and pulses a clock from a half to three quarters of the period. Not giving the knob is the note `DFT0049`.
+        test_period_ns: f64 = 100.0, range(0.004, 1_000_000.0), proposed, experimental, semantic;
     }
 }
 
@@ -45,6 +48,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, DftKnobs::defs());
     check::add(reg);
     insert::add(reg);
+    stil::add(reg);
 }
 
 /// The test-ready mapping `synth.map` runs with, or `None` when `dft.scan` is off.

@@ -78,6 +78,7 @@ sc-replay = { path = "../sc-replay" }
 sc-saif = { path = "../sc-saif" }
 sc-sat = { path = "../sc-sat" }
 sc-spef = { path = "../sc-spef" }
+sc-stil = { path = "../sc-stil" }
 sc-tiles = { path = "../sc-tiles" }
 sc-synth = { path = "../sc-synth" }
 sc-text = { path = "../sc-text" }

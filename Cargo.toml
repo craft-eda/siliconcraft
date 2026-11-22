@@ -51,6 +51,7 @@ default-members = [
   "crates/sc-sim",
   "crates/sc-slang",
   "crates/sc-spef",
+  "crates/sc-stil",
   "crates/sc-steiner",
   "crates/sc-server",
   "crates/sc-tiles",

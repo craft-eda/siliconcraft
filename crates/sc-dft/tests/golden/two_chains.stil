@@ -1,0 +1,118 @@
+STIL 1.0 { Design 2005; }
+
+Header {
+    Title "scan protocol of top";
+}
+
+Signals {
+    "clk" In;
+    "d" In;
+    "rst_n" In;
+    "scan_en" In;
+    "scan_in_0" In;
+    "scan_in_1" In;
+    "scan_out_0" Out;
+    "scan_out_1" Out;
+    "test_mode" In;
+}
+
+SignalGroups {
+    "_pi" = '"clk" + "d" + "rst_n" + "scan_en" + "scan_in_0" + "scan_in_1" + "test_mode"';
+    "_po" = '"scan_out_0" + "scan_out_1"';
+    "_si" = '"scan_in_0" + "scan_in_1"';
+    "_so" = '"scan_out_0" + "scan_out_1"';
+}
+
+Timing {
+    WaveformTable "_default_WFT_" {
+        Period '100ns';
+        Waveforms {
+            "_pi" { 0 { '0ns' D; } 1 { '0ns' U; } }
+            "_po" { X { '0ns' X; } L { '0ns' X; '25ns' L; } H { '0ns' X; '25ns' H; } }
+            "clk" { P { '0ns' D; '50ns' U; '75ns' D; } }
+        }
+    }
+}
+
+ScanStructures {
+    ScanChain "chain0" {
+        ScanLength 3;
+        ScanIn "scan_in_0";
+        ScanOut "scan_out_0";
+        ScanInversion 1;
+        ScanEnable "scan_en";
+        ScanMasterClock "clk";
+        ScanCells "f0" "f1" !"f2";
+    }
+    ScanChain "chain1" {
+        ScanLength 2;
+        ScanIn "scan_in_1";
+        ScanOut "scan_out_1";
+        ScanInversion 1;
+        ScanEnable "scan_en";
+        ScanMasterClock "clk";
+        ScanCells "f3" "f4";
+    }
+}
+
+Procedures {
+    "capture" {
+        W "_default_WFT_";
+        C {
+            "clk" = 0;
+        }
+        V {
+            "_pi" = #;
+            "_po" = #;
+        }
+        V {
+            "clk" = P;
+            "rst_n" = 1;
+            "scan_en" = 0;
+        }
+    }
+    "capture_clk" {
+        W "_default_WFT_";
+        C {
+            "clk" = 0;
+        }
+        V {
+            "_pi" = #;
+            "_po" = #;
+        }
+        V {
+            "clk" = P;
+            "rst_n" = 1;
+            "scan_en" = 0;
+        }
+    }
+    "load_unload" {
+        W "_default_WFT_";
+        C {
+            "clk" = 0;
+        }
+        V {
+            "scan_en" = 1;
+        }
+        Shift {
+            V {
+                "_si" = #;
+                "_so" = #;
+                "clk" = P;
+            }
+        }
+    }
+}
+
+MacroDefs {
+    "test_setup" {
+        W "_default_WFT_";
+        C {
+            "clk" = 0;
+        }
+        V {
+            "rst_n" = 1;
+            "scan_en" = 0;
+        }
+    }
+}
