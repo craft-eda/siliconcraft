@@ -19,13 +19,20 @@
 //! 4. The final adder: `sum == A + B` modulo `2^w` by SAT against a ripple adder, the cone of the
 //!    sum stopping at the nodes of the rows.
 //!
-//! A tree with a product, a tree wider than 127 bits (the coefficients are `u128`) and a tree
-//! whose proof does not finish within its conflict budget are not proved; the caller lowers
-//! them as it did before. No polynomial crate is needed: the form is a `BTreeMap` from nodes to
-//! coefficients.
+//! A tree with a product is out of scope (neither proved nor refuted; it is lowered as the netlist
+//! has it). A tree wider than 127 bits (the coefficients are `u128`) is never planned as a tree
+//! when the proof is asked for. A tree whose proof does not finish within its conflict budget, or
+//! whose shape the proof does not read, is unproved and its root is lowered as chained adders. No
+//! polynomial crate is needed: the form is a `BTreeMap` from nodes to coefficients.
 //!
-//! The log is made only when the lowering is asked for it (`LowerOpts::tree_proof`) and holds the
-//! cells of one tree at a time, so it is bounded by the tree.
+//! A difference is reported only when it is confirmed on the Bit IR: a model of the final-adder
+//! SAT call is replayed on the circuit, and a linear-form mismatch must show on a concrete
+//! assignment of the sources of the operands. An unconfirmed refutation is unproved.
+//!
+//! The log is made only when the lowering is asked for it (`LowerOpts::tree_proof`). The cells of
+//! one tree are collected while it is summed; the logs of all trees of a lowering stay in
+//! `Lowered::tree_log` until they are proved, so the memory is the size of the counter trees of
+//! the design (cells, rows and operand literals), and it is freed with the lowering.
 
 #![allow(
     clippy::many_single_char_names,
@@ -36,6 +43,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeKind};
+use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, ValueId, WordIr};
 
@@ -92,7 +100,7 @@ pub struct CellLog {
     pub carry: Lit,
 }
 
-/// The two rows that enter the final adder, and the cells before them.
+/// The two rows that enter the final adder.
 #[derive(Clone, Debug)]
 pub(crate) struct Rows {
     pub(crate) a: Vec<Lit>,
@@ -128,13 +136,14 @@ pub struct TreeLog {
 pub enum Verdict {
     /// The tree is the sum of its Word IR ops.
     Proved,
-    /// The tree is not in the scope of the proof (it has a product); the lowering of its root
-    /// does not change.
+    /// The tree is out of scope (it has a product): neither proved nor refuted, and the lowering
+    /// of its root does not change.
     OutOfScope(String),
-    /// The proof did not finish or does not apply (width, budget, a shape it does not read); the
-    /// root is lowered as chained adders.
+    /// The proof did not finish or does not apply (budget, a shape it does not read, a
+    /// difference that no assignment confirms); the root is lowered as chained adders.
     Unproved(String),
-    /// The tree differs from the sum of its Word IR ops.
+    /// The tree differs from the sum of its Word IR ops, shown by a concrete assignment or by a
+    /// replayed model.
     Refuted(String),
 }
 
@@ -382,9 +391,18 @@ fn eval(
     Some(v ^ l.is_compl())
 }
 
+/// Why a cell is not as logged.
+enum Cell {
+    /// A row of the truth table differs.
+    Differs(String),
+    /// The cone of an output reaches a node outside the inputs: the log does not describe the
+    /// cell, which is no difference.
+    Leaves,
+}
+
 /// The table of a cell: `sum + 2 carry == a + b + c` for every value of the distinct nodes of
 /// its inputs (at most 3, so at most 8 rows).
-fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), String> {
+fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), Cell> {
     let mut nodes: Vec<u32> = [c.a, c.b, c.c]
         .iter()
         .map(|l| l.node().raw())
@@ -403,14 +421,84 @@ fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), String> {
         let (a, b, cc) = (val(c.a), val(c.b), val(c.c));
         let (s, cy) = (val(c.sum), val(c.carry));
         let (Some(a), Some(b), Some(cc), Some(s), Some(cy)) = (a, b, cc, s, cy) else {
-            return Err("the cone of an adder leaves its inputs".into());
+            return Err(Cell::Leaves);
         };
         if usize::from(s) + 2 * usize::from(cy) != usize::from(a) + usize::from(b) + usize::from(cc)
         {
-            return Err(format!("row {m} of the truth table differs"));
+            return Err(Cell::Differs(format!("row {m} of the truth table differs")));
         }
     }
     Ok(())
+}
+
+/// The non-gate nodes (sources) that the cones of `lits` reach.
+fn sources_of(bit: &BitIr, lits: impl Iterator<Item = Lit>) -> Vec<u32> {
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<u32> = lits.map(|l| l.node().raw()).collect();
+    let mut out = Vec::new();
+    while let Some(n) = stack.pop() {
+        if n == 0 || !seen.insert(n) {
+            continue;
+        }
+        match bit.node_kind(sc_bit::NodeId::new(n)) {
+            NodeKind::And | NodeKind::Xor => {
+                let [x, y] = bit.fanins(sc_bit::NodeId::new(n));
+                stack.push(x.node().raw());
+                stack.push(y.node().raw());
+            }
+            _ => out.push(n),
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Whether a concrete assignment of the sources of the operands shows that the sum of the Bit
+/// IR is not the spec. The assignments are all 0, all 1, and each source alone at 1 or alone at 0:
+/// a linear form that is not zero modulo `2^w` is not zero at all 0 (its constant) or at one
+/// source alone, so a mismatch of the forms is found whenever the operands are free. The sum
+/// and the operands are evaluated on the Bit IR itself, the cones down to the sources.
+fn confirm_tree(bit: &BitIr, t: &TreeLog, spec: &Form) -> bool {
+    let sources = sources_of(bit, t.leaves.values().flatten().copied());
+    let mask = spec.mask;
+    let patterns = 2 + 2 * sources.len();
+    for k in 0..patterns {
+        let env: HashMap<u32, bool> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let v = match k {
+                    0 => false,
+                    1 => true,
+                    _ if k < 2 + sources.len() => k - 2 == i,
+                    _ => k - 2 - sources.len() != i,
+                };
+                (*n, v)
+            })
+            .collect();
+        let mut memo = HashMap::new();
+        let mut want = spec.k;
+        let mut ok = true;
+        for (n, coef) in &spec.c {
+            match eval(bit, Lit::from_raw(n << 1), &env, &mut memo) {
+                Some(true) => want = want.wrapping_add(*coef) & mask,
+                Some(false) => {}
+                None => ok = false,
+            }
+        }
+        let mut got = 0u128;
+        for (i, l) in t.sum.iter().enumerate() {
+            match eval(bit, *l, &env, &mut memo) {
+                Some(true) => got |= 1u128 << i,
+                Some(false) => {}
+                None => ok = false,
+            }
+        }
+        if ok && (want ^ got) & mask != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 // ---- the rewrite -----------------------------------------------------------------------------
@@ -454,10 +542,6 @@ fn rewrite(t: &TreeLog) -> Form {
 
 // ---- the final adder -------------------------------------------------------------------------
 
-fn flip(l: sc_sat::Lit) -> sc_sat::Lit {
-    sc_sat::Lit::new(l.var(), l.is_neg())
-}
-
 /// The literal of `l` in the solver, with the clauses of its cone; the nodes of `free` are
 /// variables.
 fn lit_of(
@@ -486,12 +570,12 @@ fn lit_of(
                     if kind == NodeKind::And {
                         s.add_clause(&[nz, x]);
                         s.add_clause(&[nz, y]);
-                        s.add_clause(&[z, flip(x), flip(y)]);
+                        s.add_clause(&[z, !x, !y]);
                     } else {
                         s.add_clause(&[nz, x, y]);
-                        s.add_clause(&[nz, flip(x), flip(y)]);
-                        s.add_clause(&[z, flip(x), y]);
-                        s.add_clause(&[z, x, flip(y)]);
+                        s.add_clause(&[nz, !x, !y]);
+                        s.add_clause(&[z, !x, y]);
+                        s.add_clause(&[z, x, !y]);
                     }
                 }
                 k => return Err(format!("the sum reaches a {k:?} outside the two rows")),
@@ -508,16 +592,48 @@ fn lit_of(
 
 fn xor_gate(s: &mut BatSolver, x: sc_sat::Lit, y: sc_sat::Lit) -> sc_sat::Lit {
     let z = sc_sat::Lit::pos(s.new_var());
-    s.add_clause(&[flip(z), x, y]);
-    s.add_clause(&[flip(z), flip(x), flip(y)]);
-    s.add_clause(&[z, flip(x), y]);
-    s.add_clause(&[z, x, flip(y)]);
+    s.add_clause(&[!z, x, y]);
+    s.add_clause(&[!z, !x, !y]);
+    s.add_clause(&[z, !x, y]);
+    s.add_clause(&[z, x, !y]);
     z
+}
+
+/// The model of the solver for the final adder, replayed on the Bit IR: the rows take the values
+/// of the model, and the sum bits and the row bits are evaluated on the circuit. The adder is a
+/// difference only when `sum != a + b` there; a model that does not replay is the solver's or the
+/// encoding's fault and leaves the tree unproved.
+fn replay_model(
+    bit: &BitIr,
+    t: &TreeLog,
+    free: &HashSet<u32>,
+    var: &HashMap<u32, sc_sat::Var>,
+    model: &sc_sat::Model,
+) -> Verdict {
+    let env: HashMap<u32, bool> = free
+        .iter()
+        .map(|n| (*n, var.get(n).is_some_and(|v| model.value(*v))))
+        .collect();
+    let mut memo = HashMap::new();
+    let mut word = |lits: &[Lit]| -> Option<u128> {
+        let mut x = 0u128;
+        for (i, l) in lits.iter().enumerate() {
+            x |= u128::from(eval(bit, *l, &env, &mut memo)?) << i;
+        }
+        Some(x)
+    };
+    let mask = (1u128 << t.width) - 1;
+    match (word(&t.a), word(&t.b), word(&t.sum)) {
+        (Some(a), Some(b), Some(s)) if a.wrapping_add(b) & mask != s => Verdict::Refuted(format!(
+            "the final adder gives {s:#x} for the rows {a:#x} and {b:#x}"
+        )),
+        _ => Verdict::Unproved("the model of the solver does not replay on the circuit".into()),
+    }
 }
 
 /// `sum == a + b` modulo `2^w`, by SAT against a ripple adder. The cone of `sum` stops at the
 /// nodes of `a` and `b`, which are free variables.
-fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof) -> Verdict {
+fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdict {
     let mut s = BatSolver::new();
     let mut var: HashMap<u32, sc_sat::Var> = HashMap::new();
     let free: HashSet<u32> = t.a.iter().chain(&t.b).map(|l| l.node().raw()).collect();
@@ -537,30 +653,27 @@ fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof) -> Verdict {
         if i + 1 < t.width {
             let n = sc_sat::Lit::pos(s.new_var());
             if let Some(c) = carry {
-                s.add_clause(&[flip(a), flip(b), n]);
-                s.add_clause(&[flip(a), flip(c), n]);
-                s.add_clause(&[flip(b), flip(c), n]);
-                s.add_clause(&[a, b, flip(n)]);
-                s.add_clause(&[a, c, flip(n)]);
-                s.add_clause(&[b, c, flip(n)]);
+                s.add_clause(&[!a, !b, n]);
+                s.add_clause(&[!a, !c, n]);
+                s.add_clause(&[!b, !c, n]);
+                s.add_clause(&[a, b, !n]);
+                s.add_clause(&[a, c, !n]);
+                s.add_clause(&[b, c, !n]);
             } else {
-                s.add_clause(&[flip(n), a]);
-                s.add_clause(&[flip(n), b]);
-                s.add_clause(&[n, flip(a), flip(b)]);
+                s.add_clause(&[!n, a]);
+                s.add_clause(&[!n, b]);
+                s.add_clause(&[n, !a, !b]);
             }
             carry = Some(n);
         }
         diffs.push(xor_gate(&mut s, su, r));
     }
     s.add_clause(&diffs);
-    let job = sc_kernel::Job::default();
     let mut call = budget.conflicts;
     loop {
-        match s.solve(&[], Budget::conflicts(call), &job) {
+        match s.solve(&[], Budget::conflicts(call), job) {
             Ok(SatResult::Unsat(_)) => return Verdict::Proved,
-            Ok(SatResult::Sat(_)) => {
-                return Verdict::Refuted("the final adder differs from the sum of its rows".into());
-            }
+            Ok(SatResult::Sat(model)) => return replay_model(bit, t, &free, &var, &model),
             Ok(SatResult::Exhausted) => {
                 // The escalation of the check: the budget of a call doubles while the call fits
                 // in the conflicts left.
@@ -581,7 +694,13 @@ fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof) -> Verdict {
 /// Proves one tree against the Word ops it was lowered from. `bit` is the Bit IR the log refers
 /// to. Memory: the log of the tree and the solver of its final adder.
 #[must_use]
-pub fn prove_tree(word: &WordIr, bit: &BitIr, t: &TreeLog, budget: TreeProof) -> Verdict {
+pub fn prove_tree(
+    word: &WordIr,
+    bit: &BitIr,
+    t: &TreeLog,
+    budget: TreeProof,
+    job: &Job,
+) -> Verdict {
     if t.product {
         return Verdict::OutOfScope("the tree has a product".into());
     }
@@ -596,8 +715,14 @@ pub fn prove_tree(word: &WordIr, bit: &BitIr, t: &TreeLog, budget: TreeProof) ->
         Err(e) => return Verdict::Unproved(format!("the spec cannot be read: {e}")),
     };
     for c in &t.cells {
-        if let Err(e) = check_cell(bit, c) {
-            return Verdict::Refuted(format!("an adder of the counter tree: {e}"));
+        match check_cell(bit, c) {
+            Ok(()) => {}
+            Err(Cell::Leaves) => {
+                return Verdict::Unproved("the cone of an adder leaves its inputs".into());
+            }
+            Err(Cell::Differs(e)) => {
+                return Verdict::Refuted(format!("an adder of the counter tree: {e}"));
+            }
         }
     }
     let p = rewrite(t);
@@ -605,11 +730,15 @@ pub fn prove_tree(word: &WordIr, bit: &BitIr, t: &TreeLog, budget: TreeProof) ->
         let operands: HashSet<u32> = spec.c.keys().copied().collect();
         return if p.c.keys().any(|n| !operands.contains(n)) {
             Verdict::Unproved("the rewrite leaves a node of the counter tree".into())
-        } else {
+        } else if confirm_tree(bit, t, &spec) {
             Verdict::Refuted("the counter tree differs from the sum over the operand bits".into())
+        } else {
+            Verdict::Unproved(
+                "the counter tree differs from the sum as a linear form but no assignment of the operand sources shows it on the circuit".into(),
+            )
         };
     }
-    check_adder(bit, t, budget)
+    check_adder(bit, t, budget, job)
 }
 
 /// The proofs of all the trees of one lowering.
@@ -624,8 +753,9 @@ pub struct Proofs {
 }
 
 /// Proves every tree of `lowered` (`Lowered::tree_log`) in parallel, in tree order, so the
-/// verdicts and the diagnostics are the same at any thread count. Memory: the logs and, per
-/// thread, one solver over the final adder of one tree.
+/// verdicts and the diagnostics are the same at any thread count. Each tree has a child of `job`
+/// (the cancel flag is shared). Memory: the logs of the lowering and, per thread, one solver over
+/// the final adder of one tree.
 ///
 /// # Errors
 /// `SYN0131` for each refuted tree, in lowering order.
@@ -633,10 +763,11 @@ pub fn prove_lowered(
     word: &WordIr,
     lowered: &super::Lowered,
     budget: TreeProof,
+    job: &Job,
 ) -> Result<Proofs, Vec<Diagnostic>> {
     let logs = &lowered.tree_log;
     let verdicts = sc_kernel::map_range(logs.len(), |i| {
-        prove_tree(word, &lowered.bit, &logs[i], budget)
+        prove_tree(word, &lowered.bit, &logs[i], budget, &job.child(None))
     });
     let named = |t: &TreeLog, v: &Verdict| {
         format!(

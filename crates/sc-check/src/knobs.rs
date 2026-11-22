@@ -13,7 +13,11 @@ sc_api::knobs! {
         /// the module together. 0 turns the escalation off. The other conflicts of a module are
         /// the reduction and the sweep: at most 16 calls per node of `sat.inproc_conflicts`
         /// each, in each of the two checks, so the total is linear in the size of the module
-        /// with that constant, plus this allowance.
+        /// with that constant, plus this allowance. The final adder of each counter tree of the
+        /// golden side of `synth.check` is proved with the same rule, with this allowance for
+        /// each tree (not shared across trees), so the conflicts of the tree proofs are at most
+        /// the number of trees times this allowance, and only a tree that the first call does
+        /// not decide uses more than one call.
         escalation_conflicts: i64 = 4_194_304, range(0, 1_000_000_000_000), proposed, experimental, semantic;
         /// Whether the read-back check of `synth.map` and `synth.check` first reduces the
         /// circuit the netlist is compared with (equal gates of the classes that the netlist

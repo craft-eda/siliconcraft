@@ -292,6 +292,16 @@ impl Lowerer<'_> {
         if ops.len() == 1 {
             return Ok(ops.remove(0));
         }
+        if self.log_trees {
+            // The golden side: a sum that is no planned tree (chained, or too short once its
+            // shifts are collected) has no log and no proof, so it must not share the counter
+            // tree of the flow. It is a fold of two-operand adders.
+            let mut acc = ops.remove(0);
+            for o in &ops {
+                acc = self.adder(md.b, &acc, o, Lit::FALSE, dp)?;
+            }
+            return Ok(acc);
+        }
         let mut mat = Matrix::new(ops[0].len());
         for o in &ops {
             for (c, l) in o.iter().enumerate() {

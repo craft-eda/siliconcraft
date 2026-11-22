@@ -9,6 +9,7 @@ use sc_api::knob::Knobs as _;
 use sc_check::CheckKnobs;
 use sc_kernel::Ctx;
 use sc_sat::SatKnobs;
+use sc_synth::TreeCounts;
 use sc_synth::codes::{SYN0110, SYN1116};
 use sc_synth::lower::prove::TreeProof;
 use sc_synth::{
@@ -24,7 +25,7 @@ use sc_word::{WORD_GOLDEN, WordIr};
 /// # Errors
 /// `SYN1116` without a frozen Word IR, `SYN0110` without a library set, the first error of the
 /// lowering, the propagation and the inline.
-pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<Arc<GoldBase>, Diagnostic> {
+pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSide, Diagnostic> {
     let snap = ctx.db.snapshot();
     let design = &snap.design;
     let Some(golden) = design.ext::<WordIr>(&WORD_GOLDEN) else {
@@ -55,11 +56,27 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<Arc<Gold
         &CheckKnobs::from_values(&ctx.env.knobs)?,
     );
     let lower = LowerOpts::for_golden(datapath, gating, &lib, proof);
-    let g = golden_bit(golden, design, (libs, &lib), &lower, flat, None).map_err(first)?;
-    Ok(Arc::new(GoldBase::new(
-        g.bit,
-        inputs,
-        &g.kept,
-        g.occurrences,
-    )?))
+    let g = golden_bit(
+        golden,
+        design,
+        (libs, &lib),
+        &lower,
+        flat,
+        &ctx.env.job,
+        None,
+    )
+    .map_err(first)?;
+    Ok(GoldenSide {
+        base: Arc::new(GoldBase::new(g.bit, inputs, &g.kept, g.occurrences)?),
+        trees: g.trees,
+        notes: g.notes,
+    })
+}
+
+/// The golden side with the counter trees of its lowering: how they were proved, and the notes of
+/// the proofs (`SYN0132`), which the caller reports.
+pub(super) struct GoldenSide {
+    pub(super) base: Arc<GoldBase>,
+    pub(super) trees: TreeCounts,
+    pub(super) notes: Vec<Diagnostic>,
 }

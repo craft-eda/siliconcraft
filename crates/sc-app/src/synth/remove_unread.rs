@@ -127,7 +127,21 @@ fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject, flat: bool) -> Result<SeqR
         local: check.local_match,
         seed: ctx.env.rng(TaskKey(3)).next_u64(),
     };
-    let gold = super::golden_side::golden_side(ctx, &inputs)?;
+    let side = super::golden_side::golden_side(ctx, &inputs)?;
+    let gold = side.base;
+    for d in side.notes {
+        ctx.env.emit(d);
+    }
+    #[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+    for (name, v) in [
+        ("trees_proved", side.trees.proved as f64),
+        ("trees_out_of_scope", side.trees.out_of_scope as f64),
+        ("trees_chained", side.trees.chained as f64),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.remove_unread.{name}"), v);
+    }
     let (mut pass, refinement) = RegisterCorrespondence::new(opts, gold.clone(), flat);
     run_pass(&mut ctx.env, &mut pass, subject, &refinement)?;
     let sum = |f: fn(&sc_synth::ModuleSweep) -> u32| -> u32 { pass.modules.iter().map(f).sum() };

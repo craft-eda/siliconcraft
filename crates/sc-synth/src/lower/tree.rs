@@ -273,6 +273,11 @@ impl Lowerer<'_> {
             if !product && self.chain_roots.contains(&root) {
                 continue;
             }
+            // The proof reads sums of at most 127 bits: a wider tree is never one on the golden
+            // side, so it does not cost a second lowering.
+            if !product && self.log_trees && w > 127 {
+                continue;
+            }
             seen.insert(root);
             self.tree_skip.extend(skip);
             self.trees.insert(root, Tree { terms });
