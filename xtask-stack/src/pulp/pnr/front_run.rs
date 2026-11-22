@@ -58,7 +58,8 @@ pub(super) fn front_tag(index: u8) -> String {
 /// `--front` or `--min-search` with `--period-ps` (the periods are the targets), with
 /// `--compare`, on another kit than sky130 or with another corpus.
 pub(super) fn check_options(o: &Options) -> Result<()> {
-    if o.front == FrontMode::FrontAt || !o.front_at.is_empty() {
+    if o.front == FrontMode::FrontAt || !o.front_at.is_empty() || o.margin == super::Margin::AllOut
+    {
         check_front_at(o)?;
     }
     if !o.front.measures() {
@@ -99,6 +100,23 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
 
 /// The checks of `--front-at` that are about its own list and its conflicts.
 fn check_front_at(o: &Options) -> Result<()> {
+    if o.margin == super::Margin::AllOut {
+        if o.front != FrontMode::FrontAt {
+            bail!("--all-out is a margin for the points of --front-at");
+        }
+        if o.flow != super::Flow::Ours {
+            bail!("--all-out is for our flow: the reference flow has no setup margin knob");
+        }
+        if o.extra_sets
+            .iter()
+            .any(|x| x.starts_with(super::SETUP_MARGIN_KNOB))
+        {
+            bail!(
+                "--all-out sets {}: drop it from --set",
+                super::SETUP_MARGIN_KNOB
+            );
+        }
+    }
     if o.front != FrontMode::FrontAt {
         bail!("--front-at is refused with --front and --min-search");
     }
@@ -283,6 +301,30 @@ impl Search {
         front::min_met(&self.history)
     }
 
+    /// The best achieved period over all runs: the target of the run and the period it
+    /// achieved. The first run wins a tie.
+    pub(crate) fn best(&self) -> Option<(u64, f64)> {
+        let mut best: Option<(u64, f64)> = None;
+        for ((t, _), p) in self.history.iter().zip(&self.points) {
+            if let Some(x) = p.achieved_ps
+                && best.is_none_or(|b| x < b.1)
+            {
+                best = Some((*t, x));
+            }
+        }
+        best
+    }
+
+    /// The best achieved period in whole ps, rounded up: a period the flow reached.
+    pub(crate) fn best_ps(&self) -> Option<u64> {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a period in ps is far below 2^52"
+        )]
+        self.best().map(|b| b.1.ceil() as u64)
+    }
+
     /// The text of the search: each run, the minimum and the non-monotone pairs.
     pub(crate) fn report(&self, variant: &str) -> String {
         use std::fmt::Write as _;
@@ -307,6 +349,9 @@ impl Search {
             (Some(m), None) => writeln!(s, "  minimum period: {m} ps"),
             (None, None) => writeln!(s, "  minimum period: none met"),
         };
+        if let Some((t, x)) = self.best() {
+            let _ = writeln!(s, "  best achieved period: {x:.1} ps (target {t} ps)");
+        }
         s
     }
 }
@@ -314,16 +359,27 @@ impl Search {
 /// Searches the minimum period: runs `run(target)` from `start`, stepping and bisecting by
 /// [`front::next_search_target`]. A run that gives no point, a repeated target or more than
 /// [`front::MAX_SEARCH_RUNS`] runs end the search with its `error`, and the rows of the runs so
-/// far are kept; a target is never guessed.
+/// far are kept; a target is never guessed. When the minimum has converged, at most
+/// [`front::BEST_EXTRA_RUNS`] more runs look for the best achieved period (see
+/// [`search_min_capped`]).
 pub(super) fn search_min(start: u64, run: impl FnMut(u64) -> SearchRun) -> Search {
-    search_min_capped(start, front::MAX_SEARCH_RUNS, run)
+    search_min_capped(start, front::MAX_SEARCH_RUNS, front::BEST_EXTRA_RUNS, run)
 }
 
 /// [`search_min`] with `cap` runs at most: the search that converges on its last run is done, one
 /// that needs another run is an error.
+///
+/// Once the minimum has converged (the smallest met target is known), up to `extra` more runs
+/// look for the best achieved period, which can lie below it: the flow is not monotone in the
+/// target, and the first miss does not end what it can reach. Each extra run is at
+/// [`front::best_probe_target`] of the best achieved period so far; the search ends when a run
+/// gains less than [`front::BEST_GAIN`] of that best, when a run gives no point (the minimum
+/// stays valid, the row says why), when the target was run already or after `extra` runs. The
+/// extra runs are in the history, so a met target below the minimum becomes the minimum.
 pub(super) fn search_min_capped(
     start: u64,
     cap: usize,
+    extra: usize,
     mut run: impl FnMut(u64) -> SearchRun,
 ) -> Search {
     let mut s = Search {
@@ -353,7 +409,12 @@ pub(super) fn search_min_capped(
         s.history.push((target, met));
         s.points.push(point);
         match front::next_search_target(&s.history) {
-            None => return s,
+            None => {
+                if s.min().is_some() {
+                    best_search(&mut s, extra, &mut run);
+                }
+                return s;
+            }
             Some(_) if s.history.len() >= cap => {
                 s.error = Some(format!("no convergence within {cap} runs"));
                 return s;
@@ -365,6 +426,44 @@ pub(super) fn search_min_capped(
             Some(t) => target = t,
         }
     }
+}
+
+/// The extra runs of [`search_min_capped`] for the best achieved period.
+fn best_search(s: &mut Search, extra: usize, run: &mut impl FnMut(u64) -> SearchRun) {
+    for _ in 0..extra {
+        let Some((_, best)) = s.best() else { return };
+        let target = front::best_probe_target(best);
+        if target == 0 || s.history.iter().any(|h| h.0 == target) {
+            return;
+        }
+        let r = run(target);
+        s.rows.push(r.row);
+        let Some(point) = r.point else { return };
+        let Some(x) = point.achieved_ps else { return };
+        #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+        let met = x <= target as f64 + 1e-6;
+        s.history.push((target, met));
+        s.points.push(point);
+        if x >= best * (1.0 - front::BEST_GAIN) {
+            return;
+        }
+    }
+}
+
+/// The source text of the best achieved period: when, what and how it was found.
+pub(super) fn best_source(
+    commit: &str,
+    stamp: &str,
+    start: u64,
+    s: &Search,
+    flow: &str,
+) -> Option<String> {
+    let (t, x) = s.best()?;
+    Some(format!(
+        "{stamp}, {commit}: smallest achieved period of the {flow} search from {start} ps ({x:.1} ps at target {t} ps; {} runs, the first miss does not end the search: up to {} runs below the minimum follow while each gains 1 percent), the judge reads our SDC at each target with ideal clocks",
+        s.history.len(),
+        front::BEST_EXTRA_RUNS
+    ))
 }
 
 /// The source text of a minimum period: when, what and how it was found.
@@ -470,6 +569,8 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
             };
             let mut row = super::run_variant(&e, v);
             row.front_index = r.index;
+            row.setup_margin_ps = (e.o.margin == super::Margin::AllOut)
+                .then(|| super::all_out_margin_ps(r.period.ps));
             judge_row(&e, v, &mut row, r.period.ps);
             Done {
                 rows: vec![row],
@@ -513,9 +614,12 @@ pub(super) fn front_at_report(rows: &[Row]) -> String {
             Some(_) => "missed",
             None => "not timed",
         };
+        let margin = r
+            .setup_margin_ps
+            .map_or(String::new(), |m| format!(", margin {m} ps"));
         let _ = writeln!(
             s,
-            "{name}: target {} ps {verdict}, achieved {} ps, area {:.1} um2",
+            "{name}: target {} ps {verdict}, achieved {} ps, area {:.1} um2{margin}",
             p.period_ps,
             p.achieved_ps.map_or("-".to_owned(), |x| format!("{x:.1}")),
             p.area_um2
@@ -613,10 +717,25 @@ pub(super) fn finish_searches(
                     let src = search_source(commit, &stamp, d.start, s, flow);
                     // A table the periods parser refuses is not written; that variant is
                     // named, and the others are still recorded.
-                    match front::set_min_period(&table, &d.variant, key, min, &src).and_then(|t| {
-                        crate::pulp::manifest::Periods::parse(&t)?;
-                        Ok(t)
-                    }) {
+                    let best_key = if o.flow == super::Flow::Orfs {
+                        "orfs_best_ps"
+                    } else {
+                        "sky130_best_ps"
+                    };
+                    let best = s
+                        .best_ps()
+                        .zip(best_source(commit, &stamp, d.start, s, flow));
+                    match front::set_min_period(&table, &d.variant, key, min, &src)
+                        .and_then(|t| match &best {
+                            Some((ps, bs)) => {
+                                front::set_best_period(&t, &d.variant, best_key, *ps, bs)
+                            }
+                            None => Ok(t),
+                        })
+                        .and_then(|t| {
+                            crate::pulp::manifest::Periods::parse(&t)?;
+                            Ok(t)
+                        }) {
                         Ok(t) => {
                             table = t;
                             recorded += 1;
@@ -852,6 +971,7 @@ pub(super) mod tests {
             stop_after: None,
             front,
             front_at: Vec::new(),
+            margin: crate::pulp::pnr::Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -1026,6 +1146,58 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn all_out_is_a_margin_of_our_front_at_points_only() {
+        use crate::pulp::pnr::{all_out_margin_ps, run_set_args};
+        let msg = |o: &Options| check_options(o).unwrap_err().to_string();
+        let mut o = at_options(&[5000]);
+        o.margin = crate::pulp::pnr::Margin::AllOut;
+        assert!(check_options(&o).is_ok());
+        // Only the setup margin knob changes: the period and the constraint text stay.
+        let runs = front_runs(&[variant("a.x", 0, None)], Kit::Sky130, &o).unwrap();
+        assert_eq!(runs[0].period.ps, 5000);
+        // 4.5 percent of the period, rounded: the same share on every design.
+        assert_eq!(all_out_margin_ps(5000), 225);
+        assert_eq!(all_out_margin_ps(22300), 1004);
+        assert_eq!(all_out_margin_ps(9062), 408);
+        assert_eq!(
+            run_set_args(&o, Some(22300)),
+            ["--set", "opt.repair_timing.setup_margin=1004"]
+        );
+        assert_eq!(
+            run_set_args(&at_options(&[5000]), Some(22300)),
+            Vec::<String>::new()
+        );
+        let mut orfs = o.clone();
+        orfs.flow = Flow::Orfs;
+        assert!(
+            msg(&orfs).contains("--all-out is for our flow"),
+            "{}",
+            msg(&orfs)
+        );
+        let mut front = options(FrontMode::Front);
+        front.margin = crate::pulp::pnr::Margin::AllOut;
+        assert!(msg(&front).contains("--all-out is a margin for the points of --front-at"));
+        let mut dup = o.clone();
+        dup.extra_sets = vec!["opt.repair_timing.setup_margin=100".into()];
+        assert!(msg(&dup).contains("drop it from --set"), "{}", msg(&dup));
+    }
+
+    #[test]
+    fn the_all_out_report_names_the_margin() {
+        let mut r = crate::pulp::pnr::tests::empty_row();
+        r.design_id = "pulp/a.x".into();
+        r.setup_margin_ps = Some(300);
+        r.outputs.insert(
+            "front".into(),
+            serde_json::json!({"period_ps": 9062, "area_um2": 10.0, "achieved_ps": 8900.0}),
+        );
+        assert_eq!(
+            front_at_report(&[r]),
+            "a.x: target 9062 ps met, achieved 8900.0 ps, area 10.0 um2, margin 300 ps\n"
+        );
+    }
+
+    #[test]
     fn a_front_at_sweep_is_not_read_as_a_front() {
         // Its rows have no front index and its target is its own folder.
         let t = |f| super::super::target_for(Flow::Ours, Kit::Sky130, f);
@@ -1106,7 +1278,7 @@ pub(super) mod tests {
     fn the_min_period_search_runs_until_the_step_function_says_done() {
         let v = variant("a.x", 13000, None);
         let mut seen = Vec::new();
-        let s = search_min(13000, |t| {
+        let s = search_min_capped(13000, front::MAX_SEARCH_RUNS, 0, |t| {
             seen.push(t);
             fake(&v, t, 10600)
         });
@@ -1128,14 +1300,127 @@ pub(super) mod tests {
     fn a_search_that_converges_on_its_last_run_is_done_and_one_that_needs_more_is_an_error() {
         let v = variant("a.x", 13000, None);
         // The sequence of the step function for a flow that meets from 10600 on has 7 runs.
-        let s = search_min_capped(13000, 7, |t| fake(&v, t, 10600));
+        let s = search_min_capped(13000, 7, 0, |t| fake(&v, t, 10600));
         assert_eq!(
             (s.error.clone(), s.history.len(), s.min()),
             (None, 7, Some(10603))
         );
-        let s = search_min_capped(13000, 6, |t| fake(&v, t, 10600));
+        let s = search_min_capped(13000, 6, 0, |t| fake(&v, t, 10600));
         assert_eq!(s.history.len(), 6);
         assert_eq!(s.error.as_deref(), Some("no convergence within 6 runs"));
+    }
+
+    /// A flow that is not monotone: it meets every target from 10600 on, misses the ones from
+    /// 9500 to 10600 (achieving 200 above) and reaches 9300 at any target below 9500.
+    fn deep(t: u64) -> SearchRun {
+        #[allow(clippy::cast_precision_loss, reason = "test periods")]
+        let achieved = if t >= 10600 {
+            t as f64 - 50.0
+        } else if t >= 9500 {
+            t as f64 + 200.0
+        } else {
+            9300.0
+        };
+        SearchRun {
+            row: crate::pulp::pnr::tests::empty_row(),
+            point: Some(FrontPoint {
+                period_ps: t,
+                achieved_ps: Some(achieved),
+                area_um2: 1.0,
+                overflow: Some(0.0),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_search_goes_on_below_the_first_miss_for_the_best_achieved_period() {
+        let mut seen = Vec::new();
+        let s = search_min(13000, |t| {
+            seen.push(t);
+            deep(t)
+        });
+        assert_eq!(s.error, None);
+        // The minimum converged after 7 runs; the best achieved so far is 10553, so the next
+        // target is 0.9 of it (9498) and then 0.9 of the 9300 that it reached (8370), which
+        // gains nothing.
+        assert_eq!(
+            seen,
+            [13000, 11700, 10530, 11115, 10822, 10676, 10603, 9498, 8370]
+        );
+        assert_eq!(s.rows.len(), 9);
+        assert_eq!(s.best(), Some((9498, 9300.0)));
+        assert_eq!(s.best_ps(), Some(9300));
+        // 9498 was met (achieved 9300): it is the smallest met target and the minimum.
+        assert_eq!(s.min(), Some(9498));
+        let text = s.report("a.x");
+        assert!(
+            text.contains("best achieved period: 9300.0 ps (target 9498 ps)"),
+            "{text}"
+        );
+        assert!(text.contains("non-monotone"), "{text}");
+        // The extra runs are bounded.
+        let mut n = 0;
+        let s = search_min_capped(13000, front::MAX_SEARCH_RUNS, 1, |t| {
+            n += 1;
+            deep(t)
+        });
+        assert_eq!((n, s.history.len(), s.best()), (8, 8, Some((9498, 9300.0))));
+        // A flow that reaches nothing below its minimum (it achieves 10650 at any target under
+        // 10600): one extra run, then done.
+        let flat = |t: u64| {
+            let mut r = deep(t);
+            if t < 10600 {
+                r.point.as_mut().unwrap().achieved_ps = Some(10650.0);
+            }
+            r
+        };
+        let mut seen = Vec::new();
+        let s = search_min(13000, |t| {
+            seen.push(t);
+            flat(t)
+        });
+        assert_eq!(seen.last(), Some(&9498));
+        assert_eq!(s.min(), Some(10603));
+        assert_eq!(s.best(), Some((10603, 10553.0)));
+        // A failed search has no best phase.
+        let v = variant("a.x", 13000, None);
+        let s = search_min(9000, |t| fake(&v, t, 10000));
+        assert_eq!(s.history, [(9000, false)]);
+    }
+
+    #[test]
+    fn the_best_achieved_period_is_recorded_beside_the_minimum() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
+        std::fs::write(
+            tmp.path().join(PERIODS),
+            "[[period]]\nvariant = \"a.x\"\nsky130_period_ps = 13000\nsource = \"s\"\n\n",
+        )
+        .unwrap();
+        let mut opts = options(FrontMode::MinSearch);
+        opts.record = true;
+        opts.dry = false;
+        let found = search_min(13000, deep);
+        let done_search = SearchDone {
+            variant: "a.x".into(),
+            start: 13000,
+            result: Ok(found),
+        };
+        finish_searches(tmp.path(), &opts, &[done_search], "abc").unwrap();
+        let after = std::fs::read_to_string(tmp.path().join(PERIODS)).unwrap();
+        let table = crate::pulp::manifest::Periods::parse(&after).unwrap();
+        assert_eq!(table.period[0].sky130_min_ps, Some(9498));
+        assert_eq!(table.period[0].sky130_best_ps, Some(9300));
+        let src = table.period[0].best_source.clone().unwrap();
+        assert!(src.contains("9300.0 ps at target 9498 ps"), "{src}");
+        // The best is in the table of the periods parser only with its source.
+        let bad = after.replace("best_source", "best_sourc_");
+        assert!(crate::pulp::manifest::Periods::parse(&bad).is_err());
+        let zero = after.replace("sky130_best_ps = 9300", "sky130_best_ps = 0");
+        let e = crate::pulp::manifest::Periods::parse(&zero)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("sky130_best_ps is 0"), "{e}");
     }
 
     #[test]

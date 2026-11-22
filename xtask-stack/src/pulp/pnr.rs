@@ -1143,6 +1143,38 @@ pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str
     }
 }
 
+/// The target of the all-out points (`--front-at` with `--all-out`, our flow, sky130): their rows
+/// have a margin in the repair and never mix with the points of `--front-at` or of a front.
+pub(crate) const ALL_OUT_TARGET: &str = "sc-allout-sky130";
+
+/// The knob of the setup margin of the timing repair, which `--all-out` sets on every step.
+pub(crate) const SETUP_MARGIN_KNOB: &str = "opt.repair_timing.setup_margin";
+
+/// The setup margin of an all-out point in parts per thousand of the period: 4.5 percent. A
+/// fraction acts on every design, where a margin below the slack the flow already has changes
+/// nothing (`cvfpu.fp32_fma` at 22300 ps has +650 ps: a margin of 200 ps gave the same result as
+/// none). Measured on sky130 at the reference period, all-out gain over the meet-the-target
+/// point: ibex.minimal 400 ps (4.4 percent) -250 ps for +0.65 % area, 200 ps (2.2 percent) -185
+/// ps for +0.26 % area; `cvfpu.fp32_fma` 1000 ps (4.5 percent) -470 ps for +0.05 % area;
+/// `serial_link.default` 200 ps (5.1 percent) -193 ps for +0.05 % area. The value is the one
+/// all three designs measured within 0.7 percent of: it sits where the ibex gain per area
+/// flattens, and it is the same for every design, not tuned for one.
+pub(crate) const ALL_OUT_PERMILLE: u64 = 45;
+
+/// The setup margin in ps of an all-out run at `period_ps`: [`ALL_OUT_PERMILLE`] of it, rounded.
+pub(crate) fn all_out_margin_ps(period_ps: u64) -> u64 {
+    (period_ps * ALL_OUT_PERMILLE + 500) / 1000
+}
+
+/// The setup margin the timing repair steps repair to (`--all-out`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Margin {
+    /// The repair stops at a slack of 0 (the default).
+    Meet,
+    /// A margin of [`ALL_OUT_PERMILLE`] of the period.
+    AllOut,
+}
+
 /// The options of a sweep.
 #[derive(Clone)]
 pub(crate) struct Options {
@@ -1173,6 +1205,11 @@ pub(crate) struct Options {
     pub front: FrontMode,
     /// The target periods in ps of `--front-at` (the mode `FrontAt`); empty otherwise.
     pub front_at: Vec<u64>,
+    /// The all-out point of `--front-at` (`--all-out`): the timing repair steps repair to a setup
+    /// margin of [`ALL_OUT_PERMILLE`] of the period, `opt.repair_timing.setup_margin`, while the
+    /// target period and the constraint text stay the listed period. `Meet`: the repair stops at
+    /// a slack of 0.
+    pub margin: Margin,
     /// The flow measured.
     pub flow: Flow,
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
@@ -1452,6 +1489,7 @@ impl Row {
             clock_period_ps: None,
             period_source: None,
             front_index: None,
+            setup_margin_ps: None,
         }
     }
 }
@@ -1628,6 +1666,10 @@ pub(crate) struct Row {
     /// not a front run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_index: Option<u8>,
+    /// The setup margin in ps the timing repair steps of the run repaired to (`--all-out`).
+    /// Absent: the run is not an all-out point, the margin was 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_margin_ps: Option<u64>,
 }
 
 /// One sweep of the pnr flow over the corpus.
@@ -2686,6 +2728,20 @@ fn is_timing_set(x: &str) -> bool {
     x.starts_with("place.timing.")
 }
 
+/// The `--set` arguments of the options that go on every step: the `--set` of the user except
+/// the `place.timing` namespace, then the setup margin of an all-out point.
+fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
+    let mut v = Vec::new();
+    for x in o.extra_sets.iter().filter(|x| !is_timing_set(x)) {
+        v.extend(["--set".to_owned(), x.clone()]);
+    }
+    if let (Margin::AllOut, Some(p)) = (o.margin, period_ps) {
+        let m = all_out_margin_ps(p);
+        v.extend(["--set".to_owned(), format!("{SETUP_MARGIN_KNOB}={m}")]);
+    }
+    v
+}
+
 /// Runs every step of the flow, in `run_dir`, at `threads` threads, with a fresh CPU and wall
 /// budget per stage of `plan`: a step gets what its stage has left, and a stage that spends more
 /// than its CPU budget (or [`WALL_FACTOR`] times it in wall time) fails the run at that step,
@@ -2705,9 +2761,7 @@ fn run_thread(
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
-    for x in env.o.extra_sets.iter().filter(|x| !is_timing_set(x)) {
-        sets.extend(["--set".to_owned(), x.clone()]);
-    }
+    sets.extend(run_set_args(env.o, v.sky130_period_ps));
     let all = flow_steps(env, p.macros);
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
@@ -3203,6 +3257,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 clock_period_ps: period.as_ref().map(|p| p.ps),
                 period_source: period.map(|p| p.source),
                 front_index: None,
+                setup_margin_ps: None,
             };
         }
         Ok(p) => p,
@@ -3313,6 +3368,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         clock_period_ps: period.as_ref().map(|p| p.ps),
         period_source: period.map(|p| p.source),
         front_index: None,
+        setup_margin_ps: None,
     }
 }
 
@@ -3508,7 +3564,11 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let target_id = target_for(o.flow, o.kit, o.front);
+    let target_id = if o.margin == Margin::AllOut {
+        ALL_OUT_TARGET
+    } else {
+        target_for(o.flow, o.kit, o.front)
+    };
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
     let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
@@ -4620,6 +4680,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -5758,6 +5819,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -5821,6 +5883,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: Some(9000),
@@ -5892,6 +5955,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -6054,6 +6118,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -6259,6 +6324,7 @@ mod tests {
                 clock_period_ps: Some(8000),
                 period_source: Some("v0: test".into()),
                 front_index: None,
+                setup_margin_ps: None,
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),
                 antenna: Some(antenna_row(ANTENNA_OUT, 1.5, 6.0, 120).unwrap()),
@@ -6786,6 +6852,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -7227,6 +7294,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -7422,6 +7490,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
             period_ps: None,
@@ -7527,6 +7596,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            margin: Margin::Meet,
             flow,
             keep_steps: Vec::new(),
             period_ps: None,

@@ -56,6 +56,16 @@ pub(crate) struct PeriodEntry {
     pub orfs_min_ps: Option<u64>,
     #[serde(default)]
     pub orfs_min_source: Option<String>,
+    /// The smallest achieved period over all runs of the search of each flow (the flow is not
+    /// monotone in the target, so it can lie below the smallest met target), and its source.
+    #[serde(default)]
+    pub sky130_best_ps: Option<u64>,
+    #[serde(default)]
+    pub best_source: Option<String>,
+    #[serde(default)]
+    pub orfs_best_ps: Option<u64>,
+    #[serde(default)]
+    pub orfs_best_source: Option<String>,
     /// The relaxed period of the placed fronts and the start of their minimum search, and its
     /// source. At or above every minimum of the variant.
     #[serde(default)]
@@ -119,6 +129,20 @@ impl Periods {
                     "pulp-periods.toml: variant {}: orfs_min_ps and orfs_min_source go together",
                     e.variant
                 ),
+            }
+            for (field, ps, src) in [
+                ("sky130_best_ps", e.sky130_best_ps, &e.best_source),
+                ("orfs_best_ps", e.orfs_best_ps, &e.orfs_best_source),
+            ] {
+                match (ps, src) {
+                    (Some(0), _) => bail!("pulp-periods.toml: variant {}: {field} is 0", e.variant),
+                    (Some(_), Some(s)) if !s.trim().is_empty() => {}
+                    (None, None) => {}
+                    _ => bail!(
+                        "pulp-periods.toml: variant {}: {field} and its source go together",
+                        e.variant
+                    ),
+                }
             }
             check_relaxed(
                 &e.variant,

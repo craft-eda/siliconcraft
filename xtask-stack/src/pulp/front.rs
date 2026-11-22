@@ -24,8 +24,16 @@ pub(crate) const STORE_PREFIX: &str = "front-";
 /// 1.1 times the largest area of both flows.
 pub(crate) const REFERENCE_FACTOR: f64 = 1.1;
 
-/// The most runs of one search of a minimum period.
-pub(crate) const MAX_SEARCH_RUNS: usize = 12;
+/// The most runs of the search of a minimum period before its bisection converges (the step down
+/// from the relaxed period needs up to 9 on the corpus, the bisection 3 to 4).
+pub(crate) const MAX_SEARCH_RUNS: usize = 16;
+
+/// The most runs of the search for the best achieved period after the minimum converged.
+pub(crate) const BEST_EXTRA_RUNS: usize = 4;
+
+/// An extra run of the best-period search that gains less than this share of the best achieved
+/// period so far ends the search (the tolerance of the bisection of the minimum).
+pub(crate) const BEST_GAIN: f64 = 0.01;
 
 // ---------------------------------------------------------------------------------------
 // Achieved period
@@ -643,6 +651,20 @@ pub(crate) fn next_search_target(history: &[(u64, bool)]) -> Option<u64> {
     }
 }
 
+/// The target of the next run in the search for the best achieved period: `STEP` times the best
+/// achieved period so far, rounded. The flow is not monotone in the target: a target below the
+/// first miss can still give a smaller achieved period, so the search asks for less than it has
+/// reached.
+pub(crate) fn best_probe_target(best_achieved_ps: f64) -> u64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a period in ps is far below 2^52"
+    )]
+    let t = (best_achieved_ps * STEP).round() as u64;
+    t
+}
+
 /// The smallest target the flow met in `history`.
 pub(crate) fn min_met(history: &[(u64, bool)]) -> Option<u64> {
     history.iter().filter(|h| h.1).map(|h| h.0).min()
@@ -672,14 +694,46 @@ pub(crate) fn set_min_period(
     ps: u64,
     source: &str,
 ) -> Result<String> {
-    if source.contains(['"', '\n', '\\']) {
-        bail!("a source of a minimum period has no quote, backslash or line break");
-    }
     let source_key = if key == "sky130_min_ps" {
         "min_source"
     } else {
         "orfs_min_source"
     };
+    set_period_pair(text, variant, key, source_key, ps, source)
+}
+
+/// The text of the periods table with the best achieved period of `variant` set: `key` is
+/// `sky130_best_ps` or `orfs_best_ps`, with its source next to it. Replaces an existing pair.
+///
+/// # Errors
+/// The variant has no entry, or the source has a quote or a line break.
+pub(crate) fn set_best_period(
+    text: &str,
+    variant: &str,
+    key: &str,
+    ps: u64,
+    source: &str,
+) -> Result<String> {
+    let source_key = if key == "sky130_best_ps" {
+        "best_source"
+    } else {
+        "orfs_best_source"
+    };
+    set_period_pair(text, variant, key, source_key, ps, source)
+}
+
+/// The text of the periods table with the pair `key`, `source_key` of `variant` set.
+fn set_period_pair(
+    text: &str,
+    variant: &str,
+    key: &str,
+    source_key: &str,
+    ps: u64,
+    source: &str,
+) -> Result<String> {
+    if source.contains(['"', '\n', '\\']) {
+        bail!("a source of a period has no quote, backslash or line break");
+    }
     let mut kept: Vec<String> = Vec::new();
     let mut in_entry = false;
     let mut found = false;

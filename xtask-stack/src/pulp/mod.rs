@@ -326,6 +326,13 @@ pub enum Action {
             conflicts_with_all = ["front", "min_search", "front_summary", "period_ps", "record"]
         )]
         front_at: Vec<u64>,
+        /// The all-out point of `--front-at`: repair every timing step to a setup margin of 4.5
+        /// percent of the period (`opt.repair_timing.setup_margin`, `pnr::ALL_OUT_PERMILLE`)
+        /// while the period and the constraints stay the listed ones, so the flow trades area
+        /// for slack at the reference period. Our flow only; the rows go to the target
+        /// `sc-allout-sky130` and carry the margin.
+        #[arg(long, requires = "front_at")]
+        all_out: bool,
         /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
         /// to the first miss, then bisect to 1 %. With `--record` the result goes to
         /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
@@ -618,6 +625,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             flow,
             front,
             front_at,
+            all_out,
             min_search,
             front_summary,
             rtl_trace,
@@ -647,6 +655,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     pnr::FrontMode::Off
                 },
                 front_at: front_at.clone(),
+                margin: if *all_out {
+                    pnr::Margin::AllOut
+                } else {
+                    pnr::Margin::Meet
+                },
                 flow: *flow,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
@@ -705,6 +718,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stop_after: None,
                 front: pnr::FrontMode::Off,
                 front_at: Vec::new(),
+                margin: pnr::Margin::Meet,
                 flow: pnr::Flow::Ours,
                 keep_steps: Vec::new(),
                 period_ps: *period_ps,
