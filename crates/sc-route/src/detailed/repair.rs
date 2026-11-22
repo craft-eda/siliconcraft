@@ -2253,13 +2253,13 @@ fn route_plans_in(
         u64::from(graph.n_nodes),
         track,
         offs,
-        u64::from(graph.n_states),
+        u64::from(graph.n_nodes),
     );
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
     for (p, set) in plans.iter().zip(&sets) {
         let now = pins.terminals(p.net);
-        // One terminal per part of the kept metal: any of its points reaches it. A part of one
-        // point keeps its pad; a part of several reaches the window through kept metal.
+        // One terminal per part of the kept metal: any of its points reaches it; a part of
+        // several reaches the window through kept metal.
         let mut v: Vec<Term> = Vec::new();
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
@@ -2267,9 +2267,7 @@ fn route_plans_in(
             if let Some(pin) = pin {
                 forbid_planar(&mut graph, kit, &now[pin as usize]);
             }
-            let on_pad = pin.is_some_and(|k| now[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
-                v[i].pad = false;
                 if let Some(n) = at_node {
                     v[i].nodes.push(n);
                 } else {
@@ -2280,7 +2278,6 @@ fn route_plans_in(
                 of.push(p.groups[k]);
                 let mut term = Term {
                     nodes: at_node.into_iter().collect(),
-                    pad: on_pad,
                     price: vec![0],
                     ..Term::default()
                 };
@@ -2308,8 +2305,7 @@ fn route_plans_in(
                     let cur = now[pin as usize];
                     let n0 = term.nodes.first().copied().unwrap_or(n0);
                     let (mut nodes, mut price) = (vec![n0], vec![0u32]);
-                    let (mut idx, mut pads, mut pts) =
-                        (vec![0u16], vec![cur.via.is_some()], vec![cur]);
+                    let (mut idx, mut pts) = (vec![0u16], vec![cur]);
                     for (a, alt) in set[k].iter().enumerate() {
                         let Some(grid) = graph.grid_node(kit, usize::from(alt.layer), alt.at)
                         else {
@@ -2323,7 +2319,6 @@ fn route_plans_in(
                         nodes.push(n);
                         price.push(prices.access as u32);
                         idx.push(a as u16 + 1);
-                        pads.push(alt.via.is_some());
                         pts.push(*alt);
                     }
                     if nodes.len() > 1 {
@@ -2331,7 +2326,6 @@ fn route_plans_in(
                         term.nodes = nodes;
                         term.price = price;
                         term.idx = idx;
-                        term.pads = pads;
                         term.pts = pts;
                     }
                 }
@@ -2412,8 +2406,7 @@ fn route_plans_in(
         mark_engine(&mut graph, kit, &own, marked, Some(&movable));
     }
     let nodes = graph.total_nodes();
-    let states = graph.total_states();
-    let mut search = Search::new(nodes, states, nl, size);
+    let mut search = Search::new(nodes, nl, size);
     let base = graph.marks.clone();
     let mut router = Router {
         kit,
@@ -4917,8 +4910,6 @@ mod tests {
             horizontal,
             width: 100,
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         }
@@ -5053,7 +5044,6 @@ mod tests {
             idx: vec![0, 1, 2],
             price: vec![0, 7, 7],
             pts: vec![t(100), t(300), t(500)],
-            ..Term::default()
         };
         let mut v = vec![term];
         // The pin moved to the point of index 2: that one is the point it is at now.
@@ -7045,8 +7035,6 @@ mod queue_tests {
             horizontal,
             width: 100,
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         };
@@ -7116,7 +7104,7 @@ mod queue_tests {
             grown(win.rect, kit.tech.max_halo()),
             Some(&movable[..]),
         );
-        let mut search = Search::new(graph.n_nodes as usize, graph.n_states as usize, 2, size);
+        let mut search = Search::new(graph.n_nodes as usize, 2, size);
         let base = graph.marks.clone();
         let mut router = Router {
             kit: &kit,
@@ -7420,8 +7408,6 @@ mod queue_tests {
                 horizontal: true,
                 width: 100,
                 tracks: vec![100],
-                need: 0,
-                along_pitch: 200,
                 layer_pitch: 200,
                 wrong_way: false,
             }],
@@ -7643,8 +7629,6 @@ mod queue_tests {
             horizontal,
             width: 100,
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         };
@@ -7776,8 +7760,6 @@ mod queue_tests {
             horizontal,
             width: 100,
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         };
@@ -7878,8 +7860,6 @@ mod queue_tests {
             horizontal,
             width: 100,
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         };

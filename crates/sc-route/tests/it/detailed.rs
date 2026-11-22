@@ -2322,3 +2322,40 @@ fn a_branch_that_leaves_the_middle_of_a_wire_cuts_the_wire_at_the_junction() {
     assert_eq!(ends_at_every_junction(&i, &r.routes[0]), Ok(()));
     assert_eq!(length(&r.routes[0]), 1800 + 1000);
 }
+
+/// The vias of the route between two pins, on a technology with the minimum area `area` (in
+/// square DBU) on `m1` and `m2`, or with none.
+fn vias_with_area(a: (i32, i32, u8), b: (i32, i32, u8), area: Option<f64>) -> Vec<(u32, Point)> {
+    let i = input(
+        1,
+        vec![net(7, vec![term(a.0, a.1, a.2), term(b.0, b.1, b.2)])],
+    );
+    let t = tech(|r| {
+        for k in [0, 2] {
+            r[k].area_um2 = area.map(|a| a / 1e6);
+        }
+    });
+    let r = pass(&i, &store_of(t, Vec::new()), &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let mut v: Vec<_> = r.routes[0].vias.iter().map(|v| (v.via, v.at)).collect();
+    v.sort_by_key(|&(via, at)| (via, at.x, at.y));
+    v
+}
+
+#[test]
+fn the_search_ignores_the_minimum_area_and_the_patch_comes_after_it() {
+    // Pins whose paths are as short on either layer pair: with a minimum area the vias are the
+    // same as without, as the area is settled after the search by a stub, not priced in it.
+    for (a, b) in [
+        ((1100, 300, 1), (1300, 1700, 1)),
+        ((500, 900, 1), (700, 1700, 1)),
+        ((1100, 500, 2), (700, 500, 0)),
+        ((300, 1700, 0), (100, 900, 0)),
+    ] {
+        assert_eq!(
+            vias_with_area(a, b, Some(120_000.0)),
+            vias_with_area(a, b, None),
+            "{a:?} {b:?}"
+        );
+    }
+}

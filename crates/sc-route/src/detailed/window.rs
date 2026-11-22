@@ -1,6 +1,6 @@
 //! The search of a clip: one tree growth per net on the graph of the clip, with the costs of
-//! section IV-A and the minimum-area states of section IV-B of Dr. CU (G. Chen, C.-W. Pui, H. Li,
-//! E. F. Y. Young, IEEE TCAD 2020, doi 10.1109/TCAD.2019.2927542).
+//! section IV-A of Dr. CU (G. Chen, C.-W. Pui, H. Li, E. F. Y. Young, IEEE TCAD 2020, doi
+//! 10.1109/TCAD.2019.2927542).
 //!
 //! **Costs.** A wire step costs its length, in units of 1/16 of the smallest track pitch, times
 //! one plus the multiples of the flags it meets (the prices of the row of the table, see
@@ -8,15 +8,11 @@
 //! of the net on that layer. A via costs the length of four pitches of its upper layer plus the same prices of its
 //! site. The search never leaves the box of the clip.
 //!
-//! **Minimum area.** Dr. CU searches over paths with a lower and an upper cost. Here the same
-//! choice is one more index on the node: on a layer with a minimum area each node has up to seven
-//! states, the length of wire since the last via in steps of `need / states`, so the search stays
-//! a shortest path on a larger graph and the kernel stays the same. Leaving a layer by a via from
-//! a state short of `need` costs the wire that the missing length takes, or nothing when
-//! the track has no room for it. What the states round is settled by the exact area of the
-//! polygons after the clip, which extends a wire end (`fix_min_area`).
+//! **Minimum area.** The search does not see the minimum area. The polygons of the routes of a
+//! clip are settled after the search: one below the rule grows at a wire end, on the side with
+//! room or the cheaper side by the shape costs (`fix_min_area`).
 //!
-//! **Memory.** The graph and the marks of the clip, 20 bytes per search state and 8 per node, on
+//! **Memory.** The graph and the marks of the clip, 20 bytes per node and 8 more, on
 //! the task. No array is sized by the design.
 
 #![allow(
@@ -149,8 +145,7 @@ impl Prices {
 /// - a via changes the layer term by `via` towards or away from the aim, and the track change
 ///   (at most `2 * via`) is 0 off the aim layer: leaving the aim layer drops `h` by at most
 ///   `2 * via - via = via`, entering it by at most `via - 0`; a via costs at least `via`;
-/// - the area state of a node, the marks and markers only add to the cost of an
-///   edge and do not enter `h`; a state of the same node has the same `h`;
+/// - the marks and markers only add to the cost of an edge and do not enter `h`;
 /// - a stop costs at least `min_price`, and `h` is at most `min_price` at a node of the aim.
 ///
 /// **Several terminals.** With more than one unfinished terminal a path may stop at the nodes of
@@ -273,13 +268,11 @@ struct NetView<'a> {
     /// Per node the epoch at which it is an unconnected terminal.
     target: &'a [u32],
     epoch: u32,
-    /// Per node: true when stopping there needs the minimum-area price (an access via pad).
-    pad: &'a [bool],
     /// Per node what stopping there costs.
     price: &'a [u32],
     /// The marker prices of the window.
     extra: &'a Extra,
-    states: usize,
+    nodes: usize,
     ring: usize,
 }
 
@@ -317,62 +310,19 @@ impl Extra {
 }
 
 impl NetView<'_> {
-    /// (layer, line, coordinate, state) of a state.
+    /// (layer, line, coordinate) of a grid node.
     #[inline]
-    fn decode(&self, v: u32) -> (usize, u32, u32, u32) {
-        debug_assert!(v < self.g.n_states, "a pin state has no layer");
-        let mut l = self.g.grids.len() - 1;
-        while self.g.grids[l].base_state > v {
-            l -= 1;
-        }
-        let g = &self.g.grids[l];
-        let d = v - g.base_state;
-        let n = g.div_k.quot(d);
-        let k = d - n * g.k;
-        let nc = g.coords.len() as u32;
-        let i = g.div_nc.quot(n);
-        (l, i, n - i * nc, k)
+    fn decode(&self, v: u32) -> (usize, u32, u32) {
+        debug_assert!(v < self.g.n_nodes, "a pin node has no layer");
+        let l = self.g.layer_of(v);
+        let (i, c) = self.g.split(l, v);
+        (l, i, c)
     }
 
-    /// The state a search starts in at node `n`: at the pad of a pin (`at_pad`) with no area yet,
-    /// or in the tree with its area.
-    fn source_state(&self, n: u32, at_pad: bool) -> u32 {
-        if n >= self.g.n_nodes || at_pad {
-            self.state_of_node(n, 0)
-        } else {
-            self.state_of_node(n, u32::MAX)
-        }
-    }
-
+    /// The grid node of line `i` and coordinate `c` of layer `l`.
     #[inline]
-    fn state(&self, l: usize, i: u32, c: u32, k: u32) -> u32 {
-        let g = &self.g.grids[l];
-        g.base_state + (i * g.coords.len() as u32 + c) * g.k + k
-    }
-
-    /// The state `k` of a node, clamped.
-    #[inline]
-    fn state_of_node(&self, n: u32, k: u32) -> u32 {
-        if n >= self.g.n_nodes {
-            return self.g.n_states + (n - self.g.n_nodes);
-        }
-        let l = self.g.layer_of(n);
-        let g = &self.g.grids[l];
-        g.base_state + (n - g.base) * g.k + k.min(g.k - 1)
-    }
-
-    /// The node of a state.
-    #[inline]
-    fn node_of_state(&self, v: u32) -> u32 {
-        if v >= self.g.n_states {
-            return self.g.n_nodes + (v - self.g.n_states);
-        }
-        let mut l = self.g.grids.len() - 1;
-        while self.g.grids[l].base_state > v {
-            l -= 1;
-        }
-        let g = &self.g.grids[l];
-        g.base + g.div_k.quot(v - g.base_state)
+    fn node_at(&self, l: usize, i: u32, c: u32) -> u32 {
+        self.g.grids[l].node(i, c)
     }
 
     /// The distance part of the heuristic of the nearest terminal of a grid state on layer `l`
@@ -416,10 +366,10 @@ impl NetView<'_> {
         }
     }
 
-    /// The pin node a state is, if it is one.
+    /// The pin node `v` is, if it is one.
     #[inline]
     fn pin_of(&self, v: u32) -> Option<usize> {
-        (v >= self.g.n_states).then(|| (v - self.g.n_states) as usize)
+        (v >= self.g.n_nodes).then(|| (v - self.g.n_nodes) as usize)
     }
 
     /// The heuristic of the pin node `k`: the bound of each aim from the layer below the first.
@@ -507,7 +457,7 @@ impl NetView<'_> {
         if let Some(k) = self.pin_of(v) {
             return self.pin_plain(k);
         }
-        let (l, i, c, _) = self.decode(v);
+        let (l, i, c) = self.decode(v);
         let g = &self.g.grids[l];
         self.dist_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
     }
@@ -576,30 +526,11 @@ impl NetView<'_> {
     fn blocked_via(&self) -> u64 {
         self.prices.short
     }
-
-    /// The price of the minimum area at the node, leaving with the area state `k`.
-    #[inline]
-    fn overhead(&self, l: usize, i: u32, c: u32, k: u32) -> u64 {
-        let g = &self.g.grids[l];
-        if k + 1 >= g.k {
-            return 0;
-        }
-        let missing = g.need - (k as i32) * g.q;
-        let n = g.node(i, c) as usize;
-        let marks = &self.g.marks;
-        let free = |m: usize| marks.wire_space[m] == EMPTY || is_own(marks.wire_space[m], self.me);
-        let room_up = (c as usize + 1) < g.coords.len() && free(n);
-        let room_dn = c > 0 && free(n - 1);
-        if !(room_up || room_dn) {
-            return 0;
-        }
-        (self.kit.pos(missing) - self.kit.pos(0)).unsigned_abs()
-    }
 }
 
 impl SearchGraph for NetView<'_> {
     fn nodes(&self) -> usize {
-        self.states
+        self.nodes
     }
 
     fn ring(&self) -> usize {
@@ -611,7 +542,7 @@ impl SearchGraph for NetView<'_> {
         if let Some(k) = self.pin_of(v) {
             return self.pin_h(k);
         }
-        let (l, i, c, _) = self.decode(v);
+        let (l, i, c) = self.decode(v);
         let g = &self.g.grids[l];
         self.h_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
     }
@@ -625,23 +556,11 @@ impl SearchGraph for NetView<'_> {
 
     #[inline]
     fn stop(&self, v: u32, _back: &[u32]) -> Option<u64> {
-        let n = self.node_of_state(v);
-        if self.target[n as usize] != self.epoch {
+        if self.target[v as usize] != self.epoch {
             return None;
         }
-        let price = u64::from(self.price[n as usize]);
         // A pin node pays for its access via on the edge into it and stops at its price.
-        if self.pin_of(v).is_some() {
-            return Some(price);
-        }
-        let (l, i, c, k) = self.decode(v);
-        // The area counts at a pin pad.
-        let area = if self.pad[n as usize] {
-            self.overhead(l, i, c, k)
-        } else {
-            0
-        };
-        Some(price + area)
+        Some(u64::from(self.price[v as usize]))
     }
 
     #[allow(
@@ -656,20 +575,20 @@ impl SearchGraph for NetView<'_> {
             let (i, c) = self.g.split(l, pin.node);
             let g = &self.g.grids[l];
             f(
-                self.state(l, i, c, 0),
+                self.node_at(l, i, c),
                 self.pin_via(p),
                 self.h_at(l, g.pos_line[i as usize], g.pos_coord[c as usize]),
             );
             return;
         }
-        let (l, i, c, ke) = self.decode(v);
+        let (l, i, c) = self.decode(v);
         let g = &self.g.grids[l];
         // The node the best path came from: no edge goes back to it.
         let from = back
             .first()
             .filter(|&&b| self.pin_of(b).is_none())
             .map(|&b| {
-                let (bl, bi, bc, _) = self.decode(b);
+                let (bl, bi, bc) = self.decode(b);
                 (bl, bi, bc)
             });
         // A line made only for the coordinate of a point is no way across.
@@ -723,16 +642,14 @@ impl SearchGraph for NetView<'_> {
             }
             m
         };
-        // The states of the line: `row + coordinate * k + k'`.
-        let row = g.base_state + i * g.coords.len() as u32 * g.k;
-        let last_area = g.k as i32 - 1;
+        // The nodes of the line: `row + coordinate`.
+        let row = g.node(i, 0);
         // A step to coordinate `$to_c`, whose marks are at node `$mark` (a macro, so that the
         // callback is called without a dynamic dispatch).
         macro_rules! step {
             ($to_c:expr, $mark:expr) => {{
                 let (to_c, mark) = ($to_c, $mark);
                 if from != Some((l, i, to_c)) {
-                    let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
                     let pc = g.pos_coord[to_c as usize];
                     let mut cost = (pc - p).unsigned_abs();
                     let base = cost;
@@ -749,13 +666,7 @@ impl SearchGraph for NetView<'_> {
                         marks.wire_space[mark],
                         self.extra.wire(mark),
                     );
-                    // A layer without a minimum-area state has none to count.
-                    let tk = if last_area == 0 {
-                        0
-                    } else {
-                        (ke as i32 + len / g.q).min(last_area) as u32
-                    };
-                    f(row + to_c * g.k + tk, cost, h_along(pc));
+                    f(row + to_c, cost, h_along(pc));
                 }
             }};
         }
@@ -778,7 +689,7 @@ impl SearchGraph for NetView<'_> {
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
                     let up = &self.g.grids[l + 1];
                     let via = self.kit.via_scale(self.prices.via, l + 1);
-                    let mut cost = via + self.overhead(l, i, c, ke);
+                    let mut cost = via;
                     if !self.g.via_ok(node) {
                         cost += self.blocked_via();
                     }
@@ -798,7 +709,7 @@ impl SearchGraph for NetView<'_> {
                         cost += self.kit.via_scale(self.prices.off_guide_via, l + 1);
                     }
                     let h = self.h_at(l + 1, up.pos_line[j as usize], up.pos_coord[d as usize]);
-                    f(self.state(l + 1, j, d, 0), cost, h);
+                    f(self.node_at(l + 1, j, d), cost, h);
                 }
             }
         }
@@ -811,7 +722,7 @@ impl SearchGraph for NetView<'_> {
                     let below = &self.g.grids[l - 1];
                     let site = below.node(j, d) as usize;
                     let via = self.kit.via_scale(self.prices.via, l);
-                    let mut cost = via + self.overhead(l, i, c, ke);
+                    let mut cost = via;
                     if !self.g.via_ok(site) {
                         cost += self.blocked_via();
                     }
@@ -833,20 +744,22 @@ impl SearchGraph for NetView<'_> {
                         below.pos_line[j as usize],
                         below.pos_coord[d as usize],
                     );
-                    f(self.state(l - 1, j, d, 0), cost, h);
+                    f(self.node_at(l - 1, j, d), cost, h);
                 }
             }
         }
-        // The access via down to the pin nodes at this node that the search aims at: the area of
-        // the run (a pad of a pin) is priced at the stop of the run, as for a via down.
+        // The access via down to the pin nodes at this node that the search aims at.
         if self.g.has_pin(node as u32) {
             for p in self.g.pins.at_node(node as u32) {
                 let target = self.g.n_nodes as usize + p as usize;
                 if self.target[target] != self.epoch {
                     continue;
                 }
-                let cost = self.pin_via(p as usize) + self.overhead(l, i, c, ke);
-                f(self.g.n_states + p, cost, self.pin_h(p as usize));
+                f(
+                    self.g.n_nodes + p,
+                    self.pin_via(p as usize),
+                    self.pin_h(p as usize),
+                );
             }
         }
         // Wrong-way steps to the neighbouring kept line, at the coordinates that have them.
@@ -871,15 +784,8 @@ impl SearchGraph for NetView<'_> {
                     wm.space[site],
                     self.extra.across(l, site),
                 );
-                // The metal goes on, so the step counts to the minimum area.
-                let tk = if last_area == 0 {
-                    0
-                } else {
-                    let jog = (g.lines[j as usize] - g.lines[i as usize]).abs();
-                    (ke as i32 + jog / g.q).min(last_area) as u32
-                };
                 let h = self.h_at(l, g.pos_line[j as usize], g.pos_coord[c as usize]);
-                f(self.state(l, j, c, tk), cost, h);
+                f(self.node_at(l, j, c), cost, h);
             };
             if i + 1 < r_i1 {
                 across(i + 1, i as usize * nww + k0 as usize);
@@ -905,8 +811,6 @@ pub(super) struct Router<'a> {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Term {
     pub nodes: Vec<u32>,
-    /// Stopping there takes the area price.
-    pub pad: bool,
     /// What stopping at a node costs.
     pub price: Vec<u32>,
     /// The pin (an index into the terminals of the net) when the nodes are its access points
@@ -914,8 +818,6 @@ pub(super) struct Term {
     pub pin: Option<u32>,
     /// The index of the point of each node: 0 is the preferred one.
     pub idx: Vec<u16>,
-    /// Stopping at the node takes the area price.
-    pub pads: Vec<bool>,
     /// The point of each node.
     pub pts: Vec<Terminal>,
 }
@@ -1256,14 +1158,13 @@ pub(super) struct Search {
     target: Vec<u32>,
     /// Per node what stopping there costs, when the target epoch is current.
     price: Vec<u32>,
-    pad: Vec<bool>,
     guide: Vec<bool>,
     in_tree: Vec<u32>,
     epoch: u32,
     region: Vec<(u32, u32, u32, u32)>,
     tree: Vec<u32>,
     path: Vec<u32>,
-    states: usize,
+    nodes: usize,
     size: (usize, usize),
     /// What the searches of the window did.
     pub(super) ctr: Counters,
@@ -1279,26 +1180,23 @@ impl Search {
     pub(super) fn table_bytes(&self) -> u64 {
         (self.target.capacity() * 4
             + self.price.capacity() * 4
-            + self.pad.capacity()
             + self.in_tree.capacity() * 4
             + self.guide.capacity()) as u64
     }
 
-    /// The memory of a window of `nodes` nodes and `states` search states over `layers` layers
-    /// and `size` `GCell`s.
-    pub(super) fn new(nodes: usize, states: usize, layers: usize, size: (usize, usize)) -> Search {
+    /// The memory of a window of `nodes` nodes over `layers` layers and `size` `GCell`s.
+    pub(super) fn new(nodes: usize, layers: usize, size: (usize, usize)) -> Search {
         Search {
             work: POOL.take(),
             target: vec![0; nodes],
             price: vec![0; nodes],
-            pad: vec![false; nodes],
             guide: vec![false; layers * size.0 * size.1],
             in_tree: vec![0; nodes],
             epoch: 0,
             region: vec![(0, 0, 0, 0); layers],
             tree: Vec::new(),
             path: Vec::new(),
-            states,
+            nodes,
             size,
             ctr: Counters::default(),
         }
@@ -1395,18 +1293,7 @@ pub(super) fn grow_tree(
                 }
             }
         }
-        for x in t {
-            if x.pin.is_some() {
-                for (&n, &p) in x.nodes.iter().zip(&x.pads) {
-                    s.pad[n as usize] = p;
-                }
-            } else {
-                s.pad[x.nodes[0] as usize] = x.pad;
-            }
-        }
-        let root_pad = t[root].pad;
         let mut last = t[root].nodes[0];
-        let mut first = true;
         let ring = ring_for(16 + router.kit.via_max(router.prices.via) + router.prices.short);
         loop {
             s.epoch += 1;
@@ -1500,16 +1387,14 @@ pub(super) fn grow_tree(
                 guide: &s.guide,
                 target: &s.target,
                 epoch,
-                pad: &s.pad,
                 price: &s.price,
                 extra,
-                states: s.states,
+                nodes: s.nodes,
                 ring,
             };
-            // Start states: the tree near the aim, at no cost. The first search starts at the
-            // pad state of the root terminal, or at any track of a free root.
+            // Start nodes: the tree near the aim, at no cost, or any track of a free root.
             // The choice of the start nodes is on the plain distance.
-            let h_of = |n: u32| view.plain(view.state_of_node(n, 0));
+            let h_of = |n: u32| view.plain(n);
             let free_root = s.tree.is_empty();
             let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
             // Every point of the root pin starts the search, as in the reference; the nodes of
@@ -1525,37 +1410,28 @@ pub(super) fn grow_tree(
                 .enumerate()
                 .filter(|&(_, &n)| h_of(n) <= hmin + reach)
                 .map(|(k, &n)| {
-                    let pad_here = if free_root && t[root].pin.is_some() {
-                        t[root].pads[k]
-                    } else {
-                        root_pad
-                    };
-                    let start = view.source_state(n, first && pad_here);
                     let c = if free_root {
                         u64::from(t[root].price[k])
                     } else {
                         0
                     };
-                    (start, c)
+                    (n, c)
                 })
                 .collect();
-            first = false;
             out.searches += 1;
             let (pops0, pushes0) = (s.work.pops, s.work.pushes);
             let found = s.work.run(&view, sources);
             let boxed: u64 = (0..view.g.grids.len())
                 .map(|l| {
                     let (i0, i1, c0, c1) = view.region[l];
-                    u64::from(i1.saturating_sub(i0))
-                        * u64::from(c1.saturating_sub(c0))
-                        * u64::from(view.g.grids[l].k)
+                    u64::from(i1.saturating_sub(i0)) * u64::from(c1.saturating_sub(c0))
                 })
                 .sum();
             s.ctr.search(
                 s.work.pops - pops0,
                 s.work.pushes - pushes0,
                 boxed,
-                s.states as u64,
+                s.nodes as u64,
                 multi,
             );
             let Some(found) = found else {
@@ -1566,13 +1442,13 @@ pub(super) fn grow_tree(
             s.path.clear();
             let mut v = found.node;
             loop {
-                s.path.push(view.node_of_state(v));
+                s.path.push(v);
                 match s.work.parent(v) {
                     Some(q) => v = q,
                     None => break,
                 }
             }
-            let reached = view.node_of_state(found.node);
+            let reached = found.node;
             if s.tree.is_empty()
                 && let (Some(pin), Some(&n)) = (t[root].pin, s.path.last())
                 && let Some(q) = t[root].nodes.iter().position(|&m| m == n)
@@ -1632,15 +1508,6 @@ pub(super) fn grow_tree(
             mark_route(router, &part, me);
             out.wires.extend(part.wires);
             out.vias.extend(part.vias);
-        }
-        for x in t {
-            if x.pin.is_some() {
-                for &n in &x.nodes {
-                    s.pad[n as usize] = false;
-                }
-            } else {
-                s.pad[x.nodes[0] as usize] = false;
-            }
         }
     }
     for &(l, x, y) in cells {
@@ -2334,7 +2201,6 @@ mod tests {
     struct Fix {
         tech: Tech,
         xs: Vec<i32>,
-        need: i32,
     }
 
     const SPACE: u64 = 64;
@@ -2343,19 +2209,18 @@ mod tests {
     const ME: u32 = 1;
 
     impl Fix {
-        fn new(need: i32) -> Fix {
+        fn new() -> Fix {
             Fix {
                 tech: end_tech(),
                 xs: vec![0, 2000],
-                need,
             }
         }
 
         /// A fix with a spacing of 100 for the pads inside a path.
-        fn spaced(need: i32) -> Fix {
+        fn spaced() -> Fix {
             Fix {
                 tech: tech_with(true),
-                ..Fix::new(need)
+                ..Fix::new()
             }
         }
 
@@ -2366,8 +2231,6 @@ mod tests {
                 horizontal,
                 width: 100,
                 tracks: tracks.clone(),
-                need: self.need,
-                along_pitch: 200,
                 layer_pitch: 200,
                 wrong_way: false,
             };
@@ -2519,10 +2382,9 @@ mod tests {
             guide: &[off_guide.is_none(); 2],
             target: &targets,
             epoch: 1,
-            pad: &vec![false; nodes],
             price: &price,
             extra,
-            states: g.total_states(),
+            nodes: g.total_nodes(),
             ring: 64,
         };
         f(&view)
@@ -2530,16 +2392,16 @@ mod tests {
 
     #[test]
     fn a_via_off_the_guide_pays_the_price_of_the_search_and_none_in_a_row_without_guides() {
-        let fix = Fix::spaced(0);
+        let fix = Fix::spaced();
         let kit = pad_kit(&fix, 70);
         let g = graph(&kit);
         let top = node(&g, &kit, 1, 700, 500);
         let up = || {
             with_view(&kit, &g, top, |view| {
-                let v = at_state(view, &g, &kit, 0, 700, 500, 0);
+                let v = node(&g, &kit, 0, 700, 500);
                 let mut out = None;
                 view.edges(v, &[], |u, cost, _| {
-                    if view.node_of_state(u) == top {
+                    if u == top {
                         out = Some(cost);
                     }
                 });
@@ -2558,20 +2420,6 @@ mod tests {
     /// The via up costs 16.
     const VIA: u64 = 16;
 
-    /// A state of the path: layer `l` at the point (`x`, `y`), in state `k` of its node.
-    fn at_state(
-        view: &NetView<'_>,
-        g: &WindowGraph,
-        kit: &Kit<'_>,
-        l: usize,
-        x: i32,
-        y: i32,
-        k: u32,
-    ) -> u32 {
-        let (i, c) = g.split(l, node(g, kit, l, x, y));
-        view.state(l, i, c, k)
-    }
-
     /// The kit of the tests of the prices with pads of half side `half`.
     fn pad_kit(fix: &Fix, half: i32) -> Kit<'_> {
         let mut kit = fix.kit();
@@ -2587,7 +2435,6 @@ mod tests {
         Fix {
             tech: Tech::new(&[], &[], 1000, 1).0,
             xs: vec![0, 2000],
-            need: 0,
         }
     }
 
@@ -2614,11 +2461,9 @@ mod tests {
 
     /// The cost of the edge from `a` to `b` of the view, or `None` when there is none.
     fn edge_cost(view: &NetView<'_>, a: u32, b: u32) -> Option<u64> {
-        let (l, i, c, _) = view.decode(view.state_of_node(a, 0));
-        let v = view.state(l, i, c, 0);
         let mut out = None;
-        view.edges(v, &[], |u, cost, _| {
-            if view.node_of_state(u) == b {
+        view.edges(a, &[], |u, cost, _| {
+            if u == b {
                 out = Some(cost);
             }
         });
@@ -2634,14 +2479,9 @@ mod tests {
         let g = wrong_way_graph(&kit);
         let reaches = |from: u32, parent: Option<u32>, to: u32| {
             with_view(&kit, &g, to, |view| {
-                let (l, i, c, _) = view.decode(view.state_of_node(from, 0));
-                let v = view.state(l, i, c, 0);
-                let back: Vec<u32> = parent
-                    .map(|p| view.state_of_node(p, 0))
-                    .into_iter()
-                    .collect();
+                let back: Vec<u32> = parent.into_iter().collect();
                 let mut found = false;
-                view.edges(v, &back, |u, _, _| found |= view.node_of_state(u) == to);
+                view.edges(from, &back, |u, _, _| found |= u == to);
                 found
             })
         };
@@ -2839,7 +2679,7 @@ mod tests {
         // 100, 300, 500, 700.
         let at = Point { x: 300, y: 550 };
         let probe = |on_grid: bool| {
-            let mut fix = Fix::new(0);
+            let mut fix = Fix::new();
             fix.tech.layers[0].right_way_on_grid =
                 on_grid.then_some(sc_db::library::RightWayOnGridOnly { check_mask: false });
             let kit = fix.kit();
@@ -2870,7 +2710,7 @@ mod tests {
     fn a_via_at_an_off_grid_crossing_pays_the_grid_multiple_up_and_down() {
         // The point (300, 550) is on a track of `m2` and off the tracks of `m1`.
         let at = Point { x: 300, y: 550 };
-        let fix = Fix::new(0);
+        let fix = Fix::new();
         let kit = fix.kit();
         let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
         super::force_point(&kit, &mut uses, 0, at);
@@ -2904,7 +2744,7 @@ mod tests {
     fn a_via_is_as_long_as_four_pitches_of_its_upper_layer() {
         // `FlexGridGraph::initGrid`: the height of a layer step is `VIACOST` times the pitch of the
         // layer above, so a via to a layer of twice the pitch costs twice as much, both ways.
-        let fix = Fix::new(0);
+        let fix = Fix::new();
         let mut kit = fix.kit();
         let cost = |kit: &Kit<'_>| {
             let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
@@ -3004,15 +2844,15 @@ mod tests {
             // A via is dear, so that no path goes round the short over the layer above.
             GRID_PRICES.with(|c| c.set(Some((prices.0, prices.1, 64))));
             let found = with_view(&kit, g, b, |view| {
-                let s = view.state_of_node(a, 0);
+                let s = a;
                 let mut w = SearchWork::default();
                 let found = w.run(view, [(s, 0)]).unwrap();
                 let mut seen = Vec::new();
                 let mut v = found.node;
-                seen.push(view.node_of_state(v));
+                seen.push(v);
                 while let Some(q) = w.parent(v) {
                     v = q;
-                    seen.push(view.node_of_state(v));
+                    seen.push(v);
                 }
                 (
                     found.cost,
@@ -3071,12 +2911,12 @@ mod tests {
             let nodes = g.n_nodes as usize;
             let (src, dst) = (next(nodes as u64) as u32, next(nodes as u64) as u32);
             with_view(&kit, &g, dst, |view| {
-                let n = g.n_states as usize;
+                let n = g.n_nodes as usize;
                 let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
                 for v in 0..n as u32 {
                     view.edges(v, &[], |u, cost, _| adj[v as usize].push((u, cost)));
                 }
-                let s = view.state_of_node(src, 0);
+                let s = src;
                 let mut dist = vec![u64::MAX; n];
                 dist[s as usize] = 0;
                 for _ in 0..n {
@@ -3096,13 +2936,13 @@ mod tests {
                         break;
                     }
                 }
-                let t = view.state_of_node(dst, 0);
+                let t = dst;
                 let mut w = SearchWork::default();
                 let found = w.run(view, [(s, 0)]).unwrap();
                 assert_eq!(found.cost, dist[t as usize], "case {case}");
                 let mut v = found.node;
                 while let Some(q) = w.parent(v) {
-                    let (a, b) = (view.node_of_state(v), view.node_of_state(q));
+                    let (a, b) = (v, q);
                     let (la, lb) = (g.layer_of(a), g.layer_of(b));
                     let (ia, ca) = g.split(la, a);
                     let (ib, cb) = g.split(lb, b);
@@ -3118,7 +2958,7 @@ mod tests {
 
     /// The edges of every state of `view`, as `(from, to, cost)`.
     fn all_edges(view: &NetView<'_>) -> Vec<Vec<(u32, u64)>> {
-        let n = view.states;
+        let n = view.nodes;
         let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
         for v in 0..n as u32 {
             view.edges(v, &[], |u, cost, h| {
@@ -3203,9 +3043,9 @@ mod tests {
                 (stop, Some([16, 40, 70][(seed >> 50) as usize % 3])),
                 |view| {
                     let adj = all_edges(view);
-                    let t = view.state_of_node(dst, 0);
+                    let t = dst;
                     assert!(view.heuristic(t) <= u64::from(stop), "case {case}");
-                    let s = view.state_of_node(src, 0);
+                    let s = src;
                     let mut dist = vec![u64::MAX; adj.len()];
                     dist[s as usize] = 0;
                     loop {
@@ -3242,17 +3082,17 @@ mod tests {
     #[test]
     fn the_edge_of_a_pin_node_costs_the_via_with_the_marks_of_its_pads_and_the_grid_multiple_off_the_tracks()
      {
-        let fix = Fix::spaced(0);
+        let fix = Fix::spaced();
         let kit = pad_kit(&fix, 50);
         let mut g = graph(&kit);
         let at = Point { x: 500, y: 500 };
         let pin = g.push_test_pin(&kit, ME, 0, at);
-        let pin_state = g.n_states + pin;
+        let pin_state = g.n_nodes + pin;
         let up = |g: &WindowGraph| {
             with_view(&kit, g, g.n_nodes + pin, |view| {
                 let mut out = Vec::new();
                 view.edges(pin_state, &[], |u, c, _| {
-                    out.push((view.node_of_state(u), c));
+                    out.push((u, c));
                 });
                 out
             })
@@ -3277,7 +3117,7 @@ mod tests {
     #[test]
     fn a_search_from_a_pin_to_a_pin_pays_each_access_via_once_and_a_pin_that_is_no_target_is_a_dead_end()
      {
-        let fix = Fix::new(0);
+        let fix = Fix::new();
         let kit = fix.kit();
         let mut g = graph(&kit);
         let pin_at = |g: &mut WindowGraph, x| g.push_test_pin(&kit, ME, 0, Point { x, y: 500 });
@@ -3286,17 +3126,17 @@ mod tests {
             pin_at(&mut g, 900),
             pin_at(&mut g, 500),
         );
-        let (a_state, b_node) = (g.n_states + a, g.n_nodes + b);
+        let (a_state, b_node) = (g.n_nodes + a, g.n_nodes + b);
         let cost = with_view(&kit, &g, b_node, |view| {
             // The pin at 500 is between them and no target: no edge ends there.
             let mut into_c = false;
-            for v in 0..g.n_states {
-                view.edges(v, &[], |u, _, _| into_c |= u == g.n_states + c);
+            for v in 0..g.n_nodes {
+                view.edges(v, &[], |u, _, _| into_c |= u == g.n_nodes + c);
             }
             assert!(!into_c);
             let mut w = SearchWork::default();
             let found = w.run(view, [(a_state, 0)]).unwrap();
-            assert_eq!(view.node_of_state(found.node), b_node);
+            assert_eq!(found.node, b_node);
             found.cost
         });
         // The via off the first pin, 600 DBU of wire (3 pitches of 16 units), the via onto the
@@ -3350,9 +3190,9 @@ mod tests {
                 (stop, Some([16, 40, 70][next(3) as usize])),
                 |view| {
                     let adj = all_edges(view);
-                    let t = view.state_of_node(dst, 0);
+                    let t = dst;
                     assert!(view.heuristic(t) <= u64::from(stop), "case {case}");
-                    let s = view.state_of_node(src, 0);
+                    let s = src;
                     let mut dist = vec![u64::MAX; adj.len()];
                     dist[s as usize] = 0;
                     loop {
@@ -3440,10 +3280,10 @@ mod tests {
                     assert_eq!(view.more.len(), (n_terms - 1).min(super::FULL_AIMS));
                     let adj = all_edges(view);
                     for &(n, stop) in &terms {
-                        let t = view.state_of_node(n, 0);
+                        let t = n;
                         assert!(view.heuristic(t) <= u64::from(stop), "case {case}");
                     }
-                    let s = view.state_of_node(src, 0);
+                    let s = src;
                     let mut dist = vec![u64::MAX; adj.len()];
                     dist[s as usize] = 0;
                     loop {
@@ -3466,7 +3306,7 @@ mod tests {
                     let least = terms
                         .iter()
                         .filter_map(|&(n, stop)| {
-                            let d = dist[view.state_of_node(n, 0) as usize];
+                            let d = dist[n as usize];
                             (d != u64::MAX).then(|| d + u64::from(stop))
                         })
                         .min();
@@ -3486,7 +3326,7 @@ mod tests {
         // met2 is vertical with no wrong-way steps: from a node on its own column, the two
         // terminals are on other columns and each needs two vias, which the distance alone does
         // not know. The bound of each terminal knows it (the least over them is the bound).
-        let fix = Fix::new(0);
+        let fix = Fix::new();
         let kit = fix.kit();
         let g = graph(&kit);
         let a = node(&g, &kit, 1, 300, 1100);
@@ -3503,7 +3343,7 @@ mod tests {
                 tracks.then_some(16),
                 |view| {
                     let mut w = SearchWork::default();
-                    let found = w.run(view, [(view.state_of_node(a, 0), 0)]).unwrap();
+                    let found = w.run(view, [(a, 0)]).unwrap();
                     (found.cost, w.pops)
                 },
             )
@@ -3517,7 +3357,7 @@ mod tests {
     fn a_pair_on_one_layer_and_two_tracks_pops_far_fewer_states_with_the_track_change() {
         // met2 is vertical with no wrong-way steps: two nodes on different columns of it need two
         // vias, which the distance alone does not know.
-        let fix = Fix::new(0);
+        let fix = Fix::new();
         let kit = fix.kit();
         let g = graph(&kit);
         let (a, b) = (node(&g, &kit, 1, 300, 1100), node(&g, &kit, 1, 1500, 1100));
@@ -3530,7 +3370,7 @@ mod tests {
                 (0, tracks.then_some(16)),
                 |view| {
                     let mut w = SearchWork::default();
-                    let found = w.run(view, [(view.state_of_node(a, 0), 0)]).unwrap();
+                    let found = w.run(view, [(a, 0)]).unwrap();
                     (found.cost, w.pops)
                 },
             )
@@ -3578,7 +3418,6 @@ mod tests {
         let fix = Fix {
             tech,
             xs: vec![0, 2000],
-            need: 0,
         };
         let kit = fix.kit();
         let mut g = graph(&kit);

@@ -17,7 +17,7 @@
 //! of shapes and does not depend on their order.
 //!
 //! **Memory.** 16 bytes per node for the marks and 16 per line and coordinate for the tables,
-//! plus the search state per node and min-area state.
+//! plus the search record per node.
 
 #![allow(
     clippy::many_single_char_names,
@@ -31,9 +31,9 @@
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
 
-/// The most search states of a window: node indexes of a search stay below 2^31, and the arrays
+/// The most nodes of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
-const MAX_STATES: u64 = 1 << 30;
+const MAX_NODES: u64 = 1 << 30;
 /// The lines either side of an access point between which its own wrong-way step lies.
 const OWN_NEAR: usize = 4;
 /// No line or coordinate.
@@ -78,10 +78,6 @@ pub(crate) struct LayerInfo {
     pub width: i32,
     /// The tracks across the wires.
     pub tracks: Vec<i32>,
-    /// The length of wire from a via centre that meets the minimum area with the pad, or 0.
-    pub need: i32,
-    /// The smallest track pitch along the wires (of the neighbouring layers).
-    pub along_pitch: i32,
     /// The smallest track pitch of the layer itself (`getPitch` of the reference); 0 when the
     /// layer has fewer than two tracks.
     pub layer_pitch: i32,
@@ -197,16 +193,6 @@ pub(super) struct Grid {
     pub ww_own: Vec<(u32, u32)>,
     /// The first node.
     pub base: u32,
-    /// The first search state.
-    pub base_state: u32,
-    /// The minimum-area states per node.
-    pub k: u32,
-    /// The length of wire one state stands for.
-    pub q: i32,
-    /// The length of wire the rule needs from a via centre.
-    pub need: i32,
-    /// Division by [`Grid::k`], for decoding a state.
-    pub div_k: Div,
     /// Division by the number of coordinates, for decoding a node.
     pub div_nc: Div,
 }
@@ -526,8 +512,6 @@ pub(super) struct WindowGraph {
     pub grids: Vec<Grid>,
     /// The nodes of all grids.
     pub n_nodes: u32,
-    /// The search states of all grids.
-    pub n_states: u32,
     /// Columns and rows of the window.
     pub size: (usize, usize),
     /// One bit per grid node: a via there is priced like a short. A planar access point off the tracks
@@ -609,7 +593,7 @@ impl WindowGraph {
                 ..Grid::default()
             });
         }
-        let (mut base, mut state) = (0u64, 0u64);
+        let mut base = 0u64;
         for l in 0..n {
             let info = &kit.layers[l];
             let (lo, hi) = if info.horizontal {
@@ -658,21 +642,8 @@ impl WindowGraph {
             g.pos_line = g.lines.iter().map(|&v| kit.pos(v)).collect();
             g.coords = coords;
             g.base = base as u32;
-            g.base_state = state as u32;
-            g.need = info.need;
-            if info.need > 0 {
-                let steps = (info.need + info.along_pitch.max(1) - 1) / info.along_pitch.max(1);
-                let states = steps.clamp(1, 6);
-                g.k = states as u32 + 1;
-                g.q = (info.need / states).max(1);
-            } else {
-                g.k = 1;
-                g.q = 1;
-            }
             g.div_nc = Div::new(g.coords.len().max(1) as u32);
-            g.div_k = Div::new(g.k);
             base += g.nodes() as u64;
-            state += g.nodes() as u64 * u64::from(g.k);
         }
         for l in 0..n {
             let find = |s: &[i32], v: i32| s.binary_search(&v).map_or(NONE, |i| i as u32);
@@ -706,7 +677,7 @@ impl WindowGraph {
             let g = &mut grids[l];
             (g.up_line, g.up_coord, g.dn_line, g.dn_coord) = (ul, uc, dl, dc);
         }
-        if state > MAX_STATES {
+        if base > MAX_NODES {
             return WindowGraph {
                 too_large: true,
                 ..WindowGraph::default()
@@ -717,7 +688,6 @@ impl WindowGraph {
             grids,
             no_via: vec![0; nodes / 64 + 1],
             n_nodes: base as u32,
-            n_states: state as u32,
             owned: Vec::new(),
             size,
             too_large: false,
@@ -1365,8 +1335,6 @@ mod tests {
             horizontal,
             width: 100,
             tracks: tracks.clone(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way,
         };
@@ -1411,8 +1379,6 @@ mod tests {
             horizontal,
             width: 100,
             tracks: tracks.clone(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         };

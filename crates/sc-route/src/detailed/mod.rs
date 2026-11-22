@@ -335,29 +335,7 @@ pub(crate) fn kit_of<'a>(
     }
     let pitch = |t: &[i32]| t.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0);
     let mut smallest = i64::MAX;
-    for (l, x) in input.layers.iter().enumerate() {
-        let along = [l.checked_sub(1), (l + 1 < n).then_some(l + 1)]
-            .into_iter()
-            .flatten()
-            .map(|o| pitch(&input.layers[o].tracks))
-            .filter(|&p| p > 0)
-            .min()
-            .unwrap_or(1);
-        let pad_along = |r: Rect| {
-            if x.horizontal { r.width() } else { r.height() }
-        };
-        let pad = [
-            pairs.get(l).map(|p| pad_along(p.bottom)),
-            l.checked_sub(1).map(|o| pad_along(pairs[o].top)),
-        ]
-        .into_iter()
-        .flatten()
-        .max()
-        .unwrap_or(0);
-        let need = tech.min_area(usize::from(x.lib)).map_or(0, |a| {
-            let w = i64::from(x.width.max(1));
-            (((a + w - 1) / w) - pad).max(0) as i32
-        });
+    for x in &input.layers {
         let p = i64::from(pitch(&x.tracks));
         if p > 0 {
             smallest = smallest.min(p);
@@ -386,8 +364,6 @@ pub(crate) fn kit_of<'a>(
             horizontal: x.horizontal,
             width: x.width,
             tracks: x.tracks.clone(),
-            need,
-            along_pitch: along,
             layer_pitch: pitch(&x.tracks),
             wrong_way: wanted && !wrong_rules,
         });
@@ -596,7 +572,7 @@ pub fn route_rows(
         notes.push(Diagnostic::new(
             crate::codes::CLIP_TOO_LARGE,
             format!(
-                "{} clips of the repair need more search states than a clip may hold; their nets keep their metal",
+                "{} clips of the repair need more nodes than a clip may hold; their nets keep their metal",
                 report.search.too_large
             ),
         ));

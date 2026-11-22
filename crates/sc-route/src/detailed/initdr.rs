@@ -522,8 +522,6 @@ mod tests {
             horizontal,
             width: 100,
             tracks: tracks.clone(),
-            need: 0,
-            along_pitch: 200,
             layer_pitch: 200,
             wrong_way: false,
         };

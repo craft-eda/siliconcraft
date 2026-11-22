@@ -176,7 +176,7 @@ pub struct Counters {
     pub refused_searches: u64,
     /// The states expanded by the refused windows.
     pub refused_pops: u64,
-    /// The clips that needed more search states than a clip may hold and were not routed.
+    /// The clips that needed more nodes than a clip may hold and were not routed.
     pub too_large: u64,
     /// The busy time of all windows, in nanoseconds (not the same at every run).
     pub busy_ns: u64,

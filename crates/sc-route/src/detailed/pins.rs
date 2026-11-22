@@ -4,7 +4,7 @@
 //! layer below the routing layers is a layer of the graph, and the via up from it is priced at
 //! its node like any other via).
 //!
-//! **Nodes.** A pin node has the id `n_nodes + k` and the one search state `n_states + k`; the
+//! **Nodes.** A pin node has the id `n_nodes + k`; the
 //! grid keeps its ids. Sparse: the window holds one per access point of its terminals, 136 bytes
 //! each, 16 more of index, and the marks 12 more.
 //!
@@ -230,12 +230,6 @@ impl WindowGraph {
     #[inline]
     pub fn total_nodes(&self) -> usize {
         self.n_nodes as usize + self.pins.nodes.len()
-    }
-
-    /// The states of the search: the grid's and one per pin node.
-    #[inline]
-    pub fn total_states(&self) -> usize {
-        self.n_states as usize + self.pins.nodes.len()
     }
 
     /// A pin node of net `id` at `at` under the grid node of layer `layer` there, for the tests of
