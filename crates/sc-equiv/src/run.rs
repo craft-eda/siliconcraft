@@ -68,7 +68,7 @@ use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds_with_record};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
-use sc_equiv_search::witness::witness;
+use sc_equiv_search::witness::{Extras, witness_with};
 use sc_equiv_search::xrate::x_rate;
 use sc_equiv_search::{SearchBudget, SearchStop};
 
@@ -2116,6 +2116,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     // the cone, in its literals.
     let mut rails = red.back_rails().clone();
     let mut first_w = first;
+    let mut extras = Extras::none(m.model.num_vars());
     let (model, model_path, witness_path, log, all) = if full {
         (
             None,
@@ -2125,7 +2126,8 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
             proves.clone(),
         )
     } else {
-        let c = cone::cut(&m.model, &proves, first, &lemmas, &rails);
+        let c = cone::cut_with(&m.model, &extras, &proves, first, &lemmas, &rails);
+        extras = c.extras.clone();
         // Every proved index names a bad of `model.aig`, so the cut holds one bad per index;
         // anything else would certify bads the cut does not hold.
         if c.aig.bads().len() != proves.len() {
@@ -2164,7 +2166,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         )
     };
     let target = model.as_ref().unwrap_or(&m.model);
-    let w = match witness(target, &lemmas, &rails, first_w, &all) {
+    let w = match witness_with(target, &extras, &lemmas, &rails, first_w, &all).map(|(w, _)| w) {
         Ok(w) => w,
         Err(e) => {
             st.internal_errors += 1;
@@ -2265,6 +2267,7 @@ fn certify(cx: &Ctx<'_>, st: &mut State, model: &Path, witness: &Path, log: &Pat
             log,
             &limits,
             cx.p.budget.jobs.get(),
+            &[],
         ),
     };
     match res {

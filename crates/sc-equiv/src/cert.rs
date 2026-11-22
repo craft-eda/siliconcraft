@@ -228,6 +228,9 @@ pub fn check(
 /// (`equiv.checker = own`), on `threads` workers, with the `CaDiCaL` and lrat-trim next to the
 /// pinned certifaiger script `check_script`, and writes the checker log to `log`.
 ///
+/// `points` are candidate cut points as AIGER literals of the witness (`Options::points`; a hint,
+/// a wrong pair only costs its claim; empty unless the search supplies some).
+///
 /// The log has the line `checker: own`, the outcome, and one line per obligation with its
 /// claims and failed claims. The work files (a CNF and a proof pipe per worker) are in a fresh
 /// directory `checker-tmp` next to the log, removed after the run. Cost: the check of
@@ -247,6 +250,7 @@ pub fn check_own(
     log: &Path,
     limits: &Limits,
     threads: usize,
+    points: &[(u32, u32)],
 ) -> Result<(), Diagnostic> {
     use std::fmt::Write as _;
 
@@ -279,6 +283,7 @@ pub fn check_own(
     solver.deadline = Some(now + limits.time);
     let opts = Options {
         threads,
+        points,
         ..Options::default()
     };
     let res = check_files(model, witness, &solver, &opts);

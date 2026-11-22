@@ -1,7 +1,7 @@
 //! The cone of influence of some bads: the model that a partial certificate is checked
 //! against.
 //!
-//! [`cut`] keeps every input, and the latches and gates that the kept bads and `first` read,
+//! [`cut_with`] keeps every input, and the latches and gates that the kept bads and `first` read,
 //! directly or through the next state of a latch, and the variables of every lemma that touches
 //! them; the other latches and gates go. This is the
 //! cone of influence reduction \[@clarke99\]: the cut holds every node that a kept bad
@@ -20,11 +20,15 @@
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
 use sc_equiv_search::sim::Candidate;
+use sc_equiv_search::witness::Extras;
 
 /// A model cut to a cone, with the variable of each model variable in the cut.
 pub(crate) struct Cut {
     /// The cut model: the kept bads, in the order asked for.
     pub aig: Aig,
+    /// The extra gates of the witness that the cone reaches, in the cut's variables (they
+    /// follow the variables of `aig`; they are not gates of the cut model).
+    pub extras: Extras,
     /// Per model variable, its variable in the cut, or 0 when it is outside.
     map: Vec<u32>,
 }
@@ -105,17 +109,26 @@ impl Csr {
 /// Cost: one worklist pass. Each variable is marked once, is made a function of the cone once,
 /// and each gate operand edge, each lemma variable and each lemma is visited once:
 /// `O(size + lemma variables)` time, and a few words per variable and per lemma variable.
+///
+/// The extra gates of the witness are nodes of the same graph: a lemma over one takes the
+/// gate, its definition and the model cone under it into the cone, and an extra gate is a
+/// function of every latch under it, so a lemma on it touches the cone through them.
 fn cone_marks(
     aig: &Aig,
+    extras: &Extras,
     keep: &[u32],
     first: Lit,
     lemmas: &[Candidate],
     rails: &RailMap,
 ) -> Vec<bool> {
-    let n = aig.num_vars() as usize + 1;
+    let n = aig.num_vars() as usize + 1 + extras.len();
     // Fan-out of every variable into the gates that read it, and the lemmas of every variable.
-    let mut reads = Vec::with_capacity(2 * aig.num_ands());
+    let mut reads = Vec::with_capacity(2 * (aig.num_ands() + extras.len()));
     for (g, lhs, rhs) in aig.ands() {
+        reads.extend([(lhs.var(), g), (rhs.var(), g)]);
+    }
+    for (k, &(lhs, rhs)) in extras.gates().iter().enumerate() {
+        let g = extras.var(k);
         reads.extend([(lhs.var(), g), (rhs.var(), g)]);
     }
     let fanout = Csr::new(n, &reads);
@@ -143,6 +156,10 @@ fn cone_marks(
                 continue;
             }
             inside[v as usize] = true;
+            if let Some((lhs, rhs)) = extras.node(v) {
+                stack.extend([lhs.var(), rhs.var()]);
+                continue;
+            }
             match aig.node(v) {
                 Some(Node::And(lhs, rhs)) => stack.extend([lhs.var(), rhs.var()]),
                 Some(Node::Latch(id)) => {
@@ -170,6 +187,7 @@ fn cone_marks(
 
 /// `aig` cut to the cone of the bads `keep` (indices, in that order) and of `first`, closed
 /// under `lemmas` (see [`cone_marks`]); see the module description.
+#[cfg(test)]
 pub(crate) fn cut(
     aig: &Aig,
     keep: &[u32],
@@ -177,11 +195,32 @@ pub(crate) fn cut(
     lemmas: &[Candidate],
     rails: &RailMap,
 ) -> Cut {
+    cut_with(
+        aig,
+        &Extras::none(aig.num_vars()),
+        keep,
+        first,
+        lemmas,
+        rails,
+    )
+}
+
+/// `cut` for lemmas that may name the extra gates `extras` of the witness. The cut keeps
+/// the extra gates in the cone (renumbered after the variables of the cut model) in
+/// [`Cut::extras`], and [`Cut::lit`] maps their literals.
+pub(crate) fn cut_with(
+    aig: &Aig,
+    extras: &Extras,
+    keep: &[u32],
+    first: Lit,
+    lemmas: &[Candidate],
+    rails: &RailMap,
+) -> Cut {
     let vars = aig.num_vars() as usize;
-    let inside = cone_marks(aig, keep, first, lemmas, rails);
+    let inside = cone_marks(aig, extras, keep, first, lemmas, rails);
     let names: Vec<&str> = aig.inputs().map(|(name, _)| name).collect();
     let mut out = Aig::builder();
-    let mut map = vec![0u32; vars + 1];
+    let mut map = vec![0u32; vars + 1 + extras.len()];
     let mut latches = Vec::new();
     for var in 1..=aig.num_vars() {
         let lit = match aig.node(var) {
@@ -210,8 +249,25 @@ pub(crate) fn cut(
             out.bad(name.clone(), mapped(*l));
         }
     }
+    // The extra gates of the cone follow the variables of the cut model. Operands of a kept
+    // gate are kept, and come first.
+    let base = out.num_vars();
+    let mut kept = Vec::new();
+    for (k, &(lhs, rhs)) in extras.gates().iter().enumerate() {
+        let var = extras.var(k);
+        if !inside[var as usize] {
+            continue;
+        }
+        let m = |l: Lit| Lit::new(map[l.var() as usize], l.is_negated());
+        kept.push((m(lhs), m(rhs)));
+        map[var as usize] = base + u32::try_from(kept.len()).unwrap_or(u32::MAX - base);
+    }
+    let extras = match Extras::new(base, kept) {
+        Ok(e) => e,
+        Err(e) => unreachable!("the extra gates of a cone follow their operands: {e}"),
+    };
     match out.finish() {
-        Ok(aig) => Cut { aig, map },
+        Ok(aig) => Cut { aig, extras, map },
         Err(e) => unreachable!("a cone of a valid graph: {e}"),
     }
 }
@@ -266,9 +322,9 @@ mod tests {
     use sc_equiv_cert::check::{Kind, Options, check};
     use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
     use sc_equiv_search::sim::Candidate;
-    use sc_equiv_search::witness::witness;
+    use sc_equiv_search::witness::{Extras, witness, witness_with};
 
-    use super::{cut, lemmas};
+    use super::{cut, cut_with, lemmas};
 
     /// Inputs `i`, `j`; latch `first` (starts 1, next 0); latch `b` (next `j`); gate
     /// `nb = j & b`; latch `a` (next `na = i & !a`); bads `p = a & i` and `q = nb`. `b` and `nb`
@@ -607,6 +663,109 @@ mod tests {
         assert_eq!(kept, 0);
     }
 
+    /// The fixture with one extra gate `e = a & !b` (`wrong`: `a & b`), a sum bit as a tree
+    /// rebuilt from a record would define it, and the lemmas `a == c`, `b == c`, `d == 0` and
+    /// `e == x` (the model's own `a & !b`). The cut model, the witness and the number of lemmas
+    /// and of extra gates the cut keeps.
+    fn extra_cert(wrong: bool) -> (Aig, Aig, usize, usize) {
+        let fx = fixture();
+        let l = &fx.l;
+        let rails = RailMap::new();
+        let base = fx.m.num_vars();
+        let def = (l["a"], if wrong { l["b"] } else { !l["b"] });
+        let extras = Extras::new(base, vec![def]).unwrap();
+        let e = Lit::new(extras.var(0), false);
+        let mut set = class_lemmas(&fx);
+        set.push(Candidate::Equal(e, fx.x));
+        let c = cut_with(&fx.m, &extras, &[0], fx.first, &set, &rails);
+        let (kept, kr) = lemmas(&c, &set, &rails);
+        let first = c.lit(fx.first).unwrap();
+        let (w, map) = witness_with(&c.aig, &c.extras, &kept, &kr, first, &[0]).unwrap();
+        // The extra gate is a gate of the witness that the cut model does not have.
+        assert_eq!(map.len(), c.aig.num_vars() as usize + 1 + c.extras.len());
+        (c.aig, w, kept.len(), c.extras.len())
+    }
+
+    /// An extra gate that defines a sum bit is a gate of the witness and not of the model; the
+    /// lemma "extra gate == model node" is proved by the checker, and the model stays the cut.
+    #[test]
+    fn a_lemma_over_an_extra_gate_is_proved() {
+        let (m, w, kept, extras) = extra_cert(false);
+        assert_eq!((kept, extras), (4, 1));
+        // The cone alone has no `x`: the lemma pulled the gate `x` and the extra gate in.
+        assert_eq!(m.num_ands(), 2);
+        let r = check(&read(&m), &read(&w), &Dpll, &Options::default()).unwrap();
+        assert_eq!(r.failed_kinds(), vec![]);
+    }
+
+    /// A wrong definition of the extra gate gives a lemma that is not inductive: the checker
+    /// rejects it, and no gate of the model changed.
+    #[test]
+    fn a_wrong_extra_gate_definition_is_rejected() {
+        let (m, w, kept, extras) = extra_cert(true);
+        assert_eq!((kept, extras), (4, 1));
+        let r = check(&read(&m), &read(&w), &Dpll, &Options::default()).unwrap();
+        assert_eq!(r.failed_kinds(), vec![Kind::Inductive]);
+    }
+
+    /// A lemma over an extra gate pulls in the definition and the model cone under it: the gate
+    /// reads a latch of the cone, so the lemma touches the cone, and its other latch comes in.
+    /// A lemma over an extra gate that reads no latch of the cone stays out.
+    #[test]
+    fn the_closure_follows_a_lemma_through_an_extra_gate() {
+        let (m, [i, f, a, b, ..]) = model();
+        let base = m.num_vars();
+        let rails = RailMap::new();
+        let names = |c: &super::Cut| -> Vec<String> {
+            c.aig.latches().iter().map(|l| l.name.clone()).collect()
+        };
+        let touching = Extras::new(base, vec![(a, b)]).unwrap();
+        let e = Lit::new(touching.var(0), false);
+        let set = [Candidate::Const(e, false)];
+        let c = cut_with(&m, &touching, &[0], f, &set, &rails);
+        assert_eq!(names(&c), ["first", "b", "a"]);
+        assert_eq!(c.extras.len(), 1);
+        assert_eq!(
+            c.extras.node(c.extras.var(0)),
+            Some((c.lit(a).unwrap(), c.lit(b).unwrap()))
+        );
+        assert_eq!(c.lit(e), Some(Lit::new(c.extras.var(0), false)));
+        let (kept, _) = lemmas(&c, &set, &rails);
+        assert_eq!(kept, [Candidate::Const(c.lit(e).unwrap(), false)]);
+        // Without the lemma the cone alone is cut, and the extra gate is not in it.
+        let c = cut_with(&m, &touching, &[0], f, &[], &rails);
+        assert_eq!(names(&c), ["first", "a"]);
+        assert_eq!((c.extras.len(), c.lit(e)), (0, None));
+        // An extra gate over the latch `b` and the input `i` only: no latch of the cone.
+        let apart = Extras::new(base, vec![(b, i)]).unwrap();
+        let e = Lit::new(apart.var(0), false);
+        let set = [Candidate::Const(e, false)];
+        let c = cut_with(&m, &apart, &[0], f, &set, &rails);
+        assert_eq!(names(&c), ["first", "a"]);
+        assert_eq!(c.extras.len(), 0);
+        assert_eq!(lemmas(&c, &set, &rails).0, []);
+    }
+
+    /// The extra gate is no gate of the cut model, but it is one of the witness, and the cut
+    /// keeps a chain of them in order with their operands renumbered.
+    #[test]
+    fn a_chain_of_extra_gates_keeps_its_order() {
+        let (m, [_, f, a, b, ..]) = model();
+        let base = m.num_vars();
+        let e0 = Lit::new(base + 1, false);
+        let e1 = Lit::new(base + 2, false);
+        let ex = Extras::new(base, vec![(a, b), (e0, !a)]).unwrap();
+        let set = [Candidate::Const(e1, false)];
+        let c = cut_with(&m, &ex, &[0], f, &set, &RailMap::new());
+        assert_eq!(c.extras.len(), 2);
+        let (n0, n1) = (c.extras.var(0), c.extras.var(1));
+        assert_eq!(
+            c.extras.gates()[1],
+            (Lit::new(n0, false), !c.lit(a).unwrap())
+        );
+        assert_eq!(c.lit(e1), Some(Lit::new(n1, false)));
+    }
+
     /// The files `tests/fixtures/cone-*.aag` of `sc-equiv-cert` (the cut models and witnesses
     /// of the two lemma sets above, cut to the cone alone and closed) are what this code
     /// writes: certifaiger and the own checker are compared on them by the `agree` tests. With
@@ -620,24 +779,33 @@ mod tests {
         let update = std::env::var_os("SC_UPDATE_FIXTURES").is_some();
         let fx = fixture();
         let rails = RailMap::new();
+        let mut certs: Vec<(String, Aig, Aig)> = Vec::new();
         for (tag, set) in [("class", class_lemmas(&fx)), ("gate", gate_lemmas(&fx))] {
             for (form, closed) in [("old", false), ("new", true)] {
                 let (m, w, _) = cut_and_witness(&fx, &set, &rails, closed);
-                for (kind, aig) in [("model", &m), ("witness", &w)] {
-                    let mut bytes = Vec::new();
-                    write(aig, &mut bytes, Form::Ascii).unwrap();
-                    let path = dir.join(format!("cone-{tag}-{form}.{kind}.aag"));
-                    if update {
-                        std::fs::write(&path, &bytes).unwrap();
-                    }
-                    let held =
-                        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                    assert!(
-                        held == bytes,
-                        "{} differs from what the code writes",
-                        path.display()
-                    );
+                certs.push((format!("cone-{tag}-{form}"), m, w));
+            }
+        }
+        // A witness with an extra gate: the lemmas hold, or the gate is defined wrongly.
+        for (tag, wrong) in [("extra-ok", false), ("extra-wrong", true)] {
+            let (m, w, ..) = extra_cert(wrong);
+            certs.push((format!("cone-{tag}"), m, w));
+        }
+        for (name, m, w) in certs {
+            for (kind, aig) in [("model", &m), ("witness", &w)] {
+                let mut bytes = Vec::new();
+                write(aig, &mut bytes, Form::Ascii).unwrap();
+                let path = dir.join(format!("{name}.{kind}.aag"));
+                if update {
+                    std::fs::write(&path, &bytes).unwrap();
                 }
+                let held =
+                    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                assert!(
+                    held == bytes,
+                    "{} differs from what the code writes",
+                    path.display()
+                );
             }
         }
     }

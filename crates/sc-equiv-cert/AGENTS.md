@@ -21,4 +21,5 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
 - `nix develop .#synth -c cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
 - `agree.rs` also checks the certificates of the hold-constant sign-off fixtures (`hold-*.{model,witness}.aig`, written by `hold_cert_fixtures_are_current` in `sc-equiv`; `SC_UPDATE_FIXTURES=1` rewrites them): both checkers must accept each.
 - `agree.rs` also checks the don't-care certificates (`dc-reg*.aig`, written by `dont_care_cert_fixtures_are_current` in `sc-equiv`): the guarded witness is accepted by both checkers, the unguarded one rejected by both with the same failed checks.
+- `agree.rs` also checks the extra-gate certificates (`cone-extra-{ok,wrong}.*.aag`, written by `cone_cert_fixtures_are_current` in `sc-equiv`): a witness gate that is not a model gate; the right definition is accepted by both checkers, the wrong one rejected by both.
 - Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/certificates.md`.

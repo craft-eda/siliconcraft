@@ -187,6 +187,30 @@ fn reads_mappings_as_the_reference_checker() {
     assert!(rd(b"aag 1 1 0 0 0\n2\ni0 x\ni0 y\n").is_err());
 }
 
+/// A witness may hold gates that the model does not have. The reader takes them as definitions
+/// over earlier variables only: a use before the definition, a cycle and a literal of a
+/// variable that does not exist are each refused, with the reason in the message.
+#[test]
+fn extra_gate_definitions_are_acyclic_and_defined_before_use() {
+    // Input 2, latch 4; gate 6 = 2 & 4 and the extra gate 8 = 6 & !2 are in order.
+    let ok = rd(b"aag 4 1 1 0 2 1\n2\n4 4 0\n8\n6 2 4\n8 6 3\n").unwrap();
+    assert_eq!(ok.ands, vec![[2, 4], [6, 3]]);
+    let not_smaller = |text: &[u8]| match rd(text) {
+        Err(ReadError::NotReencoded(w)) => w.contains("reads a variable that is not smaller"),
+        _ => false,
+    };
+    // Used before its definition: gate 6 reads the later gate 8.
+    assert!(not_smaller(b"aag 4 1 1 0 2 1\n2\n4 4 0\n8\n6 2 8\n8 6 3\n"));
+    // A cycle: gate 6 reads gate 8, gate 8 reads gate 6.
+    assert!(not_smaller(b"aag 4 1 1 0 2 1\n2\n4 4 0\n8\n6 8 4\n8 6 3\n"));
+    // A gate that reads itself.
+    assert!(not_smaller(b"aag 4 1 1 0 2 1\n2\n4 4 0\n8\n6 2 4\n8 8 3\n"));
+    // A literal of a variable past the last one.
+    assert!(not_smaller(
+        b"aag 4 1 1 0 2 1\n2\n4 4 0\n8\n6 2 4\n8 6 11\n"
+    ));
+}
+
 #[test]
 fn large_counts_in_a_short_file_are_errors_not_allocations() {
     for h in [

@@ -136,6 +136,10 @@ fn pairs() -> Vec<(PathBuf, PathBuf)> {
         "cone-class-new",
         "cone-gate-old",
         "cone-gate-new",
+        // A witness with an extra gate that defines a sum bit: accepted, and the same with a
+        // wrong definition: rejected.
+        "cone-extra-ok",
+        "cone-extra-wrong",
     ] {
         v.push((
             fixture(&format!("{n}.model.aag")),
@@ -187,7 +191,7 @@ fn every_pair_of_the_repository() {
             rejected += 1;
         }
     }
-    assert_eq!(rejected, 13);
+    assert_eq!(rejected, 14);
 }
 
 /// The certificates of the hold-constant sign-off fixtures (`hold_run.rs` of `sc-equiv`: a
