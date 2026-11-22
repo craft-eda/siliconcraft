@@ -26,7 +26,7 @@ use crate::model::{
     NetState, Real, Ref, Resolve, SetConnection, StateValue, SupplyNet, SupplyPort, SupplySet,
     SupplyState, SupplyStates, Variation,
 };
-use crate::scope::NameError;
+use crate::scope::{NameError, Scope};
 use crate::view::{DesignView, ObjectKind};
 
 /// The kind of a supply object the file created.
@@ -139,6 +139,14 @@ pub(super) fn simple_name(h: &mut Host, cmd: &str, text: &str) -> Result<String,
 /// (relative to the scope, or to the design top instance after a leading `/`) and the dotted
 /// parts after its last part.
 pub(super) fn parse_ref(h: &mut Host, text: &str) -> Result<Ref, Exception> {
+    match ref_in(&h.scope, text) {
+        Ok(r) => Ok(r),
+        Err(e) => Err(name_error(h, text, &e)),
+    }
+}
+
+/// [`parse_ref`] without a host: the name against `scope`.
+pub(crate) fn ref_in(scope: &Scope, text: &str) -> Result<Ref, NameError> {
     let tail_start = unescaped(text, '/').last().map_or(0, |i| i + 1);
     let dot = unescaped(&text[tail_start..], '.')
         .first()
@@ -147,10 +155,10 @@ pub(super) fn parse_ref(h: &mut Host, text: &str) -> Result<Ref, Exception> {
         Some(d) => (&text[..d], Some(&text[d + 1..])),
         None => (text, None),
     };
-    let path = match h.scope.resolve(base) {
+    let path = match scope.resolve(base) {
         Ok(p) if !p.is_root() => p,
-        Ok(_) => return Err(name_error(h, text, &NameError::EmptyPart)),
-        Err(e) => return Err(name_error(h, text, &e)),
+        Ok(_) => return Err(NameError::EmptyPart),
+        Err(e) => return Err(e),
     };
     let mut handle = Vec::new();
     if let Some(ht) = handle_text {
@@ -160,7 +168,7 @@ pub(super) fn parse_ref(h: &mut Host, text: &str) -> Result<Ref, Exception> {
         for c in cuts {
             let part = &ht[from..c];
             if part.is_empty() {
-                return Err(name_error(h, text, &NameError::EmptyPart));
+                return Err(NameError::EmptyPart);
             }
             handle.push(unescape(part));
             from = c + 1;
@@ -200,7 +208,7 @@ pub(super) fn refs(h: &mut Host, cmd: &str, what: &str, v: &Value) -> Result<Vec
 }
 
 /// The object of the design at `path`: a port, a net or an instance of its scope.
-fn design_has(view: &dyn DesignView, path: &HierPath, kinds: &[ObjectKind]) -> bool {
+pub(super) fn design_has(view: &dyn DesignView, path: &HierPath, kinds: &[ObjectKind]) -> bool {
     let Some((parent, leaf)) = path.split_leaf() else {
         return false;
     };
@@ -1173,4 +1181,14 @@ pub(super) fn rewritten(h: &mut Host, legacy: &str, current: &str) {
         UPF0038,
         &format!("`{legacy}` is a legacy command of IEEE Std 1801-2018 (Annex D); it is read as {current}"),
     );
+}
+
+/// The kind of supply object the file made at `path`.
+pub(super) fn made_kind(h: &Host, path: &HierPath) -> Option<Kind> {
+    h.supply.objects.get(path).map(|o| o.kind)
+}
+
+/// The functions the file bound for the supply set (or handle) `set`.
+pub(super) fn set_functions<'a>(h: &'a Host, set: &Ref) -> Option<&'a BTreeMap<Function, Ref>> {
+    h.supply.functions.get(set)
 }

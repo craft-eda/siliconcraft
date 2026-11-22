@@ -55,10 +55,6 @@ pub const UPF0025: Code = Code::error("UPF0025");
 
 /// The thread of the interpreter could not start.
 pub const UPF0026: Code = Code::error("UPF0026");
-/// `load_upf -hide_globals`.
-pub const UPF0073: Code = Code::error("UPF0073");
-/// A power domain whose commands never gave `-elements`.
-pub const UPF0074: Code = Code::error("UPF0074");
 /// A name that has to be a simple name is not.
 pub const UPF0027: Code = Code::error("UPF0027");
 /// A supply port, net or set is made twice.
@@ -117,6 +113,54 @@ pub const UPF0053: Code = Code::note("UPF0053");
 pub const UPF0054: Code = Code::error("UPF0054");
 /// A port is connected to two logic nets.
 pub const UPF0055: Code = Code::error("UPF0055");
+/// An expression is not valid.
+pub const UPF0056: Code = Code::error("UPF0056");
+/// An expression nests too deep.
+pub const UPF0057: Code = Code::error("UPF0057");
+/// The name is not an object that has power states.
+pub const UPF0058: Code = Code::error("UPF0058");
+/// Option not valid for this kind of object.
+pub const UPF0059: Code = Code::error("UPF0059");
+/// Expression refers to an object its power state may not refer to.
+pub const UPF0060: Code = Code::error("UPF0060");
+/// Power state refers to itself.
+pub const UPF0061: Code = Code::error("UPF0061");
+/// Simstate conflicts with an earlier one.
+pub const UPF0062: Code = Code::error("UPF0062");
+/// New fundamental power state after -complete.
+pub const UPF0063: Code = Code::error("UPF0063");
+/// Abstract power state not defined.
+pub const UPF0064: Code = Code::error("UPF0064");
+/// Transition names a state the object does not have.
+pub const UPF0065: Code = Code::error("UPF0065");
+/// Transition from a state to itself.
+pub const UPF0066: Code = Code::error("UPF0066");
+/// Transition without states.
+pub const UPF0067: Code = Code::error("UPF0067");
+/// Power expression outside a power model.
+pub const UPF0068: Code = Code::error("UPF0068");
+/// Name of a group or PST already used.
+pub const UPF0069: Code = Code::error("UPF0069");
+/// Name defined twice.
+pub const UPF0070: Code = Code::error("UPF0070");
+/// No PST of that name.
+pub const UPF0071: Code = Code::error("UPF0071");
+/// `-update` in another scope than the first command.
+pub const UPF0072: Code = Code::error("UPF0072");
+/// `load_upf -hide_globals`.
+pub const UPF0073: Code = Code::error("UPF0073");
+/// A power domain whose commands never gave `-elements`.
+pub const UPF0074: Code = Code::error("UPF0074");
+/// A state of a PST can hold together with an earlier state.
+pub const UPF0075: Code = Code::note("UPF0075");
+/// The logic expression of a group state refers to a supply port, net or function.
+pub const UPF0076: Code = Code::error("UPF0076");
+/// The logic expression of a composite domain state refers to a domain that is no subdomain.
+pub const UPF0077: Code = Code::error("UPF0077");
+/// A power state refers to itself through other states.
+pub const UPF0078: Code = Code::error("UPF0078");
+/// A legacy PST command is kept as its own record.
+pub const UPF0079: Code = Code::note("UPF0079");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -246,15 +290,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The reader runs the interpreter on a thread with a stack of its own, and the operating system refused to start it. The message gives the cause. Severity: error.",
     },
     CodeInfo {
-        code: UPF0073,
-        summary: "load_upf -hide_globals not supported",
-        explanation: "6.33: `-hide_globals` makes the global variables and procedures invisible in the loaded file. The interpreter has no namespaces and cannot hide the procedures of the caller, so the option is an error and the file is not run; without the option the loaded file sees the variables and procedures of the caller. The message gives the line. Severity: error.",
-    },    CodeInfo {
-        code: UPF0074,
-        summary: "power domain without elements",
-        explanation: "6.20: `-elements` shall be used at least once in the specification of a power domain, in the first command or in an update; the empty list `{}` counts. No command for the domain gave it. The message names the domain. Severity: error.",
-    },
-    CodeInfo {
         code: UPF0027,
         summary: "name is not a simple name",
         explanation: "The command creates an object in the current scope (6.16, 6.18, 6.19, 6.20, 6.24, 6.25, 6.26) or names a state, and the name has a `/` or a `.`. A simple name has neither. The message gives the name. Severity: error.",
@@ -359,7 +394,6 @@ pub const CODES: &[CodeInfo] = &[
         summary: "element in the extent of an atomic domain",
         explanation: "6.20: an instance that is below an instance of an atomic domain cannot be in the extent of another domain, unless the atomic domain excludes it. The same instance in an atomic and a plain domain is the atomic one (5.7.2) and no error. The message names the instance and both domains. Severity: error.",
     },
-
     CodeInfo {
         code: UPF0049,
         summary: "-available_supplies or -boundary_supplies without the base command",
@@ -395,6 +429,126 @@ pub const CODES: &[CodeInfo] = &[
         summary: "port connected to two logic nets",
         explanation: "6.13 e: the same port name is in the port lists of `connect_logic_net` commands with different net names. The message names the port and both nets. Severity: error.",
     },
+    CodeInfo {
+        code: UPF0056,
+        summary: "an expression is not valid",
+        explanation: "6.5.2 and 6.5.4 give the forms of `-logic_expr` and `-supply_expr`, and 5.4 the operators of Table 3. The text is not such an expression: an operator that is not in the table, a missing operand, an unclosed parenthesis or brace, a name that is not a hierarchical name, a literal that is not valid. The message gives the column of the fault, counted from 1 in characters. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0057,
+        summary: "an expression nests too deep",
+        explanation: "The expression has parentheses, negations or a chain of relational operators nested deeper than 64 levels. The reader stops there instead of following the text further. The message gives the column. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0058,
+        summary: "the name is not an object that has power states",
+        explanation: "4.7.3: power states are defined for supply sets, power domains, composite domains, groups, models and instances. The name given to `add_power_state` or `add_state_transition` is none of these, or it is not the kind the option `-supply`, `-domain`, `-group`, `-model` or `-instance` names (6.5.1, 6.7). A name without a kind option has the kind of the object of that name. The message names the object and what the reader knows of it. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0059,
+        summary: "option not valid for this kind of object",
+        explanation: "6.5.6 f, g and 6.5.5: a supply expression and a simstate are for the power states of supply sets only, and a power expression is for power domains, composite domains, groups and models. The message names the option and the kind of the object. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0060,
+        summary: "expression refers to an object its power state may not refer to",
+        explanation: "6.5.6 a to d: a supply expression of a supply set refers to supply ports, supply nets and the functions of that supply set, and to the power or the ground function; a logic expression of a supply set refers to logic ports and nets and to its own power states; a logic expression of a power domain or composite domain does not refer to supply ports, nets or functions. The message names the name and the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0061,
+        summary: "power state refers to itself",
+        explanation: "6.5.6 q: the logic expression of a power state has a term `object == state` or `object != state` for that same state of that same object. The reader finds the direct reference; a reference through other states is `UPF0078`. The message names the state. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0062,
+        summary: "simstate conflicts with an earlier one",
+        explanation: "6.5.6 h to l: a simstate given once as anything but NOT_NORMAL stays as it is; NOT_NORMAL may be refined to any simstate but NORMAL; the predefined states ON (NORMAL), OFF and ERROR (CORRUPT) keep theirs. The message gives both. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0063,
+        summary: "new fundamental power state after -complete",
+        explanation: "6.5.6 p and 4.7.3: after a command gave `-complete` for an object, a later command defines a power state that is not a refinement of a defined state. The message names the state and the object. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0064,
+        summary: "abstract power state not defined",
+        explanation: "6.5.1: a hierarchical state name `A.S` refines the definite power state `A` of the same object. `A` is not defined for the object by an earlier command or the command itself, or it is UNDEFINED or ERROR. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0065,
+        summary: "transition names a state the object does not have",
+        explanation: "6.7: a state in `-from`, `-to` or `-paired` is not a power state of the object: not defined by `add_power_state` and not predefined (UNDEFINED, ERROR, and ON and OFF for a supply set). The states of an instance come from its model and are not checked. The message names the state and the object. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0066,
+        summary: "transition from a state to itself",
+        explanation: "6.7: the same state is both a `-from` and a `-to` state of a transition, in the lists or in a pair. The message names the transition and the state. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0067,
+        summary: "transition without states",
+        explanation: "6.7: a named transition has `-from` and `-to` or `-paired`; at least one of the two choices is required. The message names the transition. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0068,
+        summary: "power expression outside a power model",
+        explanation: "6.5.5: a power expression is only valid in a power state definition inside a power model. The message names the state. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0069,
+        summary: "name of a group or PST already used",
+        explanation: "5.5, 6.21, 6.23: `create_power_state_group` and `create_pst` make a name in the current scope, which no other object of the scope has: not a supply port, net or set, a domain, an instance, a port or net of the design, a group or a PST. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0070,
+        summary: "name defined twice",
+        explanation: "The same name is given twice where one definition is allowed: a state or a transition twice in one command, a state name twice for one PST (6.6). A later command refines with `-update` (5.10). The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0071,
+        summary: "no PST of that name",
+        explanation: "6.6: `add_pst_state -pst` names a table that no earlier `create_pst` made in the scope. The message names the table. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0072,
+        summary: "-update in another scope than the first command",
+        explanation: "5.10: a command with `-update` runs in the same scope as the first command for the object. The message names the object and the scope of the first command. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0073,
+        summary: "load_upf -hide_globals not supported",
+        explanation: "6.33: `-hide_globals` makes the global variables and procedures invisible in the loaded file. The interpreter has no namespaces and cannot hide the procedures of the caller, so the option is an error and the file is not run; without the option the loaded file sees the variables and procedures of the caller. The message gives the line. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0074,
+        summary: "power domain without elements",
+        explanation: "6.20: `-elements` shall be used at least once in the specification of a power domain, in the first command or in an update; the empty list `{}` counts. No command for the domain gave it. The message names the domain. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0075,
+        summary: "PST states overlap",
+        explanation: "6.6 and 6.23: an `add_pst_state` row has a `*` (don't care) that makes it hold together with an earlier row of the same PST: every supply that both rows give has the same state. The rows are read as written. The message names both states. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0076,
+        summary: "group state refers to supply objects",
+        explanation: "6.5.6 e: the logic expression of a power state of a group refers to logic ports, logic nets, interval functions and power states only. It names a supply port, a supply net or a function of a supply set that the file made. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0077,
+        summary: "composite domain state refers to a domain that is no subdomain",
+        explanation: "6.5.6 d: the logic expression of a power state of a composite domain refers to the power states of its subdomains, not of other domains. It names the power states of a domain that no command gave as a subdomain of the composite domain. The message names the domain. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0078,
+        summary: "power state refers to itself through other states",
+        explanation: "6.5.6 q: the logic expression of a power state refers to that state through the logic expressions of other power states, of the same object or of others, by terms `object == state`. The direct reference is `UPF0061`. The message names the state. Severity: error.",
+    },    CodeInfo {
+        code: UPF0079,
+        summary: "legacy PST command kept as its own record",
+        explanation: "Annex D: `create_pst` and `add_pst_state` are legacy commands. Table D.1 replaces them with a power state group and `-supply_expr`, but 6.5.6 f does not allow a supply expression on a group, and 6.5.6 e does not allow a logic expression of a group to name supply nets. No current form can hold a power state table, so the reader keeps the table as its own record of the legacy commands. The message names the command. Severity: note.",
+    },
+
 ];
 
 #[cfg(test)]
@@ -417,6 +571,6 @@ mod tests {
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");
         }
-        assert_eq!(CODES.len(), 55);
+        assert_eq!(CODES.len(), 77);
     }
 }

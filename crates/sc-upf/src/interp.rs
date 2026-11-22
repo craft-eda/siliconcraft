@@ -73,6 +73,8 @@ pub(crate) struct Host {
     pub supply: SupplyIndex,
     /// What the domain commands made so far.
     pub domains: DomainIndex,
+    /// What the state commands made so far.
+    pub states: StateIndex,
     /// The ports and nets the file made, seen by later lookups (8.3.2 a).
     pub made: Made,
     /// The index of the design, built on the first `find_objects`.
@@ -104,6 +106,7 @@ impl Host {
             scoped: BTreeSet::new(),
             supply: SupplyIndex::default(),
             domains: DomainIndex::default(),
+            states: StateIndex::default(),
             made: Made::default(),
             index: None,
             patterns: Patterns::default(),
@@ -518,6 +521,7 @@ fn execute_with(
     let mut host = sb.into_host();
     if failure.is_none() {
         crate::cmd::domain::check_domains(&mut host);
+        crate::cmd::state::record_psts(&mut host);
     }
     finish(host, failure)
 }

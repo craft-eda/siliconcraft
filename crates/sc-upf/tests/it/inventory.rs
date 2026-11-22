@@ -88,10 +88,9 @@ fn a_command_runs_as_its_row_says() {
     }
     // Every row of an option of a supported command is an option the command takes: the
     // parser accepts it (a usage error for a missing value is fine, an unknown option is not).
-    for c in CONSTRUCTS
-        .iter()
-        .filter(|c| c.support == Support::Supported && c.context != "command")
-    {
+    for c in CONSTRUCTS.iter().filter(|c| {
+        c.support == Support::Supported && c.context != "command" && !c.note.starts_with("inside ")
+    }) {
         let r = run(&format!("{} f.upf {} v\n", c.context, c.name));
         if let Err(d) = &r.result {
             assert!(

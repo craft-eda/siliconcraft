@@ -9,10 +9,15 @@ use std::path::PathBuf;
 use sc_core::hier_name::HierPath;
 
 mod domain;
+mod state;
 mod supply;
 
 pub use domain::{
     Domain, DomainCmd, DomainSupply, FuncType, LogicConnection, LogicPort, PortRef, domains,
+};
+pub use state::{
+    LegacyPst, LegacyPstState, Legality, PowerExpr, PowerState, PowerStateGroup, PowerStates, Simstate, StateObject,
+    StateTransition, StateTransitions,
 };
 pub use supply::{
     Association, Connection, Correlation, Direction, Equivalence, Function, Members, NetState,
@@ -105,4 +110,12 @@ pub enum CommandKind {
     },
     /// `connect_logic_net` (6.13).
     ConnectLogicNet(LogicConnection),
+    /// `add_power_state` (6.5).
+    AddPowerState(PowerStates),
+    /// `add_state_transition` (6.7); also what `describe_state_transition` is rewritten to.
+    AddStateTransition(StateTransitions),
+    /// `create_power_state_group` (6.21).
+    CreatePowerStateGroup(PowerStateGroup),
+    /// `create_pst` with its `add_pst_state` rows (6.6, 6.23, Annex D), kept as its own record.
+    LegacyPst(LegacyPst),
 }

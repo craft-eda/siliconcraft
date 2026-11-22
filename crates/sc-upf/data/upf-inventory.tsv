@@ -130,6 +130,12 @@ create_upf2hdl_vct	command	ieee1801-2018	6.27, p. 136
 define_power_model	command	ieee1801-2018	6.28, p. 137	
 -for	define_power_model	ieee1801-2018	6.28, p. 137	
 describe_state_transition	command	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
+-object	describe_state_transition	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
+-from	describe_state_transition	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
+-to	describe_state_transition	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
+-paired	describe_state_transition	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
+-legal	describe_state_transition	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
+-illegal	describe_state_transition	ieee1801-2018	6.29, p. 139; D.2.2.2, p. 396	
 end_power_model	command	ieee1801-2018	6.30, p. 139; D.2.3.7, p. 398	
 find_objects	command	ieee1801-2018	6.31, p. 140	
 -pattern	find_objects	ieee1801-2018	6.31, p. 140	

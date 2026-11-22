@@ -8,6 +8,7 @@ pub(crate) mod domain;
 mod find;
 mod legacy;
 mod scope;
+pub(crate) mod state;
 pub(crate) mod supply;
 mod utility;
 
@@ -247,9 +248,9 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "map_level_shifter_cell" => legacy::earlier_version,
     "add_parameter" => not_implemented,
     "add_port_state" => legacy::add_port_state,
-    "add_power_state" => not_implemented,
-    "add_pst_state" => not_implemented,
-    "add_state_transition" => not_implemented,
+    "add_power_state" => state::add_power_state,
+    "add_pst_state" => legacy::add_pst_state,
+    "add_state_transition" => state::add_state_transition,
     "add_supply_state" => supply::add_supply_state,
     "apply_power_model" => not_implemented,
     "associate_supply_set" => supply::associate_supply_set,
@@ -263,15 +264,15 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "create_logic_net" => domain::create_logic_net,
     "create_logic_port" => domain::create_logic_port,
     "create_power_domain" => domain::create_power_domain,
-    "create_power_state_group" => not_implemented,
+    "create_power_state_group" => state::create_power_state_group,
     "create_power_switch" => not_implemented,
-    "create_pst" => not_implemented,
+    "create_pst" => legacy::create_pst,
     "create_supply_net" => supply::create_supply_net,
     "create_supply_port" => supply::create_supply_port,
     "create_supply_set" => supply::create_supply_set,
     "create_upf2hdl_vct" => not_implemented,
     "define_power_model" => not_implemented,
-    "describe_state_transition" => not_implemented,
+    "describe_state_transition" => legacy::describe_state_transition,
     "end_power_model" => not_implemented,
     "find_objects" => find::find_objects,
     "load_simstate_behavior" => not_implemented,

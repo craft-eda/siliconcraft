@@ -43,6 +43,8 @@ struct Info {
     /// The base command gave `-boundary_supplies`.
     boundary: bool,
     handles: BTreeSet<String>,
+    /// The subdomains of all commands.
+    subdomains: BTreeSet<HierPath>,
 }
 
 /// The domain `path` is made by an earlier command, or [`UPF0044`].
@@ -55,6 +57,16 @@ pub(super) fn require_domain(h: &mut Host, cmd: &str, path: &HierPath) -> Result
         path.as_flat()
     );
     Err(h.raise(UPF0044, &msg))
+}
+
+/// The subdomains named so far for the composite domain `path`; `None` if `path` is no
+/// composite domain the file made.
+pub(super) fn subdomains_of<'a>(h: &'a Host, path: &HierPath) -> Option<&'a BTreeSet<HierPath>> {
+    h.domains
+        .map
+        .get(path)
+        .filter(|i| i.composite)
+        .map(|i| &i.subdomains)
 }
 
 /// The handle `hd` of a domain: for a domain the file made, the first part is `primary` or a
@@ -277,10 +289,13 @@ fn make(h: &mut Host, cmd: &str, g: Given) -> Result<(), Exception> {
         available: base_avail,
         boundary: base_boundary,
         handles: BTreeSet::new(),
+        subdomains: BTreeSet::new(),
     });
     for s in &g.supplies {
         info.handles.insert(s.handle.clone());
     }
+    info.subdomains
+        .extend(g.subdomains.iter().flatten().cloned());
     h.record(CommandKind::CreateDomain(DomainCmd {
         name: path,
         composite: g.composite,
@@ -704,4 +719,9 @@ pub(super) fn connect_logic_net(interp: &mut I, argv: &[Value]) -> MoltResult {
         reconnect: args.has("-reconnect"),
     }));
     Ok(Value::empty())
+}
+
+/// Whether an earlier command made the domain `path`.
+pub(super) fn is_domain(h: &Host, path: &HierPath) -> bool {
+    h.domains.map.contains_key(path)
 }

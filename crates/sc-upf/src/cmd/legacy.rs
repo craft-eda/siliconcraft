@@ -4,8 +4,10 @@
 use sc_core::hier_name::seg;
 use sc_tclcore::{MoltResult, Value};
 
-use crate::cmd::{Opt, Spec, parse, supply};
-use crate::codes::{UPF0002, UPF0033, UPF0035, UPF0041};
+use crate::cmd::{Opt, Spec, parse, state, supply};
+use crate::codes::{
+    UPF0002, UPF0033, UPF0035, UPF0038, UPF0041, UPF0070, UPF0071, UPF0075, UPF0079,
+};
 use crate::interp::{I, host};
 use crate::model::{Association, CommandKind, Function, Ref};
 
@@ -126,4 +128,174 @@ pub(super) fn set_domain_supply_net(interp: &mut I, argv: &[Value]) -> MoltResul
         }),
     }));
     Ok(Value::from(1))
+}
+
+const CREATE_PST: Spec = Spec {
+    name: "create_pst",
+    usage: "create_pst table_name -supplies supply_list",
+    positional: (1, 1),
+    opts: &[Opt::value("-supplies")],
+};
+
+/// `create_pst table_name -supplies {nets}` (6.23, D.2.3.5), kept as a table of its own with a
+/// note: Table D.1 replaces it with a power state group and `-supply_expr`, which 6.5.6 e and f do
+/// not allow, so no current form holds it. Each supply has to be a supply port or net.
+pub(super) fn create_pst(interp: &mut I, argv: &[Value]) -> MoltResult {
+    let args = parse(interp, argv, &CREATE_PST)?;
+    let h = host(interp);
+    let cmd = CREATE_PST.name;
+    let Some(list) = args.value("-supplies") else {
+        let msg = format!("`{cmd}` needs `-supplies` (6.23)");
+        return Err(h.raise(UPF0035, &msg));
+    };
+    let texts = supply::words(h, cmd, "`-supplies`", list)?;
+    let mut supplies = Vec::new();
+    for t in &texts {
+        let r = supply::parse_ref(h, t)?;
+        supply::require(h, cmd, &r)?;
+        supplies.push(r);
+    }
+    let path = state::new_group(h, cmd, args.positional[0].as_str())?;
+    legacy_pst(h, cmd);
+    let name = h.scope.name_of(&path);
+    state::add_pst(h, path, supplies);
+    Ok(Value::from(name.as_str()))
+}
+
+/// The note of a legacy PST command.
+fn legacy_pst(h: &mut crate::interp::Host, cmd: &str) {
+    h.note(
+        UPF0079,
+        &format!(
+            "`{cmd}` is a legacy command of IEEE Std 1801-2018 (Annex D); no current form can hold a power state table (6.5.6 e, f), so the table is kept as written"
+        ),
+    );
+}
+
+const ADD_PST_STATE: Spec = Spec {
+    name: "add_pst_state",
+    usage: "add_pst_state state_name -pst table_name -state supply_states",
+    positional: (1, 1),
+    opts: &[Opt::value("-pst"), Opt::value("-state")],
+};
+
+/// `add_pst_state state -pst table -state {s1 s2 ...}` (6.6, D.2.3.3): a row of the table that
+/// `create_pst` made, kept as written with a note. A `*` (don't care) is a supply with no state.
+/// A row that can hold together with an earlier one is allowed and gets a note. The state names
+/// are simple names.
+pub(super) fn add_pst_state(interp: &mut I, argv: &[Value]) -> MoltResult {
+    let args = parse(interp, argv, &ADD_PST_STATE)?;
+    let h = host(interp);
+    let cmd = ADD_PST_STATE.name;
+    let (Some(pst), Some(list)) = (args.value("-pst"), args.value("-state")) else {
+        let msg = format!("`{cmd}` needs `-pst` and `-state` (6.6)");
+        return Err(h.raise(UPF0035, &msg));
+    };
+    let name = supply::simple_name(h, cmd, args.positional[0].as_str())?;
+    let path = match h.scope.resolve(pst.as_str()) {
+        Ok(p) => p,
+        Err(e) => return Err(crate::load::name_error(h, pst.as_str(), &e)),
+    };
+    let Some(table) = h.states.psts.get(&path) else {
+        let msg = format!(
+            "`{cmd}`: `{}` is no PST that an earlier `create_pst` made",
+            pst.as_str()
+        );
+        return Err(h.raise(UPF0071, &msg));
+    };
+    let supplies = table.supplies.len();
+    if table.states.contains(&name) {
+        let msg = format!(
+            "`{cmd}`: the state `{name}` is defined twice for the PST `{}` (6.6)",
+            pst.as_str()
+        );
+        return Err(h.raise(UPF0070, &msg));
+    }
+    let values = supply::words(h, cmd, "`-state`", list)?;
+    if values.len() != supplies {
+        let msg = format!(
+            "`{cmd}`: `-state` has {} state names for a PST with {supplies} supplies (6.6)",
+            values.len(),
+        );
+        return Err(supply::bad_value(h, &msg));
+    }
+    let mut row: Vec<Option<String>> = Vec::new();
+    for v in &values {
+        if v == "*" {
+            row.push(None);
+            continue;
+        }
+        supply::simple_name(h, cmd, v)?;
+        row.push(Some(v.clone()));
+    }
+    let overlap = h
+        .states
+        .psts
+        .get(&path)
+        .and_then(|t| state::first_overlap(t, &row))
+        .map(str::to_owned);
+    if let Some(t) = h.states.psts.get_mut(&path) {
+        t.states.insert(name.clone());
+        t.rows.push((name.clone(), row));
+    }
+    legacy_pst(h, cmd);
+    if let Some(other) = overlap {
+        h.note(
+            UPF0075,
+            &format!(
+                "`{cmd}`: the state `{name}` of the PST `{}` can hold together with the earlier state `{other}`, because of a `*` (6.23)",
+                pst.as_str()
+            ),
+        );
+    }
+    Ok(Value::from(1))
+}
+
+const DESCRIBE_STATE_TRANSITION: Spec = Spec {
+    name: "describe_state_transition",
+    usage: "describe_state_transition transition_name -object object_name [-from from_list -to to_list] [-paired {{from_state to_state}*}] [-legal | -illegal]",
+    positional: (1, 1),
+    opts: &[
+        Opt::value("-object"),
+        Opt::value("-from"),
+        Opt::value("-to"),
+        Opt::value("-paired"),
+        Opt::flag("-legal"),
+        Opt::flag("-illegal"),
+    ],
+};
+
+/// `describe_state_transition name -object o ...` (6.29, D.2.2.2, deprecated): read as
+/// `add_state_transition o -transition {name ...}` (D.3), with `-update` when the object has a
+/// transition command already, and a note. The object has the kind its name gives.
+pub(super) fn describe_state_transition(interp: &mut I, argv: &[Value]) -> MoltResult {
+    let args = parse(interp, argv, &DESCRIBE_STATE_TRANSITION)?;
+    let h = host(interp);
+    let cmd = DESCRIBE_STATE_TRANSITION.name;
+    let Some(obj) = args.value("-object") else {
+        let msg = format!("`{cmd}` needs `-object` (D.2.2.2)");
+        return Err(h.raise(UPF0035, &msg));
+    };
+    let name = supply::simple_name(h, cmd, args.positional[0].as_str())?;
+    let object = supply::parse_ref(h, obj.as_str())?;
+    let kind = state::classify(h, cmd, &object, None)?;
+    let mut opts: Vec<(&'static str, Option<String>)> = Vec::new();
+    for o in ["-from", "-to", "-paired"] {
+        if let Some(v) = args.value(o) {
+            opts.push((o, Some(v.as_str().to_owned())));
+        }
+    }
+    for o in ["-legal", "-illegal"] {
+        if args.has(o) {
+            opts.push((o, None));
+        }
+    }
+    let t = state::transition(h, cmd, &name, &opts)?;
+    let update = state::has_transitions(h, &object);
+    state::apply_transitions(h, cmd, kind, &object, update, vec![t], false, true)?;
+    h.note(
+        UPF0038,
+        &format!("`{cmd}` is a deprecated command of IEEE Std 1801-2018 (Annex D); it is read as `add_state_transition`"),
+    );
+    Ok(Value::empty())
 }

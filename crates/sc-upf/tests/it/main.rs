@@ -16,6 +16,7 @@ mod domain;
 mod find;
 mod inventory;
 mod split;
+mod state;
 mod supply;
 
 use std::collections::BTreeMap;

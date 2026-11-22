@@ -156,14 +156,57 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-non_leaf", "-leaf_only");
     Supported("find_objects", "goes through macros; implies `-transitive`";
         "-traverse_macros");
+    Supported("command", "power states of a supply set, domain, group, model or instance; the kind comes from the option or the object (UPF0058); `-update` follows 5.10";
+        "add_power_state");
+    Supported("add_power_state", "the kind of the object; one at most (UPF0034)";
+        "-supply", "-domain", "-group", "-model", "-instance");
+    Supported("add_power_state", "refines the states of the object in the same scope (5.10)";
+        "-update", "-complete");
+    Supported("add_power_state", "a state, possibly hierarchical (`A.S`); repeatable";
+        "-state");
+    Supported("add_power_state", "inside `-state`: the expression is parsed with rooted names (UPF0056, UPF0057); checked against 6.5.6 for what the file made (UPF0060, UPF0061)";
+        "-logic_expr");
+    Supported("add_power_state", "inside `-state`: supply sets only (UPF0059)";
+        "-supply_expr", "-simstate");
+    Supported("add_power_state", "inside `-state`: domains, groups and models, in a power model only (UPF0059, UPF0068)";
+        "-power_expr");
+    Supported("add_power_state", "inside `-state`: legality, the default is `-legal`; they exclude each other (UPF0034)";
+        "-legal", "-illegal");
+    Supported("command", "named transitions between the power states of an object; `-update` follows 5.10";
+        "add_state_transition");
+    Supported("add_state_transition", "the kind of the object; one at most (UPF0034)";
+        "-supply", "-domain", "-group", "-model", "-instance");
+    Supported("add_state_transition", "refines the transitions of the object in the same scope (5.10)";
+        "-update", "-complete");
+    Supported("add_state_transition", "a named transition; repeatable";
+        "-transition");
+    Supported("add_state_transition", "inside `-transition`: `-from` and `-to` come together, a `{}` list is all legal states; the states are checked (UPF0065, UPF0066, UPF0067)";
+        "-from", "-to", "-paired");
+    Supported("add_state_transition", "inside `-transition`: legality, the default is `-legal`";
+        "-legal", "-illegal");
+    Supported("command", "a power state group in the current scope; the name is checked against the objects of the scope (UPF0069)";
+        "create_power_state_group");
+    Supported("command", "legacy; kept as its own record of the table, with a note (UPF0079)";
+        "create_pst");
+    Supported("create_pst", "the supply ports and nets of the table; each is checked";
+        "-supplies");
+    Supported("command", "legacy; the state is added to the record of the table, with a note (UPF0079)";
+        "add_pst_state");
+    Supported("add_pst_state", "a PST made by `create_pst` and one state name or `*` per supply";
+        "-pst", "-state");
+    Supported("command", "deprecated; read as add_state_transition with a note (UPF0038)";
+        "describe_state_transition");
+    Supported("describe_state_transition", "the object with power states; the kind comes from the name";
+        "-object");
+    Supported("describe_state_transition", "as in add_state_transition";
+        "-from", "-to", "-paired", "-legal", "-illegal");
     Error("command", "a command of an earlier UPF version that the standard does not define (UPF0002)";
         "set_isolation_control", "set_retention_control", "map_isolation_cell",
         "map_level_shifter_cell");
     Error("command", "not read yet (UPF0009)";
-        "add_parameter", "add_power_state", "add_pst_state",
-        "add_state_transition", "apply_power_model",
-        "begin_power_model", "bind_checker", "create_hdl2upf_vct", "create_power_state_group", "create_power_switch", "create_pst", "create_upf2hdl_vct", "define_power_model",
-        "describe_state_transition", "end_power_model", "load_simstate_behavior", "load_upf_protected", "map_power_switch",
+        "add_parameter", "apply_power_model",
+        "begin_power_model", "bind_checker", "create_hdl2upf_vct", "create_power_switch", "create_upf2hdl_vct", "define_power_model",
+        "end_power_model", "load_simstate_behavior", "load_upf_protected", "map_power_switch",
         "map_repeater_cell", "map_retention_cell", "name_format", "save_upf", "set_design_attributes", "set_isolation",
         "set_level_shifter", "set_partial_on_translation", "set_port_attributes",
         "set_repeater", "set_retention", "set_retention_elements", "set_simstate_behavior",
@@ -174,15 +217,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "upf_query_object_type", "upf_object_in_class", "upf_query_object_pathname", "query_upf");
     Error("add_parameter", "not read yet (UPF0009)";
         "-type", "-default", "-description");
-    Error("add_power_state", "not read yet (UPF0009)";
-        "-supply", "-domain", "-group", "-model", "-instance", "-update", "-state",
-        "-logic_expr", "-supply_expr", "-power_expr", "-simstate", "-legal", "-illegal",
-        "-complete");
-    Error("add_pst_state", "not read yet (UPF0009)";
-        "-state", "-pst");
-    Error("add_state_transition", "not read yet (UPF0009)";
-        "-supply", "-domain", "-group", "-model", "-instance", "-update", "-transition",
-        "-from", "-paired", "-legal", "-illegal", "-complete", "-to");
     Error("apply_power_model", "not read yet (UPF0009)";
         "-elements", "-supply_map", "-port_map", "-parameters");
     Error("begin_power_model", "not read yet (UPF0009)";
@@ -195,8 +229,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-switch_type", "-output_supply_port", "-input_supply_port", "-control_port",
         "-on_state", "-off_state", "-supply_set", "-on_partial_state", "-ack_port",
         "-ack_delay", "-error_state", "-domain", "-instances", "-update");
-    Error("create_pst", "not read yet (UPF0009)";
-        "-supplies");
     Error("create_upf2hdl_vct", "not read yet (UPF0009)";
         "-table", "-hdl_type");
     Error("define_power_model", "not read yet (UPF0009)";
