@@ -5552,6 +5552,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-sdf"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-sdf",
+]
+
+[[package]]
 name = "sc-server"
 version = "0.0.0"
 dependencies = [

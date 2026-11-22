@@ -1,0 +1,63 @@
+(DELAYFILE
+  (SDFVERSION "3.0")
+  (DESIGN "small")
+  (VENDOR "SiliconCraft")
+  (PROGRAM "sc-sdf")
+  (VERSION "0.0.0")
+  (DIVIDER /)
+  (VOLTAGE 1.95:1.8:1.65)
+  (PROCESS "typical")
+  (TEMPERATURE -40:25:125)
+  (TIMESCALE 1 ns)
+  (CELL
+    (CELLTYPE "sky130_fd_sc_hd__inv_1")
+    (INSTANCE u_inv)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH A Y (0.012:0.015:0.021) (0.008:0.011:0.016))
+      )
+    )
+  )
+  (CELL
+    (CELLTYPE "sky130_fd_sc_hd__nand2_1")
+    (INSTANCE u_nand)
+    (DELAY
+      (ABSOLUTE
+        (COND B (IOPATH A Y (0.02:0.025:0.033) (0.018:0.022:0.03)))
+        (COND ~B (IOPATH A Y (0.022:0.028:0.036) (0.019:0.024:0.031)))
+        (COND A (IOPATH B Y (0.021:0.026:0.034) (0.017:0.021:0.029)))
+      )
+    )
+  )
+  (CELL
+    (CELLTYPE "sky130_fd_sc_hd__dfrtp_1")
+    (INSTANCE core/u_ff)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge CLK) Q (0.25:0.31:0.42) (0.26:0.33:0.45))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge CLK) (0.11:0.13:0.16))
+      (HOLD D (posedge CLK) (0:0.005:0.01))
+      (SETUPHOLD (COND ~RESET_B D) (posedge CLK) (0.11:0.13:0.16) (-0.01:0:0.01))
+      (SETUPHOLD D (negedge CLK) (0.115:0.135:0.165) (-0.01:0:0.01) (CCOND RESET_B))
+      (RECOVERY (posedge RESET_B) (posedge CLK) (0.05:0.06:0.08))
+      (REMOVAL (posedge RESET_B) (posedge CLK) (0.03:0.04:0.055))
+      (RECREM (posedge RESET_B) (posedge CLK) (0.05:0.06:0.08) (0.03:0.04:0.055))
+      (WIDTH (posedge CLK) (0.4:0.45:0.5))
+      (WIDTH (COND RESET_B (negedge CLK)) (0.38:0.43:0.48))
+      (PERIOD (posedge CLK) (1.5:1.6:1.7))
+    )
+  )
+  (CELL
+    (CELLTYPE "small")
+    (INSTANCE)
+    (DELAY
+      (ABSOLUTE
+        (INTERCONNECT u_inv/Y u_nand/A (0.005:0.006:0.008))
+        (INTERCONNECT u_nand/Y core/u_ff/D (0.007:0.009:0.012) (0.006:0.008:0.011))
+      )
+    )
+  )
+)

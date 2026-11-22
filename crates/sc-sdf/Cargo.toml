@@ -1,0 +1,19 @@
+[package]
+name = "sc-sdf"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The parser of the written subset (`testing.rs`), for tests that read the file back.
+testing = []
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+
+[dev-dependencies]
+sc-sdf = { path = ".", features = ["testing"] }
