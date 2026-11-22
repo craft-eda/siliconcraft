@@ -45,6 +45,7 @@ endspecify	keyword	1800-2023	cl. 30.3 p871, Specify block declaration
 `endcelldefine	directive	1800-2023	cl. 22.10 p718, `celldefine and `endcelldefine	
 `resetall	directive	1800-2023	cl. 22.3 p705, `resetall	
 attribute_instance	syntax	1800-2023	cl. 5.12 p85, Attributes	
+upf_attribute	syntax	1800-2023	cl. 5.12 p85, Attributes	
 delay_control	syntax	1800-2023	cl. 10.3.3 p250, Continuous assignment delays	
 always	keyword	1800-2023	cl. 9.2.2.1 p221, General purpose always procedure	
 always_comb	keyword	1800-2023	cl. 9.2.2.2 p222, Combinational logic always_comb procedure	

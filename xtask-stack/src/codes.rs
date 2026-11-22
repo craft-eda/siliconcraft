@@ -219,10 +219,10 @@ mod tests {
         }
     }
 
-    /// The `VLG` numbers of `sc-verilog`: the reader codes 0001 to 0006. `sc-io` has every other
+    /// The `VLG` numbers of `sc-verilog`: the reader codes 0001 to 0007. `sc-io` has every other
     /// `VLG` number (the loader and the writer).
     fn is_verilog_reader_vlg(n: u32) -> bool {
-        (1..=6).contains(&n)
+        (1..=7).contains(&n)
     }
 
     /// Why `code`, registered by `krate`, is not allowed in the `VLG` split, or `None`.
@@ -230,7 +230,7 @@ mod tests {
         let number = code.strip_prefix("VLG")?.parse::<u32>().ok()?;
         match krate {
             "sc-verilog" if !is_verilog_reader_vlg(number) => Some(format!(
-                "{code} in sc-verilog is not one of VLG0001 to VLG0006"
+                "{code} in sc-verilog is not one of VLG0001 to VLG0007"
             )),
             "sc-io" if is_verilog_reader_vlg(number) => {
                 Some(format!("{code} in sc-io belongs to sc-verilog"))
@@ -357,8 +357,8 @@ mod tests {
 
         // The check can fail.
         assert!(vlg_out_of_range("sc-verilog", "VLG0001").is_none());
-        assert!(vlg_out_of_range("sc-verilog", "VLG0006").is_none());
-        assert!(vlg_out_of_range("sc-verilog", "VLG0007").is_some());
+        assert!(vlg_out_of_range("sc-verilog", "VLG0007").is_none());
+        assert!(vlg_out_of_range("sc-verilog", "VLG0008").is_some());
         assert!(vlg_out_of_range("sc-verilog", "VLG0101").is_some());
         assert!(vlg_out_of_range("sc-io", "VLG0005").is_some());
         assert!(vlg_out_of_range("sc-io", "VLG0101").is_none());

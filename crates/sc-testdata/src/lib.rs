@@ -154,3 +154,13 @@ pub const SKY130HD_LYT: &str = include_str!("../../sc-io/testdata/gds/sky130hd.l
 
 /// The `KLayout` technology file of the OpenROAD-flow-scripts platform `asap7`, as it is.
 pub const ASAP7_LYT: &str = include_str!("../../sc-io/testdata/gds/asap7.lyt");
+
+/// A two-domain sky130 high-density netlist: an always-on `top` and a switched block `u_sw` of
+/// the module `sw_block`, with hand-placed isolation cells (`u_iso_y0`, `u_iso_y1`) and a level
+/// shifter (`u_ls_y0`) on its outputs. The power intent is [`TWO_DOMAIN_TOP_UPF`].
+pub const TWO_DOMAIN_TOP_V: &str = include_str!("../data/upf/two_domain/top.v");
+
+/// The power intent of [`TWO_DOMAIN_TOP_V`]: the domains `PD_TOP` and `PD_SW`, a power switch, an
+/// isolation strategy and a level shifter strategy that name the hand-placed cells, and the
+/// power states of both domains.
+pub const TWO_DOMAIN_TOP_UPF: &str = include_str!("../data/upf/two_domain/top.upf");

@@ -5744,6 +5744,7 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-format",
+ "sc-testdata",
 ]
 
 [[package]]

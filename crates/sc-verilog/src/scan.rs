@@ -2,8 +2,8 @@
 //!
 //! Comments and attributes (`(* ... *)`) never become tokens; the spans of attributes are
 //! returned beside the tokens. A `` `timescale `` or a directive that the reader rejects takes
-//! the rest of its line as one opaque token (a trailing backslash continues the line). A
-//! leading UTF-8 byte order mark is skipped.
+//! the rest of its line as one opaque token (a trailing backslash continues the line); an
+//! attribute on that line is still returned. A leading UTF-8 byte order mark is skipped.
 //! Escaped identifiers must be valid UTF-8.
 
 use sc_api::diag::Diagnostic;
@@ -234,7 +234,26 @@ impl<'a> Scanner<'a> {
                         || lookup(CONSTRUCTS, "directive", full)
                             .is_some_and(|c| c.support == Support::Error)
                     {
+                        let mut comment = false;
                         while i < src.len() && src[i] != b'\n' {
+                            // The line is opaque, but an attribute in it is still seen (a
+                            // power intent attribute must not go unseen), unless a `//`
+                            // comment has started.
+                            if src[i] == b'/' && src.get(i + 1) == Some(&b'/') {
+                                comment = true;
+                            }
+                            if !comment
+                                && src[i] == b'('
+                                && src.get(i + 1) == Some(&b'*')
+                                && src.get(i + 2) != Some(&b')')
+                            {
+                                let Some(close) = attribute_end(src, i + 2) else {
+                                    return Err(err(file, i, src.len(), "attribute is not closed"));
+                                };
+                                attributes.push(Span::from_range(i, close + 2));
+                                i = close + 2;
+                                continue;
+                            }
                             if src[i] == b'\\' && i + 1 < src.len() {
                                 i += 1;
                                 if src[i] == b'\r' && src.get(i + 1) == Some(&b'\n') {

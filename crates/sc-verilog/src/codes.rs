@@ -14,6 +14,8 @@ pub const VLG0004: Code = Code::error("VLG0004");
 pub const VLG0005: Code = Code::error("VLG0005");
 /// A Verilog limit exceeded (nesting depth, bit count, or rows and assign bits of the design).
 pub const VLG0006: Code = Code::error("VLG0006");
+/// A `UPF_` attribute in a netlist (error).
+pub const VLG0007: Code = Code::error("VLG0007");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -68,6 +70,16 @@ pub const CODES: &[CodeInfo] = &[
                       port rows, pin rows and assign bits than the loader accepts \
                       (`MAX_NET_BITS`). Severity: error.",
     },
+    CodeInfo {
+        code: VLG0007,
+        summary: "UPF attribute in the netlist",
+        explanation: "An attribute instance in the Verilog file has a name that starts with \
+                      `UPF_`. IEEE Std 1801-2018 clause 5.6 defines such attributes as power \
+                      intent on the design. The reader does not take power intent from a \
+                      netlist, and a dropped one would change the power design without a \
+                      trace. The message names the attribute and the object it is on. Put the \
+                      power intent in a UPF file. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -85,6 +97,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 6);
+        assert_eq!(CODES.len(), 7);
     }
 }

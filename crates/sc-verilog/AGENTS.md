@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. The structural Verilog reader: a scanner (`scan.rs`), the parse model (`model.rs`), the reader (`read.rs`), the construct table (`constructs.rs`), the inventory of IEEE Std 1800-2023 (`data/verilog-inventory.tsv`) and the reader codes `VLG0001` to `VLG0006` (`codes.rs`). It has no database: the loader that joins nets and ties constants, and the writer, are in `sc-io` (`verilog/load.rs`, `verilog/write.rs`), which maps this parse model.
+Layer 1, see `xtask/layers.toml`. The structural Verilog reader: a scanner (`scan.rs`), the parse model (`model.rs`), the reader (`read.rs`), the construct table (`constructs.rs`), the inventory of IEEE Std 1800-2023 (`data/verilog-inventory.tsv`) and the reader codes `VLG0001` to `VLG0007` (`codes.rs`). It has no database: the loader that joins nets and ties constants, and the writer, are in `sc-io` (`verilog/load.rs`, `verilog/write.rs`), which maps this parse model.
 
 - Depends on `sc-api` and `sc-format` (spans, `ReadResult`, `check_len`, `MAX_DEPTH`, the construct table helpers). No other workspace crate, and no external crate.
-- Codes use the prefix `VLG`, in `CODES`; numbers `VLG0001` to `VLG0006` are here and the others are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it). `VLG0005` and `VLG0006` are also raised by the loader, which imports them from here.
+- Codes use the prefix `VLG`, in `CODES`; numbers `VLG0001` to `VLG0007` are here and the others are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it). `VLG0005` and `VLG0006` are also raised by the loader, which imports them from here.
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
 - The checker crates (`sc-equiv-*`) may use this crate and never `sc-io`. Design page: `design/platform/crate-layering.md`.
 

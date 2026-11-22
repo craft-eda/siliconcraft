@@ -1,0 +1,59 @@
+# Power intent of top.v: an always-on domain PD_TOP at 1.8 V and a switched domain PD_SW
+# that runs from a 1.2 V rail through a power switch. Written for this repository.
+upf_version 3.1
+
+# Domains: u_sw is the switched block, everything else is always on.
+create_power_domain PD_TOP -elements {.} -exclude_elements {u_sw}
+create_power_domain PD_SW -elements {u_sw}
+
+# Supply ports and nets.
+create_supply_port VDD -domain PD_TOP -direction in
+create_supply_port VDD_LOW -domain PD_TOP -direction in
+create_supply_port VSS -domain PD_TOP -direction in
+create_supply_net VDD
+create_supply_net VDD_LOW
+create_supply_net VSS
+create_supply_net VDD_SW
+connect_supply_net VDD -ports VDD
+connect_supply_net VDD_LOW -ports VDD_LOW
+connect_supply_net VSS -ports VSS
+
+# Supply sets and the primary supply of each domain.
+create_supply_set SS_TOP -function {power VDD} -function {ground VSS}
+create_supply_set SS_SW -function {power VDD_SW} -function {ground VSS}
+associate_supply_set SS_TOP -handle PD_TOP.primary
+associate_supply_set SS_SW -handle PD_SW.primary
+
+# The switch of PD_SW: the 1.2 V rail, controlled by the input sw_en of top.
+create_power_switch sw_sw -domain PD_SW \
+  -input_supply_port {vin VDD_LOW} \
+  -output_supply_port {vout VDD_SW} \
+  -control_port {ctrl sw_en} \
+  -on_state {on vin {ctrl}} \
+  -off_state {off {!ctrl}}
+
+# Isolation: the outputs of u_sw are clamped to 0 while iso_en_n is low. The cells are the
+# ones placed in top.v.
+set_isolation iso_sw -domain PD_SW -applies_to outputs -clamp_value 0 \
+  -isolation_signal iso_en_n -isolation_sense low \
+  -isolation_supply SS_TOP -location parent \
+  -instance {{u_iso_y0 u_sw/y0} {u_iso_y1 u_sw/y1}}
+
+# Level shifter: y0 goes from the 1.2 V domain to the 1.8 V domain. The shifter comes before the
+# isolation cell, which runs from the 1.8 V supply. The output y1 has no shifter.
+set_level_shifter ls_sw -domain PD_SW -elements {u_sw/y0} -applies_to outputs \
+  -rule low_to_high -location parent \
+  -input_supply SS_SW -output_supply SS_TOP \
+  -instance {{u_ls_y0 u_sw/y0}}
+
+# Power states of the primary supplies and of the domains.
+add_power_state -supply PD_TOP.primary \
+  -state {ON -supply_expr {power == {FULL_ON 1.8} && ground == {FULL_ON 0.0}}}
+add_power_state -supply PD_SW.primary \
+  -state {ON -supply_expr {power == {FULL_ON 1.2} && ground == {FULL_ON 0.0}}} \
+  -state {OFF -supply_expr {power == OFF && ground == {FULL_ON 0.0}}}
+add_power_state -domain PD_TOP \
+  -state {RUN -logic_expr {PD_TOP.primary == ON}}
+add_power_state -domain PD_SW \
+  -state {RUN -logic_expr {PD_SW.primary == ON && sw_en == 1'b1}} \
+  -state {SHUT -logic_expr {PD_SW.primary == OFF && sw_en == 1'b0}}

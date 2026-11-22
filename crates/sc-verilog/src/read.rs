@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
+use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006, VLG0007};
 use crate::constructs::CONSTRUCTS;
 use crate::model::{
     Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Name, Netlist, Sel,
@@ -33,7 +33,8 @@ const OPERATORS: &[u8] = b"~!-+*/%&|^<>?@";
 ///
 /// One error: `VLG0001` for a syntax error, `VLG0002` for a construct outside the structural
 /// subset, `VLG0004` for a backtick name that is no known directive, `VLG0005` for a number or
-/// range that is not valid and `VLG0006` when a limit is exceeded.
+/// range that is not valid, `VLG0006` when a limit is exceeded and `VLG0007` for an attribute
+/// whose name starts with `UPF_`.
 pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
     check_len(src, file).map_err(|d| vec![d])?;
     // A first pass checks the whole file and finds the attributes, so a scan error anywhere
@@ -42,6 +43,11 @@ pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
     let mut attributes = Vec::new();
     let mut s = Scanner::new(src, file);
     while s.next_tok(&mut attributes).map_err(|d| vec![d])?.is_some() {}
+    for &span in &attributes {
+        if let Some(d) = upf_attribute(src, file, span) {
+            return Err(vec![d]);
+        }
+    }
     let mut p = Parser {
         src,
         file,
@@ -72,6 +78,147 @@ pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
     }
     let netlist = netlist.map_err(|d| vec![d])?;
     Ok((netlist, p.tally.finish(file)))
+}
+
+/// `VLG0007` when the attribute instance at `span` has an attribute whose name starts with
+/// `UPF_` (IEEE Std 1801-2018 cl. 5.6: power intent). The message names the first such
+/// attribute and the text that follows the instance, which is the object it is on.
+fn upf_attribute(src: &[u8], file: &str, span: Span) -> Option<Diagnostic> {
+    let (start, end) = (span.start as usize, span.end as usize);
+    let body = src.get(start + 2..end.checked_sub(2)?)?;
+    let name = upf_attribute_name(body)?;
+    let object = object_after(src, end);
+    let on = if object.is_empty() {
+        "the next construct".to_owned()
+    } else {
+        format!("`{object}`")
+    };
+    Some(
+        Diagnostic::new(
+            VLG0007,
+            format!(
+                "attribute `{name}` on {on} is power intent; a netlist cannot carry it, \
+                 put it in a UPF file"
+            ),
+        )
+        .at(span.loc(file)),
+    )
+}
+
+/// The name of the first attribute in `body` (the text between `(*` and `*)`) that starts
+/// with `UPF_`. Attributes are separated by commas outside strings and brackets; a value
+/// follows `=`.
+fn upf_attribute_name(body: &[u8]) -> Option<String> {
+    let mut i = 0;
+    while i < body.len() {
+        // White space, commas and comments.
+        loop {
+            if i < body.len() && (body[i].is_ascii_whitespace() || body[i] == b',') {
+                i += 1;
+            } else if body[i..].starts_with(b"//") {
+                i += body[i..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .unwrap_or(body.len() - i);
+            } else if body[i..].starts_with(b"/*") {
+                i += body[i + 2..]
+                    .windows(2)
+                    .position(|w| w == b"*/")
+                    .map_or(body.len() - i, |n| n + 4);
+            } else {
+                break;
+            }
+        }
+        // An escaped identifier is the same name without its backslash (1800-2023 cl. 5.6.1).
+        let from = i;
+        if body.get(i) == Some(&b'\\') {
+            i += 1;
+            let name_from = i;
+            while i < body.len() && !body[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if body[name_from..i].starts_with(b"UPF_") {
+                return Some(String::from_utf8_lossy(&body[name_from..i]).into_owned());
+            }
+        } else {
+            while i < body.len()
+                && (body[i].is_ascii_alphanumeric() || matches!(body[i], b'_' | b'$'))
+            {
+                i += 1;
+            }
+            if body[from..i].starts_with(b"UPF_") {
+                return Some(String::from_utf8_lossy(&body[from..i]).into_owned());
+            }
+        }
+        // Skip the value, if any, up to the next comma outside strings, brackets and comments.
+        let mut depth = 0usize;
+        let mut in_str = false;
+        while i < body.len() {
+            let c = body[i];
+            if in_str {
+                if c == b'\\' {
+                    i += 1;
+                } else if c == b'"' {
+                    in_str = false;
+                }
+            } else if body[i..].starts_with(b"//") {
+                i += body[i..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .unwrap_or(body.len() - i);
+                continue;
+            } else if body[i..].starts_with(b"/*") {
+                i += body[i + 2..]
+                    .windows(2)
+                    .position(|w| w == b"*/")
+                    .map_or(body.len() - i, |n| n + 4);
+                continue;
+            } else {
+                match c {
+                    b'"' => in_str = true,
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    b',' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+/// The text after `from` up to the first `(`, `;`, `[`, `,`, `#` or `=`, past comments and
+/// further attribute instances, with white space folded and cut to 64 characters.
+fn object_after(src: &[u8], from: usize) -> String {
+    let mut i = from;
+    loop {
+        while i < src.len() && src[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let rest = &src[i..];
+        let skip = if rest.starts_with(b"//") {
+            rest.iter()
+                .position(|&b| b == b'\n')
+                .map_or(rest.len(), |n| n + 1)
+        } else if rest.starts_with(b"/*") || rest.starts_with(b"(*") {
+            rest.windows(2)
+                .skip(2)
+                .position(|w| w == b"*/" || w == b"*)")
+                .map_or(rest.len(), |n| n + 4)
+        } else {
+            break;
+        };
+        i += skip;
+    }
+    let text: Vec<u8> = src[i.min(src.len())..]
+        .iter()
+        .copied()
+        .take_while(|b| !matches!(b, b'(' | b';' | b'[' | b',' | b'#' | b'='))
+        .collect();
+    let text = String::from_utf8_lossy(&text);
+    let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    folded.chars().take(64).collect()
 }
 
 /// Tokens the parser scans ahead at a time, past the two it may look at.
@@ -1296,7 +1443,7 @@ mod tests {
     use sc_api::diag::{Code, Diagnostic, Severity};
 
     use super::*;
-    use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
+    use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006, VLG0007};
     use crate::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
     use Bit::{One, X, Z, Zero};
 
@@ -1479,6 +1626,64 @@ mod tests {
         assert_eq!(by("specify").payload["count"], 1);
         assert_eq!(by("signed").payload["count"], 1);
         assert_eq!(by("delay_control").payload["count"], 1);
+    }
+
+    #[test]
+    fn a_upf_attribute_in_the_netlist_is_refused() {
+        let src = "module m (a);\n input a;\n (* keep, UPF_is_isolation = \"a,b\" *)\n \
+                   sky130_x u1 (.A(a));\nendmodule";
+        let e = read(src.as_bytes(), "t.v").expect_err("must fail");
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].code(), VLG0007);
+        assert_eq!(
+            e[0].message,
+            "attribute `UPF_is_isolation` on `sky130_x u1` is power intent; a netlist \
+             cannot carry it, put it in a UPF file"
+        );
+        let e = read(b"(* UPF_x *) module m; endmodule", "t.v")
+            .err()
+            .unwrap();
+        assert!(e[0].message.contains("on `module m`"), "{}", e[0].message);
+        // A UPF-like name that is inside a value or lacks the prefix is not refused.
+        assert!(
+            read(
+                b"(* a = \"UPF_x\", upf_y, XUPF_z *) module m; endmodule",
+                "t.v"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_upf_attribute_on_a_directive_line_is_refused() {
+        let src = "`timescale 1ns/1ps (* UPF_is_isolation = 1 *)\nmodule m; endmodule";
+        let e = read(src.as_bytes(), "t.v").expect_err("must fail");
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(e[0].code(), VLG0007);
+        assert!(
+            e[0].message.starts_with("attribute `UPF_is_isolation` on "),
+            "{}",
+            e[0].message
+        );
+        // In a `//` comment at the end of the line it is not an attribute.
+        assert!(
+            read(
+                b"`timescale 1ns/1ps // (* UPF_x *)\nmodule m; endmodule",
+                "t.v"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn other_attributes_are_still_ignored() {
+        let src = "(* keep, full_case = 1 *) module m (a);\n input a;\n \
+                   (* src = \"x.v:1\" *) wire w;\nendmodule";
+        let (_, diags) = ok(src);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), VLG0003);
+        assert_eq!(diags[0].payload["construct"], "attribute_instance");
+        assert_eq!(diags[0].payload["count"], 2);
     }
 
     #[test]

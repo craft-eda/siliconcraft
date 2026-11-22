@@ -33,6 +33,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("directive", "the cell marker is lost"; "`celldefine", "`endcelldefine");
     Ignored("directive", "only resets the default net type to wire"; "`resetall");
     Ignored("syntax", "attributes have no effect on connectivity"; "attribute_instance");
+    Error("syntax", "an attribute named `UPF_*` is power intent and a netlist cannot carry it";
+        "upf_attribute");
     Ignored("syntax", "the delay on an assign is lost"; "delay_control");
     Error("keyword", "behavioural code is not supported"; "always", "always_comb", "always_ff",
         "always_latch", "initial", "final", "begin", "end", "if", "else", "case", "casex",
