@@ -1362,10 +1362,14 @@ pub(super) fn body(
         let marks = hs.marks(tr.timer());
         if !marks.is_empty() {
             let mut g = sc_opt::Guard::new(&snap.design, &marks);
+            moves.inserts.retain(|i| {
+                g.plans(std::slice::from_ref(&i.plan), sc_opt::Fix::HoldBuffer)
+                    .len()
+                    == 1
+            });
             moves
-                .inserts
-                .retain(|i| g.plans(std::slice::from_ref(&i.plan), sc_opt::Fix::HoldBuffer).len() == 1);
-            moves.sizes.retain(|s| g.resizes(std::slice::from_ref(&s.plan)).len() == 1);
+                .sizes
+                .retain(|s| g.resizes(std::slice::from_ref(&s.plan)).len() == 1);
             hs.blocked.merge(g.finish());
         }
         out.left_out.clock += left.clock;
@@ -1431,7 +1435,6 @@ pub(super) fn body(
             break;
         }
         let tried = moves.len();
-        let mut moves = moves;
         let mut retries = 0_u32;
         let mut exhausted = false;
         let (made, f1, hold_harm_now, setup_harm, hn, bins1) = loop {

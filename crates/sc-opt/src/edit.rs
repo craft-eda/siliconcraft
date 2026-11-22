@@ -10,8 +10,8 @@
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId};
-use sc_db::library::{FnVar, Function, Master, PinDirection};
 use sc_db::dont_touch::DontTouch;
+use sc_db::library::{FnVar, Function, Master, PinDirection};
 use sc_db::{InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
@@ -80,7 +80,11 @@ fn check_dont_touch(
     let hit = plans
         .iter()
         .flat_map(|p| crate::guard::plan_hits(d, dt, p))
-        .chain(resizes.iter().filter_map(|r| crate::guard::resize_hit(dt, r)))
+        .chain(
+            resizes
+                .iter()
+                .filter_map(|r| crate::guard::resize_hit(dt, r)),
+        )
         .next();
     match hit {
         None => Ok(()),

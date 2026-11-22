@@ -428,8 +428,8 @@ fn apply_refuses_a_marked_instance_and_a_marked_net() {
     );
 }
 
-/// The guard leaves out what touches a marked object and names each object once, instances
-/// before nets, whatever the number of fixes it stopped.
+/// The guard leaves out what touches a marked net or resizes a marked instance and names each
+/// object once, instances before nets; a pin of a marked instance may move.
 #[test]
 fn the_guard_filters_plans_and_notes_each_object_once() {
     use sc_db::dont_touch::DontTouch;
@@ -443,9 +443,19 @@ fn the_guard_filters_plans_and_notes_each_object_once() {
         from: cell(&f.w.libs, "INV1"),
         to: cell(&f.w.libs, "INV2"),
     };
+    // A marked sink: its pin moves, the instance is as it was, so the plan passes; its resize
+    // does not.
     let mut dt = DontTouch::none();
-    dt.set_net(net, true);
     dt.set_inst(sink, true);
+    let mut g = Guard::new(&snap.design, &dt);
+    assert_eq!(
+        g.plans(std::slice::from_ref(&plan), Fix::Buffer),
+        vec![plan.clone()]
+    );
+    assert!(g.resizes(&[r]).is_empty());
+    assert_eq!(g.blocked().len(), 1);
+    // A marked net: the plan is left out, twice or once, the object is named once.
+    dt.set_net(net, true);
     let mut g = Guard::new(&snap.design, &dt);
     assert!(
         g.plans(&[plan.clone(), plan.clone()], Fix::Buffer)
@@ -465,7 +475,7 @@ fn the_guard_filters_plans_and_notes_each_object_once() {
     assert!(
         notes[0]
             .message
-            .contains("it is dont_touch, so no resize and no buffer was made"),
+            .contains("it is dont_touch, so no resize was made"),
         "{}",
         notes[0].message
     );
@@ -474,9 +484,24 @@ fn the_guard_filters_plans_and_notes_each_object_once() {
         "{}",
         notes[1].message
     );
+    assert!(
+        notes[1].message.ends_with("so no buffer was made"),
+        "{}",
+        notes[1].message
+    );
+    let e = b.refusal("cts.build", &snap.design, &snap.design).unwrap();
+    assert_eq!(e.code().as_str(), "OPT0092");
+    assert!(
+        e.message.contains("change 2 dont_touch objects"),
+        "{}",
+        e.message
+    );
     // Nothing marked: the plans pass unchanged.
     let none = DontTouch::none();
     let mut g = Guard::new(&snap.design, &none);
-    assert_eq!(g.plans(&[plan.clone()], Fix::Buffer), vec![plan]);
+    assert_eq!(
+        g.plans(std::slice::from_ref(&plan), Fix::Buffer),
+        vec![plan]
+    );
     assert!(g.finish().is_empty());
 }

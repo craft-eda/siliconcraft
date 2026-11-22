@@ -194,6 +194,35 @@ fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnost
     Ok(t)
 }
 
+/// The cells and nets the constraints mark `set_dont_touch`, for a command that has no timer of
+/// its own: the timer is built (graph and resolution, no update) only when a `set_dont_touch`
+/// that marks is in the constraints, and read with `Timer::dont_touch`, the one resolution.
+///
+/// # Errors
+/// The errors of the timer build.
+pub(crate) fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let marks = snap.design.constraints.cmds.iter().any(|k| {
+        matches!(
+            k.cmd,
+            sc_db::constraints::Cmd::SetDontTouch { value: true, .. }
+        )
+    });
+    if !marks {
+        return Ok(sc_db::dont_touch::DontTouch::none());
+    }
+    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+    let (t, _) = Timer::new_buffered(&snap, &knobs, &wire, None, &ctx.env.job).map_err(|e| {
+        let (others, first) = sc_timing::timer::problems(e);
+        for d in others {
+            ctx.env.emit(d);
+        }
+        first
+    })?;
+    Ok(t.dont_touch())
+}
+
 /// The note `APP1426` for a step that times the first scenario only, when the design has more
 /// than one scenario. A command calls it once, at its start.
 pub(crate) fn note_first_scenario(ctx: &mut Ctx, step: &str) {

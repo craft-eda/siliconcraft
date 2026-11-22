@@ -4,9 +4,9 @@
 //! never changes a marked object:
 //!
 //! - a resize changes the cell of its instance;
-//! - a buffer plan changes the nets it names and moves pins, and a pin that moves changes its
-//!   instance (the pin leaves its net);
-//! - a removal takes buffers and the nets they drive away and moves the pins behind them.
+//! - a buffer plan changes the nets it names and the nets its pin moves leave (a pin of a
+//!   marked instance may move: the instance stays as it is);
+//! - a removal takes buffers and the nets they drive away.
 //!
 //! [`apply`](crate::apply) and the removal planner ask this module and refuse a marked object
 //! (`OPT0091` from `apply` is a bug of the caller). A caller that wants to go on filters its
@@ -23,7 +23,7 @@ use sc_core::names::NameLookup;
 use sc_db::Design;
 use sc_db::dont_touch::DontTouch;
 
-use crate::codes::DONT_TOUCH_BLOCKED;
+use crate::codes::{DONT_TOUCH_BLOCKED, DONT_TOUCH_REBUILD};
 use crate::plan::{BufferPlan, ResizePlan};
 
 /// A marked object.
@@ -48,6 +48,8 @@ pub enum Fix {
     Remove,
     /// The cover of a region of gates by other gates.
     Remap,
+    /// Another place for the cell.
+    Move,
 }
 
 impl Fix {
@@ -58,6 +60,7 @@ impl Fix {
             Fix::HoldBuffer => "hold buffer",
             Fix::Remove => "buffer removal",
             Fix::Remap => "remap",
+            Fix::Move => "move",
         }
     }
 }
@@ -94,6 +97,22 @@ impl Blocked {
     /// The blocked objects with their fixes, in object order.
     pub fn iter(&self) -> impl Iterator<Item = (Object, &BTreeSet<Fix>)> {
         self.0.iter().map(|(o, f)| (*o, f))
+    }
+
+    /// The error (`OPT0092`) of a step that rebuilds a whole structure and cannot leave a marked
+    /// object out of it: it names the first object, the count and the fixes. `None` when
+    /// nothing is blocked.
+    #[must_use]
+    pub fn refusal(&self, step: &str, d: &Design, names: &dyn NameLookup) -> Option<Diagnostic> {
+        let first = self.diagnostics(step, d, names).into_iter().next()?;
+        Some(Diagnostic::new(
+            DONT_TOUCH_REBUILD,
+            format!(
+                "`{step}` cannot go on: it has to change {} dont_touch objects; first: {}",
+                self.len(),
+                first.message
+            ),
+        ))
     }
 
     /// One note (`OPT0090`) per object, in object order, for the step `step`. It names the
@@ -135,8 +154,8 @@ pub fn resize_hit(dt: &DontTouch, r: &ResizePlan) -> Option<Object> {
     dt.inst(r.inst).then_some(Object::Inst(r.inst))
 }
 
-/// The marked objects a buffer plan changes: the net it was made for, the nets the pins that
-/// move leave and the instances of those pins, in object order. The nets and instances the
+/// The marked nets a buffer plan changes: the net it was made for and the nets the pins that
+/// move leave, in object order. The nets and instances the
 /// plan makes are new and never marked.
 #[must_use]
 pub fn plan_hits(d: &Design, dt: &DontTouch, plan: &BufferPlan) -> Vec<Object> {
@@ -147,10 +166,6 @@ pub fn plan_hits(d: &Design, dt: &DontTouch, plan: &BufferPlan) -> Vec<Object> {
         hits.insert(Object::Net(n));
     }
     for m in &plan.moves {
-        let inst = *d.pins.inst.get(m.pin.raw());
-        if dt.inst(inst) {
-            hits.insert(Object::Inst(inst));
-        }
         if let Some(n) = *d.pins.net.get(m.pin.raw())
             && dt.net(n)
         {

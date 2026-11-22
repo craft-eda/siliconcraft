@@ -174,6 +174,8 @@ pub const LOGICAL_IGNORES: Code = Code::note("OPT0089");
 pub const DONT_TOUCH_BLOCKED: Code = Code::note("OPT0090");
 /// An edit plan changes a `set_dont_touch` object.
 pub const DONT_TOUCH_EDIT: Code = Code::error("OPT0091");
+/// A step that rebuilds a whole structure has to change a `set_dont_touch` object.
+pub const DONT_TOUCH_REBUILD: Code = Code::error("OPT0092");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -621,6 +623,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A plan given to the edit API resizes a marked instance, or buffers a marked net or moves a pin of a marked instance or net. A step filters its plans before the edit, so this is a fault of the step; the edit makes no change. The message names the object. Severity: error.",
     },
     CodeInfo {
+        code: DONT_TOUCH_REBUILD,
+        summary: "a rebuild has to change a dont_touch object",
+        explanation: "`cts.build` takes out the repeaters of the clock trees and builds them again on the root nets of the trees, and it cannot leave a part of a tree as it is. A repeater it would take out, or a root net it would buffer, is marked `set_dont_touch`. The message gives the count and the first object. The command changes nothing; unmark the object or build the clock tree by other means. Severity: error.",
+    },
+    CodeInfo {
         code: TIMING_UNDO,
         summary: "timing repair could not undo a round",
         explanation: "`opt.repair_timing` takes a round back with the undo of the database and the undo failed. The message gives the reason. The command takes back its other commits. Severity: error.",
@@ -647,6 +654,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 83);
+        assert_eq!(CODES.len(), 84);
     }
 }

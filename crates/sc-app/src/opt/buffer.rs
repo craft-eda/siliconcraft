@@ -1197,6 +1197,7 @@ fn end_check(
 /// Takes out the inserted trees (`marked`, of the latest snapshot `snap`) with a design-rule
 /// violation on their root net or a net they drive, by the timer of the command on its
 /// placement. Returns what it did and whether it committed.
+#[allow(clippy::too_many_lines, reason = "the steps of the removal in order")]
 fn stale(
     ctx: &mut Ctx,
     snap: &Snapshot,
@@ -1250,7 +1251,16 @@ fn stale(
         flats
     };
     let (out, did) = match rule {
-        None => remove_trees(ctx, snap, hier, marked, Some(&viol), &|_| true, &marks, &mut st.hier.blocked)?,
+        None => remove_trees(
+            ctx,
+            snap,
+            hier,
+            marked,
+            Some(&viol),
+            &|_| true,
+            &marks,
+            &mut st.hier.blocked,
+        )?,
         Some(tin) if tin.select == Select::Threshold => {
             let th = usize::try_from(tin.hk.threshold).unwrap_or(usize::MAX);
             let restored = |t: &sc_opt::remove::Tree| {
@@ -1258,7 +1268,16 @@ fn stale(
                 // Each buffer input is a load of the net above it, and goes with the tree.
                 sinks.saturating_sub(t.insts.len()) >= th
             };
-            remove_trees(ctx, snap, hier, marked, Some(&viol), &restored, &marks, &mut st.hier.blocked)?
+            remove_trees(
+                ctx,
+                snap,
+                hier,
+                marked,
+                Some(&viol),
+                &restored,
+                &marks,
+                &mut st.hier.blocked,
+            )?
         }
         Some(tin) => {
             let guard = Ready::guard(tm, &ctx.env.job)?;
@@ -1295,7 +1314,16 @@ fn stale(
                     .stage_check_joined(&ix, &flats, &own, &bufs, &model, &knobs)
                     .unwrap_or(true)
             };
-            remove_trees(ctx, snap, hier, marked, Some(&viol), &restored, &marks, &mut st.hier.blocked)?
+            remove_trees(
+                ctx,
+                snap,
+                hier,
+                marked,
+                Some(&viol),
+                &restored,
+                &marks,
+                &mut st.hier.blocked,
+            )?
         }
     };
     Ok((out, did, viol, first))

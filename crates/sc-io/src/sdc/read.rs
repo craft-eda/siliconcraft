@@ -1828,13 +1828,25 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names, reason = "test code")]
     fn dont_touch_is_stored_with_its_value() {
-        let (c, n) = notes("set_dont_touch [get_cells *x*]\nset_dont_touch [get_nets n1] false\nset_dont_touch u1 1");
+        let (c, n) = notes(
+            "set_dont_touch [get_cells *x*]\nset_dont_touch [get_nets n1] false\nset_dont_touch u1 1",
+        );
         assert!(n.is_empty(), "{n:?}");
         let [
-            Cmd::SetDontTouch { value: true, objects: a },
-            Cmd::SetDontTouch { value: false, objects: b },
-            Cmd::SetDontTouch { value: true, objects: _ },
+            Cmd::SetDontTouch {
+                value: true,
+                objects: a,
+            },
+            Cmd::SetDontTouch {
+                value: false,
+                objects: b,
+            },
+            Cmd::SetDontTouch {
+                value: true,
+                objects: _,
+            },
         ] = &c[..]
         else {
             panic!("{c:?}");

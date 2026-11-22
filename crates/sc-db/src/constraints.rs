@@ -2103,7 +2103,10 @@ mod tests {
         });
         out.push(Cmd::SetDontTouch {
             value: true,
-            objects: vec![query(QueryKind::Cells, &["u*"]), query(QueryKind::Nets, &["n*"])],
+            objects: vec![
+                query(QueryKind::Cells, &["u*"]),
+                query(QueryKind::Nets, &["n*"]),
+            ],
         });
         for (i, kind) in [LoadKind::Total, LoadKind::Pin, LoadKind::Wire]
             .into_iter()

@@ -1314,7 +1314,7 @@ need = "Exclude cells or objects from optimisation"
 reference = "rsz set_dont_use, set_dont_touch"
 status = "done"
 issues = [801]
-note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. `set_dont_touch` marks instances and nets that sizing, buffering, remap, hold repair and buffer removal leave as they are; clock tree synthesis does not read the marks."
+note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. `set_dont_touch` marks instances and nets that sizing, buffering, remap, hold repair and buffer removal and clock tree synthesis leave as they are."
 
 [[capability]]
 guide = "timing/timing-analysis#speed-and-use-by-optimisers"

@@ -2648,9 +2648,18 @@ fn dont_touch_resolves_cells_and_nets_in_command_order() {
     };
     assert!(matches!(c1.object, Touch::Cell(_)) && c1.value);
     assert!(matches!(n1.object, Touch::Net(_)) && n1.value);
-    assert_eq!(*c2, TouchRec { value: false, ..*c1 });
+    assert_eq!(
+        *c2,
+        TouchRec {
+            value: false,
+            ..*c1
+        }
+    );
     // A name that is no cell and no net is an error like any other.
-    let d = err(run(&fx, &format!("{U}set_dont_touch [get_cells nothing]\n")));
+    let d = err(run(
+        &fx,
+        &format!("{U}set_dont_touch [get_cells nothing]\n"),
+    ));
     assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
 }
 

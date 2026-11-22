@@ -415,6 +415,9 @@ struct Run {
     table: CellTable,
     lim: Limits,
     split: BuildKnobs,
+    /// The objects `set_dont_touch` marks, and the fixes they stopped over the command.
+    marks: sc_db::dont_touch::DontTouch,
+    blocked: std::cell::RefCell<sc_opt::Blocked>,
 }
 
 /// The trees, their measurements and figures at the committed design. An undo restores the
@@ -645,6 +648,14 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
             plans.sort_by_key(|p| p.net);
         }
     }
+    if !r.marks.is_empty() {
+        let mut g = sc_opt::Guard::new(d0, &r.marks);
+        plans = g.plans(&plans, sc_opt::Fix::Buffer);
+        resizes = g.resizes(&resizes);
+        places.retain(|&(i, _)| g.inst_free(i, sc_opt::Fix::Move));
+        r.blocked.borrow_mut().merge(g.finish());
+    }
+    let marks = &r.marks;
     let env = &mut ctx.env;
     let mut t = ctx.db.begin();
     let res: Result<(), Diagnostic> = (|| {
@@ -656,7 +667,7 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
             &plans,
             &resizes,
             sc_db::InstOrigin::Netlist,
-            &sc_db::dont_touch::DontTouch::none(),
+            marks,
         )?;
         for &(inst, at) in &applied.buffers {
             t.place(inst, at, Orient::N, PlaceStatus::Placed)?;
@@ -784,7 +795,7 @@ impl Command<Ctx> for RefineCmd {
         .with_diagnostics(&[
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
-            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTR0201",
+            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTR0201", "OPT0090", "OPT0091",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -864,6 +875,7 @@ impl Command<Ctx> for RefineCmd {
             punch: false,
             curve_terms: usize::MAX,
         };
+        let timer_marks = timer.dont_touch();
         let mut r = Run {
             timer,
             para,
@@ -873,6 +885,8 @@ impl Command<Ctx> for RefineCmd {
                 share: k.limit_share,
             },
             split,
+            marks: timer_marks,
+            blocked: std::cell::RefCell::default(),
         };
         let mut st = measure(ctx, &mut r)?;
         let start = st.fig;
@@ -1090,6 +1104,14 @@ impl Command<Ctx> for RefineCmd {
                 "cts.refine.passes_kept",
                 out.passes.iter().filter(|p| p.kept).count() as f64,
             );
+        }
+        let end = ctx.db.snapshot();
+        for n in r
+            .blocked
+            .borrow()
+            .diagnostics("cts.refine", &end.design, &end.design)
+        {
+            ctx.env.emit(n);
         }
         Ok(out)
     }

@@ -144,39 +144,20 @@ fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
 }
 
 impl Source<'_> {
-    /// The marked objects a tree or a resize on flat net `flat` would change: its design
-    /// nets, its driver and the instances of its pins, with the fix each stops. The pins of a
-    /// marked instance stay on their net, so a tree (which moves pins) is not built.
+    /// The marked nets a tree on flat net `flat` would change: its design nets. A marked
+    /// instance on the net stays as it is when a tree moves its pin, so it does not count.
     pub(super) fn touched(&self, flat: u32) -> Vec<(sc_opt::Object, sc_opt::Fix)> {
         use sc_opt::{Fix, Object};
         let dt = self.dont_touch;
-        let mut out = Vec::new();
         if dt.is_empty() {
-            return out;
+            return Vec::new();
         }
-        let nets = self.timer.design_nets(flat);
-        for &n in &nets {
-            if dt.net(n) {
-                out.push((Object::Net(n), Fix::Buffer));
-            }
-        }
-        let d = self.design;
-        for &n in &nets {
-            for &p in self.hier.pins_of(n) {
-                let inst = *d.pins.inst.get(p.raw());
-                if dt.inst(inst) {
-                    let fix = if self.hier.pin_drives(d, p) == Some(true) {
-                        Fix::Resize
-                    } else {
-                        Fix::Buffer
-                    };
-                    out.push((Object::Inst(inst), fix));
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
+        self.timer
+            .design_nets(flat)
+            .into_iter()
+            .filter(|&n| dt.net(n))
+            .map(|n| (Object::Net(n), Fix::Buffer))
+            .collect()
     }
 
     /// Reads flat net `flat`, or says why it gets no tree.

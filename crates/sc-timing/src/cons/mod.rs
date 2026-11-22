@@ -41,11 +41,11 @@ mod drc;
 mod ideal;
 mod io;
 pub mod log;
-mod touch;
 pub mod paths;
 mod query;
 mod rel;
 pub mod topo;
+mod touch;
 pub(crate) use query::escape;
 #[cfg(test)]
 mod tests;
@@ -55,10 +55,10 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
-pub use touch::{Touch, TouchRec};
 pub use log::QueryLog;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
+pub use touch::{Touch, TouchRec};
 
 /// Glob steps one resolution may spend in all, besides the allowance per vertex. A step is a few
 /// nanoseconds, so this bounds a resolution to a few seconds; it is a limit on hostile

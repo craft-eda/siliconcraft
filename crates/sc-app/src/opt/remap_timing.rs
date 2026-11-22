@@ -757,7 +757,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 gain_target: tk.gain_target,
                 base: f,
             };
-            recovery = recover_area(ctx, &mut prov, &st, &cands, &input, commits)?;
+            recovery = recover_area(ctx, &mut prov, &st, &cands, &input, commits, &mut blocked)?;
             if recovery.cells > 0 {
                 after.area_um2 += recovery.area_delta_um2;
                 after.wns_ps = recovery.figures.wns_ps;
@@ -1040,6 +1040,7 @@ fn recover_area(
     cands: &[InstId],
     input: &RecoverIn<'_>,
     commits: &mut u32,
+    blocked: &mut sc_opt::Blocked,
 ) -> Result<Recovery, Diagnostic> {
     let _phase = ctx.env.live.phase("recover");
     let mut out = Recovery::default();
@@ -1065,6 +1066,7 @@ fn recover_area(
                 continue;
             };
             if marks.inst(i) {
+                blocked.add(sc_opt::Object::Inst(i), sc_opt::Fix::Resize);
                 continue;
             }
             let Some(to) = input.sizes.smaller(cur).next() else {

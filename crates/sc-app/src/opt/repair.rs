@@ -197,7 +197,9 @@ impl HierState {
 
     /// The marked objects of the command: read from `timer` on the first call.
     pub(super) fn marks(&mut self, timer: &sc_timing::Timer) -> sc_db::dont_touch::DontTouch {
-        self.dont_touch.get_or_insert_with(|| timer.dont_touch()).clone()
+        self.dont_touch
+            .get_or_insert_with(|| timer.dont_touch())
+            .clone()
     }
 
     /// The marked objects read so far: empty before the first timer of the command.
@@ -286,6 +288,7 @@ impl HierState {
 /// `sc_opt::verify` allows). With `centre` the place of a tree is where the middle of the cell
 /// goes, so the lower-left corner is put half the cell size below and left of it. The caller
 /// drops the transaction on `Err`.
+#[allow(clippy::too_many_arguments, reason = "the edit and its marks")]
 pub(super) fn apply_placed(
     txn: &mut sc_db::Txn<'_>,
     libs: &LibSet,
@@ -392,6 +395,8 @@ struct Prop {
     why: Option<String>,
     /// When the tree builder was asked and needed no buffer: why, for later rounds.
     tree_why: Option<String>,
+    /// The driver, when it is marked `dont_touch` and so was not resized.
+    marked: Option<InstId>,
 }
 
 /// Why a tree gave no buffer although the net violates.
@@ -437,6 +442,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         inst: None,
         why: None,
         tree_why: None,
+        marked: None,
     };
     let Some(ns) = tm.net_stage(v.net, env.source.at) else {
         p.why = Some("the timer gives the net no driver stage".to_owned());
@@ -463,6 +469,11 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         let mut last: Option<(String, &str, f64, f64, &str)> = None;
         let inst = *d.pins.inst.get(pin.raw());
         driver_inst = Some(inst);
+        // A marked driver is never resized; a tree on its net leaves it as it is.
+        let marked = env.source.dont_touch.inst(inst);
+        if marked {
+            p.marked = Some(inst);
+        }
         let sink_trans = job
             .limits
             .sinks
@@ -472,7 +483,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
         let pin_cap_sum: f64 = ns.sinks.iter().map(|s| s.cap_ff).sum();
         // A buffer of this stage stays within the list of buffers.
         let ours = env.created.contains(&inst);
-        for cand in env.sizes.larger(cell) {
+        for cand in env.sizes.larger(cell).filter(|_| !marked) {
             if ours && !env.ids.contains(&cand) {
                 continue;
             }
@@ -1218,6 +1229,11 @@ pub(super) fn repair(
         let mut live: Vec<(CommitKey, Prop, Claims)> = Vec::new();
         let mut tried: Vec<Drv> = Vec::new();
         for ((v, _), p) in work.iter().zip(props) {
+            if let Some(i) = p.marked {
+                st.hier
+                    .blocked
+                    .add(sc_opt::Object::Inst(i), sc_opt::Fix::Resize);
+            }
             if p.tried
                 && !matches!(p.mv, Move::Buffer { .. } | Move::PortBuffer { .. })
                 && let Some(k) = p.drv

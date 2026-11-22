@@ -89,6 +89,10 @@ pub(super) type Commit = (sc_core::id::Epoch, sc_core::id::Epoch, HierDelta);
 ///
 /// # Errors
 /// A kernel error, a database error or `OPT0040`; nothing is committed then.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of the command and its marks"
+)]
 pub(super) fn remove_trees(
     ctx: &mut Ctx,
     snap: &Snapshot,
@@ -180,12 +184,12 @@ impl Command<Ctx> for RemoveCmd {
             "Take out the buffer trees that design-rule repair inserted",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["opt"],
+            &["opt", "timing", "wire"],
             &[],
         )
         .with_description(
             "Takes out every buffer that a design-rule step inserted (`opt.buffer`, `opt.repair_design`; such cells carry the mark `Repair` in the database) and puts the loads of each tree of them back on the net of the driver above the tree, as the flow does before placement so that the repair after placement starts from the netlist of synthesis.\n\n\
-            The buffers are grouped into trees by the net of the driver above them. A tree stays as it is when a cell of it is no plain buffer or has another connected pin, a net of it carries a port, routing or a constant or has another driver or a bidirectional pin, a buffer of it is fixed, or its buffers drive each other in a loop: one note per reason (`OPT0039`). The edit is checked by an independent check (`OPT0040`) and committed in one transaction. A design with no marked cell is the note `OPT0041`; a design read from a netlist file has none. Buffers of the netlist are never touched. The result is the same at any thread count.",
+            The buffers are grouped into trees by the net of the driver above them. A tree stays as it is when a cell of it is no plain buffer or has another connected pin, a net of it carries a port, routing or a constant or has another driver or a bidirectional pin, a buffer of it is fixed, or its buffers drive each other in a loop: one note per reason (`OPT0039`). The edit is checked by an independent check (`OPT0040`) and committed in one transaction. A design with no marked cell is the note `OPT0041`; a design read from a netlist file has none. Buffers of the netlist are never touched, and neither is a tree with a buffer or a net that `set_dont_touch` marks (the tree stays, note `OPT0090`; the constraints are resolved only when one marks). The result is the same at any thread count.",
         )
         .with_examples(const { &[Example::flow(
             "Take out the buffers that opt.buffer inserted",
@@ -226,7 +230,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer", "opt.repair_design"])
-        .with_diagnostics(&["OPT0003", "OPT0039", "OPT0040", "OPT0041", "TIM0108", "KRN0003"])
+        .with_diagnostics(&["OPT0003", "OPT0090", "OPT0039", "OPT0040", "OPT0041", "TIM0108", "KRN0003"])
         .with_phases(&["remove"])
         .with_cancellable(true)
         .with_undoable(true)
@@ -255,6 +259,8 @@ params = {}
             ));
             return Ok(RemovalOut::default());
         }
+        let marks = crate::timing::dont_touch_marks(ctx)?;
+        let mut blocked = sc_opt::Blocked::default();
         let (out, _) = remove_trees(
             ctx,
             &snap,
@@ -262,9 +268,12 @@ params = {}
             &set,
             None,
             &|_| true,
-            &sc_db::dont_touch::DontTouch::none(),
-            &mut sc_opt::Blocked::default(),
+            &marks,
+            &mut blocked,
         )?;
+        for n in blocked.diagnostics("opt.remove_buffers", &snap.design, &snap.design) {
+            ctx.env.emit(n);
+        }
         drop(phase);
         #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
         for (name, v) in [
