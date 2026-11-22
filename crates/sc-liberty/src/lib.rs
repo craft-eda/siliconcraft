@@ -16,13 +16,16 @@ pub use codes::{
 };
 pub use constructs::CONSTRUCTS;
 pub use model::{
-    BaseCurves, Bus, BusKind, BusType, Cell, CellAreaDef, CompactCcs, CompactLutTemplate,
-    CurrentVector, CurveY, DcCurrent, InputVoltage, InternalPower, LeakageGroup, Library,
-    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots,
+    BaseCurves, Bus, BusKind, BusType, CcsnStage, Cell, CellAreaDef, CompactCcs, CompactCcsPower,
+    CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
+    GateLeakage, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance, IntrinsicParasitic,
+    IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent, Library, LutValues,
+    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
     PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
-    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, Table, TableKind,
-    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, VoltageStateRange,
-    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
+    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, SwitchingGroup,
+    Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance,
+    VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange,
+    WireLoadSelection,
 };
 pub use read::read;
 

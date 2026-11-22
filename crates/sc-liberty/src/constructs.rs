@@ -131,13 +131,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "preferred", "sensitization_master", "single_bit_degenerate", "timing_model_type",
         "use_for_size_only", "physical_variant_cells", "pin_equal", "pin_name_map",
         "critical_area_table", "clear_condition", "clock_condition", "ff_bank", "latch_bank",
-        "fpga_condition", "generated_clock", "intrinsic_parasitic", "lut", "mode_definition",
+        "fpga_condition", "generated_clock", "lut", "mode_definition",
         "preset_condition");
     Supported("cell", "the scan roles of the flops come from the test cell"; "test_cell");
     Ignored("cell", "soft error rate data lost"; "soft_error_rate");
     Supported("cell", ""; "leakage_power", "cell_leakage_power");
-    Ignored("cell", "power data lost"; "dynamic_current", "leakage_current",
-        "pg_setting_definition");
+    Ignored("cell", "power data lost"; "pg_setting_definition");
     Ignored("cell", "operating point data lost"; "ground_input_voltage_range",
         "ground_output_voltage_range");
     Ignored("pg_pin", "power and ground connections lost"; "physical_connection");
@@ -210,11 +209,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "capacitance_voltage_lower_threshold_pct_fall",
         "capacitance_voltage_upper_threshold_pct_rise",
         "capacitance_voltage_upper_threshold_pct_fall");
-    Ignored("library", "noise model lost"; "dc_current_template",
+    Ignored("library", "noise model lost";
         "receiver_capacitance_rise_threshold_pct", "receiver_capacitance_fall_threshold_pct",
         "noise_lut_template");
-    Ignored("dc_current_template", "data of a dropped group lost"; "variable_1", "variable_2",
-        "variable_3", "index_1", "index_2", "index_3");
+    Supported("library", ""; "dc_current_template");
+    Supported("cell", ""; "dynamic_current", "intrinsic_parasitic", "leakage_current");
+    Supported("dc_current_template", ""; "variable_1", "variable_2", "variable_3", "index_1",
+        "index_2", "index_3");
     Ignored("library", "electromigration data lost"; "em_lut_template",
         "em_temp_degradation_factor");
     Ignored("library", "data of a dropped group lost"; "iv_lut_template", "poly_template",
@@ -260,37 +261,32 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("clear_condition", "data of a dropped group lost"; "input", "required_condition");
     Ignored("clock_condition", "data of a dropped group lost"; "clocked_on", "clocked_on_also",
         "required_condition", "required_condition_also", "hold_state", "hold_state_also");
-    Ignored("dynamic_current", "data of a dropped group lost"; "related_inputs",
-        "related_outputs", "typical_capacitances", "when");
-    Ignored("dynamic_current", "power data lost"; "switching_group");
-    Ignored("switching_group", "power data lost"; "input_switching_condition",
-        "output_switching_condition", "min_input_switching_count", "max_input_switching_count",
-        "pg_current");
-    Ignored("pg_current", "data of a dropped group lost"; "vector", "value");
-    Ignored("pg_current", "power data lost"; "compact_ccs_power");
-    Ignored("compact_ccs_power", "data of a dropped group lost"; "base_curves_group",
-        "index_output", "index_1", "index_2", "index_3", "index_4", "values");
-    Ignored("vector", "data of a dropped group lost"; "index_4", "index_output");
+    Supported("dynamic_current", ""; "related_inputs", "related_outputs", "typical_capacitances",
+        "when", "switching_group");
+    Ignored("dynamic_current", "the events of a mode are not modelled"; "event");
+    Supported("switching_group", ""; "input_switching_condition", "output_switching_condition",
+        "min_input_switching_count", "max_input_switching_count", "pg_current");
+    Supported("pg_current", "a `vector` or `compact_ccs_power` group is read in a `pg_current` group of a `switching_group`, and `value` in one of a `leakage_current` group";
+        "vector", "value", "compact_ccs_power");
+    Supported("compact_ccs_power", ""; "base_curves_group", "index_output", "index_1", "index_2",
+        "index_3", "index_4", "values");
+    Supported("vector", ""; "index_4", "index_output");
     Ignored("ff_bank", "data of a dropped group lost"; "clocked_on", "next_state", "clear",
         "preset", "clear_preset_var1", "clear_preset_var2", "clocked_on_also");
     Ignored("fpga_condition", "data of a dropped group lost"; "fpga_condition_value");
     Ignored("fpga_condition_value", "data of a dropped group lost"; "fpga_arc_condition");
     Ignored("generated_clock", "data of a dropped group lost"; "clock_pin", "master_pin",
         "divided_by", "multiplied_by", "invert", "duty_cycle", "edges", "shifts");
-    Ignored("intrinsic_parasitic", "data of a dropped group lost"; "when", "mode",
+    Supported("intrinsic_parasitic", ""; "when", "mode", "reference_pg_pin",
         "intrinsic_capacitance", "intrinsic_resistance", "total_capacitance");
-    Ignored("intrinsic_parasitic", "power data lost"; "reference_pg_pin");
-    Ignored("intrinsic_capacitance", "data of a dropped group lost"; "value", "lut_values");
-    Ignored("intrinsic_capacitance", "power data lost"; "reference_pg_pin");
-    Ignored("intrinsic_resistance", "data of a dropped group lost"; "related_output",
-        "lut_values", "value");
-    Ignored("intrinsic_resistance", "power data lost"; "reference_pg_pin");
+    Supported("intrinsic_capacitance", ""; "value", "lut_values", "reference_pg_pin");
+    Supported("intrinsic_resistance", ""; "related_output", "lut_values", "value",
+        "reference_pg_pin");
     Ignored("latch_bank", "data of a dropped group lost"; "enable", "enable_also", "data_in",
         "clear", "preset", "clear_preset_var1", "clear_preset_var2");
-    Ignored("leakage_current", "data of a dropped group lost"; "when", "value", "mode");
-    Ignored("leakage_current", "power data lost"; "pg_current", "gate_leakage");
-    Ignored("gate_leakage", "data of a dropped group lost"; "input_low_value",
-        "input_high_value");
+    Supported("leakage_current", ""; "when", "value", "mode", "pg_current", "gate_leakage");
+    Supported("gate_leakage", ""; "input_low_value", "input_high_value", "one_value",
+        "zero_value");
     Supported("leakage_power", ""; "value", "when", "related_pg_pin");
     Supported("leakage_power", "a group with a mode is read, and the library build does not use it (LB0122)";
         "mode");
@@ -323,17 +319,20 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "threshold setting lost"; "fall_time_after_threshold",
         "fall_time_before_threshold", "rise_time_after_threshold", "rise_time_before_threshold",
         "slew_control");
-    Ignored("pin", "noise model lost"; "ccsn_first_stage", "ccsn_last_stage",
-        "steady_state_resistance");
-    Ignored("ccsn_first_stage", "data of a dropped group lost"; "is_inverting", "is_needed",
-        "is_pass_gate", "stage_type", "when", "mode", "related_ccb_node");
-    Ignored("ccsn_first_stage", "noise model lost"; "miller_cap_fall", "miller_cap_rise",
-        "dc_current", "propagated_noise_low", "propagated_noise_rise", "propagated_noise_high");
-    Ignored("ccsn_first_stage", "operating point data lost"; "output_voltage_fall",
-        "output_voltage_rise");
-    Ignored("output_voltage_fall", "data of a dropped group lost"; "index_1", "index_2");
-    Ignored("propagated_noise_high", "data of a dropped group lost"; "index_1", "index_2",
-        "index_3", "index_4", "values");
+    Ignored("pin", "noise model lost"; "steady_state_resistance");
+    Supported("pin", ""; "ccsn_first_stage", "ccsn_last_stage");
+    Supported("timing", ""; "ccsn_first_stage", "ccsn_last_stage");
+    Supported("bus", ""; "ccsn_last_stage");
+    Supported("ccsn_first_stage", ""; "is_inverting", "is_needed", "is_pass_gate", "stage_type",
+        "when", "mode", "related_ccb_node", "output_signal_level", "miller_cap_fall",
+        "miller_cap_rise", "dc_current", "propagated_noise_low", "propagated_noise_high",
+        "output_voltage_fall", "output_voltage_rise");
+    Ignored("ccsn_first_stage", "a name in the list of the manual that its syntax does not show; the stage has `propagated_noise_low` and `propagated_noise_high`";
+        "propagated_noise_rise");
+    Ignored("output_voltage_fall", "the manual lists the indices under the group, they are given in its `vector` groups";
+        "index_1", "index_2");
+    Ignored("propagated_noise_high", "the manual lists the indices under the group, they are given in its `vector` groups";
+        "index_1", "index_2", "index_3", "index_4", "values");
     Ignored("pin", "characterization setting lost"; "char_config");
     Ignored("pin", "electromigration data lost"; "electromigration");
     Ignored("electromigration", "data of a dropped group lost"; "related_pin",
@@ -561,8 +560,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "propagated_noise_width_above_high", "propagated_noise_width_below_low",
         "propagated_noise_width_high", "propagated_noise_width_low",
         "propagated_noise_peak_time_ratio_above_high", "propagated_noise_peak_time_ratio_below_low",
-        "propagated_noise_peak_time_ratio_high", "propagated_noise_peak_time_ratio_low",
-        "ccsn_first_stage", "ccsn_last_stage");
+        "propagated_noise_peak_time_ratio_high", "propagated_noise_peak_time_ratio_low");
     Ignored("steady_state_current_high", "data of a dropped group lost"; "values", "orders",
         "coefs", "domain", "variable_*");
     Ignored("steady_state_current_low", "data of a dropped group lost"; "values", "orders", "coefs",
@@ -611,11 +609,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "area_coefficient", "width_coefficient");
     Ignored("domain", "data of a dropped group lost"; "calc_mode", "variables", "mapping",
         "variable_*", "orders", "coefs", "values");
-    Ignored("ccsn_last_stage", "data of a dropped group lost"; "is_needed", "is_inverting",
-        "stage_type", "miller_cap_rise", "miller_cap_fall", "related_ccb_node", "dc_current",
-        "output_voltage_rise", "output_voltage_fall", "propagated_noise_low",
-        "propagated_noise_high", "when", "input_signal_level", "mode");
-    Ignored("ccsn_first_stage", "data of a dropped group lost"; "output_signal_level");
+    Supported("ccsn_last_stage", ""; "is_pass_gate", "is_needed", "is_inverting", "stage_type", "miller_cap_rise",
+        "miller_cap_fall", "related_ccb_node", "dc_current", "output_voltage_rise",
+        "output_voltage_fall", "propagated_noise_low", "propagated_noise_high", "when",
+        "input_signal_level", "mode");
     Ignored("input_ccb", "data of a dropped group lost"; "when", "mode", "output_voltage_rise",
         "is_needed", "is_inverting", "stage_type", "miller_cap_rise", "miller_cap_fall",
         "dc_current", "output_voltage_fall", "propagated_noise_low", "propagated_noise_high",
@@ -624,22 +621,21 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "output_voltage_rise", "is_needed", "is_inverting", "stage_type", "miller_cap_rise",
         "miller_cap_fall", "dc_current", "output_voltage_fall", "propagated_noise_low",
         "propagated_noise_high", "input_signal_level");
-    Ignored("output_voltage_rise", "data of a dropped group lost"; "vector");
-    Ignored("output_voltage_fall", "data of a dropped group lost"; "vector");
-    Ignored("propagated_noise_low", "data of a dropped group lost"; "vector");
-    Ignored("propagated_noise_high", "data of a dropped group lost"; "vector");
+    Supported("output_voltage_rise", ""; "vector");
+    Supported("output_voltage_fall", ""; "vector");
+    Supported("propagated_noise_low", ""; "vector");
+    Supported("propagated_noise_high", ""; "vector");
     Ignored("bundle", "pin attribute lost"; "internal_node", "internal_power", "inverted_output",
         "is_isolated", "nextstate_type", "signal_type");
     Ignored("bus", "pin attribute lost"; "fanout_load", "internal_node", "inverted_output",
-        "is_isolated", "reference_input", "retention_condition", "signal_type", "state_function",
-        "ccsn_last_stage");
+        "is_isolated", "reference_input", "retention_condition", "signal_type", "state_function");
     Ignored("receiver_capacitance", "data of a dropped group lost"; "active_input_ccb");
     Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "segment");
     Ignored("ccs_retain_rise", "data of a dropped group lost"; "vector");
     Ignored("ccs_retain_fall", "data of a dropped group lost"; "vector");
     Ignored("retain_rise_slew", "data of a dropped group lost"; "index_1", "index_2", "values");
     Ignored("retain_fall_slew", "data of a dropped group lost"; "values");
-    Ignored("total_capacitance", "data of a dropped group lost"; "value");
+    Supported("total_capacitance", ""; "value");
     Ignored("em_lut_template", "data of a dropped group lost"; "domain");
     Ignored("em_max_toggle_rate", "data of a dropped group lost"; "domain", "values");
     Ignored("test_cell", "data of a dropped group lost"; "bus", "bundle");
@@ -691,8 +687,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("bus", "memory model data lost"; "memory_write", "memory_read");
     Ignored("memory_write", "data of a dropped group lost"; "address", "clocked_on");
     Ignored("memory_read", "data of a dropped group lost"; "address");
-    Ignored("gate_leakage", "data of a dropped group lost"; "one_value", "zero_value");
-    Ignored("lut_values", "data of a dropped group lost"; "index_1", "values");
+    Supported("lut_values", ""; "index_1", "values");
     Ignored("cell", "memory description lost"; "memory");
     Supported("library", ""; "operating_conditions", "default_operating_conditions",
         "power_supply", "voltage_state_range_list", "pg_current_template");
@@ -785,7 +780,6 @@ mod tests {
             ("timing", "char_when"),
             ("timing", "char_when_rise"),
             ("timing", "char_when_fall"),
-            ("ccsn_first_stage", "related_ccb_node"),
             ("electromigration", "lifetime_profile"),
             ("poly_template", "variable_1_range"),
             ("library", "k_temp_nochange_fall"),
@@ -794,14 +788,11 @@ mod tests {
             ("timing", "tied_off"),
             ("timing", "noise_immunity_low"),
             ("timing", "propagated_noise_width_high"),
-            ("timing", "ccsn_last_stage"),
             ("pin", "hyperbolic_noise_high"),
             ("pin", "min_input_noise_width"),
-            ("ccsn_last_stage", "when"),
             ("input_ccb", "is_needed"),
             ("noise_immunity_high", "values"),
             ("domain", "variable_3_range"),
-            ("gate_leakage", "one_value"),
         ] {
             assert_eq!(support(ctx, name), Support::Ignored, "{ctx} {name}");
         }

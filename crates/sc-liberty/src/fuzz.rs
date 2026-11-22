@@ -476,6 +476,150 @@ library (ccs) {
   }
 }
 "#,
+    r#"
+library (ccs_noise_power) {
+  delay_model : table_lookup;
+  dc_current_template (dct) {
+    variable_1 : input_voltage;
+    variable_2 : output_voltage;
+    variable_3 : time;
+    index_1 ("0, 1");
+    index_2 ("0, 1");
+    index_3 ("0, 1");
+  }
+  pg_current_template (pgt) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    variable_3 : time;
+    index_1 ("0.1, 0.2");
+    index_2 ("1, 2");
+    index_3 ("0, 1, 2");
+  }
+  lu_table_template (vt) {
+    variable_1 : pg_voltage;
+    index_1 ("0.8, 1.0");
+  }
+  cell (c) {
+    pg_pin (vdd) { pg_type : primary_power; voltage_name : vdd; }
+    pin (a) {
+      direction : input;
+      ccsn_first_stage () {
+        is_needed : true;
+        is_inverting : true;
+        is_pass_gate : false;
+        stage_type : pull_up;
+        miller_cap_rise : 0.5;
+        miller_cap_fall : 0.4;
+        related_ccb_node : "n1";
+        when : "b";
+        mode (rw, read);
+        output_signal_level : vdd;
+        dc_current (dct) { index_1 ("0, 1"); index_2 ("0, 1"); values ("1, 2, 3, 4"); }
+        output_voltage_rise () {
+          vector (ovt) { index_1 (0.1); index_2 (1); index_3 ("1, 2"); values ("0.1, 0.2"); }
+        }
+        output_voltage_fall () {
+          vector (ovt) { values ("0.1, 0.2"); }
+        }
+        propagated_noise_low () {
+          vector (pnt) { index_1 (0.1); index_2 (0.2); index_3 (1); index_4 ("1, 2"); values ("0.1, 0.2"); }
+        }
+        propagated_noise_high () {
+          vector (pnt) { values ("0.1, 0.2"); }
+        }
+      }
+    }
+    bus (d) {
+      ccsn_last_stage () { is_needed : false; }
+    }
+    pin (z) {
+      direction : output;
+      ccsn_last_stage () {
+        is_needed : true;
+        is_inverting : false;
+        stage_type : both;
+        miller_cap_rise : 0.5;
+        miller_cap_fall : 0.4;
+        related_ccb_node : "n2";
+        when : "b";
+        mode (rw, read);
+        input_signal_level : vdd;
+        dc_current (dct) { values ("1, 2"); }
+        output_voltage_rise () { vector (ovt) { values ("0.1"); } }
+        output_voltage_fall () { vector (ovt) { values ("0.1"); } }
+        propagated_noise_low () { vector (pnt) { values ("0.1"); } }
+        propagated_noise_high () { vector (pnt) { values ("0.1"); } }
+      }
+      timing () {
+        related_pin : "a";
+        ccsn_first_stage () { is_needed : true; }
+        ccsn_last_stage () { is_needed : true; }
+      }
+    }
+    dynamic_current () {
+      when : "a";
+      related_inputs : "a";
+      related_outputs : "z";
+      typical_capacitances ("1.5");
+      switching_group () {
+        input_switching_condition (rise);
+        output_switching_condition (rise, fall);
+        min_input_switching_count : 1;
+        max_input_switching_count : 2;
+        pg_current (vdd) {
+          vector (pgt) {
+            reference_time : 0.05;
+            index_output : "z";
+            index_1 (0.1);
+            index_2 (1);
+            index_3 (1);
+            index_4 ("1, 2");
+            values ("1, 2");
+          }
+          compact_ccs_power (pgt) {
+            base_curves_group : "bc";
+            index_output : "z";
+            index_1 ("0.1, 0.2");
+            index_2 ("1");
+            index_3 ("1");
+            index_4 ("init_time, init_current");
+            values ("0.1, 0.5", "0.2, 0.6");
+          }
+        }
+      }
+    }
+    intrinsic_parasitic () {
+      when : "a";
+      reference_pg_pin : vdd;
+      mode (rw, read);
+      intrinsic_capacitance (vdd) {
+        value : 0.1;
+        reference_pg_pin : vdd;
+        lut_values (vt) { index_1 ("0.8, 1.0"); values ("0.1, 0.2"); }
+      }
+      intrinsic_resistance (vdd) {
+        related_output : "z";
+        value : 5;
+        reference_pg_pin : vdd;
+        lut_values (vt) { index_1 ("0.8, 1.0"); values ("5, 6"); }
+      }
+      total_capacitance (vdd) { value : 0.2; }
+    }
+    leakage_current () {
+      when : "a";
+      value : 0.1;
+      mode (rw, read);
+      pg_current (vdd) { value : 0.1; }
+      gate_leakage (a) {
+        input_low_value : -0.5;
+        input_high_value : 0.6;
+        zero_value : -0.5;
+        one_value : 0.6;
+      }
+    }
+  }
+}
+"#,
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.

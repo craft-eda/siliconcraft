@@ -8,13 +8,16 @@ use crate::codes::{
 };
 use crate::constructs;
 use crate::model::{
-    BaseCurves, Bus, BusKind, BusType, Cell, CellAreaDef, CompactCcs, CompactLutTemplate,
-    CurrentVector, CurveY, DcCurrent, InputVoltage, InternalPower, LeakageGroup, Library,
-    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots,
+    BaseCurves, Bus, BusKind, BusType, CcsnStage, Cell, CellAreaDef, CompactCcs, CompactCcsPower,
+    CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
+    GateLeakage, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance, IntrinsicParasitic,
+    IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent, Library, LutValues,
+    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent,
     PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
-    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, Table, TableKind,
-    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, VoltageStateRange,
-    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
+    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, SwitchingGroup,
+    Table, TableKind, Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance,
+    VectorGroup, VoltageMap, VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange,
+    WireLoadSelection,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -32,6 +35,19 @@ struct LeakageBuild {
     value: Option<Num>,
     related_pg_pin: Option<String>,
     span: Span,
+}
+
+/// The group a `vector` group is in: it decides which indices hold one number.
+#[derive(Clone, Copy)]
+enum VectorOwner {
+    /// `output_current_rise` or `output_current_fall`, and `output_voltage_*`: two indices of
+    /// one number, then the times.
+    Driver,
+    /// `propagated_noise_low` or `propagated_noise_high`: three indices of one number, then the
+    /// times.
+    Noise,
+    /// `pg_current`: the lengths are not fixed (Reference Manual R-2020.09, p155).
+    PgCurrent,
 }
 
 /// A group under construction.
@@ -71,7 +87,27 @@ enum Frame {
     CompactLutTemplate(CompactLutTemplate),
     /// An `output_current_rise` (true) or `output_current_fall` (false) group.
     OutputCurrent(bool, OutputCurrent),
-    Vector(CurrentVector),
+    /// A `vector` group and the group it is in.
+    Vector(VectorOwner, CurrentVector),
+    DcCurrentTemplate(DcCurrentTemplate),
+    /// A `ccsn_first_stage` or `ccsn_last_stage` group: its name and the group.
+    Ccsn(&'static str, CcsnStage),
+    /// An `output_voltage_*` or `propagated_noise_*` group: its name and the group.
+    VectorGroup(&'static str, VectorGroup),
+    DynamicCurrent(DynamicCurrent),
+    SwitchingGroup(SwitchingGroup),
+    /// A `pg_current` group of a `switching_group`.
+    PgCurrent(PgCurrent),
+    CompactCcsPower(CompactCcsPower),
+    IntrinsicParasitic(IntrinsicParasitic),
+    IntrinsicCapacitance(IntrinsicCapacitance),
+    IntrinsicResistance(IntrinsicResistance),
+    TotalCapacitance(TotalCapacitance),
+    LutValues(LutValues),
+    LeakageCurrent(LeakageCurrent),
+    /// A `pg_current` group of a `leakage_current` group.
+    LeakagePgCurrent(LeakagePgCurrent),
+    GateLeakage(GateLeakage),
     /// A `compact_ccs_*` group: its name and the group.
     CompactCcs(&'static str, CompactCcs),
     ReceiverCapacitance(ReceiverCapacitance),
@@ -104,7 +140,9 @@ impl Frame {
             Frame::Table(..) => "table",
             Frame::PowerTable(name, _)
             | Frame::CompactCcs(name, _)
-            | Frame::ReceiverTable(name, _) => name,
+            | Frame::ReceiverTable(name, _)
+            | Frame::Ccsn(name, _)
+            | Frame::VectorGroup(name, _) => name,
             Frame::Leakage(_) => "leakage_power",
             Frame::InternalPower(_) => "internal_power",
             Frame::WireLoad(_) => "wire_load",
@@ -122,8 +160,20 @@ impl Frame {
             Frame::CompactLutTemplate(_) => "compact_lut_template",
             Frame::OutputCurrent(true, _) => "output_current_rise",
             Frame::OutputCurrent(false, _) => "output_current_fall",
-            Frame::Vector(_) => "vector",
+            Frame::Vector(..) => "vector",
             Frame::ReceiverCapacitance(_) => "receiver_capacitance",
+            Frame::DcCurrentTemplate(_) => "dc_current_template",
+            Frame::DynamicCurrent(_) => "dynamic_current",
+            Frame::SwitchingGroup(_) => "switching_group",
+            Frame::PgCurrent(_) | Frame::LeakagePgCurrent(_) => "pg_current",
+            Frame::CompactCcsPower(_) => "compact_ccs_power",
+            Frame::IntrinsicParasitic(_) => "intrinsic_parasitic",
+            Frame::IntrinsicCapacitance(_) => "intrinsic_capacitance",
+            Frame::IntrinsicResistance(_) => "intrinsic_resistance",
+            Frame::TotalCapacitance(_) => "total_capacitance",
+            Frame::LutValues(_) => "lut_values",
+            Frame::LeakageCurrent(_) => "leakage_current",
+            Frame::GateLeakage(_) => "gate_leakage",
         }
     }
 
@@ -160,7 +210,22 @@ impl Frame {
             Frame::BaseCurves(x) => &mut x.span,
             Frame::CompactLutTemplate(x) => &mut x.span,
             Frame::OutputCurrent(_, x) => &mut x.span,
-            Frame::Vector(x) => &mut x.span,
+            Frame::Vector(_, x) => &mut x.span,
+            Frame::DcCurrentTemplate(x) => &mut x.span,
+            Frame::Ccsn(_, x) => &mut x.span,
+            Frame::VectorGroup(_, x) => &mut x.span,
+            Frame::DynamicCurrent(x) => &mut x.span,
+            Frame::SwitchingGroup(x) => &mut x.span,
+            Frame::PgCurrent(x) => &mut x.span,
+            Frame::CompactCcsPower(x) => &mut x.span,
+            Frame::IntrinsicParasitic(x) => &mut x.span,
+            Frame::IntrinsicCapacitance(x) => &mut x.span,
+            Frame::IntrinsicResistance(x) => &mut x.span,
+            Frame::TotalCapacitance(x) => &mut x.span,
+            Frame::LutValues(x) => &mut x.span,
+            Frame::LeakageCurrent(x) => &mut x.span,
+            Frame::LeakagePgCurrent(x) => &mut x.span,
+            Frame::GateLeakage(x) => &mut x.span,
             Frame::CompactCcs(_, x) => &mut x.span,
             Frame::ReceiverCapacitance(x) => &mut x.span,
             Frame::ReceiverTable(_, x) => &mut x.span,
@@ -809,8 +874,8 @@ fn compact_lut_template_attr(
     Ok(())
 }
 
-/// The index of a current vector for the input slew or the output load is one number
-/// (User Guide Volume 1, R-2020.09, p534).
+/// The index of a vector for the input slew, the output load or a noise level is one number
+/// (Reference Manual R-2020.09, p284; User Guide Volume 1, R-2020.09, p534).
 fn one_number(v: Vec<Num>) -> Res<Vec<Num>> {
     if v.len() == 1 {
         Ok(v)
@@ -822,12 +887,37 @@ fn one_number(v: Vec<Num>) -> Res<Vec<Num>> {
     }
 }
 
-fn vector_attr(v: &mut CurrentVector, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+fn vector_attr(
+    owner: VectorOwner,
+    v: &mut CurrentVector,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+    span: Span,
+) -> Res<()> {
+    let index = |n: usize, stmt: &Stmt<'_, '_>| -> Res<Vec<Num>> {
+        let v = nums_of(stmt)?;
+        match (owner, n) {
+            (VectorOwner::Driver, 1 | 2) | (VectorOwner::Noise, 1..=3) => one_number(v),
+            _ => Ok(v),
+        }
+    };
     match name {
+        "index_1" => set_once(&mut v.index_1, index(1, stmt)?)?,
+        "index_2" => set_once(&mut v.index_2, index(2, stmt)?)?,
+        "index_3" => set_once(&mut v.index_3, index(3, stmt)?)?,
+        "index_4" | "index_output" if matches!(owner, VectorOwner::Driver) => {
+            return Err(Problem::bad(
+                "a driver vector has no `index_4` or `index_output` (Reference Manual R-2020.09, p284, p364)",
+            ));
+        }
+        "reference_time" | "index_output" if matches!(owner, VectorOwner::Noise) => {
+            return Err(Problem::bad(
+                "a noise vector has no `reference_time` or `index_output` (Reference Manual R-2020.09, p284)",
+            ));
+        }
         "reference_time" => set_once(&mut v.reference_time, num_at(stmt, span)?)?,
-        "index_1" => set_once(&mut v.index_1, one_number(nums_of(stmt)?)?)?,
-        "index_2" => set_once(&mut v.index_2, one_number(nums_of(stmt)?)?)?,
-        "index_3" => set_once(&mut v.index_3, nums_of(stmt)?)?,
+        "index_4" => set_once(&mut v.index_4, index(4, stmt)?)?,
+        "index_output" => set_once(&mut v.index_output, spanned(simple(stmt)?)?)?,
         "values" => {
             if !v.values.is_empty() {
                 return Err(Problem::bad("given twice in one group"));
@@ -837,6 +927,221 @@ fn vector_attr(v: &mut CurrentVector, name: &str, stmt: &Stmt<'_, '_>, span: Spa
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
+}
+
+/// The arguments of an attribute written as `name : value ;` or `name ( values ) ;`.
+fn args_of<'v, 'a>(stmt: &Stmt<'v, 'a>) -> &'v [Value<'a>] {
+    match stmt {
+        Stmt::Simple(v) => std::slice::from_ref(*v),
+        Stmt::Complex(a) => a,
+    }
+}
+
+/// The words `rise` or `fall` of a switching condition.
+fn switching_words(stmt: &Stmt<'_, '_>) -> Res<Vec<Spanned<String>>> {
+    let mut out = Vec::new();
+    for a in args_of(stmt) {
+        let t = text(a)?;
+        for w in t
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+        {
+            if !matches!(w, "rise" | "fall") {
+                return Err(Problem::bad(format!("`{w}` is not `rise` or `fall`")));
+            }
+            out.push(Spanned {
+                value: w.to_owned(),
+                span: a.span,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// A whole number written as `name : value ;` or `name ( value ) ;`.
+fn count(stmt: &Stmt<'_, '_>) -> Res<u32> {
+    let Ok([n]) = <[Num; 1]>::try_from(nums_of(stmt)?) else {
+        return Err(Problem::bad("expected one number"));
+    };
+    whole(&n).ok_or_else(|| Problem::bad("expected a whole number"))
+}
+
+/// An index of a `compact_ccs_power` group: numbers, or names when an entry is no number.
+fn index_list(stmt: &Stmt<'_, '_>) -> Res<IndexList> {
+    let args = complex(stmt)?;
+    let names = words(args)?;
+    let numbers = names.iter().filter(|w| Num::parse(w).is_some()).count();
+    if numbers == names.len() {
+        Ok(IndexList::Numbers(nums(args)?))
+    } else if numbers == 0 {
+        Ok(IndexList::Names(names))
+    } else {
+        Err(Problem::bad(
+            "an index holds numbers or names of curve parameters, not both",
+        ))
+    }
+}
+
+fn dc_current_template_attr(t: &mut DcCurrentTemplate, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "variable_1" | "variable_2" | "variable_3" => t.variables.push(text(simple(stmt)?)?),
+        "index_1" | "index_2" | "index_3" => t.index.push(nums(complex(stmt)?)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn ccsn_stage_attr(s: &mut CcsnStage, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "is_needed" => set_once(&mut s.is_needed, boolean(simple(stmt)?)?)?,
+        "is_inverting" => set_once(&mut s.is_inverting, boolean(simple(stmt)?)?)?,
+        "is_pass_gate" => set_once(&mut s.is_pass_gate, boolean(simple(stmt)?)?)?,
+        "stage_type" => {
+            let v = spanned(simple(stmt)?)?;
+            if !matches!(v.value.as_str(), "pull_up" | "pull_down" | "both") {
+                return Err(Problem::bad(format!(
+                    "`{}` is not `pull_up`, `pull_down` or `both`",
+                    v.value
+                )));
+            }
+            set_once(&mut s.stage_type, v)?;
+        }
+        "miller_cap_rise" => set_once(&mut s.miller_cap_rise, num(simple(stmt)?)?)?,
+        "miller_cap_fall" => set_once(&mut s.miller_cap_fall, num(simple(stmt)?)?)?,
+        "related_ccb_node" => set_once(&mut s.related_ccb_node, spanned(simple(stmt)?)?)?,
+        "when" => set_once(&mut s.when, spanned(simple(stmt)?)?)?,
+        "mode" => set_once(&mut s.mode, pair(stmt)?)?,
+        "input_signal_level" => set_once(&mut s.input_signal_level, spanned(simple(stmt)?)?)?,
+        "output_signal_level" => set_once(&mut s.output_signal_level, spanned(simple(stmt)?)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn dynamic_current_attr(d: &mut DynamicCurrent, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "when" => set_once(&mut d.when, spanned(simple(stmt)?)?)?,
+        "related_inputs" => set_once(&mut d.related_inputs, spanned(simple(stmt)?)?)?,
+        "related_outputs" => set_once(&mut d.related_outputs, spanned(simple(stmt)?)?)?,
+        "typical_capacitances" => set_once(&mut d.typical_capacitances, nums_of(stmt)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn switching_group_attr(g: &mut SwitchingGroup, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "input_switching_condition" => {
+            let [w] = <[Spanned<String>; 1]>::try_from(switching_words(stmt)?)
+                .map_err(|_| Problem::bad("expected one of `rise` or `fall`"))?;
+            set_once(&mut g.input_switching_condition, w)?;
+        }
+        "output_switching_condition" => {
+            if !g.output_switching_condition.is_empty() {
+                return Err(Problem::bad("given twice in one group"));
+            }
+            g.output_switching_condition = switching_words(stmt)?;
+        }
+        "min_input_switching_count" => set_once(&mut g.min_input_switching_count, count(stmt)?)?,
+        "max_input_switching_count" => set_once(&mut g.max_input_switching_count, count(stmt)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn compact_ccs_power_attr(c: &mut CompactCcsPower, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "base_curves_group" => set_once(&mut c.base_curves_group, spanned(simple(stmt)?)?)?,
+        "index_output" => set_once(&mut c.index_output, spanned(simple(stmt)?)?)?,
+        "index_1" => set_once(&mut c.index_1, index_list(stmt)?)?,
+        "index_2" => set_once(&mut c.index_2, index_list(stmt)?)?,
+        "index_3" => set_once(&mut c.index_3, index_list(stmt)?)?,
+        "index_4" => set_once(&mut c.index_4, index_list(stmt)?)?,
+        "values" => {
+            if !c.values.is_empty() {
+                return Err(Problem::bad("given twice in one group"));
+            }
+            c.values = rows(complex(stmt)?)?;
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn intrinsic_parasitic_attr(
+    p: &mut IntrinsicParasitic,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    match name {
+        "when" => set_once(&mut p.when, spanned(simple(stmt)?)?)?,
+        "reference_pg_pin" => set_once(&mut p.reference_pg_pin, spanned(simple(stmt)?)?)?,
+        "mode" => set_once(&mut p.mode, pair(stmt)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn intrinsic_capacitance_attr(
+    c: &mut IntrinsicCapacitance,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    match name {
+        "value" => set_once(&mut c.value, num(simple(stmt)?)?)?,
+        "reference_pg_pin" => set_once(&mut c.reference_pg_pin, spanned(simple(stmt)?)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn intrinsic_resistance_attr(
+    r: &mut IntrinsicResistance,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    match name {
+        "related_output" => set_once(&mut r.related_output, spanned(simple(stmt)?)?)?,
+        "value" => set_once(&mut r.value, num(simple(stmt)?)?)?,
+        "reference_pg_pin" => set_once(&mut r.reference_pg_pin, spanned(simple(stmt)?)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn lut_values_attr(l: &mut LutValues, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "index_1" => set_once(&mut l.index_1, nums(complex(stmt)?)?)?,
+        "values" => {
+            if !l.values.is_empty() {
+                return Err(Problem::bad("given twice in one group"));
+            }
+            l.values = nums(complex(stmt)?)?;
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn leakage_current_attr(l: &mut LeakageCurrent, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "when" => set_once(&mut l.when, spanned(simple(stmt)?)?)?,
+        "value" => set_once(&mut l.value, num(simple(stmt)?)?)?,
+        "mode" => set_once(&mut l.mode, pair(stmt)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn gate_leakage_attr(g: &mut GateLeakage, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let slot = match name {
+        "input_low_value" => &mut g.input_low_value,
+        "input_high_value" => &mut g.input_high_value,
+        "zero_value" => &mut g.zero_value,
+        "one_value" => &mut g.one_value,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    };
+    set_once(slot, num(simple(stmt)?)?)
 }
 
 fn compact_ccs_attr(c: &mut CompactCcs, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
@@ -1112,9 +1417,12 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Type(x) => type_attr(x, name, stmt),
         Frame::Seq(x) => seq_attr(x, name, stmt),
         Frame::TestPin(x) => test_pin_attr(x, name, stmt),
-        Frame::TestCell(_) | Frame::OutputCurrent(..) => {
+        Frame::TestCell(_) | Frame::OutputCurrent(..) | Frame::VectorGroup(..) => {
             Err(Problem::bad("unexpected statement shape"))
         }
+        Frame::PgCurrent(_) => Err(Problem::bad(
+            "only the `pg_current` group of a `leakage_current` group has attributes",
+        )),
         Frame::Timing(x) => timing_attr(x, name, stmt),
         Frame::Table(_, x) | Frame::PowerTable(_, x) => table_attr(x, name, stmt),
         Frame::Leakage(x) => leakage_attr(x, name, stmt),
@@ -1130,7 +1438,26 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::OutputCurrentTemplate(x) => output_current_template_attr(x, name, stmt),
         Frame::BaseCurves(x) => base_curves_attr(x, name, stmt),
         Frame::CompactLutTemplate(x) => compact_lut_template_attr(x, name, stmt),
-        Frame::Vector(x) => vector_attr(x, name, stmt, span),
+        Frame::Vector(owner, x) => vector_attr(*owner, x, name, stmt, span),
+        Frame::DcCurrentTemplate(x) => dc_current_template_attr(x, name, stmt),
+        Frame::Ccsn(_, x) => ccsn_stage_attr(x, name, stmt),
+        Frame::DynamicCurrent(x) => dynamic_current_attr(x, name, stmt),
+        Frame::SwitchingGroup(x) => switching_group_attr(x, name, stmt),
+        Frame::CompactCcsPower(x) => compact_ccs_power_attr(x, name, stmt),
+        Frame::IntrinsicParasitic(x) => intrinsic_parasitic_attr(x, name, stmt),
+        Frame::IntrinsicCapacitance(x) => intrinsic_capacitance_attr(x, name, stmt),
+        Frame::IntrinsicResistance(x) => intrinsic_resistance_attr(x, name, stmt),
+        Frame::TotalCapacitance(x) => match name {
+            "value" => set_once(&mut x.value, num(simple(stmt)?)?),
+            _ => Err(Problem::bad("unexpected statement shape")),
+        },
+        Frame::LutValues(x) => lut_values_attr(x, name, stmt),
+        Frame::LeakageCurrent(x) => leakage_current_attr(x, name, stmt),
+        Frame::LeakagePgCurrent(x) => match name {
+            "value" => set_once(&mut x.value, num(simple(stmt)?)?),
+            _ => Err(Problem::bad("unexpected statement shape")),
+        },
+        Frame::GateLeakage(x) => gate_leakage_attr(x, name, stmt),
         Frame::CompactCcs(_, x) => compact_ccs_attr(x, name, stmt),
         Frame::ReceiverCapacitance(x) => receiver_capacitance_attr(x, name, stmt),
         Frame::ReceiverTable(_, x) => receiver_table_attr(x, name, stmt),
@@ -1242,6 +1569,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         timing: Vec::new(),
         internal_power: Vec::new(),
         receiver_capacitance: Vec::new(),
+        ccsn_first_stage: Vec::new(),
+        ccsn_last_stage: Vec::new(),
         span,
     };
     let no_args = |args: &[Value<'_>]| {
@@ -1289,13 +1618,206 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 span,
             },
         ),
-        ("output_current_rise" | "output_current_fall", "vector") => Frame::Vector(CurrentVector {
-            template: opt_arg(args)?,
-            reference_time: None,
+        (
+            "output_current_rise"
+            | "output_current_fall"
+            | "output_voltage_rise"
+            | "output_voltage_fall"
+            | "propagated_noise_low"
+            | "propagated_noise_high"
+            | "pg_current",
+            "vector",
+        ) => Frame::Vector(
+            match context {
+                "output_current_rise"
+                | "output_current_fall"
+                | "output_voltage_rise"
+                | "output_voltage_fall" => VectorOwner::Driver,
+                "pg_current" => VectorOwner::PgCurrent,
+                _ => VectorOwner::Noise,
+            },
+            CurrentVector {
+                template: opt_arg(args)?,
+                reference_time: None,
+                index_1: None,
+                index_2: None,
+                index_3: None,
+                index_4: None,
+                index_output: None,
+                values: Vec::new(),
+                span,
+            },
+        ),
+        ("library", "dc_current_template") => Frame::DcCurrentTemplate(DcCurrentTemplate {
+            name: one_arg(args)?,
+            variables: Vec::new(),
+            index: Vec::new(),
+            span,
+        }),
+        ("pin" | "timing", "ccsn_first_stage") | ("pin" | "bus" | "timing", "ccsn_last_stage") => {
+            no_args(args)?;
+            Frame::Ccsn(
+                if name == "ccsn_first_stage" {
+                    "ccsn_first_stage"
+                } else {
+                    "ccsn_last_stage"
+                },
+                CcsnStage {
+                    is_needed: None,
+                    is_inverting: None,
+                    is_pass_gate: None,
+                    stage_type: None,
+                    miller_cap_rise: None,
+                    miller_cap_fall: None,
+                    related_ccb_node: None,
+                    when: None,
+                    mode: None,
+                    input_signal_level: None,
+                    output_signal_level: None,
+                    dc_current: None,
+                    output_voltage_rise: None,
+                    output_voltage_fall: None,
+                    propagated_noise_low: None,
+                    propagated_noise_high: None,
+                    span,
+                },
+            )
+        }
+        ("ccsn_first_stage" | "ccsn_last_stage", "dc_current") => Frame::PowerTable(
+            "dc_current",
+            Table {
+                template: one_arg(args)?,
+                index: Vec::new(),
+                values: Vec::new(),
+                span,
+            },
+        ),
+        (
+            "ccsn_first_stage" | "ccsn_last_stage",
+            "output_voltage_rise"
+            | "output_voltage_fall"
+            | "propagated_noise_low"
+            | "propagated_noise_high",
+        ) => {
+            no_args(args)?;
+            Frame::VectorGroup(
+                match name {
+                    "output_voltage_rise" => "output_voltage_rise",
+                    "output_voltage_fall" => "output_voltage_fall",
+                    "propagated_noise_low" => "propagated_noise_low",
+                    _ => "propagated_noise_high",
+                },
+                VectorGroup {
+                    vectors: Vec::new(),
+                    span,
+                },
+            )
+        }
+        ("cell", "dynamic_current") => {
+            no_args(args)?;
+            Frame::DynamicCurrent(DynamicCurrent {
+                when: None,
+                related_inputs: None,
+                related_outputs: None,
+                typical_capacitances: None,
+                switching_groups: Vec::new(),
+                span,
+            })
+        }
+        ("dynamic_current", "switching_group") => {
+            no_args(args)?;
+            Frame::SwitchingGroup(SwitchingGroup {
+                input_switching_condition: None,
+                output_switching_condition: Vec::new(),
+                min_input_switching_count: None,
+                max_input_switching_count: None,
+                pg_currents: Vec::new(),
+                span,
+            })
+        }
+        ("switching_group", "pg_current") => Frame::PgCurrent(PgCurrent {
+            pg_pin: one_arg(args)?,
+            vectors: Vec::new(),
+            compact_ccs_power: Vec::new(),
+            span,
+        }),
+        ("pg_current", "compact_ccs_power") => Frame::CompactCcsPower(CompactCcsPower {
+            template: one_arg(args)?,
+            base_curves_group: None,
+            index_output: None,
             index_1: None,
             index_2: None,
             index_3: None,
+            index_4: None,
             values: Vec::new(),
+            span,
+        }),
+        ("cell", "intrinsic_parasitic") => {
+            no_args(args)?;
+            Frame::IntrinsicParasitic(IntrinsicParasitic {
+                when: None,
+                reference_pg_pin: None,
+                mode: None,
+                intrinsic_capacitance: Vec::new(),
+                intrinsic_resistance: Vec::new(),
+                total_capacitance: Vec::new(),
+                span,
+            })
+        }
+        ("intrinsic_parasitic", "intrinsic_capacitance") => {
+            Frame::IntrinsicCapacitance(IntrinsicCapacitance {
+                pg_pin: one_arg(args)?,
+                value: None,
+                reference_pg_pin: None,
+                lut_values: None,
+                span,
+            })
+        }
+        ("intrinsic_parasitic", "intrinsic_resistance") => {
+            Frame::IntrinsicResistance(IntrinsicResistance {
+                pg_pin: one_arg(args)?,
+                related_output: None,
+                value: None,
+                reference_pg_pin: None,
+                lut_values: None,
+                span,
+            })
+        }
+        ("intrinsic_parasitic", "total_capacitance") => Frame::TotalCapacitance(TotalCapacitance {
+            pg_pin: one_arg(args)?,
+            value: None,
+            span,
+        }),
+        ("intrinsic_capacitance" | "intrinsic_resistance", "lut_values") => {
+            Frame::LutValues(LutValues {
+                template: one_arg(args)?,
+                index_1: None,
+                values: Vec::new(),
+                span,
+            })
+        }
+        ("cell", "leakage_current") => {
+            no_args(args)?;
+            Frame::LeakageCurrent(LeakageCurrent {
+                when: None,
+                value: None,
+                mode: None,
+                pg_currents: Vec::new(),
+                gate_leakage: Vec::new(),
+                span,
+            })
+        }
+        ("leakage_current", "pg_current") => Frame::LeakagePgCurrent(LeakagePgCurrent {
+            pg_pin: one_arg(args)?,
+            value: None,
+            span,
+        }),
+        ("leakage_current", "gate_leakage") => Frame::GateLeakage(GateLeakage {
+            pin: one_arg(args)?,
+            input_low_value: None,
+            input_high_value: None,
+            zero_value: None,
+            one_value: None,
             span,
         }),
         (
@@ -1538,6 +2060,9 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             is_tap_cell: None,
             antenna_diode_type: None,
             dc_current: Vec::new(),
+            dynamic_current: Vec::new(),
+            intrinsic_parasitic: Vec::new(),
+            leakage_current: Vec::new(),
             span,
         }),
         ("cell", "test_cell") => Frame::TestCell(TestCell {
@@ -1602,6 +2127,8 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             compact_ccs_retain_fall: None,
             receiver_tables: ReceiverTables::default(),
             receiver_capacitance: Vec::new(),
+            ccsn_first_stage: Vec::new(),
+            ccsn_last_stage: Vec::new(),
             span,
         }),
         ("timing", _) => {
@@ -1709,6 +2236,7 @@ impl<'f> Reader<'f> {
                         output_current_templates: Vec::new(),
                         base_curves: Vec::new(),
                         compact_lut_templates: Vec::new(),
+                        dc_current_templates: Vec::new(),
                         span,
                     })),
                     Err(p) => {
@@ -1793,11 +2321,60 @@ impl<'f> Reader<'f> {
                     );
                 }
             }
-            Frame::Vector(v) => self.check_shape(
-                &[v.index_1.as_ref(), v.index_2.as_ref(), v.index_3.as_ref()],
+            Frame::Vector(_, v) => self.check_shape(
+                &[
+                    v.index_1.as_ref(),
+                    v.index_2.as_ref(),
+                    v.index_3.as_ref(),
+                    v.index_4.as_ref(),
+                ],
                 v.values.len(),
                 v.span,
             ),
+            Frame::LutValues(l) => {
+                self.check_shape(&[l.index_1.as_ref()], l.values.len(), l.span);
+            }
+            Frame::CompactCcsPower(c) => {
+                // The last index that is given in a row holds the names of the curve
+                // parameters; every row is one combination of the numbers before it.
+                let given: Vec<&IndexList> = [&c.index_1, &c.index_2, &c.index_3, &c.index_4]
+                    .into_iter()
+                    .map_while(Option::as_ref)
+                    .collect();
+                if let Some(pos) = given
+                    .iter()
+                    .position(|i| matches!(i, IndexList::Names(_)))
+                    .filter(|p| p + 1 != given.len())
+                {
+                    let at = c.span;
+                    self.error(
+                        LIB0007,
+                        format!(
+                            "`index_{}` names curve parameters but another index follows it",
+                            pos + 1
+                        ),
+                        at,
+                    );
+                }
+                if let Some((IndexList::Names(_), numeric)) = given.split_last()
+                    && numeric.len() >= 2
+                    && let Some(want) = numeric.iter().try_fold(1_usize, |acc, i| match i {
+                        IndexList::Numbers(n) => acc.checked_mul(n.len()),
+                        IndexList::Names(_) => None,
+                    })
+                    && c.values.len() != want
+                {
+                    let at = c.span;
+                    self.error(
+                        LIB0009,
+                        format!(
+                            "`values` has {} rows but the indices need {want}",
+                            c.values.len()
+                        ),
+                        at,
+                    );
+                }
+            }
             Frame::ReceiverTable(_, t) => self.check_shape(
                 &[t.index_1.as_ref(), t.index_2.as_ref()],
                 t.values.len(),
@@ -1869,7 +2446,105 @@ impl<'f> Reader<'f> {
             }
             (Frame::Library(l), Frame::BaseCurves(b)) => l.base_curves.push(b),
             (Frame::Library(l), Frame::CompactLutTemplate(t)) => l.compact_lut_templates.push(t),
-            (Frame::OutputCurrent(_, o), Frame::Vector(v)) => o.vectors.push(v),
+            (Frame::OutputCurrent(_, o), Frame::Vector(_, v)) => o.vectors.push(v),
+            (Frame::Library(l), Frame::DcCurrentTemplate(t)) => l.dc_current_templates.push(t),
+            (Frame::VectorGroup(_, g), Frame::Vector(_, v)) => g.vectors.push(v),
+            (Frame::PgCurrent(p), Frame::Vector(_, v)) => p.vectors.push(v),
+            (Frame::PgCurrent(p), Frame::CompactCcsPower(c)) => p.compact_ccs_power.push(c),
+            (Frame::SwitchingGroup(g), Frame::PgCurrent(p)) => g.pg_currents.push(p),
+            (Frame::DynamicCurrent(d), Frame::SwitchingGroup(g)) => d.switching_groups.push(g),
+            (Frame::Cell(c), Frame::DynamicCurrent(d)) => c.dynamic_current.push(d),
+            (Frame::Cell(c), Frame::IntrinsicParasitic(p)) => c.intrinsic_parasitic.push(p),
+            (Frame::IntrinsicParasitic(p), Frame::IntrinsicCapacitance(c)) => {
+                p.intrinsic_capacitance.push(c);
+            }
+            (Frame::IntrinsicParasitic(p), Frame::IntrinsicResistance(r)) => {
+                p.intrinsic_resistance.push(r);
+            }
+            (Frame::IntrinsicParasitic(p), Frame::TotalCapacitance(t)) => {
+                p.total_capacitance.push(t);
+            }
+            (Frame::IntrinsicCapacitance(c), Frame::LutValues(l)) => {
+                if c.lut_values.is_some() {
+                    let at = l.span;
+                    self.error(
+                        LIB0007,
+                        "an `intrinsic_capacitance` group can have only one `lut_values` group"
+                            .to_owned(),
+                        at,
+                    );
+                } else {
+                    c.lut_values = Some(l);
+                }
+            }
+            (Frame::IntrinsicResistance(r), Frame::LutValues(l)) => {
+                if r.lut_values.is_some() {
+                    let at = l.span;
+                    self.error(
+                        LIB0007,
+                        "an `intrinsic_resistance` group can have only one `lut_values` group"
+                            .to_owned(),
+                        at,
+                    );
+                } else {
+                    r.lut_values = Some(l);
+                }
+            }
+            (Frame::Cell(c), Frame::LeakageCurrent(l)) => c.leakage_current.push(l),
+            (Frame::LeakageCurrent(l), Frame::LeakagePgCurrent(p)) => l.pg_currents.push(p),
+            (Frame::LeakageCurrent(l), Frame::GateLeakage(g)) => l.gate_leakage.push(g),
+            (Frame::Pin(p), Frame::Ccsn("ccsn_first_stage", s)) => p.ccsn_first_stage.push(s),
+            (Frame::Pin(p), Frame::Ccsn(_, s)) => p.ccsn_last_stage.push(s),
+            (Frame::Bus(b), Frame::Ccsn(_, s)) => b.attrs.ccsn_last_stage.push(s),
+            (Frame::Timing(t), Frame::Ccsn("ccsn_first_stage", s)) => t.ccsn_first_stage.push(s),
+            (Frame::Timing(t), Frame::Ccsn(_, s)) => t.ccsn_last_stage.push(s),
+            (Frame::Ccsn(s, g), Frame::PowerTable(_, t)) => {
+                let s: &'static str = s;
+                if g.dc_current.is_some() {
+                    let at = t.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `{s}` group can have only one `dc_current` group"),
+                        at,
+                    );
+                } else {
+                    g.dc_current = Some(t);
+                }
+            }
+            (Frame::Ccsn(s, g), Frame::VectorGroup(name, v)) => {
+                let s: &'static str = s;
+                let slot = match name {
+                    "output_voltage_rise" => &mut g.output_voltage_rise,
+                    "output_voltage_fall" => &mut g.output_voltage_fall,
+                    "propagated_noise_low" => &mut g.propagated_noise_low,
+                    _ => &mut g.propagated_noise_high,
+                };
+                if slot.is_some() {
+                    let at = v.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `{s}` group can have only one `{name}` group"),
+                        at,
+                    );
+                } else {
+                    *slot = Some(v);
+                }
+            }
+            (parent, child @ (Frame::Vector(..) | Frame::CompactCcsPower(_))) => {
+                // A `pg_current` group of a `leakage_current` group shares its context with the
+                // one of a `switching_group`.
+                let (what, at) = match &child {
+                    Frame::Vector(_, v) => ("vector", v.span),
+                    Frame::CompactCcsPower(c) => ("compact_ccs_power", c.span),
+                    _ => return,
+                };
+                let owner = parent.context();
+                self.error(
+                    LIB0007,
+                    format!("`{what}` is not a group of this `{owner}` group"),
+                    at,
+                );
+            }
             (Frame::Timing(t), Frame::OutputCurrent(rise, o)) => {
                 let (slot, name) = if rise {
                     (&mut t.output_current_rise, "output_current_rise")
@@ -2442,7 +3117,7 @@ library (tiny) {
 
     #[test]
     fn ignored_group_is_skipped_and_statetable_recorded() {
-        let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } leakage_current () { value : 1; } } }";
+        let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } pg_setting_definition (x) { } } }";
         let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(lib.cells[0].has_statetable);
         assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
@@ -2789,8 +3464,7 @@ library (tiny) {
             timing () { steady_state_resistance_high : 1.0; tied_off : true; \
             steady_state_current_low (t) { values (\"1\"); } \
             noise_immunity_high (t) { values (\"1\"); } \
-            propagated_noise_peak_time_ratio_low (t) { orders (\"1\"); } \
-            ccsn_first_stage () { is_needed : true; } } } } }";
+            propagated_noise_peak_time_ratio_low (t) { orders (\"1\"); } } } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
         assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
         assert!(d.iter().all(|d| d.severity() == Severity::Note), "{d:?}");
@@ -2806,11 +3480,10 @@ library (tiny) {
             "ignored `steady_state_current_low` in `timing` (1 time): noise model lost",
             "ignored `noise_immunity_high` in `timing` (1 time): noise model lost",
             "ignored `propagated_noise_peak_time_ratio_low` in `timing` (1 time): noise model lost",
-            "ignored `ccsn_first_stage` in `timing` (1 time): noise model lost",
         ] {
             assert!(msgs.contains(&want), "missing {want:?} in {msgs:#?}");
         }
-        assert_eq!(d.len(), 11, "{msgs:#?}");
+        assert_eq!(d.len(), 10, "{msgs:#?}");
     }
 
     #[test]

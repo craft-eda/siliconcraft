@@ -81,6 +81,8 @@ pub struct Library {
     pub base_curves: Vec<BaseCurves>,
     /// The `compact_lut_template` groups, in file order (Reference Manual R-2020.09, p41).
     pub compact_lut_templates: Vec<CompactLutTemplate>,
+    /// The `dc_current_template` groups, in file order (Reference Manual R-2020.09, p56).
+    pub dc_current_templates: Vec<DcCurrentTemplate>,
     /// The `library` group.
     pub span: Span,
 }
@@ -495,6 +497,12 @@ pub struct Cell {
     pub antenna_diode_type: Option<Spanned<String>>,
     /// The cell-level `dc_current` groups, in file order (User Guide Volume 1, R-2020.09, p475).
     pub dc_current: Vec<DcCurrent>,
+    /// The `dynamic_current` groups, in file order (Reference Manual R-2020.09, p147).
+    pub dynamic_current: Vec<DynamicCurrent>,
+    /// The `intrinsic_parasitic` groups, in file order (Reference Manual R-2020.09, p176).
+    pub intrinsic_parasitic: Vec<IntrinsicParasitic>,
+    /// The `leakage_current` groups, in file order (Reference Manual R-2020.09, p194).
+    pub leakage_current: Vec<LeakageCurrent>,
     /// The cell group.
     pub span: Span,
 }
@@ -852,6 +860,12 @@ pub struct Pin {
     /// The pin-level `receiver_capacitance` groups, in file order (Reference Manual R-2020.09,
     /// p316).
     pub receiver_capacitance: Vec<ReceiverCapacitance>,
+    /// The `ccsn_first_stage` groups of an input or inout pin, in file order (Reference Manual
+    /// R-2020.09, p283).
+    pub ccsn_first_stage: Vec<CcsnStage>,
+    /// The `ccsn_last_stage` groups of an output or inout pin (or of a bus), in file order
+    /// (Reference Manual R-2020.09, p290).
+    pub ccsn_last_stage: Vec<CcsnStage>,
     /// The pin group.
     pub span: Span,
 }
@@ -904,6 +918,12 @@ pub struct Timing {
     /// The `receiver_capacitance` groups of the timing group, in file order (User Guide
     /// Volume 1, R-2020.09, p538).
     pub receiver_capacitance: Vec<ReceiverCapacitance>,
+    /// The `ccsn_first_stage` groups of the timing group, in file order (User Guide Volume 1,
+    /// R-2020.09, p642).
+    pub ccsn_first_stage: Vec<CcsnStage>,
+    /// The `ccsn_last_stage` groups of the timing group, in file order (User Guide Volume 1,
+    /// R-2020.09, p652).
+    pub ccsn_last_stage: Vec<CcsnStage>,
     /// The timing group.
     pub span: Span,
 }
@@ -920,13 +940,15 @@ pub struct OutputCurrent {
     pub span: Span,
 }
 
-/// A `vector` group of an `output_current_rise` or `output_current_fall` group (Reference
-/// Manual R-2020.09, p364; User Guide Volume 1, R-2020.09, p534): the current for one input
-/// slew and one output load. `index_1` and `index_2` hold one number each, `index_3` the
-/// times, `values` the currents, in the units of the file.
+/// A `vector` group of a CCS group (Reference Manual R-2020.09, p155, p284 and p364; User Guide
+/// Volume 1, R-2020.09, p534): `output_current_rise` and `output_current_fall` (the current for
+/// one input slew and one output load), `output_voltage_rise` and `output_voltage_fall`,
+/// `propagated_noise_low` and `propagated_noise_high` (the voltage of a noise stage) and
+/// `pg_current` (the current of a supply pin). Each index holds one number, except the one for
+/// the time, which holds the times; the units are those of the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurrentVector {
-    /// The group argument: the name of an `output_current_template`.
+    /// The group argument: the name of the template.
     pub template: Option<String>,
     /// `reference_time`: the time the input crosses its delay threshold.
     pub reference_time: Option<Spanned<Num>>,
@@ -936,6 +958,11 @@ pub struct CurrentVector {
     pub index_2: Option<Vec<Num>>,
     /// `index_3`.
     pub index_3: Option<Vec<Num>>,
+    /// `index_4`, given by the vectors of `propagated_noise_*` and `pg_current`.
+    pub index_4: Option<Vec<Num>>,
+    /// `index_output`: the output pin whose load is swept, in a sparse table of `pg_current`
+    /// (Reference Manual R-2020.09, p156).
+    pub index_output: Option<Spanned<String>>,
     /// `values`.
     pub values: Vec<Num>,
     /// The group.
@@ -1045,5 +1072,287 @@ pub struct Table {
     /// `values`, row-major.
     pub values: Vec<Num>,
     /// The table group.
+    pub span: Span,
+}
+
+/// A `dc_current_template` group (Reference Manual R-2020.09, p56): the axes of the DC current
+/// table of a noise stage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DcCurrentTemplate {
+    /// The template name.
+    pub name: String,
+    /// `variable_1` to `variable_3`, in order.
+    pub variables: Vec<String>,
+    /// `index_1` to `index_3`, in order.
+    pub index: Vec<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `ccsn_first_stage` or `ccsn_last_stage` group (Reference Manual R-2020.09, p283 to p290;
+/// User Guide Volume 1, R-2020.09, p641): the CCS noise model of one stage of a
+/// channel-connected block. A value the group does not give is `None`; the references give
+/// defaults for `is_needed` and `is_pass_gate` that the reader does not apply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CcsnStage {
+    /// `is_needed`.
+    pub is_needed: Option<bool>,
+    /// `is_inverting`.
+    pub is_inverting: Option<bool>,
+    /// `is_pass_gate` (User Guide Volume 1, R-2020.09, p656).
+    pub is_pass_gate: Option<bool>,
+    /// `stage_type`: `pull_up`, `pull_down` or `both`.
+    pub stage_type: Option<Spanned<String>>,
+    /// `miller_cap_rise`, in the capacitance unit of the file.
+    pub miller_cap_rise: Option<Num>,
+    /// `miller_cap_fall`.
+    pub miller_cap_fall: Option<Num>,
+    /// `related_ccb_node`: the circuit node of the characterization.
+    pub related_ccb_node: Option<Spanned<String>>,
+    /// `when`: the condition the data holds for.
+    pub when: Option<Spanned<String>>,
+    /// `mode (mode_name, mode_value)`.
+    pub mode: Option<(Spanned<String>, Spanned<String>)>,
+    /// `input_signal_level`, in a last stage.
+    pub input_signal_level: Option<Spanned<String>>,
+    /// `output_signal_level`, in a first stage.
+    pub output_signal_level: Option<Spanned<String>>,
+    /// `dc_current`: the table of the current over the input and the output voltage; its
+    /// template name is the group argument.
+    pub dc_current: Option<Table>,
+    /// `output_voltage_rise`.
+    pub output_voltage_rise: Option<VectorGroup>,
+    /// `output_voltage_fall`.
+    pub output_voltage_fall: Option<VectorGroup>,
+    /// `propagated_noise_low`.
+    pub propagated_noise_low: Option<VectorGroup>,
+    /// `propagated_noise_high`.
+    pub propagated_noise_high: Option<VectorGroup>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A group that holds `vector` groups only: `output_voltage_rise`, `output_voltage_fall`,
+/// `propagated_noise_low` or `propagated_noise_high` (Reference Manual R-2020.09, p289).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorGroup {
+    /// The `vector` groups, in file order.
+    pub vectors: Vec<CurrentVector>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `dynamic_current` group (Reference Manual R-2020.09, p147 to p157; CCS power guide): the
+/// supply current waveforms of the cell while the inputs given by `related_inputs` switch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynamicCurrent {
+    /// `when`: the state of the cell the data holds for.
+    pub when: Option<Spanned<String>>,
+    /// `related_inputs`: the input pins, as written.
+    pub related_inputs: Option<Spanned<String>>,
+    /// `related_outputs`: the output pins, as written. Without it the group describes an event
+    /// that does not reach an output.
+    pub related_outputs: Option<Spanned<String>>,
+    /// `typical_capacitances`: the fixed load of each pin of `related_outputs`, in the
+    /// capacitance unit of the file.
+    pub typical_capacitances: Option<Vec<Num>>,
+    /// The `switching_group` groups, in file order.
+    pub switching_groups: Vec<SwitchingGroup>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `switching_group` group of a `dynamic_current` group (Reference Manual R-2020.09, p150).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitchingGroup {
+    /// `input_switching_condition`: `rise` or `fall`.
+    pub input_switching_condition: Option<Spanned<String>>,
+    /// `output_switching_condition`: `rise` or `fall` for each output of `related_outputs`.
+    pub output_switching_condition: Vec<Spanned<String>>,
+    /// `min_input_switching_count`.
+    pub min_input_switching_count: Option<u32>,
+    /// `max_input_switching_count`.
+    pub max_input_switching_count: Option<u32>,
+    /// The `pg_current` groups, in file order.
+    pub pg_currents: Vec<PgCurrent>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `pg_current` group of a `switching_group` (Reference Manual R-2020.09, p153): the current
+/// waveforms of one supply pin, in the current unit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PgCurrent {
+    /// The group argument: the supply pin.
+    pub pg_pin: String,
+    /// The `vector` groups, in file order.
+    pub vectors: Vec<CurrentVector>,
+    /// The `compact_ccs_power` groups, in file order.
+    pub compact_ccs_power: Vec<CompactCcsPower>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An index of a `compact_ccs_power` group: numbers, or the names of the curve parameters
+/// (Reference Manual R-2020.09, p154).
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexList {
+    /// Numbers.
+    Numbers(Vec<Num>),
+    /// Names, such as `init_time, init_current`.
+    Names(Vec<String>),
+}
+
+/// A `compact_ccs_power` group (Reference Manual R-2020.09, p153 to p155). `values` holds one
+/// row for each argument; the rows may differ in length. The index of the curve parameters is
+/// the one that holds names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactCcsPower {
+    /// The group argument: the name of a `pg_current_template`.
+    pub template: String,
+    /// `base_curves_group`.
+    pub base_curves_group: Option<Spanned<String>>,
+    /// `index_output`.
+    pub index_output: Option<Spanned<String>>,
+    /// `index_1`.
+    pub index_1: Option<IndexList>,
+    /// `index_2`.
+    pub index_2: Option<IndexList>,
+    /// `index_3`.
+    pub index_3: Option<IndexList>,
+    /// `index_4`.
+    pub index_4: Option<IndexList>,
+    /// `values`, one row for each argument.
+    pub values: Vec<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An `intrinsic_parasitic` group (Reference Manual R-2020.09, p176 to p182; CCS power guide
+/// p13): the state-dependent intrinsic capacitance and resistance of a cell. A group without
+/// `when` is the default state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntrinsicParasitic {
+    /// `when`.
+    pub when: Option<Spanned<String>>,
+    /// `reference_pg_pin`.
+    pub reference_pg_pin: Option<Spanned<String>>,
+    /// `mode (mode_name, mode_value)`.
+    pub mode: Option<(Spanned<String>, Spanned<String>)>,
+    /// The `intrinsic_capacitance` groups, in file order.
+    pub intrinsic_capacitance: Vec<IntrinsicCapacitance>,
+    /// The `intrinsic_resistance` groups, in file order.
+    pub intrinsic_resistance: Vec<IntrinsicResistance>,
+    /// The `total_capacitance` groups, in file order.
+    pub total_capacitance: Vec<TotalCapacitance>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An `intrinsic_capacitance` group (Reference Manual R-2020.09, p178).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntrinsicCapacitance {
+    /// The group argument: the supply pin.
+    pub pg_pin: String,
+    /// `value`.
+    pub value: Option<Num>,
+    /// `reference_pg_pin`.
+    pub reference_pg_pin: Option<Spanned<String>>,
+    /// `lut_values`: the value over the supply voltage.
+    pub lut_values: Option<LutValues>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An `intrinsic_resistance` group (Reference Manual R-2020.09, p180).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntrinsicResistance {
+    /// The group argument: the supply pin.
+    pub pg_pin: String,
+    /// `related_output`: the output pin.
+    pub related_output: Option<Spanned<String>>,
+    /// `value`.
+    pub value: Option<Num>,
+    /// `reference_pg_pin`.
+    pub reference_pg_pin: Option<Spanned<String>>,
+    /// `lut_values`: the value over the supply voltage.
+    pub lut_values: Option<LutValues>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `total_capacitance` group (Reference Manual R-2020.09, p182): the capacitance of a macro
+/// cell on one supply net.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TotalCapacitance {
+    /// The group argument: the supply pin.
+    pub pg_pin: String,
+    /// `value`.
+    pub value: Option<Num>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `lut_values` group (Reference Manual R-2020.09, p179; CCS power guide p13): values over the
+/// supply voltages of `index_1`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LutValues {
+    /// The group argument: the template name.
+    pub template: String,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `values`.
+    pub values: Vec<Num>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `leakage_current` group (Reference Manual R-2020.09, p194; CCS power guide p10): the
+/// steady state current of a cell in one state, in the current unit of the file. A group
+/// without `when` is the default state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeakageCurrent {
+    /// `when`.
+    pub when: Option<Spanned<String>>,
+    /// `value`: the current of a cell with one supply pin.
+    pub value: Option<Num>,
+    /// `mode (mode_name, mode_value)`.
+    pub mode: Option<(Spanned<String>, Spanned<String>)>,
+    /// The `pg_current` groups, in file order.
+    pub pg_currents: Vec<LeakagePgCurrent>,
+    /// The `gate_leakage` groups, in file order.
+    pub gate_leakage: Vec<GateLeakage>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `pg_current` group of a `leakage_current` group (Reference Manual R-2020.09, p196).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeakagePgCurrent {
+    /// The group argument: the supply pin.
+    pub pg_pin: String,
+    /// `value`.
+    pub value: Option<Num>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `gate_leakage` group (Reference Manual R-2020.09, p197; CCS power guide p10): the current
+/// into one input pin, in the current unit of the file. `input_low_value` and `input_high_value`
+/// are the attributes of the Reference Manual; `zero_value` and `one_value` are those of the CCS
+/// power guide, for an input pulled low and for an input driven high.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GateLeakage {
+    /// The group argument: the input pin.
+    pub pin: String,
+    /// `input_low_value`.
+    pub input_low_value: Option<Num>,
+    /// `input_high_value`.
+    pub input_high_value: Option<Num>,
+    /// `zero_value`.
+    pub zero_value: Option<Num>,
+    /// `one_value`.
+    pub one_value: Option<Num>,
+    /// The group.
     pub span: Span,
 }

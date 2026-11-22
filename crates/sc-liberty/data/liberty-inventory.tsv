@@ -1392,6 +1392,8 @@ propagated_noise_high	ccsn_last_stage	2020.09	UG1 p642, CCS Signal Integrity Mod
 when	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
 output_signal_level	ccsn_first_stage	2020.09	UG1 p642, CCS Signal Integrity Modeling Overview	
 input_signal_level	ccsn_last_stage	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
+is_pass_gate	ccsn_last_stage	2020.09	UG1 p656, Syntax for Unbuffered Output Latches	
+event	dynamic_current	2020.09	RM p147, dynamic_current Group	
 mode	ccsn_last_stage	2020.09	UG1 p652, Conditional Data Modeling in CCS Noise Models	
 when	input_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
 when	output_ccb	2020.09	UG1 p662, Referenced CCS Noise Modeling	
