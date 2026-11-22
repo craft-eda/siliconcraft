@@ -1067,6 +1067,62 @@ fn read_input(st: &mut State, path: &Path) -> Option<Vec<u8>> {
     }
 }
 
+/// The resolver of `include_file` for the Liberty files of a job. The reader and the verdict name
+/// a file by its file name only; this maps a name back to the path on disk and lets
+/// `sc_liberty::FolderIncludes` open the file (a file name, in the folder of the including file,
+/// inside the folders of the job's Liberty files, regular files only).
+struct JobIncludes {
+    inner: sc_liberty::FolderIncludes,
+    /// The path on disk of each file name seen: the job's files, then the includes.
+    real: std::collections::HashMap<String, PathBuf>,
+    /// How many files of `inner.opened()` `take_opened` has given out.
+    given: usize,
+}
+
+impl JobIncludes {
+    fn new(files: &[PathBuf]) -> Self {
+        let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+        let mut real = std::collections::HashMap::new();
+        for p in files {
+            real.entry(file_name(p)).or_insert_with(|| p.clone());
+        }
+        JobIncludes {
+            inner: sc_liberty::FolderIncludes::new(&paths),
+            real,
+            given: 0,
+        }
+    }
+
+    /// The include files opened since the last call, in the order opened.
+    fn take_opened(&mut self) -> Vec<sc_liberty::OpenedFile> {
+        let all = self.inner.opened();
+        let new = all[self.given..].to_vec();
+        self.given = all.len();
+        new
+    }
+}
+
+impl sc_liberty::Includes for JobIncludes {
+    fn open(&mut self, from: &Path, name: &str) -> Result<(PathBuf, std::sync::Arc<str>), String> {
+        let from_real = self
+            .real
+            .get(from.to_string_lossy().as_ref())
+            .cloned()
+            .ok_or_else(|| "the including file is unknown".to_owned())?;
+        let (path, text) = self.inner.open(&from_real, name)?;
+        let short = file_name(&path);
+        match self.real.get(&short) {
+            Some(p) if *p != path => {
+                return Err(format!("another file is also named `{short}`"));
+            }
+            _ => {
+                self.real.insert(short.clone(), path);
+            }
+        }
+        Ok((PathBuf::from(short), text))
+    }
+}
+
 /// The Liberty library of the job (the files merged) and its cells, or `None` without a Liberty
 /// file.
 fn liberty(
@@ -1074,11 +1130,20 @@ fn liberty(
     st: &mut State,
 ) -> Result<Option<(CellLib, sc_liberty::Library)>, ()> {
     let mut merged: Option<sc_liberty::Library> = None;
+    let mut includes = JobIncludes::new(files);
     for path in files {
         let bytes = read_input(st, path).ok_or(())?;
         st.input_hashes
             .push((format!("liberty:{}", file_name(path)), hash(&bytes)));
-        match sc_liberty::read(&bytes, &file_name(path)) {
+        let read = sc_liberty::read_with(&bytes, &file_name(path), &mut includes);
+        // The files of `include_file` statements are inputs of the job too.
+        for f in includes.take_opened() {
+            st.input_hashes.push((
+                format!("liberty:{}", file_name(Path::new(&f.path))),
+                hash(&f.bytes),
+            ));
+        }
+        match read {
             Ok((lib, notes)) => {
                 st.diags.extend(notes);
                 match &mut merged {
@@ -3080,6 +3145,45 @@ fn bits(
 #[cfg(test)]
 mod tests {
     use super::{BadKind, OutputBitRef, cell_inputs_held, owned_together};
+
+    #[test]
+    fn liberty_files_with_includes_are_read_and_the_includes_are_inputs() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main.lib");
+        std::fs::write(
+            &main,
+            "library (t) { delay_model : table_lookup; include_file (cells.lib); }",
+        )
+        .unwrap();
+        let cells = "cell (a) { area : 1.0; pin (A) { direction : input; } pin (Y) { direction : output; function : \"!A\"; } }";
+        std::fs::write(d.path().join("cells.lib"), cells).unwrap();
+        let mut st = super::State::default();
+        let (_, lib) = super::liberty(&[main], &mut st).unwrap().unwrap();
+        assert_eq!(lib.cells.len(), 1);
+        assert_eq!(lib.cells[0].name, "a");
+        let names: Vec<_> = st.input_hashes.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["liberty:main.lib", "liberty:cells.lib"]);
+        assert_eq!(st.input_hashes[1].1, super::hash(cells.as_bytes()));
+        assert!(st.diags.is_empty(), "{:?}", st.diags);
+    }
+
+    #[test]
+    fn an_include_is_looked_up_in_the_folder_of_the_including_file_only() {
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let main = sub.join("main.lib");
+        std::fs::write(&main, "library (t) { include_file (up.lib); }").unwrap();
+        std::fs::write(d.path().join("up.lib"), "").unwrap();
+        let mut st = super::State::default();
+        assert!(super::liberty(&[main], &mut st).is_err());
+        let e = st
+            .diags
+            .iter()
+            .find(|d| d.code().as_str() == "LIB0019")
+            .unwrap();
+        assert!(e.message.contains("No such file"), "{}", e.message);
+    }
 
     #[test]
     fn unsupported_memory_limit_is_not_an_internal_defect() {

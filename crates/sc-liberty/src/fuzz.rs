@@ -690,14 +690,53 @@ library (ocv) {
   }
 }
 "#,
+    r"
+library (inc) {
+  delay_model : table_lookup;
+  include_file (cells.lib);
+  cell (a) {
+    include_file (area.lib);
+    pin (p) { direction : input; }
+  }
+}
+",
 ];
 
-/// Asserts that every location of every diagnostic is a span inside `0..=len`.
+/// The text of the file `cells.lib` of the seeds.
+const INCLUDED_CELLS: &str = "cell (inc) { area : 1.0; }";
+/// The text of the file `area.lib` of the seeds.
+const INCLUDED_AREA: &str = "area : 1.0;";
+
+/// A resolver with the two files the seeds include and no others.
+struct SeedIncludes;
+
+impl crate::Includes for SeedIncludes {
+    fn open(
+        &mut self,
+        _from: &std::path::Path,
+        name: &str,
+    ) -> Result<(std::path::PathBuf, std::sync::Arc<str>), String> {
+        let text = match name {
+            "cells.lib" => INCLUDED_CELLS,
+            "area.lib" => INCLUDED_AREA,
+            _ => return Err(format!("`{name}` is not a file of the seeds")),
+        };
+        Ok((name.into(), text.into()))
+    }
+}
+
+/// Asserts that every location of every diagnostic is a span inside `0..=len` of its file
+/// (`data` has `fuzz.lib`; the two included files have their own lengths).
 fn check(diags: &[Diagnostic], len: usize) {
     for d in diags {
         for loc in &d.locations {
-            let Location::Span { start, end, .. } = loc else {
+            let Location::Span { file, start, end } = loc else {
                 panic!("diagnostic {} has a non-span location", d.code().as_str());
+            };
+            let len = match file.as_str() {
+                "cells.lib" => INCLUDED_CELLS.len(),
+                "area.lib" => INCLUDED_AREA.len(),
+                _ => len,
             };
             assert!(
                 start <= end && *end as usize <= len,
@@ -714,7 +753,7 @@ fn check(diags: &[Diagnostic], len: usize) {
 ///
 /// Only when a diagnostic span is out of bounds.
 pub fn liberty(data: &[u8]) {
-    match crate::read(data, "fuzz.lib") {
+    match crate::read_with(data, "fuzz.lib", &mut SeedIncludes) {
         Ok((_, diags)) | Err(diags) => check(&diags, data.len()),
     }
 }
@@ -793,7 +832,7 @@ mod tests {
     #[test]
     fn seeds_parse_clean() {
         for s in SEEDS_LIBERTY {
-            let (_, diags) = crate::read(s.as_bytes(), "s.lib").unwrap();
+            let (_, diags) = crate::read_with(s.as_bytes(), "s.lib", &mut SeedIncludes).unwrap();
             assert!(
                 diags.iter().all(|d| d.code() != crate::codes::LIB0006),
                 "{diags:?}"

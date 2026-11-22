@@ -38,8 +38,20 @@ pub const LIB0016: Code = Code::error("LIB0016");
 pub const LIB0017: Code = Code::error("LIB0017");
 /// A Liberty group that lacks an attribute or a group the reference requires (error).
 pub const LIB0018: Code = Code::error("LIB0018");
+/// An `include_file` whose file cannot be opened (error).
+pub const LIB0019: Code = Code::error("LIB0019");
+/// An `include_file` that includes a file it is already inside (error).
+pub const LIB0020: Code = Code::error("LIB0020");
+/// An `include_file` in a read that has no resolver (error).
+pub const LIB0022: Code = Code::error("LIB0022");
+/// A read that opens more files through `include_file` than the cap (error).
+pub const LIB0023: Code = Code::error("LIB0023");
 /// An `ocv_table_template` whose `variable_2` equals its `variable_1` (error).
 pub const LIB0024: Code = Code::error("LIB0024");
+/// A read whose included text is over the cap in bytes (error).
+pub const LIB0025: Code = Code::error("LIB0025");
+/// An `include_file` inside an included file (error).
+pub const LIB0026: Code = Code::error("LIB0026");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -187,6 +199,39 @@ pub const CODES: &[CodeInfo] = &[
                       the group and the missing part. Severity: error.",
     },
     CodeInfo {
+        code: LIB0019,
+        summary: "Liberty include file cannot be opened",
+        explanation: "An `include_file` statement names a file the resolver of the caller \
+                      cannot open: it does not exist, cannot be read, is not text, or its \
+                      name is refused (the reference gives only a file name, no path, \
+                      Liberty User Guide Volume 1, R-2020.09, p31). The message names the \
+                      file, the including file and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0020,
+        summary: "Liberty include cycle",
+        explanation: "An `include_file` statement names a file that is already being read \
+                      because it is the main file: the main file includes itself. The \
+                      message names the chain of files. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0022,
+        summary: "Liberty include without a resolver",
+        explanation: "The file has an `include_file` statement and the read was started \
+                      without a resolver (`read`, not `read_with`), so the reader cannot \
+                      get the file; it opens no file by itself. The message names the file \
+                      of the statement. Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0023,
+        summary: "Liberty read opens too many include files",
+        explanation: "The `include_file` statements of one read open more files than the cap \
+                      (`MAX_INCLUDES`, 4096 files, counting a file once for each statement \
+                      that includes it). The cap stops a few files that include each other \
+                      many times from growing without bound. The message names the file of \
+                      the statement that is refused. Severity: error.",
+    },
+    CodeInfo {
         code: LIB0024,
         summary: "Liberty OCV table template with one variable twice",
         explanation: "An `ocv_table_template` group gives the same word (`path_depth` or \
@@ -195,6 +240,28 @@ pub const CODES: &[CodeInfo] = &[
                       then vary the same quantity, so the reader rejects the template and \
                       does not drop an axis. The message names the template and the word. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: LIB0025,
+        summary: "Liberty read takes too many bytes of included text",
+        explanation: "The `include_file` statements of one read take more bytes of included \
+                      text than the cap (`MAX_INCLUDE_BYTES`, 256 MiB, counting a file once \
+                      for each statement that includes it), or the main file and the \
+                      included text together do not fit in the `u32` offsets of the model. \
+                      The cap stops a large file that is included again and again from \
+                      growing the read without bound. The message names the file of the \
+                      statement that is refused, the included file and its size. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LIB0026,
+        summary: "Liberty include inside an included file",
+        explanation: "An included file has an `include_file` statement. The reference does \
+                      not allow it: the files you include cannot also contain `include_file` \
+                      statements (Liberty User Guide Volume 1, R-2020.09, p31). The reader \
+                      opens no file for it. The message names the file of the statement, the \
+                      file it names and the file that includes the first one. Severity: \
+                      error.",
     },
 ];
 
@@ -213,6 +280,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 19);
+        assert_eq!(CODES.len(), 25);
     }
 }

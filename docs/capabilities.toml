@@ -140,8 +140,9 @@ guide = "preparing/kits-and-libraries#reading-liberty"
 name = "Liberty 3D tables, CCS and ECSM, OCV tables, include_file"
 need = "Current-source models and variation tables"
 reference = "OpenSTA (CCS, OCV tables)"
-status = "planned"
+status = "in-progress"
 issues = [36]
+note = "The Liberty reader reads the CCS, OCV and include_file constructs into its parse model; ECSM groups are not read, and no timer or library build uses the CCS or OCV data yet"
 
 [[capability]]
 guide = "preparing/macros-and-black-boxes#sram-abstract-views"

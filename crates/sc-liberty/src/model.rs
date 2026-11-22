@@ -96,8 +96,60 @@ pub struct Library {
     /// `ocv_arc_depth` of the library; 1.0 when no group gives one (User Guide Volume 1,
     /// R-2020.09, p699).
     pub ocv_arc_depth: Option<Num>,
+    /// The files read through `include_file`, in the order they were opened. A span of the
+    /// model is an offset into one text made of the main file and then the included files in
+    /// the order they were opened: `Library::locate` gives the file and the span in it.
+    pub includes: Vec<Include>,
     /// The `library` group.
     pub span: Span,
+}
+
+/// A file read through an `include_file` statement (User Guide Volume 1, R-2020.09, p31).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Include {
+    /// The name as written in the statement.
+    pub name: String,
+    /// The path the resolver opened: the file name in the locations of its diagnostics.
+    pub path: String,
+    /// The file the statement stands in (the path the including read was given, or the path
+    /// of the include that holds it).
+    pub from: String,
+    /// The `include_file` statement in `from`, in the offsets of the model (see
+    /// [`Library::locate`]).
+    pub span: Span,
+    /// The offset of the first byte of this file in the offsets of the model: the length of
+    /// the main file plus the lengths of the includes opened before it.
+    pub base: u32,
+    /// The length of the file in bytes.
+    pub len: u32,
+}
+
+/// Where a span of a read with includes lies: the include whose file holds it and the span in
+/// that file, or `None` for the main file (the span is already in its offsets). Spans of the
+/// main file are below the base of every include, so the main file needs no entry.
+#[must_use]
+pub fn locate(includes: &[Include], span: Span) -> Option<(&Include, Span)> {
+    let i = includes.partition_point(|i| i.base <= span.start);
+    let inc = includes.get(i.checked_sub(1)?)?;
+    Some((
+        inc,
+        Span {
+            start: span.start - inc.base,
+            end: span.end.saturating_sub(inc.base),
+        },
+    ))
+}
+
+impl Library {
+    /// The file and the span in it for a span of the model: `main` and `span` itself for a
+    /// span of the main file, else the path of the include and the span in it.
+    #[must_use]
+    pub fn locate<'a>(&'a self, main: &'a str, span: Span) -> (&'a str, Span) {
+        match locate(&self.includes, span) {
+            Some((inc, local)) => (inc.path.as_str(), local),
+            None => (main, span),
+        }
+    }
 }
 
 /// An `operating_conditions` group (Reference Manual R-2020.09, p72 to p73). A value the group

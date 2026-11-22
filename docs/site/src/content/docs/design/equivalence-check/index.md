@@ -78,7 +78,7 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
 - `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `guard`, `job`, `rng`, `try_map`.
 - `sc-format`: `Span`, `Spanned`, `span`.
-- `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `Library`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`.
+- `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `FolderIncludes`, `Includes`, `Library`, `OpenedFile`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`, `read_with`.
 - `sc-verilog`: `Assign`, `Bit`, `Conns`, `Decl`, `DeclKind`, `Expr`, `Instance`, `Module`, `Netlist`, `Sel`, `model`, `read`.
 - `sc-io`: no path at all.
 

@@ -160,7 +160,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "sigma_type");
     Error("ocv_sigma_fall_constraint", "the reference says not to give `sigma_type` in a constraint table (User Guide Volume 1, p704)";
         "sigma_type");
-    Error("library", "include files are not supported"; "include_file");
+    Supported("library", "the file comes from the resolver of `read_with`; `read` has none (LIB0022)"; "include_file");
     Error("library", "model groups hold cell data, which would be lost; write a cell group";
         "model");
     Error("table", "three-dimensional tables are not supported"; "index_3");
@@ -518,7 +518,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("operating_conditions", "operating point data lost"; "power_rail");
     Error("library", "scaled_cell groups hold derated cell timing, which would be lost; write a cell group";
         "scaled_cell");
-    Error("cell", "include files are not supported"; "include_file");
+    Supported("cell", "the file comes from the resolver of `read_with`; `read` has none (LIB0022)"; "include_file");
     Ignored("wire_load", "interconnect delay data lost"; "interconnect_delay");
     Ignored("interconnect_delay", "data of a dropped group lost"; "values");
     Ignored("cell", "cell attribute lost"; "vhdl_name", "short");
@@ -786,7 +786,6 @@ mod tests {
             ("pin", "output_signal_swing"),
             ("pin", "pin_capacitance"),
             ("library", "scaled_cell"),
-            ("cell", "include_file"),
             ("timing", "intrinsic_rise"),
             ("timing", "related_bus_pins"),
             ("table", "orders"),

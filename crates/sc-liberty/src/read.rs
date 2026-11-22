@@ -4,21 +4,23 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
-    LIB0014, LIB0015, LIB0016, LIB0017, LIB0018, LIB0024,
+    LIB0014, LIB0015, LIB0016, LIB0017, LIB0018, LIB0019, LIB0020, LIB0022, LIB0023, LIB0024,
+    LIB0025, LIB0026,
 };
 use crate::constructs;
+use crate::include::Includes;
 use crate::model::{
     BaseCurves, Bus, BusKind, BusType, CcsnStage, Cell, CellAreaDef, CompactCcs, CompactCcsPower,
     CompactLutTemplate, CurrentVector, CurveY, DcCurrent, DcCurrentTemplate, DynamicCurrent,
-    GateLeakage, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance, IntrinsicParasitic,
-    IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent, Library, LutValues,
-    OcvArc, OcvDerate, OcvDerateFactors, OcvDerateType, OcvPath, OcvRf, OcvStat, OcvTable,
-    OcvTableTemplate, OcvVariable, OperatingConditions, OutputCurrent, OutputCurrentTemplate,
-    OutputVoltage, PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail,
-    PowerSupply, ReceiverCapacitance, ReceiverTable, ReceiverTables, RetentionCondition, Seq,
-    SeqKind, SigmaType, SignalType, SwitchingGroup, Table, TableKind, Template, TestCell, TestPin,
-    Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap, VoltageStateRange,
-    VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
+    GateLeakage, Include, IndexList, InputVoltage, InternalPower, IntrinsicCapacitance,
+    IntrinsicParasitic, IntrinsicResistance, LeakageCurrent, LeakageGroup, LeakagePgCurrent,
+    Library, LutValues, OcvArc, OcvDerate, OcvDerateFactors, OcvDerateType, OcvPath, OcvRf,
+    OcvStat, OcvTable, OcvTableTemplate, OcvVariable, OperatingConditions, OutputCurrent,
+    OutputCurrentTemplate, OutputVoltage, PadSlots, PgCurrent, PgCurrentTemplate, PgPin, Pin,
+    PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance, ReceiverTable, ReceiverTables,
+    RetentionCondition, Seq, SeqKind, SigmaType, SignalType, SwitchingGroup, Table, TableKind,
+    Template, TestCell, TestPin, Thresholds, Timing, TotalCapacitance, VectorGroup, VoltageMap,
+    VoltageStateRange, VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection, locate,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
 use sc_format::coverage::{Support, Tally};
@@ -27,6 +29,15 @@ use sc_text::num::Num;
 
 /// The index product when it overflows `usize`; it never equals a value count.
 const NO_PRODUCT: usize = usize::MAX;
+
+/// The most files one read opens through `include_file` (`LIB0023`).
+const MAX_INCLUDES: usize = 4096;
+
+/// The most bytes of included text one read takes, counting a file once for each statement
+/// that includes it (`LIB0025`). It bounds the time and the memory of a few large files that
+/// are included again and again. The offsets of the model are `u32`: the main file and the
+/// included text together must also fit in them, or the read is `LIB0025` too.
+const MAX_INCLUDE_BYTES: u64 = 256 << 20;
 
 /// A `leakage_power` group under construction: the `value` is required, so it is checked when
 /// the group ends.
@@ -2522,10 +2533,28 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
     })
 }
 
-struct Reader<'f> {
-    file: &'f str,
+struct Reader {
+    /// The file being scanned: the main file, or the include being read.
+    file: String,
     diags: Vec<Diagnostic>,
+    /// The folded notes of the file being scanned; each file has its own, so a note names the
+    /// file of its first statement.
     tally: Tally,
+    /// The tallies of the included files that are read, one per path (a file included twice
+    /// has one tally), in the order the files were first opened. A span in a tally is in the
+    /// offsets of its own file.
+    done: Vec<(String, Tally)>,
+    /// The path the read was given, the file of every span below the base of the first include.
+    main: String,
+    /// The offset the next included file starts at: the length of the main file and of the
+    /// included files opened so far (see [`Include::base`]).
+    next_base: u64,
+    /// The length of the main file.
+    main_len: u64,
+    /// The included files opened, in order.
+    includes: Vec<Include>,
+    /// An `include_file` statement the loop has not served yet: the name and the statement.
+    pending: Option<(String, Span)>,
     stack: Vec<Frame>,
     /// Groups left open inside a skipped group.
     skip: usize,
@@ -2534,12 +2563,18 @@ struct Reader<'f> {
     halt: bool,
 }
 
-impl<'f> Reader<'f> {
-    fn new(file: &'f str) -> Self {
+impl Reader {
+    fn new(file: &str) -> Self {
         Reader {
-            file,
+            file: file.to_owned(),
             diags: Vec::new(),
             tally: Tally::new(),
+            done: Vec::new(),
+            main: file.to_owned(),
+            next_base: 0,
+            main_len: 0,
+            includes: Vec::new(),
+            pending: None,
             stack: Vec::new(),
             skip: 0,
             lib: None,
@@ -2547,9 +2582,22 @@ impl<'f> Reader<'f> {
         }
     }
 
+    /// The location of a span of the model: the file it lies in and the span in that file.
+    fn at(&self, span: Span) -> sc_api::diag::Location {
+        match locate(&self.includes, span) {
+            Some((inc, local)) => local.loc(&inc.path),
+            None => span.loc(&self.main),
+        }
+    }
+
+    /// A span of the model in the offsets of its own file, for a tally.
+    fn local(&self, span: Span) -> Span {
+        locate(&self.includes, span).map_or(span, |(_, local)| local)
+    }
+
     fn error(&mut self, code: Code, msg: String, span: Span) {
-        self.diags
-            .push(Diagnostic::new(code, msg).at(span.loc(self.file)));
+        let at = self.at(span);
+        self.diags.push(Diagnostic::new(code, msg).at(at));
     }
 
     fn problem(&mut self, name: &str, p: Problem, span: Span) {
@@ -2568,6 +2616,7 @@ impl<'f> Reader<'f> {
 
     fn start(&mut self, name: &[u8], args: &[Value<'_>], span: Span) {
         let name = String::from_utf8_lossy(name);
+        let at = self.local(span);
         let Some(parent) = self.stack.last() else {
             if self.lib.is_none() && name == "library" {
                 match one_arg(args) {
@@ -2613,6 +2662,7 @@ impl<'f> Reader<'f> {
                         default_ocv_derate_group: None,
                         default_ocv_derate_distance_group: None,
                         ocv_arc_depth: None,
+                        includes: Vec::new(),
                         span,
                     })),
                     Err(p) => {
@@ -2639,12 +2689,12 @@ impl<'f> Reader<'f> {
         let ctx = parent.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
             None => {
-                self.tally.unknown(LIB0006, ctx, &name, span);
+                self.tally.unknown(LIB0006, ctx, &name, at);
                 self.skip = 1;
             }
             Some(Support::Ignored | Support::Warned) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
-                self.tally.ignored(LIB0005, ctx, &name, span, note);
+                self.tally.ignored(LIB0005, ctx, &name, at, note);
                 if let (Some(Frame::Cell(c)), "statetable") = (self.stack.last_mut(), &*name) {
                     c.has_statetable = true;
                 }
@@ -2851,7 +2901,7 @@ impl<'f> Reader<'f> {
                              the Liberty Reference Manual R-2020.09 (p24)"
                                 .to_owned(),
                         )
-                        .at(l.span.loc(self.file)),
+                        .at(self.at(l.span)),
                     );
                 }
                 self.lib = Some(l);
@@ -3209,6 +3259,24 @@ impl<'f> Reader<'f> {
 
     fn statement(&mut self, name: &[u8], stmt: &Stmt<'_, '_>, span: Span) {
         let name = String::from_utf8_lossy(name);
+        let at = self.local(span);
+        // `include_file` is served by the loop that owns the scanner (`run`); anywhere but a
+        // `library` or `cell` group it is an unknown construct like any other.
+        if name == "include_file" && matches!(self.stack.last(), Some(Frame::Library(_) | Frame::Cell(_)))
+        {
+            match stmt {
+                Stmt::Complex(args) => match one_arg(args) {
+                    Ok(file) => self.pending = Some((file, span)),
+                    Err(p) => self.problem(&name, p, span),
+                },
+                Stmt::Simple(_) => self.problem(
+                    &name,
+                    Problem::bad("expected one file name in parentheses: `include_file (name);`"),
+                    span,
+                ),
+            }
+            return;
+        }
         // A cell attribute named by a `define_cell_area` of the library is a resource count.
         let define = match (self.stack.last(), self.stack.first()) {
             (Some(Frame::Cell(_)), Some(Frame::Library(l))) => l
@@ -3243,7 +3311,7 @@ impl<'f> Reader<'f> {
                     LIB0005,
                     "cell",
                     &name,
-                    span,
+                    at,
                     "cell area resource other than pad slots lost",
                 );
             }
@@ -3255,10 +3323,10 @@ impl<'f> Reader<'f> {
         };
         let ctx = top.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
-            None => self.tally.unknown(LIB0006, ctx, &name, span),
+            None => self.tally.unknown(LIB0006, ctx, &name, at),
             Some(Support::Ignored | Support::Warned) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
-                self.tally.ignored(LIB0005, ctx, &name, span, note);
+                self.tally.ignored(LIB0005, ctx, &name, at, note);
             }
             Some(Support::Error) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
@@ -3302,7 +3370,206 @@ impl<'f> Reader<'f> {
     }
 }
 
-/// Reads a Liberty file.
+/// Moves a span of a file that starts at `base` into the offsets of the model.
+fn shift_span(s: Span, base: u32) -> Span {
+    Span {
+        start: s.start + base,
+        end: s.end + base,
+    }
+}
+
+fn shift_values(vs: Vec<Value<'_>>, base: u32) -> Vec<Value<'_>> {
+    vs.into_iter().map(|v| shift_value(v, base)).collect()
+}
+
+fn shift_value(v: Value<'_>, base: u32) -> Value<'_> {
+    Value {
+        kind: v.kind,
+        span: shift_span(v.span, base),
+    }
+}
+
+/// Moves every span of an event into the offsets of the model. The sum cannot overflow: the
+/// reader checks `base` plus the length of the file before it reads the file (`LIB0025`).
+fn shift_event(e: Event<'_>, base: u32) -> Event<'_> {
+    if base == 0 {
+        return e;
+    }
+    match e {
+        Event::GroupStart { name, args, span } => Event::GroupStart {
+            name,
+            args: shift_values(args, base),
+            span: shift_span(span, base),
+        },
+        Event::GroupEnd { span } => Event::GroupEnd {
+            span: shift_span(span, base),
+        },
+        Event::Simple { name, value, span } => Event::Simple {
+            name,
+            value: shift_value(value, base),
+            span: shift_span(span, base),
+        },
+        Event::Complex { name, args, span } => Event::Complex {
+            name,
+            args: shift_values(args, base),
+            span: shift_span(span, base),
+        },
+    }
+}
+
+impl Reader {
+    /// Scans `src`, the text of `file`, and feeds the events to the reader. `chain` holds the
+    /// files being read, the main file first; `includes` is `None` for a read without a
+    /// resolver.
+    fn run(
+        &mut self,
+        src: &[u8],
+        file: &str,
+        base: u32,
+        mut includes: Option<&mut dyn Includes>,
+        chain: &mut Vec<String>,
+    ) {
+        let is_included = chain.len() > 1;
+        let outer_file = std::mem::replace(&mut self.file, file.to_owned());
+        // A file included again goes on with its tally, so its notes are folded per path.
+        let slot = is_included.then(|| {
+            self.done
+                .iter()
+                .position(|(p, _)| p == file)
+                .unwrap_or_else(|| {
+                    self.done.push((file.to_owned(), Tally::new()));
+                    self.done.len() - 1
+                })
+        });
+        let outer_tally = slot.map(|i| {
+            let mine = std::mem::take(&mut self.done[i].1);
+            std::mem::replace(&mut self.tally, mine)
+        });
+        for ev in Scanner::new(src, file) {
+            match ev {
+                Ok(e) => self.event(shift_event(e, base)),
+                Err(d) => {
+                    self.diags.push(d);
+                    self.halt = true;
+                }
+            }
+            if let Some((name, span)) = self.pending.take() {
+                let inc = includes.as_deref_mut().map(|i| i as &mut dyn Includes);
+                self.include(&name, span, inc, chain);
+            }
+            if self.halt {
+                break;
+            }
+        }
+        if let (Some(i), Some(outer)) = (slot, outer_tally) {
+            self.done[i].1 = std::mem::replace(&mut self.tally, outer);
+        }
+        self.file = outer_file;
+    }
+
+    /// Reads the file of an `include_file` statement at this place.
+    fn include(
+        &mut self,
+        name: &str,
+        span: Span,
+        includes: Option<&mut dyn Includes>,
+        chain: &mut Vec<String>,
+    ) {
+        let from = self.file.clone();
+        let Some(includes) = includes else {
+            self.error(
+                LIB0022,
+                format!("`include_file ({name})` in `{from}`: this read has no resolver for include files"),
+                span,
+            );
+            return;
+        };
+        // The main file is not an include: an included file has a longer chain.
+        if chain.len() > 1 {
+            self.error(
+                LIB0026,
+                format!(
+                    "`include_file ({name})` in `{from}`: an included file cannot include a file \
+                     (`{from}` is included by `{}`)",
+                    chain[chain.len() - 2]
+                ),
+                span,
+            );
+            return;
+        }
+        if self.includes.len() >= MAX_INCLUDES {
+            self.error(
+                LIB0023,
+                format!(
+                    "`include_file ({name})` in `{from}`: a read opens at most {MAX_INCLUDES} include files"
+                ),
+                span,
+            );
+            self.halt = true;
+            return;
+        }
+        let (path, text) = match includes.open(std::path::Path::new(&from), name) {
+            Ok(opened) => opened,
+            Err(why) => {
+                self.error(
+                    LIB0019,
+                    format!("cannot open include file `{name}` of `{from}`: {why}"),
+                    span,
+                );
+                return;
+            }
+        };
+        let path = path.display().to_string();
+        if chain.contains(&path) {
+            let mut names = chain.clone();
+            names.push(path);
+            self.error(
+                LIB0020,
+                format!(
+                    "include cycle: {} (`include_file ({name})` in `{from}`)",
+                    names.join(" -> ")
+                ),
+                span,
+            );
+            return;
+        }
+        let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let base = self.next_base;
+        if self.next_base - self.main_len + len > MAX_INCLUDE_BYTES
+            || base + len > u64::from(u32::MAX)
+        {
+            self.error(
+                LIB0025,
+                format!(
+                    "`include_file ({name})` in `{from}`: the included text of a read is at \
+                     most {MAX_INCLUDE_BYTES} bytes, and it and the main file together at most \
+                     {}; `{path}` has {len} bytes",
+                    u32::MAX
+                ),
+                span,
+            );
+            self.halt = true;
+            return;
+        }
+        // Checked above: `base` plus `len` fits in a `u32`.
+        let base32 = u32::try_from(base).unwrap_or(u32::MAX);
+        self.includes.push(Include {
+            name: name.to_owned(),
+            path: path.clone(),
+            from,
+            span,
+            base: base32,
+            len: u32::try_from(len).unwrap_or(u32::MAX),
+        });
+        self.next_base += len;
+        chain.push(path.clone());
+        self.run(text.as_bytes(), &path, base32, Some(includes), chain);
+        chain.pop();
+    }
+}
+
+/// Reads a Liberty file. An `include_file` statement is an error (`LIB0022`): use
+/// [`read_with`] to give the reader a resolver.
 ///
 /// # Errors
 ///
@@ -3310,19 +3577,28 @@ impl<'f> Reader<'f> {
 /// error, a rejected construct (`LIB0004`), a bad value (`LIB0007`) or a bad table
 /// (`LIB0009`).
 pub fn read(src: &[u8], file: &str) -> ReadResult<Library> {
+    read_all(src, file, None)
+}
+
+/// Reads a Liberty file and the files of its `include_file` statements, which `includes`
+/// opens (User Guide Volume 1, R-2020.09, p31). The statements of an included file are read
+/// as if they stood at the `include_file` statement. A diagnostic of an included file names
+/// that file and a span in it; `Library::includes` lists the files opened. An included
+/// file cannot include a file (`LIB0026`), a file that includes the main file is `LIB0020`, a file that cannot be
+/// opened is `LIB0019`, and one read opens at most 4096 files (`LIB0023`).
+///
+/// # Errors
+///
+/// As [`read`], and the include codes above.
+pub fn read_with(src: &[u8], file: &str, includes: &mut dyn Includes) -> ReadResult<Library> {
+    read_all(src, file, Some(includes))
+}
+
+fn read_all(src: &[u8], file: &str, includes: Option<&mut dyn Includes>) -> ReadResult<Library> {
     let mut r = Reader::new(file);
-    for ev in Scanner::new(src, file) {
-        match ev {
-            Ok(e) => r.event(e),
-            Err(d) => {
-                r.diags.push(d);
-                r.halt = true;
-            }
-        }
-        if r.halt {
-            break;
-        }
-    }
+    r.main_len = u64::try_from(src.len()).unwrap_or(u64::MAX);
+    r.next_base = r.main_len;
+    r.run(src, file, 0, includes, &mut vec![file.to_owned()]);
     let lib = r.lib.take();
     if lib.is_none() && r.diags.is_empty() {
         r.error(
@@ -3333,12 +3609,16 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Library> {
     }
     let mut diags = r.diags;
     diags.extend(r.tally.finish(file));
+    for (path, tally) in r.done {
+        diags.extend(tally.finish(&path));
+    }
     match lib {
-        Some(l)
+        Some(mut l)
             if !diags
                 .iter()
                 .any(|d| d.severity() == sc_api::diag::Severity::Error) =>
         {
+            l.includes = r.includes;
             Ok((l, diags))
         }
         _ => Err(diags),
@@ -3540,7 +3820,7 @@ library (tiny) {
 
     #[test]
     fn error_construct_fails() {
-        let src = "library (l) { cell (c) { include_file (f); } }";
+        let src = "library (l) { cell (c) { pin (p) { timing () { intrinsic_rise : 1.0; } } } }";
         let d = read(src.as_bytes(), "t.lib").err().unwrap();
         assert!(d.iter().any(|d| d.code() == LIB0004), "{d:?}");
     }
@@ -3933,11 +4213,6 @@ library (tiny) {
                 "library (l) { scaled_cell (c) { } }",
                 "scaled_cell",
                 "derated cell timing",
-            ),
-            (
-                "library (l) { cell (c) { include_file (f); } }",
-                "include_file",
-                "include files",
             ),
             (
                 "library (l) { cell (c) { pin (p) { bus_type : b; } } }",

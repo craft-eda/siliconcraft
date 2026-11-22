@@ -23,4 +23,18 @@ The reader reads the `wire_load` groups (`area`, `capacitance`, `resistance`, `s
 
 The reader reads the power data of a library: `nom_voltage`, `leakage_power_unit`, `power_lut_template` groups, the cell attribute `cell_leakage_power`, the `leakage_power` groups of a cell (`value`, `when`, `related_pg_pin`) and the `internal_power` groups of a pin (`related_pin`, `when`, `related_pg_pin` and the `rise_power`, `fall_power` and `power` tables) [@liberty-rm]. A power table keeps up to three indices, as the template gives them. A `leakage_power` group without `value` is `LIB0015`, and an `internal_power` group that gives one kind of table twice is `LIB0016`. A group without `related_pin` is kept with an empty list. `power_level` and `mode` of a leakage group are ignored with a note (`LIB0005`).
 
+## include_file
+
+An `include_file (name);` statement in a `library` or `cell` group is read as if the statements of the file stood at that place [@liberty-ug1, p. 31]. The reader opens no file: the caller gives a resolver (`read_with`). A read without a resolver that meets the statement is `LIB0022`. The statements of an included file must balance, so a file cannot close a group of the including file. The reference does not allow `include_file` inside an included file [@liberty-ug1, p. 31]; an `include_file` inside an included file is `LIB0026`. The limits of one read:
+
+| Limit | Value | Code |
+|---|---|---|
+| `include_file` in an included file | none | `LIB0026`, naming both files |
+| The main file, included again | none | `LIB0020`, naming the chain |
+| Files opened | 4096, counting a file once per statement | `LIB0023` |
+| Included text | 256 MiB, counted the same way | `LIB0025` |
+| A file the resolver cannot open | none | `LIB0019`, naming the file and the reason |
+
+The resolver for files on disk (`FolderIncludes`) takes a file name only, no path, looks it up in the folder of the including file and opens regular files that lie inside the folders of the Liberty files of the read, after links are resolved. The library build and the equivalence check use it. A diagnostic of an included file names that file with a span in it, and the folded notes are per path. The statement anywhere else is an unknown construct (`LIB0006`) and no file is opened.
+
 See the [Liberty coverage](/coverage/liberty/) and the codes with prefix `LIB` in the [code reference](/reference/codes/). Code: `crates/sc-liberty/src/`.

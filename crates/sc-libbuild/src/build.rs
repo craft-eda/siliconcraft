@@ -72,6 +72,7 @@ fn cell_lefs_by_digest(inputs: &LibInputs) -> Vec<(&SourceFile, [u8; 32])> {
 fn hash(
     inputs: &LibInputs,
     more: &[SourceFile],
+    included: &[sc_liberty::OpenedFile],
     knobs: &FitKnobs,
     rc: &TechRc,
     tool_version: &str,
@@ -79,6 +80,12 @@ fn hash(
     let mut list: Vec<(InputRole, &[u8])> = vec![(InputRole::Liberty, &inputs.liberty.bytes)];
     list.extend(
         more.iter()
+            .map(|f| (InputRole::Liberty, f.bytes.as_slice())),
+    );
+    // The files of `include_file` statements, in the order they were opened.
+    list.extend(
+        included
+            .iter()
             .map(|f| (InputRole::Liberty, f.bytes.as_slice())),
     );
     list.push((InputRole::TechLef, &inputs.tech_lef.bytes));
@@ -232,7 +239,6 @@ pub fn build_multi(
 ///
 /// As [`build_with`], and `LB0075` for a layer the LEF lacks, `LB0077` for a value out of
 /// range, `LB0078` for a layer given twice.
-#[allow(clippy::too_many_lines, reason = "the steps of one build")]
 pub fn build_multi_rc(
     inputs: &LibInputs,
     more: &[SourceFile],
@@ -240,7 +246,22 @@ pub fn build_multi_rc(
     rc: &TechRc,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    let input_hash = hash(inputs, more, knobs, rc, tool_version);
+    build_core(inputs, more, knobs, rc, tool_version, None)
+}
+
+/// [`build_multi_rc`] with a resolver for the `include_file` statements of the Liberty files.
+/// Without one (the files are bytes), `include_file` is `LIB0022`. The files the resolver
+/// opened are inputs: the input hash and the library inputs cover them, after the Liberty
+/// files, in the order they were opened.
+#[allow(clippy::too_many_lines, reason = "the steps of one build")]
+fn build_core(
+    inputs: &LibInputs,
+    more: &[SourceFile],
+    knobs: &FitKnobs,
+    rc: &TechRc,
+    tool_version: &str,
+    mut includes: Option<&mut sc_liberty::FolderIncludes>,
+) -> Result<Built, Vec<Diagnostic>> {
     let mut ctx = Ctx::new();
     let knobs_ok = knobs.check(&mut ctx);
     if !rc.check(&mut ctx) || !knobs_ok {
@@ -250,8 +271,13 @@ pub fn build_multi_rc(
     let lib_files: Vec<&SourceFile> = std::iter::once(&inputs.liberty).chain(more).collect();
     let libertys: Vec<_> = lib_files
         .iter()
-        .map(|f| sc_liberty::read(&f.bytes, &f.path))
+        .map(|f| match includes.as_deref_mut() {
+            Some(inc) => sc_liberty::read_with(&f.bytes, &f.path, inc),
+            None => sc_liberty::read(&f.bytes, &f.path),
+        })
         .collect();
+    let opened: &[sc_liberty::OpenedFile] = includes.as_deref().map_or(&[], |i| i.opened());
+    let input_hash = hash(inputs, more, opened, knobs, rc, tool_version);
     let tech = sc_io::lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
         .cell_lefs
@@ -274,6 +300,11 @@ pub fn build_multi_rc(
         return Err(ctx.finish());
     }
     let libertys: Vec<_> = libertys.into_iter().flatten().collect();
+    // A span of the model of a file with includes is in the offsets of the main file and the
+    // included files together; the collector turns it into a file and a span in it.
+    for (f, l) in lib_files.iter().zip(&libertys) {
+        ctx.sources(&f.path, &l.includes);
+    }
     if cells.iter().any(Option::is_none) {
         return Err(ctx.finish());
     }
@@ -306,7 +337,7 @@ pub fn build_multi_rc(
         &mut ctx,
     )
     .map(|(mut library, summary)| {
-        library.inputs = digests(inputs, more);
+        library.inputs = digests(inputs, more, opened);
         (library, summary)
     });
     let Some((library, fit_summary)) = library else {
@@ -321,9 +352,10 @@ pub fn build_multi_rc(
         input_paths: lib_files
             .iter()
             .copied()
-            .chain(std::iter::once(&inputs.tech_lef))
-            .chain(&inputs.cell_lefs)
             .map(|f| f.path.clone())
+            .chain(opened.iter().map(|f| f.path.clone()))
+            .chain(std::iter::once(inputs.tech_lef.path.clone()))
+            .chain(inputs.cell_lefs.iter().map(|f| f.path.clone()))
             .collect(),
     };
     // `encode` validates once; the body digest is the header field `body_blake3`, so it needs
@@ -357,13 +389,18 @@ pub fn build_multi_rc(
     })
 }
 
-fn digests(inputs: &LibInputs, more: &[SourceFile]) -> Vec<InputDigest> {
+fn digests(
+    inputs: &LibInputs,
+    more: &[SourceFile],
+    included: &[sc_liberty::OpenedFile],
+) -> Vec<InputDigest> {
     let one = |role, bytes: &[u8]| InputDigest {
         role,
         blake3: *blake3::hash(bytes).as_bytes(),
     };
     let mut out = vec![one(InputRole::Liberty, &inputs.liberty.bytes)];
     out.extend(more.iter().map(|f| one(InputRole::Liberty, &f.bytes)));
+    out.extend(included.iter().map(|f| one(InputRole::Liberty, &f.bytes)));
     out.push(one(InputRole::TechLef, &inputs.tech_lef.bytes));
     out.extend(
         cell_lefs_by_digest(inputs)
@@ -540,6 +577,11 @@ pub fn build_files(
 
 /// [`build_files`] with further Liberty files of the same corner (see [`build_multi`]).
 ///
+/// An `include_file` statement of a Liberty file names a file in the folder of the including
+/// file; the file must lie inside the folder of one of the Liberty files given (links are
+/// resolved first). The files read this way are inputs: the input hash and the library
+/// inputs cover them.
+///
 /// # Errors
 ///
 /// As [`build_files`].
@@ -557,6 +599,7 @@ pub fn build_files_multi(
     rc: &TechRc,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
+    let liberty_path = liberty;
     let mut errors = Vec::new();
     let mut read = |p: &Path| match source(p) {
         Ok(s) => Some(s),
@@ -578,7 +621,12 @@ pub fn build_files_multi(
         tech_lef,
         cell_lefs: cell_lefs.into_iter().flatten().collect(),
     };
-    let built = build_multi_rc(&inputs, &more, knobs, rc, tool_version)?;
+    let mut folders = std::iter::once(liberty_path)
+        .chain(more_liberty.iter().map(PathBuf::as_path))
+        .collect::<Vec<_>>();
+    folders.dedup();
+    let mut includes = sc_liberty::FolderIncludes::new(&folders);
+    let built = build_core(&inputs, &more, knobs, rc, tool_version, Some(&mut includes))?;
     format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
     Ok(built)
 }
@@ -610,14 +658,14 @@ mod tests {
     #[test]
     fn knobs_change_input_hash() {
         let i = dummy_inputs();
-        let base = hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "v");
+        let base = hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "v");
         assert_eq!(
             base,
-            hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "v")
+            hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "v")
         );
         assert_ne!(
             base,
-            hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "w")
+            hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "w")
         );
         for k in [
             FitKnobs {
@@ -629,7 +677,11 @@ mod tests {
                 ..FitKnobs::default()
             },
         ] {
-            assert_ne!(base, hash(&i, &[], &k, &TechRc::default(), "v"), "{k:?}");
+            assert_ne!(
+                base,
+                hash(&i, &[], &[], &k, &TechRc::default(), "v"),
+                "{k:?}"
+            );
         }
     }
 
@@ -640,19 +692,33 @@ mod tests {
             path: "y".into(),
             bytes: b"cell two".to_vec(),
         });
-        let base = hash(&i, &[], &FitKnobs::default(), &TechRc::default(), "v");
+        let base = hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "v");
         let mut swapped = i.clone();
         swapped.cell_lefs.reverse();
         assert_eq!(
             base,
-            hash(&swapped, &[], &FitKnobs::default(), &TechRc::default(), "v")
+            hash(
+                &swapped,
+                &[],
+                &[],
+                &FitKnobs::default(),
+                &TechRc::default(),
+                "v"
+            )
         );
-        assert_eq!(digests(&i, &[]), digests(&swapped, &[]));
+        assert_eq!(digests(&i, &[], &[]), digests(&swapped, &[], &[]));
         let mut other = i.clone();
         other.cell_lefs[1].bytes = b"cell three".to_vec();
         assert_ne!(
             base,
-            hash(&other, &[], &FitKnobs::default(), &TechRc::default(), "v")
+            hash(
+                &other,
+                &[],
+                &[],
+                &FitKnobs::default(),
+                &TechRc::default(),
+                "v"
+            )
         );
     }
 
@@ -685,5 +751,193 @@ mod tests {
     fn warning_without_identity_is_a_bug() {
         let d = Diagnostic::new(Code::note("LEF0003"), "w");
         let _ = fold_reader(vec![d]);
+    }
+
+    /// A folder of one library: `main.lib` includes `cells.lib`; a tech LEF and a cell LEF.
+    struct Folder {
+        dir: PathBuf,
+    }
+
+    impl Folder {
+        fn new(tag: &str) -> Folder {
+            let dir =
+                std::env::temp_dir().join(format!("sc-libbuild-inc-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = Folder { dir };
+            f.write("t.tlef", crate::physical::tests::TECH);
+            f.write(
+                "inv.lef",
+                "MACRO inv\n CLASS CORE ;\n SIZE 1 BY 2 ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND inv\n",
+            );
+            f
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.dir.join(name), text).unwrap();
+        }
+
+        fn lib(include: &str) -> String {
+            format!(
+                "library (t) {{ time_unit : \"1ns\"; capacitive_load_unit (1.0, pf); delay_model : table_lookup; include_file ({include}); }}"
+            )
+        }
+
+        fn build(&self) -> Result<Built, Vec<Diagnostic>> {
+            build_files(
+                &self.dir.join("main.lib"),
+                &self.dir.join("t.tlef"),
+                &[self.dir.join("inv.lef")],
+                &self.dir.join("out.sclib"),
+                &FitKnobs::default(),
+                "t",
+            )
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const INV_CELL: &str = "cell (inv) { area : 1.0; pin (A) { direction : input; capacitance : 0.1; } pin (Y) { direction : output; function : \"!A\"; } }";
+
+    #[test]
+    fn an_included_cell_is_built_and_its_file_is_an_input() {
+        let f = Folder::new("ok");
+        f.write("main.lib", &Folder::lib("cells.lib"));
+        f.write("cells.lib", INV_CELL);
+        let built = f.build().unwrap();
+        assert!(built.library.masters.iter().any(|m| m.name == "inv"));
+        // The main file, the included file, the technology LEF and the cell LEF.
+        assert_eq!(built.library.inputs.len(), 4);
+        let again = f.build().unwrap();
+        assert_eq!(built.input_hash, again.input_hash);
+        // A change of the included file changes the input hash.
+        f.write("cells.lib", &INV_CELL.replace("0.1", "0.2"));
+        let changed = f.build().unwrap();
+        assert_ne!(built.input_hash, changed.input_hash);
+        assert_ne!(built.digest, changed.digest);
+    }
+
+    #[test]
+    fn a_diagnostic_about_an_included_cell_names_the_included_file() {
+        let f = Folder::new("loc");
+        f.write("main.lib", &Folder::lib("cells.lib"));
+        let cells = format!(
+            "\n\n/* a comment that moves the cell */\ncell (noarea) {{ pin (A) {{ direction : input; capacitance : 0.1; }} }}\n{INV_CELL}"
+        );
+        f.write("cells.lib", &cells);
+        // The cell has no LEF macro: an error of the build about a cell of the included file.
+        let diags = f.build().unwrap_err();
+        let d = diags
+            .iter()
+            .find(|d| d.code().as_str() == "LB0003")
+            .unwrap_or_else(|| panic!("{diags:?}"));
+        assert_eq!(d.message, "Liberty cell `noarea` has no LEF macro");
+        let [sc_api::diag::Location::Span { file, start, end }] = &d.locations[..] else {
+            panic!("{:?}", d.locations)
+        };
+        assert!(file.ends_with("cells.lib"), "{file}");
+        assert_eq!(
+            cells[*start as usize..*end as usize]
+                .split('{')
+                .next()
+                .unwrap(),
+            "cell (noarea) "
+        );
+    }
+
+    fn include_error(f: &Folder, name: &str) -> String {
+        f.write("main.lib", &Folder::lib(name));
+        let e = f.build().unwrap_err();
+        let d = e
+            .iter()
+            .find(|d| d.code().as_str() == "LIB0019")
+            .unwrap_or_else(|| panic!("{e:?}"));
+        d.message.clone()
+    }
+
+    #[test]
+    fn an_include_with_a_path_is_refused() {
+        let f = Folder::new("path");
+        std::fs::create_dir_all(f.dir.join("sub")).unwrap();
+        f.write("sub/x.lib", INV_CELL);
+        f.write("../sc-libbuild-outside.lib", INV_CELL);
+        for name in [
+            "sub/x.lib",
+            "../sc-libbuild-outside.lib",
+            "./x.lib",
+            "/etc/hostname",
+        ] {
+            let m = include_error(&f, name);
+            assert!(
+                m.contains("only a file name is allowed, no path"),
+                "{name}: {m}"
+            );
+        }
+        let _ = std::fs::remove_file(f.dir.join("../sc-libbuild-outside.lib"));
+    }
+
+    #[test]
+    fn a_missing_include_names_the_file_and_the_reason() {
+        let f = Folder::new("missing");
+        let m = include_error(&f, "gone.lib");
+        assert!(
+            m.starts_with("cannot open include file `gone.lib` of `"),
+            "{m}"
+        );
+        assert!(m.contains("No such file"), "{m}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_folders_is_refused() {
+        let f = Folder::new("link");
+        let outside = std::env::temp_dir().join(format!(
+            "sc-libbuild-inc-{}-link-out.lib",
+            std::process::id()
+        ));
+        std::fs::write(&outside, INV_CELL).unwrap();
+        std::os::unix::fs::symlink(&outside, f.dir.join("linked.lib")).unwrap();
+        let m = include_error(&f, "linked.lib");
+        assert!(
+            m.contains("the file is outside the folders of the Liberty files"),
+            "{m}"
+        );
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn an_include_that_includes_is_lib0026() {
+        let f = Folder::new("cycle");
+        f.write("main.lib", &Folder::lib("a.lib"));
+        f.write("a.lib", "include_file (b.lib);");
+        f.write("b.lib", "include_file (a.lib);");
+        let e = f.build().unwrap_err();
+        let d = e.iter().find(|d| d.code().as_str() == "LIB0026").unwrap();
+        assert!(
+            d.message.contains("an included file cannot include a file"),
+            "{}",
+            d.message
+        );
+    }
+
+    #[test]
+    fn a_main_file_that_includes_itself_is_a_cycle_and_not_an_input() {
+        let f = Folder::new("self");
+        f.write("main.lib", &Folder::lib("main.lib"));
+        let e = f.build().unwrap_err();
+        assert!(e.iter().any(|d| d.code().as_str() == "LIB0020"), "{e:?}");
+    }
+
+    #[test]
+    fn bytes_without_a_resolver_refuse_include_file() {
+        let mut i = dummy_inputs();
+        i.liberty.bytes =
+            b"library (t) { delay_model : table_lookup; include_file (x.lib); }".to_vec();
+        let e = build(&i, "t").unwrap_err();
+        assert!(e.iter().any(|d| d.code().as_str() == "LIB0022"), "{e:?}");
     }
 }

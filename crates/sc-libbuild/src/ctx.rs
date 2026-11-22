@@ -15,12 +15,40 @@ struct Folded {
 pub(crate) struct Ctx {
     diags: Vec<Diagnostic>,
     folded: Vec<Folded>,
+    /// The include files of the Liberty files read, by the path of the main file.
+    sources: Vec<(String, Vec<sc_liberty::Include>)>,
 }
 
 impl Ctx {
     /// A new, empty collector.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Records the include files of the Liberty file `main`. A span of the model that lies in
+    /// an included file is given as a span of `main` (`sc_liberty::Library::includes`); `finish`
+    /// moves it to the included file and its own offsets.
+    pub(crate) fn sources(&mut self, main: &str, includes: &[sc_liberty::Include]) {
+        if !includes.is_empty() {
+            self.sources.push((main.to_owned(), includes.to_vec()));
+        }
+    }
+
+    /// The location with a span of an included file moved into that file.
+    fn resolve(&self, loc: &mut Location) {
+        let Location::Span { file, start, end } = loc else {
+            return;
+        };
+        let Some((_, includes)) = self.sources.iter().find(|(m, _)| m == file) else {
+            return;
+        };
+        let span = sc_format::Span {
+            start: *start,
+            end: *end,
+        };
+        if let Some((inc, local)) = sc_liberty::locate(includes, span) {
+            *loc = local.loc(&inc.path);
+        }
     }
 
     /// Adds a diagnostic.
@@ -65,9 +93,10 @@ impl Ctx {
     }
 
     /// The pushed diagnostics in order, then the folded ones in first-seen order.
-    pub(crate) fn finish(self) -> Vec<Diagnostic> {
-        let mut out = self.diags;
-        for f in self.folded {
+    pub(crate) fn finish(mut self) -> Vec<Diagnostic> {
+        let mut out = std::mem::take(&mut self.diags);
+        let folded = std::mem::take(&mut self.folded);
+        for f in folded {
             let msg = if f.count == 1 {
                 f.msg
             } else {
@@ -77,6 +106,11 @@ impl Ctx {
             d.locations.extend(f.at);
             d.payload = serde_json::json!({ "count": f.count });
             out.push(d);
+        }
+        for d in &mut out {
+            for l in &mut d.locations {
+                self.resolve(l);
+            }
         }
         out
     }

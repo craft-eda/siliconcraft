@@ -300,7 +300,10 @@ allow = [
   "BusKind",
   "BusType",
   "Cell",
+  "FolderIncludes",
+  "Includes",
   "Library",
+  "OpenedFile",
   "PgPin",
   "Pin",
   "PinThresholds",
@@ -314,8 +317,9 @@ allow = [
   "expr",
   "model",
   "read",
+  "read_with",
 ]
-why = "the checker uses the Liberty reader and its parse model only"
+why = "the checker uses the Liberty reader and its parse model only, and the resolver for the files of `include_file` statements"
 
 [isolated.equiv.paths.sc-verilog]
 allow = [
