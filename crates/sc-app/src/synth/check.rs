@@ -245,7 +245,12 @@ command = "synth.check"
             golden,
             design,
             (libs, &lib),
-            LowerOpts::for_golden(datapath, gating, &lib),
+            LowerOpts::for_golden(
+                datapath,
+                gating,
+                &lib,
+                sc_synth::lower::prove::TreeProof::from_knobs(&sat, &check),
+            ),
             subject,
             (&limits, UNIT_COST, hold.as_ref()),
             &ctx.env.job,
@@ -290,6 +295,9 @@ command = "synth.check"
             ("outputs_proved", out.outputs_proved as f64),
             ("outputs_unproved", out.outputs_unproved as f64),
             ("outputs_different", out.outputs_different as f64),
+            ("trees_proved", checked.trees.proved as f64),
+            ("trees_out_of_scope", checked.trees.out_of_scope as f64),
+            ("trees_chained", checked.trees.chained as f64),
         ];
         for (name, v) in counts {
             ctx.env

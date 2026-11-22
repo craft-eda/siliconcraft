@@ -268,6 +268,11 @@ impl Lowerer<'_> {
             if (terms.len() < 3 || self.trees_mode == Trees::WithProducts) && !product {
                 continue;
             }
+            // A tree of plain addends that the proof of the golden side did not prove stays the
+            // chained adders it would be without trees; the others in it are not roots.
+            if !product && self.chain_roots.contains(&root) {
+                continue;
+            }
             seen.insert(root);
             self.tree_skip.extend(skip);
             self.trees.insert(root, Tree { terms });
@@ -320,6 +325,10 @@ impl Lowerer<'_> {
     }
 
     /// The root of a tree: all the rows in one matrix and one adder after the counter tree.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the addends of one tree in the order of the sum"
+    )]
     pub(crate) fn lower_tree(&mut self, md: &mut ModState, op: OpId) -> R<Vec<Lit>> {
         let dp = self.word.op_dp_region(op);
         let Some(tree) = self.trees.get(&op).cloned() else {
@@ -337,12 +346,18 @@ impl Lowerer<'_> {
         let mut mat = Matrix::new(w);
         let mut addends: Vec<Addend> = Vec::with_capacity(tree.terms.len());
         let mut roles: Vec<(Role, Lit)> = Vec::new();
+        // The operand literals of a logged tree, by value, for the spec of its proof.
+        let mut leaves: BTreeMap<ValueId, Vec<Lit>> = BTreeMap::new();
+        let mut product = false;
         for (k, t) in tree.terms.iter().enumerate() {
             let kk = u32::try_from(k).unwrap_or(u32::MAX);
             let sh = t.shift as usize;
             match t.leaf {
                 Leaf::Plain(x, ext) => {
                     let lits = self.operand(md, x)?;
+                    if self.log_trees {
+                        leaves.insert(x, lits.clone());
+                    }
                     let n = lits.len();
                     for (i, l) in lits.iter().enumerate() {
                         // The sign bit of a sign extension weighs `-2^(n-1)`.
@@ -363,6 +378,7 @@ impl Lowerer<'_> {
                     });
                 }
                 Leaf::Product(_, a, b) => {
+                    product = true;
                     let la = self.operand(md, a)?;
                     let lb = self.operand(md, b)?;
                     let split = match (const_bits(&la), const_bits(&lb)) {
@@ -421,9 +437,55 @@ impl Lowerer<'_> {
             }
         }
         self.pending_tree = Some((addends, roles));
-        let sum = self.sum_matrix(m, mat, dp);
+        let sum = if self.log_trees {
+            self.sum_logged_tree(m, mat, dp, op, w, (leaves, product))
+        } else {
+            self.sum_matrix(m, mat, dp)
+        };
         // The final adder takes the record; with none made (a sum of constants) it is dropped.
         self.pending_tree = None;
         sum
+    }
+
+    /// [`Lowerer::sum_matrix`] of a tree that is logged for the proof of the golden side: a tree
+    /// with a product is noted as such (its proof is out of scope, so its cells are not kept),
+    /// any other tree with its operands, adders, rows and sum.
+    fn sum_logged_tree(
+        &mut self,
+        m: BModuleId,
+        mat: Matrix,
+        dp: Option<DpRegionId>,
+        root: OpId,
+        width: usize,
+        (leaves, product): (BTreeMap<ValueId, Vec<Lit>>, bool),
+    ) -> R<Vec<Lit>> {
+        if product {
+            let sum = self.sum_matrix(m, mat, dp)?;
+            self.tree_log.push(super::prove::TreeLog {
+                root,
+                width,
+                product,
+                leaves: BTreeMap::new(),
+                cells: Vec::new(),
+                a: Vec::new(),
+                b: Vec::new(),
+                sum: sum.clone(),
+            });
+            return Ok(sum);
+        }
+        let (sum, logged) = self.sum_logged(m, mat, dp)?;
+        if let Some((cells, rows)) = logged {
+            self.tree_log.push(super::prove::TreeLog {
+                root,
+                width,
+                product,
+                leaves,
+                cells,
+                a: rows.a,
+                b: rows.b,
+                sum: sum.clone(),
+            });
+        }
+        Ok(sum)
     }
 }

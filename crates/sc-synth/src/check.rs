@@ -22,7 +22,8 @@ use sc_word::WordIr;
 
 use crate::codes::SYN1117;
 use crate::hold::{HoldCheck, HoldInputs};
-use crate::lower::{LowerOpts, lower};
+use crate::lower::prove::prove_lowered;
+use crate::lower::{LowerOpts, Lowered, lower};
 use crate::map::import::{Pass, compare_netlist};
 use crate::map::units::UNIT_COST;
 use crate::matchlib::MatchLib;
@@ -65,9 +66,24 @@ pub struct Checked {
     /// The test ports held at their functional value on both sides, `module.port = value`
     /// (`SYN1310`): a port of the scan record that the Word IR has too.
     pub held_test_ports: Vec<String>,
+    /// The counter trees of the golden side and how they were proved.
+    pub trees: TreeCounts,
     /// The notes of the hold step (`SYN0536` per module and `SYN0913`), and the warnings of the
     /// open outputs.
     pub notes: Vec<Diagnostic>,
+}
+
+/// The counter trees of the golden side (`lower::prove`): each tree of plain addends is proved
+/// equal to its Word IR sum when the golden side is made.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeCounts {
+    /// The trees proved.
+    pub proved: u64,
+    /// The trees with a product, which the proof does not cover; they are lowered as the
+    /// netlist has them.
+    pub out_of_scope: u64,
+    /// The trees that were not proved (`SYN0132`) and are chained adders on the golden side.
+    pub chained: u64,
 }
 
 /// The options, the unit cost, the hold inputs and the test hook of [`check_golden_hooked`].
@@ -322,6 +338,56 @@ pub struct GoldenBit {
     pub kept: Vec<BModuleId>,
     /// The paths of the occurrences of each module in the flat body.
     pub occurrences: Option<crate::regcorr::check::Occurrences>,
+    /// The counter trees of the lowering and their proofs.
+    pub trees: TreeCounts,
+    /// The notes of the proofs (`SYN0132`), in the order of the lowering.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// Lowers `golden` and, when `opts` asks for it (`LowerOpts::tree_proof`), proves every counter
+/// tree of plain addends against its Word IR sum (`lower::prove`). A tree that is not proved
+/// (budget, width, a shape the spec does not read) is lowered as chained adders from then on
+/// (`LowerOpts::chain_roots`), by lowering again, and the trees of that lowering are proved
+/// again, because the operands of a tree can change with the roots before it: the loop ends when
+/// every tree left is proved or has a product, which the proof does not cover and which is
+/// lowered as the netlist has it either way. A refuted tree is `SYN0131`.
+///
+/// The trees of one lowering are proved in parallel (`sc_kernel::map_range`, in tree order, so
+/// the verdicts and the diagnostics come in the order of the lowering at any thread count).
+/// Memory: the logs of the trees (bounded by the trees) plus, per thread, one solver over the
+/// final adder of one tree. The serial part is the lowering itself, and the second lowering
+/// happens only when a tree was not proved.
+fn lower_proved(
+    golden: &WordIr,
+    libs: &LibSet,
+    lib: &MatchLib,
+    opts: &LowerOpts,
+) -> Result<(Lowered, TreeCounts, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let Some(budget) = opts.tree_proof else {
+        return Ok((
+            lower(golden, libs, lib, opts)?,
+            TreeCounts::default(),
+            Vec::new(),
+        ));
+    };
+    let mut opts = opts.clone();
+    let mut notes = Vec::new();
+    loop {
+        let lowered = lower(golden, libs, lib, &opts)?;
+        let done = prove_lowered(golden, &lowered, budget)?;
+        if done.unproved.is_empty() {
+            let counts = TreeCounts {
+                proved: done.proved,
+                out_of_scope: done.out_of_scope,
+                chained: opts.chain_roots.len() as u64,
+            };
+            return Ok((lowered, counts, notes));
+        }
+        for (root, note) in done.unproved {
+            opts.chain_roots.insert(root);
+            notes.push(note);
+        }
+    }
 }
 
 /// The body of `check_golden_mode` that makes the golden side. The register correspondence
@@ -340,7 +406,7 @@ pub fn golden_bit(
     // Spans named `phase` are read by the phase recorder (`phases.json`), so the cost of each
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
-    let mut lowered = lower(golden, libs, lib, lower_opts)?;
+    let (mut lowered, trees, notes) = lower_proved(golden, libs, lib, lower_opts)?;
     // `synth.lower` propagates the constants of the instances into the modules, so the netlist
     // is compared with the propagated modules, as the Bit IR of `synth.map` is. The pass is
     // checked here as it is in `synth.lower`, so its folding rules are not trusted: the facts
@@ -399,6 +465,8 @@ pub fn golden_bit(
         tops,
         kept,
         occurrences,
+        trees,
+        notes,
     })
 }
 
@@ -441,6 +509,8 @@ fn check_golden_mode(
         tops,
         kept,
         occurrences,
+        trees,
+        notes: tree_notes,
     } = golden_bit(
         golden,
         design,
@@ -484,7 +554,8 @@ fn check_golden_mode(
         hold_rounds: c.hold_rounds,
         unproved: c.unproved,
         held_test_ports: c.held_ports,
-        notes: c.notes,
+        trees,
+        notes: tree_notes.into_iter().chain(c.notes).collect(),
     })
 }
 

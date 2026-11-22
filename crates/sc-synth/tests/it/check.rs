@@ -221,6 +221,32 @@ fn the_mapped_netlist_equals_the_frozen_word_ir() {
     assert!(c.nodes > 0);
 }
 
+/// A sum of five 32-bit addends is one counter tree in the netlist; the golden side lowers the
+/// same tree after its proof (`SYN0132` and `SYN0131` are not raised) and the check passes.
+#[test]
+fn a_fused_sum_is_checked_against_its_proved_golden_tree() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let ins: Vec<ValueId> = (0..5)
+        .map(|i| input(&mut ir, m, &format!("i{i}"), 32))
+        .collect();
+    let y = nary(&mut ir, m, OpKind::Add, &ins);
+    output(&mut ir, m, "y", y);
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(
+        c.trees,
+        sc_synth::TreeCounts {
+            proved: 1,
+            out_of_scope: 0,
+            chained: 0
+        }
+    );
+    assert_eq!(c.unproved, 0);
+    assert_eq!(c.notes.len(), 0, "{:?}", c.notes);
+}
+
 #[test]
 fn an_edited_netlist_is_chk0001_naming_synth_check() {
     let ir = design_ir(false);

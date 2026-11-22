@@ -24,6 +24,7 @@ use sc_core::id::DpRegionId;
 use sc_db::{Addend, Db, DpRegionTable, Ext, LibSet, LoadedLib, Role};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
+use sc_synth::lower::prove::TreeProof;
 use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
 
@@ -730,11 +731,12 @@ fn with_products_only_the_trees_with_a_product_stay_trees() {
     assert_eq!(adders(&l), (1, vec![0]));
 }
 
-/// The golden side of `synth.check` lowers a sum of plain addends as chained adders and keeps the
-/// trees with a product: its Bit IR is the one of `Trees::WithProducts`, not of `Trees::All`.
-/// Mutation: `LowerOpts::for_golden` with `Trees::All` fails the first assertion; the flow options (`for_flow`) are the trees.
+/// The golden side of `synth.check` lowers a sum of plain addends as the counter tree of the
+/// netlist, after the proof of the tree: its Bit IR is the one of `Trees::All`, and the proof
+/// is counted. Mutation: `LowerOpts::for_golden` with `Trees::WithProducts` and no proof fails
+/// the first assertions.
 #[test]
-fn the_golden_side_of_the_check_lowers_plain_sums_without_trees() {
+fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
     let (plain_sum, ..) = build_ir(&[8, 8, 8, 8], &|ir, m, i| {
         let t = nary(ir, m, OpKind::Add, &[i[0], i[1]]);
         nary(ir, m, OpKind::Add, &[t, i[2], i[3]])
@@ -751,31 +753,279 @@ fn the_golden_side_of_the_check_lowers_plain_sums_without_trees() {
     };
     let design = Db::new().snapshot().design;
     let golden = |ir: &WordIr| {
-        sc_synth::golden_bit(
+        let g = sc_synth::golden_bit(
             ir,
             &design,
             (sky130(), match_lib()),
-            &LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), false, match_lib()),
+            &LowerOpts::for_golden(
+                sc_synth::DatapathKnobs::default(),
+                false,
+                match_lib(),
+                TreeProof::default(),
+            ),
             false,
             None,
         )
-        .unwrap()
-        .bit
-        .node_count()
+        .unwrap();
+        (g.bit.node_count(), g.trees, g.notes)
     };
     let (chained, tree) = (
         nodes(&plain_sum, sc_synth::Trees::WithProducts),
         nodes(&plain_sum, sc_synth::Trees::All),
     );
     assert_ne!(chained, tree, "the two lowerings differ on a plain sum");
-    assert_eq!(golden(&plain_sum), chained, "no tree for a plain sum");
-    // A product in a sum is a tree on the golden side too.
+    let (n, trees, notes) = golden(&plain_sum);
+    assert_eq!(n, tree, "the proved plain sum is the tree");
+    assert_eq!(
+        trees,
+        sc_synth::TreeCounts {
+            proved: 1,
+            out_of_scope: 0,
+            chained: 0
+        }
+    );
+    assert_eq!(notes.len(), 0, "{notes:?}");
+    // A product in a sum is a tree on the golden side too, and the proof does not cover it.
     let (with_product, ..) = build_ir(&[8, 8, 8], &|ir, m, i| {
         let p = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
         nary(ir, m, OpKind::Add, &[p, i[2]])
     });
-    assert_eq!(
-        golden(&with_product),
-        nodes(&with_product, sc_synth::Trees::All)
-    );
+    let (n, trees, notes) = golden(&with_product);
+    assert_eq!(n, nodes(&with_product, sc_synth::Trees::All));
+    assert_eq!((trees.proved, trees.out_of_scope, trees.chained), (0, 1, 0));
+    assert_eq!(notes.len(), 0, "{notes:?}");
+}
+
+// ---- the proof of the trees of the golden side --------------------------------------------------
+
+mod prove {
+    use super::*;
+    use sc_synth::lower::prove::{TreeLog, Verdict, prove_lowered, prove_tree};
+
+    fn proofed() -> LowerOpts {
+        LowerOpts {
+            tree_proof: Some(TreeProof::default()),
+            ..LowerOpts::default()
+        }
+    }
+
+    fn logged(ir: &WordIr) -> Lowered {
+        lower(ir, sky130(), match_lib(), &proofed()).unwrap()
+    }
+
+    fn verdicts(ir: &WordIr, l: &Lowered) -> Vec<Verdict> {
+        l.tree_log
+            .iter()
+            .map(|t| prove_tree(ir, &l.bit, t, TreeProof::default()))
+            .collect()
+    }
+
+    fn all_proved(name: &str, ir: &WordIr) {
+        let l = logged(ir);
+        let v = verdicts(ir, &l);
+        assert!(!v.is_empty(), "{name}: no tree is logged");
+        assert!(v.iter().all(|v| *v == Verdict::Proved), "{name}: {v:?}");
+    }
+
+    fn abc(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let t = nary(ir, m, OpKind::Add, &[i[0], i[1]]);
+        nary(ir, m, OpKind::Add, &[t, i[2]])
+    }
+
+    /// `a - b + (c << 2) + k`: a subtraction, a shift and a constant.
+    fn mixed(ir: &mut WordIr, m: WModuleId, i: &[ValueId], w: u32) -> ValueId {
+        let t = nary(ir, m, OpKind::Sub, &[i[0], i[1]]);
+        let s = shl_const(ir, m, i[2], w, 2);
+        let t = nary(ir, m, OpKind::Add, &[t, s]);
+        let k = konst(ir, m, w, 0x35 & mask(w));
+        nary(ir, m, OpKind::Add, &[t, k])
+    }
+
+    /// `a + zext(b) + sext(c) - d`.
+    fn exts(ir: &mut WordIr, m: WModuleId, i: &[ValueId], w: u32) -> ValueId {
+        let z = ext(ir, m, OpKind::Zext, i[1], w);
+        let s = ext(ir, m, OpKind::Sext, i[2], w);
+        let t = nary(ir, m, OpKind::Add, &[i[0], z]);
+        let t = nary(ir, m, OpKind::Add, &[t, s]);
+        let n = nary(ir, m, OpKind::Neg, &[i[3]]);
+        nary(ir, m, OpKind::Add, &[t, n])
+    }
+
+    #[test]
+    fn plain_trees_are_proved_at_several_widths() {
+        for w in [4u32, 8, 16, 32, 64] {
+            let (ir, ..) = build_ir(&[w, w, w], &abc);
+            all_proved(&format!("a+b+c at {w}"), &ir);
+            let (ir, ..) = build_ir(&[w, w, w], &|ir, m, i| mixed(ir, m, i, w));
+            all_proved(&format!("a-b+(c<<2)+k at {w}"), &ir);
+        }
+        for w in [16u32, 32] {
+            let (ir, ..) = build_ir(&[w, 8, 6, w], &|ir, m, i| exts(ir, m, i, w));
+            all_proved(&format!("a+zext+sext-d at {w}"), &ir);
+        }
+        // Five addends of 32 bits, and the widest width the proof reads.
+        let (ir, ..) = build_ir(&[32; 5], &|ir, m, i| nary(ir, m, OpKind::Add, i));
+        all_proved("five addends", &ir);
+        let (ir, ..) = build_ir(&[127; 3], &abc);
+        all_proved("127 bits", &ir);
+    }
+
+    /// The tree of `a - b + (c << 2) + k` at 16 bits and its log.
+    fn one() -> (WordIr, Lowered) {
+        let (ir, ..) = build_ir(&[16, 16, 16], &|ir, m, i| mixed(ir, m, i, 16));
+        let l = logged(&ir);
+        assert_eq!(l.tree_log.len(), 1);
+        (ir, l)
+    }
+
+    fn judged(ir: &WordIr, l: &Lowered, t: &TreeLog) -> Verdict {
+        prove_tree(ir, &l.bit, t, TreeProof::default())
+    }
+
+    /// A tree whose operand has the other sign (the log says the operand bit is complemented,
+    /// as a lowering that took `neg` the wrong way would): the rewrite does not give the spec.
+    /// Mutation: skipping the comparison of the rewrite with the spec fails this test.
+    #[test]
+    fn a_flipped_sign_is_refuted_against_the_spec() {
+        let (ir, l) = one();
+        let mut t = l.tree_log[0].clone();
+        let lits = t.leaves.values_mut().next().unwrap();
+        lits[0] = lits[0].not();
+        let v = judged(&ir, &l, &t);
+        assert!(
+            matches!(&v, Verdict::Refuted(m) if m.contains("differs from the sum over the operand bits")),
+            "{v:?}"
+        );
+    }
+
+    /// An adder whose sum and carry are swapped: its truth table fails.
+    /// Mutation: skipping the truth tables fails this test.
+    #[test]
+    fn a_swapped_sum_and_carry_is_refuted_by_the_truth_table() {
+        let (ir, l) = one();
+        let n = l.tree_log[0].cells.len();
+        for k in [0, n / 2, n - 1] {
+            let mut t = l.tree_log[0].clone();
+            let c = &mut t.cells[k];
+            (c.sum, c.carry) = (c.carry, c.sum);
+            let v = judged(&ir, &l, &t);
+            assert!(
+                matches!(&v, Verdict::Refuted(m) if m.contains("adder") && m.contains("truth table")),
+                "cell {k}: {v:?}"
+            );
+        }
+    }
+
+    /// A final adder that is not the sum of its rows. Mutation: skipping the SAT call fails it.
+    #[test]
+    fn a_wrong_final_adder_is_refuted_by_sat() {
+        let (ir, l) = one();
+        let mut t = l.tree_log[0].clone();
+        t.sum[5] = t.sum[5].not();
+        let v = judged(&ir, &l, &t);
+        assert!(
+            matches!(&v, Verdict::Refuted(m) if m.contains("final adder")),
+            "{v:?}"
+        );
+    }
+
+    /// A budget that decides nothing: the tree is not proved, and not refuted.
+    #[test]
+    fn a_spent_budget_leaves_the_tree_unproved() {
+        let (ir, l) = one();
+        let none = TreeProof {
+            conflicts: 0,
+            escalation: 0,
+        };
+        let v = prove_tree(&ir, &l.bit, &l.tree_log[0], none);
+        assert!(
+            matches!(&v, Verdict::Unproved(m) if m.contains("not decided within")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_tree_of_128_bits_and_a_tree_with_a_product_are_not_proved() {
+        let (ir, ..) = build_ir(&[128; 3], &abc);
+        let l = logged(&ir);
+        let v = verdicts(&ir, &l);
+        assert!(
+            matches!(&v[..], [Verdict::Unproved(m)] if m.contains("128 is not in 1 to 127")),
+            "{v:?}"
+        );
+        let (ir, ..) = build_ir(&[8; 3], &|ir, m, i| {
+            let p = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
+            nary(ir, m, OpKind::Add, &[p, i[2]])
+        });
+        let l = logged(&ir);
+        let v = verdicts(&ir, &l);
+        assert!(
+            matches!(&v[..], [Verdict::OutOfScope(m)] if m.contains("product")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_refuted_tree_is_syn0131_and_an_unproved_one_syn0132() {
+        let (ir, mut l) = one();
+        let ok = prove_lowered(&ir, &l, TreeProof::default()).unwrap();
+        assert_eq!((ok.proved, ok.out_of_scope, ok.unproved.len()), (1, 0, 0));
+        let none = TreeProof {
+            conflicts: 0,
+            escalation: 0,
+        };
+        let open = prove_lowered(&ir, &l, none).unwrap();
+        assert_eq!(open.proved, 0);
+        let [(root, note)] = &open.unproved[..] else {
+            panic!("{:?}", open.unproved)
+        };
+        assert_eq!(*root, l.tree_log[0].root);
+        assert_eq!(note.code().as_str(), "SYN0132");
+        assert!(
+            note.message.contains("of width 16 in module top")
+                && note.message.contains("not decided"),
+            "{}",
+            note.message
+        );
+        l.tree_log[0].sum[2] = l.tree_log[0].sum[2].not();
+        let diags = prove_lowered(&ir, &l, TreeProof::default()).unwrap_err();
+        let [d] = &diags[..] else { panic!("{diags:?}") };
+        assert_eq!(d.code().as_str(), "SYN0131");
+        assert!(
+            d.message.contains("of width 16 in module top") && d.message.contains("final adder"),
+            "{}",
+            d.message
+        );
+    }
+
+    /// The log costs nothing when it is not asked for, and the Bit IR is the same with it.
+    #[test]
+    fn the_flow_lowering_logs_nothing() {
+        let (ir, ..) = build_ir(&[16, 16, 16], &abc);
+        let l = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+        assert!(l.tree_log.is_empty());
+        assert_eq!(logged(&ir).bit.node_count(), l.bit.node_count());
+    }
+
+    /// A root in `chain_roots` is the chained adders.
+    #[test]
+    fn a_chained_root_is_lowered_without_a_tree() {
+        let (ir, ..) = build_ir(&[8, 8, 8], &abc);
+        let root = logged(&ir).tree_log[0].root;
+        let mut o = proofed();
+        o.chain_roots.insert(root);
+        let l = lower(&ir, sky130(), match_lib(), &o).unwrap();
+        assert!(l.tree_log.is_empty());
+        let chained = LowerOpts {
+            trees: sc_synth::Trees::WithProducts,
+            ..LowerOpts::default()
+        };
+        assert_eq!(
+            l.bit.node_count(),
+            lower(&ir, sky130(), match_lib(), &chained)
+                .unwrap()
+                .bit
+                .node_count()
+        );
+    }
 }

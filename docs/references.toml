@@ -3058,3 +3058,19 @@ venue = "IEEE Std 1497-2001"
 publisher = "IEEE"
 year = 2001
 note = "ISBN 0-7381-3074-5 (print), 0-7381-3075-3 (PDF). Approved 5 December 2001, published 14 December 2001."
+
+[ritirc17]
+authors = ["Daniela Ritirc", "Armin Biere", "Manuel Kauers"]
+title = "Column-wise verification of multipliers using computer algebra"
+venue = "2017 Formal Methods in Computer Aided Design (FMCAD)"
+pages = "23-30"
+year = 2017
+doi = "10.23919/FMCAD.2017.8102237"
+
+[kaufmann19]
+authors = ["Daniela Kaufmann", "Armin Biere", "Manuel Kauers"]
+title = "Verifying Large Multipliers by Combining SAT and Computer Algebra"
+venue = "2019 Formal Methods in Computer Aided Design (FMCAD)"
+pages = "28-36"
+year = 2019
+doi = "10.23919/FMCAD.2019.8894250"

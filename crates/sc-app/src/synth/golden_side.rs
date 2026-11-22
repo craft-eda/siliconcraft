@@ -6,8 +6,11 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
+use sc_check::CheckKnobs;
 use sc_kernel::Ctx;
+use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0110, SYN1116};
+use sc_synth::lower::prove::TreeProof;
 use sc_synth::{
     ClockGateKnobs, DatapathKnobs, DontUse, GoldBase, HierKnobs, HoldInputs, LowerOpts, MatchLib,
     golden_bit,
@@ -47,7 +50,11 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<Arc<Gold
     let flat = HierKnobs::from_values(&ctx.env.knobs)?.mode == "flat";
     // The lowering of `synth.lower`, so the hold facts and the relations are asked of the same circuit.
     let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
-    let lower = LowerOpts::for_golden(datapath, gating, &lib);
+    let proof = TreeProof::from_knobs(
+        &SatKnobs::from_values(&ctx.env.knobs)?,
+        &CheckKnobs::from_values(&ctx.env.knobs)?,
+    );
+    let lower = LowerOpts::for_golden(datapath, gating, &lib, proof);
     let g = golden_bit(golden, design, (libs, &lib), &lower, flat, None).map_err(first)?;
     Ok(Arc::new(GoldBase::new(
         g.bit,

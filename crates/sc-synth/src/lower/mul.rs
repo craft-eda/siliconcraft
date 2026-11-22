@@ -230,12 +230,14 @@ impl Lowerer<'_> {
             while n > d && bits.len() - at >= 2 {
                 if n == d + 1 || bits.len() - at < 3 {
                     let (s, c) = self.half_adder(m, bits[at], bits[at + 1], dp)?;
+                    self.log_cell((bits[at], bits[at + 1], Lit::FALSE), (s, c));
                     at += 2;
                     n -= 1;
                     sums.push(s);
                     carries.push(c);
                 } else {
                     let (s, c) = self.full_adder(m, bits[at], bits[at + 1], bits[at + 2], dp)?;
+                    self.log_cell((bits[at], bits[at + 1], bits[at + 2]), (s, c));
                     at += 3;
                     n -= 2;
                     sums.push(s);
@@ -275,6 +277,7 @@ impl Lowerer<'_> {
                 .collect()
         };
         let (a, b) = (row(0), row(1));
+        self.note_rows(&a, &b);
         self.adder(m, &a, &b, Lit::FALSE, dp)
     }
 

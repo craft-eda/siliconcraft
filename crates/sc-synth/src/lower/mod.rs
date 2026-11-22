@@ -28,6 +28,7 @@ mod div;
 mod hier;
 mod logic;
 mod mul;
+pub mod prove;
 mod select;
 mod shift;
 mod state;
@@ -67,6 +68,13 @@ pub struct LowerOpts {
     /// the comparison and not repeated on both sides where the proof can afford it; the default
     /// is all.
     pub trees: Trees,
+    /// With a budget the lowering logs every counter tree (`Lowered::tree_log`), so that the
+    /// caller can prove it (`prove::prove_tree`); `None` (the flow of `synth.lower`) logs
+    /// nothing and costs nothing.
+    pub tree_proof: Option<prove::TreeProof>,
+    /// Roots of addend trees that are lowered as chained adders although `trees` would make
+    /// a tree of them (never a tree with a product): the trees the proof could not prove.
+    pub chain_roots: BTreeSet<OpId>,
 }
 
 /// Which sums [`LowerOpts::trees`] lowers as one counter tree.
@@ -87,6 +95,8 @@ impl Default for LowerOpts {
             carriers: None,
             arith_regions: None,
             trees: Trees::All,
+            tree_proof: None,
+            chain_roots: BTreeSet::new(),
         }
     }
 }
@@ -102,32 +112,38 @@ impl LowerOpts {
             carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
             arith_regions: None,
             trees: Trees::All,
+            tree_proof: None,
+            chain_roots: BTreeSet::new(),
         }
     }
 
     /// [`LowerOpts::for_flow`] for the golden side of `synth.check` and of the register
-    /// correspondence: no regions, and the sums of plain addends as chained adders, so a fault
-    /// of their counter trees is a difference and not a shared mistake; the trees with a product
-    /// stay trees.
+    /// correspondence: no regions, and the sums of plain addends as counter trees like the
+    /// netlist, each proved equal to its Word IR sum when the golden side is made
+    /// (`prove::prove_tree`, with the budgets `proof`); a tree that is not proved is lowered as
+    /// chained adders.
     #[must_use]
-    pub fn for_golden(datapath: DatapathKnobs, gating: bool, lib: &MatchLib) -> Self {
+    pub fn for_golden(
+        datapath: DatapathKnobs,
+        gating: bool,
+        lib: &MatchLib,
+        proof: prove::TreeProof,
+    ) -> Self {
         LowerOpts {
-            trees: Trees::WithProducts,
+            tree_proof: Some(proof),
             ..LowerOpts::for_flow(datapath, gating, lib)
         }
     }
 }
 
-/// The options of the golden side of `synth.check`: no regions, and the sums of plain addends as
-/// chained adders, so a fault of their counter trees is a difference and not a shared mistake;
-/// the trees with a product stay trees.
+/// The options of the golden side of `synth.check`: no regions, the sums of plain addends as
+/// proved counter trees (`LowerOpts::for_golden`) with the default budgets of the knobs.
 impl From<DatapathKnobs> for LowerOpts {
     fn from(datapath: DatapathKnobs) -> Self {
         LowerOpts {
             datapath,
-            carriers: None,
-            arith_regions: None,
-            trees: Trees::WithProducts,
+            tree_proof: Some(prove::TreeProof::default()),
+            ..LowerOpts::default()
         }
     }
 }
@@ -175,6 +191,9 @@ pub struct Lowered {
     /// The addends of the counter tree that each of those regions closes, in the same order;
     /// empty for a region of no tree. Their boundary literals are roles in the Bit IR.
     pub region_addends: Vec<Vec<sc_db::Addend>>,
+    /// The log of every counter tree, in lowering order; empty unless
+    /// `LowerOpts::tree_proof` is set.
+    pub tree_log: Vec<prove::TreeLog>,
 }
 
 /// The enable of one tri-state bit and the `tristate` value it comes from.
@@ -265,6 +284,18 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) arith_addends: Vec<Vec<sc_db::Addend>>,
     /// The regions opened so far in each module, by kind: the number in the next name.
     pub(crate) arith_count: BTreeMap<(u32, sc_db::ArithKind), u32>,
+    /// Whether the counter trees are logged (`LowerOpts::tree_proof`).
+    pub(crate) log_trees: bool,
+    /// The roots lowered as chained adders (`LowerOpts::chain_roots`).
+    pub(crate) chain_roots: BTreeSet<OpId>,
+    /// Whether the adders of the Dadda stage are logged now: while the matrix of a logged tree
+    /// is summed.
+    pub(crate) log_cells: bool,
+    /// The adders of the tree being summed, and its two rows.
+    pub(crate) cell_log: Vec<prove::CellLog>,
+    pub(crate) last_rows: Option<prove::Rows>,
+    /// The logs of the trees lowered so far.
+    pub(crate) tree_log: Vec<prove::TreeLog>,
 }
 
 /// Lowers the Word IR `word` to a Bit IR. `libs` and `lib` give the cells of the library
@@ -329,6 +360,8 @@ pub fn lower_live(
         }
         l.arith_base = opts.arith_regions;
         l.trees_mode = opts.trees;
+        l.log_trees = opts.tree_proof.is_some();
+        l.chain_roots.clone_from(&opts.chain_roots);
         l
     };
     let order = {
@@ -359,6 +392,7 @@ pub fn lower_live(
         },
         regions: l.arith_new,
         region_addends: l.arith_addends,
+        tree_log: l.tree_log,
     })
 }
 
@@ -397,6 +431,12 @@ impl<'a> Lowerer<'a> {
             arith_new: Vec::new(),
             arith_addends: Vec::new(),
             arith_count: BTreeMap::new(),
+            log_trees: false,
+            chain_roots: BTreeSet::new(),
+            log_cells: false,
+            cell_log: Vec::new(),
+            last_rows: None,
+            tree_log: Vec::new(),
         }
     }
 
