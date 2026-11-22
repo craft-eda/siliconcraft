@@ -396,6 +396,86 @@ library (lowpower) {
   }
 }
 "#,
+    r#"
+library (ccs) {
+  delay_model : table_lookup;
+  output_current_template (cct) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    variable_3 : time;
+    index_1 ("0.1, 0.2");
+    index_2 ("1, 2");
+    index_3 ("1, 2, 3");
+  }
+  lu_table_template (rcv) {
+    variable_1 : input_net_transition;
+    index_1 ("0.1, 0.2");
+  }
+  base_curves (bc) {
+    base_curve_type : ccs_timing_half_curve;
+    curve_x ("0.2, 0.5, 0.8");
+    curve_y (1, "0.8, 0.5, 0.2");
+  }
+  compact_lut_template (clt) {
+    base_curves_group : bc;
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    variable_3 : curve_parameters;
+    index_1 ("0.1");
+    index_2 ("1");
+    index_3 ("init_current, peak_current");
+  }
+  cell (c) {
+    pin (a) {
+      direction : input;
+      receiver_capacitance () {
+        when : "!b";
+        char_when : "b";
+        char_when_rise : "b";
+        char_when_fall : "b";
+        mode (rw, read);
+        receiver_capacitance1_rise (rcv) { index_1 ("0.1, 0.2"); values ("1, 2"); }
+        receiver_capacitance1_fall (rcv) { values ("1, 2"); }
+        receiver_capacitance2_rise (rcv) { values ("1, 2"); }
+        receiver_capacitance2_fall () { index_1 ("0.1"); index_2 ("1"); values ("1"); }
+      }
+    }
+    pin (z) {
+      direction : output;
+      timing () {
+        related_pin : "a";
+        receiver_capacitance1_rise (rcv) { values ("1, 2"); }
+        receiver_capacitance () { receiver_capacitance2_fall (rcv) { values ("1, 2"); } }
+        output_current_rise () {
+          vector (cct) {
+            reference_time : 0.05;
+            index_1 ("0.1");
+            index_2 ("1");
+            index_3 ("1, 2, 3");
+            values ("1, 2, 3");
+          }
+        }
+        output_current_fall () {
+          vector (cct) { values ("1, 2, 3"); }
+        }
+        compact_ccs_rise (clt) {
+          base_curves_group : "bc";
+          values ("0.1, 0.5", "0.2, 0.6");
+        }
+        compact_ccs_fall (clt) { values ("0.1, 0.5"); }
+        compact_ccs_retain_rise (clt) {
+          base_curves_group : "bc";
+          index_1 ("0.1");
+          index_2 ("1");
+          index_3 ("init_current, peak_current");
+          values ("0.1, 0.5");
+        }
+        compact_ccs_retain_fall (clt) { values ("0.1, 0.5"); }
+      }
+    }
+  }
+}
+"#,
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.

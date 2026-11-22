@@ -67,7 +67,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "driver_model", "min_pulse_width_mode", "revision", "normalized_driver_waveform",
         "library_features", "in_place_swap_mode", "simulation", "default_*",
         "comment", "date", "distance_unit", "dist_conversion_factor", "critical_area_lut_template",
-        "base_curves", "compact_lut_template", "fall_net_delay", "fall_transition_degradation",
+        "fall_net_delay", "fall_transition_degradation",
         "fpga_isd", "maxcap_lut_template", "maxtrans_lut_template", "part", "rise_net_delay",
         "rise_transition_degradation", "sensitization", "user_parameters", "is_soi",
         "k_temp_cell_rise", "k_temp_cell_fall", "k_temp_fall_propagation", "k_temp_fall_transition",
@@ -79,7 +79,34 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_process_cell_fall", "k_process_cell_rise", "k_process_fall_propagation",
         "k_process_fall_transition", "k_process_pin_cap", "k_process_rise_propagation",
         "k_process_rise_transition");
-    Ignored("library", "current model lost"; "output_current_template");
+    Supported("library", ""; "output_current_template", "base_curves", "compact_lut_template");
+    Supported("output_current_template", ""; "variable_1", "variable_2", "variable_3", "index_1",
+        "index_2", "index_3");
+    Supported("base_curves", ""; "base_curve_type", "curve_x", "curve_y");
+    Supported("compact_lut_template", ""; "base_curves_group", "variable_1", "variable_2",
+        "variable_3", "index_1", "index_2", "index_3");
+    Supported("output_current_rise", ""; "vector");
+    Supported("output_current_fall", ""; "vector");
+    Supported("vector", "the current vector of a CCS driver model";
+        "reference_time", "index_1", "index_2", "index_3", "values");
+    Supported("timing", ""; "output_current_rise", "output_current_fall", "compact_ccs_rise",
+        "compact_ccs_fall", "compact_ccs_retain_rise", "compact_ccs_retain_fall",
+        "receiver_capacitance", "receiver_capacitance1_rise", "receiver_capacitance1_fall",
+        "receiver_capacitance2_rise", "receiver_capacitance2_fall");
+    Supported("compact_ccs_rise", ""; "base_curves_group", "values");
+    Supported("compact_ccs_fall", ""; "base_curves_group", "values");
+    Supported("compact_ccs_retain_rise", ""; "base_curves_group", "index_1", "index_2",
+        "index_3", "values");
+    Supported("compact_ccs_retain_fall", ""; "base_curves_group", "index_1", "index_2",
+        "index_3", "values");
+    Supported("pin", ""; "receiver_capacitance");
+    Supported("receiver_capacitance", ""; "when", "mode", "char_when", "char_when_rise",
+        "char_when_fall", "receiver_capacitance1_rise", "receiver_capacitance1_fall",
+        "receiver_capacitance2_rise", "receiver_capacitance2_fall");
+    Supported("receiver_capacitance1_rise", ""; "index_1", "index_2", "values");
+    Supported("receiver_capacitance1_fall", ""; "index_1", "index_2", "values");
+    Supported("receiver_capacitance2_rise", ""; "index_1", "index_2", "values");
+    Supported("receiver_capacitance2_fall", ""; "index_1", "index_2", "values");
     Ignored("library", "power data lost"; "switching_power_split_model", "power_model");
     Supported("library", "the power data reaches the library build as read, in the units of the file";
         "nom_voltage", "leakage_power_unit", "power_lut_template");
@@ -148,19 +175,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "wave_rise_time_interval", "wave_fall_time_interval", "cell_degradation",
         "sensitization_master", "when_end", "when_start",
         "wave_rise_sampling_index", "wave_fall_sampling_index");
-    Ignored("timing", "current model lost"; "output_current_rise", "output_current_fall",
-        "ccs_retain_rise", "ccs_retain_fall", "compact_ccs_retain_rise", "compact_ccs_retain_fall",
-        "compact_ccs_rise", "compact_ccs_fall");
-    Ignored("timing", "noise model lost"; "receiver_capacitance", "receiver_capacitance_fall",
-        "receiver_capacitance_rise", "receiver_capacitance1_fall", "receiver_capacitance1_rise",
-        "receiver_capacitance2_fall", "receiver_capacitance2_rise");
+    Ignored("timing", "current model lost"; "ccs_retain_rise", "ccs_retain_fall");
+    Ignored("timing", "multisegment receiver model lost"; "receiver_capacitance_fall",
+        "receiver_capacitance_rise");
     Ignored("library", "physical data lost"; "device_layer", "poly_layer", "routing_layer",
         "cont_layer");
     Ignored("critical_area_lut_template", "data of a dropped group lost"; "variable_1", "index_1");
-    Ignored("base_curves", "data of a dropped group lost"; "base_curve_type", "curve_x",
-        "curve_y");
-    Ignored("compact_lut_template", "data of a dropped group lost"; "base_curves_group",
-        "variable_1", "variable_2", "variable_3", "index_1", "index_2", "index_3");
     Ignored("library", "characterization setting lost"; "char_config");
     Ignored("library", "soft error rate data lost"; "altitude_unit",
         "soft_error_rate_confidence", "default_soft_error_rate", "soft_error_rate_template");
@@ -215,8 +235,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("normalized_driver_waveform", "data of a dropped group lost";
         "driver_waveform_name", "index_1", "index_2", "values");
     Ignored("operating_conditions", "data of a dropped group lost"; "parameteri");
-    Ignored("output_current_template", "data of a dropped group lost"; "variable_1",
-        "variable_2", "variable_3", "index_1", "index_2", "index_3", "index3");
+    Ignored("output_current_template", "misspelt `index_3` of the manual lost"; "index3");
     Ignored("part", "data of a dropped group lost"; "default_step_level", "fpga_isd",
         "num_blockrams", "num_cols", "num_ffs", "num_luts", "num_rows", "pin_count",
         "max_count", "valid_speed_grade", "valid_step_level", "speed_grade",
@@ -251,8 +270,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pg_current", "power data lost"; "compact_ccs_power");
     Ignored("compact_ccs_power", "data of a dropped group lost"; "base_curves_group",
         "index_output", "index_1", "index_2", "index_3", "index_4", "values");
-    Ignored("vector", "data of a dropped group lost"; "index_1", "index_2", "index_3",
-        "index_4", "index_output", "reference_time", "values");
+    Ignored("vector", "data of a dropped group lost"; "index_4", "index_output");
     Ignored("ff_bank", "data of a dropped group lost"; "clocked_on", "next_state", "clear",
         "preset", "clear_preset_var1", "clear_preset_var2", "clocked_on_also");
     Ignored("fpga_condition", "data of a dropped group lost"; "fpga_condition_value");
@@ -306,7 +324,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "fall_time_before_threshold", "rise_time_after_threshold", "rise_time_before_threshold",
         "slew_control");
     Ignored("pin", "noise model lost"; "ccsn_first_stage", "ccsn_last_stage",
-        "receiver_capacitance", "steady_state_resistance");
+        "steady_state_resistance");
     Ignored("ccsn_first_stage", "data of a dropped group lost"; "is_inverting", "is_needed",
         "is_pass_gate", "stage_type", "when", "mode", "related_ccb_node");
     Ignored("ccsn_first_stage", "noise model lost"; "miller_cap_fall", "miller_cap_rise",
@@ -342,12 +360,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "constraint_low", "when", "sdf_cond", "mode");
     Ignored("minimum_period", "data of a dropped group lost"; "constraint", "when", "sdf_cond",
         "mode");
-    Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "values", "timing");
+    Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "timing");
     Ignored("receiver_capacitance_fall", "data of a dropped group lost"; "segment", "values");
     Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "mode", "when");
     Ignored("receiver_capacitance_rise", "characterization setting lost"; "char_when");
-    Ignored("receiver_capacitance", "characterization setting lost"; "char_when_fall",
-        "char_when_rise");
     Ignored("timing", "characterization setting lost"; "char_config", "char_when",
         "char_when_rise", "char_when_fall");
     Ignored("timing", "variation data lost"; "ocv_sigma_cell_fall", "ocv_sigma_cell_rise",
@@ -376,7 +392,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("pin", "power pin attribute lost"; "input_signal_level_low", "input_signal_level_high");
     Ignored("ocv_sigma_cell_fall", "variation data lost"; "sigma_type");
     Ignored("ocv_sigma_fall_transition", "variation data lost"; "sigma_type");
-    Ignored("output_current_fall", "data of a dropped group lost"; "vector");
     Ignored("retaining_fall", "data of a dropped group lost"; "index_1", "index_2", "index_3",
         "values");
     Ignored("retaining_rise", "data of a dropped group lost"; "index_1", "index_2", "index_3",
@@ -456,8 +471,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "index_2", "index_3", "values");
     Ignored("ocv_skewness_fall_constraint", "data of a dropped group lost"; "index_1",
         "index_2", "index_3", "values");
-    Ignored("receiver_capacitance", "noise model lost"; "receiver_capacitance1_fall",
-        "receiver_capacitance1_rise", "receiver_capacitance2_fall", "receiver_capacitance2_rise",
+    Ignored("receiver_capacitance", "multisegment receiver model lost";
         "receiver_capacitance_fall", "receiver_capacitance_rise");
     Ignored("va_compact_ccs_rise", "data of a dropped group lost"; "va_values");
     Ignored("va_compact_ccs_fall", "data of a dropped group lost"; "va_values");
@@ -474,12 +488,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("soft_error_rate", "data of a dropped group lost"; "index_1", "index_2", "values");
     Ignored("soft_error_rate_template", "data of a dropped group lost"; "variable_1",
         "variable_2", "index_1", "index_2");
-    Ignored("compact_ccs_rise", "data of a dropped group lost"; "base_curves_group", "values");
-    Ignored("compact_ccs_fall", "data of a dropped group lost"; "base_curves_group", "values");
-    Ignored("compact_ccs_retain_rise", "data of a dropped group lost"; "base_curves_group",
-        "index_1", "index_2", "index_3", "values");
-    Ignored("compact_ccs_retain_fall", "data of a dropped group lost"; "base_curves_group",
-        "index_1", "index_2", "index_3", "values");
     Ignored("iv_lut_template", "data of a dropped group lost"; "variable_1", "index_1");
     Ignored("poly_template", "data of a dropped group lost"; "variables", "variable_*",
         "mapping", "domain");
@@ -625,17 +633,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("bus", "pin attribute lost"; "fanout_load", "internal_node", "inverted_output",
         "is_isolated", "reference_input", "retention_condition", "signal_type", "state_function",
         "ccsn_last_stage");
-    Ignored("receiver_capacitance", "data of a dropped group lost"; "when", "mode", "char_when",
-        "active_input_ccb");
-    Ignored("receiver_capacitance1_rise", "data of a dropped group lost"; "index_1", "index_2",
-        "values");
-    Ignored("receiver_capacitance2_rise", "data of a dropped group lost"; "values");
-    Ignored("receiver_capacitance2_fall", "data of a dropped group lost"; "values", "index_1",
-        "index_2");
+    Ignored("receiver_capacitance", "data of a dropped group lost"; "active_input_ccb");
     Ignored("receiver_capacitance_rise", "data of a dropped group lost"; "segment");
     Ignored("ccs_retain_rise", "data of a dropped group lost"; "vector");
     Ignored("ccs_retain_fall", "data of a dropped group lost"; "vector");
-    Ignored("output_current_rise", "data of a dropped group lost"; "vector");
     Ignored("retain_rise_slew", "data of a dropped group lost"; "index_1", "index_2", "values");
     Ignored("retain_fall_slew", "data of a dropped group lost"; "values");
     Ignored("total_capacitance", "data of a dropped group lost"; "value");
@@ -685,7 +686,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "variable_*");
     Ignored("timing", "timing attribute lost"; "wave_rise_timing_interval",
         "wave_fall_timing_interval");
-    Ignored("receiver_capacitance1_fall", "data of a dropped group lost"; "index_1", "index_2");
     Ignored("memory", "data of a dropped group lost"; "type", "address_width", "word_width");
     Ignored("library", "the resistance unit is not used"; "resistance_unit");
     Ignored("bus", "memory model data lost"; "memory_write", "memory_read");
@@ -782,15 +782,11 @@ mod tests {
             ("timing", "ocv_skewness_retain_fall_slew"),
             ("timing_based_variation", "va_compact_ccs_retain_rise"),
             ("timing_based_variation", "va_compact_ccs_retain_fall"),
-            ("receiver_capacitance", "char_when_fall"),
-            ("receiver_capacitance", "char_when_rise"),
             ("timing", "char_when"),
             ("timing", "char_when_rise"),
             ("timing", "char_when_fall"),
             ("ccsn_first_stage", "related_ccb_node"),
             ("electromigration", "lifetime_profile"),
-            ("compact_ccs_retain_rise", "index_3"),
-            ("compact_ccs_rise", "values"),
             ("poly_template", "variable_1_range"),
             ("library", "k_temp_nochange_fall"),
             ("cell", "memory"),

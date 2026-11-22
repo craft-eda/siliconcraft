@@ -8,10 +8,12 @@ use crate::codes::{
 };
 use crate::constructs;
 use crate::model::{
-    Bus, BusKind, BusType, Cell, CellAreaDef, DcCurrent, InputVoltage, InternalPower, LeakageGroup,
-    Library, OperatingConditions, OutputVoltage, PadSlots, PgCurrentTemplate, PgPin, Pin,
-    PinThresholds, PowerRail, PowerSupply, RetentionCondition, Seq, SeqKind, SignalType, Table,
-    TableKind, Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, VoltageStateRange,
+    BaseCurves, Bus, BusKind, BusType, Cell, CellAreaDef, CompactCcs, CompactLutTemplate,
+    CurrentVector, CurveY, DcCurrent, InputVoltage, InternalPower, LeakageGroup, Library,
+    OperatingConditions, OutputCurrent, OutputCurrentTemplate, OutputVoltage, PadSlots,
+    PgCurrentTemplate, PgPin, Pin, PinThresholds, PowerRail, PowerSupply, ReceiverCapacitance,
+    ReceiverTable, ReceiverTables, RetentionCondition, Seq, SeqKind, SignalType, Table, TableKind,
+    Template, TestCell, TestPin, Thresholds, Timing, VoltageMap, VoltageStateRange,
     VoltageStateRangeList, WireLoad, WireLoadRange, WireLoadSelection,
 };
 use crate::scan::{Event, Scanner, Value, ValueKind};
@@ -64,6 +66,17 @@ enum Frame {
     PgCurrentTemplate(PgCurrentTemplate),
     RetentionCondition(RetentionCondition),
     DcCurrent(DcCurrent),
+    OutputCurrentTemplate(OutputCurrentTemplate),
+    BaseCurves(BaseCurves),
+    CompactLutTemplate(CompactLutTemplate),
+    /// An `output_current_rise` (true) or `output_current_fall` (false) group.
+    OutputCurrent(bool, OutputCurrent),
+    Vector(CurrentVector),
+    /// A `compact_ccs_*` group: its name and the group.
+    CompactCcs(&'static str, CompactCcs),
+    ReceiverCapacitance(ReceiverCapacitance),
+    /// A `receiver_capacitance1_*` or `receiver_capacitance2_*` group: its name and the table.
+    ReceiverTable(&'static str, ReceiverTable),
 }
 
 impl Frame {
@@ -89,7 +102,9 @@ impl Frame {
             Frame::TestPin(_) => "test_cell.pin",
             Frame::Timing(_) => "timing",
             Frame::Table(..) => "table",
-            Frame::PowerTable(name, _) => name,
+            Frame::PowerTable(name, _)
+            | Frame::CompactCcs(name, _)
+            | Frame::ReceiverTable(name, _) => name,
             Frame::Leakage(_) => "leakage_power",
             Frame::InternalPower(_) => "internal_power",
             Frame::WireLoad(_) => "wire_load",
@@ -102,6 +117,13 @@ impl Frame {
             Frame::PgCurrentTemplate(_) => "pg_current_template",
             Frame::RetentionCondition(_) => "retention_condition",
             Frame::DcCurrent(_) => "dc_current",
+            Frame::OutputCurrentTemplate(_) => "output_current_template",
+            Frame::BaseCurves(_) => "base_curves",
+            Frame::CompactLutTemplate(_) => "compact_lut_template",
+            Frame::OutputCurrent(true, _) => "output_current_rise",
+            Frame::OutputCurrent(false, _) => "output_current_fall",
+            Frame::Vector(_) => "vector",
+            Frame::ReceiverCapacitance(_) => "receiver_capacitance",
         }
     }
 
@@ -134,6 +156,14 @@ impl Frame {
                 x.table.span.end = end;
                 &mut x.span
             }
+            Frame::OutputCurrentTemplate(x) => &mut x.span,
+            Frame::BaseCurves(x) => &mut x.span,
+            Frame::CompactLutTemplate(x) => &mut x.span,
+            Frame::OutputCurrent(_, x) => &mut x.span,
+            Frame::Vector(x) => &mut x.span,
+            Frame::CompactCcs(_, x) => &mut x.span,
+            Frame::ReceiverCapacitance(x) => &mut x.span,
+            Frame::ReceiverTable(_, x) => &mut x.span,
         };
         span.end = end;
     }
@@ -665,6 +695,197 @@ fn dc_current_attr(d: &mut DcCurrent, name: &str, stmt: &Stmt<'_, '_>) -> Res<()
     Ok(())
 }
 
+/// The slot of a receiver table by its group name.
+fn receiver_slot<'a>(t: &'a mut ReceiverTables, name: &str) -> &'a mut Option<ReceiverTable> {
+    match name {
+        "receiver_capacitance1_rise" => &mut t.rise1,
+        "receiver_capacitance1_fall" => &mut t.fall1,
+        "receiver_capacitance2_rise" => &mut t.rise2,
+        _ => &mut t.fall2,
+    }
+}
+
+/// Sets an attribute that a group can have once.
+fn set_once<T>(slot: &mut Option<T>, v: T) -> Res<()> {
+    if slot.is_some() {
+        return Err(Problem::bad("given twice in one group"));
+    }
+    *slot = Some(v);
+    Ok(())
+}
+
+/// The numbers of an attribute written as `name : value ;` or `name ( values ) ;`.
+fn nums_of(stmt: &Stmt<'_, '_>) -> Res<Vec<Num>> {
+    match stmt {
+        Stmt::Simple(v) => nums(std::slice::from_ref(*v)),
+        Stmt::Complex(a) => nums(a),
+    }
+}
+
+/// The names of a complex attribute such as `index_3 ("init_current, peak_current")`: the
+/// arguments split at commas and white space.
+fn words(args: &[Value<'_>]) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    for a in args {
+        let t = text(a)?;
+        out.extend(
+            t.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    Ok(out)
+}
+
+/// One row of numbers for each argument.
+fn rows(args: &[Value<'_>]) -> Res<Vec<Vec<Num>>> {
+    args.iter().map(|a| nums(std::slice::from_ref(a))).collect()
+}
+
+fn output_current_template_attr(
+    t: &mut OutputCurrentTemplate,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    match name {
+        "variable_1" | "variable_2" | "variable_3" => t.variables.push(text(simple(stmt)?)?),
+        "index_1" | "index_2" | "index_3" => t.index.push(nums(complex(stmt)?)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn base_curves_attr(b: &mut BaseCurves, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "base_curve_type" => {
+            let values: Vec<&Value<'_>> = match stmt {
+                Stmt::Simple(v) => vec![*v],
+                Stmt::Complex(a) => a.iter().collect(),
+            };
+            for v in values {
+                let w = spanned(v)?;
+                if !matches!(w.value.as_str(), "ccs_half_curve" | "ccs_timing_half_curve") {
+                    return Err(Problem::bad(format!(
+                        "`{}` is not `ccs_half_curve` or `ccs_timing_half_curve`",
+                        w.value
+                    )));
+                }
+                b.curve_type.push(w);
+            }
+        }
+        "curve_x" => set_once(&mut b.curve_x, nums(complex(stmt)?)?)?,
+        "curve_y" => {
+            let [id, rest @ ..] = complex(stmt)? else {
+                return Err(Problem::bad("expected `(curve_id, \"values\")`"));
+            };
+            let id = whole(&num(id)?)
+                .ok_or_else(|| Problem::bad("the curve identifier is not a whole number"))?;
+            if b.curve_y.iter().any(|c| c.id == id) {
+                return Err(Problem::bad(format!("curve identifier {id} given twice")));
+            }
+            b.curve_y.push(CurveY {
+                id,
+                values: nums(rest)?,
+            });
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn compact_lut_template_attr(
+    t: &mut CompactLutTemplate,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    match name {
+        "base_curves_group" => set_once(&mut t.base_curves_group, spanned(simple(stmt)?)?)?,
+        "variable_1" | "variable_2" | "variable_3" => t.variables.push(text(simple(stmt)?)?),
+        "index_1" => set_once(&mut t.index_1, nums(complex(stmt)?)?)?,
+        "index_2" => set_once(&mut t.index_2, nums(complex(stmt)?)?)?,
+        "index_3" => set_once(&mut t.index_3, words(complex(stmt)?)?)?,
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+/// The index of a current vector for the input slew or the output load is one number
+/// (User Guide Volume 1, R-2020.09, p534).
+fn one_number(v: Vec<Num>) -> Res<Vec<Num>> {
+    if v.len() == 1 {
+        Ok(v)
+    } else {
+        Err(Problem::bad(format!(
+            "expected one number, found {}",
+            v.len()
+        )))
+    }
+}
+
+fn vector_attr(v: &mut CurrentVector, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    match name {
+        "reference_time" => set_once(&mut v.reference_time, num_at(stmt, span)?)?,
+        "index_1" => set_once(&mut v.index_1, one_number(nums_of(stmt)?)?)?,
+        "index_2" => set_once(&mut v.index_2, one_number(nums_of(stmt)?)?)?,
+        "index_3" => set_once(&mut v.index_3, nums_of(stmt)?)?,
+        "values" => {
+            if !v.values.is_empty() {
+                return Err(Problem::bad("given twice in one group"));
+            }
+            v.values = nums_of(stmt)?;
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn compact_ccs_attr(c: &mut CompactCcs, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "base_curves_group" => set_once(&mut c.base_curves_group, spanned(simple(stmt)?)?)?,
+        "index_1" => set_once(&mut c.index_1, nums(complex(stmt)?)?)?,
+        "index_2" => set_once(&mut c.index_2, nums(complex(stmt)?)?)?,
+        "index_3" => set_once(&mut c.index_3, words(complex(stmt)?)?)?,
+        "values" => {
+            if !c.values.is_empty() {
+                return Err(Problem::bad("given twice in one group"));
+            }
+            c.values = rows(complex(stmt)?)?;
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+fn receiver_capacitance_attr(
+    r: &mut ReceiverCapacitance,
+    name: &str,
+    stmt: &Stmt<'_, '_>,
+) -> Res<()> {
+    match name {
+        "when" => set_once(&mut r.when, spanned(simple(stmt)?)?),
+        "char_when" => set_once(&mut r.char_when, spanned(simple(stmt)?)?),
+        "char_when_rise" => set_once(&mut r.char_when_rise, spanned(simple(stmt)?)?),
+        "char_when_fall" => set_once(&mut r.char_when_fall, spanned(simple(stmt)?)?),
+        "mode" => set_once(&mut r.mode, pair(stmt)?),
+        _ => Err(Problem::bad("unexpected statement shape")),
+    }
+}
+
+fn receiver_table_attr(t: &mut ReceiverTable, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "index_1" => set_once(&mut t.index_1, nums(complex(stmt)?)?)?,
+        "index_2" => set_once(&mut t.index_2, nums(complex(stmt)?)?)?,
+        "values" => {
+            if !t.values.is_empty() {
+                return Err(Problem::bad("given twice in one group"));
+            }
+            t.values = nums(complex(stmt)?)?;
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
 fn leakage_attr(g: &mut LeakageBuild, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     if name == "mode" {
         // The mode (a simple or a complex attribute) selects the group for one mode of the
@@ -891,7 +1112,9 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Type(x) => type_attr(x, name, stmt),
         Frame::Seq(x) => seq_attr(x, name, stmt),
         Frame::TestPin(x) => test_pin_attr(x, name, stmt),
-        Frame::TestCell(_) => Err(Problem::bad("unexpected statement shape")),
+        Frame::TestCell(_) | Frame::OutputCurrent(..) => {
+            Err(Problem::bad("unexpected statement shape"))
+        }
         Frame::Timing(x) => timing_attr(x, name, stmt),
         Frame::Table(_, x) | Frame::PowerTable(_, x) => table_attr(x, name, stmt),
         Frame::Leakage(x) => leakage_attr(x, name, stmt),
@@ -904,6 +1127,13 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::PgCurrentTemplate(x) => pg_current_template_attr(x, name, stmt),
         Frame::RetentionCondition(x) => retention_condition_attr(x, name, stmt),
         Frame::DcCurrent(x) => dc_current_attr(x, name, stmt),
+        Frame::OutputCurrentTemplate(x) => output_current_template_attr(x, name, stmt),
+        Frame::BaseCurves(x) => base_curves_attr(x, name, stmt),
+        Frame::CompactLutTemplate(x) => compact_lut_template_attr(x, name, stmt),
+        Frame::Vector(x) => vector_attr(x, name, stmt, span),
+        Frame::CompactCcs(_, x) => compact_ccs_attr(x, name, stmt),
+        Frame::ReceiverCapacitance(x) => receiver_capacitance_attr(x, name, stmt),
+        Frame::ReceiverTable(_, x) => receiver_table_attr(x, name, stmt),
         Frame::PgPin(x) => {
             let v = simple(stmt)?;
             match name {
@@ -1011,6 +1241,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         alive_during_partial_power_down: None,
         timing: Vec::new(),
         internal_power: Vec::new(),
+        receiver_capacitance: Vec::new(),
         span,
     };
     let no_args = |args: &[Value<'_>]| {
@@ -1020,7 +1251,109 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             Err(Problem::bad("expected no argument"))
         }
     };
+    let opt_arg = |args: &[Value<'_>]| match args {
+        [] => Ok(None),
+        [a] => Ok(Some(text(a)?)),
+        _ => Err(Problem::bad("expected at most one argument")),
+    };
     Ok(match (context, name) {
+        ("library", "output_current_template") => {
+            Frame::OutputCurrentTemplate(OutputCurrentTemplate {
+                name: one_arg(args)?,
+                variables: Vec::new(),
+                index: Vec::new(),
+                span,
+            })
+        }
+        ("library", "base_curves") => Frame::BaseCurves(BaseCurves {
+            name: one_arg(args)?,
+            curve_type: Vec::new(),
+            curve_x: None,
+            curve_y: Vec::new(),
+            span,
+        }),
+        ("library", "compact_lut_template") => Frame::CompactLutTemplate(CompactLutTemplate {
+            name: one_arg(args)?,
+            base_curves_group: None,
+            variables: Vec::new(),
+            index_1: None,
+            index_2: None,
+            index_3: None,
+            span,
+        }),
+        ("timing", "output_current_rise" | "output_current_fall") => Frame::OutputCurrent(
+            name == "output_current_rise",
+            OutputCurrent {
+                name: opt_arg(args)?,
+                vectors: Vec::new(),
+                span,
+            },
+        ),
+        ("output_current_rise" | "output_current_fall", "vector") => Frame::Vector(CurrentVector {
+            template: opt_arg(args)?,
+            reference_time: None,
+            index_1: None,
+            index_2: None,
+            index_3: None,
+            values: Vec::new(),
+            span,
+        }),
+        (
+            "timing",
+            "compact_ccs_rise"
+            | "compact_ccs_fall"
+            | "compact_ccs_retain_rise"
+            | "compact_ccs_retain_fall",
+        ) => Frame::CompactCcs(
+            match name {
+                "compact_ccs_rise" => "compact_ccs_rise",
+                "compact_ccs_fall" => "compact_ccs_fall",
+                "compact_ccs_retain_rise" => "compact_ccs_retain_rise",
+                _ => "compact_ccs_retain_fall",
+            },
+            CompactCcs {
+                template: one_arg(args)?,
+                base_curves_group: None,
+                index_1: None,
+                index_2: None,
+                index_3: None,
+                values: Vec::new(),
+                span,
+            },
+        ),
+        ("pin" | "bus" | "bundle" | "timing", "receiver_capacitance") => {
+            no_args(args)?;
+            Frame::ReceiverCapacitance(ReceiverCapacitance {
+                when: None,
+                char_when: None,
+                char_when_rise: None,
+                char_when_fall: None,
+                mode: None,
+                tables: ReceiverTables::default(),
+                span,
+            })
+        }
+        (
+            "timing" | "receiver_capacitance",
+            "receiver_capacitance1_rise"
+            | "receiver_capacitance1_fall"
+            | "receiver_capacitance2_rise"
+            | "receiver_capacitance2_fall",
+        ) => Frame::ReceiverTable(
+            match name {
+                "receiver_capacitance1_rise" => "receiver_capacitance1_rise",
+                "receiver_capacitance1_fall" => "receiver_capacitance1_fall",
+                "receiver_capacitance2_rise" => "receiver_capacitance2_rise",
+                _ => "receiver_capacitance2_fall",
+            },
+            ReceiverTable {
+                template: opt_arg(args)?,
+                index_1: None,
+                index_2: None,
+                values: Vec::new(),
+                span,
+            },
+        ),
         ("library" | "cell", "type") => Frame::Type(BusType {
             name: one_arg(args)?,
             base_type: None,
@@ -1261,6 +1594,14 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             timing_sense: None,
             when: None,
             tables: Vec::new(),
+            output_current_rise: None,
+            output_current_fall: None,
+            compact_ccs_rise: None,
+            compact_ccs_fall: None,
+            compact_ccs_retain_rise: None,
+            compact_ccs_retain_fall: None,
+            receiver_tables: ReceiverTables::default(),
+            receiver_capacitance: Vec::new(),
             span,
         }),
         ("timing", _) => {
@@ -1365,6 +1706,9 @@ impl<'f> Reader<'f> {
                         power_supply: None,
                         voltage_state_range_lists: Vec::new(),
                         pg_current_templates: Vec::new(),
+                        output_current_templates: Vec::new(),
+                        base_curves: Vec::new(),
+                        compact_lut_templates: Vec::new(),
                         span,
                     })),
                     Err(p) => {
@@ -1432,6 +1776,58 @@ impl<'f> Reader<'f> {
         if let Frame::DcCurrent(d) = &frame {
             self.check_table(&d.table);
         }
+        match &frame {
+            Frame::BaseCurves(b) => {
+                if let Some(x) = &b.curve_x
+                    && let Some(y) = b.curve_y.iter().find(|y| y.values.len() != x.len())
+                {
+                    self.error(
+                        LIB0009,
+                        format!(
+                            "curve {} has {} values but `curve_x` has {}",
+                            y.id,
+                            y.values.len(),
+                            x.len()
+                        ),
+                        b.span,
+                    );
+                }
+            }
+            Frame::Vector(v) => self.check_shape(
+                &[v.index_1.as_ref(), v.index_2.as_ref(), v.index_3.as_ref()],
+                v.values.len(),
+                v.span,
+            ),
+            Frame::ReceiverTable(_, t) => self.check_shape(
+                &[t.index_1.as_ref(), t.index_2.as_ref()],
+                t.values.len(),
+                t.span,
+            ),
+            Frame::CompactCcs(_, c) => {
+                // The parameter names of `index_3` are the columns of a row.
+                if let (Some(a), Some(b), Some(p)) = (&c.index_1, &c.index_2, &c.index_3) {
+                    if let Some(row) = c.values.iter().find(|r| r.len() != p.len()) {
+                        self.error(
+                            LIB0009,
+                            format!(
+                                "a row has {} values but `index_3` names {} parameters",
+                                row.len(),
+                                p.len()
+                            ),
+                            c.span,
+                        );
+                    }
+                    let got: usize = c.values.iter().map(Vec::len).sum();
+                    let want = a
+                        .len()
+                        .checked_mul(b.len())
+                        .and_then(|x| x.checked_mul(p.len()))
+                        .unwrap_or(NO_PRODUCT);
+                    self.shape_error(got, want, c.span);
+                }
+            }
+            _ => {}
+        }
         let Some(parent) = self.stack.last_mut() else {
             if let Frame::Library(l) = frame {
                 if l.delay_model.is_none() {
@@ -1468,6 +1864,77 @@ impl<'f> Reader<'f> {
                 l.voltage_state_range_lists.push(v);
             }
             (Frame::Library(l), Frame::PgCurrentTemplate(t)) => l.pg_current_templates.push(t),
+            (Frame::Library(l), Frame::OutputCurrentTemplate(t)) => {
+                l.output_current_templates.push(t);
+            }
+            (Frame::Library(l), Frame::BaseCurves(b)) => l.base_curves.push(b),
+            (Frame::Library(l), Frame::CompactLutTemplate(t)) => l.compact_lut_templates.push(t),
+            (Frame::OutputCurrent(_, o), Frame::Vector(v)) => o.vectors.push(v),
+            (Frame::Timing(t), Frame::OutputCurrent(rise, o)) => {
+                let (slot, name) = if rise {
+                    (&mut t.output_current_rise, "output_current_rise")
+                } else {
+                    (&mut t.output_current_fall, "output_current_fall")
+                };
+                if slot.is_some() {
+                    let at = o.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `timing` group can have only one `{name}` group"),
+                        at,
+                    );
+                } else {
+                    *slot = Some(o);
+                }
+            }
+            (Frame::Timing(t), Frame::CompactCcs(name, c)) => {
+                let slot = match name {
+                    "compact_ccs_rise" => &mut t.compact_ccs_rise,
+                    "compact_ccs_fall" => &mut t.compact_ccs_fall,
+                    "compact_ccs_retain_rise" => &mut t.compact_ccs_retain_rise,
+                    _ => &mut t.compact_ccs_retain_fall,
+                };
+                if slot.is_some() {
+                    let at = c.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `timing` group can have only one `{name}` group"),
+                        at,
+                    );
+                } else {
+                    *slot = Some(c);
+                }
+            }
+            (Frame::Pin(p), Frame::ReceiverCapacitance(r)) => p.receiver_capacitance.push(r),
+            (Frame::Bus(b), Frame::ReceiverCapacitance(r)) => b.attrs.receiver_capacitance.push(r),
+            (Frame::Timing(t), Frame::ReceiverCapacitance(r)) => t.receiver_capacitance.push(r),
+            (Frame::Timing(t), Frame::ReceiverTable(name, tb)) => {
+                let owner = "timing";
+                let slot = receiver_slot(&mut t.receiver_tables, name);
+                if slot.is_some() {
+                    let at = tb.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `{owner}` group can have only one `{name}` group"),
+                        at,
+                    );
+                } else {
+                    *slot = Some(tb);
+                }
+            }
+            (Frame::ReceiverCapacitance(r), Frame::ReceiverTable(name, tb)) => {
+                let slot = receiver_slot(&mut r.tables, name);
+                if slot.is_some() {
+                    let at = tb.span;
+                    self.error(
+                        LIB0007,
+                        format!("a `receiver_capacitance` group can have only one `{name}` group"),
+                        at,
+                    );
+                } else {
+                    *slot = Some(tb);
+                }
+            }
             (Frame::Library(l), Frame::PowerSupply(p)) => {
                 if l.power_supply.is_some() {
                     let at = p.span;
@@ -1576,6 +2043,30 @@ impl<'f> Reader<'f> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Checks the number of values against the product of the indices a group gives itself;
+    /// a group with none takes its axes from its template and is checked later.
+    fn check_shape(&mut self, index: &[Option<&Vec<Num>>], values: usize, span: Span) {
+        if index.iter().all(Option::is_none) {
+            return;
+        }
+        let want = index
+            .iter()
+            .flatten()
+            .try_fold(1_usize, |acc, i| acc.checked_mul(i.len()))
+            .unwrap_or(NO_PRODUCT);
+        self.shape_error(values, want, span);
+    }
+
+    fn shape_error(&mut self, got: usize, want: usize, span: Span) {
+        if got != want {
+            self.error(
+                LIB0009,
+                format!("table has {got} values but its indices need {want}"),
+                span,
+            );
         }
     }
 

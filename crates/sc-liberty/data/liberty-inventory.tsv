@@ -1456,6 +1456,8 @@ active_input_ccb	receiver_capacitance	2020.09	UG1 p662, Referenced CCS Noise Mod
 index_1	receiver_capacitance1_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
 index_2	receiver_capacitance1_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
 values	receiver_capacitance1_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+index_1	receiver_capacitance2_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
+index_2	receiver_capacitance2_rise	2020.09	UG1 p538, Two-Segment Receiver Capacitance Model	
 values	receiver_capacitance2_rise	2020.09	UG1 p541, Two-Segment Receiver Capacitance Model	
 values	receiver_capacitance2_fall	2020.09	UG1 p541, Two-Segment Receiver Capacitance Model	
 segment	receiver_capacitance_rise	2020.09	UG1 p547, Multisegment Receiver Capacitance Model	

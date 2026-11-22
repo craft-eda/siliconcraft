@@ -75,6 +75,12 @@ pub struct Library {
     pub voltage_state_range_lists: Vec<VoltageStateRangeList>,
     /// The `pg_current_template` groups, in file order (Reference Manual R-2020.09, p82).
     pub pg_current_templates: Vec<PgCurrentTemplate>,
+    /// The `output_current_template` groups, in file order (Reference Manual R-2020.09, p74).
+    pub output_current_templates: Vec<OutputCurrentTemplate>,
+    /// The `base_curves` groups, in file order (Reference Manual R-2020.09, p39).
+    pub base_curves: Vec<BaseCurves>,
+    /// The `compact_lut_template` groups, in file order (Reference Manual R-2020.09, p41).
+    pub compact_lut_templates: Vec<CompactLutTemplate>,
     /// The `library` group.
     pub span: Span,
 }
@@ -164,6 +170,65 @@ pub struct PgCurrentTemplate {
     pub variables: Vec<String>,
     /// `index_1` to `index_4`, in order.
     pub index: Vec<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// An `output_current_template` group (Reference Manual R-2020.09, p74; User Guide Volume 1,
+/// R-2020.09, p533): the axes of the current vectors of a CCS driver model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputCurrentTemplate {
+    /// The template name.
+    pub name: String,
+    /// `variable_1` to `variable_3`, in order.
+    pub variables: Vec<String>,
+    /// `index_1` to `index_3`, in order.
+    pub index: Vec<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `base_curves` group (Reference Manual R-2020.09, p39 to p41): the normalised curves of a
+/// compact CCS model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaseCurves {
+    /// The group name.
+    pub name: String,
+    /// `base_curve_type`: `ccs_half_curve` or `ccs_timing_half_curve`, in the order given.
+    pub curve_type: Vec<Spanned<String>>,
+    /// `curve_x`: the x axis shared by the curves of the group.
+    pub curve_x: Option<Vec<Num>>,
+    /// The `curve_y` attributes, in file order.
+    pub curve_y: Vec<CurveY>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `curve_y (curve_id, "float, ...")` attribute of a `base_curves` group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveY {
+    /// The curve identifier.
+    pub id: u32,
+    /// The y values.
+    pub values: Vec<Num>,
+}
+
+/// A `compact_lut_template` group (Reference Manual R-2020.09, p41 to p43): the axes of a
+/// compact CCS table. `index_3` holds the names of the curve parameters, not numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactLutTemplate {
+    /// The template name.
+    pub name: String,
+    /// `base_curves_group`: the name of the `base_curves` group.
+    pub base_curves_group: Option<Spanned<String>>,
+    /// `variable_1` to `variable_3`, in order.
+    pub variables: Vec<String>,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `index_2`.
+    pub index_2: Option<Vec<Num>>,
+    /// `index_3`: the parameter names.
+    pub index_3: Option<Vec<String>>,
     /// The group.
     pub span: Span,
 }
@@ -784,6 +849,9 @@ pub struct Pin {
     pub timing: Vec<Timing>,
     /// The `internal_power` groups, in file order.
     pub internal_power: Vec<InternalPower>,
+    /// The pin-level `receiver_capacitance` groups, in file order (Reference Manual R-2020.09,
+    /// p316).
+    pub receiver_capacitance: Vec<ReceiverCapacitance>,
     /// The pin group.
     pub span: Span,
 }
@@ -818,7 +886,131 @@ pub struct Timing {
     pub when: Option<String>,
     /// The tables, in file order.
     pub tables: Vec<(TableKind, Table)>,
+    /// `output_current_rise`: the current vectors of a rising output.
+    pub output_current_rise: Option<OutputCurrent>,
+    /// `output_current_fall`: the current vectors of a falling output.
+    pub output_current_fall: Option<OutputCurrent>,
+    /// `compact_ccs_rise`.
+    pub compact_ccs_rise: Option<CompactCcs>,
+    /// `compact_ccs_fall`.
+    pub compact_ccs_fall: Option<CompactCcs>,
+    /// `compact_ccs_retain_rise`.
+    pub compact_ccs_retain_rise: Option<CompactCcs>,
+    /// `compact_ccs_retain_fall`.
+    pub compact_ccs_retain_fall: Option<CompactCcs>,
+    /// The `receiver_capacitance1_*` and `receiver_capacitance2_*` groups given directly in the
+    /// timing group (Reference Manual R-2020.09, p365).
+    pub receiver_tables: ReceiverTables,
+    /// The `receiver_capacitance` groups of the timing group, in file order (User Guide
+    /// Volume 1, R-2020.09, p538).
+    pub receiver_capacitance: Vec<ReceiverCapacitance>,
     /// The timing group.
+    pub span: Span,
+}
+
+/// An `output_current_rise` or `output_current_fall` group (Reference Manual R-2020.09, p363):
+/// the current vectors of a CCS driver model, in file order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputCurrent {
+    /// The group argument, when the group has one.
+    pub name: Option<String>,
+    /// The `vector` groups.
+    pub vectors: Vec<CurrentVector>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `vector` group of an `output_current_rise` or `output_current_fall` group (Reference
+/// Manual R-2020.09, p364; User Guide Volume 1, R-2020.09, p534): the current for one input
+/// slew and one output load. `index_1` and `index_2` hold one number each, `index_3` the
+/// times, `values` the currents, in the units of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurrentVector {
+    /// The group argument: the name of an `output_current_template`.
+    pub template: Option<String>,
+    /// `reference_time`: the time the input crosses its delay threshold.
+    pub reference_time: Option<Spanned<Num>>,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `index_2`.
+    pub index_2: Option<Vec<Num>>,
+    /// `index_3`.
+    pub index_3: Option<Vec<Num>>,
+    /// `values`.
+    pub values: Vec<Num>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `compact_ccs_rise`, `compact_ccs_fall`, `compact_ccs_retain_rise` or
+/// `compact_ccs_retain_fall` group (Reference Manual R-2020.09, p352 to p354). `values` holds
+/// one row for each argument of the attribute; the curve parameters of a row are named by
+/// `index_3` of the template. `index_1` to `index_3` are given by the retain groups only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactCcs {
+    /// The group argument: the name of a `compact_lut_template`.
+    pub template: String,
+    /// `base_curves_group`.
+    pub base_curves_group: Option<Spanned<String>>,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `index_2`.
+    pub index_2: Option<Vec<Num>>,
+    /// `index_3`: the parameter names.
+    pub index_3: Option<Vec<String>>,
+    /// `values`, one row for each argument.
+    pub values: Vec<Vec<Num>>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `receiver_capacitance` group of a pin or a timing group (User Guide Volume 1, R-2020.09,
+/// p537 to p541): the receiver capacitance of the two-segment model for one input state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReceiverCapacitance {
+    /// `when`: the input state the group holds for.
+    pub when: Option<Spanned<String>>,
+    /// `char_when`: the input state it was characterized at.
+    pub char_when: Option<Spanned<String>>,
+    /// `char_when_rise`.
+    pub char_when_rise: Option<Spanned<String>>,
+    /// `char_when_fall`.
+    pub char_when_fall: Option<Spanned<String>>,
+    /// `mode (mode_name, mode_value)`.
+    pub mode: Option<(Spanned<String>, Spanned<String>)>,
+    /// The four tables.
+    pub tables: ReceiverTables,
+    /// The group.
+    pub span: Span,
+}
+
+/// The four tables of the two-segment receiver model: the capacitance of the first and the
+/// second segment of a rising and of a falling input.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReceiverTables {
+    /// `receiver_capacitance1_rise`.
+    pub rise1: Option<ReceiverTable>,
+    /// `receiver_capacitance1_fall`.
+    pub fall1: Option<ReceiverTable>,
+    /// `receiver_capacitance2_rise`.
+    pub rise2: Option<ReceiverTable>,
+    /// `receiver_capacitance2_fall`.
+    pub fall2: Option<ReceiverTable>,
+}
+
+/// One table of the receiver model: zero, one or two axes (User Guide Volume 1, R-2020.09,
+/// p539), in the capacitance unit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReceiverTable {
+    /// The group argument: the name of a `lu_table_template`, when the group has one.
+    pub template: Option<String>,
+    /// `index_1`.
+    pub index_1: Option<Vec<Num>>,
+    /// `index_2`.
+    pub index_2: Option<Vec<Num>>,
+    /// `values`.
+    pub values: Vec<Num>,
+    /// The group.
     pub span: Span,
 }
 

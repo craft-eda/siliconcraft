@@ -1,5 +1,6 @@
 //! The integration tests of `sc-liberty`: one binary, one module per former test file.
 
+mod ccs;
 mod keywords;
 mod liberty_power;
 mod lowpower;
