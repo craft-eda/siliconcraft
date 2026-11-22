@@ -38,4 +38,4 @@ pub use sandbox::{Core, HostCommand, Sandbox, TclError, glob_filter, kind_of, ru
 pub const MOLT_VERSION: &str = "0.6.0";
 
 /// The git rev of molt-forked in `Cargo.lock`.
-pub const MOLT_REV: &str = "0c960aebc56218744cb3ba2986bf2fe083050ebc";
+pub const MOLT_REV: &str = "9875d8d44636bec011ff363250720f73cb2f5138";

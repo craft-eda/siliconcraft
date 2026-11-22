@@ -3110,7 +3110,7 @@ dependencies = [
 [[package]]
 name = "molt-forked"
 version = "0.6.0"
-source = "git+https://github.com/silicon-org/molt-forked?rev=0c960aebc56218744cb3ba2986bf2fe083050ebc#0c960aebc56218744cb3ba2986bf2fe083050ebc"
+source = "git+https://github.com/silicon-org/molt-forked?rev=9875d8d44636bec011ff363250720f73cb2f5138#9875d8d44636bec011ff363250720f73cb2f5138"
 dependencies = [
  "indexmap 2.14.2",
  "molt-macro",
@@ -3122,7 +3122,7 @@ dependencies = [
 [[package]]
 name = "molt-macro"
 version = "0.6.0"
-source = "git+https://github.com/silicon-org/molt-forked?rev=0c960aebc56218744cb3ba2986bf2fe083050ebc#0c960aebc56218744cb3ba2986bf2fe083050ebc"
+source = "git+https://github.com/silicon-org/molt-forked?rev=9875d8d44636bec011ff363250720f73cb2f5138#9875d8d44636bec011ff363250720f73cb2f5138"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3133,7 +3133,7 @@ dependencies = [
 [[package]]
 name = "molt-syntax"
 version = "0.6.0"
-source = "git+https://github.com/silicon-org/molt-forked?rev=0c960aebc56218744cb3ba2986bf2fe083050ebc#0c960aebc56218744cb3ba2986bf2fe083050ebc"
+source = "git+https://github.com/silicon-org/molt-forked?rev=9875d8d44636bec011ff363250720f73cb2f5138#9875d8d44636bec011ff363250720f73cb2f5138"
 
 [[package]]
 name = "moxcms"

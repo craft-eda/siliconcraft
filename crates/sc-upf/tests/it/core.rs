@@ -646,14 +646,16 @@ fn a_caught_load_of_a_failing_file_still_fails_the_read() {
 }
 
 #[test]
-fn a_panic_of_the_interpreter_is_an_error_of_the_command() {
-    // An unterminated quote in a list panics the interpreter (a gap of molt-forked, reported);
-    // the reader turns it into an error that the file cannot catch.
+fn a_malformed_list_is_a_plain_tcl_error() {
+    // molt-forked reports an unterminated quote in a list as an error (it panicked before).
+    // A file may catch it; an uncaught one fails the read as UPF0005.
     let r = run("catch { lindex {a \"b} 0 }\nupf_version 3.1\n");
+    r.ok();
+    let r = run("lindex {a \"b} 0\n");
     let d = r.errs();
     assert_eq!(codes(d), ["UPF0005"]);
     assert!(
-        d[0].message.contains("interpreter failed"),
+        d[0].message.contains("unmatched open quote in list"),
         "{}",
         d[0].message
     );
