@@ -222,3 +222,77 @@ fn an_unwritable_model_writes_nothing() {
     assert_eq!(e.code.as_str(), "SDF0006");
     assert!(e.message.contains("cell small"), "{}", e.message);
 }
+
+#[test]
+fn a_cell_by_cell_file_is_the_file_of_the_whole_model() {
+    let sdf = sample();
+    let mut w = sc_sdf::Writer::new(&sdf.header, Vec::new()).unwrap();
+    for c in &sdf.cells {
+        w.cell(c).unwrap();
+    }
+    let out = String::from_utf8(w.finish().unwrap()).unwrap();
+    assert_eq!(out, text(&sdf));
+}
+
+#[test]
+fn a_cell_by_cell_file_refuses_what_the_whole_file_refuses() {
+    let code = |e: std::io::Error| -> String {
+        e.get_ref()
+            .and_then(|e| e.downcast_ref::<WriteError>())
+            .map(|e| e.code.as_str().to_owned())
+            .unwrap()
+    };
+    let single = one(vec![iopath(
+        None,
+        port("A"),
+        "Y",
+        vec![RValue::Single(1.0)],
+    )]);
+    let triple = one(vec![iopath(
+        None,
+        port("A"),
+        "Y",
+        vec![RValue::Triple {
+            min: Some(1.0),
+            typ: None,
+            max: Some(2.0),
+        }],
+    )]);
+    let mut w = sc_sdf::Writer::new(&single.header, Vec::new()).unwrap();
+    w.cell(&single.cells[0]).unwrap();
+    let before = w.cell(&triple.cells[0]).unwrap_err();
+    assert_eq!(code(before), "SDF0005");
+    let empty = sc_sdf::Writer::new(&single.header, Vec::new()).unwrap();
+    assert_eq!(code(empty.finish().unwrap_err()), "SDF0008");
+    // A bad cell writes none of its bytes.
+    let mut bad = single.cells[0].clone();
+    bad.instance = Instance::Path("a b".into());
+    let mut w = sc_sdf::Writer::new(&single.header, Vec::new()).unwrap();
+    assert_eq!(code(w.cell(&bad).unwrap_err()), "SDF0006");
+    w.cell(&single.cells[0]).unwrap();
+    assert_eq!(
+        String::from_utf8(w.finish().unwrap()).unwrap(),
+        text(&single)
+    );
+}
+
+#[test]
+fn escape_name_escapes_the_dividers_and_brackets() {
+    assert_eq!(sc_sdf::escape_name("u$1_x"), "u$1_x");
+    assert_eq!(sc_sdf::escape_name("a/b.c"), "a\\/b\\.c");
+    assert_eq!(sc_sdf::escape_name("q[3]"), "q\\[3\\]");
+    assert_eq!(sc_sdf::escape_name("a\\b"), "a\\\\b");
+    // What it escapes the writer accepts; a space or a non-ASCII letter it does not.
+    let mut sdf = one(vec![iopath(
+        None,
+        port("A"),
+        "Y",
+        vec![RValue::Single(1.0)],
+    )]);
+    sdf.cells[0].instance = Instance::Path(sc_sdf::escape_name("blk[1]/u.x"));
+    assert!(sc_sdf::check(&sdf).is_ok());
+    sdf.cells[0].instance = Instance::Path(sc_sdf::escape_name("a b"));
+    assert!(sc_sdf::check(&sdf).is_err());
+    sdf.cells[0].instance = Instance::Path(sc_sdf::escape_name("\u{e4}"));
+    assert!(sc_sdf::check(&sdf).is_err());
+}

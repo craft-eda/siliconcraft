@@ -7,8 +7,10 @@
 //! shortest exact text of the value in picoseconds, so a value reads back as the same number.
 //! `-0.0` is written as `0`. A name or condition is written as given.
 //!
-//! The writer checks the whole model first ([`check`]) and writes nothing when it fails. It
-//! writes to `out` as it goes, so the caller buffers.
+//! [`write()`] checks the whole model first ([`check`]) and writes nothing when it fails. It
+//! writes to `out` as it goes, so the caller buffers. [`Writer`] writes a file cell by cell for a
+//! caller that does not hold the model: it checks each cell before it writes it, so a failure
+//! can come after the first cells are written.
 //!
 //! # Written constructs
 //!
@@ -159,6 +161,20 @@ fn cond_ok(s: &str) -> bool {
         }
     }
     any && depth == 0
+}
+
+/// Whether `s` is a condition of a path delay (`COND`, A.1.5, p. 73) that [`write()`] accepts as
+/// it stands: for a caller that builds conditions and counts those the writer would refuse.
+#[must_use]
+pub fn path_condition_ok(s: &str) -> bool {
+    cond_ok(s)
+}
+
+/// Whether `s` is a timing check condition (A.1.6, p. 73) that [`write()`] accepts as it stands:
+/// `node`, `~node`, `!node` or `node == constant`.
+#[must_use]
+pub fn check_condition_ok(s: &str) -> bool {
+    tcond_ok(s)
 }
 
 /// A quoted text: only `\"` is an escape inside it and every other special character, the
@@ -462,6 +478,95 @@ pub fn write(sdf: &Sdf, out: &mut impl Write) -> io::Result<()> {
         write_cell(cell, exp, out)?;
     }
     writeln!(out, ")")
+}
+
+/// Escapes `name` for an SDF identifier (A.1.7, p. 74): the letters, digits, `_` and `$` as they
+/// are, every other printable ASCII character (the dividers `.` and `/`, the brackets of a bus
+/// bit, `\`) after a backslash. A character that is not printable ASCII stays as it is, so the
+/// writer refuses the name (`SDF0006`) and nothing is written wrong.
+#[must_use]
+pub fn escape_name(name: &str) -> String {
+    let mut o = String::with_capacity(name.len() + 2);
+    for c in name.chars() {
+        if c.is_ascii_graphic() && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// Writes a file cell by cell: [`Writer::new`] writes the header, [`Writer::cell`] one cell,
+/// [`Writer::finish`] the end. Each cell is checked as [`check`] checks it, before its first
+/// byte; the rule that a file holds single values or triples and not both is kept across the
+/// cells; a file without a cell is refused at the end. The bytes are those of [`write()`] for the
+/// same cells.
+pub struct Writer<W: Write> {
+    out: W,
+    exp: i32,
+    singles: bool,
+    triples: bool,
+    cells: usize,
+}
+
+impl<W: Write> Writer<W> {
+    /// Checks `header` and writes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`write()`], for the header.
+    pub fn new(header: &Header, mut out: W) -> io::Result<Self> {
+        check_header(header)?;
+        writeln!(out, "(DELAYFILE")?;
+        write_header(header, &mut out)?;
+        Ok(Self {
+            out,
+            exp: header.timescale.exp10_ps(),
+            singles: false,
+            triples: false,
+            cells: 0,
+        })
+    }
+
+    /// Checks `cell` and writes it.
+    ///
+    /// # Errors
+    ///
+    /// An [`io::Error`] of kind `InvalidData` holding a [`WriteError`] for a cell that cannot be
+    /// written, or `SDF0005` when it mixes single values and triples with the cells before it.
+    /// Nothing of the cell is written then.
+    pub fn cell(&mut self, cell: &Cell) -> io::Result<()> {
+        let (mut singles, mut triples) = (self.singles, self.triples);
+        check_cell(cell, &mut singles, &mut triples)?;
+        if singles && triples {
+            return Err(WriteError {
+                code: SDF0005,
+                message: "the model has single values and triples; one file holds one of them"
+                    .into(),
+            }
+            .into());
+        }
+        (self.singles, self.triples) = (singles, triples);
+        self.cells += 1;
+        write_cell(cell, self.exp, &mut self.out)
+    }
+
+    /// Writes the end of the file and gives back `out`.
+    ///
+    /// # Errors
+    ///
+    /// `SDF0008` when no cell was written.
+    pub fn finish(mut self) -> io::Result<W> {
+        if self.cells == 0 {
+            return Err(WriteError {
+                code: SDF0008,
+                message: "the model has no cell".into(),
+            }
+            .into());
+        }
+        writeln!(self.out, ")")?;
+        Ok(self.out)
+    }
 }
 
 fn quote(s: &str) -> String {

@@ -17,6 +17,7 @@
 //! - `incr`: [`Timer::sync`], the lazy incremental update from the change log of the database.
 //! - `path`: paths, endpoint summaries and cones of a [`Timer`].
 //! - `report`: text views of paths and summaries.
+//! - `sdf`: the delays and checks of a timer as an SDF file.
 //! - `skew`: the clock latency and skew queries.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
@@ -43,6 +44,7 @@ pub mod report;
 pub mod scenario;
 #[cfg(test)]
 mod scenario_tests;
+pub mod sdf;
 pub mod skew;
 pub mod source;
 pub mod stage;

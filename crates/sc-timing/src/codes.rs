@@ -373,6 +373,38 @@ pub const CORNER_LAYOUT: Code = Code::error("TIM0804");
 pub const CORNER_OPTION: Code = Code::error("TIM0805");
 /// A move evaluated gives a cell that a corner of a scenario lacks.
 pub const MOVE_CELL_NOT_IN_CORNER: Code = Code::error("TIM0806");
+/// A corner named for the SDF file is not the corner of a scenario of the timer.
+pub const SDF_CORNER_UNKNOWN: Code = Code::error("TIM0807");
+/// Not every corner of the SDF file was named: the file has single values or empty places.
+pub const SDF_CORNERS_DEFAULT: Code = Code::note("TIM0808");
+/// An option of the SDF file has a value outside its list.
+pub const SDF_OPTION: Code = Code::error("TIM0809");
+/// The timer is of another mode than the one the SDF file is asked for.
+pub const SDF_MODE: Code = Code::error("TIM0810");
+/// Where the interconnect delays of the SDF file come from.
+pub const SDF_NET_SOURCE: Code = Code::note("TIM0811");
+/// A library arc has no form in the written subset of SDF.
+pub const SDF_NO_FORM: Code = Code::warning("TIM0812");
+/// The `when` condition of an arc cannot be written as an SDF condition.
+pub const SDF_WHEN: Code = Code::warning("TIM0813");
+/// An `sdf_cond`, `sdf_cond_start` or `sdf_cond_end` is not in the SDF condition grammar.
+pub const SDF_COND_UNWRITABLE: Code = Code::warning("TIM0814");
+/// A timing check has a condition that no start or end condition carries.
+pub const SDF_CHECK_COND: Code = Code::warning("TIM0815");
+/// The limits of a timing check cannot be written in SDF.
+pub const SDF_LIMIT: Code = Code::warning("TIM0816");
+/// Delays, checks or interconnects the timer has no value for are left out of the SDF file.
+pub const SDF_UNTIMED: Code = Code::note("TIM0817");
+/// The pulse width or period data of a pin differs between the corners of the SDF file.
+pub const SDF_CORNER_DIFFERS: Code = Code::warning("TIM0818");
+/// An interconnect of the timer has the same pin at both ends.
+pub const SDF_SELF_NET: Code = Code::warning("TIM0819");
+/// A clock-to-output arc has no `sdf_edges`, and the SDF file keeps its clock edge.
+pub const SDF_EDGES_DEFAULT: Code = Code::note("TIM0821");
+/// Two clock-to-output arcs of one pin pair are written without an edge, so one delay is lost.
+pub const SDF_EDGES_CLASH: Code = Code::warning("TIM0822");
+/// An `sdf_edges` asks for a start edge on an arc that has no clock edge.
+pub const SDF_EDGE_UNUSED: Code = Code::warning("TIM0823");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1839,6 +1871,86 @@ pub const CODES: &[CodeInfo] = &[
         summary: "a move to a cell that a corner lacks",
         explanation: "A move evaluated by `Timer::evaluate` (a resize, or a buffer cell) names a cell that the library of a corner of one of the scenarios does not have. The move is not evaluated in any scenario, because a scenario would answer from a corner that has the cell and a later sync would fail with `TIM0801`. The message names the cell, the corner and the move. Use a cell that every corner has. Severity: error.",
     },
+    CodeInfo {
+        code: SDF_CORNER_UNKNOWN,
+        summary: "an SDF corner is not a corner of the timer",
+        explanation: "A corner named for the minimum, typical or maximum values of the SDF file is not the corner of any scenario of the timer. The message names the corner and the corners the timer has. Name one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: SDF_CORNERS_DEFAULT,
+        summary: "an SDF file with fewer than three corners",
+        explanation: "Fewer than three corners were named for the SDF file. With none named, all values are single values of the corner of the first scenario; with one named, single values of that corner; with two, the third place of every value triple is empty. The message names the corners and what is written. Severity: note.",
+    },
+    CodeInfo {
+        code: SDF_OPTION,
+        summary: "an SDF option outside its list",
+        explanation: "The divider of the SDF file is not `/` or `.`, or its time scale is not 1, 10 or 100 ps or 1 ns. The message names the option and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: SDF_MODE,
+        summary: "the timer is of another mode than the SDF file is asked for",
+        explanation: "The mode asked for the SDF file is not the mode of the scenarios of the timer. A timer times one mode; build it for the mode. The message names both modes. Severity: error.",
+    },
+    CodeInfo {
+        code: SDF_NET_SOURCE,
+        summary: "where the SDF interconnect delays come from",
+        explanation: "The interconnect delays of the SDF file are the net delays of the timer. The message says whether they come from stored (extracted) parasitics, from the wire estimate, or are zero because the timer has no wire model, with the number of nets of each origin. Severity: note.",
+    },
+    CodeInfo {
+        code: SDF_NO_FORM,
+        summary: "a library arc with no SDF form",
+        explanation: "A library arc is of a kind the written subset of SDF has no construct for: a three-state enable or disable arc (SDF names six transitions, the library two) or a non-sequential setup or hold arc. The arc is left out, so a simulator keeps the value of its cell model. The message counts the arcs and names the first by cell and arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_WHEN,
+        summary: "a `when` condition that is not an SDF condition",
+        explanation: "The `when` condition of a delay arc without an `sdf_cond` cannot be turned into an SDF condition: it is not a Liberty Boolean expression, or the result is not in the SDF condition grammar. The arc is left out, because an unconditional path delay would annotate every conditional path of the cell model. Give the arc an `sdf_cond`. The message counts the arcs and names the first by cell and arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_COND_UNWRITABLE,
+        summary: "an SDF condition of the library that cannot be written",
+        explanation: "An `sdf_cond` of a delay arc, or an `sdf_cond_start` or `sdf_cond_end` of a timing check or a pulse width or period group, is not in the SDF condition grammar (a timing check condition is `node`, `~node`, `!node` or `node == constant`). The arc or check is left out. The message counts them and names the first by cell and arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_CHECK_COND,
+        summary: "a timing check condition without a start or end condition",
+        explanation: "A timing check arc, or a pulse width or period group, has a `when` or an `sdf_cond` but no `sdf_cond_start` or `sdf_cond_end` that says which event the condition belongs to. An unconditional check would annotate every conditional check of the cell model, so the check is left out. The message counts them and names the first by cell and arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_LIMIT,
+        summary: "timing check limits that SDF cannot hold",
+        explanation: "A SETUP, HOLD, RECOVERY, REMOVAL, WIDTH or PERIOD limit is negative, or the setup and hold limits (the recovery and removal limits) of a SETUPHOLD (RECREM) add up to zero or less in a corner; SDF allows neither (IEEE 1497-2001 5.5.3 to 5.5.9). The check is left out. The message counts the checks and names the first by cell and arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_UNTIMED,
+        summary: "delays, checks or interconnects with no timer value",
+        explanation: "The timer has no value for a delay arc, a timing check or an interconnect: its pins are not connected, its arc is disabled or inside an ideal clock network, or no signal or slew reaches its input. It is left out of the SDF file, so a simulator keeps the value of its cell model. The message counts them by kind and names the first by instance and arc. Severity: note.",
+    },
+    CodeInfo {
+        code: SDF_CORNER_DIFFERS,
+        summary: "pulse width data that differs between corners",
+        explanation: "The `min_pulse_width` or `minimum_period` groups of a pin are not the same groups in a corner of the SDF file as in the first corner (another count, `when` or `sdf_cond`). The value of that corner is left empty. The message counts them and names the first by cell and pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_EDGES_DEFAULT,
+        summary: "a clock-to-output arc without `sdf_edges` keeps its clock edge",
+        explanation: "A clock-to-output arc has no `sdf_edges`. The Liberty reference gives `noedge` as the default, which writes the `IOPATH` without an edge. The SDF file keeps the clock edge of the arc instead (`posedge` or `negedge` on the clock port): a path without an edge annotates every specify path between the two pins (IEEE Std 1497-2001 5.4.6, IEEE Std 1800-2023 32.4.1), so a cell with a rising and a falling clock arc between the same pins would get the delay of the one written last on both. Write `sdf_edges : noedge` to drop the edge. The message counts the arcs and names the first by cell and arc. Severity: note.",
+    },
+    CodeInfo {
+        code: SDF_EDGES_CLASH,
+        summary: "two clock-to-output paths written without an edge on one pin pair",
+        explanation: "Two clock-to-output arcs of one cell, between the same two pins and with the same condition, both have `sdf_edges : noedge` (or `end_edge`), so both are written as an `IOPATH` without an edge. Such a path annotates every specify path between the pins, so the one written later replaces the delay of the first (IEEE Std 1497-2001 5.4.6; IEEE Std 1800-2023 32.4.1). Both are written; the first is lost in a simulator. The message counts the pairs and names the first by cell and the two arcs. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_EDGE_UNUSED,
+        summary: "a start edge on an arc without a clock edge",
+        explanation: "An arc whose `sdf_edges` is `start_edge` or `both_edges` is not a clock-to-output arc (it is combinational, a clear or a preset), so it has no clock edge to write. The path is written without an edge and annotates both input edges of the cell model. The message counts the arcs and names the first by cell and arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDF_SELF_NET,
+        summary: "an interconnect with the same pin at both ends",
+        explanation: "The timer has a net delay from a pin to itself, which happens for a bidirectional pin split into a driver and a sink. SDF has no such interconnect, so it is left out. The message counts them and names the first. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -1890,7 +2002,9 @@ mod tests {
                 "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718",
                 "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725",
                 "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
-                "TIM0804", "TIM0805", "TIM0806"
+                "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810",
+                "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817",
+                "TIM0818", "TIM0819", "TIM0821", "TIM0822", "TIM0823"
             ]
         );
     }

@@ -15,6 +15,7 @@ sc-buffer = { path = "../sc-buffer" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
+sc-sdf = { path = "../sc-sdf" }
 sc-steiner = { path = "../sc-steiner" }
 sc-text = { path = "../sc-text" }
 
@@ -24,6 +25,7 @@ sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
 sc-verilog = { path = "../sc-verilog" }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-sdf = { path = "../sc-sdf", features = ["testing"] }
 blake3 = "1.8.7"
 libm = { workspace = true }
 proptest = "1.12.0"

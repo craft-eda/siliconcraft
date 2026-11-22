@@ -9,6 +9,7 @@ Layer 1, see `xtask/layers.toml`. The model of a Standard Delay Format file (`mo
 - Units inside the model: picoseconds for every delay and check value. The writer writes them in the unit of the header `TIMESCALE`, by moving the decimal point in the shortest exact text of the value, never by a float division.
 - Names (instances, ports, cell types) and conditions are written as given: the caller escapes them as `io.write_verilog` does. The writer only checks that the text holds together (no unescaped white space or parenthesis in a name, balanced parentheses in a condition).
 - The writer checks the whole model before it writes a byte and fails with a code `SDF000n` (`codes.rs`) on a value or a form the grammar cannot hold. It never repairs.
+- `Writer` writes cell by cell for a caller that does not hold the model (`sc-timing` streams the cells of one wave at a time): each cell is checked before its first byte, and `SDF0005` and `SDF0008` are found as the cells come and at the end. `escape_name` is the one SDF identifier escape; callers use it, never their own.
 - Test: `nix develop -c cargo nextest run -p sc-sdf`.
 
 ## Invariants

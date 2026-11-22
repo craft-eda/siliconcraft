@@ -5737,6 +5737,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-sdf",
  "sc-steiner",
  "sc-testdata",
  "sc-text",

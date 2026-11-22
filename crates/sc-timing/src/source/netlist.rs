@@ -649,6 +649,18 @@ impl NetlistSource {
         self.flat.pin_base
     }
 
+    /// The instance rows of the leaf cells the source holds, ascending: the cells of the
+    /// netlist in instance order, whatever the order a topology edit gave the flat cells. In
+    /// parallel.
+    pub(crate) fn leaf_instances(&self) -> Vec<u32> {
+        let live = sc_kernel::compact(self.flat.cell_inst.len(), |c| {
+            u32::try_from(c).is_ok_and(|c| self.cell_alive(c))
+        });
+        let mut insts = sc_kernel::map_range(live.len(), |i| self.flat.cell_inst[live[i] as usize]);
+        sc_kernel::sort_by_key(&mut insts, |&i| i);
+        insts
+    }
+
     /// Whether cell `c` is an instance of the design: a topology edit may have removed it.
     fn cell_alive(&self, c: u32) -> bool {
         self.flat

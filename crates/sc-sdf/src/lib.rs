@@ -15,4 +15,6 @@ pub use model::{
     Cell, CheckKind, Divider, Edge, Entry, Header, Instance, PortSpec, PortTchk, RValue,
     ScaleNumber, ScaleUnit, Sdf, TimeScale, TimingCheck,
 };
-pub use write::{WriteError, check, write};
+pub use write::{
+    WriteError, Writer, check, check_condition_ok, escape_name, path_condition_ok, write,
+};
