@@ -616,6 +616,13 @@ impl SearchGraph for NetView<'_> {
         self.h_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
     }
 
+    /// One ancestor: the node the best path came from, which an edge never goes back to
+    /// (`isExpandable` of the reference refuses the reverse of the last direction).
+    #[inline]
+    fn lookback(&self, v: u32) -> usize {
+        usize::from(self.pin_of(v).is_none())
+    }
+
     #[inline]
     fn stop(&self, v: u32, _back: &[u32]) -> Option<u64> {
         let n = self.node_of_state(v);
@@ -641,7 +648,7 @@ impl SearchGraph for NetView<'_> {
         clippy::too_many_lines,
         reason = "the steps, the two vias and the wrong-way steps in order"
     )]
-    fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
+    fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         // A pin node has one edge: the access via up to the grid node above it.
         if let Some(p) = self.pin_of(v) {
             let pin = &self.g.pins.nodes[p];
@@ -657,6 +664,14 @@ impl SearchGraph for NetView<'_> {
         }
         let (l, i, c, ke) = self.decode(v);
         let g = &self.g.grids[l];
+        // The node the best path came from: no edge goes back to it.
+        let from = back
+            .first()
+            .filter(|&&b| self.pin_of(b).is_none())
+            .map(|&b| {
+                let (bl, bi, bc, _) = self.decode(b);
+                (bl, bi, bc)
+            });
         // A line made only for the coordinate of a point is no way across.
         let usable = |g: &super::graph::Grid, i: u32| g.usable[i as usize];
         if !usable(g, i) {
@@ -716,7 +731,7 @@ impl SearchGraph for NetView<'_> {
         macro_rules! step {
             ($to_c:expr, $mark:expr) => {{
                 let (to_c, mark) = ($to_c, $mark);
-                {
+                if from != Some((l, i, to_c)) {
                     let len = (g.coords[to_c as usize] - g.coords[c as usize]).abs();
                     let pc = g.pos_coord[to_c as usize];
                     let mut cost = (pc - p).unsigned_abs();
@@ -758,7 +773,7 @@ impl SearchGraph for NetView<'_> {
         // A via up.
         if l + 1 < self.g.grids.len() {
             let (j, d) = (g.up_line[c as usize], g.up_coord[i as usize]);
-            if j != NONE && d != NONE {
+            if j != NONE && d != NONE && from != Some((l + 1, j, d)) {
                 let r = self.region[l + 1];
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
                     let up = &self.g.grids[l + 1];
@@ -790,7 +805,7 @@ impl SearchGraph for NetView<'_> {
         // A via down.
         if l > 0 {
             let (j, d) = (g.dn_line[c as usize], g.dn_coord[i as usize]);
-            if j != NONE && d != NONE {
+            if j != NONE && d != NONE && from != Some((l - 1, j, d)) {
                 let r = self.region[l - 1];
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l - 1], j) {
                     let below = &self.g.grids[l - 1];
@@ -841,7 +856,7 @@ impl SearchGraph for NetView<'_> {
             // A step at the coordinate of a terminal is for the nets that have one there.
             let taken = g.ww_priv[k0 as usize] && g.ww_own.binary_search(&(k0, self.me)).is_err();
             let mut across = |j: u32, site: usize| {
-                if taken || !g.ww_has(site) || !usable(g, j) {
+                if taken || !g.ww_has(site) || !usable(g, j) || from == Some((l, j, c)) {
                     return;
                 }
                 let len = (g.pos_line[j as usize] - g.pos_line[i as usize]).unsigned_abs();
@@ -2566,6 +2581,35 @@ mod tests {
             }
         });
         out
+    }
+
+    #[test]
+    fn an_edge_never_goes_back_to_the_node_the_best_path_came_from() {
+        // `isExpandable` of the reference refuses the reverse of the last direction: a step along
+        // the line, a via and a wrong-way step each leave the node they came from alone.
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let g = wrong_way_graph(&kit);
+        let reaches = |from: u32, parent: Option<u32>, to: u32| {
+            with_view(&kit, &g, to, |view| {
+                let (l, i, c, _) = view.decode(view.state_of_node(from, 0));
+                let v = view.state(l, i, c, 0);
+                let back: Vec<u32> = parent.map(|p| view.state_of_node(p, 0)).into_iter().collect();
+                let mut found = false;
+                view.edges(v, &back, |u, _, _| found |= view.node_of_state(u) == to);
+                found
+            })
+        };
+        let a = node(&g, &kit, 0, 700, 500);
+        // A step along the line (m1 runs along x) and a wrong-way step to the next line.
+        let (west, north) = (node(&g, &kit, 0, 500, 500), node(&g, &kit, 0, 700, 700));
+        // A via up to m2.
+        let up = node(&g, &kit, 1, 700, 500);
+        for to in [west, north, up] {
+            assert!(reaches(a, None, to), "the edge exists with no parent");
+            assert!(reaches(a, Some(node(&g, &kit, 0, 900, 500)), to), "another parent leaves it");
+            assert!(!reaches(a, Some(to), to), "the edge back to the parent is gone");
+        }
     }
 
     #[test]
