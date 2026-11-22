@@ -1,6 +1,6 @@
 ---
 title: Scan insertion
-description: The scan chain record, the scan rule check, the stitching of the chains, the proofs of the result and the STIL test protocol, with the choices behind them.
+description: The scan chain record, the scan rule check, the stitching of the chains, the proofs of the result, the STIL test protocol and the reorder by placement, with the choices behind them.
 ---
 
 ## Decision
@@ -160,6 +160,48 @@ The writer is linear in the size of the protocol. The map from the record is lin
 - A chain across clocks with lockup latches: the shift vector and the `!` marks would need the clock phase of each segment.
 - Patterns written by this tool (a `Pattern` block) would add a section; the procedures would stay.
 - A tester that needs another waveform (the clock rising at the vector start, or an output strobe at another time) would make the four times of the waveform table knobs.
+
+## Reorder by placement
+
+### Decision
+
+`dft.reorder` shortens the scan wires once the cells are placed: it runs after the second global placement and the pin placement, and before the first repair, so the repair buffers the final scan wires. This is the published second half of the flow, reordering by physical design information [@hirech98; @gupta05]. It needs a flat, placed design (`DFT0051`, `DFT0052`) and the record. The knobs are `dft.reorder` and `dft.reorder_rebalance`, both on, with the provenance `proposed`.
+
+The cost of a link is the Manhattan distance from the scan out pin of a cell to the scan in pin of the next one. The scan wirelength of a chain adds its links, with the scan in port at the start and the scan out port at the end.
+
+1. **Rebalance.** The chains that share a partition and an edge form a group. The free cells of the group are cut into clusters by position, by recursive bisection by cell count along the longer side of the box, so each cluster has the size of the chain it goes to. The clusters go to the chains of their size by the Hungarian method [@kuhn55; @munkres57] on the distance from the centre of the cluster to the scan in and scan out ports of the chain. The chain lengths do not change, and a cell never leaves its group, so the domains and the `dft.max_length` bound hold. A group keeps its chains unless the rebalanced chains are shorter in total.
+2. **Order.** Each chain is a path from its scan in end to its scan out end. The path starts as a nearest neighbour path from the scan in end [@hirech98], then 2-opt and Or-opt moves on a list of the 8 nearest cells of each cell improve it, first improvement, until no move shortens it [@gupta05]. The search measures the distance between cell centres (the middle of the scan in and scan out pin), which is symmetric; the new order is taken only when its exact length, scan out pin to scan in pin, is shorter than the old one. So a chain keeps its order unless the new order is shorter. A cell of a library without pin shapes counts from its instance origin, and the step counts and names such cells (`DFT0057`).
+3. **Fixed parts.** A cell that the record marks fixed stays at its place: the falling-edge cells in front of the rising-edge cells (`dft.mix = edges`, recorded by `dft.insert`) and the cell in front of a shared scan out. The free cells between two fixed cells, or between a fixed cell and an end, form a path of their own with the fixed cells as its ends.
+4. **Rewire.** The scan in pin of each cell whose predecessor changed takes the net of the scan out pin of its new predecessor; the first cell takes the net of the scan in port; the scan out port moves to the net of the new last cell. A buffer whose output has no load left after that is removed with its net, and each is counted (`DFT0055`). Links carry no inverters: the shift proof refutes an inverter that the record does not name, so there is no inversion to recompute, and the inversion of each cell is a property of the cell. The record is written in the same transaction. `dft.check` then proves every link again.
+
+With `dft.reorder` off the step changes nothing and reports the scan wirelength (`DFT0053`), so a flow can compare runs.
+
+### The algorithm and the crates
+
+The assignment is `pathfinding::kuhn_munkres_min` (`pathfinding` 4.16.0), the solver of `sc-place` and `sc-pins`; the design page of the pin assignment compares it with the Jonker-Volgenant solver [@jv87] and keeps it, so this step does the same and adds no dependency to the workspace. The neighbour lists come from an R-tree, `rstar` 0.13.0, which `sc-cts` and `sc-route` use [@rstar-013]. The R-tree ranks by Euclidean distance, which only orders the candidates; moves are judged by the exact Manhattan change. The crates.io index was searched on 2026-11-22 for `tsp`, `2-opt`, `or-opt` and `travelling salesman`. The maintained results do not fit: `travelling_salesman` (last release 2022) works on whole matrices and closed tours, and `tsp-ils` (2026) is a closed-tour solver; neither has fixed ends, fixed cells, a symmetric start from a port, or a guarantee that the result does not depend on the thread count. The search is therefore ours, about 250 lines in `crates/sc-dft/src/reorder.rs`.
+
+### Evidence
+
+Tests on hand netlists placed on a grid (`crates/sc-dft/tests/it/reorder.rs`): a chain of 64 cells placed in random order on an 8 by 8 grid is brought within 5 % of the snake path, the shortest path; a chain already on the snake path is kept (`DFT0054`); a falling-edge cell far from the others stays first; the cell in front of a shared scan out stays last; two chains whose cells interleave in space are split by position and keep their lengths; cells of two clocks never cross; a buffer on a rewired link is removed; the plan is the same at 1 and 8 threads, also for one group of 16 chains; the shift proof passes after the reorder and the record equals the plan. Each of these fails when the matching part of the code is removed. The same command on a placed sky130 netlist (`crates/sc-app/tests/it/dft_reorder.rs`) shortens a hand chain and reports the same length in `dft.report`.
+
+### Scale
+
+The plan is read only and parallel: the rebalance runs for each group and the order for each chain, in `try_map_costed` with the cost cells times the candidate list, in record order. Every array of a task is sized by its own chain or group. Memory is threads times the largest chain (its R-tree, candidate lists and path, about 150 bytes a cell) or group (two copies of its free cells, 24 bytes a cell, in the bisection). The bisection of a group is parallel inside: it runs level by level, each block of a level is cut by one task and each sort is the stable parallel sort of the kernel, so a design with one clock and many chains is not serial. The assignment of a size class is serial and cubic in the chains of that size, which is small beside the cells. One chain is one task, so a design with one chain for each domain is serial in its longest chain: the nearest neighbour path is inherently ordered. The serial part is the rewire, one edit for each link whose predecessor changed; the read of the record and one comparison for each group and chain are small beside the chains. The buffers on the old links are found by a walk back from each changed scan in pin along the link nets, and the loads of the nets on that walk are counted by one parallel read of the net column of the pin table; no instance of the module is visited. The phases of the step (`plan`, `apply`) give the wall and CPU time of each for the efficiency of the parallel part.
+
+### The DEF scan chains
+
+`io.write_def` writes the record as `SCANCHAINS`. A flop with a multiplexer in front of it (`dft.no_scan_twin = mux`) is an `ORDERED` list of two items, the multiplexer (scan data input to output) and the flop (data pin to scan out pin), the textbook use of `ORDERED`, so a placer keeps the pair together. Every component and pin written is a pin of that component. A multiplexer that does not drive its flop is `DFT0059`.
+
+### What would change it
+
+- A measurement on the corpus in which the scan wirelength does not go down, or the routed wirelength, the setup slack or the number of hold buffers get worse, would turn `dft.reorder` off by default.
+- A single chain of millions of cells would need the path cut into windows with fixed ends, ordered in parallel, and the nearest neighbour start replaced by a space filling curve.
+- A shorter order for a chain after clock tree synthesis, where a link between two clock subtrees costs skew, would add that cost to the distance.
+- A cell behind a multiplexer of the test-ready mapping has its scan in on the multiplexer; if the multiplexer is placed far from the flop, the middle of the two pins is a poor centre and the search would use the multiplexer position.
+
+### Extension points
+
+The distance is one function (`manhattan` between pin points) and the fixed cells are one flag of the record, so a weighted link or a cell that may not move are changes in one place. The rewire reads a plan of pin and source pairs, so another way to connect (a lockup latch on a link) adds a step to the plan.
 
 ## What would change it
 

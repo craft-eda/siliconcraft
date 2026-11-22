@@ -107,6 +107,24 @@ pub const SHIFT_UNDECIDED: Code = Code::warning("DFT0048");
 pub const DEFAULT_TEST_PERIOD: Code = Code::note("DFT0049");
 /// The design has no scan record, so there is no protocol to write.
 pub const NO_RECORD: Code = Code::error("DFT0050");
+/// A chain cell is not in the top module, so the design is not flat.
+pub const NOT_FLAT: Code = Code::error("DFT0051");
+/// A cell of a chain is not placed, so its scan pins have no position.
+pub const CELL_UNPLACED: Code = Code::error("DFT0052");
+/// `dft.reorder` is off: the chains stay as they are.
+pub const REORDER_OFF: Code = Code::note("DFT0053");
+/// Chains whose order was kept because no shorter order was found.
+pub const CHAIN_KEPT: Code = Code::note("DFT0054");
+/// Buffers that drove only the scan in pins of rewired links were removed.
+pub const BUFFERS_REMOVED: Code = Code::note("DFT0055");
+/// A scan port has no placed pin, so the links to it are left out of the scan wirelength.
+pub const PORT_UNPLACED: Code = Code::note("DFT0056");
+/// A library has no pin shapes, so the origin of the instance stands for its scan pins.
+pub const PIN_NO_SHAPES: Code = Code::note("DFT0057");
+/// The scan wirelength of `dft.report` is left out because chain cells are not flat or not placed.
+pub const WL_LEFT_OUT: Code = Code::note("DFT0058");
+/// The multiplexer in front of a chain cell does not drive the cell.
+pub const MUX_NOT_LINKED: Code = Code::error("DFT0059");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -358,7 +376,52 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_RECORD,
         summary: "the design has no scan record",
-        explanation: "`io.write_stil` writes the protocol of the scan chains in the scan record, which `dft.insert` makes. The design has none, so there are no chains to describe. Run `dft.insert` first. Severity: error.",
+        explanation: "`io.write_stil`, `dft.reorder` and `dft.report` read the scan record, which `dft.insert` makes. The design has none, so there are no chains. Run `dft.insert` first. Severity: error.",
+    },
+    CodeInfo {
+        code: NOT_FLAT,
+        summary: "a chain cell is not in the top module",
+        explanation: "`dft.reorder` reconnects scan links with nets of one module, so every cell of every chain must be an instance of the top module, as after `design.flatten`. A cell is in a lower module. The message names the chain, the position and the cell. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: CELL_UNPLACED,
+        summary: "a cell of a chain is not placed",
+        explanation: "`dft.reorder` measures and orders the scan links by the positions of the scan pins, so every chain cell must be placed. The message names the number of cells with no position and the first names. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: REORDER_OFF,
+        summary: "dft.reorder is off, the chains stay as they are",
+        explanation: "The knob `dft.reorder` is off, so `dft.reorder` changes nothing. It still measures the scan wirelength of the chains and reports it, so a flow can compare the runs with and without the reorder. Severity: note.",
+    },
+    CodeInfo {
+        code: CHAIN_KEPT,
+        summary: "a chain keeps its order, no shorter order was found",
+        explanation: "A chain keeps its order unless the new order is shorter. For these chains the search found no shorter order, so the chain is as before. The message gives the count and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFERS_REMOVED,
+        summary: "buffers on rewired scan links were removed",
+        explanation: "A buffer whose output drove only the scan in pin of a link that `dft.reorder` rewired has no load left, and is removed with its net. The message gives the count. Severity: note.",
+    },
+    CodeInfo {
+        code: PORT_UNPLACED,
+        summary: "a scan port has no placed pin",
+        explanation: "The scan in or scan out port of a chain has no placed I/O pin, so the link between it and its cell has no length: it is left out of the scan wirelength and the order of the chain is free at that end. The message names the ports. Severity: note.",
+    },
+    CodeInfo {
+        code: PIN_NO_SHAPES,
+        summary: "a library has no pin shapes, the instance origin stands for the scan pins",
+        explanation: "The library cell of a chain cell has no pin shapes (a library made without LEF), so a scan pin has no position of its own and the origin of the instance stands for it. The distances of the links are then those between cell origins. The message gives the count of cells and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: WL_LEFT_OUT,
+        summary: "the scan wirelength is left out of the report",
+        explanation: "`dft.report` reports the scan wirelength only when the design is flat and every chain cell is placed. When a cell is below the top module (`DFT0051`) or not placed (`DFT0052`) the wirelength fields are left out for all chains. The message gives the number of cells whose wirelength is left out and the cause (the message of `DFT0051` or `DFT0052`). Severity: note.",
+    },
+    CodeInfo {
+        code: MUX_NOT_LINKED,
+        summary: "the multiplexer in front of a chain cell does not drive it",
+        explanation: "The scan in pin of a chain cell is on another instance, the multiplexer in front of a flop with no scan cell, and no output pin of that multiplexer shares a net with a pin of the flop, so the pair cannot be written as a DEF `ORDERED` list. The message names the chain and the position. Severity: error.",
     },
 ];
 

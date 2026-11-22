@@ -10,7 +10,7 @@ use sc_dft::{InsertOpts, ScanRecord};
 use crate::common::World;
 use crate::insert::{code, flops, hier, run};
 
-fn report(w: &World, conflicts: u64, threads: usize) -> ShiftReport {
+pub(crate) fn report(w: &World, conflicts: u64, threads: usize) -> ShiftReport {
     let snap = w.db.snapshot();
     let d = &snap.design;
     let rec = ScanRecord::of(d).unwrap();
@@ -24,14 +24,14 @@ fn stitched(n: usize) -> (World, Vec<InstId>) {
     (w, f)
 }
 
-fn clean(r: &ShiftReport) {
+pub(crate) fn clean(r: &ShiftReport) {
     assert!(r.refuted.is_empty(), "{:?}", r.refuted);
     assert!(r.undecided.is_empty(), "{:?}", r.undecided);
 }
 
 /// Puts `cell` (`buf_1` or `inv_1`) on the net of pin `pin` of `inst`: the pin then reads the
 /// output of the new cell.
-fn put_in_link(w: &mut World, inst: InstId, pin: &str, cell: &str) {
+pub(crate) fn put_in_link(w: &mut World, inst: InstId, pin: &str, cell: &str) {
     let name = format!("lk_{cell}");
     let old: NetId = {
         let d = w.db.snapshot().design;

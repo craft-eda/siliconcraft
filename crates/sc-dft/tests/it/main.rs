@@ -14,6 +14,7 @@ mod functional;
 mod hook;
 mod insert;
 mod record;
+mod reorder;
 mod rules;
 mod shift;
 mod shift_sim;

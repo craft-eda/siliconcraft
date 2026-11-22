@@ -3,6 +3,8 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_dft::ScanRecord;
+use sc_dft::codes::MUX_NOT_LINKED;
 use sc_floorplan::pdn::data::SupplyUse;
 use sc_format::IO0002;
 use sc_io::def::{self, LoadOptions, Mode, Version};
@@ -324,6 +326,7 @@ impl Command<Ctx> for WriteDefCmd {
             With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower; see the design page on DEF import. Content that the text cannot carry is reported as notes.\n\n\
             The supply nets of the power grid (`floorplan.supply_nets`) are written in `SPECIALNETS` with `( * pin )` for each PG pin name of the cells that connects to them and `+ USE POWER` or `+ USE GROUND`; a supply net that is not a net of the top module is `FLP0040`.\n\n\
             The ring nets of the I/O ring (`floorplan.finish_io`, stored in the pin rule record) are written in `SPECIALNETS` as well, with `( component pin )` for each pin of the cells of the ring and `+ USE` of the pins; a chip net of `io_ring_nets` that is a net of the top module has its pins added to its entry. A stored ring that is not the ring of the cells and rules now (a pad moved, a rule changed, a cell gone) is `FLP0129`, a power and a ground pin on one net `FLP0130`, a ring net with the name of a signal net `FLP0131`, and one that is a power grid supply net of the other polarity `FLP0132`.\n\n\
+            A design with a scan record (`dft.insert`) gets the section `SCANCHAINS` from the record: each chain as a DEF chain with `PARTITION`, `COMMONSCANPINS`, `START`, `FLOATING` and `STOP`; a chain that has fixed cells (falling-edge cells in front of the rising cells, the cell before a shared scan out) is cut into one DEF chain for each run of fixed or of free cells, because a DEF tool may reorder the cells of a chain. A flop with a multiplexer in front of it (`dft.no_scan_twin = mux`) is an `ORDERED` list of two items, the multiplexer and the flop, so a placer keeps them together (`DFT0059` when the multiplexer does not drive the flop). `io.read_def` reads the section back. Without a record the file has no `SCANCHAINS`.\n\n\
             It changes no design state. A design that is not flat, has no die, or has a name DEF cannot hold is an error.",
         )
         .with_examples(const { &[
@@ -347,7 +350,7 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             ),
         ]})
         .with_see_also(&["io.read_def", "io.write_verilog"])
-        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "FLP0040", "FLP0129", "FLP0130", "FLP0131", "FLP0132"])
+        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "DFT0001", "DFT0002", "DFT0059", "FLP0040", "FLP0129", "FLP0130", "FLP0131", "FLP0132"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -362,11 +365,266 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             SpecialViaFormParam::Path => def::SpecialViaForm::Path,
         };
         let snap = ctx.db.snapshot();
-        for note in write_def_file(&snap.design, version, form, &p.out)? {
+        let scan = ScanRecord::of(&snap.design)
+            .map(|rec| scan_chains(&snap.design, rec))
+            .transpose()?;
+        for note in write_def_file(&snap.design, version, form, &p.out, scan.as_ref())? {
             ctx.env.emit(note);
         }
         Ok(DefWritten { out: p.out })
     }
+}
+
+/// A piece of a record chain: a run of cells that are all fixed or all free.
+fn pieces(fixed: &[bool]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < fixed.len() {
+        let end = (at..fixed.len())
+            .find(|&i| fixed[i] != fixed[at])
+            .unwrap_or(fixed.len());
+        out.push(at..end);
+        at = end;
+    }
+    out
+}
+
+/// The name of port `p` as a DEF pin: `name` or `name[bit]`.
+fn pin_name(d: &sc_db::Design, p: sc_core::id::PortId) -> String {
+    d.port_names(p.raw()).0
+}
+
+/// The DEF partition of a chain: the partition of the record, and for a chain of the falling
+/// edge a name of its own, because a rebalance never moves a cell between edges.
+fn partition_of(c: &sc_dft::Chain) -> String {
+    if c.domain.edge == sc_dft::Edge::Falling && !c.partition.ends_with("_fall") {
+        format!("{}_fall", c.partition)
+    } else {
+        c.partition.clone()
+    }
+}
+
+/// What one chain cell is in the DEF entries.
+struct CellItems {
+    /// Where a neighbour's link ends: the component and pin that take the scan data.
+    entry: def::ScanItem,
+    /// Where a neighbour's link starts: the component and pin that carry it on.
+    exit: def::ScanItem,
+    /// The cell as one floating item (the flop of a pair).
+    item: def::ScanItem,
+    /// The multiplexer and the flop of a cell with a multiplexer in front.
+    pair: Option<Vec<def::ScanItem>>,
+}
+
+/// The output pin of the multiplexer `mux` and the pin of `flop` that it drives, or `None` when
+/// no pin of the multiplexer other than `si` shares a net with a pin of the flop other than
+/// `so`.
+fn mux_link(
+    d: &sc_db::Design,
+    mux: sc_core::id::InstId,
+    flop: sc_core::id::InstId,
+    si: sc_core::id::PinId,
+    so: sc_core::id::PinId,
+) -> Option<(sc_core::id::PinId, sc_core::id::PinId)> {
+    for f in d.pins_of(flop) {
+        if f == so {
+            continue;
+        }
+        let Some(net) = *d.pins.net.get(f.raw()) else {
+            continue;
+        };
+        if let Some(m) = d
+            .pins_of(mux)
+            .into_iter()
+            .find(|&m| m != si && *d.pins.net.get(m.raw()) == Some(net))
+        {
+            return Some((m, f));
+        }
+    }
+    None
+}
+
+/// The chains of the scan record as DEF `SCANCHAINS`, which `io.write_def` writes.
+///
+/// A chain is cut where its cells change between free and fixed, because a DEF chain floats its
+/// cells: each piece is one DEF chain named `<chain>` (one piece) or `<chain>_<n>`, with `START`
+/// the scan in port (`PIN`) or the last cell of the piece before, `FLOATING` its cells with
+/// their scan in and scan out pins (`COMMONSCANPINS` when all cells share them) and `STOP` the
+/// first cell of the next piece or the scan out port. `PARTITION` is the partition of the chain
+/// with `MAXBITS` the length of the longest chain of the partition. A cell with a multiplexer in
+/// front of a plain flop is written as an `ORDERED` list of two items, the multiplexer (scan data
+/// input to output) and the flop (data pin to scan out pin), so a placer keeps the pair together.
+///
+/// # Errors
+/// `DFT0001` and `DFT0002` for a cell or pin of the record that is gone, `DFT0059` for a
+/// multiplexer that does not drive its flop.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the chains in the order of the DEF entry"
+)]
+pub(crate) fn scan_chains(
+    d: &sc_db::Design,
+    rec: &ScanRecord,
+) -> Result<def::ScanChains, Diagnostic> {
+    use sc_core::names::NameLookup;
+    let gone = |code: sc_api::diag::Code, chain: &str, pos: usize, what: &str| {
+        Diagnostic::new(
+            code,
+            format!("chain `{chain}` position {pos}: {what}; run `dft.check`"),
+        )
+    };
+    let mut maxbits: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for c in &rec.chains {
+        let e = maxbits.entry(partition_of(c)).or_insert(0);
+        *e = (*e).max(u32::try_from(c.cells.len()).unwrap_or(u32::MAX));
+    }
+    let mut out = Vec::new();
+    for c in &rec.chains {
+        // `items` is what a neighbour sees of a cell: its entry component and pin and its exit
+        // component and pin. A cell with a multiplexer in front also has the pair of the two
+        // components, the multiplexer first.
+        let mut items: Vec<CellItems> = Vec::with_capacity(c.cells.len());
+        for (pos, x) in c.cells.iter().enumerate() {
+            if x.is_gone() || x.inst.raw() >= d.insts.len() || !d.insts.is_alive(x.inst) {
+                return Err(gone(
+                    sc_dft::codes::CHAIN_CELL_GONE,
+                    &c.name,
+                    pos,
+                    "the cell is gone",
+                ));
+            }
+            let live = |p: sc_core::id::PinId| p.raw() < d.pins.len() && d.pins.is_alive(p);
+            if !live(x.si) || !live(x.so) {
+                return Err(gone(
+                    sc_dft::codes::CHAIN_PIN_GONE,
+                    &c.name,
+                    pos,
+                    "a scan pin is gone",
+                ));
+            }
+            let pin_name = |p: sc_core::id::PinId| d.name(*d.pins.port.get(p.raw())).to_owned();
+            let inst_name = |i: sc_core::id::InstId| d.name(*d.insts.name.get(i.raw())).to_owned();
+            let owner = *d.pins.inst.get(x.si.raw());
+            items.push(if owner == x.inst {
+                let item = def::ScanItem {
+                    comp: inst_name(x.inst),
+                    in_pin: Some(pin_name(x.si)),
+                    out_pin: Some(pin_name(x.so)),
+                    bits: None,
+                };
+                CellItems {
+                    entry: item.clone(),
+                    exit: item.clone(),
+                    pair: None,
+                    item,
+                }
+            } else {
+                // The scan in pin is on the multiplexer in front of the flop: the multiplexer
+                // output is the pin of the multiplexer on a net that a pin of the flop is on.
+                let (mux_out, flop_in) =
+                    mux_link(d, owner, x.inst, x.si, x.so).ok_or_else(|| {
+                        gone(
+                            MUX_NOT_LINKED,
+                            &c.name,
+                            pos,
+                            "the multiplexer of the cell does not drive the cell",
+                        )
+                    })?;
+                let mux = def::ScanItem {
+                    comp: inst_name(owner),
+                    in_pin: Some(pin_name(x.si)),
+                    out_pin: Some(pin_name(mux_out)),
+                    bits: None,
+                };
+                let flop = def::ScanItem {
+                    comp: inst_name(x.inst),
+                    in_pin: Some(pin_name(flop_in)),
+                    out_pin: Some(pin_name(x.so)),
+                    bits: None,
+                };
+                CellItems {
+                    entry: mux.clone(),
+                    exit: flop.clone(),
+                    item: flop.clone(),
+                    pair: Some(vec![mux, flop]),
+                }
+            });
+        }
+        let fixed: Vec<bool> = c.cells.iter().map(|x| x.fixed).collect();
+        let parts = pieces(&fixed);
+        let in_port = match c.scan_in {
+            sc_dft::ScanEnd::Port(p) | sc_dft::ScanEnd::SharedPort { port: p, .. } => p,
+        };
+        let out_port = match c.scan_out {
+            sc_dft::ScanEnd::Port(p) | sc_dft::ScanEnd::SharedPort { port: p, .. } => p,
+        };
+        let n = parts.len();
+        for (k, r) in parts.iter().enumerate() {
+            let start = if k == 0 {
+                ("PIN".to_owned(), Some(pin_name(d, in_port)))
+            } else {
+                let prev = &items[r.start - 1].exit;
+                (prev.comp.clone(), prev.out_pin.clone())
+            };
+            let stop = if k + 1 == n {
+                ("PIN".to_owned(), Some(pin_name(d, out_port)))
+            } else {
+                let next = &items[r.end].entry;
+                (next.comp.clone(), next.in_pin.clone())
+            };
+            let list: Vec<def::ScanItem> = items[r.clone()]
+                .iter()
+                .filter(|i| i.pair.is_none())
+                .map(|i| i.item.clone())
+                .collect();
+            let ordered: Vec<Vec<def::ScanItem>> = items[r.clone()]
+                .iter()
+                .filter_map(|i| i.pair.clone())
+                .collect();
+            let same = !list.is_empty()
+                && list
+                    .iter()
+                    .all(|it| it.in_pin == list[0].in_pin && it.out_pin == list[0].out_pin);
+            let (common, floating) = if same {
+                let (i, o) = (list[0].in_pin.clone(), list[0].out_pin.clone());
+                let bare = list
+                    .into_iter()
+                    .map(|it| def::ScanItem {
+                        in_pin: None,
+                        out_pin: None,
+                        ..it
+                    })
+                    .collect();
+                (Some((i, o)), bare)
+            } else {
+                (None, list)
+            };
+            out.push(def::DefScanChain {
+                name: if n == 1 {
+                    c.name.clone()
+                } else {
+                    format!("{}_{k}", c.name)
+                },
+                partition: Some({
+                    let base = partition_of(c);
+                    let max = maxbits.get(&base).copied();
+                    // A DEF tool may move cells inside a partition: the fixed cells have a
+                    // partition of their own.
+                    if fixed[r.start] {
+                        (format!("{base}_fixed"), max)
+                    } else {
+                        (base, max)
+                    }
+                }),
+                common,
+                start,
+                floating,
+                ordered,
+                stop,
+            });
+        }
+    }
+    Ok(def::ScanChains { chains: out })
 }
 
 /// Writes the flat `design` as DEF to the file `out` with the supply nets of the power grid,
@@ -381,6 +639,7 @@ pub(crate) fn write_def_file(
     version: Version,
     special_via_form: def::SpecialViaForm,
     out: &str,
+    scan: Option<&def::ScanChains>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::supply_pins(design)?
         .into_iter()
@@ -406,7 +665,7 @@ pub(crate) fn write_def_file(
         })
         .collect();
     let opts = def::WriteOptions { special_via_form };
-    let written = def::write_ring(design, version, &supplies, &rings, opts, None)?;
+    let written = def::write_ring(design, version, &supplies, &rings, opts, scan)?;
     std::fs::write(out, &written.text)
         .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
     Ok(written.notes)

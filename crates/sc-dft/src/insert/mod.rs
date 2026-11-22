@@ -218,6 +218,9 @@ struct Plan {
     gates: Vec<GatePlan>,
     kept_gates: usize,
     held: Vec<(PortId, bool)>,
+    /// With `Mix::Edges`: the flops that capture on the falling edge. In a chain of the rising
+    /// domain they come first and are recorded as fixed, so a reorder keeps them there.
+    falling: HashSet<InstId>,
     notes: Vec<Diagnostic>,
 }
 
@@ -715,6 +718,17 @@ fn analyse(
         gates,
         kept_gates,
         held: rules.held.clone(),
+        falling: if opts.mix == Mix::Edges {
+            rules
+                .scannable
+                .iter()
+                .zip(&rules.domains)
+                .filter(|(_, k)| k.edge == Edge::Falling)
+                .map(|(&i, _)| i)
+                .collect()
+        } else {
+            HashSet::new()
+        },
         notes: ns.notes,
     })
 }
@@ -889,12 +903,18 @@ pub fn insert(
                     si,
                     so: out_pin,
                     inverted: c.inverted,
-                    fixed: false,
+                    fixed: cp.key.edge == Edge::Rising && plan.falling.contains(&c.inst),
                 });
                 carry = (c.mi, out_net);
             }
         }
         let last = ap.move_net(carry.0, carry.1, 0)?;
+        if ends.shared_out
+            && let Some(last) = cells.last_mut()
+        {
+            // The multiplexer in front of the shared port belongs to this cell: it stays last.
+            last.fixed = true;
+        }
         let scan_out = if ends.shared_out {
             let PortPlan::Existing(port) = ends.scan_out else {
                 return Err(internal("a shared scan out without a port".to_owned()));

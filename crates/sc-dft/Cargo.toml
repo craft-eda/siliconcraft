@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The assignment solver and the neighbour lists of the reorder, as in `sc-pins`, `sc-place` and `sc-cts`.
+pathfinding = "=4.16.0"
+rstar = "=0.13.0"
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }

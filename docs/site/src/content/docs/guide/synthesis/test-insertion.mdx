@@ -112,15 +112,22 @@ Constraints of the test mode.
 Checking the chains and handing the test protocol to a pattern tool.
 </GuideSection>
 
-**The chain report.** `dft.check` after the insertion is the report on
-the chains. Its output counts the chains and their cells, and the links
-it proved. Each chain has one link more than it has cells: the way into
-each cell and the way out of the last one. Run it again after every step
-that edits the netlist, such as `opt.repair_design` or
-`opt.remap_timing`. A chain that a step broke fails the step and names
-the chain and the position.
+**The chain report.** `dft.report` is the report on the chains. For each
+chain it gives the length, the clock and edge, the scan ports, the number
+of registers that invert the data and the scan wirelength (when the design
+is flat and placed), and for all chains the registers that are not
+scanned, by class. `dft.check` is the proof: its output counts the chains
+and their cells, and the links it proved. Each chain has one link more
+than it has cells: the way into each cell and the way out of the last one.
+Run `dft.check` again after every step that edits the netlist, such as
+`opt.repair_design`, `opt.remap_timing` or `dft.reorder`. A chain that a
+step broke fails the step and names the chain and the position.
 
 ```toml
+[[step]]
+path = "report"
+command = "dft.report"
+
 [[step]]
 path = "check"
 command = "dft.check"
@@ -164,6 +171,15 @@ explains. Write the protocol from the netlist you hand over: the chains
 follow `design.flatten`, so write it after the last step that changes
 the cells of the chains. A chain length, a cell order or a `!` that does
 not match the netlist makes the patterns fail on the tester.
+
+**Scan DEF.** `io.write_def` writes the chains of the record as the
+`SCANCHAINS` section of the DEF, for a place-and-route tool. Each chain
+is a DEF chain with its partition, its cells in order and its ends. A
+chain with fixed cells (falling-edge cells in front of the rising-edge
+cells, or the cell before a shared scan out) is written as several DEF
+chains, one for each run of fixed or of free cells, because a DEF tool
+may reorder the cells inside one chain. A design without a record gets
+no `SCANCHAINS`. `io.read_def` reads the section back.
 
 The design page has the method and the checks behind the file: [Scan
 insertion](/design/frontend-and-synthesis/scan-insertion/).

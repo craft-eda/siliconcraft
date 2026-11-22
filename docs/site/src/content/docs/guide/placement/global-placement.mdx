@@ -152,3 +152,44 @@ A router inside the placer.
 <GuideSection id="rewiring">
 Swapping equivalent inputs to relieve congestion.
 </GuideSection>
+
+## Scan chain reorder
+
+<GuideSection id="scan-chain-reorder" written>
+Shortening the scan wires of the chains by the placement.
+</GuideSection>
+
+Once the cells are placed, the scan chains that `dft.insert` made can be
+reordered so that each chain runs through cells that are near each other.
+Run `dft.reorder` after the pin placement and before the first repair, so
+the repair buffers the final scan wires. The design must be flat.
+
+```toml
+[[step]]
+path = "reorder"
+command = "dft.reorder"
+
+[[step]]
+path = "check"
+command = "dft.check"
+```
+
+The step moves cells between the chains of one clock and edge, orders each
+chain from its scan in port to its scan out port, and reconnects the scan
+pins. The chain lengths do not change. A chain keeps its order unless the
+new order is shorter. Falling-edge cells that come first in a chain, and
+the cell in front of a shared scan out, stay where they are.
+
+`dft.reorder = false` turns the step into a measurement: it changes
+nothing and reports the scan wirelength. `dft.reorder_rebalance = false`
+keeps the cells in their chains and only orders them.
+
+**Reading the result.** The output gives the scan wirelength before and
+after in micrometres, for all chains and for each chain, the cells that
+moved to another chain, the links that were reconnected and the buffers
+that were removed from them. `dft.report` prints the same lengths from the
+record at any time, with the ends of each chain, its inversions and the
+registers that are not scanned. Run `dft.check` after the reorder: it
+proves every link again. `io.write_def` writes the chains as `SCANCHAINS`.
+The design page has the method:
+[Scan insertion](/design/frontend-and-synthesis/scan-insertion/).

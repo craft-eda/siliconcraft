@@ -3036,7 +3036,6 @@ venue = "Proceedings of the International Test Conference"
 pages = "348-355"
 year = 1998
 doi = "10.1109/TEST.1998.743173"
-uncited = true
 
 [gupta05]
 authors = ["P. Gupta", "A. B. Kahng", "S. Mantik"]
@@ -3045,7 +3044,6 @@ venue = "ACM Transactions on Design Automation of Electronic Systems"
 volume = "10(3)"
 pages = "546-560"
 year = 2005
-uncited = true
 
 [openroad-dft]
 authors = ["The OpenROAD Project"]

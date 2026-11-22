@@ -653,6 +653,24 @@ issues = [1464]
 note = "`io.write_stil` writes the chains of the scan record as STIL: signals, scan structures with the inversion of each cell, one waveform table, the test setup that holds the test mode and the resets, the load and unload procedure that pulses every scan clock in one vector, and one capture procedure for each clock. No patterns are written. A test parser and a shift simulation through the netlist check the text"
 
 [[capability]]
+guide = "placement/global-placement#scan-chain-reorder"
+name = "Placement-aware scan reorder"
+need = "Shorten the scan wires of the chains by the placement without changing what they shift"
+reference = "dft scan_opt"
+status = "in-progress"
+issues = [1466]
+note = "`dft.reorder` moves cells between the chains of one clock and edge by position, orders each chain from its scan in to its scan out with fixed cells in place, reconnects the scan pins and records the result; `dft.report` gives the chain lengths, ends, inversions, scan wirelength and unscanned classes"
+
+[[capability]]
+guide = "synthesis/test-insertion#checking-the-result"
+name = "Scan DEF"
+need = "Hand the scan chains to a place-and-route tool as DEF SCANCHAINS"
+reference = "io.write_def"
+status = "done"
+issues = [1465, 1466]
+note = "`io.write_def` writes the chains of the scan record as `SCANCHAINS` (a chain with fixed cells is cut into one DEF chain for each run), and `io.read_def` reads the whole section of DEF 5.8"
+
+[[capability]]
 guide = "synthesis/equivalence-checking#checks-inside-the-tool"
 name = "Equivalence checking inside the tool (SAT sweeping)"
 need = "Prove each synthesis step"

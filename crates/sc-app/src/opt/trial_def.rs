@@ -144,7 +144,13 @@ pub(super) fn write_trial_def(
             ));
         }
     }
-    notes.extend(write_def_file(f, Version::V5_8, SpecialViaForm::Via, out)?);
+    notes.extend(write_def_file(
+        f,
+        Version::V5_8,
+        SpecialViaForm::Via,
+        out,
+        None,
+    )?);
     Ok(notes)
 }
 

@@ -6,6 +6,7 @@ pub mod functional;
 mod hook;
 pub mod insert;
 pub mod record;
+pub mod reorder;
 pub mod rules;
 pub mod shift;
 pub mod stil;
