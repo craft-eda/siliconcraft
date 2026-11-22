@@ -64,16 +64,20 @@
 //! entries that stay); the clip list comes from a bin index of the violations; the colouring bins
 //! only the blocks of a clip; the nets a colour rips are flagged in one array of the nets that is
 //! allocated once; the best state copies the nets whose metal changed since it was last taken.
-//! The serial parts are the edits of the engine (in the shapes the iteration changes), the
+//! The serial parts are the edits of the shape store (in the shapes the iteration changes, in clip order), the
 //! take-out of the shapes of a ripped net from its list (a search per shape and one move of the
 //! entries behind the first), the queue of a clip (inherently
 //! ordered: each net is routed among the results of the nets before it) and the copy of the best
 //! state (in the nets changed). A plan walks the metal of its net once per clip that rips it, so
 //! that part grows with the size of a net and not the design.
-//! The result does not depend on the thread count: a clip reads the engine as its colour began
-//! and the edits run in clip order. Peak memory beyond the routes and the engine: the routes of
-//! the best state (changed nets copied again), and threads times the largest clip graph and clip
-//! engine (the clips of a colour are sorted by the terminals of their plans, costly first). The
+//! The result does not depend on the thread count: a clip reads the store as its colour began
+//! and the edits run in clip order. The repair holds no engine of every shape: the layout is a
+//! `sc_drc::Store` (shapes, polygon numbers, bins), edited in place, and each clip, claim and
+//! check window builds the local engine of the whole polygons within its halo inside its own task.
+//! The violations are kept per check window, so an edit checks again only the windows it touched.
+//! Peak memory beyond the routes and the store: the routes of
+//! the best state (changed nets copied again), and threads times the largest clip graph and the
+//! local engines of one clip or window (the clips of a colour are sorted by the terminals of their plans, costly first). The
 //! clip engine keeps the dead shapes of its edits: up to `maze_end_iter` times 2 times the metal
 //! of the members of the clip.
 
@@ -95,8 +99,8 @@ use sc_api::live::Live;
 use sc_api::progress::route_detailed_iter;
 use sc_core::geom::{Point, Rect};
 use sc_db::library::LayerKind;
-use sc_drc::partition::{Partition, windows as check_tiles};
-use sc_drc::{Class, Engine, Owner, Rule, Shape, Tech, Violation};
+
+use sc_drc::{Class, Engine, Owner, Rule, Shape, Store, Tech, Violation};
 use sc_kernel::Job;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1875,6 +1879,11 @@ fn regions_of(rs: impl Iterator<Item = Rect>, m: i32, cell: i32) -> Vec<Rect> {
     out
 }
 
+/// The fewest windows of the check by regions, and the live shapes one window holds beyond
+/// that: a window is checked again from a local engine of its shapes, so it is small.
+const CHECK_PARTS: u64 = 1024;
+const CHECK_SHAPES: u64 = 4096;
+
 /// Test switch: one engine edit per window instead of one per colour, to compare the two. A
 /// process-wide value; a test that sets it must run alone in its process.
 #[doc(hidden)]
@@ -2083,7 +2092,7 @@ fn route_plans(
     pins: &Pins<'_>,
     guides: &[NetGuide],
     prices: Prices,
-    engine: &Engine,
+    engine: &Store,
     w: &RWin,
     plans: &[RipPlan],
     row: &Row,
@@ -2175,7 +2184,7 @@ fn route_plans_in(
     pins: &Pins<'_>,
     guides: &[NetGuide],
     prices: Prices,
-    engine: &Engine,
+    engine: &Store,
     w: &RWin,
     plans: &[RipPlan],
     row: &Row,
@@ -2364,11 +2373,9 @@ fn route_plans_in(
         v
     };
     let mut context: Vec<Shape> = Vec::new();
-    for l in 0..engine.tech.layers.len() {
-        for id in engine.shapes_in(l as u16, q) {
-            if skip.binary_search(&id).is_err() {
-                context.push(engine.shapes[id as usize]);
-            }
+    for id in engine.ids_in(q) {
+        if skip.binary_search(&id).is_err() {
+            context.push(engine.shapes()[id as usize]);
         }
     }
     // Row 0: the wires of track assignment that no clip has replaced yet are metal of their nets.
@@ -2393,12 +2400,16 @@ fn route_plans_in(
     };
     let marked = grown(w.rect, kit.tech.max_halo());
     if skip.is_empty() && !starting {
-        mark_engine(&mut graph, kit, engine, marked, Some(&movable));
+        // The polygons of the clip, whole, from the shapes around it, built here in the task.
+        let Ok(local) = engine.local_engine(marked) else {
+            return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
+        };
+        mark_engine(&mut graph, kit, &local, marked, Some(&movable));
     } else {
         let Ok((own, _)) = Engine::build_in(
-            engine.tech.clone(),
+            engine.tech().clone(),
             context.clone(),
-            engine.scope,
+            engine.scope(),
             Some(marked),
         ) else {
             return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
@@ -2438,7 +2449,7 @@ fn route_plans_in(
         &mut search,
         &members,
         &live,
-        (engine.tech.clone(), engine.scope, context),
+        (engine.tech().clone(), engine.scope(), context),
         &base,
         every,
         true,
@@ -3355,7 +3366,7 @@ fn layer_width(kit: &Kit<'_>, layer: u16) -> Option<i32> {
 /// index, sorted.
 fn ripped_of(
     kit: &Kit<'_>,
-    engine: &Engine,
+    layout: &Store,
     w: &RWin,
     viols: &[Violation],
     index_of: &impl Fn(u32) -> Option<u32>,
@@ -3377,9 +3388,12 @@ fn ripped_of(
     let mut owners = nets.clone();
     owners.sort_unstable();
     owners.dedup();
-    for info in &kit.layers {
-        for (p, _, _) in engine.maxrects(info.lib, w.rect) {
-            add(engine.polys[p as usize].owner, &mut nets);
+    // The polygons of the clip, whole, from the shapes around it.
+    if let Ok(engine) = layout.local_engine(w.rect) {
+        for info in &kit.layers {
+            for (p, _, _) in engine.maxrects(info.lib, w.rect) {
+                add(engine.polys[p as usize].owner, &mut nets);
+            }
         }
     }
     let mut empty: Vec<u32> = Vec::new();
@@ -3393,8 +3407,8 @@ fn ripped_of(
                     continue;
                 };
                 let q = grown(x.rect, NEAR_WIDTHS * width);
-                for id in engine.shapes_in(x.layer, q) {
-                    add(engine.shapes[id as usize].owner, &mut empty);
+                for id in layout.ids_on(x.layer, q) {
+                    add(layout.shapes()[id as usize].owner, &mut empty);
                 }
             }
         }
@@ -3718,21 +3732,21 @@ impl Repair<'_> {
         }
         job.charge(shapes.len() as u64)?;
         let tech = Arc::clone(tech);
-        let (mut built, _) = phases.serial("repair_build", || {
-            Engine::build(tech, shapes, sc_drc::Scope::Routed)
+        let mut built = phases.serial("repair_build", || {
+            Store::build(tech, shapes, sc_drc::Scope::Routed)
         })?;
         let engine = &mut built;
         let (rss, hwm) = super::counters::resident_kib();
         report.rss.push(("repair_built", rss, hwm));
         let tiles = match &resumed {
             Some(c) => c.tiles.iter().map(saved::rect).collect(),
-            None => check_tiles(engine, Partition::Adaptive)?,
+            None => engine.windows_of(CHECK_PARTS.max(engine.live_shapes() as u64 / CHECK_SHAPES)),
         };
         let mut by_tile: Vec<Vec<Violation>> = {
-            let e: &Engine = engine;
+            let e: &Store = engine;
             phases.map("check", &tiles, |_, t| {
                 job.check()?;
-                Ok(e.check_region(*t))
+                Ok(e.check_window(*t)?.violations)
             })?
         };
         let mut ids: Vec<(u32, u32)> = input
@@ -3965,7 +3979,7 @@ impl Repair<'_> {
                     // Row 0 has no metal to find the members by; `initdr` gives them.
                     vec![Vec::new(); mine.len()]
                 } else {
-                    let e: &Engine = engine;
+                    let e: &Store = engine;
                     let st: &[NetGeom] = &store;
                     phases.map("claim", &mine, |_, &w| {
                         job.check()?;
@@ -4089,7 +4103,7 @@ impl Repair<'_> {
                 });
                 // The routes, in parallel.
                 let outs: Vec<Window> = {
-                    let e: &Engine = engine;
+                    let e: &Store = engine;
                     let pl = &plans;
                     // The costly windows (by the terminals of their plans) start first, so no
                     // large one is left for the end; the results go back to their slots.
@@ -4231,14 +4245,14 @@ impl Repair<'_> {
                             what.push((p.net, wires, vias, at));
                         }
                         if per_window {
-                            let (ids, d, _) = engine.edit_rects(&[], &add);
+                            let (ids, d) = engine.edit_rects(&[], &add);
                             new_ids.extend(ids);
                             dirty.extend(d);
                             add.clear();
                         }
                     }
                     // One edit for the colour, the new shapes numbered in window order.
-                    let (ids, d, _) = engine.edit_rects(&[], &add);
+                    let (ids, d) = engine.edit_rects(&[], &add);
                     new_ids.extend(ids);
                     dirty.extend(d);
                     let mut it = new_ids.into_iter();
@@ -4277,9 +4291,8 @@ impl Repair<'_> {
                 });
                 // The removed shapes and polygons stay in the engine until it is built again: once
                 // they are as many as the live ones, build it from the live shapes and renumber.
-                if engine.shapes.len() > 2 * engine.live_shapes {
-                    let (e, map) = phases.serial("rebuild", || rebuild(engine))?;
-                    *engine = e;
+                if engine.wants_rebuild() {
+                    let map = phases.serial("rebuild", || engine.rebuild())?;
                     for g in &mut store {
                         for w in &mut g.wires {
                             w.1 = map[w.1 as usize];
@@ -4288,18 +4301,16 @@ impl Repair<'_> {
                             v.1 = map[v.1 as usize];
                         }
                     }
-                } else if engine.index.added() > engine.index.all().count() / 2 {
-                    phases.serial("compact", || engine.compact())?;
                 }
                 // The regions whose shapes changed, checked again.
                 let reach = halo + 2;
                 let again: Vec<u32> = tile_index.touched(&tiles, &dirty, reach);
                 dirty.clear();
                 let fresh = {
-                    let e: &Engine = engine;
+                    let e: &Store = engine;
                     phases.map("check", &again, |_, &t| {
                         job.check()?;
-                        Ok(e.check_region(tiles[t as usize]))
+                        Ok(e.check_window(tiles[t as usize])?.violations)
                     })?
                 };
                 // Only the lists of the regions checked again change: the violation list takes
@@ -4435,21 +4446,6 @@ type Repaired = (Vec<RoutedNet>, Vec<Vec<Terminal>>, RepairReport);
 /// What a window gave a net: the net, its wires, its vias and the points of its pins with a set.
 type Landed = (u32, Vec<RoutedWire>, Vec<RoutedVia>, Vec<(u32, Terminal)>);
 
-/// A new engine of the live shapes of `e`, in their order, and the new index of each old shape
-/// (`u32::MAX` for a removed one).
-fn rebuild(e: &Engine) -> Result<(Engine, Vec<u32>), Diagnostic> {
-    let mut map = vec![u32::MAX; e.shapes.len()];
-    let mut shapes = Vec::new();
-    for (k, (s, a)) in e.shapes.iter().zip(&e.shape_alive).enumerate() {
-        if *a {
-            map[k] = shapes.len() as u32;
-            shapes.push(*s);
-        }
-    }
-    let (n, _) = Engine::build(e.tech.clone(), shapes, e.scope)?;
-    Ok((n, map))
-}
-
 /// The violations of all regions in the canonical order, each once, kept between iterations. A
 /// violation on the edge of two regions may come from both lists, so each entry counts the lists
 /// that hold it and goes when no list does. An iteration changes the lists of the regions it
@@ -4568,7 +4564,7 @@ fn route_of(g: &NetGeom) -> RoutedNet {
 fn cut_wires(
     kit: &Kit<'_>,
     input: &DetailedInput,
-    engine: &mut Engine,
+    engine: &mut Store,
     store: &mut [NetGeom],
     nets: &[u32],
     rects: &[Rect],
@@ -4635,7 +4631,7 @@ fn cut_wires(
     if done.is_empty() {
         return;
     }
-    let (ids, _, _) = engine.edit_rects(&remove, &add);
+    let (ids, _) = engine.edit_rects(&remove, &add);
     let mut it = ids.into_iter();
     for (n, gone, pieces) in done {
         let g = &mut store[n as usize];
@@ -4656,7 +4652,7 @@ fn cut_wires(
 fn rip_edit(
     kit: &Kit<'_>,
     input: &DetailedInput,
-    engine: &mut Engine,
+    engine: &mut Store,
     store: &mut [NetGeom],
     (wire_dbu, n_vias): (&mut WireBy, &mut ViaBy),
     (changed, dirty): (&mut Vec<u32>, &mut Vec<Rect>),
@@ -4701,7 +4697,7 @@ fn rip_edit(
         }
         dirty.push(rects[wi]);
         if per_window {
-            let (ids, d, _) = engine.edit_rects(&remove, &add);
+            let (ids, d) = engine.edit_rects(&remove, &add);
             new_ids.extend(ids);
             dirty.extend(d);
             remove.clear();
@@ -4710,7 +4706,7 @@ fn rip_edit(
     }
     // One edit for the colour: the new shapes are numbered in window order, as the edits one
     // after the other number them.
-    let (ids, d, _) = engine.edit_rects(&remove, &add);
+    let (ids, d) = engine.edit_rects(&remove, &add);
     new_ids.extend(ids);
     dirty.extend(d);
     let mut it = new_ids.into_iter();
@@ -5561,34 +5557,6 @@ mod tests {
         assert!(!holds(&[(0u32, 4u32)], &[5]));
     }
 
-    #[test]
-    fn a_rebuilt_engine_keeps_the_live_shapes_in_order_and_maps_them() {
-        use sc_drc::{Class, Engine, Scope, Shape};
-        let s = |x: i32, n: u32| Shape {
-            layer: 0,
-            owner: Owner::Net(n),
-            rect: rect(x, 0, x + 100, 100),
-            class: Class::Routed,
-        };
-        let tech = Tech::new(&[], &[], 1000, 1).0;
-        let (mut e, _) =
-            Engine::build(tech, vec![s(0, 1), s(1000, 2), s(2000, 3)], Scope::Routed).unwrap();
-        assert_eq!(e.live_shapes, 3);
-        let (added, _, _) = e.edit(&[1, 1], &[s(3000, 4)]);
-        assert_eq!(added, [3]);
-        // Three built, one taken out (twice named) and one put in; the count is the live flags.
-        assert_eq!(e.live_shapes, 3);
-        assert_eq!(e.live_shapes, e.shape_alive.iter().filter(|a| **a).count());
-        let (n, map) = super::rebuild(&e).unwrap();
-        assert_eq!(n.live_shapes, 3);
-        assert_eq!(map, [0, u32::MAX, 1, 2]);
-        assert_eq!(n.shapes, [s(0, 1), s(2000, 3), s(3000, 4)]);
-        assert_eq!(
-            n.check_region(rect(-10_000, -10_000, 10_000, 10_000)),
-            e.check_region(rect(-10_000, -10_000, 10_000, 10_000))
-        );
-    }
-
     pub(super) fn short(x: i32, y: i32) -> Violation {
         Violation {
             layer: 0,
@@ -5666,7 +5634,7 @@ mod tests {
     #[test]
     fn a_wire_that_a_clip_meets_in_part_is_cut_at_its_edges_and_the_metal_stays_the_same() {
         use super::cut_wires;
-        use sc_drc::{Engine, Scope};
+        use sc_drc::{Scope, Store};
         let (i, _) = with_sets();
         let w = wire(0, at(500, 500), at(9500, 500));
         let mut g = vec![NetGeom {
@@ -5682,7 +5650,7 @@ mod tests {
         with_kit(|k| {
             let shapes = vec![super::wire_shape(k, &w, 9)];
             let tech = std::sync::Arc::new(Tech::new(&[], &[], 1000, 1).0);
-            let (mut e, _) = Engine::build(tech, shapes, Scope::Routed).unwrap();
+            let mut e = Store::build(tech, shapes, Scope::Routed).unwrap();
             cut_wires(k, &i, &mut e, &mut g, &[0], &rects);
             let xs: Vec<(i32, i32)> = g[0].wires.iter().map(|x| (x.0.a.x, x.0.b.x)).collect();
             assert_eq!(
@@ -5701,7 +5669,7 @@ mod tests {
                 ids.windows(2).all(|p| p[0] < p[1]) && ids[0] >= 1,
                 "{ids:?}"
             );
-            assert_eq!(e.live_shapes, 5);
+            assert_eq!(e.live_shapes(), 5);
             // Every piece is now inside or outside each clip: a plan keeps no outside part.
             let pins = Pins::plain(&i);
             for r in rects {
@@ -7899,7 +7867,7 @@ mod queue_tests {
             on(1, 6, rect(1000, 500, 1060, 560)),
             on(0, 6, rect(900, 450, 1160, 610)),
         ];
-        let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::Routed).unwrap();
+        let e = sc_drc::Store::build(Arc::clone(&tech), shapes, Scope::Routed).unwrap();
         let viols = vec![Violation {
             layer: 0,
             rect: rect(1000, 500, 1100, 600),

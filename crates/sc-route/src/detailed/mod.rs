@@ -15,8 +15,9 @@
 //! **Parallel.** Per net the guide; per clip the routing, in a dependency order by colour; per net
 //! the connectivity check. The result does not depend on the thread count: every unit reads the
 //! input and the results of the clips of lower colours, and the outputs land in slots by index.
-//! Peak memory beyond the input is the guides, the routed metal, the engine of every shape, and
-//! threads times the largest clip graph.
+//! Peak memory beyond the input is the guides, the routed metal, the shape store (32 bytes a
+//! shape and its bins, no polygon geometry), and threads times the largest clip graph and local
+//! engine.
 
 #![allow(
     clippy::items_after_statements,
@@ -381,8 +382,8 @@ pub(crate) fn kit_of<'a>(
 
 /// Routes `input` around the shapes of `store` (fixed shapes and the access vias), then repairs
 /// the violations for at most `options.iterations` iterations. Each window reads a local engine
-/// of the polygons around it; only the repair builds one engine of every shape, after the first
-/// pass, from the shapes of the store and the routes.
+/// of the polygons around it, built in its task from the shape store; no engine of every shape is
+/// built, the repair edits the store.
 ///
 /// # Errors
 /// `KRN0003` when `job` is cancelled, `RTE0020` or `RTE0021` for a library without what the search
@@ -506,7 +507,7 @@ pub fn route_rows(
         ta: &ta.wires,
         options,
     };
-    // The repair checks on one engine of the fixed shapes and the routes.
+    // The repair checks on one store of the fixed shapes and the routes.
     let carry_resumes = resumed.is_some();
     let mut fixed = store.into_shapes();
     if sets {
