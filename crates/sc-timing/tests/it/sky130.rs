@@ -187,3 +187,49 @@ fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
         );
     }
 }
+
+/// The recovery pass of `opt.rebuffer` drops a solution when the least delay of a stage, over no
+/// load, takes it under its floor, which holds only when the delay of a stage does not fall as its
+/// load grows. On the sky130 buffers of the corpus flow (`buf_1` to `buf_16`), at the input slews
+/// from 5 ps to 1.5 ns and the loads from 0 to 300 fF, over both edges, the estimate of a stage
+/// never falls with the load.
+#[test]
+fn sky130_buffer_stage_delay_does_not_fall_with_the_load() {
+    use sc_buffer::StageModel;
+    use sc_core::geom::Point;
+    use sc_timing::stage::{StageCalc, StageSink, StageWire};
+
+    let set = set();
+    let (packed, _) = PackedLib::build(set).unwrap();
+    for mode in [DelayMode::Estimate, DelayMode::Correlate] {
+        let calc = StageCalc::new(&packed, None, StageWire::Lumped, mode).unwrap();
+        let mut checked = 0;
+        for size in [1, 2, 4, 6, 8, 12, 16] {
+            let name = format!("sky130_fd_sc_hd__buf_{size}");
+            let id = (0..set.cell_count())
+                .map(LibCellId::new)
+                .find(|&c| set.master(c).name == name)
+                .unwrap_or_else(|| panic!("no {name}"));
+            for slew in [5.0, 20.0, 60.0, 150.0, 500.0, 1500.0] {
+                let mut last = f64::NEG_INFINITY;
+                for k in 0..=60 {
+                    let cap = 0.1 * f64::from(k) * f64::from(k) / 12.0;
+                    let at = Point { x: 0, y: 0 };
+                    let est = calc
+                        .estimate(id, at, &[StageSink { at, cap_ff: cap }], slew)
+                        .unwrap();
+                    if est.delay_ps.is_finite() {
+                        assert!(
+                            est.delay_ps >= last,
+                            "{mode:?} {name} slew {slew} load {cap}: {} after {last}",
+                            est.delay_ps
+                        );
+                        last = est.delay_ps;
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000, "{mode:?}: {checked} points");
+    }
+}

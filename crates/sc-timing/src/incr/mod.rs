@@ -556,12 +556,67 @@ impl Timer {
         if !stale.is_empty() {
             self.update_values_of(&stale, job)?;
         }
+        if self.partial {
+            // The frontier past the level of `bring_partial` stays pending.
+            return Ok(());
+        }
         for s in 0..self.sv.len() {
             if !stale.contains(&s) {
                 self.at(s, |t| t.forward_all(job))?;
             }
         }
         Ok(())
+    }
+
+    /// The values the stage of an edit needs, and no more: the vertices of the stages between
+    /// `starts` (the drivers of the nets an edit changed) and `stops` (the sinks of those nets)
+    /// that are pending, `beyond` hops of the fan-out past the stops included (the arcs of the
+    /// cells the sinks drive read the new slews), then the required times down to the level `lo`. The rest of the forward
+    /// frontier stays pending, so the arrivals, slews and delays downstream of an edited stage
+    /// are those of an earlier state (the slew change below the stage does not reach them), the
+    /// borrow of latches and the check of the tag IDs are not run, and a required time reads the
+    /// stored delays. This is a departure from the bit-for-bit rule of the incremental update for
+    /// a caller that edits from the last level to the first (`opt.rebuffer`): the values it reads
+    /// are the same where nothing downstream of the edit has changed. [`Timer::forward_ready`]
+    /// and the readiness of the design-rule check leave the frontier pending until
+    /// [`Timer::end_partial`]. A stale timer is updated in full.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job; the errors of [`Timer::update_full`].
+    pub fn bring_partial(
+        &mut self,
+        starts: &[VertexId],
+        stops: &[VertexId],
+        beyond: u32,
+        lo: u32,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        self.usable()?;
+        let stale: Vec<usize> = (0..self.sv.len()).filter(|&s| self.sv[s].stale).collect();
+        if !stale.is_empty() {
+            self.update_values_of(&stale, job)?;
+        }
+        for s in 0..self.sv.len() {
+            if stale.contains(&s) {
+                continue;
+            }
+            self.at(s, |t| {
+                t.forward_stage(starts, stops, beyond, job)?;
+                t.backward_down_to(lo, job)
+            })?;
+        }
+        self.partial = true;
+        Ok(())
+    }
+
+    /// Ends the partial mode: the whole forward frontier and the pending checks are brought up
+    /// to date, as [`Timer::forward_ready`] does outside it.
+    ///
+    /// # Errors
+    /// As [`Timer::forward_ready`].
+    pub fn end_partial(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        self.partial = false;
+        self.forward_ready(job)
     }
 
     /// Whether some arrival or slew is not up to date in some scenario: the timer is stale or
@@ -577,6 +632,9 @@ impl Timer {
     #[must_use]
     pub(crate) fn forward_pending_in(&self, s: usize) -> bool {
         let st = &self.sv[s];
+        if self.partial {
+            return self.failed.is_some() || st.stale;
+        }
         self.failed.is_some()
             || st.stale
             || !st.pending.fwd.is_empty()
@@ -893,49 +951,136 @@ impl Timer {
                 .range((level, 0)..=(level, NONE))
                 .map(|x| x.1)
                 .collect();
-            // Charge before taking the vertices, so a spent budget loses no work.
-            job.charge(verts.len() as u64)?;
-            for &v in &verts {
-                self.sv[self.cur].pending.fwd.remove(&(level, v));
-            }
-            self.stats.forward += verts.len() as u64;
-            let outs = {
-                let env = self.env();
-                eval(
-                    &env,
-                    &self.sv[self.cur].vals,
-                    &self.sv[self.cur].tags,
-                    &verts,
-                    self.grain,
-                )
-            };
-            // The slots of a vertex stay where they are only when its tags do; a vertex with
-            // no slots gets its run in the append area.
-            let mut rows = Vec::with_capacity(outs.len());
-            for (&v, o) in verts.iter().zip(&outs) {
-                let slots = self.slots(VertexId(v));
-                match id_row(&self.sv[self.cur].tags, o) {
-                    Some(row)
-                        if (slots.is_empty() && !row.is_empty())
-                            || (row.len() == slots.len()
-                                && row
-                                    .iter()
-                                    .zip(slots)
-                                    .all(|(r, s)| r.0 == self.sv[self.cur].vals.tag_slots[s])) =>
-                    {
-                        rows.push(row);
-                    }
-                    _ => {
-                        self.stats.tag_changes += 1;
-                        return self.update_values(job);
-                    }
-                }
-            }
-            for ((&v, o), row) in verts.iter().zip(outs).zip(rows) {
-                self.place_forward(v, o, &row);
+            if self.forward_level(level, &verts, job)? {
+                break;
             }
         }
         Ok(())
+    }
+
+    /// Computes the pending vertices of the stages between `starts` and `stops`: the vertices
+    /// reached from a start through the fan-out, and `beyond` more hops of the fan-out past a
+    /// stop (a stop is computed, and the fan-out is followed from it for `beyond` hops only), a
+    /// level at a time in the order of the levels. A vertex of the stage that is not pending is
+    /// not touched, and no pending vertex outside it is computed.
+    fn forward_stage(
+        &mut self,
+        starts: &[VertexId],
+        stops: &[VertexId],
+        beyond: u32,
+        job: &Job,
+    ) -> Result<(), Diagnostic> {
+        let stop: BTreeSet<u32> = stops.iter().map(|v| v.0).collect();
+        let mut stage: BTreeSet<u32> = BTreeSet::new();
+        // The hops left past a stop, per vertex: the most that any path to it leaves.
+        let mut left: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut work: Vec<(u32, Option<u32>)> = starts
+            .iter()
+            .map(|v| (v.0, None))
+            .filter(|&(v, _)| self.graph.is_live(v))
+            .collect();
+        while let Some((v, l)) = work.pop() {
+            // `l` is the number of hops left when the path has passed a stop, else `None`.
+            let l = if stop.contains(&v) {
+                Some(l.map_or(beyond, |x| x.max(beyond)))
+            } else {
+                l
+            };
+            let fresh = stage.insert(v);
+            if let Some(x) = l {
+                let seen = left.get(&v).copied();
+                if !fresh && seen.is_some_and(|y| y >= x) {
+                    continue;
+                }
+                left.insert(v, x);
+                if x == 0 {
+                    continue;
+                }
+            } else if !fresh {
+                continue;
+            }
+            for a in self.graph.fanout.row(v as usize) {
+                let to = self.graph.arcs.to[a.0 as usize];
+                if self.graph.is_live(to) {
+                    work.push((to, l.map(|x| x - 1)));
+                }
+            }
+        }
+        loop {
+            // The pending vertices of the stage at its lowest level.
+            let mut next: Option<u32> = None;
+            for &v in &stage {
+                let level = self.graph.vlevel[v as usize];
+                if self.sv[self.cur].pending.fwd.contains(&(level, v))
+                    && next.is_none_or(|l| level < l)
+                {
+                    next = Some(level);
+                }
+            }
+            let Some(level) = next else {
+                return Ok(());
+            };
+            let verts: Vec<u32> = stage
+                .iter()
+                .copied()
+                .filter(|&v| {
+                    self.graph.vlevel[v as usize] == level
+                        && self.sv[self.cur].pending.fwd.contains(&(level, v))
+                })
+                .collect();
+            if self.forward_level(level, &verts, job)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Computes the vertices `verts` of `level`, taken out of the pending frontier, and places
+    /// the results. `true` when the tags of a vertex changed and a full update of the values ran
+    /// instead.
+    fn forward_level(&mut self, level: u32, verts: &[u32], job: &Job) -> Result<bool, Diagnostic> {
+        // Charge before taking the vertices, so a spent budget loses no work.
+        job.charge(verts.len() as u64)?;
+        for &v in verts {
+            self.sv[self.cur].pending.fwd.remove(&(level, v));
+        }
+        self.stats.forward += verts.len() as u64;
+        let outs = {
+            let env = self.env();
+            eval(
+                &env,
+                &self.sv[self.cur].vals,
+                &self.sv[self.cur].tags,
+                verts,
+                self.grain,
+            )
+        };
+        // The slots of a vertex stay where they are only when its tags do; a vertex with no
+        // slots gets its run in the append area.
+        let mut rows = Vec::with_capacity(outs.len());
+        for (&v, o) in verts.iter().zip(&outs) {
+            let slots = self.slots(VertexId(v));
+            match id_row(&self.sv[self.cur].tags, o) {
+                Some(row)
+                    if (slots.is_empty() && !row.is_empty())
+                        || (row.len() == slots.len()
+                            && row
+                                .iter()
+                                .zip(slots)
+                                .all(|(r, s)| r.0 == self.sv[self.cur].vals.tag_slots[s])) =>
+                {
+                    rows.push(row);
+                }
+                _ => {
+                    self.stats.tag_changes += 1;
+                    self.update_values(job)?;
+                    return Ok(true);
+                }
+            }
+        }
+        for ((&v, o), row) in verts.iter().zip(outs).zip(rows) {
+            self.place_forward(v, o, &row);
+        }
+        Ok(false)
     }
 
     /// Writes the result of vertex `v` and marks what it changed.

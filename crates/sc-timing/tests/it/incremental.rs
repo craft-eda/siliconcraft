@@ -2990,3 +2990,75 @@ proptest! {
         }
     }
 }
+
+/// The partial update brings the forward frontier up to a level and the required times down to
+/// another: with the whole frontier it reads the arrivals a fresh timer holds, bit for bit; with
+/// part of it the values past the frontier are those of the earlier state, and the pass that ends
+/// the partial mode makes the timer equal to a fresh one.
+#[test]
+fn a_partial_update_reads_what_a_full_one_does_and_ends_equal_to_it() {
+    let k = knobs("correlate");
+    let es = local_edits(20_261_122, 12);
+    let mut d = design(200, 20_261_122, libs());
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let mut differed = 0;
+    for (i, &e) in es.iter().enumerate() {
+        apply(&mut d, e);
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
+        let mut f = fresh(&d.db, &k);
+        let n = u32::try_from(t.graph().vertices()).unwrap();
+        // The whole frontier and all the required times: every stored arrival is the full one.
+        let all: Vec<sc_timing::VertexId> = (0..n)
+            .map(sc_timing::VertexId)
+            .filter(|v| t.graph().is_live(v.0))
+            .collect();
+        t.bring_partial(&all, &[], 0, 0, &Job::new(None)).unwrap();
+        assert_eq!(
+            stored_arrivals(&mut t, n),
+            full_arrivals(&mut f, n),
+            "edit {i}"
+        );
+        t.end_partial(&Job::new(None)).unwrap();
+        assert_equal(&mut t, &mut f, &format!("after edit {i}"));
+        // A part of the frontier: the timer ends equal to a fresh one all the same.
+        apply(&mut d, es[(i + 3) % es.len()]);
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
+        let low: Vec<sc_timing::VertexId> = (0..n)
+            .map(sc_timing::VertexId)
+            .filter(|v| t.graph().is_live(v.0) && t.graph().vlevel[v.0 as usize] <= 2)
+            .collect();
+        let high: Vec<sc_timing::VertexId> = (0..n)
+            .map(sc_timing::VertexId)
+            .filter(|v| t.graph().is_live(v.0) && t.graph().vlevel[v.0 as usize] == 4)
+            .collect();
+        t.bring_partial(&low, &high, 1, 2, &Job::new(None)).unwrap();
+        let mut g = fresh(&d.db, &k);
+        differed += usize::from(stored_arrivals(&mut t, n) != full_arrivals(&mut g, n));
+        t.end_partial(&Job::new(None)).unwrap();
+        assert_equal(&mut t, &mut g, &format!("after the partial update {i}"));
+    }
+    assert!(differed > 0, "no partial update left a stale value");
+}
+
+fn stored_arrivals(t: &mut Timer, n: u32) -> Vec<u64> {
+    let mut bits = Vec::new();
+    for v in 0..n {
+        let v = sc_timing::VertexId(v);
+        if t.graph().is_live(v.0) {
+            bits.extend(arr_bits(&t.arrival_stored(v, SC).unwrap()));
+        }
+    }
+    bits
+}
+
+fn full_arrivals(t: &mut Timer, n: u32) -> Vec<u64> {
+    let mut bits = Vec::new();
+    for v in 0..n {
+        let v = sc_timing::VertexId(v);
+        if t.graph().is_live(v.0) {
+            bits.extend(arr_bits(&t.arrival(v, SC).unwrap()));
+        }
+    }
+    bits
+}

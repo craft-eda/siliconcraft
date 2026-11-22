@@ -187,6 +187,11 @@ pub struct Timer {
     pub(crate) build_notes: Vec<Diagnostic>,
     /// The error of the last sync, when it failed; the readers return it until a sync works.
     pub(crate) failed: Option<Diagnostic>,
+    /// The forward frontier outside the stages [`Timer::bring_partial`] computes is left pending
+    /// on purpose: arrivals and slews there are those of an earlier state, and the readiness of the
+    /// forward pass (`forward_ready`, `drc_ready`) does not complete them. Set by
+    /// `bring_partial`, cleared by `end_partial`.
+    pub(crate) partial: bool,
     pub(crate) walked: std::sync::atomic::AtomicU64,
     /// Whether a path carries its points (`Timer::set_path_points`).
     pub(crate) path_points: PathPoints,
@@ -1056,6 +1061,7 @@ impl Timer {
             place_at,
             build_notes: diags.clone(),
             failed: None,
+            partial: false,
             walked: std::sync::atomic::AtomicU64::new(0),
             path_points: PathPoints::Keep,
             points_built: std::sync::atomic::AtomicU64::new(0),
@@ -2093,6 +2099,43 @@ impl Timer {
             }
         }
         (best[0].is_finite() || best[1].is_finite()).then_some(best)
+    }
+
+    /// [`Timer::slack`] as the values are after [`Timer::bring_partial`]: no pass is run.
+    ///
+    /// # Errors
+    /// As [`Timer::slack`].
+    pub fn slack_stored(
+        &mut self,
+        v: VertexId,
+        sc: Scenario,
+        el: El,
+    ) -> Result<Option<[f64; 2]>, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| Ok(t.slack_of(v, el)))
+    }
+
+    /// [`Timer::arrival`] as the values are after [`Timer::bring_partial`]: no pass is run.
+    ///
+    /// # Errors
+    /// As [`Timer::arrival`].
+    pub fn arrival_stored(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| {
+            if t.clk.is_ideal(v) {
+                return Ok(t.clock_pin_arrival(v));
+            }
+            Ok(t.per_tag(v, &t.sv[t.cur].vals.arrival))
+        })
+    }
+
+    /// [`Timer::required`] as the values are after [`Timer::bring_partial`]: no pass is run.
+    ///
+    /// # Errors
+    /// As [`Timer::required`].
+    pub fn required_stored(&mut self, v: VertexId, sc: Scenario) -> Result<PerTag, Diagnostic> {
+        let s = self.one_scenario(sc)?;
+        self.with_scenario(s, |t| Ok(t.per_tag(v, &t.sv[t.cur].vals.required)))
     }
 
     /// The slack of vertex `v` for analysis kind `el` by edge: setup for late, hold for early.
