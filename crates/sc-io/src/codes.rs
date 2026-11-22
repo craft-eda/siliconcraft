@@ -95,6 +95,12 @@ pub const DEF0015: Code = Code::error("DEF0015");
 /// A DEF route path has zero length.
 pub const DEF0016: Code = Code::error("DEF0016");
 
+/// An unknown keyword in a `SCANCHAINS` entry (error).
+pub const DEF0017: Code = Code::error("DEF0017");
+
+/// A `SCANCHAINS` entry repeats the name of an earlier chain (error).
+pub const DEF0018: Code = Code::error("DEF0018");
+
 /// DEF wiring names a layer that the library set does not have.
 pub const DEF0134: Code = Code::error("DEF0134");
 
@@ -141,6 +147,8 @@ pub const DEF0220: Code = Code::error("DEF0220");
 pub const DEF0221: Code = Code::error("DEF0221");
 /// Two ring nets for the DEF writer have one name.
 pub const DEF0222: Code = Code::error("DEF0222");
+/// Two scan chains given to the DEF writer have one name.
+pub const DEF0223: Code = Code::error("DEF0223");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -739,6 +747,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A path has zero length, which the reference forbids (LEF/DEF 6.0, Defining Routing Points): a point repeats the point before it (after a point, a `RECT`, a `WIDTH` or a `VIRTUAL` point), a `VIRTUAL` point repeats the last point, or a path has one point and nothing else. A point after a via may repeat the via point to give an extension. The span is the point. Severity: error.",
     },
     CodeInfo {
+        code: DEF0017,
+        summary: "unknown keyword in a DEF scan chain",
+        explanation: "An entry of `SCANCHAINS` has a keyword that is in none of the supported DEF versions, after `+` or inside the parentheses of a component. The reader cannot tell where such a group ends, so it drops the whole chain. The message names the keyword. Check the spelling. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0018,
+        summary: "DEF scan chain name used twice",
+        explanation: "Two entries of `SCANCHAINS` have the same chain name. The reader keeps the first and drops the second. The message names the chain. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0101,
         summary: "DEF component master not in the library set",
         explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's \
@@ -1046,6 +1064,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0221,
         summary: "two supply nets for the DEF writer name one net",
         explanation: "The caller of the DEF writer gives the supply nets to write in `SPECIALNETS`. Two of them name the same net, so its use and pins would be written twice. The message gives the position of the second in the list and the net number. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0223,
+        summary: "two scan chains for the DEF writer have one name",
+        explanation: "The caller of the DEF writer gives scan chains to write in `SCANCHAINS`. Two of them have the same name, so the DEF reader would reject the text. The message names the chain. Severity: error.",
     },
     CodeInfo {
         code: DEF0222,
@@ -1879,6 +1902,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 202);
+        assert_eq!(CODES.len(), 205);
     }
 }

@@ -27,7 +27,7 @@ use sc_api::construct_table;
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", ""; "VERSION", "DIVIDERCHAR", "BUSBITCHARS", "DESIGN", "UNITS", "DIEAREA",
         "ROW", "TRACKS", "COMPONENTS", "PINS", "NETS", "BLOCKAGES", "REGIONS", "GROUPS", "VIAS",
-        "SPECIALNETS", "GCELLGRID");
+        "SPECIALNETS", "GCELLGRID", "SCANCHAINS");
     Ignored("top", "the technology name is not used"; "TECHNOLOGY");
     Ignored("top", "history text is lost"; "HISTORY");
     Ignored("top", "custom properties are lost"; "PROPERTYDEFINITIONS");
@@ -37,7 +37,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("top", "pin properties are lost"; "PINPROPERTIES");
     Ignored("top", "slots are lost"; "SLOTS");
     Ignored("top", "fill shapes are lost"; "FILLS");
-    Ignored("top", "scan chains are lost"; "SCANCHAINS");
     Ignored("top", "vendor extensions are lost"; "BEGINEXT");
     Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
     Ignored("top", "array floorplan is lost"; "ARRAY", "FLOORPLAN", "CANPLACE", "DEFAULTCAP");
@@ -139,8 +138,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("SLOTS", "slots are lost"; "LAYER", "RECT", "POLYGON");
     Ignored("FILLS", "fill shapes are lost"; "LAYER", "VIA", "MASK", "OPC", "RECT", "POLYGON",
         "PROPERTY");
-    Ignored("SCANCHAINS", "scan chains are lost"; "PARTITION", "MAXBITS", "COMMONSCANPINS", "START",
-        "FLOATING", "ORDERED", "STOP", "IN", "OUT", "BITS", "PIN", "PROPERTY", "NAME");
+    Supported("SCANCHAINS", ""; "PARTITION", "MAXBITS", "COMMONSCANPINS", "START", "FLOATING",
+        "ORDERED", "STOP", "IN", "OUT", "BITS", "PIN");
+    Ignored("SCANCHAINS", "the properties of a scan chain or an ordered list are lost"; "PROPERTY");
+    Ignored("SCANCHAINS", "the name of an ordered list is lost"; "NAME");
     Ignored("PROPERTYDEFINITIONS", "custom properties are lost"; "DESIGN", "COMPONENT",
         "COMPONENTPIN", "GROUP", "NET", "SPECIALNET", "REGION", "ROW", "NONDEFAULTRULE", "BLOCKAGE",
         "PIN", "PINSHAPE", "ROUTE", "SCANCHAIN", "SPECIALROUTE", "VIA", "TRACK", "INTEGER", "REAL",
@@ -202,6 +203,18 @@ pub const WRITTEN: &[(&str, &str)] = &[
     ("top", "VIAS"),
     ("top", "SPECIALNETS"),
     ("top", "GCELLGRID"),
+    ("top", "SCANCHAINS"),
+    ("SCANCHAINS", "PARTITION"),
+    ("SCANCHAINS", "MAXBITS"),
+    ("SCANCHAINS", "COMMONSCANPINS"),
+    ("SCANCHAINS", "START"),
+    ("SCANCHAINS", "FLOATING"),
+    ("SCANCHAINS", "ORDERED"),
+    ("SCANCHAINS", "STOP"),
+    ("SCANCHAINS", "IN"),
+    ("SCANCHAINS", "OUT"),
+    ("SCANCHAINS", "BITS"),
+    ("SCANCHAINS", "PIN"),
     ("GCELLGRID", "X"),
     ("GCELLGRID", "Y"),
     ("GCELLGRID", "DO"),

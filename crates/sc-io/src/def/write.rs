@@ -18,10 +18,13 @@ use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0210, DEF0211,
     DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222,
 };
+use crate::def::model::ScanChains;
 use crate::def::{Version, constructs};
 
 #[path = "write_route.rs"]
 mod route;
+#[path = "write_scan.rs"]
+mod scan;
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -235,11 +238,16 @@ fn rect_text(r: Rect) -> String {
 }
 
 /// Remembers the names of one kind of object and rejects a second use.
-struct Once(HashSet<String>);
+struct Once(HashSet<String>, Code);
 
 impl Once {
     fn new() -> Self {
-        Self(HashSet::new())
+        Self(HashSet::new(), DEF0208)
+    }
+
+    /// Like `new`, with the code for a repeated name of this kind.
+    fn with_code(code: Code) -> Self {
+        Self(HashSet::new(), code)
     }
 
     fn add(&mut self, what: &str, key: &str) -> R<()> {
@@ -247,7 +255,7 @@ impl Once {
             Ok(())
         } else {
             fail(
-                DEF0208,
+                self.1.clone(),
                 format!("two {what}s are named `{key}`, which the DEF reader rejects"),
             )
         }
@@ -332,8 +340,12 @@ pub struct RingNet {
 ///
 /// # Errors
 /// As [`write_with`].
-pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
-    write_with(d, version, &[])
+pub fn write(
+    d: &Design,
+    version: Version,
+    scan: Option<&ScanChains>,
+) -> Result<Written, Diagnostic> {
+    write_with(d, version, &[], scan)
 }
 
 /// Writes `d` as DEF text.
@@ -341,9 +353,9 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
 /// The design must be flat: one live module (the top) whose instances are library cells. The
 /// output has `VERSION`, `DIVIDERCHAR "/"`, `BUSBITCHARS "[]"`, `DESIGN`, `UNITS`, `DIEAREA`,
 /// then in the order of the reference (p540) the live rows in ID order, one `TRACKS` per
-/// track row, `REGIONS`, `COMPONENTS`, `PINS`, `BLOCKAGES`, `NETS` (in net ID order) and
-/// `GROUPS`. Coordinates are in the library database units. A section with no entries is left
-/// out. A region with no `TYPE` is the inclusive region.
+/// track row, `REGIONS`, `COMPONENTS`, `PINS`, `BLOCKAGES`, `NETS` (in net ID order),
+/// `SCANCHAINS` and `GROUPS`. Coordinates are in the library database units. A section with no
+/// entries is left out. A region with no `TYPE` is the inclusive region.
 ///
 /// The round trip is: for a design that the loader built in build mode, writing it as 5.8,
 /// reading the text and loading it in build mode gives a design that is `content_eq` to the
@@ -388,12 +400,20 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
 /// also when it has none. The reader ignores both with a note, so they do not come back; the
 /// round trip above holds for the rest. A supply that is not a live net is `DEF0220`; a pin
 /// name DEF cannot hold is `DEF0203`.
+///
+/// `scan` is written as the `SCANCHAINS` section after `NETS`: one entry per chain with its
+/// `PARTITION`, `COMMONSCANPINS`, `START`, `FLOATING`, `ORDERED` and `STOP`, the same text in
+/// both versions; reading it gives the same chains back. `None` or no chain writes no section.
+/// A name DEF cannot hold is `DEF0203`, and two chains with one name `DEF0223`. The writer writes the lists it is
+/// given and does not check the chains against the design: the caller maps its record to
+/// components and pins.
 pub fn write_with(
     d: &Design,
     version: Version,
     supplies: &[SupplyNet],
+    scan: Option<&ScanChains>,
 ) -> Result<Written, Diagnostic> {
-    write_opts(d, version, supplies, WriteOptions::default())
+    write_opts(d, version, supplies, WriteOptions::default(), scan)
 }
 
 /// [`write_with`] with options.
@@ -405,8 +425,9 @@ pub fn write_opts(
     version: Version,
     supplies: &[SupplyNet],
     opts: WriteOptions,
+    scan: Option<&ScanChains>,
 ) -> Result<Written, Diagnostic> {
-    write_ring(d, version, supplies, &[], opts)
+    write_ring(d, version, supplies, &[], opts, scan)
 }
 
 /// [`write_opts`] with ring nets: each is a `SPECIALNETS` entry with its component pins.
@@ -419,6 +440,7 @@ pub fn write_ring(
     supplies: &[SupplyNet],
     rings: &[RingNet],
     opts: WriteOptions,
+    scan: Option<&ScanChains>,
 ) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
@@ -505,6 +527,7 @@ pub fn write_ring(
         Writer::section("BLOCKAGES", w.blockages()?),
         Writer::section("SPECIALNETS", w.special_nets(&rows)?),
         Writer::section("NETS", w.nets(&rows)?),
+        Writer::section("SCANCHAINS", scan::entries(scan)?),
         Writer::section("GROUPS", w.groups()?),
     ];
     for s in sections.iter().filter(|s| !s.is_empty()) {
@@ -1074,7 +1097,8 @@ mod tests {
     use sc_db::{BusKind, Db, PlaceStatus, RegionKind};
 
     use super::*;
-    use crate::codes::{DEF0008, DEF0013, DEF0217, DEF0218};
+    use crate::codes::{DEF0008, DEF0013, DEF0203, DEF0208, DEF0217, DEF0218, DEF0223};
+    use crate::def::model::{DefScanChain, ScanItem};
 
     fn pt(x: i32, y: i32) -> Point {
         Point { x, y }
@@ -1198,15 +1222,190 @@ END DESIGN
     }
 
     fn output(db: &Db, v: Version) -> Written {
-        write(&design(db), v).unwrap_or_else(|d| panic!("{d:#?}"))
+        write(&design(db), v, None).unwrap_or_else(|d| panic!("{d:#?}"))
     }
 
     fn written(db: &Db, v: Version) -> String {
         output(db, v).text
     }
 
+    fn written_scan(db: &Db, v: Version, scan: Option<&ScanChains>) -> String {
+        write(&design(db), v, scan)
+            .unwrap_or_else(|d| panic!("{d:#?}"))
+            .text
+    }
+
+    fn item(comp: &str, i: Option<&str>, o: Option<&str>, bits: Option<u32>) -> ScanItem {
+        ScanItem {
+            comp: comp.into(),
+            in_pin: i.map(Into::into),
+            out_pin: o.map(Into::into),
+            bits,
+        }
+    }
+
+    #[allow(clippy::unnecessary_wraps, reason = "reads like the model fields")]
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_owned())
+    }
+
+    /// Chains that use every construct the writer emits: a partition with `MAXBITS`, one without,
+    /// common pins (both, one, none), a start on an I/O pin and on a component, floating and
+    /// ordered lists with every pin and `BITS`, an escaped name and a bus bit pin.
+    fn sample_chains() -> ScanChains {
+        ScanChains {
+            chains: vec![
+                DefScanChain {
+                    name: "chain0".into(),
+                    partition: Some(("clk_rise".into(), Some(12))),
+                    common: Some((some("SI"), some("SO"))),
+                    start: ("PIN".into(), some("scan_in")),
+                    floating: vec![
+                        item("u1", None, None, None),
+                        item("top/sub[1]", Some("SD"), Some("Q[2]"), Some(4)),
+                    ],
+                    ordered: vec![
+                        vec![
+                            item("m1", Some("A"), Some("X"), Some(0)),
+                            item("f1", Some("SD"), Some("Q"), None),
+                        ],
+                        vec![
+                            item("f2", None, None, None),
+                            item("f3", None, Some("Q"), None),
+                        ],
+                    ],
+                    stop: ("PIN".into(), some("scan_out")),
+                },
+                DefScanChain {
+                    name: "chain1".into(),
+                    partition: Some(("clk_fall".into(), None)),
+                    common: Some((some("SI"), None)),
+                    start: ("u2".into(), some("Q")),
+                    floating: vec![],
+                    ordered: vec![],
+                    stop: ("u3".into(), None),
+                },
+                DefScanChain {
+                    name: "chain2".into(),
+                    partition: None,
+                    common: Some((None, None)),
+                    start: ("u4".into(), None),
+                    floating: vec![item("u5", Some("D"), None, None)],
+                    ordered: vec![],
+                    stop: ("PIN".into(), some("so2")),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn scanchains_round_trip() {
+        let chains = sample_chains();
+        for v in [Version::V5_8, Version::V6_0] {
+            let db = build(&rich_for(v));
+            let text = written_scan(&db, v, Some(&chains));
+            let (def, diags) =
+                read::read(text.as_bytes(), "w.def").unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+            assert_eq!(def.scan_chains.as_ref(), Some(&chains), "{text}");
+            // Nothing of the section is ignored, and no version warning.
+            assert!(diags.iter().all(|d| d.code() != DEF0008), "{diags:#?}");
+            assert!(
+                diags
+                    .iter()
+                    .filter(|d| d.code() == crate::codes::DEF0003)
+                    .all(|d| d.payload["context"] != "SCANCHAINS"),
+                "{diags:#?}"
+            );
+            // Writing what was read gives the same text.
+            assert_eq!(written_scan(&db, v, def.scan_chains.as_ref()), text);
+        }
+    }
+
+    #[test]
+    fn scanchains_text_is_canonical() {
+        let chains = ScanChains {
+            chains: vec![DefScanChain {
+                name: "c0".into(),
+                partition: Some(("p".into(), Some(8))),
+                common: Some((some("SI"), some("SO"))),
+                start: ("PIN".into(), some("si")),
+                floating: vec![item("u[1]", Some("SD"), None, Some(2))],
+                ordered: vec![vec![
+                    item("a", None, None, None),
+                    item("b", None, Some("Q"), None),
+                ]],
+                stop: ("z".into(), some("D")),
+            }],
+        };
+        let db = build(RICH);
+        let text = written_scan(&db, Version::V5_8, Some(&chains));
+        let want = "SCANCHAINS 1 ;
+ - c0
+   + PARTITION p MAXBITS 8
+   + COMMONSCANPINS ( IN SI ) ( OUT SO )
+   + START PIN si
+   + FLOATING
+     u\\[1\\] ( IN SD ) ( BITS 2 )
+   + ORDERED
+     a
+     b ( OUT Q )
+   + STOP z D ;
+END SCANCHAINS
+";
+        let at = text.find("SCANCHAINS 1 ;").unwrap();
+        // After `NETS` and before `GROUPS`.
+        assert!(text[..at].contains("END NETS\n"), "{text}");
+        assert_eq!(&text[at..][..want.len()], want, "{text}");
+        assert!(text[at + want.len()..].starts_with("\nGROUPS"), "{text}");
+    }
+
+    #[test]
+    fn no_scanchains_section_writes_none() {
+        let db = build(RICH);
+        for v in [Version::V5_8, Version::V6_0] {
+            let none = written_scan(&db, v, None);
+            assert!(!none.contains("SCANCHAINS"), "{none}");
+            // No chain is no section, and `None` leaves the text as it was.
+            assert_eq!(written_scan(&db, v, Some(&ScanChains::default())), none);
+            let (def, _) = read::read(none.as_bytes(), "w.def").unwrap();
+            assert_eq!(def.scan_chains, None);
+        }
+    }
+
+    #[test]
+    fn scanchain_writer_errors_have_their_codes() {
+        let db = build(RICH);
+        let one = |c: DefScanChain| ScanChains { chains: vec![c] };
+        let base = sample_chains().chains.swap_remove(1);
+        let err = |s: &ScanChains| {
+            write(&design(&db), Version::V5_8, Some(s)).expect_err("expected an error")
+        };
+        // Two chains with one name.
+        let e = err(&ScanChains {
+            chains: vec![base.clone(), base.clone()],
+        });
+        assert_eq!(e.code(), DEF0223);
+        assert!(
+            e.message.contains("two scan chains are named `chain1`"),
+            "{}",
+            e.message
+        );
+        // Names DEF cannot hold.
+        let mut c = base.clone();
+        c.name = "a b".into();
+        assert_eq!(err(&one(c)).code(), DEF0203);
+        let mut c = base.clone();
+        c.start.0 = String::new();
+        assert_eq!(err(&one(c)).code(), DEF0203);
+        let mut c = base;
+        c.floating = vec![item("u1", Some("S;D"), None, None)];
+        let e = err(&one(c));
+        assert_eq!(e.code(), DEF0203);
+        assert!(e.message.contains("pin name `S;D`"), "{}", e.message);
+    }
+
     fn error(db: &Db, v: Version) -> Diagnostic {
-        write(&design(db), v).expect_err("expected an error")
+        write(&design(db), v, None).expect_err("expected an error")
     }
 
     fn note_codes(db: &Db, v: Version) -> Vec<String> {
@@ -1667,7 +1866,9 @@ END DESIGN
         let code = |db: &Db, v| error(db, v).code().clone();
         // No top module, no die area.
         assert_eq!(
-            write(&Design::new(), Version::V5_8).unwrap_err().code(),
+            write(&Design::new(), Version::V5_8, None)
+                .unwrap_err()
+                .code(),
             DEF0207
         );
         let d = edit(&|t| t.set_die(None).unwrap());
@@ -1867,7 +2068,7 @@ END DESIGN
         let o = WriteOptions {
             special_via_form: SpecialViaForm::Path,
         };
-        write_opts(&design(db), v, &[], o)
+        write_opts(&design(db), v, &[], o, None)
             .unwrap_or_else(|d| panic!("{d:#?}"))
             .text
     }
@@ -1947,7 +2148,7 @@ END DESIGN
         let _ = t.commit("seg");
         let mut d = design(&db);
         d.nets.alive.set(n.raw(), false);
-        let e = write(&d, Version::V6_0).unwrap_err();
+        let e = write(&d, Version::V6_0, None).unwrap_err();
         assert_eq!(e.code(), DEF0210);
         assert!(e.message.contains("which is not live"), "{}", e.message);
     }
@@ -1974,7 +2175,7 @@ END DESIGN
             ring("bus", SupplyUse::Signal, &[("o2", "AM")]),
         ];
         for v in [Version::V5_8, Version::V6_0] {
-            let text = write_ring(&design(&db), v, &[], &rings, WriteOptions::default())
+            let text = write_ring(&design(&db), v, &[], &rings, WriteOptions::default(), None)
                 .unwrap()
                 .text;
             let a = text.find("SPECIALNETS").unwrap();
@@ -2010,6 +2211,7 @@ END DESIGN
             &[],
             &[],
             WriteOptions::default(),
+            None,
         )
         .unwrap()
         .text;
@@ -2022,6 +2224,7 @@ END DESIGN
             &[],
             &twice,
             WriteOptions::default(),
+            None,
         )
         .unwrap_err();
         assert_eq!(e.code(), crate::codes::DEF0222);
@@ -2051,7 +2254,7 @@ END DESIGN
             },
         ];
         for v in [Version::V5_8, Version::V6_0] {
-            let text = write_with(&design(&db), v, &supplies).unwrap().text;
+            let text = write_with(&design(&db), v, &supplies, None).unwrap().text;
             let a = text.find("SPECIALNETS").unwrap();
             let b = text.find("END SPECIALNETS").unwrap();
             let section = &text[a..b];
@@ -2072,7 +2275,7 @@ END DESIGN
         // A supply net with no connection and no regular wiring is only in `SPECIALNETS`, as
         // in a file that OpenROAD writes; a net with connections (n3) stays in `NETS`.
         for v in [Version::V5_8, Version::V6_0] {
-            let text = write_with(&design(&db), v, &supplies).unwrap().text;
+            let text = write_with(&design(&db), v, &supplies, None).unwrap().text;
             let nets = &text[text.find("\nNETS ").unwrap()..text.find("END NETS").unwrap()];
             assert!(nets.starts_with("\nNETS 7 ;\n"), "{nets}");
             assert!(!nets.contains("\n - n5 "), "{nets}");
@@ -2087,7 +2290,7 @@ END DESIGN
         // A supply net that is not live, or a pin name DEF cannot hold, is an error.
         let mut d = design(&db);
         d.nets.alive.set(n3.raw(), false);
-        let e = write_with(&d, Version::V5_8, &supplies[1..]).unwrap_err();
+        let e = write_with(&d, Version::V5_8, &supplies[1..], None).unwrap_err();
         assert_eq!(e.code(), crate::codes::DEF0220);
         assert!(
             e.message.contains("supply net 0 is not a live net"),
@@ -2095,7 +2298,7 @@ END DESIGN
             e.message
         );
         let twice = [supplies[0].clone(), supplies[0].clone()];
-        let e = write_with(&design(&db), Version::V5_8, &twice).unwrap_err();
+        let e = write_with(&design(&db), Version::V5_8, &twice, None).unwrap_err();
         assert_eq!(e.code(), crate::codes::DEF0221);
         assert!(
             e.message.contains("supply net 1 gives net"),
@@ -2107,7 +2310,7 @@ END DESIGN
             use_: SupplyUse::Power,
             pins: vec!["V PWR".into()],
         }];
-        let e = write_with(&design(&db), Version::V5_8, &bad).unwrap_err();
+        let e = write_with(&design(&db), Version::V5_8, &bad, None).unwrap_err();
         assert_eq!(e.code(), DEF0203);
     }
 
@@ -2116,7 +2319,7 @@ END DESIGN
         let mut met: BTreeSet<(&str, &str)> = BTreeSet::new();
         for v in [Version::V5_8, Version::V6_0] {
             let db = build(&rich_for(v));
-            let text = written(&db, v);
+            let text = written_scan(&db, v, Some(&sample_chains()));
             let (res, rows) = read::read_with(text.as_bytes(), "w.def");
             res.unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
             met.extend(rows);
@@ -2432,7 +2635,7 @@ END DESIGN
             if missing_shape {
                 // A placed pin without a shape has no DEF form in either version.
                 for v in [Version::V5_8, Version::V6_0] {
-                    let e = write(&design(&db), v).unwrap_err();
+                    let e = write(&design(&db), v, None).unwrap_err();
                     prop_assert_eq!(e.code(), DEF0206);
                 }
                 return Ok(());

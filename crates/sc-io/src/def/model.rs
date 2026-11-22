@@ -435,6 +435,48 @@ pub struct Group {
     pub region: Option<Spanned<String>>,
 }
 
+/// An element of a scan chain: a component with its scan pins (LEF/DEF 5.8 p606 to p608).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanItem {
+    /// The component name, unescaped.
+    pub comp: String,
+    /// `( IN pin )`; `None` takes the common scan-in pin.
+    pub in_pin: Option<String>,
+    /// `( OUT pin )`; `None` takes the common scan-out pin.
+    pub out_pin: Option<String>,
+    /// `( BITS numBits )`, the sequential bits of the element; `None` is the published
+    /// default of 1.
+    pub bits: Option<u32>,
+}
+
+/// A scan chain of the `SCANCHAINS` section. `START` and `STOP` name a component and a pin, or
+/// the word `PIN` and the name of an I/O pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefScanChain {
+    /// The chain name.
+    pub name: String,
+    /// `+ PARTITION name [MAXBITS n]`.
+    pub partition: Option<(String, Option<u32>)>,
+    /// `+ COMMONSCANPINS [( IN pin )] [( OUT pin )]`: the scan-in and scan-out pin of an
+    /// element that gives none. `Some((None, None))` is the statement with no pin.
+    pub common: Option<(Option<String>, Option<String>)>,
+    /// `+ START {comp | PIN} [outPin]`.
+    pub start: (String, Option<String>),
+    /// The `+ FLOATING` list, empty when there is none.
+    pub floating: Vec<ScanItem>,
+    /// The `+ ORDERED` lists in file order.
+    pub ordered: Vec<Vec<ScanItem>>,
+    /// `+ STOP {comp | PIN} [inPin]`.
+    pub stop: (String, Option<String>),
+}
+
+/// The `SCANCHAINS` section: the chains in file order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanChains {
+    /// The chains.
+    pub chains: Vec<DefScanChain>,
+}
+
 /// A DEF file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Def {
@@ -480,6 +522,8 @@ pub struct Def {
     pub regions: Vec<Region>,
     /// `GROUPS`.
     pub groups: Vec<Group>,
+    /// The `SCANCHAINS` section; `None` when the file has none.
+    pub scan_chains: Option<ScanChains>,
     /// The length of the file in bytes, which bounds what may be made from it.
     pub bytes: u64,
 }
@@ -508,6 +552,7 @@ impl Def {
             blockages: Vec::new(),
             regions: Vec::new(),
             groups: Vec::new(),
+            scan_chains: None,
             bytes: 0,
         }
     }

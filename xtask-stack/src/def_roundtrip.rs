@@ -506,6 +506,7 @@ fn real_writer(d: &sc_db::Design, supplies: &[SupplyNet], form: SpecialViaForm) 
         WriteOptions {
             special_via_form: form,
         },
+        None,
     )
     .map(|w| w.text)
     .map_err(|d| anyhow::anyhow!("write failed: {}", d.message))

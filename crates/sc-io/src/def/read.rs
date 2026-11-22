@@ -17,13 +17,16 @@ use crate::codes::{
 use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
 use crate::def::model::{
-    Blockage, Component, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir,
-    Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row, Tracks,
+    Blockage, Component, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefScanChain,
+    DefTrackDir, Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row,
+    ScanChains, Tracks,
 };
 use crate::def::scan::{Kind, Scanner, Tok};
 pub(crate) use crate::folds::Folds;
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
+#[path = "scanchains.rs"]
+mod scanchains;
 #[path = "wiring.rs"]
 mod wiring;
 
@@ -36,7 +39,6 @@ const SKIPPED_SECTIONS: &[&str] = &[
     "PINPROPERTIES",
     "SLOTS",
     "FILLS",
-    "SCANCHAINS",
     "ASSERTIONS",
     "CONSTRAINTS",
     "IOTIMINGS",
@@ -367,6 +369,9 @@ struct Reader<'a> {
     blockages: Vec<Blockage>,
     regions: Vec<Region>,
     groups: Vec<Group>,
+    /// The chains of `SCANCHAINS`; `None` before the section.
+    scan: Option<Vec<DefScanChain>>,
+    scan_names: HashSet<String>,
     special: HashSet<(String, Option<i32>)>,
     special_wiring: Vec<crate::def::model::SpecialNet>,
     special_supplies: Vec<crate::def::model::SpecialSupply>,
@@ -450,6 +455,8 @@ impl<'a> Reader<'a> {
             blockages: Vec::new(),
             regions: Vec::new(),
             groups: Vec::new(),
+            scan: None,
+            scan_names: HashSet::new(),
             special: HashSet::new(),
             special_wiring: Vec::new(),
             special_supplies: Vec::new(),
@@ -645,6 +652,7 @@ impl<'a> Reader<'a> {
                     "VIAS" => self.section(k, "VIAS", Self::via_entry),
                     "SPECIALNETS" => self.section(k, "SPECIALNETS", Self::special_net),
                     "GCELLGRID" => self.gcellgrid(k),
+                    "SCANCHAINS" => self.section(k, "SCANCHAINS", Self::scan_chain),
                     "NONDEFAULTRULES" => self.section(k, "NONDEFAULTRULES", Self::nondefault_rule),
                     _ => self.skip_stmt(k).map(|_| ()),
                 }
@@ -1141,6 +1149,9 @@ impl<'a> Reader<'a> {
         }
         if name == "NETS" && self.nets.is_none() {
             self.nets = Some(Vec::new());
+        }
+        if name == "SCANCHAINS" {
+            self.scan.get_or_insert_with(Vec::new);
         }
         let mut items = 0_u64;
         loop {
@@ -2204,6 +2215,7 @@ impl Reader<'_> {
         def.blockages = std::mem::take(&mut self.blockages);
         def.regions = std::mem::take(&mut self.regions);
         def.groups = std::mem::take(&mut self.groups);
+        def.scan_chains = self.scan.take().map(|chains| ScanChains { chains });
         Some(def)
     }
 }
@@ -3127,6 +3139,14 @@ END NETS
             ["i1"]
         );
         assert_eq!(g.region.as_ref().map(|r| r.value.as_str()), Some("r0"));
+        // The 6.0 chain with a named ordered list: START and STOP on I/O pins, one component.
+        let chains = d.scan_chains.as_ref().unwrap();
+        assert_eq!(chains.chains.len(), 1);
+        assert_eq!(
+            chains.chains[0].start,
+            ("PIN".to_owned(), Some("a".to_owned()))
+        );
+        assert_eq!(chains.chains[0].ordered[0][0].comp, "i0");
         let ignored = constructs_of(&diags, &DEF0003);
         for want in [
             ("top", "PROPERTYDEFINITIONS"),
@@ -3144,7 +3164,8 @@ END NETS
             ("SPECIALNETS wiring", "PROPERTY"),
             ("NETS wiring", "PROPERTY"),
             ("NETS wiring", "SHIELD"),
-            ("top", "SCANCHAINS"),
+            ("SCANCHAINS", "PROPERTY"),
+            ("SCANCHAINS", "NAME"),
             ("GROUPS", "POWERDOMAIN"),
         ] {
             assert!(
@@ -3174,6 +3195,8 @@ END NETS
             ("NETS wiring", "SHIELD"),
             ("SPECIALNETS wiring", "PROPERTY"),
             ("VIAS", "PROPERTY"),
+            ("SCANCHAINS", "PROPERTY"),
+            ("SCANCHAINS", "NAME"),
             ("GROUPS", "POWERDOMAIN"),
             ("GROUPS", "COMPONENTS"),
         ]

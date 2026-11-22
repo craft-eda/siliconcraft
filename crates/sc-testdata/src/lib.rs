@@ -143,6 +143,12 @@ pub const LEF60: &str = include_str!("../../sc-io/testdata/lef/lef60.lef");
 /// named ordered scan chains and a group with `POWERDOMAIN` and `COMPONENTS`.
 pub const SKY130_60_DEF: &str = include_str!("../../sc-io/testdata/def/sky130_60.def");
 
+/// The `SCANCHAINS` examples of the LEF/DEF 5.8 Language Reference in a DEF 5.8 file: six chains
+/// with partitions, `MAXBITS`, common scan pins, floating and ordered lists, `BITS` and a start
+/// on an I/O pin. The comment at the top of the file records the page of each example and what
+/// was changed.
+pub const SCANCHAINS_58_DEF: &str = include_str!("../../sc-io/testdata/def/scanchains_58.def");
+
 /// The `KLayout` technology file of the OpenROAD-flow-scripts platform `sky130hd`, as it is.
 pub const SKY130HD_LYT: &str = include_str!("../../sc-io/testdata/gds/sky130hd.lyt");
 

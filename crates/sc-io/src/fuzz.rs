@@ -508,6 +508,7 @@ END DESIGN
 "#,
     include_str!("../testdata/def/sky130_60.def"),
     include_str!("../testdata/def/orfs_pins.def"),
+    include_str!("../testdata/def/scanchains_58.def"),
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.

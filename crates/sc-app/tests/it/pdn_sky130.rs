@@ -352,7 +352,7 @@ fn sky130_grid_is_connected_and_round_trips_through_def() {
     );
     assert_eq!(
         text,
-        def::write_with(d, Version::V5_8, &supplies(d))
+        def::write_with(d, Version::V5_8, &supplies(d), None)
             .unwrap()
             .text
     );
@@ -363,7 +363,7 @@ fn sky130_grid_is_connected_and_round_trips_through_def() {
     let bsnap = back.snapshot();
     assert_eq!(special_segs(&bsnap.design), special_segs(d));
     assert_eq!(special_vias(&bsnap.design), special_vias(d));
-    let again = def::write_with(&bsnap.design, Version::V5_8, &supplies(&bsnap.design))
+    let again = def::write_with(&bsnap.design, Version::V5_8, &supplies(&bsnap.design), None)
         .unwrap()
         .text;
     assert_eq!(again, text);

@@ -5,7 +5,10 @@
 //! next byte, so `a\;b` is one token. A double-quoted string is one token and `\"` does not end
 //! it. `;` ends a word and is its own token, also when it is glued to the end of a word or a
 //! string. The statement markers `-` and `+` and the parentheses are ordinary words: the
-//! reader tells them apart by their text.
+//! reader tells them apart by their text. A parenthesis at the start of a word is split off, and
+//! so is a final `)` that closes no `(` of the word, so `(IN SD)` reads as `(` `IN` `SD` `)`
+//! (the reference writes some examples so and asks for a space only inside a point, Preface
+//! p. 9); `a(1)` stays one word.
 
 use sc_api::diag::Diagnostic;
 
@@ -201,6 +204,15 @@ impl<'a> Scanner<'a> {
                     end: self.pos,
                 }
             }
+            b'(' | b')' => {
+                // A parenthesis at the start of a word is a token of its own: `(IN` is `(` `IN`.
+                self.pos += 1;
+                Tok {
+                    kind: Kind::Word,
+                    start,
+                    end: self.pos,
+                }
+            }
             _ => {
                 while self.pos < src.len()
                     && !src[self.pos].is_ascii_whitespace()
@@ -209,6 +221,18 @@ impl<'a> Scanner<'a> {
                     self.pos += if src[self.pos] == b'\\' { 2 } else { 1 };
                 }
                 self.pos = self.pos.min(src.len());
+                // A `)` that closes no `(` of the word ends it: `SI)` is `SI` `)`, `a(1)` stays.
+                let w = &src[start..self.pos];
+                if w.last() == Some(&b')') && w.len() > 1 && !w.ends_with(b"\\)") {
+                    let balance = w.iter().fold(0_i64, |n, b| match b {
+                        b'(' => n + 1,
+                        b')' => n - 1,
+                        _ => n,
+                    });
+                    if balance < 0 {
+                        self.pos -= 1;
+                    }
+                }
                 Tok {
                     kind: Kind::Word,
                     start,
@@ -253,6 +277,18 @@ mod tests {
                 (Kind::Word, ")"),
                 (Kind::Word, "N"),
                 (Kind::Semi, ";"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_glued_parenthesis_is_a_token() {
+        let t = all("(IN SD) (OUT QZ )\n)(x a(1) \\(b c\\)");
+        let words: Vec<_> = t.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(
+            words,
+            [
+                "(", "IN", "SD", ")", "(", "OUT", "QZ", ")", ")", "(", "x", "a(1)", "\\(b", "c\\)"
             ]
         );
     }

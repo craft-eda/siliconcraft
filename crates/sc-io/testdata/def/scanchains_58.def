@@ -1,0 +1,81 @@
+# The SCANCHAINS examples of the LEF/DEF 5.8 Language Reference (March 2020), copied with the
+# changes below, in a DEF 5.8 file with no other section:
+#  - chain1_clock1 to chain4_clock3: Example 8-26 "Partition Scanchain" (DEF Syntax, Scan Chains,
+#    p. 608 to 610);
+#  - S1: the chain "specified after scan chain ordering" of Example 8-27 "Scan Chain Statements"
+#    (p. 611), with FLOATING and two ORDERED lists;
+#  - SC: the SCANCHAINS statement of "Scan Chain Synthesis Example" (Examples, p. 675), with
+#    COMMONSCANPINS and an I/O pin as START.
+# Changes: each `...` (an elision in the manual) is replaced by components written for this file;
+# the unclosed parenthesis of `C3 ( IN SI ( OUT SO )` is closed; the `;` after the first ORDERED
+# list of SC is removed (it ends the statement before STOP); a `+ STOP` is added to
+# chain2_clock2, chain3_clock2 and chain4_clock3, whose excerpts in the manual end before it (the reference requires one); the
+# ordered lists of chain2_clock2 and S1 keep the manual's pins.
+# The manual's glued parentheses, `(IN SI)`, are kept: the reader splits a parenthesis off a word.
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN scan_ref ;
+UNITS DISTANCE MICRONS 1000 ;
+SCANCHAINS 6 ;
+ - chain1_clock1
+   + PARTITION clock1
+   + START block1/bsr_reg_0 Q
+   + FLOATING
+     block1/pgm_cgm_en_reg_reg ( IN SD ) ( OUT QZ )
+     block1/start_reset_dd_reg ( IN SD ) ( OUT QZ )
+   + STOP block1/start_reset_d_reg SD ;
+ - chain2_clock2
+   + PARTITION clock2
+     MAXBITS 1000
+   + START block1/current_state_reg_0_QZ
+   + FLOATING
+     block1/port2_phy_addr_reg_0_ ( IN SD ) ( OUT QZ )
+     block1/port2_phy_addr_reg_4_ ( IN SD ) ( OUT QZ )
+     block1/port3_intfc ( IN SD ) ( OUT MSB ) ( BITS 4 )
+   + ORDERED
+     block1/mux1 ( IN A ) ( OUT X ) ( BITS 0 )
+     block1/ff1 ( IN SD ) ( OUT Q )
+   + ORDERED
+     block1/mux2 ( IN A ) ( OUT X ) ( BITS 0 )
+     block1/ff2 ( IN SD ) ( OUT Q )
+   + STOP block1/current_state_reg_9 SD ;
+ - chain3_clock2
+   + PARTITION clock2
+     MAXBITS 1200
+   + START block1/LV_testpoint_0_Q_reg Q
+   + FLOATING
+     block1/LV_testpoint_0_Q_reg ( IN SE ) ( OUT Q )
+     block1/tm_state_reg_1_ (IN SD ) ( OUT QZ )
+   + STOP block1/tm_state_reg_2_ SD ;
+ - chain4_clock3
+   + PARTITION clock3
+   + START block1/prescaler_IO/lfsr_reg1
+   + FLOATING
+     block1/dp1_timers
+     block1/bus8 ( BITS 8 )
+   + ORDERED
+     block1/ds1/ff1 ( IN SD ) ( OUT Q )
+     block1/ds1/mux1 ( IN B ) ( OUT Y ) ( BITS 0 )
+     block1/ds1/ff2 ( IN SD ) ( OUT Q )
+   + STOP block1/ds1/ff3 ;
+ - S1
+   + START SIPAD OUT
+   + FLOATING C1 ( IN SI ) ( OUT SO )
+     C2 ( IN D ) ( OUT Q )
+     C3 ( IN SI ) ( OUT SO )
+     CN ( IN SI ) ( OUT SO )
+   + ORDERED A1 ( IN SI ) ( OUT Q )
+     A2 ( IN D ) ( OUT Q )
+     AM ( IN D ) ( OUT SO )
+   + ORDERED B1 ( IN SI ) ( OUT SO )
+     B2 ( IN SI ) ( OUT SO )
+   + STOP SOPAD IN ;
+ - SC
+   + COMMONSCANPINS (IN SI) (OUT SO)
+   + START PIN scan_in
+   + FLOATING C1 C2 C3
+   + ORDERED C4 B1 (IN A) (OUT Q)
+   + STOP SOUT A ;
+END SCANCHAINS
+END DESIGN

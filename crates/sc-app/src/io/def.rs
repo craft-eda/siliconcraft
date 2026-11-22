@@ -406,7 +406,7 @@ pub(crate) fn write_def_file(
         })
         .collect();
     let opts = def::WriteOptions { special_via_form };
-    let written = def::write_ring(design, version, &supplies, &rings, opts)?;
+    let written = def::write_ring(design, version, &supplies, &rings, opts, None)?;
     std::fs::write(out, &written.text)
         .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
     Ok(written.notes)

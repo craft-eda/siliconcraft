@@ -25,6 +25,12 @@ The wiring of `NETS` and `SPECIALNETS`, the `VIAS` section and `GCELLGRID` are r
 
 The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. The power grid writes its shapes with the uses `FOLLOWPIN`, `STRIPE`, `RING` (the core ring) and `IOWIRE` (the straps from the ring to the core supply pads); the ring and the straps are on the nets of the ring cells (`VDD`, `VSS`), so one entry of such a net holds the pins of the grid cells, the pins of the pad cells and all of its wiring. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`), and no version has a path of zero length (`DEF0219`) or a row on a net that is not live (`DEF0210`).
 
+## Scan chains
+
+The reader reads the whole `SCANCHAINS` section of DEF 5.8 into `Def::scan_chains`, `None` when the file has no such section: for each chain the `PARTITION` with its `MAXBITS`, the `COMMONSCANPINS`, `START` and `STOP` (a component and a pin, or the word `PIN` and an I/O pin), the `FLOATING` list and the `ORDERED` lists, with the `IN`, `OUT` and `BITS` of each element. A value not given is `None`: an element without pins takes the common pins, and no `BITS` is one bit. Components and pins are names as written in the file, not checked against the design. The DEF 6.0 `PROPERTY` and the `NAME` of an ordered list are skipped with a note. An entry without `START` or `STOP`, or with an empty `FLOATING` list, with a statement or a pin given twice, or with a name used by an earlier chain (`DEF0018`), is an error and drops the chain; a keyword that no version defines is `DEF0017`.
+
+The writer takes the chains as an argument (`Option<&ScanChains>` of `sc_io::def::write` and its variants) and writes them after `NETS`, in the same text for 5.8 and 6.0: one entry per chain, with the groups in the order above and one element per line. Reading the text gives the same chains. `io.write_def` gives none, so it writes no `SCANCHAINS`.
+
 ## Round trip
 
 Reading a design that was built from DEF, writing it as 5.8, and reading that file gives an equal design, its routing included: the loader makes the route rows net by net in net ID order, special wiring before regular wiring, each in file order, which is the order the writer writes. For 6.0 this holds when every placed pin has orientation `N` and a shape that starts at (0, 0). What DEF cannot carry is reported in folded notes: `DEF0211`, `DEF0212`, `DEF0215`, `DEF0216`.
