@@ -1938,11 +1938,21 @@ pub(super) fn fix_min_area(
             };
             let room =
                 |r: &Router<'_>, from: i32, to: i32| side_free(r, l, across, from, to, net.id);
-            let up_ok = hi + more <= win_hi && room(router, hi, hi + more);
-            let dn_ok = lo - more >= win_lo && room(router, lo - more, lo);
-            let (new_lo, new_hi) = if up_ok || !dn_ok && hi + more <= win_hi {
+            let (up_fits, dn_fits) = (hi + more <= win_hi, lo - more >= win_lo);
+            let up_ok = up_fits && room(router, hi, hi + more);
+            let dn_ok = dn_fits && room(router, lo - more, lo);
+            // A side with no metal of another owner is taken; when both have some, the patch
+            // goes to the side whose box costs less (`routeNet_postAstarAddPatchMetal` takes
+            // the cheaper of the two boxes by their shape costs; ties go up).
+            let up_first = if up_ok || dn_ok || !(up_fits && dn_fits) {
+                up_ok || !dn_ok && up_fits
+            } else {
+                side_cost(router, l, across, hi, hi + more, net.id)
+                    <= side_cost(router, l, across, lo - more, lo, net.id)
+            };
+            let (new_lo, new_hi) = if up_first && up_fits {
                 (lo, hi + more)
-            } else if lo - more >= win_lo {
+            } else if dn_fits {
                 (lo - more, hi)
             } else {
                 // No side holds it all inside the window: what fits on each side.
@@ -1990,6 +2000,38 @@ fn side_free(r: &Router<'_>, l: usize, across: i32, from: i32, to: i32, me: u32)
         let m = r.graph.marks.wire_space[row + c];
         m == EMPTY || is_own(m, me)
     })
+}
+
+/// What a patch along the track at `across` on `from..to` costs: the length of each step with
+/// metal of another owner, times the multiple of the row for it (`hasRouteShapeCostAdj` and
+/// `hasFixedShapeCostAdj` of the reference, at least 1 where a row has none).
+fn side_cost(r: &Router<'_>, l: usize, across: i32, from: i32, to: i32, me: u32) -> u64 {
+    let g = &r.graph.grids[l];
+    let Ok(i) = g.lines.binary_search(&across) else {
+        return u64::MAX;
+    };
+    let nc = g.coords.len();
+    if nc < 2 {
+        return u64::MAX;
+    }
+    let c0 = g.coords.partition_point(|&v| v <= from).saturating_sub(1);
+    let c1 = g.coords.partition_point(|&v| v < to).min(nc - 1);
+    let row = g.base as usize + i * nc;
+    (c0..c1)
+        .map(|c| {
+            let m = r.graph.marks.wire_space[row + c];
+            if m == EMPTY || is_own(m, me) {
+                return 0;
+            }
+            let len = u64::from((g.coords[c + 1] - g.coords[c]).unsigned_abs());
+            let weight = if is_fixed(m) || is_block(m) {
+                r.prices.fixed_mult
+            } else {
+                r.prices.drc
+            };
+            len * weight.max(1)
+        })
+        .sum()
 }
 
 /// The pad of a via on a layer about `at`.
@@ -2594,7 +2636,10 @@ mod tests {
             with_view(&kit, &g, to, |view| {
                 let (l, i, c, _) = view.decode(view.state_of_node(from, 0));
                 let v = view.state(l, i, c, 0);
-                let back: Vec<u32> = parent.map(|p| view.state_of_node(p, 0)).into_iter().collect();
+                let back: Vec<u32> = parent
+                    .map(|p| view.state_of_node(p, 0))
+                    .into_iter()
+                    .collect();
                 let mut found = false;
                 view.edges(v, &back, |u, _, _| found |= view.node_of_state(u) == to);
                 found
@@ -2607,8 +2652,14 @@ mod tests {
         let up = node(&g, &kit, 1, 700, 500);
         for to in [west, north, up] {
             assert!(reaches(a, None, to), "the edge exists with no parent");
-            assert!(reaches(a, Some(node(&g, &kit, 0, 900, 500)), to), "another parent leaves it");
-            assert!(!reaches(a, Some(to), to), "the edge back to the parent is gone");
+            assert!(
+                reaches(a, Some(node(&g, &kit, 0, 900, 500)), to),
+                "another parent leaves it"
+            );
+            assert!(
+                !reaches(a, Some(to), to),
+                "the edge back to the parent is gone"
+            );
         }
     }
 
@@ -3492,12 +3543,13 @@ mod tests {
     /// A met1 access pad, a wrong-way step to the neighbouring track and a via up, on a layer
     /// whose polygons must hold 120000 square units: the polygon is below it, and what the fix
     /// adds lies on a track, never along the step between two tracks.
-    #[test]
+    /// The wires after the minimum-area fix of a step on `m1` from (900, 500) to (900, 700) with
+    /// a via at its end, on a window whose marks `prep` sets first, and the ends grown.
     #[allow(
         clippy::too_many_lines,
-        reason = "a hand-made technology, input and route in one test"
+        reason = "a hand-made technology, input and route in one helper"
     )]
-    fn the_minimum_area_of_a_pad_and_a_step_grows_a_wire_on_a_track() {
+    fn grow_min_area(prep: impl FnOnce(&Kit<'_>, &mut WindowGraph)) -> (u64, Vec<RoutedWire>) {
         use sc_db::library::Direction;
 
         use super::super::{DetailedInput, DetailedLayer, DetailedNet, Terminal};
@@ -3529,7 +3581,8 @@ mod tests {
             need: 0,
         };
         let kit = fix.kit();
-        let g = graph(&kit);
+        let mut g = graph(&kit);
+        prep(&kit, &mut g);
         let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
         let pad = rect(-50, -50, 50, 50);
         let input = DetailedInput {
@@ -3576,7 +3629,7 @@ mod tests {
         let net = DetailedNet {
             id: 1,
             terminals: vec![Terminal {
-                at: Point { x: 300, y: 500 },
+                at: Point { x: 900, y: 500 },
                 layer: 0,
                 via: Some(0),
             }],
@@ -3608,20 +3661,55 @@ mod tests {
         // The step is the only wire: the longest, and across the layer.
         let mut wires = vec![RoutedWire {
             layer: 0,
-            a: Point { x: 300, y: 500 },
-            b: Point { x: 300, y: 700 },
+            a: Point { x: 900, y: 500 },
+            b: Point { x: 900, y: 700 },
         }];
         let vias = [RoutedVia {
             via: 0,
-            at: Point { x: 300, y: 700 },
+            at: Point { x: 900, y: 700 },
         }];
         let grown = fix_min_area(&mut router, &net, &[0], &[], &[], &mut wires, &vias);
+        (grown, wires)
+    }
+
+    #[test]
+    fn the_minimum_area_of_a_pad_and_a_step_grows_a_wire_on_a_track() {
+        let (grown, wires) = grow_min_area(|_, _| {});
         assert_eq!(grown, 1, "{wires:?}");
         assert_eq!(wires.len(), 2, "{wires:?}");
         let added = wires[1];
         assert_eq!(added.layer, 0);
         assert_eq!(added.a.y, added.b.y, "along the layer: {added:?}");
         assert_eq!((added.a.y - 100) % 200, 0, "on a track: {added:?}");
+    }
+
+    #[test]
+    fn the_stub_for_the_minimum_area_takes_the_side_with_the_lower_cost_when_both_have_metal() {
+        // The step ends at (900, 700): the pad is there and the stub grows along y = 700. Metal
+        // of another net lies on every step to the east and on one step to the west, so neither
+        // side is free; the reference prices the patch box of each side by the shape costs it
+        // meets (`routeNet_postAstarAddPathMetal_isClean`) and takes the cheaper, the west.
+        let (grown, wires) = grow_min_area(|kit, g| {
+            let row = |g: &WindowGraph, c: usize| {
+                let gr = &g.grids[0];
+                let i = gr.lines.binary_search(&700).unwrap();
+                gr.base as usize + i * gr.coords.len() + c
+            };
+            let c = g.grids[0].coords.binary_search(&900).unwrap();
+            for k in c..g.grids[0].coords.len() - 1 {
+                let n = row(g, k);
+                g.marks.wire_space[n] = OTHER;
+            }
+            let n = row(g, c - 1);
+            g.marks.wire_space[n] = OTHER;
+            let _ = kit;
+        });
+        assert_eq!(grown, 1, "{wires:?}");
+        let added = wires[1];
+        assert!(
+            added.a.x.min(added.b.x) < 900 && added.a.x.max(added.b.x) <= 900,
+            "the stub goes west: {added:?}"
+        );
     }
 
     /// The cost of the wrong-way step at the coordinate of a terminal off the tracks, taken by the
