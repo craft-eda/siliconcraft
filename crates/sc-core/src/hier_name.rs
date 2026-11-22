@@ -303,11 +303,14 @@ impl PartialOrd for HierPath {
     }
 }
 
-/// The flat text: canonical, so the encoding of equal paths is equal.
+/// The flat text: canonical, so the encoding of equal paths is equal. It is a newtype struct of
+/// the text: the encodings of `serde_json` and `postcard` see only the text, and a serializer
+/// that collects the paths of a value (the power intent record does) can tell them from other
+/// text by the struct name `HierPath`.
 #[cfg(feature = "serde")]
 impl serde::Serialize for HierPath {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_flat())
+        s.serialize_newtype_struct("HierPath", self.as_flat())
     }
 }
 

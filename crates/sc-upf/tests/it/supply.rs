@@ -117,8 +117,25 @@ fn a_supply_port_needs_a_simple_name_and_a_good_direction() {
 
 #[test]
 fn a_supply_object_name_is_used_once_per_scope() {
-    let m = fails("create_supply_port a\ncreate_supply_net a\n", "UPF0028");
+    let m = fails("create_supply_port a\ncreate_supply_port a\n", "UPF0028");
     assert!(m.contains("`/a` is already"), "{m}");
+    let m = fails("create_supply_net a\ncreate_supply_net a\n", "UPF0028");
+    assert!(m.contains("`/a` is already"), "{m}");
+    // A port and a net may share a name, once each, in either order (10.3.2.2.3).
+    for text in [
+        "create_supply_port a\ncreate_supply_net a\n",
+        "create_supply_net a\ncreate_supply_port a\n",
+    ] {
+        assert_eq!(kinds(&read(text)).len(), 2, "{text}");
+        let m = fails(&format!("{text}create_supply_port a\n"), "UPF0028");
+        assert!(m.contains("`/a` is already"), "{m}");
+        let m = fails(&format!("{text}create_supply_net a\n"), "UPF0028");
+        assert!(m.contains("`/a` is already"), "{m}");
+        let m = fails(&format!("{text}create_supply_set a -update\n"), "UPF0028");
+        assert!(m.contains("already a supply port or net"), "{m}");
+    }
+    // The net of that name takes a connection.
+    read("create_supply_port VDD\ncreate_supply_net VDD\nconnect_supply_net VDD -ports VDD\n").ok();
     // Another scope is another name.
     let run = read("create_supply_port a\nset_scope u1\ncreate_supply_net a\n");
     assert_eq!(kinds(&run).len(), 2);
@@ -862,8 +879,10 @@ fn a_domain_decides_the_scope_of_a_port_or_net() {
         "create_supply_net n -domain u1/PD\ncreate_supply_net n -domain u2/PD\ncreate_supply_net n\n",
     );
     assert_eq!(kinds(&run).len(), 3);
+    // A port of the name of a net in the same scope is allowed (10.3.2.2.3), a second one is not.
+    read("create_supply_net n -domain u1/PD\ncreate_supply_port n -domain u1/PD2\n").ok();
     let m = fails(
-        "create_supply_net n -domain u1/PD\ncreate_supply_port n -domain u1/PD2\n",
+        "create_supply_port n -domain u1/PD\ncreate_supply_port n -domain u1/PD2\n",
         "UPF0028",
     );
     assert!(m.contains("`/u1/n` is already"), "{m}");

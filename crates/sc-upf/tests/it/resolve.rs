@@ -643,3 +643,28 @@ fn the_intent_round_trips_through_postcard_and_is_the_same_at_any_thread_count()
     // Another encoding of the same intent is the same bytes.
     assert_eq!(postcard::to_stdvec(&back).unwrap(), a);
 }
+
+#[test]
+fn a_stored_expression_nests_to_the_limit_and_a_stored_number_is_finite() {
+    use sc_upf::expr::{Expr, MAX_NEST};
+    use sc_upf::model::Real;
+    let deep = |n: usize| {
+        let mut e = Expr::Literal(sc_upf::expr::Literal::Number(Real::new(1.0).unwrap()));
+        for _ in 0..n {
+            e = Expr::Not(Box::new(e));
+        }
+        postcard::to_stdvec(&e).unwrap()
+    };
+    for n in [0, 1, 2, MAX_NEST] {
+        assert!(postcard::from_bytes::<Expr>(&deep(n)).is_ok(), "depth {n}");
+    }
+    assert!(postcard::from_bytes::<Expr>(&deep(MAX_NEST + 1)).is_err());
+    // Far past the limit: an error, not a stack overflow (variant 0 is `Not`).
+    assert!(postcard::from_bytes::<Expr>(&vec![0u8; 2_000_000]).is_err());
+    for bits in [f64::NAN, f64::INFINITY, -0.0] {
+        let b = postcard::to_stdvec(&bits).unwrap();
+        assert!(postcard::from_bytes::<Real>(&b).is_err(), "{bits}");
+    }
+    let b = postcard::to_stdvec(&1.5f64).unwrap();
+    assert_eq!(postcard::from_bytes::<Real>(&b).unwrap().get(), 1.5);
+}

@@ -310,7 +310,7 @@ fn port_exists(h: &Host, path: &HierPath) -> bool {
     };
     let ov = h.overlay();
     ov.port(&parent, leaf).is_some()
-        || super::supply::made_kind(h, path) == Some(super::supply::Kind::Port)
+        || super::supply::made_port(h, path)
         || (ov.instance_exists(&parent) && h.view.scope(&parent).is_none() && !parent.is_root())
         || h.view.scope(&parent).is_some_and(|s| {
             h.view

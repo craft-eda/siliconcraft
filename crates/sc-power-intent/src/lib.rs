@@ -1,0 +1,15 @@
+//! The power intent of a design: the record, the view of the design for the UPF reader, the
+//! read, and the hook that keeps the names of the record valid.
+
+pub mod codes;
+mod hook;
+mod paths;
+mod read;
+mod record;
+mod view;
+
+pub use codes::CODES;
+pub use hook::check_change;
+pub use read::{Counts, FolderFiles, MAX_FILE_BYTES, MAX_TOTAL_BYTES, read_upf};
+pub use record::{FORMAT, POWER_INTENT, PowerIntent};
+pub use view::{DesignViewOf, MAX_DEPTH};

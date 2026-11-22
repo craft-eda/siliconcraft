@@ -3,7 +3,7 @@
 use sc_db::SectionRegistry;
 
 /// The registry of every checkpoint section this build reads: the core sections and the
-/// extensions `rtl`, `bit`, `ctree`, `scan`, `groute`, `hier`, `pdn`, `pin_rules`, `saif`, `tap`, `word`,
+/// extensions `rtl`, `bit`, `ctree`, `scan`, `groute`, `hier`, `pdn`, `pin_rules`, `power_intent`, `saif`, `tap`, `word`,
 /// `word.golden` and `lit_nets`.
 ///
 /// Every checkpoint read and `db.migrate` use it, so a checkpoint with Word or Bit IR
@@ -27,6 +27,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_floorplan::TAP,
         &crate::route::groute::GROUTE,
         &sc_pins::PIN_RULES,
+        &sc_power_intent::POWER_INTENT,
         &sc_power::ACTIVITY,
         &sc_frontend::elab_bundle::ELAB_BUNDLE,
         &sc_frontend::rtl::RTL,
@@ -72,6 +73,7 @@ mod tests {
                 "map_record",
                 "pdn",
                 "pin_rules",
+                "power_intent",
                 "rtl",
                 "scan",
                 "seq_relations",

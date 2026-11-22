@@ -131,6 +131,8 @@ mod tests {
             ("sc-steiner", vec!["STN"]),
             ("sc-ctree", vec!["CTR"]),
             ("sc-dft", vec!["DFT"]),
+            ("sc-upf", vec!["UPF"]),
+            ("sc-power-intent", vec!["PWI"]),
             ("sc-cts", vec!["CTS"]),
             ("sc-opt", vec!["OPT"]),
             ("sc-timing", vec!["TIM"]),

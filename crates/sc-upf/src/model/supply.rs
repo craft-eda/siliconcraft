@@ -13,7 +13,20 @@ use sc_core::hier_name::HierPath;
 
 /// A number of the file: a finite real, `-0.0` normalised, equal by its bits.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
+#[serde(try_from = "f64")]
 pub struct Real(f64);
+
+impl TryFrom<f64> for Real {
+    type Error = String;
+
+    /// A stored number goes through [`Real::new`]: not finite and `-0.0` are refused.
+    fn try_from(v: f64) -> Result<Real, String> {
+        match Real::new(v) {
+            Some(r) if r.0.to_bits() == v.to_bits() => Ok(r),
+            _ => Err(format!("{v} is not a finite number in its normal form")),
+        }
+    }
+}
 
 impl Real {
     /// The number `v`; `None` if it is not finite.

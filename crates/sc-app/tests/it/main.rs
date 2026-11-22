@@ -89,6 +89,7 @@ mod synth_seq_sweep;
 mod timing_driven;
 mod timing_scenarios;
 mod trial_placement;
+mod upf;
 mod verilog_def;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

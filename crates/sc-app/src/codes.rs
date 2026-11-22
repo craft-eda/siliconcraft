@@ -1645,6 +1645,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_dft::CODES],
         },
         CrateCodes {
+            krate: "sc-power-intent",
+            about: "The power intent record and the read of UPF files (`PWI`).",
+            codes: &[sc_power_intent::CODES],
+        },
+        CrateCodes {
             krate: "sc-pins",
             about: "The I/O pin rules and slots (`PIN`).",
             codes: &[sc_pins::CODES],

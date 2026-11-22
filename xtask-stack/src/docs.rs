@@ -1941,7 +1941,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 17);
+        assert_eq!(page.matches("### Extension `").count(), 19);
     }
 
     #[test]

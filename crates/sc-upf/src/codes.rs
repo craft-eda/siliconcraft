@@ -405,7 +405,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: UPF0028,
         summary: "supply object already made",
-        explanation: "A supply port, net or set with this name is already made in the scope (one name space, 6.26). The message gives the name. Severity: error.",
+        explanation: "A supply port, net or set with this name is already made in the scope (one name space, 6.26). A supply port and a supply net may share a name (10.3.2.2.3), once each; a second port, a second net, or a set of that name is this error. The message gives the name. Severity: error.",
     },
     CodeInfo {
         code: UPF0029,

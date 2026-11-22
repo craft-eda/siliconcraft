@@ -162,7 +162,7 @@ command = "design.uniquify"
             ),
         ]})
         .with_see_also(&["io.read_verilog", "db.stats"])
-        .with_diagnostics(&["DB0013"])
+        .with_diagnostics(&["DB0013", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],
@@ -172,10 +172,14 @@ command = "design.uniquify"
     }
 
     fn run(&self, ctx: &mut Ctx, _: DesignUniquifyParams) -> Result<DesignUniquified, Diagnostic> {
+        let before = ctx.db.snapshot();
         let mut t = ctx.db.begin();
         let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
         if copies > 0 {
-            let _ = t.commit("design.uniquify");
+            sc_power_intent::check_change(&before.design, t.design())?;
+            for n in t.commit("design.uniquify").notes {
+                ctx.env.emit(n);
+            }
         }
         Ok(DesignUniquified {
             copies,

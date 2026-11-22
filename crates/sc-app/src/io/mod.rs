@@ -12,6 +12,7 @@ mod record;
 mod saif;
 mod sdc;
 mod spef;
+mod upf;
 mod verilog;
 mod waveform;
 mod write_sdc;
@@ -54,6 +55,7 @@ pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     saif::add(reg);
     sdc::add(reg);
     spef::add(reg);
+    upf::add(reg);
     verilog::add(reg);
     waveform::add(reg);
     write_sdc::add(reg);

@@ -81,7 +81,7 @@ command = "design.flatten"
             ),
         ]})
         .with_see_also(&["design.uniquify", "design.keep", "floorplan.init"])
-        .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043"])
+        .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "PWI0004", "PWI0005", "PWI0006", "PWI0008", "PWI0009", "PWI0013"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],
@@ -91,10 +91,18 @@ command = "design.flatten"
     }
 
     fn run(&self, ctx: &mut Ctx, _: DesignFlattenParams) -> Result<DesignFlattened, Diagnostic> {
+        let before = ctx.db.snapshot();
         let mut t = ctx.db.begin();
         let f = sc_db::flatten(&mut t).map_err(Diagnostic::from)?;
         if f.scopes > 0 {
-            let _ = t.commit("design.flatten");
+            // A power intent record whose names would not resolve refuses the step; the
+            // design stays as it was.
+            sc_power_intent::check_change(&before.design, t.design())?;
+            // The notes of the transaction hooks (a name of the power intent record that
+            // flatten could not follow).
+            for n in t.commit("design.flatten").notes {
+                ctx.env.emit(n);
+            }
         }
         if !f.merged.is_empty() {
             ctx.env.emit(sc_db::merged_note(&f.merged));

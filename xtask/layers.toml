@@ -47,6 +47,7 @@
 "sc-opt" = 3
 "sc-timing" = 3
 "sc-power" = 3
+"sc-power-intent" = 3
 "sc-replay" = 3
 "sc-extract" = 3
 "sc-floorplan" = 3

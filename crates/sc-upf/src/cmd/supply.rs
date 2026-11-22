@@ -37,9 +37,20 @@ pub(crate) enum Kind {
     Set,
 }
 
+impl Obj {
+    /// Whether the object is a supply port, also when a net of the name hides it.
+    fn is_port(&self) -> bool {
+        self.kind == Kind::Port || self.twin
+    }
+}
+
 /// What the file created under a path.
 pub(crate) struct Obj {
     kind: Kind,
+    /// A port and a net of this name both exist (10.3.2.2.3, p. 245: "UPF also allows creation of
+    /// supply port and supply nets with the same name in a given scope"). The object is then the net;
+    /// a search by name for a port or a net finds it.
+    twin: bool,
     domain: Option<Ref>,
     resolve: Option<Resolve>,
     /// The domains that `-reuse` made the net available in.
@@ -345,26 +356,38 @@ pub(super) fn create_supply_port(interp: &mut I, argv: &[Value]) -> MoltResult {
             return Err(bad_value(h, &msg));
         }
     };
-    if h.supply.objects.contains_key(&path) {
-        let msg = format!(
-            "`{cmd}`: `/{}` is already a supply port, net or set",
-            path.as_flat()
-        );
-        return Err(h.raise(UPF0028, &msg));
-    }
+    // A port of the name of a net that has no port is allowed: the object stays the net.
+    let twin = match h.supply.objects.get(&path) {
+        None => false,
+        Some(o) if o.kind == Kind::Net && !o.twin => true,
+        Some(_) => {
+            let msg = format!(
+                "`{cmd}`: `/{}` is already a supply port, net or set",
+                path.as_flat()
+            );
+            return Err(h.raise(UPF0028, &msg));
+        }
+    };
     h.made
         .scope_mut(&path.split_leaf().map_or_else(HierPath::root, |(p, _)| p))
         .supply_ports
         .insert(name.clone(), direction.unwrap_or(Direction::DEFAULT));
-    h.supply.objects.insert(
-        path,
-        Obj {
-            kind: Kind::Port,
-            domain: domain.clone(),
-            resolve: None,
-            reused: Vec::new(),
-        },
-    );
+    if twin {
+        if let Some(o) = h.supply.objects.get_mut(&path) {
+            o.twin = true;
+        }
+    } else {
+        h.supply.objects.insert(
+            path,
+            Obj {
+                kind: Kind::Port,
+                twin: false,
+                domain: domain.clone(),
+                resolve: None,
+                reused: Vec::new(),
+            },
+        );
+    }
     h.record(CommandKind::CreateSupplyPort(SupplyPort {
         name,
         domain,
@@ -437,17 +460,23 @@ pub(super) fn create_supply_net(interp: &mut I, argv: &[Value]) -> MoltResult {
             o.reused.push(d.clone());
         }
     } else {
-        if existing.is_some() {
-            let msg = format!(
-                "`{cmd}`: `/{}` is already a supply port, net or set",
-                path.as_flat()
-            );
-            return Err(h.raise(UPF0028, &msg));
-        }
+        // A net of the name of a port that has no net is allowed: the object becomes the net.
+        let over_port = match existing {
+            None => false,
+            Some(o) if o.kind == Kind::Port && !o.twin => true,
+            Some(_) => {
+                let msg = format!(
+                    "`{cmd}`: `/{}` is already a supply port, net or set",
+                    path.as_flat()
+                );
+                return Err(h.raise(UPF0028, &msg));
+            }
+        };
         h.supply.objects.insert(
             path,
             Obj {
                 kind: Kind::Net,
+                twin: over_port,
                 domain: domain.clone(),
                 resolve: resolve.clone(),
                 reused: Vec::new(),
@@ -584,6 +613,7 @@ pub(super) fn make_set(
             name.path.clone(),
             Obj {
                 kind: Kind::Set,
+                twin: false,
                 domain: None,
                 resolve: None,
                 reused: Vec::new(),
@@ -708,10 +738,7 @@ const CONNECT_SUPPLY_NET: Spec = Spec {
 /// Whether `path` is a port the connection can reach: a supply port the file made, a port of
 /// the design, or a pin of a leaf cell instance (its cell is not known to the reader yet).
 fn port_known(h: &Host, path: &HierPath) -> bool {
-    if h.supply
-        .objects
-        .get(path)
-        .is_some_and(|o| o.kind == Kind::Port)
+    if h.supply.objects.get(path).is_some_and(Obj::is_port)
         || design_has(h.view.as_ref(), path, &[ObjectKind::Port])
     {
         return true;
@@ -1167,7 +1194,7 @@ pub(super) fn add_supply_state(interp: &mut I, argv: &[Value]) -> MoltResult {
 pub(super) fn require_port(h: &mut Host, cmd: &str, object: &Ref) -> Result<(), Exception> {
     let ok = object.handle.is_empty()
         && match h.supply.objects.get(&object.path) {
-            Some(o) => o.kind == Kind::Port,
+            Some(o) => o.is_port(),
             None => design_has(h.view.as_ref(), &object.path, &[ObjectKind::Port]),
         };
     if ok {
@@ -1198,6 +1225,7 @@ pub(super) fn register_port(h: &mut Host, path: HierPath, name: &str, direction:
         path,
         Obj {
             kind: Kind::Port,
+            twin: false,
             domain: None,
             resolve: None,
             reused: Vec::new(),
@@ -1208,6 +1236,11 @@ pub(super) fn register_port(h: &mut Host, path: HierPath, name: &str, direction:
 /// Whether a supply port, net or set is made at `path` by the file.
 pub(super) fn is_made(h: &Host, path: &HierPath) -> bool {
     h.supply.objects.contains_key(path)
+}
+
+/// Whether the file made a supply port at `path` (a net of the same name does not hide it).
+pub(super) fn made_port(h: &Host, path: &HierPath) -> bool {
+    h.supply.objects.get(path).is_some_and(Obj::is_port)
 }
 
 /// The kind of supply object the file made at `path`.

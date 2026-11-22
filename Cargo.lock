@@ -4904,6 +4904,7 @@ dependencies = [
  "sc-pins",
  "sc-place",
  "sc-power",
+ "sc-power-intent",
  "sc-rcx-rules",
  "sc-replay",
  "sc-route",
@@ -5457,6 +5458,20 @@ dependencies = [
  "sc-timing",
  "sc-verilog",
  "sc-wave",
+]
+
+[[package]]
+name = "sc-power-intent"
+version = "0.0.0"
+dependencies = [
+ "postcard",
+ "rayon",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-upf",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

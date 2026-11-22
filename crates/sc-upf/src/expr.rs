@@ -188,27 +188,63 @@ impl Name {
     }
 }
 
+thread_local! {
+    /// The depth of the expression being decoded.
+    static DECODE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Decodes one level of nesting: a stored expression deeper than [`MAX_NEST`] is an error
+/// instead of a stack overflow.
+fn nested<'de, T, D: serde::Deserializer<'de>>(
+    d: D,
+    f: impl FnOnce(D) -> Result<T, D::Error>,
+) -> Result<T, D::Error> {
+    let depth = DECODE_DEPTH.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    let r = if depth > MAX_NEST {
+        Err(serde::de::Error::custom("the expression nests too deep"))
+    } else {
+        f(d)
+    };
+    DECODE_DEPTH.with(|c| c.set(c.get() - 1));
+    r
+}
+
+fn nested_box<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<Expr>, D::Error> {
+    nested(d, <Box<Expr> as serde::Deserialize>::deserialize)
+}
+
+fn nested_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Expr>, D::Error> {
+    nested(d, <Vec<Expr> as serde::Deserialize>::deserialize)
+}
+
 /// A parsed expression.
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
 )]
 pub enum Expr {
     /// `!x`, logical negation.
-    Not(Box<Expr>),
+    Not(#[serde(deserialize_with = "nested_box")] Box<Expr>),
     /// `~x`, bit-wise negation.
-    BitNot(Box<Expr>),
+    BitNot(#[serde(deserialize_with = "nested_box")] Box<Expr>),
     /// `a < b`, `a <= b`, `a > b`, `a >= b`, `a == b`, `a != b`.
-    Rel(Rel, Box<Expr>, Box<Expr>),
+    Rel(
+        Rel,
+        #[serde(deserialize_with = "nested_box")] Box<Expr>,
+        #[serde(deserialize_with = "nested_box")] Box<Expr>,
+    ),
     /// `a & b & ...`, two or more.
-    BitAnd(Vec<Expr>),
+    BitAnd(#[serde(deserialize_with = "nested_list")] Vec<Expr>),
     /// `a ^ b ^ ...`, two or more.
-    BitXor(Vec<Expr>),
+    BitXor(#[serde(deserialize_with = "nested_list")] Vec<Expr>),
     /// `a | b | ...`, two or more.
-    BitOr(Vec<Expr>),
+    BitOr(#[serde(deserialize_with = "nested_list")] Vec<Expr>),
     /// `a && b && ...`, two or more.
-    And(Vec<Expr>),
+    And(#[serde(deserialize_with = "nested_list")] Vec<Expr>),
     /// `a || b || ...`, two or more.
-    Or(Vec<Expr>),
+    Or(#[serde(deserialize_with = "nested_list")] Vec<Expr>),
     /// A name.
     Name(Name),
     /// A literal.

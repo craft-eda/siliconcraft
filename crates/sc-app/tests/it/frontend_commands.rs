@@ -1288,6 +1288,7 @@ fn section_registry_has_rtl() {
             "map_record",
             "pdn",
             "pin_rules",
+            "power_intent",
             "rtl",
             "scan",
             "seq_relations",
