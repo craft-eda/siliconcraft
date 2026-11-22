@@ -4,8 +4,9 @@
 //! The roots are the drivers of the nets that are no tree net (the output of a buffer that the
 //! removal of every buffer takes out), listed once before any edit as `(level, root)` sorted by
 //! level descending (`Graph::levels`, the forward level of the driver pin). A tree above
-//! `opt.buffer.dp_sinks` leaves is not rebuffered at its root: the tree buffers nearest the root
-//! whose subtree is small enough become roots of their own and stay. Each level is one barrier:
+//! `opt.buffer.dp_sinks` leaves is planned at its root on its critical sinks and clusters of the
+//! others (`sc_opt::isolate`); the tree buffers nearest the root whose subtree is small enough
+//! become roots of their own first. Each level is one barrier:
 //!
 //! 1. the trees of the roots are walked (`sc_opt::rebuffer::walk`) and their pins read from the
 //!    timer, in parallel;
@@ -175,8 +176,11 @@ pub struct RebufferOut {
     pub rebuffered: u64,
     /// The roots whose old tree was kept.
     pub kept: u64,
-    /// The trees skipped as a whole for having more than `opt.buffer.dp_sinks` leaves.
-    pub skipped_above_dp_sinks: u64,
+    /// The trees with more than `opt.buffer.dp_sinks` leaves: their roots are planned with the
+    /// critical sinks and clusters of the others as terminals.
+    pub above_dp_sinks: u64,
+    /// Of those, the roots that got a new tree.
+    pub above_rebuffered: u64,
     /// The other roots left out, by reason.
     pub skipped: RebufferSkipped,
     /// The buffers taken out.
@@ -706,7 +710,7 @@ impl Command<Ctx> for RebufferCmd {
         )
         .with_description(
             "Rebuffers every net for timing on the committed placement, from the last level of the timing graph to the first. The root of a net is its driver: a cell output that is no removable buffer, or a top-level input port with a driving cell. A tree is the root net and the nets of the plain buffers that `opt.remove_buffers` with `scope = \"all\"` takes out below it. The command takes those buffers out of each tree and builds the tree for the largest required time at the driver (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width. The old tree, the best tree and the recovered tree are all judged by the same model of a tree of stages, and the one with the least width within the floor wins, so a tree that is already good stays as it is.\n\n\
-            The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves is left as it is at its root; the buffers nearest the root whose subtree is small enough are rebuffered as roots of their own. Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver, and nets in a guarded module are left out and counted, and so are nets that drive an output port (`OPT0099`) and input ports without a driving cell (`OPT0098`). The buffers the removal keeps stay: a buffer on a net with a port, on the clock network, named by a constraint or fixed is a leaf of the tree above it and the root of its own. A tree with a buffer or a net that `set_dont_touch` marks is left as it is, as in every other move (`OPT0090`).\n\n\
+            The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters, each behind one buffer, as terminals; the buffers nearest the root whose subtree is small enough are rebuffered as roots of their own first. Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver, and nets in a guarded module are left out and counted, and so are nets that drive an output port (`OPT0099`) and input ports without a driving cell (`OPT0098`). The buffers the removal keeps stay: a buffer on a net with a port, on the clock network, named by a constraint or fixed is a leaf of the tree above it and the root of its own. A tree with a buffer or a net that `set_dont_touch` marks is left as it is, as in every other move (`OPT0090`).\n\n\
             Each level is one barrier. The trees of a level are planned in parallel, and the old buffers are taken out in one transaction and the new trees built in a second, each checked by an independent check (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site (`opt.repair_design` or the legaliser put them on sites). A failed run takes back all its commits. The result is the same at any thread count.",
         )
         .with_examples(const { &[Example::flow(
@@ -982,7 +986,8 @@ fn body(
         }
         hs.keep(h, snap0.epoch);
     }
-    out.skipped_above_dp_sinks = above.len() as u64;
+    out.above_dp_sinks = above.len() as u64;
+    let above_ids: std::collections::BTreeSet<RootId> = above.iter().map(|a| a.0).collect();
     roots.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     roots.dedup();
     // The ten worst large trees by slack at their root.
@@ -1217,8 +1222,10 @@ fn body(
         let d = &snap.design;
         let mut ordered: Vec<&Planned> = planned.iter().collect();
         ordered.sort_by_key(|p| p.plan.root_net);
-        for p in &planned {
+        for (p, (w, _)) in planned.iter().zip(&work) {
             let pl = &p.plan;
+            out.above_rebuffered +=
+                u64::from(pl.pick != Pick::Old && above_ids.contains(&w.root.id));
             out.vg_work += pl.work;
             out.vg_work_max = out.vg_work_max.max(pl.work);
             out.recover_capped += u64::from(pl.capped);
@@ -1421,7 +1428,14 @@ fn seed(env: &Env<'_>, flat: u32, dp_sinks: u32) -> Seed {
                     above: None,
                 };
             }
+            // The root itself is planned too: the dynamic program takes the critical sinks and
+            // the clusters of the others (`sc_opt::rebuffer`), and the tree it builds replaces
+            // the old one only where it wins; the small subtrees below are rebuffered first, as
+            // roots of their own, and the root then reads the result.
             let mut roots = Vec::new();
+            if let Some(l) = level_of(env.tm.timer(), p.root.id) {
+                roots.push((l, p.root.id));
+            }
             for j in p.walk.small_subtrees(dp_sinks) {
                 let id = RootId::Pin(p.walk.bufs_out[j]);
                 if let Some(l) = level_of(env.tm.timer(), id) {
@@ -1614,12 +1628,13 @@ fn end_notes(
     ctx.env.emit(Diagnostic::new(
         REBUFFER_DONE,
         format!(
-            "{} roots rebuffered, {} kept, {} skipped above `opt.buffer.dp_sinks` = {dp_sinks}, \
-             {other} nets left out for other reasons; \
+            "{} roots rebuffered, {} kept, {} trees above `opt.buffer.dp_sinks` = {dp_sinks} \
+             ({} of them rebuffered), {other} nets left out for other reasons; \
              {} buffers out, {} in; largest gains in the slack frame: {}",
             o.rebuffered,
             o.kept,
-            o.skipped_above_dp_sinks,
+            o.above_dp_sinks,
+            o.above_rebuffered,
             o.buffers_out,
             o.buffers_in,
             if top.is_empty() {
@@ -1633,11 +1648,12 @@ fn end_notes(
 
 #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
 fn record(ctx: &mut Ctx, o: &RebufferOut) {
-    let rows: [(&str, f64); 17] = [
+    let rows: [(&str, f64); 18] = [
         ("roots", o.roots as f64),
         ("rebuffered", o.rebuffered as f64),
         ("kept", o.kept as f64),
-        ("skipped_above_dp_sinks", o.skipped_above_dp_sinks as f64),
+        ("above_dp_sinks", o.above_dp_sinks as f64),
+        ("above_rebuffered", o.above_rebuffered as f64),
         ("skipped_output_port", o.skipped.output_port as f64),
         ("skipped_port_no_drive", o.skipped.port_no_drive as f64),
         ("buffers_out", o.buffers_out as f64),

@@ -44,6 +44,7 @@ use sc_db::InstOrigin;
 use sc_steiner::Lut;
 
 use crate::codes::REBUFFER_DISAGREE;
+use crate::isolate::{Isolation, expand, isolate};
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
 use crate::remove::{self, Guard, RemovePlan, Scope};
 use crate::segment::Hier;
@@ -522,7 +523,15 @@ pub fn plan_net_with(
         old_buffers: case.tree_insts.len(),
         capped: false,
     };
-    let shape = Shape::new(case.entry, &case.leaves, &case.knobs, Lut::load()?);
+    // A net above `dp_sinks` leaves: the critical sinks and clusters of the others are the
+    // terminals of the dynamic programs.
+    let iso = isolate(case)?;
+    let terms: &[Term] = iso.as_ref().map_or(&case.leaves[..], |i| &i.terms[..]);
+    let widen = |s: &Solution| -> Solution {
+        iso.as_ref()
+            .map_or_else(|| s.clone(), |i: &Isolation| expand(s, i))
+    };
+    let shape = Shape::new(case.entry, terms, &case.knobs, Lut::load()?);
     let vg = Vg {
         model: case.model,
         buffers: case.buffers,
@@ -531,13 +540,13 @@ pub fn plan_net_with(
         in_slew_ps: case.in_slew_ps,
     };
     let extra = Extra::default();
-    let timing = vg.solve(case.source, &shape, &case.leaves, &extra)?;
+    let timing = vg.solve(case.source, &shape, terms, &extra)?;
     plan.work += timing.work;
     plan.candidates += timing.candidates;
     let Some(sol_best) = timing.sol else {
         return Ok(plan);
     };
-    let (best_plan, best_tree) = lower(&sol_best, case);
+    let (best_plan, best_tree) = lower(&widen(&sol_best), case);
     let best = evaluate(case.model, &best_tree)?;
     plan.slack_best = case.slack_old + best.q_root - old.q_root;
     plan.relax = relax(plan.slack_best, best.d_drv_ps, best.crit_ps);
@@ -572,14 +581,14 @@ pub fn plan_net_with(
     let recovered = if skipped {
         Out::default()
     } else {
-        vg.solve_recover(case.source, &shape, &case.leaves, &extra, &rec_in)?
+        vg.solve_recover(case.source, &shape, terms, &extra, &rec_in)?
     };
     plan.work += recovered.work;
     plan.capped = skipped || (recovered.sol.is_none() && recovered.work > RECOVER_WORK_CAP);
     plan.candidates += recovered.candidates;
     let rec = match recovered.sol {
         Some(s) => {
-            let (p, t) = lower(&s, case);
+            let (p, t) = lower(&widen(&s), case);
             Some((p, evaluate(case.model, &t)?))
         }
         None => None,

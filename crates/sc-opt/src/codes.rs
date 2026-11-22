@@ -754,7 +754,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REBUFFER_DONE,
         summary: "roots rebuffered, kept and skipped",
-        explanation: "`opt.rebuffer` took the buffers out of every net and built a new buffer tree for the best required time at the driver, then recovered area within a floor. The message gives the number of roots rebuffered (a new tree), kept (the old tree won), skipped above `opt.buffer.dp_sinks` and the number of nets left out for other reasons (each reason has a note of its own), the buffers out and in, and names the ten largest gains in the slack frame. Severity: note.",
+        explanation: "`opt.rebuffer` took the buffers out of every net and built a new buffer tree for the best required time at the driver, then recovered area within a floor. The message gives the number of roots rebuffered (a new tree), kept (the old tree won), trees above `opt.buffer.dp_sinks` and how many of those were rebuffered, and the number of nets left out for other reasons (each reason has a note of its own), the buffers out and in, and names the ten largest gains in the slack frame. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_PORT_NO_DRIVE,

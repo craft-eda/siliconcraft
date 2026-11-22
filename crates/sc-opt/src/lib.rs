@@ -20,6 +20,7 @@ pub mod buffers;
 pub mod codes;
 pub mod edit;
 pub mod guard;
+mod isolate;
 pub mod knobs;
 pub mod names;
 pub mod plan;

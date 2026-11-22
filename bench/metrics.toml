@@ -14877,13 +14877,20 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "rebuffer_coarse.skipped_above_dp_sinks"
+key = "rebuffer_coarse.above_dp_sinks"
 stage = "placement"
-label = "rebuffer_coarse: skipped above dp_sinks"
+label = "rebuffer_coarse: trees above dp_sinks"
 unit = ""
 digits = 0
-better = "lower"
-change = { pct = 5 }
+better = "none"
+
+[[metric]]
+key = "rebuffer_coarse.above_rebuffered"
+stage = "placement"
+label = "rebuffer_coarse: trees above dp_sinks rebuffered"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "rebuffer_coarse.buffers_out"
@@ -14991,13 +14998,20 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "rebuffer_final.skipped_above_dp_sinks"
+key = "rebuffer_final.above_dp_sinks"
 stage = "placement"
-label = "rebuffer_final: skipped above dp_sinks"
+label = "rebuffer_final: trees above dp_sinks"
 unit = ""
 digits = 0
-better = "lower"
-change = { pct = 5 }
+better = "none"
+
+[[metric]]
+key = "rebuffer_final.above_rebuffered"
+stage = "placement"
+label = "rebuffer_final: trees above dp_sinks rebuffered"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "rebuffer_final.buffers_out"

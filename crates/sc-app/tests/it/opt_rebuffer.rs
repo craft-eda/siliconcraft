@@ -882,3 +882,32 @@ fn the_old_buffers_of_any_origin_are_stripped() {
     assert_eq!(out["buffers_out"], 2, "{out}");
     assert_eq!(alive(&d, &["b1", "b2"]), [false, false], "{out}");
 }
+
+#[test]
+fn a_large_net_isolates_its_critical_sink_and_clusters_the_others() {
+    // The weak inverter drives 40 flops directly, one far away: above `dp_sinks` 8, so the
+    // dynamic program cannot take the net whole. The far flop stays a terminal of its own, the
+    // others go behind cluster buffers, and the far flop gains.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = weak_placed(dir.path(), 40);
+    knob(&mut c, "opt.buffer.dp_sinks", KnobValue::Int(8));
+    let before = slack(&reg, &mut c, "f0/D");
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    let after = slack(&reg, &mut c, "f0/D");
+    assert_eq!(out["above_dp_sinks"], 1, "{out} {m:?}");
+    assert_eq!(out["above_rebuffered"], 1, "{out} {m:?}");
+    assert!(out["buffers_in"].as_u64().unwrap() >= 2, "{out}");
+    assert!(
+        after > before + 100.0,
+        "before {before} after {after}: {out}"
+    );
+    // The flops that are not critical hang on new nets behind buffers: the inverter drives fewer
+    // pins than before.
+    let d = c.db.snapshot().design;
+    let drv = net_of(&d, "d", "Y").unwrap();
+    let on_root = (0..40)
+        .filter(|i| net_of(&d, &format!("f{i}"), "D") == Some(drv))
+        .count();
+    assert!(on_root < 20, "{on_root} flops left on the net of the driver");
+}

@@ -368,3 +368,35 @@ fn area_recovery_uses_less_area_within_the_floor() {
     );
     assert!(rec.q_root <= best.q_root);
 }
+
+#[test]
+fn a_net_above_dp_sinks_keeps_its_critical_sink_and_clusters_the_others_behind_buffers() {
+    // 101 leaves, above `dp_sinks` 64: leaf 0 is the critical one, the others have slack. The
+    // dynamic program runs on the critical leaf and the clusters of the rest, so the plan has
+    // buffers, the critical leaf stays on the net of the driver and the others move behind them.
+    let s = setup(100);
+    assert!(s.terms.len() > s.knobs.dp_sinks);
+    let p = plan(&s, 0.0);
+    let (old, best) = (p.old, p.best.unwrap());
+    assert!(best.q_root > old.q_root, "{old:?} {best:?}");
+    assert_ne!(p.pick, Pick::Old, "{p:?}");
+    let b = &p.build;
+    assert!(b.buffers.len() >= 2, "{b:?}");
+    assert_eq!(b.nets.len(), b.buffers.len());
+    // The critical leaf is not moved; every move goes to a new net; no leaf moves twice.
+    assert!(b.moves.iter().all(|m| m.pin != PinId::new(0)), "{b:?}");
+    let mut moved: Vec<u32> = b.moves.iter().map(|m| m.pin.raw()).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    assert_eq!(moved.len(), b.moves.len());
+    assert!(moved.len() >= 90, "{} leaves behind buffers", moved.len());
+    // The dynamic programs run on at most `dp_sinks` terminals: their work is that of a small
+    // net, not of the hundred leaves.
+    let small = plan(&setup(30), 0.0);
+    assert!(
+        p.work < 50 * small.work.max(1),
+        "{} against {}",
+        p.work,
+        small.work
+    );
+}
