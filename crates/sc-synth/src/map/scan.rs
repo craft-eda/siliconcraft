@@ -13,7 +13,7 @@ use sc_api::diag::Diagnostic;
 use sc_text::glob::Pattern;
 
 use super::seq::Level;
-use crate::codes::{SYN1301, SYN1302, SYN1303, SYN1304, SYN1305, SYN1306};
+use crate::codes::{SYN1301, SYN1302, SYN1303, SYN1304, SYN1305, SYN1306, SYN1311};
 use crate::matchlib::{ScanMux, dont_use::invalid};
 
 /// What a flop without a scan cell gets (`dft.no_scan_twin`).
@@ -120,6 +120,23 @@ impl ScanMap {
     }
 }
 
+/// The note `SYN1311`: `gates` clock gates took a cell without a test pin, because none of the
+/// `usable` clock-gate cells of the `libraries` has one. `None` when no gate did.
+#[must_use]
+pub fn no_test_gate_note(gates: u32, usable: usize, libraries: &[&str]) -> Option<Diagnostic> {
+    (gates > 0).then(|| {
+        Diagnostic::new(
+            SYN1311,
+            format!(
+                "{gates} clock gate{} took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries ({}) has one, so `dft.insert` cannot wire the scan enable to the gate",
+                if gates == 1 { "" } else { "s" },
+                libraries.join(", ")
+            ),
+        )
+        .with_payload(serde_json::json!({ "gates": gates, "usable": usable, "libraries": libraries }))
+    })
+}
+
 /// The scan pins of a scan cell as a flop shape reads them: the pins the mapping ties.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScanPins {
@@ -150,6 +167,9 @@ pub struct ScanCounts {
     pub excluded_user: u32,
     /// Flops with no scan cell that stayed plain (`dft.no_scan_twin = exclude`).
     pub no_twin: u32,
+    /// Clock gates (`dft.scan` on) that took a cell without a test pin because the libraries
+    /// have none with one.
+    pub no_test_gate: u32,
 }
 
 impl ScanCounts {
@@ -159,6 +179,7 @@ impl ScanCounts {
         self.mux += o.mux;
         self.excluded_user += o.excluded_user;
         self.no_twin += o.no_twin;
+        self.no_test_gate += o.no_test_gate;
     }
 }
 
@@ -190,6 +211,8 @@ pub(crate) struct ScanNames {
     no_mux_cell: Vec<String>,
     /// Flops mapped to a scan cell.
     pub(crate) mapped: u32,
+    /// Clock gates that took a cell without a test pin.
+    pub(crate) no_test_gate: u32,
     /// The patterns of `dft.exclude` that matched a flop of the module.
     pub(crate) hits: Vec<bool>,
 }
@@ -218,6 +241,7 @@ impl ScanNames {
             mux: n(&self.mux),
             excluded_user: n(&self.user),
             no_twin: n(&self.no_twin),
+            no_test_gate: self.no_test_gate,
         }
     }
 

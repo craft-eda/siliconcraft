@@ -674,15 +674,23 @@ fn plan_latch(en: Lit, shapes: &[LatchShape], inv_area: f64) -> Option<usize> {
     best.map(|(i, _)| i)
 }
 
+/// The clock gate cell of a gate: the cheapest one. With the test-ready mapping (`test_ready`) a
+/// cell with a test pin is the only choice when the libraries have one, so `dft.insert` can wire
+/// the scan enable to it; the pin is tied to its inactive value like the other test pins.
 fn plan_gate(
     info: &SeqInfo,
     shapes: &[GateShape],
     inv_area: f64,
     or_area: f64,
+    test_ready: bool,
 ) -> Option<(usize, bool)> {
     let clk = info.clk?;
     let mut best: Option<((usize, bool), Key)> = None;
+    let only_test = test_ready && shapes.iter().any(|s| s.cg.test_pin.is_some());
     for (i, s) in shapes.iter().enumerate() {
+        if only_test && s.cg.test_pin.is_none() {
+            continue;
+        }
         let native = s.cg.test_pin.is_some()
             && (info.data == Lit::FALSE || s.cg.test == GateTest::BeforeLatch);
         let fold = info.data != Lit::FALSE && !native;
@@ -1768,8 +1776,13 @@ fn plan_all(
                     )),
                 }
             }
-            _ => match plan_gate(&info, &sh.gates, sh.inv_area, sh.or_area) {
-                Some((shape, fold_test)) => plans.push((seq, Plan::Gate { shape, fold_test })),
+            _ => match plan_gate(&info, &sh.gates, sh.inv_area, sh.or_area, sh.scan.is_some()) {
+                Some((shape, fold_test)) => {
+                    if sh.scan.is_some() && sh.gates[shape].cg.test_pin.is_none() {
+                        names.no_test_gate += 1;
+                    }
+                    plans.push((seq, Plan::Gate { shape, fold_test }));
+                }
                 None => errors.push(Diagnostic::new(
                     SYN0403,
                     format!(

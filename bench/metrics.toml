@@ -1850,6 +1850,10 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "check.held_test_ports"
+ignore = true
+
+[[metric]]
 key = "check.gated_registers"
 stage = "synth"
 label = "check: gated registers"
@@ -14540,6 +14544,10 @@ ignore = true
 
 [[metric]]
 key = "dft_insert.gates_rewired"
+ignore = true
+
+[[metric]]
+key = "dft_insert.held"
 ignore = true
 
 [[metric]]

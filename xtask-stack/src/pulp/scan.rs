@@ -66,38 +66,97 @@ struct TableFile {
 #[serde(deny_unknown_fields)]
 struct Row {
     id: String,
-    scan_enable: String,
+    #[serde(flatten)]
+    ports: ScanPorts,
 }
 
-/// The scan enable port that `text` (the table) names for variant `id`.
+/// The ports of a variant that `dft.check` and `dft.insert` are told (a row of [`TABLE`]).
+///
+/// A variant whose RTL has a test enable names it as `test_mode`: the insertion gates the scan
+/// enable with it. The scan enable, the scan ins and the scan outs are then existing ports of the
+/// design (`shared_*`), so the design gets no port. A variant with `scan_enable` only uses that
+/// existing port as the scan enable itself. `chains` is the value of `dft.chains` of the variant
+/// (one chain for each shared scan in); without it the knob keeps its default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScanPorts {
+    /// An existing port that is the scan enable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_enable: Option<String>,
+    /// An existing port that is the test mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_mode: Option<String>,
+    /// An existing input that carries the scan enable, gated by the test mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_scan_enable: Option<String>,
+    /// Existing inputs that carry the scan ins, one per chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_scan_in: Vec<String>,
+    /// Existing outputs that carry the scan outs, one per chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_scan_out: Vec<String>,
+    /// The number of chains of each domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chains: Option<u32>,
+}
+
+impl ScanPorts {
+    fn check(&self, id: &str) -> Result<()> {
+        let names = self
+            .scan_enable
+            .iter()
+            .chain(&self.test_mode)
+            .chain(&self.shared_scan_enable)
+            .chain(&self.shared_scan_in)
+            .chain(&self.shared_scan_out);
+        for n in names {
+            if n.trim().is_empty() {
+                bail!("{TABLE}: {id} has an empty port name");
+            }
+        }
+        if self.shared_scan_enable.is_some() && self.test_mode.is_none() {
+            bail!("{TABLE}: {id} shares the scan enable and has no test mode");
+        }
+        if self.chains == Some(0) {
+            bail!("{TABLE}: {id} has no chains");
+        }
+        Ok(())
+    }
+}
+
+/// The ports that `text` (the table) names for variant `id`.
 ///
 /// # Errors
-/// The text does not parse or names a variant twice.
-pub(crate) fn enable_in(text: &str, id: &str) -> Result<Option<String>> {
+/// The text does not parse, names a variant twice, or a row is not consistent.
+pub(crate) fn ports_in(text: &str, id: &str) -> Result<Option<ScanPorts>> {
     let f: TableFile = toml::from_str(text).with_context(|| format!("bad {TABLE}"))?;
     for (i, r) in f.variant.iter().enumerate() {
         if f.variant[..i].iter().any(|p| p.id == r.id) {
             bail!("{TABLE}: {} is listed twice", r.id);
         }
-        if r.scan_enable.trim().is_empty() {
-            bail!("{TABLE}: {} has an empty scan enable", r.id);
-        }
+        r.ports.check(&r.id)?;
     }
-    Ok(f.variant
-        .into_iter()
-        .find(|r| r.id == id)
-        .map(|r| r.scan_enable))
+    Ok(f.variant.into_iter().find(|r| r.id == id).map(|r| r.ports))
 }
 
-/// The scan enable port of variant `id` from the table under `root`; none without the file.
+/// The ports of variant `id` from the table under `root`; none without the file.
 ///
 /// # Errors
 /// The file does not parse.
-pub(crate) fn enable_of(root: &Path, id: &str) -> Result<Option<String>> {
+pub(crate) fn ports_of(root: &Path, id: &str) -> Result<Option<ScanPorts>> {
     match std::fs::read_to_string(root.join(TABLE)) {
-        Ok(t) => enable_in(&t, id),
+        Ok(t) => ports_in(&t, id),
         Err(_) => Ok(None),
     }
+}
+
+/// The `--set` arguments the table gives the flow: the number of chains of the variant. A `--set`
+/// of the command line comes after them and wins.
+pub(crate) fn flow_sets(ports: Option<&ScanPorts>) -> Vec<String> {
+    ports
+        .and_then(|p| p.chains)
+        .map(|n| vec!["--set".to_owned(), format!("dft.chains={n}")])
+        .unwrap_or_default()
 }
 
 /// The steps around the insertion: path and command.
@@ -179,38 +238,15 @@ pub(crate) fn dont_use(list: &[String], scan: bool) -> (Vec<String>, bool) {
     (kept, lifted)
 }
 
-/// The knob the variant sets before the knobs of the command line: the clock gates of the
-/// mapping are library cells with no test pin (`DFT0009`: not open in shift), so the variant maps
-/// without them.
-pub(crate) const CLOCK_GATE_OFF: &str = "synth.clock_gate.enable=false";
-
-/// The `--set` arguments of the variant (a `--set` of the command line comes after them and wins).
-pub(crate) fn flow_sets(scan: bool) -> Vec<String> {
-    if scan {
-        vec!["--set".to_owned(), CLOCK_GATE_OFF.to_owned()]
-    } else {
-        Vec::new()
-    }
-}
-
 /// The comment of the flow file that says what the variant changed in the flow; empty without it.
 pub(crate) fn note(scan: bool, lifted: bool) -> String {
-    if !scan {
+    if !(scan && lifted) {
         return String::new();
     }
-    let mut text = format!(
-        "# {KNOB} is on: `{CLOCK_GATE_OFF}`, because the clock gates of the library have no test \
-         pin and are not open in shift (DFT0009)\n"
-    );
-    if lifted {
-        let _ = writeln!(
-            text,
-            "# {KNOB} is on: the pattern `{LIFTED}` is not in the `synth.dont_use` list, so the \
-             mapping can use the scan cells of the library"
-        );
-    }
-    text.push('\n');
-    text
+    format!(
+        "# {KNOB} is on: the pattern `{LIFTED}` is not in the `synth.dont_use` list, so the \
+         mapping can use the scan cells of the library\n\n"
+    )
 }
 
 /// The synthesis steps `steps` with the steps of the variant: the insertion after the
@@ -270,11 +306,23 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
 
 /// The parameters of a step of the variant that has some; `None` for the others (and for a step
 /// that is not one of the variant). `shift_sdc` is the file of the shift mode.
-pub(crate) fn params(path: &str, shift_sdc: &Path, enable: Option<&str>) -> Option<Value> {
+pub(crate) fn params(path: &str, shift_sdc: &Path, ports: Option<&ScanPorts>) -> Option<Value> {
     Some(match path {
-        "dft_check" | INSERT_STEP | "dft_check_after" | "dft_check_placed"
-        | "dft_check_netlist" | "scan_check" => {
-            serde_json::json!({ "scan_enable": enable? })
+        "dft_check" | "dft_check_after" | "dft_check_placed" | "dft_check_netlist"
+        | "scan_check" => check_params(ports?)?,
+        INSERT_STEP => {
+            let p = ports?;
+            let mut v = check_params(p).unwrap_or_else(|| serde_json::json!({}));
+            if let Some(e) = &p.shared_scan_enable {
+                v["shared_scan_enable"] = serde_json::json!(e);
+            }
+            if !p.shared_scan_in.is_empty() {
+                v["shared_scan_in"] = serde_json::json!(p.shared_scan_in);
+            }
+            if !p.shared_scan_out.is_empty() {
+                v["shared_scan_out"] = serde_json::json!(p.shared_scan_out);
+            }
+            v
         }
         "dft_stil" => serde_json::json!({"out": "out/netlist.stil"}),
         "scan_stil" => serde_json::json!({"out": "out/scan.stil"}),
@@ -294,6 +342,21 @@ pub(crate) fn params(path: &str, shift_sdc: &Path, enable: Option<&str>) -> Opti
         TIMING_SHIFT => serde_json::json!({"scenario": SHIFT_MODE}),
         _ => return None,
     })
+}
+
+/// The parameters of `dft.check` for the ports of a variant; none when it names no existing test
+/// port (the check then looks for the default names).
+fn check_params(p: &ScanPorts) -> Option<Value> {
+    let mut v = serde_json::Map::new();
+    if p.shared_scan_enable.is_none()
+        && let Some(e) = &p.scan_enable
+    {
+        v.insert("scan_enable".to_owned(), serde_json::json!(e));
+    }
+    if let Some(t) = &p.test_mode {
+        v.insert("test_mode".to_owned(), serde_json::json!(t));
+    }
+    (!v.is_empty()).then(|| Value::Object(v))
 }
 
 /// The scan enable port and the test mode port (when there is one) of the record, from the
@@ -327,16 +390,25 @@ fn chains(out: &Value) -> Result<Vec<(&str, &str, &str)>> {
 }
 
 /// The knobs of the equivalence check that the record gives, as `NAME=VALUE`: the scan enable and
-/// the test mode port at their functional value 0, and the scan outs left out. A port held for an
-/// asynchronous control has no functional value in the record (the insertion leaves it free in
-/// functional mode), so none is held here.
+/// the test mode port at their functional value 0, and the scan outs left out. A shared scan
+/// enable is a functional input, free in functional mode (the test mode gates it), so only the
+/// test mode is held; a shared scan out is an output of the RTL too, so it is not left out. With
+/// nothing left out there is no `equiv.ignore_outputs`. A port held for an asynchronous control
+/// has no functional value in the record (the insertion leaves it free in functional mode), so
+/// none is held here.
 ///
 /// # Errors
 /// The output of `dft.insert` lacks a field.
 pub(crate) fn equiv_sets(insert: &Value) -> Result<Vec<String>> {
     let (enable, mode) = test_ports(insert)?;
+    let shared = insert
+        .get("scan_enable_shared")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut constants = BTreeMap::new();
-    constants.insert(enable.to_owned(), "0".to_owned());
+    if !shared {
+        constants.insert(enable.to_owned(), "0".to_owned());
+    }
     if let Some(m) = mode {
         constants.insert(m.to_owned(), "0".to_owned());
     }
@@ -352,13 +424,31 @@ pub(crate) fn equiv_sets(insert: &Value) -> Result<Vec<String>> {
         .map(|c| c.2)
         .filter(|p| created.contains(p))
         .collect();
-    Ok(vec![
-        format!(
-            "equiv.constants={}",
-            super::synth::toml_inline_table(&constants)?
-        ),
-        format!("equiv.ignore_outputs={}", serde_json::to_string(&ignored)?),
-    ])
+    let mut sets = vec![format!(
+        "equiv.constants={}",
+        super::synth::toml_inline_table(&constants)?
+    )];
+    if !ignored.is_empty() {
+        sets.push(format!(
+            "equiv.ignore_outputs={}",
+            serde_json::to_string(&ignored)?
+        ));
+    }
+    Ok(sets)
+}
+
+/// The ports of the record held in test besides the scan enable and the test mode, with their
+/// value in shift, in the order of the output of `dft.insert`.
+fn held(insert: &Value) -> Vec<(&str, bool)> {
+    insert
+        .get("held")
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(|h| Some((h.get("port")?.as_str()?, h.get("shift")?.as_bool()?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The constraint file of the shift mode: the test clock of each chain domain at `period_ns`, the
@@ -384,6 +474,15 @@ pub(crate) fn shift_sdc(insert: &Value, period_ns: f64) -> Result<String> {
     }
     for p in std::iter::once(enable).chain(mode) {
         let _ = writeln!(text, "set_case_analysis 1 [get_ports {{{p}}}]");
+    }
+    // The ports the record holds in test (an asynchronous control from a top port): the value
+    // of the shift mode.
+    for (port, shift) in held(insert) {
+        let _ = writeln!(
+            text,
+            "set_case_analysis {} [get_ports {{{port}}}]",
+            u8::from(shift)
+        );
     }
     for (clock, si, so) in chains {
         let _ = writeln!(
@@ -480,26 +579,137 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_enable_of_a_variant_comes_from_the_table() {
+    fn the_shift_mode_holds_the_held_async_ports_at_their_shift_value() {
+        let mut rec = insert();
+        rec["held"] = json!([
+            {"port": "rst_ni", "shift": true, "functional": null},
+            {"port": "set_i", "shift": false, "functional": null},
+        ]);
+        let text = shift_sdc(&rec, 25.0).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |l: &str| {
+            lines
+                .iter()
+                .position(|x| *x == l)
+                .unwrap_or_else(|| panic!("{l}: {text}"))
+        };
+        let (a, b) = (
+            at("set_case_analysis 1 [get_ports {rst_ni}]"),
+            at("set_case_analysis 0 [get_ports {set_i}]"),
+        );
+        assert!(
+            a < b && at("set_case_analysis 1 [get_ports {test_mode}]") < a,
+            "{text}"
+        );
+        // A record without the field (an output of an older run) holds nothing more.
+        assert!(!shift_sdc(&insert(), 25.0).unwrap().contains("rst_ni"));
+    }
+
+    #[test]
+    fn the_ports_of_a_variant_come_from_the_table() {
         let t = "[[variant]]\nid = \"a.b\"\nscan_enable = \"test_en_i\"\n";
-        assert_eq!(enable_in(t, "a.b").unwrap().as_deref(), Some("test_en_i"));
-        assert_eq!(enable_in(t, "c.d").unwrap(), None);
+        let want = ScanPorts {
+            scan_enable: Some("test_en_i".to_owned()),
+            ..ScanPorts::default()
+        };
+        assert_eq!(ports_in(t, "a.b").unwrap(), Some(want.clone()));
+        assert_eq!(ports_in(t, "c.d").unwrap(), None);
         let twice = format!("{t}{t}");
         assert!(
-            enable_in(&twice, "a.b")
+            ports_in(&twice, "a.b")
                 .unwrap_err()
                 .to_string()
                 .contains("twice")
         );
+        // A shared scan enable needs the test mode that gates it.
+        let bad = "[[variant]]\nid = \"a.b\"\nshared_scan_enable = \"x\"\n";
+        let e = ports_in(bad, "a.b").unwrap_err();
+        assert!(e.to_string().contains("has no test mode"), "{e}");
         // The steps around the insertion name the port; with no row they have no parameter.
-        let p = params("dft_insert", Path::new("/s"), Some("test_en_i")).unwrap();
+        let p = params("dft_insert", Path::new("/s"), Some(&want)).unwrap();
         assert_eq!(p, json!({"scan_enable": "test_en_i"}));
         assert_eq!(params("dft_insert", Path::new("/s"), None), None);
-        // The real table parses and names the ibex variants.
-        let real = std::fs::read_to_string(crate::workspace_root().join(TABLE)).unwrap();
+    }
+
+    /// The test mode and the shared ports go to the insertion; the checks name the test mode
+    /// only (the shared scan enable is a functional input, not held before the insertion).
+    #[test]
+    fn the_shared_ports_go_to_the_insertion() {
+        let p = ScanPorts {
+            test_mode: Some("tm".to_owned()),
+            shared_scan_enable: Some("en".to_owned()),
+            shared_scan_in: vec!["a[0]".to_owned(), "a[1]".to_owned()],
+            shared_scan_out: vec!["o[0]".to_owned(), "o[1]".to_owned()],
+            chains: Some(2),
+            ..ScanPorts::default()
+        };
         assert_eq!(
-            enable_in(&real, "ibex.minimal").unwrap().as_deref(),
-            Some("test_en_i")
+            params("dft_insert", Path::new("/s"), Some(&p)).unwrap(),
+            json!({
+                "test_mode": "tm",
+                "shared_scan_enable": "en",
+                "shared_scan_in": ["a[0]", "a[1]"],
+                "shared_scan_out": ["o[0]", "o[1]"],
+            })
+        );
+        for step in [
+            "dft_check",
+            "dft_check_after",
+            "dft_check_placed",
+            "dft_check_netlist",
+        ] {
+            assert_eq!(
+                params(step, Path::new("/s"), Some(&p)).unwrap(),
+                json!({"test_mode": "tm"}),
+                "{step}"
+            );
+        }
+        assert_eq!(flow_sets(Some(&p)), ["--set", "dft.chains=2"]);
+        assert_eq!(flow_sets(None), Vec::<String>::new());
+    }
+
+    /// The real table: the Ibex variants share existing ports, so the design gets no port, and
+    /// the number of shared scan ins and outs is the number of chains.
+    #[test]
+    fn the_table_of_ibex_shares_existing_ports() {
+        let real = std::fs::read_to_string(crate::workspace_root().join(TABLE)).unwrap();
+        for id in ["ibex.minimal", "ibex.full"] {
+            let p = ports_in(&real, id).unwrap().unwrap();
+            assert_eq!(p.test_mode.as_deref(), Some("test_en_i"), "{id}");
+            assert!(p.shared_scan_enable.is_some(), "{id}");
+            let n = p.chains.unwrap() as usize;
+            assert_eq!(
+                (p.shared_scan_in.len(), p.shared_scan_out.len()),
+                (n, n),
+                "{id}"
+            );
+        }
+    }
+
+    /// A shared scan enable is free in functional mode: only the test mode is held at 0, and no
+    /// output is left out when the scan outs are functional ports.
+    #[test]
+    fn a_shared_scan_enable_holds_only_the_test_mode() {
+        let rec = json!({
+            "scan_enable": "en",
+            "scan_enable_shared": true,
+            "test_mode": "tm",
+            "ports_created": [],
+            "chains": [{"clock": "clk_i", "scan_in": "a[0]", "scan_out": "o[0]"}],
+        });
+        assert_eq!(
+            equiv_sets(&rec).unwrap(),
+            ["equiv.constants={ \"tm\" = \"0\" }"]
+        );
+        // The shift mode still drives the pin and the test mode to 1.
+        let text = shift_sdc(&rec, 25.0).unwrap();
+        assert!(
+            text.contains("set_case_analysis 1 [get_ports {en}]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("set_case_analysis 1 [get_ports {tm}]"),
+            "{text}"
         );
     }
 
@@ -555,11 +765,8 @@ mod tests {
         let sky = sets(&["sky130_fd_sc_hd__probe_p_8"]);
         assert_eq!(dont_use(&sky, true), (sky, false));
         assert!(note(true, true).contains("`SDF*`"));
-        assert!(note(true, false).contains("synth.clock_gate.enable=false"));
-        assert!(!note(true, false).contains("SDF"));
+        assert_eq!(note(true, false), "");
         assert_eq!(note(false, true), "");
-        assert_eq!(flow_sets(true), ["--set", "synth.clock_gate.enable=false"]);
-        assert_eq!(flow_sets(false), Vec::<String>::new());
     }
 
     #[test]

@@ -65,9 +65,18 @@ pub struct InsertParams {
     /// multiplexer in front of each port selects the scan out in test.
     #[serde(default)]
     pub shared_scan_out: Vec<String>,
-    /// The select of the multiplexer of a shared scan out. Default `scan_enable`.
+    /// The select of the multiplexer of a shared scan out. Default `scan_enable`: the scan
+    /// enable inside the design, which with `shared_scan_enable` is gated by the test mode, so
+    /// the functional output is unchanged whenever the test mode is 0, and in capture (scan
+    /// enable 0) the functional output is visible to the tester.
     #[serde(default)]
     pub shared_out_select: SelectParam,
+    /// An existing input port of the top module that carries the scan enable, shared with its
+    /// function. The scan enable inside the design is the test mode AND this port, so with the
+    /// test mode at 0 it is 0 whatever the port does. Needs `test_mode` (`DFT0060`); the
+    /// parameter `scan_enable` is not used then.
+    #[serde(default)]
+    pub shared_scan_enable: Option<String>,
 }
 
 /// One chain of the result.
@@ -91,6 +100,17 @@ pub struct ChainOut {
     pub scan_out: String,
 }
 
+/// A top port that the record holds in test, besides the scan enable and the test mode.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HeldOut {
+    /// The port.
+    pub port: String,
+    /// The value while a chain shifts.
+    pub shift: bool,
+    /// The value in functional mode; none for a port that is free then (a held reset).
+    pub functional: Option<bool>,
+}
+
 /// The output of `dft.insert`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Inserted {
@@ -104,6 +124,8 @@ pub struct Inserted {
     pub ports_created: Vec<String>,
     /// The scan enable port of the record: created, or an existing port of the top module.
     pub scan_enable: String,
+    /// The scan enable port is a functional input gated by the test mode (`shared_scan_enable`).
+    pub scan_enable_shared: bool,
     /// The test mode port of the record; none when nothing reads one.
     pub test_mode: Option<String>,
     /// Clock gates whose tied test pin was wired to the test signal.
@@ -116,6 +138,9 @@ pub struct Inserted {
     pub reset_gates: u64,
     /// Top ports held at their inactive value for the asynchronous controls they drive.
     pub held_ports: u64,
+    /// The ports of the record held in test besides the scan enable and the test mode, by port,
+    /// with their values in shift and in functional mode.
+    pub held: Vec<HeldOut>,
     /// Chain cells that go through the multiplexer of the test-ready mapping.
     pub mux_cells: u64,
     /// Cells added by the insertion, with the multiplexers of the mapping.
@@ -148,7 +173,7 @@ impl Command<Ctx> for InsertCmd {
         .with_description(
             "Puts the flops that `dft.check` finds scannable into scan chains. Run `synth.map` with `dft.scan` on first, so each flop is a scan cell or sits behind the multiplexer of the test-ready mapping, and `design.uniquify` so each module is instantiated once.\n\n\
             The flops are grouped by domain, a clock port and its edge (with `dft.mix = edges`, a clock port: its falling-edge flops come before its rising-edge flops). Each group gets `dft.chains` chains, or as many as `dft.max_length` needs, and the flops are dealt to them in the order of hierarchy path and instance name, so the lengths differ by at most one. The scan in of each cell takes the scan out of the cell before it, across module boundaries through ports added for the link. A cell whose scan out is the complement of its value (a cell with only a complement output) is recorded as inverting.\n\n\
-            The scan enable port (`scan_enable`, default `scan_en`) is created when the top module has none. A port with the default name that exists is used when nothing reads it (`DFT0028`); when it is read, another name is taken (`DFT0029`); a port named in the parameter is used as it is. The test mode port (`test_mode`, default `test_mode`) is created only when something reads it. Chains get dedicated ports `scan_in_<n>` and `scan_out_<n>` (or the names in `scan_in` and `scan_out`), or share functional ports (`shared_scan_in`, `shared_scan_out`, one per chain); a shared scan out gets a multiplexer in front of its port, selected by `shared_out_select`. Each port created is a note (`DFT0024` to `DFT0027`).\n\n\
+            The scan enable port (`scan_enable`, default `scan_en`) is created when the top module has none. A port with the default name that exists is used when nothing reads it (`DFT0028`); when it is read, another name is taken (`DFT0029`); a port named in the parameter is used as it is. The test mode port (`test_mode`, default `test_mode`) is created only when something reads it. Chains get dedicated ports `scan_in_<n>` and `scan_out_<n>` (or the names in `scan_in` and `scan_out`), or share functional ports (`shared_scan_in`, `shared_scan_out`, one per chain); a shared scan out gets a multiplexer in front of its port, selected by `shared_out_select`. With `shared_scan_enable` (an existing input, with `test_mode`) the scan enable is shared with a functional input too: one AND cell makes the scan enable of the design from the test mode and that input, so it is 0 whenever the test mode is 0 (`DFT0060` without a test mode) and no port is added. Each port created is a note (`DFT0024` to `DFT0027`).\n\n\
             The test pin of a clock gate that is tied to 0 is wired to the signal of `dft.gate_test_enable`; a gate whose test enable is open in shift (an RTL test enable port, named as `scan_enable` or `test_mode`) is kept. Both are counted (`DFT0040`). With `dft.reset_fix` at `hold_inactive`, an asynchronous set or reset driven from inside the design gets a gate on the test mode, so it is inactive in test (`DFT0041`); one driven from a top input is held at its inactive value by the record (`DFT0042`). The record of the chains is stored in the design (`scan`).\n\n\
             A violation of the rules other than an internal asynchronous control stops the command (`DFT0033`). The libraries need an inverter, an AND and an OR cell and a multiplexer (or AND-OR) cell where the insertion uses them (`DFT0037`). `dft.mix = clocks` is an error (`DFT0030`). The result is the same at any thread count.",
         )
@@ -202,12 +227,13 @@ knobs = { "dft.chains" = 1 }
             "scan_out",
             "shared_scan_in",
             "shared_scan_out",
+            "shared_scan_enable",
         ])
         .with_see_also(&["dft.check", "synth.map", "design.uniquify"])
         .with_diagnostics(&[
             "DFT0006", "DFT0019", "DFT0024", "DFT0025", "DFT0026", "DFT0027", "DFT0028", "DFT0029",
             "DFT0030", "DFT0031", "DFT0032", "DFT0033", "DFT0034", "DFT0035", "DFT0036", "DFT0037",
-            "DFT0038", "DFT0039", "DFT0040", "DFT0041", "DFT0042", "DFT0043", "SYN1305",
+            "DFT0038", "DFT0039", "DFT0040", "DFT0041", "DFT0042", "DFT0043", "DFT0060", "SYN1305",
         ])
         .with_undoable(true)
         .with_facts(
@@ -259,6 +285,7 @@ knobs = { "dft.chains" = 1 }
             scan_out: p.scan_out,
             shared_scan_in: p.shared_scan_in,
             shared_scan_out: p.shared_scan_out,
+            shared_scan_enable: p.shared_scan_enable.clone(),
             shared_out_select: match p.shared_out_select {
                 SelectParam::ScanEnable => TestSignal::ScanEnable,
                 SelectParam::TestMode => TestSignal::TestMode,
@@ -284,11 +311,13 @@ knobs = { "dft.chains" = 1 }
         // The test ports that exist are held at their test values; the others are created.
         let mut consts = TestConstants::default();
         for (name, explicit, shift, capture) in [
+            // A shared scan enable is a functional input: the rule check does not hold it.
             (
                 p.scan_enable
                     .as_deref()
+                    .filter(|_| p.shared_scan_enable.is_none())
                     .unwrap_or(sc_dft::insert::DEFAULT_SCAN_ENABLE),
-                p.scan_enable.is_some(),
+                p.scan_enable.is_some() && p.shared_scan_enable.is_none(),
                 true,
                 false,
             ),
@@ -354,15 +383,30 @@ knobs = { "dft.chains" = 1 }
                 first: first.clone(),
             })
             .collect();
-        let (scan_enable, test_mode) = match ScanRecord::of(&after.design) {
+        let held: Vec<HeldOut> = ScanRecord::of(&after.design)
+            .map(|r| {
+                r.ports
+                    .held
+                    .iter()
+                    .map(|(p, v)| HeldOut {
+                        port: name(&after.design, *p),
+                        shift: v.shift,
+                        functional: v.functional,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (scan_enable, test_mode, scan_enable_shared) = match ScanRecord::of(&after.design) {
             Some(r) => (
                 name(&after.design, r.ports.scan_enable),
                 r.ports.test_mode.map(|p| name(&after.design, p)),
+                r.ports.gated,
             ),
-            None => (String::new(), None),
+            None => (String::new(), None, false),
         };
         Ok(Inserted {
             scan_enable,
+            scan_enable_shared,
             test_mode,
             scanned: report.chains.iter().map(|c| c.length as u64).sum(),
             chains: report
@@ -391,6 +435,7 @@ knobs = { "dft.chains" = 1 }
             reset_fixes: report.reset_fixes as u64,
             reset_gates: report.reset_gates as u64,
             held_ports: report.held_ports as u64,
+            held,
             mux_cells: report.mux_cells as u64,
             added_cells: report.inserted as u64,
         })

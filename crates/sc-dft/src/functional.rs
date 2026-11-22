@@ -158,24 +158,35 @@ pub fn functional_mode(
     // The ports the chain data crosses: each scan in net traced back, and each scan out port
     // traced back, through ports and instance pins to the cell that drives them.
     let mut starts: Vec<(usize, usize)> = Vec::new();
+    let mut shared: Vec<PortId> = Vec::new();
     for c in &rec.chains {
         for cell in &c.cells {
             if let Some(s) = pin_start(&m, cell.si) {
                 starts.push(s);
             }
         }
+        // A dedicated scan port only carries test signals: its net starts a trace. A shared port is
+        // a functional port too (the golden side has it) and is never a test port; the trace of
+        // the data on a shared scan out starts at the scan data input of its multiplexer.
         for e in [c.scan_in, c.scan_out] {
-            let (ScanEnd::Port(p) | ScanEnd::SharedPort { port: p, .. }) = e;
-            if matches!(e, ScanEnd::Port(_)) {
-                test_ports.push(p);
-            }
-            if p.raw() != GONE
-                && p.raw() < design.ports.len()
-                && design.ports.is_alive(p)
-                && let Some(mi) = m.row_of(*design.ports.module.get(p.raw()))
-                && let Some(ix) = design.ports.net_of(p).and_then(|n| m.mods[mi].net_ix(n))
-            {
-                starts.push((mi, ix));
+            match e {
+                ScanEnd::Port(p) => {
+                    test_ports.push(p);
+                    if p.raw() != GONE
+                        && p.raw() < design.ports.len()
+                        && design.ports.is_alive(p)
+                        && let Some(mi) = m.row_of(*design.ports.module.get(p.raw()))
+                        && let Some(ix) = design.ports.net_of(p).and_then(|n| m.mods[mi].net_ix(n))
+                    {
+                        starts.push((mi, ix));
+                    }
+                }
+                ScanEnd::SharedPort { port, mux } => {
+                    shared.push(port);
+                    if let Some(s) = mux.and_then(|x| mux_data_start(&m, x)) {
+                        starts.push(s);
+                    }
+                }
             }
         }
     }
@@ -187,6 +198,7 @@ pub fn functional_mode(
     }
     link_cells.sort_unstable();
     link_cells.dedup();
+    test_ports.retain(|p| !shared.contains(p));
     test_ports.sort_unstable();
     test_ports.dedup();
 
@@ -494,6 +506,15 @@ pub fn functional_mode(
         }
     }
     Ok(out)
+}
+
+/// The module row and net index of the net on the scan data input of the multiplexer `inst` in
+/// front of a shared scan out.
+fn mux_data_start(m: &Model<'_>, inst: InstId) -> Option<(usize, usize)> {
+    let master = m.master(inst)?;
+    let hi = crate::insert::mux_roles(master).first()?.hi;
+    let pins = m.pin_map(inst, master);
+    pin_start(m, pins[usize::from(hi)]?)
 }
 
 /// The module row and net index of the net on `pin`.

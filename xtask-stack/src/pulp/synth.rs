@@ -921,7 +921,7 @@ fn back_steps_with(
     mode: Buffering,
     signoff: bool,
     scan: Option<&Path>,
-    enable: Option<&str>,
+    enable: Option<&super::scan::ScanPorts>,
 ) -> Result<String> {
     let mut text = String::new();
     let mut list = back_steps_scan(mode, scan.is_some());
@@ -2052,10 +2052,15 @@ fn prepare(
         },
     };
     let scan = super::scan::on(&env.o.extra_sets);
+    let scan_ports = if scan {
+        super::scan::ports_of(env.root, &v.id)?
+    } else {
+        None
+    };
     let (dont_use, lifted) = super::scan::dont_use(env.dont_use, scan);
     let mut sets = set_args(v, &dont_use, env.o.equiv.as_ref(), &table, stage)?;
     sets.extend(thread_set(env.o.threads));
-    sets.extend(super::scan::flow_sets(scan));
+    sets.extend(super::scan::flow_sets(scan_ports.as_ref()));
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
@@ -2078,18 +2083,14 @@ fn prepare(
         black_boxes: libs.black_boxes.as_ref(),
     });
     let shift_sdc = work.join(super::scan::SHIFT_SDC_FILE);
-    let enable = if scan {
-        super::scan::enable_of(env.root, &v.id)?
-    } else {
-        None
-    };
+    let enable = scan_ports;
     let back = back_steps_with(
         &cons,
         equiv,
         env.o.buffering,
         env.o.signoff,
         scan.then_some(shift_sdc.as_path()),
-        enable.as_deref(),
+        enable.as_ref(),
     )?;
     let flow = flow_text_with(
         &job,
@@ -4769,7 +4770,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             Buffering::Full,
             false,
             Some(Path::new("/w/shift.sdc")),
-            Some("test_en_i"),
+            Some(&crate::pulp::scan::ScanPorts {
+                scan_enable: Some("test_en_i".to_owned()),
+                ..crate::pulp::scan::ScanPorts::default()
+            }),
         )
         .unwrap();
         for c in ["dft.check", "dft.insert", "io.write_stil", "dft.report"] {

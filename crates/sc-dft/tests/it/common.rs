@@ -504,6 +504,7 @@ pub fn record(w: &World, cells: &[InstId]) -> sc_dft::ScanRecord {
     ScanRecord {
         ports: TestPorts {
             scan_enable: w.port("scan_en"),
+            gated: false,
             test_mode: Some(w.port("test_mode")),
             held: vec![(
                 w.port("rst_n"),

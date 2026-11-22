@@ -118,6 +118,7 @@ fn a_deleted_chain_cell_fails_the_next_check() {
     let rec = ScanRecord {
         ports: TestPorts {
             scan_enable: port(&c, "a"),
+            gated: false,
             test_mode: None,
             held: Vec::new(),
         },

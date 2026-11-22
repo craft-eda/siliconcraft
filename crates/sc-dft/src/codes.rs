@@ -125,6 +125,8 @@ pub const PIN_NO_SHAPES: Code = Code::note("DFT0057");
 pub const WL_LEFT_OUT: Code = Code::note("DFT0058");
 /// The multiplexer in front of a chain cell does not drive the cell.
 pub const MUX_NOT_LINKED: Code = Code::error("DFT0059");
+/// A shared scan enable is named without a test mode port.
+pub const SHARED_SE_NO_MODE: Code = Code::error("DFT0060");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -296,7 +298,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_PORT,
         summary: "a named test port cannot be used",
-        explanation: "A port named in a parameter of `dft.insert` is not a scalar port of the top module with the direction its role needs (an input for scan enable, test mode and a shared scan in; an output for a shared scan out), or a new port has the name of a net or cell. The message names the port and the role. Severity: error.",
+        explanation: "A port named in a parameter of `dft.insert` is not a port of the top module (a scalar port, or a bit of a vector port written `name[bit]`) with the direction its role needs (an input for scan enable, test mode and a shared scan in; an output for a shared scan out), or a new port has the name of a net or cell. The message names the port and the role. Severity: error.",
     },
     CodeInfo {
         code: PORT_COUNT,
@@ -422,6 +424,11 @@ pub const CODES: &[CodeInfo] = &[
         code: MUX_NOT_LINKED,
         summary: "the multiplexer in front of a chain cell does not drive it",
         explanation: "The scan in pin of a chain cell is on another instance, the multiplexer in front of a flop with no scan cell, and no output pin of that multiplexer shares a net with a pin of the flop, so the pair cannot be written as a DEF `ORDERED` list. The message names the chain and the position. Severity: error.",
+    },
+    CodeInfo {
+        code: SHARED_SE_NO_MODE,
+        summary: "a shared scan enable needs a test mode port",
+        explanation: "`shared_scan_enable` names a functional input that carries the scan enable. The insertion gates it with the test mode (the scan enable inside the design is the test mode AND that input), so that the functional input cannot shift a chain in functional mode. Without a `test_mode` port there is nothing to gate with. Name an existing port or the port to create as `test_mode`. Severity: error.",
     },
 ];
 

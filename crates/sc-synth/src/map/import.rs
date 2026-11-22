@@ -57,7 +57,7 @@ use super::units;
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
     SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0530, SYN0533, SYN0535, SYN0540, SYN0541,
-    SYN0542, SYN0543, SYN1307, SYN1308, SYN1309,
+    SYN0542, SYN0543, SYN1307, SYN1308, SYN1309, SYN1310,
 };
 use crate::matchlib::{
     CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of, qn_pin_of,
@@ -442,6 +442,20 @@ struct Imp<'a> {
     /// Per module: the ports that only carry test signals and that the netlist side leaves out
     /// (see [`TestMode`]).
     ignored: BTreeMap<u32, Vec<PortRow>>,
+    /// The test ports that the Bit IR the netlist was written from also has: input ports with a
+    /// functional constant that the netlist side reads as the constant and that the golden side
+    /// then has to read as the constant too ([`hold_shared_ports`]).
+    shared: Vec<SharedPort>,
+}
+
+/// A port of the scan record that holds a functional constant and that the golden design has.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SharedPort {
+    /// The module of the golden side that has the port.
+    pub(crate) module: String,
+    pub(crate) port: String,
+    pub(crate) bit: u32,
+    pub(crate) value: bool,
 }
 
 /// The scan record read in functional mode: what the import does with the test signals.
@@ -554,7 +568,7 @@ pub fn import(
     flatten: bool,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
     import_one(d, top, flatten, (None, None), false)
-        .map(|(ir, m, _)| (ir, m))
+        .map(|(ir, m, _, _)| (ir, m))
         .map_err(|e| vec![e])
 }
 
@@ -564,7 +578,7 @@ fn import_one(
     flatten: bool,
     (hints, test): (Option<&Hints>, Option<&TestMode>),
     keep_nets: bool,
-) -> Res<(BitIr, BModuleId, NetLits)> {
+) -> Res<(BitIr, BModuleId, NetLits, Vec<SharedPort>)> {
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(
             SYN0507,
@@ -590,10 +604,11 @@ fn import_one(
         nets: keep_nets.then(BTreeMap::new),
         test,
         ignored: BTreeMap::new(),
+        shared: Vec::new(),
     };
     let bm = imp.module(top)?;
     imp.ir.resolve_placeholders(&imp.holders)?;
-    Ok((imp.ir, bm, imp.nets.unwrap_or_default()))
+    Ok((imp.ir, bm, imp.nets.unwrap_or_default(), imp.shared))
 }
 
 impl Imp<'_> {
@@ -658,6 +673,26 @@ impl Imp<'_> {
                 });
                 continue;
             }
+            // A functional constant on a port that the Bit IR has: the golden side must hold it
+            // too.
+            if dir == PortDir::Input
+                && let Some(value) = d
+                    .ports
+                    .net_of(id)
+                    .and_then(|n| self.test.and_then(|t| t.consts.get(&n.raw()).copied()))
+                && let Some(module) = self.gold_name(dm)
+                && self.gold_ports(dm).is_some_and(|g| {
+                    g.iter()
+                        .any(|(n, b, gd)| *n == name && *b == bit_u32 && *gd == BitPortDir::In)
+                })
+            {
+                self.shared.push(SharedPort {
+                    module,
+                    port: name.clone(),
+                    bit: bit_u32,
+                    value,
+                });
+            }
             rows.push((
                 first,
                 PortRow {
@@ -697,6 +732,17 @@ impl Imp<'_> {
         let rows = Arc::new(rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
         self.ports.insert(dm.raw(), Arc::clone(&rows));
         Ok(rows)
+    }
+
+    /// The name of the Bit IR module `dm` was written from, when it is known.
+    fn gold_name(&self, dm: ModuleId) -> Option<String> {
+        let h = self.hints?;
+        let own = self.mname(dm);
+        if h.modules.contains_key(&own) {
+            return Some(own);
+        }
+        let o = self.mname(*self.origins.get(&dm.raw())?);
+        h.modules.contains_key(&o).then_some(o)
     }
 
     /// The ports of the Bit IR module `dm` was written from, when they are known.
@@ -2297,6 +2343,56 @@ impl Pass {
     }
 }
 
+/// `gold` with each shared test port read as its functional constant: the readers of the input
+/// node of the port read the constant, as the netlist side reads it. `None` when there is no such
+/// port. The list names each port held, `module.port = value`, in order.
+///
+/// A test port that only the netlist has keeps its behaviour: the import leaves it out or reads
+/// it as the constant, and the golden side has nothing to hold.
+fn hold_shared_ports(
+    gold: &BitIr,
+    shared: &[SharedPort],
+) -> Result<Option<(BitIr, Vec<String>)>, Vec<Diagnostic>> {
+    // One value per port: the first one, so a copy that disagrees fails the comparison.
+    let mut ports: BTreeMap<(&str, &str, u32), bool> = BTreeMap::new();
+    for p in shared {
+        ports
+            .entry((p.module.as_str(), p.port.as_str(), p.bit))
+            .or_insert(p.value);
+    }
+    let modules: BTreeMap<&str, BModuleId> = gold
+        .modules()
+        .into_iter()
+        .map(|m| (gold.module_name(m), m))
+        .collect();
+    let mut out: Option<BitIr> = None;
+    let mut list = Vec::new();
+    for ((module, port, bit), value) in ports {
+        let Some(&gm) = modules.get(module) else {
+            continue;
+        };
+        let Some(info) = gold
+            .ports_of(gm)
+            .into_iter()
+            .map(|q| gold.port_info(q))
+            .find(|i| i.dir == BitPortDir::In && gold.str(i.name) == port && i.bit == bit)
+        else {
+            continue;
+        };
+        let ir = out.get_or_insert_with(|| gold.clone());
+        let lit = if value { Lit::TRUE } else { Lit::FALSE };
+        ir.replace_uses(Lit::from_raw(info.driver), lit)
+            .map_err(|e| vec![e])?;
+        let name = if bit == 0 {
+            port.to_owned()
+        } else {
+            format!("{port}[{bit}]")
+        };
+        list.push(format!("{module}.{name} = {}", u8::from(value)));
+    }
+    Ok(out.map(|g| (g, list)))
+}
+
 /// What a comparison covered.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Compared {
@@ -2326,6 +2422,9 @@ pub(crate) struct Compared {
     pub duplicated: u64,
     /// The outputs that the check left open within its budgets: neither proved nor different.
     pub unproved: u64,
+    /// The test ports held at their functional value on both sides, `module.port = value`
+    /// ([`hold_shared_ports`], `SYN1310`).
+    pub held_ports: Vec<String>,
 }
 
 /// The register names (`<name>` of the key `<name>#Q`) of a cut.
@@ -3066,7 +3165,7 @@ pub(crate) fn compare_netlist(
     let hints = Hints::new(gold);
     let import_span = tracing::info_span!("phase", name = "import").entered();
     let func = functional_consts(design)?;
-    let (mut imp, imp_top, nets) = import_one(
+    let (mut imp, imp_top, nets, shared) = import_one(
         design,
         top,
         false,
@@ -3075,6 +3174,22 @@ pub(crate) fn compare_netlist(
     )
     .map_err(|e| vec![e])?;
     drop(import_span);
+    // A test port that the golden design has too is held on both sides.
+    let held_gold = hold_shared_ports(gold, &shared)?;
+    let gold = held_gold.as_ref().map_or(gold, |(g, _)| g);
+    let held_ports: Vec<String> = held_gold.as_ref().map_or_else(Vec::new, |(_, l)| l.clone());
+    if !held_ports.is_empty() {
+        done.notes.push(Diagnostic::new(
+            SYN1310,
+            format!(
+                "{pname}: {} test port{} held at the functional value on both sides: {}",
+                held_ports.len(),
+                if held_ports.len() == 1 { "" } else { "s" },
+                held_ports.join(", ")
+            ),
+        ));
+    }
+    done.held_ports = held_ports;
     let base = gold.node_count();
     let Some(libs) = design.libs.as_deref() else {
         return Err(vec![Diagnostic::new(
@@ -3124,7 +3239,7 @@ pub(crate) fn compare_netlist(
         drop(hold_span);
         done.held = held.registers;
         done.hold_rounds = held.rounds;
-        done.notes = held.notes;
+        done.notes.extend(held.notes);
         // The relations that the register correspondence recorded (`regcorr::check`), proved
         // here and not searched for.
         if let Some(base) = &seq_base {

@@ -287,6 +287,12 @@ pub fn map_design_live(
     merged
         .notes
         .extend(opts.scan.as_ref().and_then(|m| m.unmatched_note(&hits)));
+    let names: Vec<&str> = libs.libs.iter().map(|l| l.path.as_str()).collect();
+    merged.notes.extend(scan::no_test_gate_note(
+        merged.scan.no_test_gate,
+        lib.clock_gates().len(),
+        &names,
+    ));
     let mut stats = {
         let _p = live.phase("write");
         write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?

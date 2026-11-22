@@ -465,6 +465,10 @@ pub const SYN1307: Code = Code::error("SYN1307");
 pub const SYN1308: Code = Code::error("SYN1308");
 /// A port that only carries test signals is read by functional logic.
 pub const SYN1309: Code = Code::error("SYN1309");
+/// A test port that the golden design also has is held at its functional value on both sides.
+pub const SYN1310: Code = Code::note("SYN1310");
+/// With `dft.scan` on, a clock gate took a cell without a test pin.
+pub const SYN1311: Code = Code::note("SYN1311");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1560,5 +1564,15 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1309,
         summary: "functional logic reads a port that only carries test signals",
         explanation: "With a scan record, the netlist side of the check leaves out the ports that only carry test signals (scan in, the ports punched through the hierarchy). An input of this kind carries live scan data in functional mode, so it may be read only by scan in pins, cells that `dft.insert` added and test ports of child modules. Here something else reads it, so leaving the port out would hide the dependence. The message names the port and the first reader. The check does not run. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1310,
+        summary: "a test port is held at its functional value on both sides of the check",
+        explanation: "The design holds a scan record, and a port that the record holds at a functional value (the scan enable, the test mode or a held port) also exists in the frozen Word IR, for example an RTL test enable that already drives a clock gate. The check reads the port at its functional value on the netlist side and on the Word IR side, so the claim is: equal while the port is at that value. The message names each port and its value. One note for the design. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1311,
+        summary: "a clock gate has no cell with a test pin",
+        explanation: "With `dft.scan` on, `synth.map` takes a clock-gate cell with a test pin, so `dft.insert` can connect the scan enable to it. The libraries have no such cell for the edge of this gate, so the gate took the cheapest cell without one and its scan enable cannot be wired (`dft.insert` fails with `DFT0009`). The message gives the number of gates, the number of usable clock-gate cells and the libraries. One note for the design. Severity: note.",
     },
 ];

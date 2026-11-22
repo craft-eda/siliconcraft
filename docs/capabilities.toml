@@ -632,7 +632,7 @@ need = "Stitch the scannable flops into balanced scan chains with scan enable, s
 reference = "dft.insert"
 status = "done"
 issues = [1461]
-note = "`dft.insert` builds single-clock chains per domain, with the falling-edge cells before the rising-edge cells when asked, across module boundaries, with dedicated or shared scan ports, and writes the chain record"
+note = "`dft.insert` builds single-clock chains per domain, with the falling-edge cells before the rising-edge cells when asked, across module boundaries, with dedicated or shared scan ports (the scan enable too, gated by a test mode port, so a design gets no new port), and writes the chain record"
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"

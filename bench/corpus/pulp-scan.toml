@@ -1,15 +1,41 @@
-# The scan enable port of a PULP variant whose RTL has a test enable port
-# (`cargo xtask bench corpus synth|pnr --set dft.scan=true`). A clock gate of the RTL takes that
-# port at its test pin, so `dft.insert` uses it as the scan enable (it is 1 in shift and 0 in
-# functional mode) and the clock gates are open in shift. A variant without a row gets a scan
-# enable port of its own. Written by hand from the top module of the pinned package.
+# The scan ports of a PULP variant (`cargo xtask bench corpus synth|pnr --set dft.scan=true`).
+# Written by hand from the top module of the pinned package (`ibex_minimal_synth.sv`,
+# `ibex_full_synth.sv`, the same ports in both). A variant without a row gets ports of its own
+# (`scan_en`, `scan_in_<n>`, `scan_out_<n>`).
+#
+# Ibex gets no new port. `test_en_i` is the test mode: it already drives the test pin of the clock
+# gate of the RTL (`prim_clock_gating`), so it is 1 whenever the design is in test. The scan
+# enable, the scan ins and the scan outs are existing ports that `dft.insert` shares with their
+# function. The scan enable inside is `test_en_i` AND the shared pin, so with `test_en_i` at 0 it
+# is 0 whatever the pin does and the design is as the RTL. `chains` is the value of `dft.chains`
+# of the flow: one chain for each shared scan in and each shared scan out.
+#
+# The shared ports are bits of ports that logic reads and drives (not constants after synthesis):
+# - scan enable `irq_software_i`: a one-bit input read by the interrupt logic;
+# - scan ins `hart_id_i[0]` to `hart_id_i[3]`: bits of the hart ID, read by the CSR of that name;
+# - scan outs `outputs_o[287]` to `outputs_o[290]`: bits 0 to 3 of `data_wdata_o`, a bit of the
+#   packed output `outputs_o` (`ibex_outputs_t`, bit 287 counted from its last field upward:
+#   `instr_addr_shadow_o` 0..31, `instr_req_shadow_o`, `data_wdata_intg_shadow_o`,
+#   `data_wdata_shadow_o`, `data_addr_shadow_o`, `data_be_shadow_o`, `data_we_shadow_o`,
+#   `data_req_shadow_o`, `lockstep_cmp_en_o`, `core_sleep_o`, three alerts, `double_fault_seen_o`,
+#   `crash_dump_o` (160 bits), `scramble_req_o`, `data_wdata_intg_o`, then `data_wdata_o`). The
+#   shadow outputs are not chosen: they are constant without the lockstep copy. The offset was
+#   counted from the packed `ibex_outputs_t` and `crash_dump_t` (5 x 32 bits) and `ibex_mubi_t`
+#   (4 bits) in the package `ibex_synth.sv` and `ibex_pkg.sv`: 32 + 1 + 7 + 32 + 32 + 4 + 1 + 1 + 4
+#   + 1 + 3 + 1 + 160 + 1 + 7 = 287 bits below `data_wdata_o`.
 
 [[variant]]
 id = "ibex.minimal"
-scan_enable = "test_en_i"
-# `ibex_top` passes `test_en_i` to the test pin of `prim_clock_gating` of the core clock.
+test_mode = "test_en_i"
+shared_scan_enable = "irq_software_i"
+shared_scan_in = ["hart_id_i[0]", "hart_id_i[1]", "hart_id_i[2]", "hart_id_i[3]"]
+shared_scan_out = ["outputs_o[287]", "outputs_o[288]", "outputs_o[289]", "outputs_o[290]"]
+chains = 4
 
 [[variant]]
 id = "ibex.full"
-scan_enable = "test_en_i"
-# The same top module as `ibex.minimal`.
+test_mode = "test_en_i"
+shared_scan_enable = "irq_software_i"
+shared_scan_in = ["hart_id_i[0]", "hart_id_i[1]", "hart_id_i[2]", "hart_id_i[3]"]
+shared_scan_out = ["outputs_o[287]", "outputs_o[288]", "outputs_o[289]", "outputs_o[290]"]
+chains = 4

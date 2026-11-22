@@ -18,7 +18,7 @@ use sc_stil::testing::parse;
 use sc_stil::{Block, Dir, Protocol, Value, Vector, groups, write};
 
 use crate::common::World;
-use crate::insert::{run, sflop_chain};
+use crate::insert::{run, sflop_chain, shared_world};
 use crate::stil::{PERIOD, proto_of, two_chains};
 use sc_dft::InsertOpts;
 
@@ -580,4 +580,42 @@ fn shift_simulation_with_falling_edge_cells_first() {
     assert_eq!(names, ["f0", "f1", "f2"]);
     let design = w.db.snapshot().design;
     simulate(&design, &p, 100).unwrap();
+}
+
+#[test]
+fn shift_simulation_with_a_shared_scan_enable_in_and_out() {
+    let (mut w, o, _) = shared_world();
+    run(&mut w, &o, 1).unwrap();
+    let p = parsed(&w);
+    // The tester drives the shared pin as scan enable and holds the test mode in test.
+    let c = &p.chains[0];
+    assert_eq!(
+        (
+            c.scan_in.as_str(),
+            c.scan_out.as_str(),
+            c.scan_enable.as_str()
+        ),
+        ("d", "dout", "en_pin")
+    );
+    let setup = &block(&p.macros, "test_setup").vectors[0].assigns;
+    assert!(
+        setup
+            .iter()
+            .any(|a| a.target == "test_mode" && a.value == Value::One),
+        "{setup:?}"
+    );
+    assert!(
+        setup
+            .iter()
+            .any(|a| a.target == "en_pin" && a.value == Value::Zero),
+        "{setup:?}"
+    );
+    let design = w.db.snapshot().design;
+    simulate(&design, &p, 100).unwrap();
+    // Without the test mode held at 1 the gate keeps the scan enable at 0 and nothing shifts.
+    let mut bad = p.clone();
+    bad.macros[0].vectors[0]
+        .assigns
+        .retain(|a| a.target != "test_mode");
+    assert!(simulate(&design, &bad, 100).is_err());
 }

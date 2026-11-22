@@ -1950,9 +1950,9 @@ pub(crate) struct FloorplanRecord {
     /// the file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scan: bool,
-    /// The scan enable port that the table of the variant names (`bench/corpus/pulp-scan.toml`).
+    /// The ports that the table of the variant names (`bench/corpus/pulp-scan.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scan_enable: Option<String>,
+    pub scan_ports: Option<super::scan::ScanPorts>,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -2015,7 +2015,7 @@ impl FloorplanRecord {
             buffer_order: BufferOrder::Synthesis,
             rtl_trace: Vec::new(),
             scan: super::scan::on(extra_sets),
-            scan_enable: None,
+            scan_ports: None,
         }
     }
 }
@@ -2075,20 +2075,20 @@ fn back_steps_with(
         .map(|f| f.with_file_name(super::scan::SHIFT_SDC_FILE))
         .unwrap_or_default();
     for (path, command) in synth_steps(fp.buffer_order, fp.scan) {
-        let params =
-            if let Some(p) = super::scan::params(path, &shift_file, fp.scan_enable.as_deref()) {
-                p
-            } else if path == "sweep_flat" {
-                serde_json::json!({"flat_only": true})
-            } else if command == "io.write_verilog" {
-                serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
-            } else if command == "io.read_sdc" {
-                cons.params()
-            } else if command == "opt.logical_trees" {
-                serde_json::json!({"select": "stage"})
-            } else {
-                serde_json::json!({})
-            };
+        let params = if let Some(p) = super::scan::params(path, &shift_file, fp.scan_ports.as_ref())
+        {
+            p
+        } else if path == "sweep_flat" {
+            serde_json::json!({"flat_only": true})
+        } else if command == "io.write_verilog" {
+            serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "io.read_sdc" {
+            cons.params()
+        } else if command == "opt.logical_trees" {
+            serde_json::json!({"select": "stage"})
+        } else {
+            serde_json::json!({})
+        };
         text += &crate::corpus::step_text(path, command, &params)?;
         if command == "timing.drc" || command == "opt.logical_trees" {
             text += DRC_NO_WIRE_KNOBS;
@@ -2130,7 +2130,7 @@ fn back_steps_with(
             continue;
         }
         let chip_params = chip::params(fp, tap, path, command)?;
-        let scan_params = super::scan::params(path, &shift_file, fp.scan_enable.as_deref());
+        let scan_params = super::scan::params(path, &shift_file, fp.scan_ports.as_ref());
         let params = match command {
             _ if scan_params.is_some() => scan_params.unwrap_or_default(),
             _ if chip_params.is_some() => chip_params.unwrap_or_default(),
@@ -2644,7 +2644,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     fp.front = env.o.front.measures();
     fp.buffer_order = env.o.buffer_order;
     if fp.scan {
-        fp.scan_enable = super::scan::enable_of(env.root, &v.id)?;
+        fp.scan_ports = super::scan::ports_of(env.root, &v.id)?;
     }
     fp.rtl_trace = env.o.rtl_trace.clone().unwrap_or_default();
     let mut sclibs = env.sclibs.to_vec();
@@ -2690,7 +2690,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
     let mut sets = set_args(v, &dont_use, env.buffering_kit, env.equiv)?;
-    sets.extend(super::scan::flow_sets(fp.scan));
+    sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     let macros = fp.macro_flow();
     Ok(Prepared {

@@ -61,9 +61,13 @@ params = { scan_enable = "test_en", scan_in = ["si0", "si1"], scan_out = ["so0",
 knobs = { "dft.chains" = 2 }
 ```
 
-A port that you name is used as it is. A port with a default name is used
-only when nothing reads it; if the design reads `scan_en`, the insertion
-takes `scan_en_1` and says so.
+A port that you name is used as it is. If the RTL already has a test
+enable that drives the test pin of a clock gate, name that port as the
+scan enable. The gate stays as it is, and `synth.check` holds the port at
+0 on both the netlist and the RTL side; its output lists the ports it held
+(`held_test_ports`). A port with a default name is used only when nothing
+reads it; if the design reads `scan_en`, the insertion takes `scan_en_1`
+and says so.
 
 **Chain count.** `dft.chains` is the number of chains for each clock and
 edge. With `dft.max_length` the insertion adds chains until none is
@@ -83,11 +87,34 @@ params = { shared_scan_in = ["data_in0"], shared_scan_out = ["data_out0"] }
 
 A multiplexer in front of a shared output passes the scan out in test and
 the function otherwise. Its select is the scan enable; set
-`shared_out_select = "test_mode"` to use the test mode.
+`shared_out_select = "test_mode"` to use the test mode. Name a bit of a
+vector port as `name[bit]`.
+
+**Sharing the scan enable under a test mode port.** To add no port at
+all, let the scan enable share an input too. Name the test mode port of
+the design, an input that is 1 in test and 0 otherwise, and one existing
+input as `shared_scan_enable`:
+
+```toml
+params = { test_mode = "test_en_i", shared_scan_enable = "irq_i", shared_scan_in = ["data_i[0]", "data_i[1]"], shared_scan_out = ["data_o[0]", "data_o[1]"] }
+knobs = { "dft.chains" = 2 }
+```
+
+The scan enable inside the design is then the test mode AND that input,
+made by one AND cell. With the test mode at 0 it is 0 whatever the input
+does, so the design works as before. In test the tester drives the input
+as the scan enable and holds the test mode at 1. `shared_scan_enable`
+needs `test_mode`. The test mode port may be one that the RTL already
+has, as in the clock gate example above, or a port that the insertion
+adds. The output of `dft.insert` says `scan_enable_shared`, and the other
+steps (`synth.check`, `dft.check`, `io.write_stil`) read the same record,
+so they need no extra parameters. For the sign-off check hold only the
+test mode at 0.
 
 **Clock gates and resets.** The test pin of a clock gate that is tied off
 is wired to the scan enable (set `dft.gate_test_enable` to `test_mode` for
-the test mode). A gate whose test enable already comes from a port stays
+the test mode). With `dft.scan` on the mapping picks a clock gate cell with a test pin when the library has one, so there is a pin to wire.
+A gate whose test enable already comes from a port stays
 as it is. A reset or set that logic drives gets a gate on the test mode,
 so it cannot reset a chain while it shifts; set `dft.reset_fix` to `off`
 to leave it. Resets that come straight from an input are held inactive by

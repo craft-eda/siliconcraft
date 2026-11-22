@@ -4,6 +4,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
+use sc_bit::{BitIr, DffSpec, SetReset};
 use sc_dft::ScanRecord;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
@@ -111,4 +112,42 @@ fn the_check_names_the_port_it_misses() {
         .find(|n| n.0 == "DFT0019" && n.1.contains("`se`"))
         .unwrap();
     assert!(n.1.contains("scan enable port `se`"), "{}", n.1);
+}
+
+/// `q <= d` on `clk` with the asynchronous reset `rst` from a top port.
+fn with_reset() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let rst = ir.add_input(m, "rst", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: Some((rst, SetReset::Reset)),
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir
+}
+
+#[test]
+fn a_held_reset_port_is_listed_with_its_values() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(with_reset()));
+    knob(&mut c, "dft.scan", KnobValue::Bool(true));
+    run(&mut c, "synth.map", json!({})).unwrap();
+    let out = run(&mut c, "dft.insert", json!({})).unwrap();
+    assert_eq!(out["held_ports"], 1, "{out}");
+    assert_eq!(
+        out["held"],
+        json!([{"port": "rst", "shift": false, "functional": null}]),
+        "{out}"
+    );
+    // Without a held port the list is empty.
+    let mut c = mapped();
+    let out = run(&mut c, "dft.insert", json!({})).unwrap();
+    assert_eq!(out["held"], json!([]), "{out}");
 }

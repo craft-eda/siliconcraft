@@ -83,14 +83,14 @@ impl Namer {
     }
 }
 
-/// The scalar ports of the top module: name, port, direction, in row order.
+/// The ports of the top module, one per bit: the name (`name` for a scalar port, `name[bit]` for
+/// a bit of a vector port), the port and its direction, in row order.
 pub(super) fn top_ports(d: &Design, top: ModuleId, size: u32) -> Vec<(String, PortId, PortDir)> {
     par(d.ports.len(), size, |r| {
         r.filter(|&p| *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p)))
-            .filter_map(|p| {
-                let (n, bit) = d.port_names(p);
-                bit.is_none()
-                    .then(|| (n, PortId::new(p), *d.ports.dir.get(p)))
+            .map(|p| {
+                let (n, _) = d.port_names(p);
+                (n, PortId::new(p), *d.ports.dir.get(p))
             })
             .collect::<Vec<_>>()
     })

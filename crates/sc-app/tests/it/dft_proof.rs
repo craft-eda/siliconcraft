@@ -304,3 +304,46 @@ fn synth_check_proves_with_a_buffered_scan_enable() {
         }
     });
 }
+
+/// The parameters that share the scan enable (`rst`), a scan in (`d[0]`) and a scan out (`q[0]`)
+/// of the one chain with functional ports, under the created test mode port `tm`.
+fn shared_params() -> Value {
+    json!({
+        "test_mode": "tm",
+        "shared_scan_enable": "rst",
+        "shared_scan_in": ["d[0]"],
+        "shared_scan_out": ["q[0]"],
+    })
+}
+
+#[test]
+fn a_shared_scan_enable_is_proved_by_synth_check_and_dft_check() {
+    let (reg, mut c, _r) = flow(true);
+    let before = c.db.snapshot().design.ports.len();
+    let out = call(&reg, &mut c, "dft.insert", shared_params()).unwrap();
+    assert_eq!(out["scan_enable"], "rst", "{out}");
+    assert_eq!(out["scan_enable_shared"], true, "{out}");
+    assert_eq!(out["test_mode"], "tm", "{out}");
+    // The test mode is the only port added.
+    assert_eq!(out["ports_created"], json!(["tm"]), "{out}");
+    assert_eq!(c.db.snapshot().design.ports.len(), before + 1);
+    let chk = go(&reg, &mut c, "dft.check").unwrap();
+    assert_eq!(chk["links_proved"], chk["links"], "{chk}");
+    let got = proved(go(&reg, &mut c, "synth.check").unwrap());
+    assert_eq!(got["outputs_different"], 0, "{got}");
+    // The test mode is held at 0 on the netlist side only: the golden side has no such port.
+    assert_eq!(got["held_test_ports"], json!([]), "{got}");
+}
+
+#[test]
+fn a_shared_scan_enable_without_test_mode_is_dft0060() {
+    let (reg, mut c, _r) = flow(true);
+    let e = call(
+        &reg,
+        &mut c,
+        "dft.insert",
+        json!({ "shared_scan_enable": "rst" }),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "DFT0060", "{}", e.message);
+}

@@ -85,7 +85,17 @@ fn crafted_records_are_rejected_with_a_reason() {
         (good[..good.len() - 3].to_vec(), "does not decode"),
         // A count of 4294967295 held ports and no data after it: refused, not allocated.
         (
-            vec![sc_dft::record::FORMAT, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f],
+            vec![
+                sc_dft::record::FORMAT,
+                0,
+                0,
+                0,
+                0xff,
+                0xff,
+                0xff,
+                0xff,
+                0x0f,
+            ],
             "does not decode",
         ),
     ];
@@ -103,6 +113,18 @@ fn crafted_records_are_rejected_with_a_reason() {
     rec.chains[0].cells.clear();
     let e = ScanRecord::from_bytes(&bytes(&rec)).unwrap_err();
     assert_eq!(e, "chain `chain0` has no cell");
+    // A gated scan enable needs the test mode that gates it.
+    let mut rec = record_of(&w.db);
+    rec.ports.gated = true;
+    rec.ports.test_mode = None;
+    let e = ScanRecord::from_bytes(&bytes(&rec)).unwrap_err();
+    assert_eq!(
+        e,
+        "the scan enable is gated by the test mode and there is no test mode port"
+    );
+    rec.ports.test_mode = Some(w.port("test_mode"));
+    let back = ScanRecord::from_bytes(&bytes(&rec)).unwrap();
+    assert!(back.ports.gated);
     let mut rec = record_of(&w.db);
     rec.inserted = vec![sc_core::id::InstId::new(5), sc_core::id::InstId::new(3)];
     let e = ScanRecord::from_bytes(&bytes(&rec)).unwrap_err();

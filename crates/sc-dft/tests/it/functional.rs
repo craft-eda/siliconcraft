@@ -8,7 +8,7 @@ use sc_dft::functional::{FunctionalMode, functional_mode};
 use sc_dft::{InsertOpts, ScanRecord};
 
 use crate::common::{World, record, set_record};
-use crate::insert::{flops, run};
+use crate::insert::{flops, run, shared_world};
 
 fn mode(w: &World) -> FunctionalMode {
     let snap = w.db.snapshot();
@@ -144,4 +144,17 @@ fn a_scan_data_input_read_by_functional_logic_is_unresolved() {
         m.unresolved[0].why,
         "an input that only carries test signals is read by pin `A` of `g`, which is no scan in pin, inserted cell or test port"
     );
+}
+
+#[test]
+fn a_shared_scan_enable_is_gated_by_test_mode() {
+    let (mut w, o, _) = shared_world();
+    run(&mut w, &o, 1).unwrap();
+    let m = mode(&w);
+    assert_eq!(m.unresolved, []);
+    // The AND is 0 with the test mode at 0, whatever the pin does; the output multiplexer
+    // is then a wire from the functional net.
+    assert_eq!((m.constants, m.wires, m.scan_only), (1, 1, 0));
+    // The shared ports are functional ports: none is a port that only carries test signals.
+    assert_eq!(m.test_ports, [w.port("test_mode")]);
 }

@@ -19,7 +19,7 @@ use sc_core::id::ModuleId;
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, MasterRef, PortDir, Txn};
 use sc_kernel::Job;
-use sc_synth::codes::{SYN0514, SYN1301, SYN1302, SYN1303, SYN1304, SYN1305, SYN1306};
+use sc_synth::codes::{SYN0514, SYN1301, SYN1302, SYN1303, SYN1304, SYN1305, SYN1306, SYN1311};
 use sc_synth::{
     DatapathKnobs, DontUse, LowerOpts, MapOpts, Mapped, MatchLib, NoScanTwin, ScanMap,
     check_golden, import, lower, map_design, propagate_port_constants,
@@ -622,4 +622,76 @@ fn an_active_low_scan_enable_ties_to_one_and_reads_as_the_plain_flop() {
     let checked = sc_synth::check_netlist(&ir, &snap.design, &opts(200_000), &Job::default())
         .unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(checked.unproved, 0);
+}
+
+// ---- the clock gates -----------------------------------------------------------------------------
+
+/// A register on the output of a clock gate (enable `en`, no test enable).
+fn gated(width: u32) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let (_, gclk) = ir
+        .clock_gate(m, clk, en, sc_bit::Lit::FALSE, "icg", None)
+        .unwrap();
+    for i in 0..width {
+        let d = ir.add_input(m, "d", i).unwrap();
+        let spec = DffSpec {
+            clk: gclk,
+            d,
+            en: None,
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (_, q) = ir.dff(m, spec, &format!("q[{i}]"), None).unwrap();
+        ir.add_output(m, "q_o", i, q).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn scan_on_maps_clock_gates_with_a_test_pin() {
+    let ir = gated(2);
+    let (off, out_off) = map(&ir, None);
+    let gate = |c: &Cells| {
+        let hit: Vec<_> = c.iter().filter(|(_, v)| v.0.contains("dlclkp")).collect();
+        assert_eq!(hit.len(), 1, "{c:?}");
+        (hit[0].0.clone(), hit[0].1.0.clone(), hit[0].1.1.clone())
+    };
+    assert_eq!(gate(&off).1, "dlclkp_1", "{off:?}");
+    assert!(out_off.notes.iter().all(|n| n.code().as_str() != "SYN1311"));
+    let (on_, out) = map(&ir, scan(NoScanTwin::Mux, &[]));
+    let (name, master, _) = gate(&on_);
+    assert!(master.starts_with("sdlclkp"), "{master}");
+    // The test pin is tied to its inactive value.
+    assert_eq!(on(&on_, &name, "SCE"), On::Const(false));
+    assert!(
+        out.notes.iter().all(|n| n.code().as_str() != "SYN1311"),
+        "{:#?}",
+        out.notes
+    );
+}
+
+#[test]
+fn scan_on_without_a_test_gate_is_a_note() {
+    let ir = gated(2);
+    let globs = ["*sdlclkp*"].map(str::to_owned);
+    let lib = MatchLib::new(libs(), &DontUse::new(&globs).unwrap()).unwrap();
+    let (db, out) = map_in(&ir, &lib, libs(), scan(NoScanTwin::Mux, &[])).unwrap();
+    let c = cells_of(&db.snapshot().design, libs());
+    let gates: Vec<_> = c.values().filter(|v| v.0.contains("dlclkp")).collect();
+    assert_eq!(gates.len(), 1, "{c:?}");
+    assert_eq!(gates[0].0, "dlclkp_1");
+    let n = note(&out, &SYN1311);
+    let usable = lib.clock_gates().len();
+    assert_eq!(
+        n.message,
+        format!(
+            "1 clock gate took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries (sky130) has one, so `dft.insert` cannot wire the scan enable to the gate"
+        )
+    );
+    // Scan off: no note.
+    let (_, plain) = map_in(&ir, &lib, libs(), None).unwrap();
+    assert!(plain.notes.iter().all(|n| n.code() != SYN1311));
 }

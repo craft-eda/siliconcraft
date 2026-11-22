@@ -75,7 +75,7 @@ pub struct TestConstants {
 
 impl TestConstants {
     /// The constants of a record: the scan enable is 0, 1, 0 in functional, shift and capture
-    /// mode; the test mode port 0, 1, 1; a held port its recorded values (none in functional
+    /// mode; a gated scan enable port is free in functional mode (the test mode gates it); the test mode port 0, 1, 1; a held port its recorded values (none in functional
     /// mode: the port is left out), in capture the shift value when none is recorded.
     #[must_use]
     pub fn of_record(rec: &ScanRecord) -> TestConstants {
@@ -87,7 +87,12 @@ impl TestConstants {
             c.shift.push((p, s));
             c.capture.push((p, cap));
         };
-        add(rec.ports.scan_enable, Some(false), true, false);
+        if rec.ports.gated {
+            // A functional pin, free in functional mode: the test mode gates it.
+            add(rec.ports.scan_enable, None, true, false);
+        } else {
+            add(rec.ports.scan_enable, Some(false), true, false);
+        }
         if let Some(t) = rec.ports.test_mode {
             add(t, Some(false), true, true);
         }

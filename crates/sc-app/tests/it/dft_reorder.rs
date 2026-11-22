@@ -112,6 +112,7 @@ fn set_record_with_mux(c: &mut Ctx, order: &[&str], fixed: &[&str], mux: &[&str]
     let rec = ScanRecord {
         ports: TestPorts {
             scan_enable: port(d, "d", Some("1")),
+            gated: false,
             test_mode: None,
             held: vec![(
                 port(d, "d", Some("2")),
@@ -354,6 +355,7 @@ fn a_multiplexer_that_does_not_drive_its_cell_is_dft0059() {
         let rec = ScanRecord {
             ports: TestPorts {
                 scan_enable: port(d, "d", Some("1")),
+                gated: false,
                 test_mode: None,
                 held: Vec::new(),
             },

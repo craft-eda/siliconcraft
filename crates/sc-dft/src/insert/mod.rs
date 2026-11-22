@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PortId};
+use sc_core::id::{InstId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::{FnVar, Function, Master};
 use sc_db::{Design, LibSet, MasterRef, PortDir, Txn};
@@ -38,7 +38,7 @@ use serde_json::json;
 use crate::codes::{
     ALREADY_SCANNED, ASYNC_INTERNAL, BAD_PORT, BLOCKED, CANNOT_HOLD, GATES_DONE, HELD_CONFLICT,
     IN_CREATED, INTERNAL, NO_CELL, NO_FLOPS, OUT_CREATED, PORT_COUNT, PORT_RENAMED, PORT_REUSED,
-    PORTS_BOTH, RESETS_FIXED, RESETS_HELD, SE_CREATED, TM_CREATED, first_names,
+    PORTS_BOTH, RESETS_FIXED, RESETS_HELD, SE_CREATED, SHARED_SE_NO_MODE, TM_CREATED, first_names,
 };
 use crate::record::{
     Chain, ChainCell, DomainKey, Edge, ModeValues, ScanEnd, ScanRecord, TestPorts,
@@ -51,6 +51,7 @@ use cells::Kit;
 use scan::{CHUNK, Namer, names_with, top_ports, unread};
 use segment::{CellPlan, Segment, plan_segment};
 
+pub(crate) use cells::mux_roles;
 pub use domain::Mix;
 
 /// The default name of the scan enable port.
@@ -103,6 +104,10 @@ pub struct InsertOpts {
     pub shared_scan_in: Vec<String>,
     /// Functional output ports that carry the scan out, one per chain.
     pub shared_scan_out: Vec<String>,
+    /// An existing top input that carries the scan enable, shared with its function. The scan
+    /// enable inside the design is then the test mode AND this input, so with the test mode at 0 it
+    /// is 0 whatever the input does. Needs `test_mode`.
+    pub shared_scan_enable: Option<String>,
     /// The select of the output multiplexer of a shared scan out.
     pub shared_out_select: TestSignal,
     /// The signal the test pin of a clock gate takes.
@@ -123,6 +128,7 @@ impl Default for InsertOpts {
             scan_out: Vec::new(),
             shared_scan_in: Vec::new(),
             shared_scan_out: Vec::new(),
+            shared_scan_enable: None,
             shared_out_select: TestSignal::ScanEnable,
             gate_test_enable: TestSignal::ScanEnable,
             reset_fix: true,
@@ -331,7 +337,8 @@ impl Namespace<'_> {
         Ok(PortPlan::Create(want.to_owned()))
     }
 
-    /// An existing scalar port of the direction `dir`, for a shared scan end.
+    /// An existing port (a scalar port, or a bit of a vector port as `name[bit]`) of the direction
+    /// `dir`, for a shared scan end.
     fn shared(&self, role: &str, name: &str, dir: PortDir) -> Result<PortId, Diagnostic> {
         match self.find(name) {
             Some((_, p, d)) if *d == dir => {
@@ -351,7 +358,7 @@ impl Namespace<'_> {
                 }
             ))),
             None => Err(bad(format!(
-                "the port `{name}` named for the {role} is not a scalar port of the top module"
+                "the port `{name}` named for the {role} is not a port of the top module (a bit of a vector port is `name[bit]`)"
             ))),
         }
     }
@@ -498,13 +505,24 @@ fn analyse(
             ));
         }
     }
-    let se = ns.input(
-        "scan enable",
-        opts.scan_enable.as_deref(),
-        DEFAULT_SCAN_ENABLE,
-    )?;
+    let shared_se = opts.shared_scan_enable.is_some();
+    if shared_se && opts.test_mode.is_none() {
+        return Err(Diagnostic::new(
+            SHARED_SE_NO_MODE,
+            "`shared_scan_enable` is named without `test_mode`: the shared input is gated with the test mode port",
+        ));
+    }
+    let se = match opts.shared_scan_enable.as_deref() {
+        Some(name) => PortPlan::Existing(ns.shared("shared scan enable", name, PortDir::Input)?),
+        None => ns.input(
+            "scan enable",
+            opts.scan_enable.as_deref(),
+            DEFAULT_SCAN_ENABLE,
+        )?,
+    };
     let shared_out = !opts.shared_scan_out.is_empty();
-    let tm_needed = !rules.internal_async.is_empty() && opts.reset_fix
+    let tm_needed = shared_se
+        || !rules.internal_async.is_empty() && opts.reset_fix
         || (opts.gate_test_enable == TestSignal::TestMode && !rules.tied_gates.is_empty())
         || (opts.shared_out_select == TestSignal::TestMode && shared_out);
     let tm = if tm_needed {
@@ -822,11 +840,50 @@ pub fn insert(
     if plan.resets.iter().any(|r| !r.value) {
         need("2-input AND cell for the reset fixes", kit.and2.is_some())?;
     }
+    if opts.shared_scan_enable.is_some() {
+        need(
+            "2-input AND cell for the gated scan enable",
+            kit.and2.is_some(),
+        )?;
+    }
     if plan.ends.iter().any(|e| e.shared_out) {
         need("multiplexer for a shared scan out", kit.mux.is_some())?;
     }
+    let shared_se = opts.shared_scan_enable.is_some();
     let top = plan.mods[0].id;
     let mut ap = Applier::new(txn, kit, std::mem::take(&mut plan.namer), plan.mods.clone());
+    // A shared scan out takes the net of its port: no other input, inout or shared scan out
+    // port may sit on that net (the multiplexer would drive it a second time).
+    if plan.ends.iter().any(|e| e.shared_out) {
+        let shared: Vec<PortId> = plan
+            .ends
+            .iter()
+            .filter(|e| e.shared_out)
+            .filter_map(|e| match e.scan_out {
+                PortPlan::Existing(p) => Some(p),
+                PortPlan::Create(_) => None,
+            })
+            .collect();
+        let d = ap.design();
+        let all = top_ports(d, top, CHUNK);
+        for &p in &shared {
+            let Some(n) = d.ports.net_of(p) else { continue };
+            for (name, q, dir) in &all {
+                if *q != p
+                    && d.ports.net_of(*q) == Some(n)
+                    && (*dir != PortDir::Output || shared.contains(q))
+                {
+                    return Err(Diagnostic::new(
+                        BAD_PORT,
+                        format!(
+                            "the shared scan out port `{}` is on one net with the port `{name}`, which is an input, an inout or another shared scan out",
+                            d.port_names(p.raw()).0
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     // The test ports.
     let mut created: Vec<String> = Vec::new();
     let port_net = |ap: &mut Applier<'_, '_>,
@@ -855,7 +912,9 @@ pub fn insert(
         }
     };
     let (se_port, se_net) = port_net(&mut ap, &plan.se, PortDir::Input, &mut created)?;
-    ap.set_top(Sig::ScanEnable, se_net);
+    if !shared_se {
+        ap.set_top(Sig::ScanEnable, se_net);
+    }
     if let PortPlan::Create(n) = &plan.se {
         report.notes.push(Diagnostic::new(
             SE_CREATED,
@@ -877,11 +936,32 @@ pub fn insert(
             ));
         }
     }
+    // A shared scan enable: the scan enable inside is the test mode AND the shared input.
+    if shared_se {
+        let Some(g) = ap.kit.and2 else {
+            return Err(internal(
+                "a gated scan enable without an AND cell".to_owned(),
+            ));
+        };
+        let tm_net = ap.sig(0, Sig::TestMode)?;
+        let (_, out) = ap.new_net(0)?;
+        let name = ap.namer.inst(top)?;
+        let inst = ap.txn.add_inst(&name, top, MasterRef::LibCell(g.cell))?;
+        let master = libs.master(g.cell);
+        for (ix, net) in [(g.a, se_net), (g.b, tm_net), (g.out, out)] {
+            let pin = ap.txn.add_pin(inst, &master.pins[usize::from(ix)].name)?;
+            ap.txn.connect(pin, Some(net))?;
+        }
+        ap.inserted.push(inst);
+        ap.set_top(Sig::ScanEnable, out);
+    }
     // The chains.
     let mut chains: Vec<Chain> = Vec::new();
     let mut in_created: Vec<String> = Vec::new();
     let mut out_created: Vec<String> = Vec::new();
     let mut inserted: Vec<InstId> = Vec::new();
+    // The multiplexers of the shared scan outs: (net of the port, function pin, output pin).
+    let mut out_muxes: Vec<(NetId, PinId, PinId)> = Vec::new();
     for (n, cp) in plan.chains.iter().enumerate() {
         let ends = &plan.ends[n];
         let (in_port, in_net) = port_net(&mut ap, &ends.scan_in, PortDir::Input, &mut created)?;
@@ -929,6 +1009,7 @@ pub fn insert(
                 ap.design().ports.net_of(port).ok_or_else(|| {
                     Diagnostic::new(BAD_PORT, "a shared scan out port has no net")
                 })?;
+            let mut out_pin = None;
             let (sel, sel_n) = match opts.shared_out_select {
                 TestSignal::ScanEnable => (Sig::ScanEnable, Sig::ScanEnableN),
                 TestSignal::TestMode => (Sig::TestMode, Sig::TestModeN),
@@ -939,14 +1020,21 @@ pub fn insert(
             } else {
                 None
             };
-            let (_, out_net) = ap.new_net(0)?;
+            if ap.design().nets.constant_of(functional).is_some() {
+                return Err(Diagnostic::new(
+                    BAD_PORT,
+                    "a shared scan out port is tied to a constant",
+                ));
+            }
+            // The port keeps its net, and with it its name in every written file: the
+            // multiplexer drives that net. The function moves to a new net after the last
+            // chain (see below), when every pin that reads or drives the net is known.
             let name = ap.namer.inst(top)?;
             let inst = ap.txn.add_inst(&name, top, MasterRef::LibCell(mux.cell))?;
             let pins: Vec<(u16, NetId)> = [
-                (mux.pins.lo, functional),
                 (mux.pins.hi, last),
                 (mux.pins.sel, select),
-                (mux.pins.out, out_net),
+                (mux.pins.out, functional),
             ]
             .into_iter()
             .chain(mux.pins.sel_n.zip(sel_n_net))
@@ -955,8 +1043,18 @@ pub fn insert(
                 let pname = libs.master(mux.cell).pins[usize::from(ix)].name.clone();
                 let pin = ap.txn.add_pin(inst, &pname)?;
                 ap.txn.connect(pin, Some(net))?;
+                if ix == mux.pins.out {
+                    out_pin = Some(pin);
+                }
             }
-            ap.txn.connect_port(port, Some(out_net))?;
+            let lo_name = libs.master(mux.cell).pins[usize::from(mux.pins.lo)]
+                .name
+                .clone();
+            let lo_pin = ap.txn.add_pin(inst, &lo_name)?;
+            let Some(out_pin) = out_pin else {
+                return Err(internal("a multiplexer without an output pin".to_owned()));
+            };
+            out_muxes.push((functional, lo_pin, out_pin));
             ap.inserted.push(inst);
             ScanEnd::SharedPort {
                 port,
@@ -1057,6 +1155,22 @@ pub fn insert(
             ),
         ));
     }
+    // The function of each shared scan out moves in front of its multiplexer: every pin on
+    // the net of the port, except the output of the multiplexer, goes to a new net and the
+    // function pin of the multiplexer joins it. The pins are read once, after the
+    // chains, the clock gates and the reset fixes, so that every reader of the net moves.
+    if !out_muxes.is_empty() {
+        let pins = ap.design().net_pins();
+        for (functional, lo_pin, out_pin) in out_muxes {
+            let (_, func_net) = ap.new_net(0)?;
+            for &pin in pins.row(functional.index()) {
+                if pin != out_pin {
+                    ap.txn.connect(pin, Some(func_net))?;
+                }
+            }
+            ap.txn.connect(lo_pin, Some(func_net))?;
+        }
+    }
     // The record.
     let mut held: Vec<(PortId, ModeValues)> = Vec::new();
     for &(p, v) in &plan.held {
@@ -1106,6 +1220,7 @@ pub fn insert(
     let rec = ScanRecord {
         ports: TestPorts {
             scan_enable: se_port,
+            gated: shared_se,
             test_mode: tm_port,
             held,
         },
@@ -1152,6 +1267,9 @@ fn internal(msg: String) -> Diagnostic {
 /// What reads the test mode, for the note.
 fn reads_of(opts: &InsertOpts, plan: &Plan) -> String {
     let mut v = Vec::new();
+    if opts.shared_scan_enable.is_some() {
+        v.push("the gate of the shared scan enable".to_owned());
+    }
     if !plan.resets.is_empty() {
         v.push("the reset fixes".to_owned());
     }

@@ -62,6 +62,9 @@ pub struct Checked {
     /// The outputs left open within the budgets (`CHK0002`, `SYN0543`): neither proved nor
     /// different.
     pub unproved: u64,
+    /// The test ports held at their functional value on both sides, `module.port = value`
+    /// (`SYN1310`): a port of the scan record that the Word IR has too.
+    pub held_test_ports: Vec<String>,
     /// The notes of the hold step (`SYN0536` per module and `SYN0913`), and the warnings of the
     /// open outputs.
     pub notes: Vec<Diagnostic>,
@@ -99,6 +102,7 @@ impl PartialEq for Checked {
         ) && (self.units, self.largest_unit, self.duplicated, self.nodes)
             == (o.units, o.largest_unit, o.duplicated, o.nodes)
             && (self.held, self.hold_rounds, self.unproved) == (o.held, o.hold_rounds, o.unproved)
+            && self.held_test_ports == o.held_test_ports
             && notes(self) == notes(o)
     }
 }
@@ -479,6 +483,7 @@ fn check_golden_mode(
         held: c.held,
         hold_rounds: c.hold_rounds,
         unproved: c.unproved,
+        held_test_ports: c.held_ports,
         notes: c.notes,
     })
 }

@@ -373,7 +373,7 @@ fn shared_scan_out_gets_a_mux_on_scan_enable() {
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");
     }
-    w.cell("drv", "buf_1", &[("A", "q1"), ("X", "dout")]);
+    let drv = w.cell("drv", "buf_1", &[("A", "q1"), ("X", "dout")]);
     let o = InsertOpts {
         shared_scan_out: vec!["dout".into()],
         ..InsertOpts::default()
@@ -385,16 +385,106 @@ fn shared_scan_out_gets_a_mux_on_scan_enable() {
     };
     assert_eq!(port, w.port("dout"));
     assert_eq!(w.net_name(m, "S"), "scan_en");
-    assert_eq!(w.net_name(m, "A0"), "dout");
     assert_eq!(w.net_name(m, "A1"), "q1");
-    // The port is on the output of the mux now.
+    // The port keeps its net and its name (a written netlist names the port bit by it): the
+    // mux drives it, and the driver of the function moved to another net.
     let d = w.db.snapshot().design;
     let net = d.ports.net_of(port).unwrap();
-    assert_ne!(w.db.name(*d.nets.name.get(net.raw())), "dout");
+    assert_eq!(w.db.name(*d.nets.name.get(net.raw())), "dout");
+    assert_eq!(w.net_name(m, "X"), "dout");
+    assert_ne!(w.net_name(m, "A0"), "dout");
+    assert_eq!(w.net_name(drv, "X"), w.net_name(m, "A0"));
     assert_eq!(r.ports_created, ["scan_in_0"]);
     assert!(r.notes.iter().all(|n| code(n) != "DFT0027"));
     let _ = f;
     clean(&w);
+}
+
+#[test]
+fn a_flop_that_drives_a_shared_scan_out_directly_keeps_its_chain() {
+    let mut w = World::new();
+    let f = flops(&mut w, 2);
+    let n = w.net("q1");
+    {
+        let mut t = w.db.begin();
+        let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let _ = t.commit("out");
+    }
+    let o = InsertOpts {
+        shared_scan_out: vec!["dout".into()],
+        ..InsertOpts::default()
+    };
+    run(&mut w, &o, 1).unwrap();
+    let rec = w.record();
+    let ScanEnd::SharedPort { port, mux: Some(m) } = rec.chains[0].scan_out else {
+        panic!("not shared with a mux")
+    };
+    // The flop and both data inputs of the mux are on the function net, never on the net of
+    // the port (a loop through the mux).
+    let d = w.db.snapshot().design;
+    let port_net = d.ports.net_of(port).unwrap();
+    let out = w.db.name(*d.nets.name.get(port_net.raw())).to_owned();
+    assert_eq!(out, "q1");
+    assert_eq!(w.net_name(m, "X"), out);
+    assert_ne!(w.net_name(m, "A0"), out);
+    assert_eq!(w.net_name(m, "A0"), w.net_name(m, "A1"));
+    assert_eq!(w.net_name(f[1], "Q"), w.net_name(m, "A0"));
+    clean(&w);
+}
+
+#[test]
+fn a_shared_scan_out_net_with_another_driving_port_is_refused() {
+    // A feedthrough: the input port `thru` is on the net of the output port `dout`.
+    let mut w = World::new();
+    flops(&mut w, 2);
+    let n = w.net("q1");
+    {
+        let mut t = w.db.begin();
+        let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let p = t.add_port(w.top, "thru", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let _ = t.commit("ports");
+    }
+    let o = InsertOpts {
+        shared_scan_out: vec!["dout".into()],
+        ..InsertOpts::default()
+    };
+    let e = run(&mut w, &o, 1).unwrap_err();
+    assert_eq!(code(&e), "DFT0034");
+    assert!(
+        e.message.contains("`dout`") && e.message.contains("`thru`"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn two_shared_scan_outs_on_one_net_are_refused() {
+    let mut w = World::new();
+    flops(&mut w, 2);
+    let n = w.net("q1");
+    {
+        let mut t = w.db.begin();
+        for name in ["o0", "o1"] {
+            let p = t.add_port(w.top, name, None, PortDir::Output).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        }
+        let _ = t.commit("ports");
+    }
+    let o = InsertOpts {
+        shared_scan_out: vec!["o0".into(), "o1".into()],
+        chains: 2,
+        ..InsertOpts::default()
+    };
+    let e = run(&mut w, &o, 2).unwrap_err();
+    assert_eq!(code(&e), "DFT0034");
+    assert!(
+        e.message.contains("another shared scan out"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -1088,4 +1178,126 @@ fn edges_with_two_chains_record_the_edge_of_each_chain() {
     assert_eq!(rec.chains[0].domain.edge, Edge::Falling);
     assert_eq!(rec.chains[1].domain.edge, Edge::Rising);
     clean(&w);
+}
+
+// ---- a shared scan enable ---------------------------------------------------------------
+
+/// Three scan flops, an input `en_pin` that the functional design may use, a functional output
+/// `dout` and the options that share the scan enable, the scan in (`d`) and the scan out
+/// (`dout`) of the only chain with those ports, under the test mode port `test_mode`.
+pub(crate) fn shared_world() -> (World, InsertOpts, Vec<InstId>) {
+    let mut w = World::with(&["clk", "test_mode", "rst_n", "d", "en_pin"]);
+    let f = flops(&mut w, 3);
+    {
+        let mut t = w.db.begin();
+        let n = t.add_net("dout", w.top).unwrap();
+        let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let _ = t.commit("out");
+    }
+    w.cell("drv", "buf_1", &[("A", "q2"), ("X", "dout")]);
+    let o = InsertOpts {
+        test_mode: Some("test_mode".into()),
+        shared_scan_enable: Some("en_pin".into()),
+        shared_scan_in: vec!["d".into()],
+        shared_scan_out: vec!["dout".into()],
+        ..InsertOpts::default()
+    };
+    (w, o, f)
+}
+
+fn top_port_names(w: &World) -> Vec<String> {
+    let d = w.db.snapshot().design;
+    (0..d.ports.len())
+        .filter(|&p| d.ports.is_alive(sc_core::id::PortId::new(p)))
+        .map(|p| w.db.name(*d.ports.name.get(p)).to_owned())
+        .collect()
+}
+
+#[test]
+fn shared_scan_enable_without_test_mode_is_an_error() {
+    let (mut w, mut o, _) = shared_world();
+    o.test_mode = None;
+    let e = run(&mut w, &o, 1).unwrap_err();
+    assert_eq!(code(&e), "DFT0060");
+    assert!(
+        e.message
+            .contains("`shared_scan_enable` is named without `test_mode`"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn shared_ports_add_no_top_port() {
+    let (mut w, o, f) = shared_world();
+    let before = top_port_names(&w);
+    let r = run(&mut w, &o, 1).unwrap();
+    assert_eq!(top_port_names(&w), before);
+    assert_eq!(r.ports_created, Vec::<String>::new());
+    let rec = w.record();
+    assert!(rec.ports.gated);
+    assert_eq!(rec.ports.scan_enable, w.port("en_pin"));
+    assert_eq!(rec.ports.test_mode, Some(w.port("test_mode")));
+    // The AND of the gate and the multiplexer of the shared scan out; nothing else.
+    assert_eq!(rec.inserted.len(), 2);
+    // The scan cells and the output multiplexer read the gated enable, not the pin.
+    let se = w.net_name(f[0], "SCE");
+    assert_ne!(se, "en_pin");
+    let ScanEnd::SharedPort { mux: Some(m), .. } = rec.chains[0].scan_out else {
+        panic!("not shared with a mux")
+    };
+    assert_eq!(w.net_name(m, "S"), se);
+    let and = rec.inserted.iter().copied().find(|&i| i != m).unwrap();
+    assert_eq!(w.net_name(and, "A"), "en_pin");
+    assert_eq!(w.net_name(and, "B"), "test_mode");
+    assert_eq!(w.net_name(and, "X"), se);
+    // The constants of the record: the pin is free in functional mode, 1 in shift, 0 in capture.
+    let c = TestConstants::of_record(&rec);
+    let (pin, tm) = (w.port("en_pin"), w.port("test_mode"));
+    assert_eq!(c.functional, [(tm, false)]);
+    assert!(c.shift.contains(&(pin, true)) && c.shift.contains(&(tm, true)));
+    assert!(c.capture.contains(&(pin, false)) && c.capture.contains(&(tm, true)));
+    clean(&w);
+}
+
+#[test]
+fn bits_of_vector_ports_can_be_shared() {
+    let mut w = World::with(&["clk", "test_mode", "rst_n", "d"]);
+    flops(&mut w, 2);
+    {
+        let mut t = w.db.begin();
+        for (name, bit, dir) in [
+            ("bus_i", 1, PortDir::Input),
+            ("bus_i", 2, PortDir::Input),
+            ("bus_o", 3, PortDir::Output),
+        ] {
+            let n = t.add_net(name, w.top).unwrap();
+            let p = t.add_port(w.top, name, Some(bit), dir).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        }
+        let _ = t.commit("bus");
+    }
+    let o = InsertOpts {
+        test_mode: Some("test_mode".into()),
+        shared_scan_enable: Some("bus_i[2]".into()),
+        shared_scan_in: vec!["bus_i[1]".into()],
+        shared_scan_out: vec!["bus_o[3]".into()],
+        ..InsertOpts::default()
+    };
+    let r = run(&mut w, &o, 1).unwrap();
+    assert_eq!(r.ports_created, Vec::<String>::new());
+    assert_eq!(
+        (r.chains[0].scan_in.as_str(), r.chains[0].scan_out.as_str()),
+        ("bus_i[1]", "bus_o[3]")
+    );
+    // A name without a bit does not name a bit of a vector.
+    let (mut w2, mut o2, _) = shared_world();
+    o2.shared_scan_in = vec!["nothing[1]".into()];
+    let e = run(&mut w2, &o2, 1).unwrap_err();
+    assert_eq!(code(&e), "DFT0034");
+    assert_eq!(
+        e.message,
+        "the port `nothing[1]` named for the shared scan in is not a port of the top module (a bit of a vector port is `name[bit]`)"
+    );
 }

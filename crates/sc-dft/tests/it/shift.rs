@@ -8,7 +8,7 @@ use sc_dft::shift::{Part, ShiftReport, prove};
 use sc_dft::{InsertOpts, ScanRecord};
 
 use crate::common::World;
-use crate::insert::{code, flops, hier, run};
+use crate::insert::{code, flops, hier, run, shared_world};
 
 pub(crate) fn report(w: &World, conflicts: u64, threads: usize) -> ShiftReport {
     let snap = w.db.snapshot();
@@ -327,4 +327,13 @@ fn a_scan_out_pin_on_another_cell_is_refuted() {
         "the scan out pin of the record is not a pin of the cell"
     );
     assert_eq!(r.undecided, []);
+}
+
+#[test]
+fn a_chain_with_a_shared_scan_enable_in_and_out_proves() {
+    let (mut w, o, _) = shared_world();
+    run(&mut w, &o, 1).unwrap();
+    let r = report(&w, 1000, 1);
+    clean(&r);
+    assert_eq!(r.links, 4);
 }

@@ -33,7 +33,7 @@ pub static SCAN: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "scan.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the record: the test ports (scan enable, optional test mode, held ports sorted by port, each with its optional value in the functional mode (none: the port is free), its value in shift and its optional value in capture), the chains (name, clock port and falling-edge flag of the domain, partition, scan in and scan out ends, and the cells in chain order, each with its instance, scan in pin, scan out pin, inversion and fixed flag) and the inserted instances sorted. A row that is gone is the ID 4294967295. The reader checks the format byte, that encoding the decoded value gives the same bytes, that chain names are unique and not empty, that every chain has a cell, and that the held ports and the inserted instances are sorted without repeats.",
+        doc: "A format byte (1), then the postcard encoding of the record: the test ports (scan enable, its gated flag, optional test mode, held ports sorted by port, each with its optional value in the functional mode (none: the port is free), its value in shift and its optional value in capture), the chains (name, clock port and falling-edge flag of the domain, partition, scan in and scan out ends, and the cells in chain order, each with its instance, scan in pin, scan out pin, inversion and fixed flag) and the inserted instances sorted. A row that is gone is the ID 4294967295. The reader checks the format byte, that encoding the decoded value gives the same bytes, that chain names are unique and not empty, that every chain has a cell, and that the held ports and the inserted instances are sorted without repeats.",
     }],
     load,
 };
@@ -54,8 +54,12 @@ pub struct ModeValues {
 /// The test ports of the design.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestPorts {
-    /// The scan enable port.
+    /// The scan enable port: the port the tester drives as scan enable.
     pub scan_enable: PortId,
+    /// The scan enable port is a functional input that `dft.insert` gated with the test mode: the
+    /// scan enable inside the design is the test mode AND this port, so with the test mode at 0 it
+    /// is 0 whatever the port does, and the port is free in functional mode. Needs a test mode.
+    pub gated: bool,
     /// The test mode port, when something reads it.
     pub test_mode: Option<PortId>,
     /// The other ports held in test, sorted by port (resets at their inactive level, an RTL
@@ -155,6 +159,7 @@ pub struct ScanRecord {
 #[derive(Serialize, Deserialize)]
 struct PortsBody {
     scan_enable: u32,
+    gated: bool,
     test_mode: Option<u32>,
     held: Vec<(u32, ModeValues)>,
 }
@@ -246,6 +251,7 @@ impl ScanRecord {
         let body = Body {
             ports: PortsBody {
                 scan_enable: self.ports.scan_enable.raw(),
+                gated: self.ports.gated,
                 test_mode: self.ports.test_mode.map(PortId::raw),
                 held: self.ports.held.iter().map(|(p, m)| (p.raw(), *m)).collect(),
             },
@@ -296,6 +302,7 @@ impl ScanRecord {
         let rec = ScanRecord {
             ports: TestPorts {
                 scan_enable: PortId::new(body.ports.scan_enable),
+                gated: body.ports.gated,
                 test_mode: body.ports.test_mode.map(PortId::new),
                 held: body
                     .ports
@@ -346,6 +353,12 @@ impl ScanRecord {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.ports.gated && self.ports.test_mode.is_none() {
+            return Err(
+                "the scan enable is gated by the test mode and there is no test mode port"
+                    .to_owned(),
+            );
+        }
         if !self.ports.held.windows(2).all(|w| w[0].0 < w[1].0) {
             return Err("the held ports are not sorted by port without repeats".to_owned());
         }
@@ -415,6 +428,7 @@ impl ScanRecord {
         ScanRecord {
             ports: TestPorts {
                 scan_enable: port(self.ports.scan_enable),
+                gated: self.ports.gated,
                 test_mode: self.ports.test_mode.map(port),
                 held,
             },
