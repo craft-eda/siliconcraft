@@ -785,7 +785,7 @@ fn a_tree_above_dp_sinks_is_rebuffered_at_its_largest_small_subtrees() {
     let out = rebuffer(&reg, &mut c, 1);
     let _ = emitted(&mut c);
     let d = c.db.snapshot().design;
-    assert_eq!(out["skipped_above_dp_sinks"], 1, "{out}");
+    assert_eq!(out["above_dp_sinks"], 1, "{out}");
     assert_eq!(out["above"][0]["leaves"], 12, "{out}");
     assert_eq!(out["above"].as_array().unwrap().len(), 1, "{out}");
     // The buffers of the first level stay on the net of `u`.
@@ -885,12 +885,12 @@ fn the_old_buffers_of_any_origin_are_stripped() {
 
 #[test]
 fn a_large_net_isolates_its_critical_sink_and_clusters_the_others() {
-    // The weak inverter drives 40 flops directly, one far away: above `dp_sinks` 8, so the
+    // The weak inverter drives 120 flops directly, one far away: above `dp_sinks` 16, so the
     // dynamic program cannot take the net whole. The far flop stays a terminal of its own, the
     // others go behind cluster buffers, and the far flop gains.
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = weak_placed(dir.path(), 40);
-    knob(&mut c, "opt.buffer.dp_sinks", KnobValue::Int(8));
+    let (reg, mut c) = weak_placed(dir.path(), 120);
+    knob(&mut c, "opt.buffer.dp_sinks", KnobValue::Int(16));
     let before = slack(&reg, &mut c, "f0/D");
     let out = rebuffer(&reg, &mut c, 1);
     let m = codes(&mut c);
@@ -906,8 +906,11 @@ fn a_large_net_isolates_its_critical_sink_and_clusters_the_others() {
     // pins than before.
     let d = c.db.snapshot().design;
     let drv = net_of(&d, "d", "Y").unwrap();
-    let on_root = (0..40)
+    let on_root = (0..120)
         .filter(|i| net_of(&d, &format!("f{i}"), "D") == Some(drv))
         .count();
-    assert!(on_root < 20, "{on_root} flops left on the net of the driver");
+    assert!(
+        on_root < 60,
+        "{on_root} flops left on the net of the driver"
+    );
 }

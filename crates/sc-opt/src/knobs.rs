@@ -65,6 +65,16 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of `opt.rebuffer` (those of the trees are `opt.buffer`).
+    pub struct OptRebufferKnobs in "opt.rebuffer" {
+        /// The required time in ps that the area recovery of `opt.rebuffer` does not give back:
+        /// the relaxation of the floor is reduced by it (never below 0), so a larger value keeps
+        /// more of the slack of the timing tree for what the later steps take.
+        margin_ps: f64 = 0.0, range(0.0, 1.0e12), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of `opt.repair_timing`.
     pub struct OptRepairTimingKnobs in "opt.repair_timing" {
         /// Endpoints with a setup slack below this value in ps are violating. 0 is no margin

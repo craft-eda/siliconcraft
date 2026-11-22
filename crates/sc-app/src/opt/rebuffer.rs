@@ -583,6 +583,7 @@ struct Setup {
     fast: Vec<usize>,
     knobs: BuildKnobs,
     slew_ps: f64,
+    margin_ps: f64,
 }
 
 impl Setup {
@@ -700,6 +701,7 @@ impl Command<Ctx> for RebufferCmd {
             &[
                 "opt",
                 "opt.buffer",
+                "opt.rebuffer",
                 "synth",
                 "map",
                 "timing",
@@ -941,6 +943,7 @@ fn body(
             fast,
             knobs,
             slew_ps: target_slew(&model, &fast_cells)?,
+            margin_ps: sc_opt::OptRebufferKnobs::from_values(&ctx.env.knobs)?.margin_ps,
         };
         // The roots: every net of the graph that is no tree net.
         let _classify = ctx.env.live.phase("classify");
@@ -1186,6 +1189,7 @@ fn body(
                         knobs: setup.knobs,
                         model: &model,
                         in_slew_ps: Some(setup.slew_ps),
+                        recover_margin_ps: setup.margin_ps,
                     };
                     let over_cap = p.root.port.is_none()
                         && model

@@ -38,7 +38,9 @@ pub use buffers::{site_widths, usable_buffers, width_in_sites};
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
 pub use guard::{Blocked, Fix, Guard, Object};
-pub use knobs::{OptBufferKnobs, OptKnobs, OptRemapTimingKnobs, OptRepairTimingKnobs};
+pub use knobs::{
+    OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRemapTimingKnobs, OptRepairTimingKnobs,
+};
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
 pub use port::port_buffer;

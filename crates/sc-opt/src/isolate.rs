@@ -69,8 +69,8 @@ fn idx(i: usize) -> u32 {
 /// What the stage model reports; `STN0001` for the FLUTE tables.
 pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> {
     let limit = case.knobs.dp_sinks;
-    let n = case.leaves.len();
-    if n <= limit || limit < 2 || case.buffers.is_empty() {
+    let count = case.leaves.len();
+    if count <= limit || limit < 2 || case.buffers.is_empty() {
         return Ok(None);
     }
     let bmax = largest(case.buffers);
@@ -81,33 +81,33 @@ pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> 
         lut: Lut::load()?,
     };
     let by_size = by_area(case.buffers);
-    let q = |i: usize| case.leaves[i].q_ps;
-    let mut rank: Vec<usize> = (0..n).collect();
-    rank.sort_by(|&a, &b| q(a).total_cmp(&q(b)).then(a.cmp(&b)));
+    let req = |i: usize| case.leaves[i].q_ps;
+    let mut rank: Vec<usize> = (0..count).collect();
+    rank.sort_by(|&a, &b| req(a).total_cmp(&req(b)).then(a.cmp(&b)));
     // A sink behind a cluster buffer loses about the delay of that buffer at half its load.
     let at0 = case.entry;
-    let b = &case.buffers[bmax];
+    let big = &case.buffers[bmax];
     let probe = [StageSink {
-        at: b.out_at(at0),
+        at: big.out_at(at0),
         cap_ff: cx.cap_limit() / 2.0,
     }];
     let band = case
         .model
-        .estimate(b.cell, b.out_at(at0), &probe, cx.in_slew(b))?
+        .estimate(big.cell, big.out_at(at0), &probe, cx.in_slew(big))?
         .delay_ps;
-    let q_min = q(rank[0]);
-    let near = rank.iter().take_while(|&&i| q(i) <= q_min + band).count();
-    let mut c = near.min(limit / 2).max(1);
+    let q_min = req(rank[0]);
+    let near = rank.iter().take_while(|&&i| req(i) <= q_min + band).count();
+    let mut crit_n = near.min(limit / 2).max(1);
     loop {
-        let rest = &rank[c..];
+        let rest = &rank[crit_n..];
         let rest_terms: Vec<Term> = rest.iter().map(|&i| case.leaves[i].clone()).collect();
         let order = cx.order(case.entry, &rest_terms);
         let clusters = cx.cut(&rest_terms, &order)?;
-        if c + clusters.len() <= limit {
-            let mut crit: Vec<usize> = rank[..c].to_vec();
+        if crit_n + clusters.len() <= limit {
+            let mut crit: Vec<usize> = rank[..crit_n].to_vec();
             crit.sort_unstable();
-            let mut terms: Vec<Term> = Vec::with_capacity(c + clusters.len());
-            let mut map: Vec<Reduced> = Vec::with_capacity(c + clusters.len());
+            let mut terms: Vec<Term> = Vec::with_capacity(crit_n + clusters.len());
+            let mut map: Vec<Reduced> = Vec::with_capacity(crit_n + clusters.len());
             for &i in &crit {
                 terms.push(case.leaves[i].clone());
                 map.push(Reduced::Leaf(idx(i)));
@@ -155,10 +155,10 @@ pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> 
             }
             return Ok(Some(Isolation { terms, map }));
         }
-        if c == 1 {
+        if crit_n == 1 {
             return Ok(None);
         }
-        c /= 2;
+        crit_n /= 2;
     }
 }
 
