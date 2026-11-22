@@ -351,7 +351,10 @@ pub struct GoldenBit {
 /// again, because the operands of a tree can change with the roots before it: the loop ends when
 /// every tree left is proved or has a product, which the proof does not cover and which is
 /// lowered as the netlist has it either way. A tree wider than 127 bits is never planned, so
-/// it costs no second lowering. A refuted tree is `SYN0131`.
+/// it costs no second lowering. The proof never refutes: a tree that is not proved is chained,
+/// and a wrong tree of the netlist is found by the comparison of the netlist with this side.
+/// With no `tree_proof` in `opts` the proof is forced with the default budgets, so a tree is never
+/// used on the golden side without it.
 ///
 /// The second lowering is of the whole design (the lowering of a module reads the values of the
 /// modules below it and shares one hash table, so one module cannot be lowered alone). It runs
@@ -369,18 +372,13 @@ fn lower_proved(
     opts: &LowerOpts,
     job: &Job,
 ) -> Result<(Lowered, TreeCounts, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let Some(budget) = opts.tree_proof else {
-        return Ok((
-            lower(golden, libs, lib, opts)?,
-            TreeCounts::default(),
-            Vec::new(),
-        ));
-    };
+    let budget = opts.tree_proof.unwrap_or_default();
     let mut opts = opts.clone();
+    opts.tree_proof = Some(budget);
     let mut notes = Vec::new();
     loop {
         let lowered = lower(golden, libs, lib, &opts)?;
-        let done = prove_lowered(golden, &lowered, budget, job)?;
+        let done = prove_lowered(golden, &lowered, budget, job);
         job.check().map_err(|d| vec![d])?;
         if done.unproved.is_empty() {
             let counts = TreeCounts {

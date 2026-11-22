@@ -63,10 +63,10 @@ pub struct LowerOpts {
     /// builds (the next free region of the design); `None` opens no regions. The regions are
     /// listed in [`Lowered::regions`] in ID order.
     pub arith_regions: Option<u32>,
-    /// Which sums are lowered as one counter tree and one final adder (`lower/tree.rs`).
-    /// `synth.check` lowers its golden side with fewer trees, so a fault of the trees is found by
-    /// the comparison and not repeated on both sides where the proof can afford it; the default
-    /// is all.
+    /// Which sums are lowered as one counter tree and one final adder (`lower/tree.rs`): `All`
+    /// (the default, which the flow and the golden side of `synth.check` use) or
+    /// `WithProducts`, which gives the chained adders for plain sums (tests use it as the
+    /// reference form that a proved tree must equal when it is lowered as chained).
     pub trees: Trees,
     /// With a budget the lowering logs every counter tree (`Lowered::tree_log`), so that the
     /// caller can prove it (`prove::prove_tree`); `None` (the flow of `synth.lower`) logs
@@ -82,9 +82,9 @@ pub struct LowerOpts {
 pub enum Trees {
     /// Every tree of three addends or more, and every tree with a product.
     All,
-    /// Only the trees with a product: a sum of plain addends is chained adders, which the
-    /// check proves equal to the tree of the netlist; a product is lowered as the netlist has
-    /// it, because a counter tree against chained adders is out of reach of the proof.
+    /// Only the trees with a product: a sum of plain addends is chained adders. It stays for the
+    /// tests, which compare the chained form with the golden side of a tree that was not
+    /// proved; no flow uses it.
     WithProducts,
 }
 

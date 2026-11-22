@@ -25,9 +25,11 @@
 //! whose shape the proof does not read, is unproved and its root is lowered as chained adders. No
 //! polynomial crate is needed: the form is a `BTreeMap` from nodes to coefficients.
 //!
-//! A difference is reported only when it is confirmed on the Bit IR: a model of the final-adder
-//! SAT call is replayed on the circuit, and a linear-form mismatch must show on a concrete
-//! assignment of the sources of the operands. An unconfirmed refutation is unproved.
+//! The proof never refutes. Whatever stops it from proving a tree (a log that does not match the
+//! circuit, a rewrite that is not the spec, a final adder that is not the sum of its rows, a
+//! budget) leaves the tree unproved, and the golden side lowers that root as chained adders.
+//! If the tree of the netlist is really wrong, the comparison of the netlist with the golden side
+//! finds the difference with its own replayed counterexample.
 //!
 //! The log is made only when the lowering is asked for it (`LowerOpts::tree_proof`). The cells of
 //! one tree are collected while it is summed; the logs of all trees of a lowering stay in
@@ -49,7 +51,7 @@ use sc_word::{OpId, OpKind, ValueId, WordIr};
 
 use super::mul::Matrix;
 use super::{Lowerer, R};
-use crate::codes::{SYN0131, SYN0132, SYN0133};
+use crate::codes::{SYN0132, SYN0133};
 
 /// The budgets of the proof of a tree, both read from knobs that exist (`sat.inproc_conflicts`
 /// and `check.escalation_conflicts`): the call of the final adder gets `conflicts`, and when it
@@ -139,12 +141,9 @@ pub enum Verdict {
     /// The tree is out of scope (it has a product): neither proved nor refuted, and the lowering
     /// of its root does not change.
     OutOfScope(String),
-    /// The proof did not finish or does not apply (budget, a shape it does not read, a
-    /// difference that no assignment confirms); the root is lowered as chained adders.
+    /// The proof did not finish or does not apply (budget, a shape it does not read, a log that
+    /// does not match the circuit); the root is lowered as chained adders.
     Unproved(String),
-    /// The tree differs from the sum of its Word IR ops, shown by a concrete assignment or by a
-    /// replayed model.
-    Refuted(String),
 }
 
 impl Verdict {
@@ -153,7 +152,7 @@ impl Verdict {
     pub fn reason(&self) -> &str {
         match self {
             Verdict::Proved => "",
-            Verdict::OutOfScope(m) | Verdict::Unproved(m) | Verdict::Refuted(m) => m,
+            Verdict::OutOfScope(m) | Verdict::Unproved(m) => m,
         }
     }
 }
@@ -391,18 +390,9 @@ fn eval(
     Some(v ^ l.is_compl())
 }
 
-/// Why a cell is not as logged.
-enum Cell {
-    /// A row of the truth table differs.
-    Differs(String),
-    /// The cone of an output reaches a node outside the inputs: the log does not describe the
-    /// cell, which is no difference.
-    Leaves,
-}
-
 /// The table of a cell: `sum + 2 carry == a + b + c` for every value of the distinct nodes of
 /// its inputs (at most 3, so at most 8 rows).
-fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), Cell> {
+fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), String> {
     let mut nodes: Vec<u32> = [c.a, c.b, c.c]
         .iter()
         .map(|l| l.node().raw())
@@ -421,84 +411,14 @@ fn check_cell(bit: &BitIr, c: &CellLog) -> Result<(), Cell> {
         let (a, b, cc) = (val(c.a), val(c.b), val(c.c));
         let (s, cy) = (val(c.sum), val(c.carry));
         let (Some(a), Some(b), Some(cc), Some(s), Some(cy)) = (a, b, cc, s, cy) else {
-            return Err(Cell::Leaves);
+            return Err("the cone of an adder leaves its inputs".into());
         };
         if usize::from(s) + 2 * usize::from(cy) != usize::from(a) + usize::from(b) + usize::from(cc)
         {
-            return Err(Cell::Differs(format!("row {m} of the truth table differs")));
+            return Err(format!("row {m} of the truth table differs"));
         }
     }
     Ok(())
-}
-
-/// The non-gate nodes (sources) that the cones of `lits` reach.
-fn sources_of(bit: &BitIr, lits: impl Iterator<Item = Lit>) -> Vec<u32> {
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut stack: Vec<u32> = lits.map(|l| l.node().raw()).collect();
-    let mut out = Vec::new();
-    while let Some(n) = stack.pop() {
-        if n == 0 || !seen.insert(n) {
-            continue;
-        }
-        match bit.node_kind(sc_bit::NodeId::new(n)) {
-            NodeKind::And | NodeKind::Xor => {
-                let [x, y] = bit.fanins(sc_bit::NodeId::new(n));
-                stack.push(x.node().raw());
-                stack.push(y.node().raw());
-            }
-            _ => out.push(n),
-        }
-    }
-    out.sort_unstable();
-    out
-}
-
-/// Whether a concrete assignment of the sources of the operands shows that the sum of the Bit
-/// IR is not the spec. The assignments are all 0, all 1, and each source alone at 1 or alone at 0:
-/// a linear form that is not zero modulo `2^w` is not zero at all 0 (its constant) or at one
-/// source alone, so a mismatch of the forms is found whenever the operands are free. The sum
-/// and the operands are evaluated on the Bit IR itself, the cones down to the sources.
-fn confirm_tree(bit: &BitIr, t: &TreeLog, spec: &Form) -> bool {
-    let sources = sources_of(bit, t.leaves.values().flatten().copied());
-    let mask = spec.mask;
-    let patterns = 2 + 2 * sources.len();
-    for k in 0..patterns {
-        let env: HashMap<u32, bool> = sources
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                let v = match k {
-                    0 => false,
-                    1 => true,
-                    _ if k < 2 + sources.len() => k - 2 == i,
-                    _ => k - 2 - sources.len() != i,
-                };
-                (*n, v)
-            })
-            .collect();
-        let mut memo = HashMap::new();
-        let mut want = spec.k;
-        let mut ok = true;
-        for (n, coef) in &spec.c {
-            match eval(bit, Lit::from_raw(n << 1), &env, &mut memo) {
-                Some(true) => want = want.wrapping_add(*coef) & mask,
-                Some(false) => {}
-                None => ok = false,
-            }
-        }
-        let mut got = 0u128;
-        for (i, l) in t.sum.iter().enumerate() {
-            match eval(bit, *l, &env, &mut memo) {
-                Some(true) => got |= 1u128 << i,
-                Some(false) => {}
-                None => ok = false,
-            }
-        }
-        if ok && (want ^ got) & mask != 0 {
-            return true;
-        }
-    }
-    false
 }
 
 // ---- the rewrite -----------------------------------------------------------------------------
@@ -599,38 +519,6 @@ fn xor_gate(s: &mut BatSolver, x: sc_sat::Lit, y: sc_sat::Lit) -> sc_sat::Lit {
     z
 }
 
-/// The model of the solver for the final adder, replayed on the Bit IR: the rows take the values
-/// of the model, and the sum bits and the row bits are evaluated on the circuit. The adder is a
-/// difference only when `sum != a + b` there; a model that does not replay is the solver's or the
-/// encoding's fault and leaves the tree unproved.
-fn replay_model(
-    bit: &BitIr,
-    t: &TreeLog,
-    free: &HashSet<u32>,
-    var: &HashMap<u32, sc_sat::Var>,
-    model: &sc_sat::Model,
-) -> Verdict {
-    let env: HashMap<u32, bool> = free
-        .iter()
-        .map(|n| (*n, var.get(n).is_some_and(|v| model.value(*v))))
-        .collect();
-    let mut memo = HashMap::new();
-    let mut word = |lits: &[Lit]| -> Option<u128> {
-        let mut x = 0u128;
-        for (i, l) in lits.iter().enumerate() {
-            x |= u128::from(eval(bit, *l, &env, &mut memo)?) << i;
-        }
-        Some(x)
-    };
-    let mask = (1u128 << t.width) - 1;
-    match (word(&t.a), word(&t.b), word(&t.sum)) {
-        (Some(a), Some(b), Some(s)) if a.wrapping_add(b) & mask != s => Verdict::Refuted(format!(
-            "the final adder gives {s:#x} for the rows {a:#x} and {b:#x}"
-        )),
-        _ => Verdict::Unproved("the model of the solver does not replay on the circuit".into()),
-    }
-}
-
 /// `sum == a + b` modulo `2^w`, by SAT against a ripple adder. The cone of `sum` stops at the
 /// nodes of `a` and `b`, which are free variables.
 fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdict {
@@ -673,7 +561,9 @@ fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdic
     loop {
         match s.solve(&[], Budget::conflicts(call), job) {
             Ok(SatResult::Unsat(_)) => return Verdict::Proved,
-            Ok(SatResult::Sat(model)) => return replay_model(bit, t, &free, &var, &model),
+            Ok(SatResult::Sat(_)) => {
+                return Verdict::Unproved("the final adder is not the sum of its rows".into());
+            }
             Ok(SatResult::Exhausted) => {
                 // The escalation of the check: the budget of a call doubles while the call fits
                 // in the conflicts left.
@@ -715,28 +605,15 @@ pub fn prove_tree(
         Err(e) => return Verdict::Unproved(format!("the spec cannot be read: {e}")),
     };
     for c in &t.cells {
-        match check_cell(bit, c) {
-            Ok(()) => {}
-            Err(Cell::Leaves) => {
-                return Verdict::Unproved("the cone of an adder leaves its inputs".into());
-            }
-            Err(Cell::Differs(e)) => {
-                return Verdict::Refuted(format!("an adder of the counter tree: {e}"));
-            }
+        if let Err(e) = check_cell(bit, c) {
+            return Verdict::Unproved(format!("an adder of the counter tree: {e}"));
         }
     }
     let p = rewrite(t);
     if p.k != spec.k || p.c != spec.c {
-        let operands: HashSet<u32> = spec.c.keys().copied().collect();
-        return if p.c.keys().any(|n| !operands.contains(n)) {
-            Verdict::Unproved("the rewrite leaves a node of the counter tree".into())
-        } else if confirm_tree(bit, t, &spec) {
-            Verdict::Refuted("the counter tree differs from the sum over the operand bits".into())
-        } else {
-            Verdict::Unproved(
-                "the counter tree differs from the sum as a linear form but no assignment of the operand sources shows it on the circuit".into(),
-            )
-        };
+        return Verdict::Unproved(
+            "the rewrite of the counter tree is not the sum of its operands".into(),
+        );
     }
     check_adder(bit, t, budget, job)
 }
@@ -757,14 +634,12 @@ pub struct Proofs {
 /// (the cancel flag is shared). Memory: the logs of the lowering and, per thread, one solver over
 /// the final adder of one tree.
 ///
-/// # Errors
-/// `SYN0131` for each refuted tree, in lowering order.
 pub fn prove_lowered(
     word: &WordIr,
     lowered: &super::Lowered,
     budget: TreeProof,
     job: &Job,
-) -> Result<Proofs, Vec<Diagnostic>> {
+) -> Proofs {
     let logs = &lowered.tree_log;
     let verdicts = sc_kernel::map_range(logs.len(), |i| {
         prove_tree(word, &lowered.bit, &logs[i], budget, &job.child(None))
@@ -778,15 +653,6 @@ pub fn prove_lowered(
             v.reason()
         )
     };
-    let refuted: Vec<Diagnostic> = logs
-        .iter()
-        .zip(&verdicts)
-        .filter(|(_, v)| matches!(v, Verdict::Refuted(_)))
-        .map(|(t, v)| Diagnostic::new(SYN0131, named(t, v)))
-        .collect();
-    if !refuted.is_empty() {
-        return Err(refuted);
-    }
     let mut out = Proofs::default();
     for (t, v) in logs.iter().zip(&verdicts) {
         match v {
@@ -795,10 +661,9 @@ pub fn prove_lowered(
             Verdict::Unproved(_) => out
                 .unproved
                 .push((t.root, Diagnostic::new(SYN0132, named(t, v)))),
-            Verdict::Refuted(_) => {}
         }
     }
-    Ok(out)
+    out
 }
 
 /// Puts the roots of the unproved trees into `chain` and their notes into `notes`, so the next

@@ -222,7 +222,7 @@ fn the_mapped_netlist_equals_the_frozen_word_ir() {
 }
 
 /// A sum of five 32-bit addends is one counter tree in the netlist; the golden side lowers the
-/// same tree after its proof (`SYN0132` and `SYN0131` are not raised) and the check passes.
+/// same tree after its proof (no `SYN0132`) and the check passes.
 #[test]
 fn a_fused_sum_is_checked_against_its_proved_golden_tree() {
     let mut ir = WordIr::new();
@@ -245,6 +245,46 @@ fn a_fused_sum_is_checked_against_its_proved_golden_tree() {
     );
     assert_eq!(c.unproved, 0);
     assert_eq!(c.notes.len(), 0, "{:?}", c.notes);
+}
+
+/// A wrong sum in the netlist (a gate of its counter tree has the cell of the dual function) is
+/// found by the main check against the proved golden tree, with `CHK0001`: the proof of the
+/// golden side never refutes, and does not need to.
+#[test]
+fn a_wrong_netlist_sum_is_chk0001_against_the_proved_golden_tree() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let ins: Vec<ValueId> = (0..5)
+        .map(|i| input(&mut ir, m, &format!("i{i}"), 8))
+        .collect();
+    let y = nary(&mut ir, m, OpKind::Add, &ins);
+    output(&mut ir, m, "y", y);
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let other = |n: &str| match n {
+        "sky130_fd_sc_hd__and2_1" => Some("or2_1"),
+        "sky130_fd_sc_hd__or2_1" => Some("and2_1"),
+        "sky130_fd_sc_hd__nand2_1" => Some("nor2_1"),
+        "sky130_fd_sc_hd__nor2_1" => Some("nand2_1"),
+        "sky130_fd_sc_hd__nand3_1" => Some("nor3_1"),
+        "sky130_fd_sc_hd__nor3_1" => Some("nand3_1"),
+        _ => None,
+    };
+    let (inst, new) = (0..d.insts.len())
+        .find_map(|i| {
+            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+                return None;
+            };
+            let to = other(&libs().master(c).name)?;
+            Some((InstId::new(i), cell(to)))
+        })
+        .expect("a gate with a dual");
+    t.set_master(inst, MasterRef::LibCell(new)).unwrap();
+    let _ = t.commit("edit");
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
 }
 
 #[test]

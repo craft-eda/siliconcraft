@@ -884,54 +884,74 @@ mod prove {
         prove_tree(ir, &l.bit, t, TreeProof::default(), &Job::default())
     }
 
-    /// A tree whose operand has the other sign (the log says the operand bit is complemented,
-    /// as a lowering that took `neg` the wrong way would): the rewrite does not give the spec.
-    /// Mutation: skipping the comparison of the rewrite with the spec fails this test.
+    /// The tampered log is unproved, and the root, set to chained adders, gives the golden Bit IR
+    /// of the chained form: `golden_chained` takes the unproved roots of `prove_lowered` into
+    /// `chain_roots` as `golden_bit` does and lowers again.
+    fn chained_after(ir: &WordIr, l: &Lowered, t: &TreeLog, want: &str) {
+        let mut tampered = Lowered {
+            bit: l.bit.clone(),
+            diags: Vec::new(),
+            map: l.map.clone(),
+            regions: Vec::new(),
+            region_addends: Vec::new(),
+            tree_log: vec![t.clone()],
+        };
+        tampered.tree_log[0] = t.clone();
+        let v = judged(ir, l, t);
+        assert!(
+            matches!(&v, Verdict::Unproved(m) if m.contains(want)),
+            "{v:?}"
+        );
+        let done = prove_lowered(ir, &tampered, TreeProof::default(), &Job::default());
+        assert_eq!((done.proved, done.unproved.len()), (0, 1));
+        assert_eq!(done.unproved[0].1.code().as_str(), "SYN0132");
+        let mut chain = std::collections::BTreeSet::new();
+        let mut notes = Vec::new();
+        sc_synth::lower::prove::chain_unproved(&mut chain, done.unproved, &mut notes).unwrap();
+        let mut o = proofed();
+        o.chain_roots = chain;
+        let g = lower(ir, sky130(), match_lib(), &o).unwrap();
+        assert!(g.tree_log.is_empty());
+        assert_eq!(g.bit.node_count(), chained_nodes(ir));
+    }
+
+    /// A tree whose operand has the other sign in the log (as a lowering that took `neg` the
+    /// wrong way would give): the rewrite does not give the spec, the tree is unproved and
+    /// chained. Mutation: skipping the comparison of the rewrite with the spec fails this test.
     #[test]
-    fn a_flipped_sign_is_refuted_against_the_spec() {
+    fn a_flipped_sign_is_unproved_and_chained() {
         let (ir, l) = one();
         let mut t = l.tree_log[0].clone();
         let lits = t.leaves.values_mut().next().unwrap();
         lits[0] = lits[0].not();
-        let v = judged(&ir, &l, &t);
-        assert!(
-            matches!(&v, Verdict::Refuted(m) if m.contains("differs from the sum over the operand bits")),
-            "{v:?}"
-        );
+        chained_after(&ir, &l, &t, "not the sum of its operands");
     }
 
-    /// An adder whose sum and carry are swapped: its truth table fails.
+    /// An adder whose sum and carry are swapped: its truth table fails, unproved and chained.
     /// Mutation: skipping the truth tables fails this test.
     #[test]
-    fn a_swapped_sum_and_carry_is_refuted_by_the_truth_table() {
+    fn a_swapped_sum_and_carry_is_unproved_and_chained() {
         let (ir, l) = one();
         let n = l.tree_log[0].cells.len();
         for k in [0, n / 2, n - 1] {
             let mut t = l.tree_log[0].clone();
             let c = &mut t.cells[k];
             (c.sum, c.carry) = (c.carry, c.sum);
-            let v = judged(&ir, &l, &t);
-            assert!(
-                matches!(&v, Verdict::Refuted(m) if m.contains("adder") && m.contains("truth table")),
-                "cell {k}: {v:?}"
-            );
+            chained_after(&ir, &l, &t, "truth table");
         }
     }
 
-    /// A final adder that is not the sum of its rows. Mutation: skipping the SAT call fails it.
+    /// A final adder that is not the sum of its rows is unproved and chained. Mutation: skipping
+    /// the SAT call fails it.
     #[test]
-    fn a_wrong_final_adder_is_refuted_by_sat() {
+    fn a_wrong_final_adder_is_unproved_and_chained() {
         let (ir, l) = one();
         let mut t = l.tree_log[0].clone();
         t.sum[5] = t.sum[5].not();
-        let v = judged(&ir, &l, &t);
-        assert!(
-            matches!(&v, Verdict::Refuted(m) if m.contains("final adder")),
-            "{v:?}"
-        );
+        chained_after(&ir, &l, &t, "final adder");
     }
 
-    /// A budget that decides nothing: the tree is not proved, and not refuted.
+    /// A budget that decides nothing: the tree is not proved.
     #[test]
     fn a_spent_budget_leaves_the_tree_unproved() {
         let (ir, l) = one();
@@ -972,15 +992,15 @@ mod prove {
     }
 
     #[test]
-    fn a_refuted_tree_is_syn0131_and_an_unproved_one_syn0132() {
-        let (ir, mut l) = one();
-        let ok = prove_lowered(&ir, &l, TreeProof::default(), &Job::default()).unwrap();
+    fn an_unproved_tree_is_syn0132_with_its_root_and_reason() {
+        let (ir, l) = one();
+        let ok = prove_lowered(&ir, &l, TreeProof::default(), &Job::default());
         assert_eq!((ok.proved, ok.out_of_scope, ok.unproved.len()), (1, 0, 0));
         let none = TreeProof {
             conflicts: 0,
             escalation: 0,
         };
-        let open = prove_lowered(&ir, &l, none, &Job::default()).unwrap();
+        let open = prove_lowered(&ir, &l, none, &Job::default());
         assert_eq!(open.proved, 0);
         let [(root, note)] = &open.unproved[..] else {
             panic!("{:?}", open.unproved)
@@ -992,15 +1012,6 @@ mod prove {
                 && note.message.contains("not decided"),
             "{}",
             note.message
-        );
-        l.tree_log[0].sum[2] = l.tree_log[0].sum[2].not();
-        let diags = prove_lowered(&ir, &l, TreeProof::default(), &Job::default()).unwrap_err();
-        let [d] = &diags[..] else { panic!("{diags:?}") };
-        assert_eq!(d.code().as_str(), "SYN0131");
-        assert!(
-            d.message.contains("of width 16 in module top") && d.message.contains("final adder"),
-            "{}",
-            d.message
         );
     }
 
@@ -1035,8 +1046,7 @@ mod prove {
         );
     }
 
-    /// A log whose adder is not the cell it names (its cone leaves the inputs) says nothing
-    /// about the circuit: unproved, not refuted.
+    /// A log whose adder is not the cell it names (its cone leaves the inputs) is unproved.
     #[test]
     fn a_cell_whose_cone_leaves_its_inputs_is_unproved() {
         let (ir, l) = one();
@@ -1186,5 +1196,32 @@ mod prove {
         let e = chain_unproved(&mut chain, vec![(root, note("b"))], &mut notes).unwrap_err();
         assert_eq!(e.code().as_str(), "SYN0133");
         assert!(e.message.contains("counter tree again"), "{}", e.message);
+    }
+
+    /// `golden_bit` never uses a tree without its proof: options with no `tree_proof` (and
+    /// `Trees::All`) get the default budgets. Mutation: taking the lowering as it is, with no
+    /// proof, leaves the counts at 0.
+    #[test]
+    fn the_golden_side_forces_the_proof() {
+        let (ir, ..) = build_ir(&[8, 8, 8, 8], &|ir, m, i| nary(ir, m, OpKind::Add, i));
+        let design = Db::new().snapshot().design;
+        let g = sc_synth::golden_bit(
+            &ir,
+            &design,
+            (sky130(), match_lib()),
+            &LowerOpts::default(),
+            false,
+            &Job::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            g.trees,
+            sc_synth::TreeCounts {
+                proved: 1,
+                out_of_scope: 0,
+                chained: 0
+            }
+        );
     }
 }

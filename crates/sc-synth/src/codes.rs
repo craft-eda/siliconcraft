@@ -75,8 +75,6 @@ pub const SYN0128: Code = Code::error("SYN0128");
 pub const SYN0129: Code = Code::note("SYN0129");
 /// Register enables kept on the flop only for clock gating.
 pub const SYN0130: Code = Code::note("SYN0130");
-/// A counter tree of the golden side of `synth.check` differs from its Word IR sum.
-pub const SYN0131: Code = Code::error("SYN0131");
 /// A counter tree of the golden side of `synth.check` is not proved and is lowered as chained
 /// adders.
 pub const SYN0132: Code = Code::note("SYN0132");
@@ -658,14 +656,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `synth.clock_gate.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that `synth.clock_gate` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that `synth.clock_gate` does not gate has the enable built by `synth.map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
-        code: SYN0131,
-        summary: "a counter tree of the golden side differs from its sum",
-        explanation: "The golden side of `synth.check` lowers a sum of plain addends as one counter tree and one final adder, the shape of the netlist, and proves the tree against the Word IR sum it replaces before the tree is used: an independent walk of the Word IR ops gives the sum as a linear form over the operand bits, each full and half adder the lowering built is checked by its truth table, the two rows of the final adder are rewritten backwards through the adders to the operand bits and must give that form, and the final adder is proved equal to the sum of its rows by SAT. This tree fails one of these: an adder whose outputs are not the sum and carry of its inputs, a counter tree that adds other bits or other signs than the Word IR sum, or a final adder that is not the sum of its rows. The fault is in the lowering, not in the netlist; the check stops. The message names the Word IR op of the sum, its width, its module and the failing step. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0132,
         summary: "a counter tree of the golden side is not proved and is chained adders",
-        explanation: "The proof of a counter tree of the golden side of `synth.check` (see `SYN0131`) did not finish or does not apply to this tree: the sum is wider than 127 bits, the final adder is not decided within the conflicts of `sat.inproc_conflicts`, doubled while the calls fit in `check.escalation_conflicts`, or the Word IR ops or the counter tree have a shape that the proof does not read. The golden side lowers this sum as chained adders instead, so a fault of the tree of the netlist is a difference that the comparison finds, as before; nothing is accepted without proof. Trees with a product are not covered by the proof and give no note. The message names the Word IR op of the sum, its width, its module and the reason. Severity: note.",
+        explanation: "The golden side of `synth.check` lowers a sum of plain addends as one counter tree and one final adder, the shape of the netlist, and proves the tree against the Word IR sum it replaces before the tree is used: an independent walk of the Word IR ops gives the sum as a linear form over the operand bits, each full and half adder the lowering built is checked by its truth table, the two rows of the final adder are rewritten backwards through the adders to the operand bits and must give that form, and the final adder is proved equal to the sum of its rows by SAT within `sat.inproc_conflicts` conflicts, doubled while the calls fit in `check.escalation_conflicts`. This tree is not proved: the budget ran out, the sum has a shape that the proof does not read, or a step does not hold (the proof never refutes; it does not decide whether the lowering or the log is wrong). The golden side lowers this sum as chained adders instead, so nothing is accepted without proof, and if the tree of the netlist is wrong, the comparison of the netlist with the golden side finds the difference. Trees with a product, and sums wider than 127 bits, are out of scope and give no note. The message names the Word IR op of the sum, its width, its module and the reason. Severity: note.",
     },
     CodeInfo {
         code: SYN0133,
