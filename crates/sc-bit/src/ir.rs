@@ -190,7 +190,7 @@ struct ModRows {
     wire_owners: std::collections::BTreeMap<(u8, u32), u32>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The rows that the per-module queries visited on this thread, for the tests that pin
     /// their cost.
@@ -200,7 +200,7 @@ thread_local! {
 /// Counts one row visited by a per-module query (tests only).
 #[inline]
 fn visit() {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     ROWS_VISITED.with(|c| c.set(c.get() + 1));
 }
 
@@ -218,15 +218,28 @@ fn scanned() {
     SLOTS_SCANNED.with(|c| c.set(c.get() + 1));
 }
 
+/// Counts `n` rows that a pass outside this crate looked at to answer one query (a scan of a
+/// list for one member). Costs nothing without the `testing` feature.
+#[inline]
+pub fn note_visits(n: u64) {
+    #[cfg(any(test, feature = "testing"))]
+    ROWS_VISITED.with(|c| c.set(c.get() + n));
+    #[cfg(not(any(test, feature = "testing")))]
+    let _ = n;
+}
+
 /// The slots the scans visited on this thread so far (tests only).
 #[cfg(test)]
 pub(crate) fn slots_scanned() -> u64 {
     SLOTS_SCANNED.with(std::cell::Cell::get)
 }
 
-/// The rows the per-module queries visited on this thread so far.
-#[cfg(test)]
-pub(crate) fn rows_visited() -> u64 {
+/// The rows the per-module queries visited on this thread so far (tests only: the `testing`
+/// feature). The measure of the cost tests of the passes that use them: it does not depend on
+/// the load of the machine.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn rows_visited() -> u64 {
     ROWS_VISITED.with(std::cell::Cell::get)
 }
 
@@ -3381,6 +3394,7 @@ impl BitIr {
             Owner::Inst(i) => ((1, i), *self.insts.module.get(i)),
             _ => return None,
         };
+        visit();
         let w = self.rows.get(module as usize)?.wire_owners.get(&key)?;
         Some(self.str(BStrId::new(*self.wires.name.get(*w))).to_owned())
     }

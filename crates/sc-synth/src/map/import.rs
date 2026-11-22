@@ -1506,12 +1506,14 @@ impl Imp<'_> {
         // callee, so a net costs its own members and not a pass over all of them.
         let mut ports_by_net: BTreeMap<u32, Vec<&PortRow>> = BTreeMap::new();
         for p in ports.iter().filter(|p| p.dir == PortDir::Inout) {
+            sc_bit::note_visits(1);
             if let Some(n) = p.net {
                 ports_by_net.entry(n.raw()).or_default().push(p);
             }
         }
         let mut members_by_net: BTreeMap<u32, Vec<&Member>> = BTreeMap::new();
         for (k, m) in &sc.wire_members {
+            sc_bit::note_visits(1);
             members_by_net.entry(*k).or_default().push(m);
         }
         let mut inouts: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> = BTreeMap::new();
@@ -1519,11 +1521,13 @@ impl Imp<'_> {
             let n = NetId::new(net);
             let mut members: Vec<(u8, WireMember)> = Vec::new();
             for p in ports_by_net.get(&net).into_iter().flatten() {
+                sc_bit::note_visits(1);
                 if let Some(id) = sc.inout_ids.get(&(p.name.clone(), p.bit_u32)) {
                     members.push((0, WireMember::Port(*id)));
                 }
             }
             for m in members_by_net.get(&net).into_iter().flatten().copied() {
+                sc_bit::note_visits(1);
                 let lost = |what: &str| {
                     Diagnostic::new(
                         SYN0515,

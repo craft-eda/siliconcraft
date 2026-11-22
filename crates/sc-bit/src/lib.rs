@@ -55,6 +55,9 @@ pub use codes::{
 pub use cut::{CutPoint, SeqPin, TriPin, is_cut_point};
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
+pub use ir::note_visits;
+#[cfg(any(test, feature = "testing"))]
+pub use ir::rows_visited;
 pub use ir::{BitIr, BitMark, DffSpec, Hits, SeqInfo, SetReset, UseIndex};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;

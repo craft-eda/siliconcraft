@@ -8,8 +8,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
-    clippy::disallowed_methods,
-    reason = "tests; a, b, m, u are names of a small fixture; the cost tests bound the wall time"
+    reason = "tests; a, b, m, u are names of a small fixture"
 )]
 
 use std::sync::OnceLock;
@@ -623,36 +622,70 @@ fn wide_pass_through(n: u32) -> (WordIr, WModuleId) {
     (ir, top)
 }
 
-fn within(what: &str, secs: u64, start: std::time::Instant) {
-    let took = start.elapsed();
+/// The rows that the wire passes looked at on this thread while `f` ran (`sc_bit::rows_visited`,
+/// which the passes feed with every scan of a list for one member): the work, which does not
+/// depend on the load of the machine.
+fn work<T>(f: impl FnOnce() -> T) -> (u64, T) {
+    let before = sc_bit::rows_visited();
+    let out = f();
+    (sc_bit::rows_visited() - before, out)
+}
+
+/// The work at `n` and at `2n` bits: at most `per_bit` rows for each bit, and not more than
+/// 2.2 times for twice the bits (a quadratic pass gives 4 times).
+fn assert_linear(what: &str, n: u32, per_bit: u64, run: impl Fn(u32) -> u64) {
+    let (small, big) = (run(n), run(2 * n));
+    let n = u64::from(n);
+    assert!(small > 0, "{what}: the pass counted no work");
     assert!(
-        took < std::time::Duration::from_secs(secs),
-        "{what}: {took:?}"
+        small <= per_bit * n && big <= per_bit * 2 * n,
+        "{what}: {small} rows for {n} bits, {big} for {}",
+        2 * n
+    );
+    assert!(
+        big * 10 <= small * 22,
+        "{what}: {small} rows for {n} bits but {big} for {}",
+        2 * n
     );
 }
 
 #[test]
 fn lowering_the_pins_of_a_wide_inout_costs_the_bits_not_their_square() {
-    let (w, _) = wide_pass_through(40_000);
-    let start = std::time::Instant::now();
-    let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    within("lower", 5, start);
-    assert!(l.bit.modules().len() >= 2);
+    assert_linear("lower", 5_000, 4, |n| {
+        let (w, _) = wide_pass_through(n);
+        let (rows, l) = work(|| lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap());
+        assert!(l.bit.modules().len() >= 2);
+        rows
+    });
 }
 
 #[test]
-fn writing_and_reading_many_pad_wires_costs_the_wires_not_their_square() {
-    let (w, _) = many_pads(60_000);
-    let start = std::time::Instant::now();
-    let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    within("lower", 10, start);
-    let start = std::time::Instant::now();
-    let db = mapped(&l.bit);
-    within("map", 4, start);
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let start = std::time::Instant::now();
-    let (back, _) = sc_synth::import(d, d.top.unwrap(), false).unwrap();
-    within("import", 4, start);
-    assert_eq!(back.wires_of(back.modules()[0]).len(), 60_000);
+fn lowering_many_pad_wires_costs_the_wires_not_their_square() {
+    assert_linear("lower", 5_000, 4, |n| {
+        let (w, _) = many_pads(n);
+        work(|| lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap()).0
+    });
+}
+
+#[test]
+fn mapping_many_pad_wires_costs_the_wires_not_their_square() {
+    assert_linear("map", 5_000, 40, |n| {
+        let (w, _) = many_pads(n);
+        let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
+        work(|| mapped(&l.bit)).0
+    });
+}
+
+#[test]
+fn reading_many_pad_wires_back_costs_the_wires_not_their_square() {
+    assert_linear("import", 5_000, 8, |n| {
+        let (w, _) = many_pads(n);
+        let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
+        let db = mapped(&l.bit);
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let (rows, (back, _)) = work(|| sc_synth::import(d, d.top.unwrap(), false).unwrap());
+        assert_eq!(back.wires_of(back.modules()[0]).len(), n as usize);
+        rows
+    });
 }

@@ -4,10 +4,6 @@
     clippy::many_single_char_names,
     reason = "literals and ids read best as a, b, c, m, n"
 )]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "the cost tests pin a bound on the wall time; it reaches no result"
-)]
 
 use std::sync::Arc;
 
@@ -516,35 +512,58 @@ fn the_flat_copy_has_the_same_wires_at_every_thread_count_and_block_size() {
 
 // ----- the cost: an index for each module, not a pass over all wires for each row -----
 
-/// The flat copy of 30000 pads on their own wires costs the wires.
+/// The rows that the per-module queries and the wire lookups visited on this thread while `f`
+/// ran: the work, which does not depend on the load of the host.
+fn work<T>(f: impl FnOnce() -> T) -> (u64, T) {
+    let before = crate::ir::rows_visited() + crate::ir::slots_scanned();
+    let out = f();
+    (
+        crate::ir::rows_visited() + crate::ir::slots_scanned() - before,
+        out,
+    )
+}
+
+/// The flat copy of pads on their own wires costs the wires: at most `PER_BIT` rows for each
+/// and at most 2.2 times the work for twice as many (a quadratic pass gives 4 times).
 #[test]
 fn the_flat_copy_of_many_pad_wires_costs_the_wires_not_their_square() {
-    let n = 30_000u32;
-    let (mut ir, mid, _) = many_pad_wires(n, 0);
-    let top = ir.add_module("top");
-    let (inst, _) = ir.inst(top, mid, "u", &[]).unwrap();
-    let ports = ir.inouts_of(mid);
-    for k in 0..n {
-        let p = ir.add_inout(top, "io", k).unwrap();
-        ir.add_wire(
-            top,
-            &format!("io[{k}]"),
-            &[
-                WireMember::Port(p),
-                WireMember::InstPin {
-                    inst,
-                    port: ports[k as usize],
-                },
-            ],
-        )
-        .unwrap();
-    }
-    let start = std::time::Instant::now();
-    let (flat, _) = inline_all(&ir, top).unwrap_or_else(|e| panic!("{e:?}"));
-    let took = start.elapsed();
-    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
-    assert_eq!(flat.inouts_of(flat.modules()[0]).len(), n as usize);
-    assert_eq!(flat.wires_of(flat.modules()[0]).len(), n as usize);
+    const PER_BIT: u64 = 12;
+    let run = |n: u32| {
+        let (mut ir, mid, _) = many_pad_wires(n, 0);
+        let top = ir.add_module("top");
+        let (inst, _) = ir.inst(top, mid, "u", &[]).unwrap();
+        let ports = ir.inouts_of(mid);
+        for k in 0..n {
+            let p = ir.add_inout(top, "io", k).unwrap();
+            ir.add_wire(
+                top,
+                &format!("io[{k}]"),
+                &[
+                    WireMember::Port(p),
+                    WireMember::InstPin {
+                        inst,
+                        port: ports[k as usize],
+                    },
+                ],
+            )
+            .unwrap();
+        }
+        let (rows, r) = work(|| inline_all(&ir, top).unwrap_or_else(|e| panic!("{e:?}")));
+        let flat = r.0;
+        assert_eq!(flat.inouts_of(flat.modules()[0]).len(), n as usize);
+        assert_eq!(flat.wires_of(flat.modules()[0]).len(), n as usize);
+        rows
+    };
+    let (small, big) = (run(3_000), run(6_000));
+    assert!(small > 0, "the copy counted no work");
+    assert!(
+        small <= PER_BIT * 3_000 && big <= PER_BIT * 6_000,
+        "{small} {big}"
+    );
+    assert!(
+        big * 10 <= small * 22,
+        "{small} rows for 3000 wires, {big} for 6000"
+    );
 }
 
 /// A module with `n` pad cells, each on its own wire with its own inout port, and `n` fixed
@@ -595,9 +614,9 @@ fn many_pads(n: u32, free: u32, wired: bool) -> (BitIr, BModuleId, Vec<CellId>) 
     (ir, m, free)
 }
 
-/// The time to kill 3000 cells of a module that has no wire, next to a module of 40000 cells
+/// The work of killing 3000 cells of a module that has no wire, next to a module of 40000 cells
 /// that are on wires or, when `wired` is false, on none.
-fn kill_time(wired: bool) -> std::time::Duration {
+fn kill_work(wired: bool) -> u64 {
     let (mut ir, _, _) = many_pads(40_000, 0, wired);
     let f = ir.add_module("f");
     let free: Vec<CellId> = (0..3000)
@@ -614,25 +633,23 @@ fn kill_time(wired: bool) -> std::time::Duration {
             .0
         })
         .collect();
-    let start = std::time::Instant::now();
-    for c in free {
-        ir.kill_cell(c).unwrap();
-    }
-    start.elapsed()
+    work(|| {
+        for c in free {
+            ir.kill_cell(c).unwrap();
+        }
+    })
+    .0
 }
 
 #[test]
 fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
-    // A kill costs a pass over the rows of the design for its users, wires or not. Next to
-    // 40000 wires it must cost no more than next to none: a pass over the wires for each kill
-    // took several times as long. A ratio holds on a loaded host, where a bound in seconds
-    // would not.
-    let plain = kill_time(false);
-    let wired = kill_time(true);
-    assert!(
-        wired < plain * 2 + std::time::Duration::from_millis(500),
-        "{plain:?} {wired:?}"
-    );
+    // A kill looks up the wire of its cell in the index of the cell's module. Next to 40000
+    // wires it must cost the same as next to none: a pass over the wires for each kill visits
+    // 40000 rows for each of the 3000 kills.
+    let plain = kill_work(false);
+    let wired = kill_work(true);
+    assert!(plain > 0, "the kills counted no work");
+    assert!(wired <= plain + 3000, "{plain} {wired}");
 }
 
 #[test]
