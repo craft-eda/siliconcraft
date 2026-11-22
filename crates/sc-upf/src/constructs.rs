@@ -32,13 +32,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-parameters");
     Supported("command", "a supply port in the current scope; the name is checked against the earlier ports, nets and sets";
         "create_supply_port");
-    Supported("create_supply_port", "the domain is kept; it is checked when the domains are read";
+    Supported("create_supply_port", "a domain made earlier; the port is made in the scope of the domain";
         "-domain");
     Supported("create_supply_port", "`in`, `out` or `inout`; the default is `in` (6.25)";
         "-direction");
     Supported("command", "a supply net in the current scope";
         "create_supply_net");
-    Supported("create_supply_net", "kept as written; checked when the domains are read";
+    Supported("create_supply_net", "a domain made earlier; the net is made in the scope of the domain";
         "-domain");
     Supported("create_supply_net", "needs `-domain` and an earlier net of another domain";
         "-reuse");
@@ -64,7 +64,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-vct");
     Supported("connect_supply_net", "the library cells, kept as written";
         "-cells");
-    Supported("connect_supply_net", "the domain, kept; checked when the domains are read";
+    Supported("connect_supply_net", "a domain made earlier";
         "-domain");
     Supported("command", "kept as a candidate connection of a supply set";
         "connect_supply_set");
@@ -104,18 +104,66 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-primary_power_net");
     Supported("set_domain_supply_net", "the ground net of the primary supply set of the domain";
         "-primary_ground_net");
+    Supported("command", "a power domain in the current scope; element lists are kept as the roots named, `{}` and no list differ (5.9.1 i, m)";
+        "create_power_domain");
+    Supported("create_power_domain", "kept; atomic domains are checked after the files (6.20, UPF0047)";
+        "-atomic");
+    Supported("create_power_domain", "rooted instances of the design or `.`; each is checked against the design";
+        "-elements", "-exclude_elements");
+    Supported("create_power_domain", "domains made earlier; with `-elements` it is an error";
+        "-subdomains");
+    Supported("create_power_domain", "a handle and an optional supply set; the set is made earlier";
+        "-supply");
+    Supported("create_power_domain", "supply sets; needs the base command to give it (UPF0049); `{}` differs from no list";
+        "-available_supplies", "-boundary_supplies");
+    Supported("create_power_domain", "a function and its pg_types, kept as written";
+        "-define_func_type");
+    Supported("create_power_domain", "adds to a domain made earlier; the lists add up";
+        "-update");
+    Supported("command", "a composite domain; the same as `create_power_domain -subdomains`";
+        "create_composite_domain");
+    Supported("create_composite_domain", "domains made earlier";
+        "-subdomains");
+    Supported("create_composite_domain", "the primary handle and an optional supply set";
+        "-supply");
+    Supported("create_composite_domain", "adds to a composite domain made earlier";
+        "-update");
+    Supported("command", "a logic port in the current scope; a port of that name is not made again";
+        "create_logic_port");
+    Supported("create_logic_port", "`in`, `out` or `inout`; the default is `in` (6.19); another direction than an existing port is an error";
+        "-direction");
+    Supported("command", "a logic net in the current scope, or the one that is there";
+        "create_logic_net");
+    Supported("command", "connects a logic net to ports of the scope and pins of instances below it; pins of leaf cells are not checked";
+        "connect_logic_net");
+    Supported("connect_logic_net", "the ports; one port on two nets is an error (6.13 e)";
+        "-ports");
+    Supported("connect_logic_net", "kept";
+        "-reconnect");
+    Supported("command", "searches the objects the file made and the design, by one sorted index per scope; the command is not recorded";
+        "find_objects");
+    Supported("find_objects", "a glob pattern, a regular expression with `-regexp` (syntax of the `regex` crate, which differs from Tcl in places) or a name with `-exact`; the unanchored regular expression follows Tcl";
+        "-pattern", "-regexp", "-exact");
+    Supported("find_objects", "model, inst, port, supply_port, net or process; supply ports of leaf cells come from the library; supply nets are not found";
+        "-object_type");
+    Supported("find_objects", "the direction of ports and supply ports; the library supply ports have none";
+        "-direction");
+    Supported("find_objects", "searches the scope and below, stops at leaf cells and macros";
+        "-transitive");
+    Supported("find_objects", "case-insensitive names";
+        "-ignore_case");
+    Supported("find_objects", "leaf cells are instances that are no scope, or marked as macros by `UPF_is_soft_macro` or `UPF_is_hard_macro` in the attributes of the design";
+        "-non_leaf", "-leaf_only");
+    Supported("find_objects", "goes through macros; implies `-transitive`";
+        "-traverse_macros");
     Error("command", "a command of an earlier UPF version that the standard does not define (UPF0002)";
         "set_isolation_control", "set_retention_control", "map_isolation_cell",
         "map_level_shifter_cell");
     Error("command", "not read yet (UPF0009)";
         "add_parameter", "add_power_state", "add_pst_state",
         "add_state_transition", "apply_power_model",
-        "begin_power_model", "bind_checker", "connect_logic_net",
-        "create_composite_domain",
-        "create_hdl2upf_vct", "create_logic_net", "create_logic_port", "create_power_domain",
-        "create_power_state_group", "create_power_switch", "create_pst", "create_upf2hdl_vct", "define_power_model",
-        "describe_state_transition", "end_power_model", "find_objects",
-        "load_simstate_behavior", "load_upf_protected", "map_power_switch",
+        "begin_power_model", "bind_checker", "create_hdl2upf_vct", "create_power_state_group", "create_power_switch", "create_pst", "create_upf2hdl_vct", "define_power_model",
+        "describe_state_transition", "end_power_model", "load_simstate_behavior", "load_upf_protected", "map_power_switch",
         "map_repeater_cell", "map_retention_cell", "name_format", "save_upf", "set_design_attributes", "set_isolation",
         "set_level_shifter", "set_partial_on_translation", "set_port_attributes",
         "set_repeater", "set_retention", "set_retention_elements", "set_simstate_behavior",
@@ -141,17 +189,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-for");
     Error("bind_checker", "not read yet (UPF0009)";
         "-module", "-elements", "-bind_to", "-arch", "-ports", "-parameters");
-    Error("connect_logic_net", "not read yet (UPF0009)";
-        "-reconnect", "-ports");
-    Error("create_composite_domain", "not read yet (UPF0009)";
-        "-subdomains", "-supply", "-update");
     Error("create_hdl2upf_vct", "not read yet (UPF0009)";
         "-table", "-hdl_type");
-    Error("create_logic_port", "not read yet (UPF0009)";
-        "-direction");
-    Error("create_power_domain", "not read yet (UPF0009)";
-        "-atomic", "-elements", "-subdomains", "-exclude_elements", "-supply",
-        "-available_supplies", "-boundary_supplies", "-define_func_type", "-update");
     Error("create_power_switch", "not read yet (UPF0009)";
         "-switch_type", "-output_supply_port", "-input_supply_port", "-control_port",
         "-on_state", "-off_state", "-supply_set", "-on_partial_state", "-ack_port",
@@ -162,9 +201,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-table", "-hdl_type");
     Error("define_power_model", "not read yet (UPF0009)";
         "-for");
-    Error("find_objects", "not read yet (UPF0009)";
-        "-pattern", "-object_type", "-direction", "-transitive", "-regexp", "-exact",
-        "-ignore_case", "-non_leaf", "-leaf_only", "-traverse_macros");
     Error("load_simstate_behavior", "not read yet (UPF0009)";
         "-file");
     Error("map_power_switch", "not read yet (UPF0009)";

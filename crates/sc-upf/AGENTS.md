@@ -16,6 +16,7 @@ Layer 2, see `xtask/layers.toml`. The UPF reader for IEEE Std 1801-2018: it runs
 - A failing read gives no model. A failing `load_upf -scope` restores the scope, the design top instance and the design top module (`a_failing_load_upf_restores_the_scope`).
 - The sandbox has no files: `load_upf` goes through `Files`, which the caller limits to the folders it allows. The reader never panics on file content, never allocates by a count read from the file, and nests `load_upf` to `MAX_LOAD_DEPTH` and commands to `Limits::max_depth`.
 - The reader runs on a thread with the stack of `Limits::stack_bytes`. The interpreter is serial: UPF is ordered. Output is identical at any thread count.
+- `find_objects` runs against `find::Index`, one sorted table per scope, built once on the first call (in parallel per scope with `rayon`, collected in scope order) and never a design walk per call; `find::Overlay` checks the objects the file made, then the design. Patterns are compiled once per read. The checks that need all domain commands (5.7.9, atomic domains) run after the files (`check_domains`) on the element roots, never on leaves. `tests/measure.rs` (own process, counting allocator, ignored) shows the cost of one more `find_objects` is the same on a design 90 times larger.
 - No silent drops: a command or option that is not read is an error or a note with its own code.
 
 ## Recurring mistakes

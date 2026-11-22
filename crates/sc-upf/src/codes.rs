@@ -57,6 +57,8 @@ pub const UPF0025: Code = Code::error("UPF0025");
 pub const UPF0026: Code = Code::error("UPF0026");
 /// `load_upf -hide_globals`.
 pub const UPF0073: Code = Code::error("UPF0073");
+/// A power domain whose commands never gave `-elements`.
+pub const UPF0074: Code = Code::error("UPF0074");
 /// A name that has to be a simple name is not.
 pub const UPF0027: Code = Code::error("UPF0027");
 /// A supply port, net or set is made twice.
@@ -91,6 +93,30 @@ pub const UPF0041: Code = Code::error("UPF0041");
 pub const UPF0042: Code = Code::error("UPF0042");
 /// `-reuse` does not follow 6.24.
 pub const UPF0043: Code = Code::error("UPF0043");
+
+/// A name does not resolve: no such instance, domain, port or net.
+pub const UPF0044: Code = Code::error("UPF0044");
+/// `-model`, `-models` or `-lib` selects elements, which the reader does not support.
+pub const UPF0045: Code = Code::error("UPF0045");
+/// An instance is named by two domains at the same precedence.
+pub const UPF0046: Code = Code::error("UPF0046");
+/// An element is in the extent of an atomic domain.
+pub const UPF0047: Code = Code::error("UPF0047");
+// UPF0048 is retired (a warning for a power domain without `-elements`, now the error `UPF0074`); the number is not reused.
+/// `-available_supplies` or `-boundary_supplies` in an update without the base command.
+pub const UPF0049: Code = Code::error("UPF0049");
+/// The scope of `find_objects` is not `.` or below the current scope.
+pub const UPF0050: Code = Code::error("UPF0050");
+/// A search pattern of `find_objects` is not valid.
+pub const UPF0051: Code = Code::error("UPF0051");
+/// A `find_objects` option has no effect with this `-object_type`.
+pub const UPF0052: Code = Code::note("UPF0052");
+/// `find_objects` does not search the pins of leaf cells.
+pub const UPF0053: Code = Code::note("UPF0053");
+/// A logic port is made again with another direction.
+pub const UPF0054: Code = Code::error("UPF0054");
+/// A port is connected to two logic nets.
+pub const UPF0055: Code = Code::error("UPF0055");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -223,11 +249,15 @@ pub const CODES: &[CodeInfo] = &[
         code: UPF0073,
         summary: "load_upf -hide_globals not supported",
         explanation: "6.33: `-hide_globals` makes the global variables and procedures invisible in the loaded file. The interpreter has no namespaces and cannot hide the procedures of the caller, so the option is an error and the file is not run; without the option the loaded file sees the variables and procedures of the caller. The message gives the line. Severity: error.",
+    },    CodeInfo {
+        code: UPF0074,
+        summary: "power domain without elements",
+        explanation: "6.20: `-elements` shall be used at least once in the specification of a power domain, in the first command or in an update; the empty list `{}` counts. No command for the domain gave it. The message names the domain. Severity: error.",
     },
     CodeInfo {
         code: UPF0027,
         summary: "name is not a simple name",
-        explanation: "The command creates an object in the current scope (6.24, 6.25, 6.26) or names a state, and the name has a `/` or a `.`. A simple name has neither. The message gives the name. Severity: error.",
+        explanation: "The command creates an object in the current scope (6.16, 6.18, 6.19, 6.20, 6.24, 6.25, 6.26) or names a state, and the name has a `/` or a `.`. A simple name has neither. The message gives the name. Severity: error.",
     },
     CodeInfo {
         code: UPF0028,
@@ -237,12 +267,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: UPF0029,
         summary: "-update on the first command for an object",
-        explanation: "5.10: it is an error to give `-update` on the first command of its kind for an object, also on a supply set that no earlier command made (6.26). The message names the command and the object. Severity: error.",
+        explanation: "5.10: it is an error to give `-update` on the first command of its kind for an object, also on a supply set that no earlier command made (6.26) and a domain that no earlier command made (6.16, 6.20). The message names the command and the object. Severity: error.",
     },
     CodeInfo {
         code: UPF0030,
         summary: "later command for an object without -update",
-        explanation: "5.10: it is an error to leave out `-update` on a later command of the same kind for the same object, also on a supply set handle, which its domain, switch or strategy defines (6.26). The message names the command and the object. Severity: error.",
+        explanation: "5.10: it is an error to leave out `-update` on a later command of the same kind for the same object, also on a domain (6.16, 6.20) and on a supply set handle, which its domain, switch or strategy defines (6.26). The message names the command and the object. Severity: error.",
     },
     CodeInfo {
         code: UPF0031,
@@ -262,12 +292,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: UPF0034,
         summary: "options exclude each other",
-        explanation: "The command has two options that the standard makes exclusive: `-ports` and `-cells`, `-domain`, `-elements` or `-pg_type` (6.14), or `-nets` and `-sets` (6.40, 6.44). The message names them. Severity: error.",
+        explanation: "The command has two options that the standard makes exclusive: `-ports` and `-cells`, `-domain`, `-elements` or `-pg_type` (6.14), `-nets` and `-sets` (6.40, 6.44), `-elements` and `-subdomains` (6.20), `-regexp` and `-exact`, `-non_leaf` and `-leaf_only`, `-traverse_macros` with `-leaf_only`, `-non_leaf` or `-transitive FALSE` (6.31). The message names them. Severity: error.",
     },
     CodeInfo {
         code: UPF0035,
         summary: "required option missing",
-        explanation: "The standard requires an option, or a combination of options, that the command does not have (6.10, 6.14, 6.24, 6.40, 6.43, 6.44, 6.54). The message names what is needed. Severity: error.",
+        explanation: "The standard requires an option, or a combination of options, that the command does not have (6.10, 6.14, 6.24, 6.31, 6.40, 6.43, 6.44, 6.54). The message names what is needed. Severity: error.",
     },
     CodeInfo {
         code: UPF0036,
@@ -297,7 +327,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: UPF0041,
         summary: "primary supply set already has its nets",
-        explanation: "6.43: `set_domain_supply_net` for a domain whose primary supply set has a power or ground association from an earlier `set_domain_supply_net`. The message names the domain. The other ways a primary set gets a function are checked when the domains are read. Severity: error.",
+        explanation: "6.43: `set_domain_supply_net` for a domain whose primary supply set has a power or ground association from an earlier `set_domain_supply_net`. The message names the domain. The same holds when `-supply {primary set}` or `associate_supply_set -handle domain.primary` gave the primary set a power or ground function of a supply set. The other ways are checked when the domains are resolved. Severity: error.",
     },
     CodeInfo {
         code: UPF0042,
@@ -308,6 +338,62 @@ pub const CODES: &[CodeInfo] = &[
         code: UPF0043,
         summary: "-reuse not valid",
         explanation: "6.24 a: `-reuse` needs a supply net that an earlier `create_supply_net -domain` made in the same scope, and the domain of the command must not have the net yet. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0044,
+        summary: "name does not resolve",
+        explanation: "A name in a domain, logic or `find_objects` command is not there: an element or a port instance that the design does not have, a domain, subdomain or logic net that no earlier command made, or a `-domain` that names no domain. 8.3.2 asks for names to be defined before they are used. The message names the command, the name and what was expected. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0045,
+        summary: "-model, -models and -lib are not supported",
+        explanation: "5.9.1 b to f let `-model`, `-models` and `-lib` add the instances of a model to an element list. The reader does not follow models through the design yet, so it refuses them instead of dropping them. The message names the command. Name the instances with `-elements`, or find them with `find_objects -object_type model`. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0046,
+        summary: "no unique power domain for an instance",
+        explanation: "5.7.2 and 5.7.9: two domains that are not atomic name the same instance in their element lists, at the same precedence, so the rules do not give one domain for it. `-exclude_elements` is ignored for precedence, so an exclude of the instance does not remove the conflict. The message names the instance and both domains. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0047,
+        summary: "element in the extent of an atomic domain",
+        explanation: "6.20: an instance that is below an instance of an atomic domain cannot be in the extent of another domain, unless the atomic domain excludes it. The same instance in an atomic and a plain domain is the atomic one (5.7.2) and no error. The message names the instance and both domains. Severity: error.",
+    },
+
+    CodeInfo {
+        code: UPF0049,
+        summary: "-available_supplies or -boundary_supplies without the base command",
+        explanation: "6.20: it is an error to give `-available_supplies` in an update when the base command has none, and `-boundary_supplies` when no command gave `-available_supplies`. The message names the option and the domain. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0050,
+        summary: "find_objects scope not valid",
+        explanation: "6.31: the scope of `find_objects` is `.` or an instance below the current scope. A name that starts with `/` or `..` is an error. A name that is no scope of the design is reported with the codes of the scopes. The message names the scope. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0051,
+        summary: "search pattern not valid",
+        explanation: "6.31.2: the pattern of `find_objects` has an unclosed `[` or `{`, an empty part, more than 64 parts, a regular expression that does not compile (the reader accepts the syntax of the `regex` crate, which has no back references and differs from Tcl in places such as `\\B`), a `{` nested too deep or a `/` with `-regexp`. The message gives the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0052,
+        summary: "find_objects option has no effect",
+        explanation: "6.31: `-non_leaf` and `-leaf_only` apply to the object types model, inst, port and supply_port only. With net or process they are read and have no effect. The message names the option and the type. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0053,
+        summary: "pins of leaf cells are not searched",
+        explanation: "`find_objects -leaf_only` asks for the logic ports of leaf cells, with `-object_type port` or with no `-object_type` (6.31: the default types include logic ports). The design view gives no pin lists of cells, so the search finds none; the supply ports of leaf cells come from the library and are found with `-object_type supply_port`. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0054,
+        summary: "logic port made with another direction",
+        explanation: "6.19: a logic port is equivalent to a module port of the same name and direction. A second `create_logic_port` for a name, or a module port of the design of that name, has another direction. The message names the port and both directions. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0055,
+        summary: "port connected to two logic nets",
+        explanation: "6.13 e: the same port name is in the port lists of `connect_logic_net` commands with different net names. The message names the port and both nets. Severity: error.",
     },
 ];
 
@@ -331,6 +417,6 @@ mod tests {
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");
         }
-        assert_eq!(CODES.len(), 43);
+        assert_eq!(CODES.len(), 55);
     }
 }

@@ -90,7 +90,7 @@ fn a_caught_error_fails_the_read() {
         d[1].message
     );
     // A command that is not read yet.
-    let r = run("catch { create_power_domain PD }\n");
+    let r = run("catch { set_isolation iso }\n");
     assert_eq!(codes(r.errs()), ["UPF0009", "UPF0004"]);
     // An unknown command and a refused host service, caught: the dispatch keeps them.
     let r = run("catch { nosuch 1 }\ncatch { exec ls }\n");

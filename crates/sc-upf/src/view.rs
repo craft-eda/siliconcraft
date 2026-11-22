@@ -2,9 +2,12 @@
 //!
 //! The trait is the one of the plan. It has no database type: the caller (`sc-power-intent`)
 //! implements it on the design, builds its tables once and owns them (`Arc`), because the
-//! interpreter context is `'static`. Names are sorted, so a lookup bisects.
+//! interpreter context is `'static`. Names are sorted, so a lookup bisects. Scope ids are dense
+//! from 0 to [`DesignView::scope_count`], so a table per scope is a vector.
 
 use sc_core::hier_name::HierPath;
+
+use crate::model::Direction;
 
 /// A name of an object of the design.
 pub type Name = Box<str>;
@@ -40,15 +43,24 @@ pub struct SupplyPin {
 pub trait DesignView: Send + Sync {
     /// The module at the top of the design.
     fn top_module(&self) -> &str;
+    /// The number of scopes; their ids are `0..scope_count()`, the top scope included.
+    fn scope_count(&self) -> usize;
+    /// The name of the instance of scope `s` in its parent; empty for the top scope.
+    fn scope_name(&self, s: ScopeId) -> &str;
     /// The scope at `path`, from the top of the design; the root path is the top scope. `None`
     /// if there is no such scope (a leaf cell instance is no scope).
     fn scope(&self, path: &HierPath) -> Option<ScopeId>;
     /// The module of the instance of scope `s`.
     fn module_of(&self, s: ScopeId) -> &str;
-    /// The child scopes of `s`.
+    /// The child scopes of `s`, sorted by [`DesignView::scope_name`].
     fn children(&self, s: ScopeId) -> &[ScopeId];
     /// The objects of `kind` in `s`, by name.
     fn objects(&self, s: ScopeId, kind: ObjectKind) -> &[Name];
+    /// The module (or library cell) of each instance of `objects(s, Instance)`, in that order.
+    fn instance_modules(&self, s: ScopeId) -> &[Name];
+    /// The direction of each port of `objects(s, Port)`, in that order; `None` if the design
+    /// does not give it.
+    fn port_directions(&self, s: ScopeId) -> &[Option<Direction>];
     /// The supply pins of the library cell `cell`.
     fn supply_pins(&self, cell: &Name) -> &[SupplyPin];
     /// The attributes of the object `obj` of `s`, by name.
@@ -80,6 +92,18 @@ impl DesignView for EmptyView {
     }
     fn module_of(&self, _: ScopeId) -> &str {
         &self.top
+    }
+    fn scope_count(&self) -> usize {
+        1
+    }
+    fn scope_name(&self, _: ScopeId) -> &'static str {
+        ""
+    }
+    fn instance_modules(&self, _: ScopeId) -> &[Name] {
+        &[]
+    }
+    fn port_directions(&self, _: ScopeId) -> &[Option<Direction>] {
+        &[]
     }
     fn children(&self, _: ScopeId) -> &[ScopeId] {
         &[]

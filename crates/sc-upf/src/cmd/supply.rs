@@ -61,14 +61,27 @@ pub(crate) struct SupplyIndex {
     pub(super) primary_set: std::collections::BTreeSet<HierPath>,
 }
 
+/// Whether the supply set (or handle) `r` has a power or a ground function.
+pub(super) fn has_power_or_ground(h: &Host, r: &Ref) -> bool {
+    h.supply
+        .functions
+        .get(r)
+        .is_some_and(|m| m.contains_key(&Function::Power) || m.contains_key(&Function::Ground))
+}
+
 // ---- names and values ----------------------------------------------------------------------
 
-fn bad_value(h: &mut Host, msg: &str) -> Exception {
+pub(super) fn bad_value(h: &mut Host, msg: &str) -> Exception {
     h.raise(UPF0033, msg)
 }
 
 /// The words of a Tcl list value, or [`UPF0033`].
-fn words(h: &mut Host, cmd: &str, what: &str, v: &Value) -> Result<Vec<String>, Exception> {
+pub(super) fn words(
+    h: &mut Host,
+    cmd: &str,
+    what: &str,
+    v: &Value,
+) -> Result<Vec<String>, Exception> {
     match v.as_list() {
         Ok(l) => Ok(l.iter().map(|w| w.as_str().to_owned()).collect()),
         Err(e) => {
@@ -114,7 +127,7 @@ fn unescaped(text: &str, ch: char) -> Vec<usize> {
 }
 
 /// A simple name: no hierarchy and no handle.
-fn simple_name(h: &mut Host, cmd: &str, text: &str) -> Result<String, Exception> {
+pub(super) fn simple_name(h: &mut Host, cmd: &str, text: &str) -> Result<String, Exception> {
     if text.is_empty() || !unescaped(text, '/').is_empty() || !unescaped(text, '.').is_empty() {
         let msg = format!("`{cmd}`: `{text}` is not a simple name (no `/`, no `.`)");
         return Err(h.raise(UPF0027, &msg));
@@ -181,7 +194,7 @@ fn paths(h: &mut Host, cmd: &str, what: &str, v: &Value) -> Result<Vec<HierPath>
     list.iter().map(|w| path_of(h, w)).collect()
 }
 
-fn refs(h: &mut Host, cmd: &str, what: &str, v: &Value) -> Result<Vec<Ref>, Exception> {
+pub(super) fn refs(h: &mut Host, cmd: &str, what: &str, v: &Value) -> Result<Vec<Ref>, Exception> {
     let list = words(h, cmd, what, v)?;
     list.iter().map(|w| parse_ref(h, w)).collect()
 }
@@ -239,7 +252,7 @@ pub(super) fn require(h: &mut Host, cmd: &str, r: &Ref) -> Result<(), Exception>
 }
 
 /// A supply set the file made, or a handle (checked later).
-fn require_set(h: &mut Host, cmd: &str, r: &Ref) -> Result<(), Exception> {
+pub(super) fn require_set(h: &mut Host, cmd: &str, r: &Ref) -> Result<(), Exception> {
     if r.handle.is_empty() {
         return match h.supply.objects.get(&r.path) {
             Some(o) if o.kind == Kind::Set => Ok(()),
@@ -264,7 +277,11 @@ fn new_path(
 ) -> Result<(String, HierPath, Option<Ref>), Exception> {
     let name = simple_name(h, cmd, name)?;
     let domain = match domain {
-        Some(d) => Some(plain_ref(h, cmd, "the domain", d.as_str())?),
+        Some(d) => {
+            let r = plain_ref(h, cmd, "the domain", d.as_str())?;
+            super::domain::require_domain(h, cmd, &r.path)?;
+            Some(r)
+        }
         None => None,
     };
     let Ok(leaf) = seg(&name) else {
@@ -322,6 +339,10 @@ pub(super) fn create_supply_port(interp: &mut I, argv: &[Value]) -> MoltResult {
         );
         return Err(h.raise(UPF0028, &msg));
     }
+    h.made
+        .scope_mut(&path.split_leaf().map_or_else(HierPath::root, |(p, _)| p))
+        .supply_ports
+        .insert(name.clone(), direction.unwrap_or(Direction::DEFAULT));
     h.supply.objects.insert(
         path,
         Obj {
@@ -627,6 +648,7 @@ pub(super) fn associate_supply_set(interp: &mut I, argv: &[Value]) -> MoltResult
         return Err(h.raise(UPF0035, &msg));
     }
     if let Some(hd) = &handle {
+        super::domain::check_handle(h, cmd, hd)?;
         let last = hd.handle.last().map_or("", String::as_str);
         let last = last.split('[').next().unwrap_or(last);
         // `domain.strategy.name` and `switch.switch_supply`; `domain.name` is a set of the domain.
@@ -643,6 +665,9 @@ pub(super) fn associate_supply_set(interp: &mut I, argv: &[Value]) -> MoltResult
             );
             return Err(h.raise(UPF0039, &msg));
         }
+    }
+    if let Some(hd) = &handle {
+        super::domain::mark_primary(h, cmd, hd, &sets)?;
     }
     h.record(CommandKind::AssociateSupplySet(Association {
         sets,
@@ -740,7 +765,11 @@ pub(super) fn connect_supply_net(interp: &mut I, argv: &[Value]) -> MoltResult {
         None => None,
     };
     let domain = match args.value("-domain") {
-        Some(d) => Some(plain_ref(h, cmd, "the domain", d.as_str())?),
+        Some(d) => {
+            let r = plain_ref(h, cmd, "the domain", d.as_str())?;
+            super::domain::require_domain(h, cmd, &r.path)?;
+            Some(r)
+        }
         None => None,
     };
     let vct = args.value("-vct").map(|v| v.as_str().to_owned());

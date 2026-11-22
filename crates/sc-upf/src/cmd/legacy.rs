@@ -76,6 +76,7 @@ pub(super) fn set_domain_supply_net(interp: &mut I, argv: &[Value]) -> MoltResul
         );
         return Err(h.raise(UPF0033, &msg));
     }
+    super::domain::require_domain(h, cmd, &domain.path)?;
     let power = supply::parse_ref(h, power.as_str())?;
     let ground = supply::parse_ref(h, ground.as_str())?;
     // The name is made of the whole domain path and a `#`, which UPF cannot write in a simple

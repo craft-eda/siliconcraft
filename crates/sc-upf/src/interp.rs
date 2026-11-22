@@ -14,10 +14,12 @@ use sc_tclcore::{
 };
 
 use crate::cmd::COMMANDS;
+use crate::cmd::domain::DomainIndex;
 use crate::cmd::supply::SupplyIndex;
 use crate::codes::{
     UPF0001, UPF0004, UPF0005, UPF0006, UPF0007, UPF0008, UPF0015, UPF0025, UPF0026,
 };
+use crate::find::{Index, Made, Overlay, Patterns, Search};
 use crate::load::{FileError, Files};
 use crate::model::{CommandKind, Model, Recorded};
 use crate::scope::Scope;
@@ -69,6 +71,16 @@ pub(crate) struct Host {
     pub scoped: BTreeSet<HierPath>,
     /// What the supply commands made so far.
     pub supply: SupplyIndex,
+    /// What the domain commands made so far.
+    pub domains: DomainIndex,
+    /// The ports and nets the file made, seen by later lookups (8.3.2 a).
+    pub made: Made,
+    /// The index of the design, built on the first `find_objects`.
+    pub index: Option<Index>,
+    /// The patterns `find_objects` compiled.
+    pub patterns: Patterns,
+    /// The threads of the index build; 0 is the global pool.
+    pub threads: usize,
     pub load_depth: usize,
     /// The text of the top-level command the hidden command `sc_upf_run` runs, and what came
     /// of it (see `run_one`).
@@ -77,7 +89,7 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    fn new(fs: Box<dyn Files>, view: Arc<dyn DesignView>) -> Host {
+    fn new(fs: Box<dyn Files>, view: Arc<dyn DesignView>, threads: usize) -> Host {
         let scope = Scope::root(view.top_module());
         Host {
             fs,
@@ -91,6 +103,11 @@ impl Host {
             fail: None,
             scoped: BTreeSet::new(),
             supply: SupplyIndex::default(),
+            domains: DomainIndex::default(),
+            made: Made::default(),
+            index: None,
+            patterns: Patterns::default(),
+            threads,
             load_depth: 0,
             pending: None,
             outcome: None,
@@ -178,6 +195,46 @@ impl Host {
             ]),
             Value::from(text),
         )
+    }
+
+    /// The lookup of the objects the file made, then the design.
+    pub fn overlay(&self) -> Overlay<'_> {
+        Overlay {
+            view: self.view.as_ref(),
+            made: &self.made,
+        }
+    }
+
+    /// The search over the index of the design, which is built now if it is not yet.
+    pub fn search(&mut self) -> Search<'_> {
+        let view = self.view.as_ref();
+        let threads = self.threads;
+        let index = self
+            .index
+            .get_or_insert_with(|| Index::build(view, threads));
+        Search {
+            overlay: Overlay {
+                view,
+                made: &self.made,
+            },
+            index,
+            examined: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Keeps a diagnostic of the read at the place `at`, after the commands ran; an error of it
+    /// fails the read.
+    pub fn report_at(&mut self, at: Where, code: Code, message: &str) {
+        let diag = self.diag_at(at, code, message);
+        let error = diag.severity() == sc_api::diag::Severity::Error;
+        let kept = self.keep(Entry {
+            diag,
+            caught: None,
+            dispatch: None,
+        });
+        if error {
+            self.raised.push(kept.unwrap_or(usize::MAX));
+        }
     }
 
     /// Records a command that checked out.
@@ -417,8 +474,9 @@ pub(crate) fn execute(
     fs: Box<dyn Files>,
     view: Arc<dyn DesignView>,
     limits: Limits,
+    threads: usize,
 ) -> ReadResult<Model> {
-    execute_with(COMMANDS, files, fs, view, limits)
+    execute_with(COMMANDS, files, fs, view, limits, threads)
 }
 
 /// [`execute`] with the table of commands given (a test adds a command to it).
@@ -428,8 +486,14 @@ fn execute_with(
     fs: Box<dyn Files>,
     view: Arc<dyn DesignView>,
     limits: Limits,
+    threads: usize,
 ) -> ReadResult<Model> {
-    let mut sb = Sandbox::with_observer(Host::new(fs, view), commands, limits, Some(observe));
+    let mut sb = Sandbox::with_observer(
+        Host::new(fs, view, threads),
+        commands,
+        limits,
+        Some(observe),
+    );
     let mut failure: Option<TclError> = None;
     for path in files {
         let name = path.to_string_lossy().into_owned();
@@ -451,7 +515,11 @@ fn execute_with(
             break;
         }
     }
-    finish(sb.into_host(), failure)
+    let mut host = sb.into_host();
+    if failure.is_none() {
+        crate::cmd::domain::check_domains(&mut host);
+    }
+    finish(host, failure)
 }
 
 /// The result of a read: the model if nothing failed, else every diagnostic, in the order they
@@ -537,8 +605,11 @@ pub(crate) fn run_on_thread(
     fs: Box<dyn Files>,
     view: Arc<dyn DesignView>,
     limits: Limits,
+    threads: usize,
 ) -> ReadResult<Model> {
-    match run_on_stack(limits.stack_bytes, move || execute(files, fs, view, limits)) {
+    match run_on_stack(limits.stack_bytes, move || {
+        execute(files, fs, view, limits, threads)
+    }) {
         Ok(r) => r,
         Err(e) => Err(vec![Diagnostic::new(
             UPF0026,
@@ -586,6 +657,7 @@ mod tests {
             Box::new(One(Arc::from(text))),
             Arc::new(crate::view::EmptyView::new("top")),
             Limits::default(),
+            1,
         );
         match r {
             Ok(_) => Vec::new(),

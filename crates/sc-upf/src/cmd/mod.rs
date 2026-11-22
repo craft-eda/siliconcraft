@@ -4,6 +4,8 @@
 //! A command checks all its arguments, then records ([`crate::interp::Host::record`]) as its
 //! last step, so an error leaves nothing of the command behind.
 
+pub(crate) mod domain;
+mod find;
 mod legacy;
 mod scope;
 pub(crate) mod supply;
@@ -11,7 +13,7 @@ mod utility;
 
 use sc_tclcore::{HostCommand, MoltResult, Value};
 
-use crate::codes::{UPF0009, UPF0010, UPF0011, UPF0012};
+use crate::codes::{UPF0009, UPF0010, UPF0011, UPF0012, UPF0045};
 use crate::interp::{Host, I, host};
 
 /// An option of a command.
@@ -137,6 +139,17 @@ pub(crate) fn parse(
         let word = argv[i].as_str();
         i += 1;
         if word.len() > 1 && word.starts_with('-') && !is_number(word) {
+            if matches!(word, "-model" | "-models" | "-lib")
+                && !spec.opts.iter().any(|o| o.name == word)
+            {
+                return Err(h.raise(
+                    UPF0045,
+                    &format!(
+                        "`{}`: `{word}` adds the instances of a model to the elements (5.9.1), which the reader does not support; name the instances with `-elements`",
+                        spec.name
+                    ),
+                ));
+            }
             let Some(o) = spec.opts.iter().find(|o| o.name == word) else {
                 return Err(h.raise(
                     UPF0011,
@@ -242,14 +255,14 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "associate_supply_set" => supply::associate_supply_set,
     "begin_power_model" => not_implemented,
     "bind_checker" => not_implemented,
-    "connect_logic_net" => not_implemented,
+    "connect_logic_net" => domain::connect_logic_net,
     "connect_supply_net" => supply::connect_supply_net,
     "connect_supply_set" => supply::connect_supply_set,
-    "create_composite_domain" => not_implemented,
+    "create_composite_domain" => domain::create_composite_domain,
     "create_hdl2upf_vct" => not_implemented,
-    "create_logic_net" => not_implemented,
-    "create_logic_port" => not_implemented,
-    "create_power_domain" => not_implemented,
+    "create_logic_net" => domain::create_logic_net,
+    "create_logic_port" => domain::create_logic_port,
+    "create_power_domain" => domain::create_power_domain,
     "create_power_state_group" => not_implemented,
     "create_power_switch" => not_implemented,
     "create_pst" => not_implemented,
@@ -260,7 +273,7 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "define_power_model" => not_implemented,
     "describe_state_transition" => not_implemented,
     "end_power_model" => not_implemented,
-    "find_objects" => not_implemented,
+    "find_objects" => find::find_objects,
     "load_simstate_behavior" => not_implemented,
     "load_upf_protected" => not_implemented,
     "map_power_switch" => not_implemented,

@@ -14,6 +14,7 @@
 mod cmd;
 pub mod codes;
 mod constructs;
+mod find;
 mod interp;
 mod load;
 pub mod model;

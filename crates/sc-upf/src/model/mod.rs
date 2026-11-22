@@ -8,8 +8,12 @@ use std::path::PathBuf;
 
 use sc_core::hier_name::HierPath;
 
+mod domain;
 mod supply;
 
+pub use domain::{
+    Domain, DomainCmd, DomainSupply, FuncType, LogicConnection, LogicPort, PortRef, domains,
+};
 pub use supply::{
     Association, Connection, Correlation, Direction, Equivalence, Function, Members, NetState,
     Real, Ref, Resolve, SetConnection, StateValue, SupplyNet, SupplyPort, SupplySet, SupplyState,
@@ -90,4 +94,15 @@ pub enum CommandKind {
     SetVariation(Variation),
     /// `add_supply_state` (6.8); also what `add_port_state` is rewritten to.
     AddSupplyState(SupplyStates),
+    /// `create_power_domain` (6.20) or `create_composite_domain` (6.16).
+    CreateDomain(DomainCmd),
+    /// `create_logic_port` (6.19).
+    CreateLogicPort(LogicPort),
+    /// `create_logic_net` (6.18): the name in the current scope.
+    CreateLogicNet {
+        /// The net name.
+        name: String,
+    },
+    /// `connect_logic_net` (6.13).
+    ConnectLogicNet(LogicConnection),
 }

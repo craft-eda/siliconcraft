@@ -12,6 +12,8 @@
 )]
 
 mod core;
+mod domain;
+mod find;
 mod inventory;
 mod split;
 mod supply;
@@ -23,14 +25,31 @@ use std::sync::{Arc, Mutex};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_core::hier_name::{Form, HierPath};
 use sc_format::ReadResult;
+use sc_upf::model::Direction;
 use sc_upf::{
     DesignView, FileError, Files, Model, Name, ObjectKind, ReadOpts, ScopeId, SupplyPin, read,
 };
 
+/// One scope of the test design.
+pub struct Sc {
+    path: HierPath,
+    name: String,
+    module: String,
+    instances: Vec<Name>,
+    modules: Vec<Name>,
+    ports: Vec<Name>,
+    dirs: Vec<Option<Direction>>,
+    nets: Vec<Name>,
+    processes: Vec<Name>,
+    children: Vec<ScopeId>,
+    attrs: BTreeMap<Name, Vec<(String, String)>>,
+}
+
 /// A design of scopes and leaf cell instances, written out.
 pub struct View {
     top: String,
-    scopes: Vec<(HierPath, String, Vec<Name>)>,
+    scopes: Vec<Sc>,
+    pins: BTreeMap<Name, Vec<SupplyPin>>,
 }
 
 impl View {
@@ -38,40 +57,135 @@ impl View {
     /// `(scope path, name)` of leaf cell instances. The top scope is `top`.
     #[must_use]
     pub fn new(top: &str, scopes: &[(&str, &str)], leaves: &[(&str, &str)]) -> View {
-        let mut all: Vec<(HierPath, String, Vec<Name>)> =
-            vec![(HierPath::root(), top.to_owned(), Vec::new())];
+        let mk = |path: HierPath, module: &str| Sc {
+            name: path
+                .split_leaf()
+                .map_or(String::new(), |(_, l)| l.to_owned()),
+            path,
+            module: module.to_owned(),
+            instances: Vec::new(),
+            modules: Vec::new(),
+            ports: Vec::new(),
+            dirs: Vec::new(),
+            nets: Vec::new(),
+            processes: Vec::new(),
+            children: Vec::new(),
+            attrs: BTreeMap::new(),
+        };
+        let mut all: Vec<Sc> = vec![mk(HierPath::root(), top)];
         for (p, m) in scopes {
-            all.push((
-                HierPath::parse(Form::Flat, p).unwrap(),
-                (*m).to_owned(),
-                Vec::new(),
-            ));
+            all.push(mk(HierPath::parse(Form::Flat, p).unwrap(), m));
         }
-        let mut instances: Vec<(HierPath, Name)> = Vec::new();
-        for (p, _, _) in &all {
-            if let Some((parent, leaf)) = p.split_leaf() {
-                instances.push((parent, leaf.into()));
-            }
-        }
-        for (p, n) in leaves {
-            instances.push((HierPath::parse(Form::Flat, p).unwrap(), (*n).into()));
-        }
-        for (path, name) in instances {
-            let e = all.iter_mut().find(|(p, _, _)| *p == path).unwrap();
-            e.2.push(name);
-        }
-        for e in &mut all {
-            e.2.sort();
-        }
-        View {
+        let mut view = View {
             top: top.to_owned(),
             scopes: all,
+            pins: BTreeMap::new(),
+        };
+        for i in 1..view.scopes.len() {
+            let (parent, leaf) = view.scopes[i].path.split_leaf().unwrap();
+            let leaf = leaf.to_owned();
+            let module = view.scopes[i].module.clone();
+            let pi = view.scopes.iter().position(|s| s.path == parent).unwrap();
+            view.scopes[pi].instances.push(leaf.as_str().into());
+            view.scopes[pi].modules.push(module.as_str().into());
+            view.scopes[pi]
+                .children
+                .push(ScopeId(u32::try_from(i).unwrap()));
         }
+        for (p, n) in leaves {
+            view = view.leaf(p, n, "CELL");
+        }
+        view.sorted()
     }
-    #[must_use]
 
+    #[must_use]
     pub fn flat() -> View {
         View::new("top", &[], &[])
+    }
+
+    fn at(&mut self, scope: &str) -> &mut Sc {
+        let path = HierPath::parse(Form::Flat, scope).unwrap();
+        self.scopes.iter_mut().find(|s| s.path == path).unwrap()
+    }
+
+    fn sorted(mut self) -> View {
+        let names: Vec<String> = self.scopes.iter().map(|s| s.name.clone()).collect();
+        for s in &mut self.scopes {
+            let mut z: Vec<(Name, Name)> = s.instances.drain(..).zip(s.modules.drain(..)).collect();
+            z.sort();
+            for (n, m) in z {
+                s.instances.push(n);
+                s.modules.push(m);
+            }
+            let mut p: Vec<(Name, Option<Direction>)> =
+                s.ports.drain(..).zip(s.dirs.drain(..)).collect();
+            p.sort();
+            for (n, d) in p {
+                s.ports.push(n);
+                s.dirs.push(d);
+            }
+            s.nets.sort();
+            s.processes.sort();
+            s.children
+                .sort_by(|a, b| names[a.0 as usize].cmp(&names[b.0 as usize]));
+        }
+        self
+    }
+
+    /// A leaf cell instance `name` of library cell `cell` in `scope`.
+    #[must_use]
+    pub fn leaf(mut self, scope: &str, name: &str, cell: &str) -> View {
+        let s = self.at(scope);
+        s.instances.push(name.into());
+        s.modules.push(cell.into());
+        self.sorted()
+    }
+
+    #[must_use]
+    pub fn port(mut self, scope: &str, name: &str, d: Option<Direction>) -> View {
+        let s = self.at(scope);
+        s.ports.push(name.into());
+        s.dirs.push(d);
+        self.sorted()
+    }
+
+    #[must_use]
+    pub fn net(mut self, scope: &str, name: &str) -> View {
+        self.at(scope).nets.push(name.into());
+        self.sorted()
+    }
+
+    #[must_use]
+    pub fn process(mut self, scope: &str, name: &str) -> View {
+        self.at(scope).processes.push(name.into());
+        self.sorted()
+    }
+
+    /// An attribute of the instance `name` of `scope`.
+    #[must_use]
+    pub fn attr(mut self, scope: &str, name: &str, k: &str, v: &str) -> View {
+        self.at(scope)
+            .attrs
+            .entry(name.into())
+            .or_default()
+            .push((k.to_owned(), v.to_owned()));
+        self
+    }
+
+
+    /// The supply pins of the library cell `cell`.
+    #[must_use]
+    pub fn pins(mut self, cell: &str, pins: &[&str]) -> View {
+        self.pins.insert(
+            cell.into(),
+            pins.iter()
+                .map(|p| SupplyPin {
+                    name: (*p).into(),
+                    pg_type: "primary_power".into(),
+                })
+                .collect(),
+        );
+        self
     }
 }
 
@@ -79,30 +193,47 @@ impl DesignView for View {
     fn top_module(&self) -> &str {
         &self.top
     }
+    fn scope_count(&self) -> usize {
+        self.scopes.len()
+    }
+    fn scope_name(&self, s: ScopeId) -> &str {
+        &self.scopes[s.0 as usize].name
+    }
     fn scope(&self, path: &HierPath) -> Option<ScopeId> {
         self.scopes
             .iter()
-            .position(|(p, _, _)| p == path)
+            .position(|s| s.path == *path)
             .map(|i| ScopeId(u32::try_from(i).unwrap()))
     }
     fn module_of(&self, s: ScopeId) -> &str {
-        &self.scopes[s.0 as usize].1
+        &self.scopes[s.0 as usize].module
     }
-    fn children(&self, _: ScopeId) -> &[ScopeId] {
-        &[]
+    fn children(&self, s: ScopeId) -> &[ScopeId] {
+        &self.scopes[s.0 as usize].children
     }
     fn objects(&self, s: ScopeId, kind: ObjectKind) -> &[Name] {
-        if kind == ObjectKind::Instance {
-            &self.scopes[s.0 as usize].2
-        } else {
-            &[]
+        let s = &self.scopes[s.0 as usize];
+        match kind {
+            ObjectKind::Instance => &s.instances,
+            ObjectKind::Port => &s.ports,
+            ObjectKind::Net => &s.nets,
+            ObjectKind::Process => &s.processes,
         }
     }
-    fn supply_pins(&self, _: &Name) -> &[SupplyPin] {
-        &[]
+    fn instance_modules(&self, s: ScopeId) -> &[Name] {
+        &self.scopes[s.0 as usize].modules
     }
-    fn attributes(&self, _: ScopeId, _: &Name) -> &[(String, String)] {
-        &[]
+    fn port_directions(&self, s: ScopeId) -> &[Option<Direction>] {
+        &self.scopes[s.0 as usize].dirs
+    }
+    fn supply_pins(&self, cell: &Name) -> &[SupplyPin] {
+        self.pins.get(cell).map_or(&[], Vec::as_slice)
+    }
+    fn attributes(&self, s: ScopeId, obj: &Name) -> &[(String, String)] {
+        self.scopes[s.0 as usize]
+            .attrs
+            .get(obj)
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -125,6 +256,25 @@ fn normalize(path: &str) -> String {
         }
     }
     format!("/{}", out.join("/"))
+}
+
+impl Fs {
+    /// A resolver over `files` and the list of what it opened.
+    #[must_use]
+    pub fn new(files: &[(&str, &str)]) -> (Fs, Arc<Mutex<Vec<String>>>) {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let map = files
+            .iter()
+            .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+            .collect();
+        (
+            Fs {
+                files: map,
+                opened: opened.clone(),
+            },
+            opened,
+        )
+    }
 }
 
 impl Files for Fs {
@@ -151,9 +301,9 @@ pub struct Run {
     pub result: ReadResult<Model>,
     pub opened: Vec<String>,
 }
-#[must_use]
 
 /// Reads `/upf/main.upf` with the text `main` and the other `files` (paths under `/upf/`).
+#[must_use]
 pub fn run_in(main: &str, files: &[(&str, &str)], view: View) -> Run {
     run_many(&["/upf/main.upf"], main, files, view)
 }
@@ -173,7 +323,6 @@ pub fn run_many(order: &[&str], main: &str, files: &[(&str, &str)], view: View) 
     let result = read(&paths, Box::new(fs), Arc::new(view), &ReadOpts::default());
     let opened = opened.lock().unwrap().clone();
     Run { result, opened }
-#[must_use]
 }
 
 /// Reads `text` as the only file, on a design with only a top module.
@@ -182,8 +331,8 @@ pub fn run(text: &str) -> Run {
     run_in(text, &[], View::flat())
 }
 
+#[must_use]
 pub fn codes(d: &[Diagnostic]) -> Vec<&str> {
-    #[must_use]
     d.iter().map(|d| d.code().as_str()).collect()
 }
 
@@ -194,7 +343,6 @@ impl Run {
             Ok((_, d)) => panic!("the read succeeded, an error is expected: {d:#?}"),
             Err(d) => {
                 assert!(d.iter().any(|d| d.severity() == Severity::Error), "{d:#?}");
-    #[must_use]
                 d
             }
         }

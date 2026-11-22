@@ -13,3 +13,14 @@ sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-format = { path = "../sc-format" }
 sc-tclcore = { path = "../sc-tclcore" }
+rayon = "1.12.0"
+# The expressions of `find_objects -regexp` and of glob patterns.
+regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
+
+[dev-dependencies]
+sc-alloc-probe = { path = "../sc-alloc-probe" }
+
+# Own process: the allocation counter is a global allocator (see `tests/measure.rs`).
+[[test]]
+name = "measure"
+path = "tests/measure.rs"

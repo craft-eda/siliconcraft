@@ -48,6 +48,9 @@ pub trait Files: Send {
 pub struct ReadOpts {
     /// The limits of the interpreter and the stack of its thread.
     pub limits: Limits,
+    /// The threads of the build of the search index; 0 uses the global pool of `rayon`. The
+    /// result is the same at any count.
+    pub threads: usize,
 }
 
 /// Reads the UPF `files` in order, in one interpreter, each starting at the design top
@@ -62,7 +65,7 @@ pub fn read(
     view: Arc<dyn DesignView>,
     opts: &ReadOpts,
 ) -> ReadResult<crate::model::Model> {
-    run_on_thread(files, fs, view, opts.limits)
+    run_on_thread(files, fs, view, opts.limits, opts.threads)
 }
 
 /// The usage of `load_upf`.

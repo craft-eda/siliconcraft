@@ -35,8 +35,11 @@ fn design() -> View {
     )
 }
 
+/// The domains the supply tests name with `-domain`, made on the first line.
+const DOMAINS: &str = "create_power_domain PD -elements {} -supply {mine} -supply {retention_supply}; create_power_domain PD1 -elements {}; create_power_domain PD2 -elements {}; create_power_domain A -elements {}; create_power_domain B -elements {}; set_scope u1; create_power_domain PD -elements {}; create_power_domain PD2 -elements {}; set_scope /; set_scope u2; create_power_domain PD -elements {}; set_scope /; ";
+
 fn read(text: &str) -> crate::Run {
-    run_in(text, &[], design())
+    run_in(&format!("{DOMAINS}{text}"), &[], design())
 }
 
 /// The kinds of the commands that are not scope changes.
@@ -45,7 +48,12 @@ fn kinds(run: &crate::Run) -> Vec<CommandKind> {
     m.commands
         .iter()
         .map(|c| c.kind.clone())
-        .filter(|k| !matches!(k, CommandKind::SetScope { .. }))
+        .filter(|k| {
+            !matches!(
+                k,
+                CommandKind::SetScope { .. } | CommandKind::CreateDomain(_)
+            )
+        })
         .collect()
 }
 
