@@ -6,6 +6,7 @@
 
 mod legacy;
 mod scope;
+pub(crate) mod supply;
 mod utility;
 
 use sc_tclcore::{HostCommand, MoltResult, Value};
@@ -17,16 +18,57 @@ use crate::interp::{Host, I, host};
 pub(crate) struct Opt {
     pub name: &'static str,
     pub value: bool,
+    /// May be given more than once (`{-state ...}*` in a syntax box).
+    pub repeat: bool,
+    /// The value is optional and a boolean (`[-transitive [<TRUE | FALSE>]]`).
+    pub optional_bool: bool,
 }
 
 impl Opt {
     /// An option with a value.
     pub const fn value(name: &'static str) -> Opt {
-        Opt { name, value: true }
+        Opt {
+            name,
+            value: true,
+            repeat: false,
+            optional_bool: false,
+        }
     }
     /// An option without a value.
     pub const fn flag(name: &'static str) -> Opt {
-        Opt { name, value: false }
+        Opt {
+            name,
+            value: false,
+            repeat: false,
+            optional_bool: false,
+        }
+    }
+    /// An option with a value that may be given more than once.
+    pub const fn repeated(name: &'static str) -> Opt {
+        Opt {
+            name,
+            value: true,
+            repeat: true,
+            optional_bool: false,
+        }
+    }
+    /// An option with an optional value, `TRUE` or `FALSE`.
+    pub const fn optional_bool(name: &'static str) -> Opt {
+        Opt {
+            name,
+            value: false,
+            repeat: false,
+            optional_bool: true,
+        }
+    }
+}
+
+/// The boolean of a Tcl word, if it is one.
+fn boolean(word: &str) -> Option<bool> {
+    match word.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
     }
 }
 
@@ -58,6 +100,25 @@ impl Args {
             .find(|(n, _)| *n == name)
             .and_then(|(_, v)| v.as_ref())
     }
+
+    /// The values of the option `name`, one per time it was given, in order.
+    pub fn values(&self, name: &str) -> Vec<&Value> {
+        self.opts
+            .iter()
+            .filter(|(n, _)| *n == name)
+            .filter_map(|(_, v)| v.as_ref())
+            .collect()
+    }
+
+    /// An option with an optional boolean: `None` if not given, `Some(true)` for the option
+    /// without a value.
+    pub fn optional_bool(&self, name: &str) -> Option<bool> {
+        let (_, v) = self.opts.iter().find(|(n, _)| *n == name)?;
+        Some(
+            v.as_ref()
+                .is_none_or(|v| boolean(v.as_str()).unwrap_or(true)),
+        )
+    }
 }
 
 /// Sorts `argv` by `spec`: a word that starts with `-` is an option of the command (an option
@@ -85,7 +146,7 @@ pub(crate) fn parse(
                     ),
                 ));
             };
-            if opts.iter().any(|(n, _)| *n == o.name) {
+            if !o.repeat && opts.iter().any(|(n, _)| *n == o.name) {
                 return Err(h.raise(
                     UPF0012,
                     &format!("`{}` has the option `{word}` twice", spec.name),
@@ -103,6 +164,14 @@ pub(crate) fn parse(
                 };
                 i += 1;
                 opts.push((o.name, Some(v.clone())));
+            } else if o.optional_bool {
+                match argv.get(i).filter(|v| boolean(v.as_str()).is_some()) {
+                    Some(v) => {
+                        i += 1;
+                        opts.push((o.name, Some(v.clone())));
+                    }
+                    None => opts.push((o.name, None)),
+                }
             } else {
                 opts.push((o.name, None));
             }
@@ -164,18 +233,18 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "map_isolation_cell" => legacy::earlier_version,
     "map_level_shifter_cell" => legacy::earlier_version,
     "add_parameter" => not_implemented,
-    "add_port_state" => not_implemented,
+    "add_port_state" => legacy::add_port_state,
     "add_power_state" => not_implemented,
     "add_pst_state" => not_implemented,
     "add_state_transition" => not_implemented,
-    "add_supply_state" => not_implemented,
+    "add_supply_state" => supply::add_supply_state,
     "apply_power_model" => not_implemented,
-    "associate_supply_set" => not_implemented,
+    "associate_supply_set" => supply::associate_supply_set,
     "begin_power_model" => not_implemented,
     "bind_checker" => not_implemented,
     "connect_logic_net" => not_implemented,
-    "connect_supply_net" => not_implemented,
-    "connect_supply_set" => not_implemented,
+    "connect_supply_net" => supply::connect_supply_net,
+    "connect_supply_set" => supply::connect_supply_set,
     "create_composite_domain" => not_implemented,
     "create_hdl2upf_vct" => not_implemented,
     "create_logic_net" => not_implemented,
@@ -184,9 +253,9 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "create_power_state_group" => not_implemented,
     "create_power_switch" => not_implemented,
     "create_pst" => not_implemented,
-    "create_supply_net" => not_implemented,
-    "create_supply_port" => not_implemented,
-    "create_supply_set" => not_implemented,
+    "create_supply_net" => supply::create_supply_net,
+    "create_supply_port" => supply::create_supply_port,
+    "create_supply_set" => supply::create_supply_set,
     "create_upf2hdl_vct" => not_implemented,
     "define_power_model" => not_implemented,
     "describe_state_transition" => not_implemented,
@@ -199,10 +268,10 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "map_retention_cell" => not_implemented,
     "name_format" => not_implemented,
     "save_upf" => not_implemented,
-    "set_correlated" => not_implemented,
+    "set_correlated" => supply::set_correlated,
     "set_design_attributes" => not_implemented,
-    "set_domain_supply_net" => not_implemented,
-    "set_equivalent" => not_implemented,
+    "set_domain_supply_net" => legacy::set_domain_supply_net,
+    "set_equivalent" => supply::set_equivalent,
     "set_isolation" => not_implemented,
     "set_level_shifter" => not_implemented,
     "set_partial_on_translation" => not_implemented,
@@ -211,7 +280,7 @@ pub(crate) static COMMANDS: &[HostCommand<Host>] = table! {
     "set_retention" => not_implemented,
     "set_retention_elements" => not_implemented,
     "set_simstate_behavior" => not_implemented,
-    "set_variation" => not_implemented,
+    "set_variation" => supply::set_variation,
     "sim_assertion_control" => not_implemented,
     "sim_corruption_control" => not_implemented,
     "sim_replay_control" => not_implemented,

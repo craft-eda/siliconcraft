@@ -30,32 +30,102 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-hide_globals");
     Supported("load_upf", "`{name value}` items set as variables before the file runs";
         "-parameters");
+    Supported("command", "a supply port in the current scope; the name is checked against the earlier ports, nets and sets";
+        "create_supply_port");
+    Supported("create_supply_port", "the domain is kept; it is checked when the domains are read";
+        "-domain");
+    Supported("create_supply_port", "`in`, `out` or `inout`; the default is `in` (6.25)";
+        "-direction");
+    Supported("command", "a supply net in the current scope";
+        "create_supply_net");
+    Supported("create_supply_net", "kept as written; checked when the domains are read";
+        "-domain");
+    Supported("create_supply_net", "needs `-domain` and an earlier net of another domain";
+        "-reuse");
+    Supported("create_supply_net", "`unresolved` (the default), `one_hot`, `parallel`, `parallel_one_hot` or a function name";
+        "-resolve");
+    Supported("command", "a supply set, or a refinement of one or of a handle (5.10)";
+        "create_supply_set");
+    Supported("create_supply_set", "a function of the standard and the net, port or handle that provides it; repeatable";
+        "-function");
+    Supported("create_supply_set", "refines an earlier set or a handle; the first command with it and a later one without it are errors";
+        "-update");
+    Supported("command", "kept as an association of sets, resolved with the domains";
+        "associate_supply_set");
+    Supported("associate_supply_set", "a supply set handle; a handle of a strategy or a switch takes one set";
+        "-handle");
+    Supported("command", "kept as a candidate connection of a net";
+        "connect_supply_net");
+    Supported("connect_supply_net", "kept as written, checked against the design";
+        "-elements", "-ports");
+    Supported("connect_supply_net", "the pg_types of the pins to connect; repeatable";
+        "-pg_type");
+    Supported("connect_supply_net", "the name of the conversion table, kept; the table is not checked";
+        "-vct");
+    Supported("connect_supply_net", "the library cells, kept as written";
+        "-cells");
+    Supported("connect_supply_net", "the domain, kept; checked when the domains are read";
+        "-domain");
+    Supported("command", "kept as a candidate connection of a supply set";
+        "connect_supply_set");
+    Supported("connect_supply_set", "a function and its pg_types; repeatable and additive";
+        "-connect");
+    Supported("connect_supply_set", "element lists, kept as written; absent and empty differ";
+        "-elements", "-exclude_elements");
+    Supported("connect_supply_set", "TRUE or FALSE, TRUE without a value; the default is TRUE";
+        "-transitive");
+    Supported("command", "kept as an equivalence of supply ports, nets or sets";
+        "set_equivalent");
+    Supported("set_equivalent", "functional equivalence only";
+        "-function_only");
+    Supported("set_equivalent", "TRUE or FALSE; only `-function_only` gives it a meaning (UPF0040)";
+        "-interchangeable");
+    Supported("set_equivalent", "two or more names; `-nets` and `-sets` exclude each other";
+        "-nets", "-sets");
+    Supported("command", "kept as groups of correlated supplies";
+        "set_correlated");
+    Supported("set_correlated", "a list of sublists of two or more names; `-nets` and `-sets` exclude each other";
+        "-nets", "-sets");
+    Supported("command", "kept as a variation range of supplies";
+        "set_variation");
+    Supported("set_variation", "the supplies and the low and high factors";
+        "-supply", "-range");
+    Supported("command", "named states of a supply port, net or set function";
+        "add_supply_state");
+    Supported("add_supply_state", "`off`, a voltage, or a net state and a voltage; repeatable";
+        "-state");
+    Supported("command", "legacy; read as add_supply_state with a note (UPF0038)";
+        "add_port_state");
+    Supported("add_port_state", "also `min max` and `min nom max` (D.2.3.2); repeatable";
+        "-state");
+    Supported("command", "legacy; read as create_supply_set and associate_supply_set -handle, with a note (UPF0038)";
+        "set_domain_supply_net");
+    Supported("set_domain_supply_net", "the power net of the primary supply set of the domain";
+        "-primary_power_net");
+    Supported("set_domain_supply_net", "the ground net of the primary supply set of the domain";
+        "-primary_ground_net");
     Error("command", "a command of an earlier UPF version that the standard does not define (UPF0002)";
         "set_isolation_control", "set_retention_control", "map_isolation_cell",
         "map_level_shifter_cell");
     Error("command", "not read yet (UPF0009)";
-        "add_parameter", "add_port_state", "add_power_state", "add_pst_state",
-        "add_state_transition", "add_supply_state", "apply_power_model",
-        "associate_supply_set", "begin_power_model", "bind_checker", "connect_logic_net",
-        "connect_supply_net", "connect_supply_set", "create_composite_domain",
+        "add_parameter", "add_power_state", "add_pst_state",
+        "add_state_transition", "apply_power_model",
+        "begin_power_model", "bind_checker", "connect_logic_net",
+        "create_composite_domain",
         "create_hdl2upf_vct", "create_logic_net", "create_logic_port", "create_power_domain",
-        "create_power_state_group", "create_power_switch", "create_pst", "create_supply_net",
-        "create_supply_port", "create_supply_set", "create_upf2hdl_vct", "define_power_model",
+        "create_power_state_group", "create_power_switch", "create_pst", "create_upf2hdl_vct", "define_power_model",
         "describe_state_transition", "end_power_model", "find_objects",
         "load_simstate_behavior", "load_upf_protected", "map_power_switch",
-        "map_repeater_cell", "map_retention_cell", "name_format", "save_upf", "set_correlated",
-        "set_design_attributes", "set_domain_supply_net", "set_equivalent", "set_isolation",
+        "map_repeater_cell", "map_retention_cell", "name_format", "save_upf", "set_design_attributes", "set_isolation",
         "set_level_shifter", "set_partial_on_translation", "set_port_attributes",
         "set_repeater", "set_retention", "set_retention_elements", "set_simstate_behavior",
-        "set_variation", "sim_assertion_control", "sim_corruption_control",
+        "sim_assertion_control", "sim_corruption_control",
         "sim_replay_control", "use_interface_cell", "define_always_on_cell",
         "define_diode_clamp", "define_isolation_cell", "define_level_shifter_cell",
         "define_power_switch_cell", "define_retention_cell", "upf_query_object_properties",
         "upf_query_object_type", "upf_object_in_class", "upf_query_object_pathname", "query_upf");
     Error("add_parameter", "not read yet (UPF0009)";
         "-type", "-default", "-description");
-    Error("add_port_state", "not read yet (UPF0009)";
-        "-state");
     Error("add_power_state", "not read yet (UPF0009)";
         "-supply", "-domain", "-group", "-model", "-instance", "-update", "-state",
         "-logic_expr", "-supply_expr", "-power_expr", "-simstate", "-legal", "-illegal",
@@ -65,22 +135,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("add_state_transition", "not read yet (UPF0009)";
         "-supply", "-domain", "-group", "-model", "-instance", "-update", "-transition",
         "-from", "-paired", "-legal", "-illegal", "-complete", "-to");
-    Error("add_supply_state", "not read yet (UPF0009)";
-        "-state");
     Error("apply_power_model", "not read yet (UPF0009)";
         "-elements", "-supply_map", "-port_map", "-parameters");
-    Error("associate_supply_set", "not read yet (UPF0009)";
-        "-handle");
     Error("begin_power_model", "not read yet (UPF0009)";
         "-for");
     Error("bind_checker", "not read yet (UPF0009)";
         "-module", "-elements", "-bind_to", "-arch", "-ports", "-parameters");
     Error("connect_logic_net", "not read yet (UPF0009)";
         "-reconnect", "-ports");
-    Error("connect_supply_net", "not read yet (UPF0009)";
-        "-elements", "-ports", "-pg_type", "-vct", "-cells", "-domain");
-    Error("connect_supply_set", "not read yet (UPF0009)";
-        "-connect", "-elements", "-exclude_elements", "-transitive");
     Error("create_composite_domain", "not read yet (UPF0009)";
         "-subdomains", "-supply", "-update");
     Error("create_hdl2upf_vct", "not read yet (UPF0009)";
@@ -96,12 +158,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-ack_delay", "-error_state", "-domain", "-instances", "-update");
     Error("create_pst", "not read yet (UPF0009)";
         "-supplies");
-    Error("create_supply_net", "not read yet (UPF0009)";
-        "-domain", "-reuse", "-resolve");
-    Error("create_supply_port", "not read yet (UPF0009)";
-        "-domain", "-direction");
-    Error("create_supply_set", "not read yet (UPF0009)";
-        "-function", "-update");
     Error("create_upf2hdl_vct", "not read yet (UPF0009)";
         "-table", "-hdl_type");
     Error("define_power_model", "not read yet (UPF0009)";
@@ -123,15 +179,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-implicit_supply_suffix", "-implicit_logic_prefix", "-implicit_logic_suffix");
     Error("save_upf", "not read yet (UPF0009)";
         "-scope");
-    Error("set_correlated", "not read yet (UPF0009)";
-        "-nets", "-sets");
     Error("set_design_attributes", "not read yet (UPF0009)";
         "-models", "-elements", "-exclude_elements", "-attribute", "-is_soft_macro",
         "-is_hard_macro", "-is_power_aware_model", "-switch_cell_type");
-    Error("set_domain_supply_net", "not read yet (UPF0009)";
-        "-primary_ground_net", "-primary_power_net");
-    Error("set_equivalent", "not read yet (UPF0009)";
-        "-function_only", "-interchangeable", "-nets", "-sets");
     Error("set_isolation", "not read yet (UPF0009)";
         "-domain", "-elements", "-exclude_elements", "-source", "-sink", "-diff_supply_only",
         "-use_functional_equivalence", "-applies_to", "-applies_to_boundary",
@@ -165,8 +215,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-elements", "-applies_to", "-exclude_elements", "-retention_purpose", "-transitive");
     Error("set_simstate_behavior", "not read yet (UPF0009)";
         "-lib", "-models", "-elements", "-exclude_elements");
-    Error("set_variation", "not read yet (UPF0009)";
-        "-range", "-supply");
     Error("sim_assertion_control", "not read yet (UPF0009)";
         "-elements", "-exclude_elements", "-model", "-controlling_domain", "-control_expr",
         "-type", "-transitive", "-domain");

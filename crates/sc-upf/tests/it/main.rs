@@ -14,6 +14,7 @@
 mod core;
 mod inventory;
 mod split;
+mod supply;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -57,6 +57,40 @@ pub const UPF0025: Code = Code::error("UPF0025");
 pub const UPF0026: Code = Code::error("UPF0026");
 /// `load_upf -hide_globals`.
 pub const UPF0073: Code = Code::error("UPF0073");
+/// A name that has to be a simple name is not.
+pub const UPF0027: Code = Code::error("UPF0027");
+/// A supply port, net or set is made twice.
+pub const UPF0028: Code = Code::error("UPF0028");
+/// `-update` on the first command for an object.
+pub const UPF0029: Code = Code::error("UPF0029");
+/// A later command for an object lacks `-update`.
+pub const UPF0030: Code = Code::error("UPF0030");
+/// A refinement conflicts with an earlier value.
+pub const UPF0031: Code = Code::error("UPF0031");
+/// A named supply object is not there.
+pub const UPF0032: Code = Code::error("UPF0032");
+/// A value is not valid for its option.
+pub const UPF0033: Code = Code::error("UPF0033");
+/// Options that exclude each other are given together.
+pub const UPF0034: Code = Code::error("UPF0034");
+/// A required option or argument is missing.
+pub const UPF0035: Code = Code::error("UPF0035");
+/// A supply state name has two values.
+pub const UPF0036: Code = Code::error("UPF0036");
+/// A supply has two variation ranges.
+pub const UPF0037: Code = Code::error("UPF0037");
+/// A legacy command is read in its current form.
+pub const UPF0038: Code = Code::note("UPF0038");
+/// A handle of a strategy or a switch has several sets.
+pub const UPF0039: Code = Code::error("UPF0039");
+/// `-interchangeable` has no effect.
+pub const UPF0040: Code = Code::note("UPF0040");
+/// The primary supply set of a domain has a power or ground association already.
+pub const UPF0041: Code = Code::error("UPF0041");
+/// A net made with `-domain` is a function of a supply set.
+pub const UPF0042: Code = Code::error("UPF0042");
+/// `-reuse` does not follow 6.24.
+pub const UPF0043: Code = Code::error("UPF0043");
 
 /// The codes of this crate, with their explanations.
 pub const CODES: &[CodeInfo] = &[
@@ -190,6 +224,91 @@ pub const CODES: &[CodeInfo] = &[
         summary: "load_upf -hide_globals not supported",
         explanation: "6.33: `-hide_globals` makes the global variables and procedures invisible in the loaded file. The interpreter has no namespaces and cannot hide the procedures of the caller, so the option is an error and the file is not run; without the option the loaded file sees the variables and procedures of the caller. The message gives the line. Severity: error.",
     },
+    CodeInfo {
+        code: UPF0027,
+        summary: "name is not a simple name",
+        explanation: "The command creates an object in the current scope (6.24, 6.25, 6.26) or names a state, and the name has a `/` or a `.`. A simple name has neither. The message gives the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0028,
+        summary: "supply object already made",
+        explanation: "A supply port, net or set with this name is already made in the scope (one name space, 6.26). The message gives the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0029,
+        summary: "-update on the first command for an object",
+        explanation: "5.10: it is an error to give `-update` on the first command of its kind for an object, also on a supply set that no earlier command made (6.26). The message names the command and the object. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0030,
+        summary: "later command for an object without -update",
+        explanation: "5.10: it is an error to leave out `-update` on a later command of the same kind for the same object, also on a supply set handle, which its domain, switch or strategy defines (6.26). The message names the command and the object. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0031,
+        summary: "value conflicts with an earlier command",
+        explanation: "5.10: a later command gives a value that conflicts with the value an earlier command gave for the same argument: a supply set function on another net, or a `-resolve` that differs from the one of the command that made the net (6.24). The message gives both values. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0032,
+        summary: "named supply object does not exist",
+        explanation: "The command names a supply port, net or set that no earlier command made and the design does not have, or an instance that is not in the design. 6.4, 6.8, 6.14, 6.24 and 6.26 make this an error. A name with a handle of a domain, switch or strategy is checked when those are read. The message gives the name. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0033,
+        summary: "option value not valid",
+        explanation: "The value of an option or an argument is not one of the values its clause gives, or it is not a list of the shape the clause gives. The message names the command, the option and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0034,
+        summary: "options exclude each other",
+        explanation: "The command has two options that the standard makes exclusive: `-ports` and `-cells`, `-domain`, `-elements` or `-pg_type` (6.14), or `-nets` and `-sets` (6.40, 6.44). The message names them. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0035,
+        summary: "required option missing",
+        explanation: "The standard requires an option, or a combination of options, that the command does not have (6.10, 6.14, 6.24, 6.40, 6.43, 6.44, 6.54). The message names what is needed. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0036,
+        summary: "supply state has two values",
+        explanation: "A state name of a supply object is defined twice with different values, in one command or in two. The message names the state and the object. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0037,
+        summary: "supply has two variation ranges",
+        explanation: "6.54: a supply has a variation range already and the command gives another. Equal ranges are accepted. The message gives both ranges. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0038,
+        summary: "legacy command read in its current form",
+        explanation: "The command is a legacy or deprecated command of Annex D. The reader reads it as the current commands that Annex D names (D.3) and keeps those. The message names the command and its replacement. Write the replacement. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0039,
+        summary: "handle of a strategy or switch with several sets",
+        explanation: "6.10: `associate_supply_set -handle` names a supply set handle of a strategy or a power switch, which takes one supply set, and the command lists more than one. The message gives the handle. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0040,
+        summary: "-interchangeable has no effect",
+        explanation: "6.44: electrically equivalent supplies are always interchangeable, so `-interchangeable` means something only with `-function_only`. The option is kept as written. Severity: note.",
+    },
+    CodeInfo {
+        code: UPF0041,
+        summary: "primary supply set already has its nets",
+        explanation: "6.43: `set_domain_supply_net` for a domain whose primary supply set has a power or ground association from an earlier `set_domain_supply_net`. The message names the domain. The other ways a primary set gets a function are checked when the domains are read. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0042,
+        summary: "net of a domain bound to a supply set function",
+        explanation: "6.24: it is an error to associate a supply net made with `-domain` with a function of a supply set. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: UPF0043,
+        summary: "-reuse not valid",
+        explanation: "6.24 a: `-reuse` needs a supply net that an earlier `create_supply_net -domain` made in the same scope, and the domain of the command must not have the net yet. The message names the net. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -212,6 +331,6 @@ mod tests {
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");
         }
-        assert_eq!(CODES.len(), 26);
+        assert_eq!(CODES.len(), 43);
     }
 }

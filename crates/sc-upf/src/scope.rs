@@ -41,9 +41,16 @@ impl Scope {
     /// `/a/b` below it.
     #[must_use]
     pub fn relative(&self) -> String {
+        self.name_of(&self.current)
+    }
+
+    /// The design-relative name of `path` (from the top of the design): `/` for the design top
+    /// instance, `/a/b` below it.
+    #[must_use]
+    pub fn name_of(&self, path: &HierPath) -> String {
         let skip = self.top_instance.segments().count();
         let mut out = String::from("/");
-        for (i, s) in self.current.segments().skip(skip).enumerate() {
+        for (i, s) in path.segments().skip(skip).enumerate() {
             if i > 0 {
                 out.push('/');
             }

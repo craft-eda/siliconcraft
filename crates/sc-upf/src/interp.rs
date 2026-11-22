@@ -14,6 +14,7 @@ use sc_tclcore::{
 };
 
 use crate::cmd::COMMANDS;
+use crate::cmd::supply::SupplyIndex;
 use crate::codes::{
     UPF0001, UPF0004, UPF0005, UPF0006, UPF0007, UPF0008, UPF0015, UPF0025, UPF0026,
 };
@@ -66,6 +67,8 @@ pub(crate) struct Host {
     pub fail: Option<Where>,
     /// The instances a file was loaded for with `-scope` (6.33).
     pub scoped: BTreeSet<HierPath>,
+    /// What the supply commands made so far.
+    pub supply: SupplyIndex,
     pub load_depth: usize,
     /// The text of the top-level command the hidden command `sc_upf_run` runs, and what came
     /// of it (see `run_one`).
@@ -87,6 +90,7 @@ impl Host {
             cmd: Where::default(),
             fail: None,
             scoped: BTreeSet::new(),
+            supply: SupplyIndex::default(),
             load_depth: 0,
             pending: None,
             outcome: None,

@@ -8,6 +8,14 @@ use std::path::PathBuf;
 
 use sc_core::hier_name::HierPath;
 
+mod supply;
+
+pub use supply::{
+    Association, Connection, Correlation, Direction, Equivalence, Function, Members, NetState,
+    Real, Ref, Resolve, SetConnection, StateValue, SupplyNet, SupplyPort, SupplySet, SupplyState,
+    SupplyStates, Variation,
+};
+
 /// What the file recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Model {
@@ -62,4 +70,24 @@ pub enum CommandKind {
         /// The `-parameters` as `(name, value)`.
         parameters: Vec<(String, String)>,
     },
+    /// `create_supply_port` (6.25).
+    CreateSupplyPort(SupplyPort),
+    /// `create_supply_net` (6.24).
+    CreateSupplyNet(SupplyNet),
+    /// `create_supply_set` (6.26), also a refinement.
+    CreateSupplySet(SupplySet),
+    /// `associate_supply_set` (6.10); also what `set_domain_supply_net` is rewritten to.
+    AssociateSupplySet(Association),
+    /// `connect_supply_net` (6.14).
+    ConnectSupplyNet(Connection),
+    /// `connect_supply_set` (6.15).
+    ConnectSupplySet(SetConnection),
+    /// `set_equivalent` (6.44).
+    SetEquivalent(Equivalence),
+    /// `set_correlated` (6.40).
+    SetCorrelated(Correlation),
+    /// `set_variation` (6.54).
+    SetVariation(Variation),
+    /// `add_supply_state` (6.8); also what `add_port_state` is rewritten to.
+    AddSupplyState(SupplyStates),
 }
