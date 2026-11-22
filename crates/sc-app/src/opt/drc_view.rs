@@ -247,6 +247,7 @@ pub(super) fn record_rows(
         ("topology_patched", was.topology, is.topology),
         ("tag_changes", was.tag_changes, is.tag_changes),
         ("forward", was.forward, is.forward),
+        ("arrival_only", was.arrival_only, is.arrival_only),
         ("backward", was.backward, is.backward),
         ("nets_rebuilt", para_was.nets_rebuilt, para_is.nets_rebuilt),
         ("nets_reused", para_was.nets_reused, para_is.nets_reused),

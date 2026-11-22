@@ -228,6 +228,7 @@ impl Timer {
             }
             // The frontier, by (level, vertex): the levels do not change.
             st.pending.fwd = remap(&st.pending.fwd);
+            st.pending.arr_only = st.pending.arr_only.iter().map(|&v| to(new_of, v)).collect();
             st.pending.bwd = remap(&st.pending.bwd);
             let ct = &mut st.ct;
             let take = |v: &mut Vec<_>, idx: &[usize]| {

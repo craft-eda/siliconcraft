@@ -1267,6 +1267,7 @@ impl Timer {
             let fwd: Vec<u32> = self.sv[s].pending.fwd.iter().map(|x| x.1).collect();
             let bwd: Vec<u32> = self.sv[s].pending.bwd.iter().map(|x| x.1).collect();
             self.sv[s].pending.fwd.clear();
+            self.sv[s].pending.arr_only.clear();
             self.sv[s].pending.bwd.clear();
             for v in fwd {
                 self.mark_fwd_at(s, v);

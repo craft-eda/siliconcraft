@@ -410,10 +410,21 @@ pub(super) fn ideal_arc(env: &Env<'_>, u: usize, v: usize) -> bool {
 
 /// Everything the arrival and slew of vertex `v` needs, read from lower levels.
 #[allow(clippy::too_many_lines, reason = "one arm per kind of fan-in arc")]
-fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut {
+fn compute_vertex(
+    env: &Env<'_>,
+    vals: &Values,
+    tags: &TagTable,
+    v: u32,
+    stored: Option<&ArcDelays>,
+) -> VOut {
     let vi = v as usize;
     let mut out = VOut::new();
     let vid = VertexId(v);
+    // The stored delays stand for the computed ones only where the arrivals are all that
+    // changed: no input of the delays (fan-in slews, loads, models) changed since they were
+    // stored, which the caller knows from its marks. The vertices whose arrivals do not come
+    // from the fan-in through net and combinational arcs alone always compute.
+    let stored = stored.filter(|_| reusable(env, vi));
     let cv = env.clocks();
     if env.clk.is_ideal(vid) {
         // No data arrival anywhere in the network. A pin a propagated clock reaches has the
@@ -518,6 +529,10 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                 };
                 let mut ad = NAN_DELAY;
                 for el in El::ALL {
+                    if let Some(st) = stored {
+                        ad = st.get(ai);
+                        break;
+                    }
                     for rf in Rf::ALL {
                         let s_in = vals.slew[Values::slew_ix(u, el, rf)];
                         if !s_in.is_finite() {
@@ -559,14 +574,56 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                 } else if g.arcs.cut[ai] {
                     launch(env, tags, rec, u, vi, a, &mut out);
                 } else if !env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE))) {
-                    comb(env, vals, tags, rec, u, vi, a, &mut out);
+                    comb(
+                        env,
+                        vals,
+                        tags,
+                        rec,
+                        u,
+                        vi,
+                        a,
+                        stored.map(|st| st.get(ai)),
+                        &mut out,
+                    );
                 }
+            }
+        }
+    }
+    if stored.is_some() {
+        // The slew merges the slews of the arcs, which did not change.
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                out.slew[el.idx()][rf.idx()] = vals.slew[Values::slew_ix(vi, el, rf)];
             }
         }
     }
     // A pin of a `-through` list moves the exception states of its paths on.
     exc::settle(env, tags, &mut out, v);
     out
+}
+
+/// Whether vertex `v` takes its arrivals from its fan-in through net and combinational arcs
+/// alone, so that with the delays and the slew of the arcs unchanged only the arrivals need
+/// computing: no clock member, no start of a clock as data, no input delay, no port start of a
+/// maximum delay and no cut arc (clock-to-output, latch).
+pub(crate) fn reusable(env: &Env<'_>, v: usize) -> bool {
+    let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
+    if env.clk.is_ideal(vid)
+        || !env.clk.starts_at(vid).is_empty()
+        || env.in_delays.contains_key(&vid)
+        || env.res.exc_index.is_unclocked_from(vid)
+    {
+        return false;
+    }
+    let g = env.graph;
+    g.fanin.row(v).iter().all(|a| {
+        let ai = a.0 as usize;
+        g.arcs.disabled[ai]
+            || match g.arcs.kind[ai] {
+                ArcKind::Check(_) | ArcKind::Net(_) => true,
+                ArcKind::Cell(_) => !g.arcs.cut[ai],
+            }
+    })
 }
 
 /// A clock-to-output arc: the paths of the output start at the ideal arrival of the clock, in
@@ -794,11 +851,16 @@ fn comb(
     u: usize,
     v: usize,
     a: ArcId,
+    stored: Option<crate::prop::ArcDelay>,
     out: &mut VOut,
 ) {
     let mut ad = NAN_DELAY;
     let ideal = ideal_arc(env, u, v);
     for el in El::ALL {
+        if let Some(st) = stored {
+            ad = st;
+            break;
+        }
         for in_rf in Rf::ALL {
             let s_in = vals.slew[Values::slew_ix(u, el, in_rf)];
             if !s_in.is_finite() {
@@ -861,7 +923,30 @@ pub fn eval(
     let mut outs: Vec<VOut> = vec![VOut::new(); verts.len()];
     for_chunks_mut(&mut outs, grain, |start, chunk| {
         for (k, o) in chunk.iter_mut().enumerate() {
-            *o = compute_vertex(env, vals, tags, verts[start + k]);
+            *o = compute_vertex(env, vals, tags, verts[start + k], None);
+        }
+    });
+    outs
+}
+
+/// [`eval`] where the vertices with `reuse[i]` set read the delays of their arcs from `stored`
+/// and keep their slew: the caller knows that no input of those delays changed since they were
+/// stored, only arrivals at the fan-in. The values are bit for bit those of [`eval`].
+#[must_use]
+pub fn eval_reusing(
+    env: &Env<'_>,
+    vals: &Values,
+    tags: &TagTable,
+    verts: &[u32],
+    reuse: &[bool],
+    stored: &ArcDelays,
+    grain: usize,
+) -> Vec<VOut> {
+    let mut outs: Vec<VOut> = vec![VOut::new(); verts.len()];
+    for_chunks_mut(&mut outs, grain, |start, chunk| {
+        for (k, o) in chunk.iter_mut().enumerate() {
+            let i = start + k;
+            *o = compute_vertex(env, vals, tags, verts[i], reuse[i].then_some(stored));
         }
     });
     outs
@@ -1107,7 +1192,7 @@ fn eval_many(
     for_chunks_mut(&mut outs, grain.saturating_mul(n).max(1), |start, chunk| {
         for (k, o) in chunk.iter_mut().enumerate() {
             let (v, s) = ((start + k) / n, (start + k) % n);
-            *o = compute_vertex(envs[s], reads[s].0, reads[s].1, verts[v]);
+            *o = compute_vertex(envs[s], reads[s].0, reads[s].1, verts[v], None);
         }
     });
     outs

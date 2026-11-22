@@ -1511,6 +1511,56 @@ fn early_stop_limits_work() {
     assert_equal_full(&mut t, &d.db, &k, "after the resize");
 }
 
+/// A resize changes the slews of a few stages behind it and the arrivals of its whole fan-out
+/// cone: the vertices behind the stages whose slew changed compute their arrivals alone from the
+/// stored delays, and the values are those of a full update.
+#[test]
+fn arrivals_alone_reuse_the_stored_delays() {
+    let k = TimingKnobs {
+        wire: "none".to_owned(),
+        ..knobs("estimate")
+    };
+    let mut d = design(5_000, 13, libs());
+    let (mut t, _) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let snap = d.db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    let cell = |i: InstId| match *snap.design.insts.master.get(i.raw()) {
+        MasterRef::LibCell(c) => c,
+        MasterRef::Module(_) => unreachable!(),
+    };
+    // Of the gates with a family to resize within, the one with the largest fan-out cone.
+    let (inst, cone) = d
+        .insts
+        .iter()
+        .copied()
+        .filter(|&i| libs.master(cell(i)).seq.is_none() && !same_family(&libs, cell(i)).is_empty())
+        .map(|i| {
+            let out = *snap.design.pins_of(i).last().unwrap();
+            let v = t
+                .graph()
+                .vertex(sc_timing::source::SrcPin(out.raw()))
+                .unwrap();
+            (i, t.fanout_cone(VertexId(v)).len())
+        })
+        .max_by_key(|x| x.1)
+        .unwrap();
+    assert!(cone > 500, "{cone}");
+    let mut x = d.db.begin();
+    x.set_master(inst, MasterRef::LibCell(same_family(&libs, cell(inst))[0]))
+        .unwrap();
+    let _ = x.commit("resize");
+    t.sync_db(&d.db, &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!(s.rebuilds, 0, "{s:?}");
+    assert!(
+        s.arrival_only > 0 && s.arrival_only < s.forward,
+        "{s:?} in a cone of {cone}"
+    );
+    assert_equal_full(&mut t, &d.db, &k, "after the resize");
+}
+
 /// Without a wire model a move changes no value: the marked vertices compute the values they
 /// had, and the propagation stops there instead of running through the fan-out cone.
 #[test]

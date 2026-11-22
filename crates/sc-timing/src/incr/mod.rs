@@ -47,7 +47,7 @@ use crate::graph::{ArcKind, NONE, Values};
 use crate::knobs::{TimingKnobs, WireKnobs};
 use crate::para::{Estimator, Placed};
 use crate::prop::bwd::{carries_required, fanout_required, merge_req};
-use crate::prop::fwd::{eval, id_row};
+use crate::prop::fwd::{eval_reusing, id_row, reusable};
 use crate::prop::wire::request;
 use crate::prop::{Arr, VOut};
 use crate::source::netlist::NetlistSource;
@@ -86,6 +86,10 @@ use dirty::{Local, Plan, Rebuild, classify};
 pub(crate) struct Pending {
     /// Vertices whose arrivals and slews must be computed again, as `(level, vertex)`.
     pub(crate) fwd: BTreeSet<(u32, u32)>,
+    /// The vertices of `fwd` whose fan-in changed in its arrivals alone (no slew, load or model
+    /// of an arc that ends at them changed since their last computation): they reuse their stored
+    /// arc delays and slew. Every other mark takes a vertex out of it, so it is a subset of `fwd`.
+    pub(crate) arr_only: BTreeSet<u32>,
     /// Endpoints whose check must be computed again.
     pub(crate) ends: BTreeSet<u32>,
     /// Vertices whose required times must be computed again, as `(level, vertex)`.
@@ -164,6 +168,9 @@ pub struct IncrStats {
     pub clock_passes: u64,
     /// Vertices the forward propagation computed.
     pub forward: u64,
+    /// Of those, the vertices whose fan-in changed in its arrivals alone, which kept their slew
+    /// and the stored delays of their arcs and computed their arrivals only.
+    pub arrival_only: u64,
     /// Endpoints whose check was computed.
     pub endpoints: u64,
     /// Endpoints whose slack was read again for the worst and total negative slack and the
@@ -695,6 +702,20 @@ impl Timer {
             && l != NONE
         {
             self.sv[s].pending.fwd.insert((l, v));
+            self.sv[s].pending.arr_only.remove(&v);
+        }
+    }
+
+    /// Marks vertex `v` of the scenario in place because an arrival at its fan-in changed and
+    /// nothing else: a vertex not yet marked joins `Pending::arr_only`, a vertex already marked
+    /// keeps the kind of its mark.
+    fn mark_fwd_arrival(&mut self, v: u32) {
+        let s = self.cur;
+        if let Some(&l) = self.graph.vlevel.get(v as usize)
+            && l != NONE
+            && self.sv[s].pending.fwd.insert((l, v))
+        {
+            self.sv[s].pending.arr_only.insert(v);
         }
     }
 
@@ -1040,20 +1061,46 @@ impl Timer {
     fn forward_level(&mut self, level: u32, verts: &[u32], job: &Job) -> Result<bool, Diagnostic> {
         // Charge before taking the vertices, so a spent budget loses no work.
         job.charge(verts.len() as u64)?;
+        let mut reuse = Vec::with_capacity(verts.len());
         for &v in verts {
             self.sv[self.cur].pending.fwd.remove(&(level, v));
+            reuse.push(self.sv[self.cur].pending.arr_only.remove(&v));
+        }
+        // A vertex whose arrivals do not come from its fan-in alone computes in full, its counts
+        // and fallbacks included.
+        {
+            let env = self.env();
+            for (r, &v) in reuse.iter_mut().zip(verts) {
+                *r = *r && reusable(&env, v as usize);
+            }
         }
         self.stats.forward += verts.len() as u64;
-        let outs = {
+        let mut outs = {
             let env = self.env();
-            eval(
+            eval_reusing(
                 &env,
                 &self.sv[self.cur].vals,
                 &self.sv[self.cur].tags,
                 verts,
+                &reuse,
+                &self.sv[self.cur].arc_delay,
                 self.grain,
             )
         };
+        // The counts and fallbacks of the delays a reusing vertex did not compute are those it
+        // has (its delays are the stored ones).
+        for ((&v, o), &r) in verts.iter().zip(&mut outs).zip(&reuse) {
+            if r {
+                let vi = v as usize;
+                let st = &self.sv[self.cur];
+                o.clamped = st.v_clamped[vi];
+                o.clamped_ideal = st.v_clamped_ideal[vi];
+                o.overload = st.v_overload[vi];
+                o.dropped_input = st.v_dropped[vi];
+                o.fallbacks = st.v_fallbacks.get(&v).cloned().unwrap_or_default();
+            }
+        }
+        self.stats.arrival_only += reuse.iter().filter(|r| **r).count() as u64;
         // The slots of a vertex stay where they are only when its tags do; a vertex with no
         // slots gets its run in the append area.
         let mut rows = Vec::with_capacity(outs.len());
@@ -1087,6 +1134,7 @@ impl Timer {
     fn place_forward(&mut self, v: u32, o: VOut, row: &[(TagId, Arr)]) {
         let vi = v as usize;
         let mut changed = false;
+        let mut slew_changed = false;
         if self.sv[self.cur].vals.slots(vi).is_empty() && !row.is_empty() {
             self.append_slots(v, row);
             changed = true;
@@ -1111,6 +1159,7 @@ impl Timer {
                 if self.sv[self.cur].vals.slew[ix].to_bits() != x.to_bits() {
                     self.sv[self.cur].vals.slew[ix] = x;
                     changed = true;
+                    slew_changed = true;
                 }
             }
         }
@@ -1154,8 +1203,13 @@ impl Timer {
             })
             .map(|ai| self.graph.arcs.to[ai])
             .collect();
+        // The delays of the arcs out of `v` read its slew, never its arrivals.
         for t in targets {
-            self.mark_fwd(t);
+            if slew_changed {
+                self.mark_fwd(t);
+            } else {
+                self.mark_fwd_arrival(t);
+            }
         }
         if self.ep_of[vi] != NONE {
             self.sv[self.cur].pending.ends.insert(self.ep_of[vi]);
