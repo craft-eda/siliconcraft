@@ -175,3 +175,18 @@ fn settings_without_an_sdc_command_are_left_out_with_a_diagnostic() {
     let codes: Vec<&str> = w.diags.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["SDC0028", "SDC0029"]);
 }
+
+#[test]
+fn dont_touch_round_trips_with_its_value() {
+    let a = read("set_dont_touch [get_cells u1] true\nset_dont_touch [get_nets n1] false");
+    let text = write(a.clone());
+    assert!(
+        text.contains("set_dont_touch [get_cells {u1}] true"),
+        "{text}"
+    );
+    assert!(
+        text.contains("set_dont_touch [get_nets {n1}] false"),
+        "{text}"
+    );
+    assert_eq!(plain(&a), plain(&read(&text)));
+}

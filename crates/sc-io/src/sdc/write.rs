@@ -618,6 +618,12 @@ impl Writer {
                 self.objs(&mut l, objects)?;
                 l
             }
+            Cmd::SetDontTouch { value, objects } => {
+                let mut l = Line::new("set_dont_touch");
+                self.objs(&mut l, objects)?;
+                l.pos(if *value { "true" } else { "false" }.to_string());
+                l
+            }
             Cmd::SetDrivingCell {
                 lib_cell,
                 library,
