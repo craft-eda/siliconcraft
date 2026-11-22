@@ -633,7 +633,7 @@ pub struct Proofs {
 /// verdicts and the diagnostics are the same at any thread count. Each tree has a child of `job`
 /// (the cancel flag is shared). Memory: the logs of the lowering and, per thread, one solver over
 /// the final adder of one tree.
-///
+#[must_use]
 pub fn prove_lowered(
     word: &WordIr,
     lowered: &super::Lowered,
