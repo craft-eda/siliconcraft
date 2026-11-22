@@ -62,7 +62,6 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
                 &["--dir", &site, "build"],
                 NO_TELEMETRY,
                 &Bounds::site_build(),
-                Some(&site_dir(root).join("dist/index.html")),
             )
         }
         Action::Serve => {
@@ -88,8 +87,9 @@ pub struct Bounds {
     /// The line that says the work is done (`Complete!` for the Astro build).
     pub done_marker: &'static str,
     /// How long the process may stay alive after the marker. Past it the process group is
-    /// killed; the run passes with a loud note when the expected output file exists, and fails
-    /// otherwise.
+    /// killed and the run fails: a process that does not exit after its work is a regression
+    /// to fix (the Astro build is started with the V8 flags that avoid the known exit hang of
+    /// Node, see `docs/site/package.json`), never a pass.
     pub grace: Duration,
 }
 
@@ -110,8 +110,7 @@ const SITE_BUILD_SECS: u64 = 60;
 
 /// Runs `program args` in its own process group, echoing its output, with the time limits of
 /// `bounds`. A hang kills the whole group (the Astro build starts node children) and fails with
-/// a message. A process that stays alive after its done marker is killed too; that passes only
-/// when `output` exists and is newer than the start of the run, and says so on standard error.
+/// a message. A process that stays alive after its done marker is killed and fails too.
 #[allow(
     clippy::disallowed_methods,
     reason = "wall-clock limits of a child process, not a result"
@@ -121,7 +120,6 @@ pub fn run_bounded(
     args: &[&str],
     env: &[(&str, &str)],
     bounds: &Bounds,
-    output: Option<&Path>,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt as _;
@@ -158,7 +156,6 @@ pub fn run_bounded(
             .context("cannot start the output reader")?
     };
     let start = Instant::now();
-    let started = std::time::SystemTime::now();
     let mut done_at: Option<Instant> = None;
     let kill = |child: &mut std::process::Child| {
         let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
@@ -176,18 +173,10 @@ pub fn run_bounded(
         {
             kill(&mut child);
             let _ = reader.join();
-            if output.is_none_or(|o| is_fresh(o, started)) {
-                eprintln!(
-                    "note: `{program} {shown}` printed `{}` and was still running {} s later; its process group was killed and the output is taken as complete",
-                    bounds.done_marker,
-                    bounds.grace.as_secs()
-                );
-                return Ok(());
-            }
             bail!(
-                "`{program} {shown}` printed `{}` but stayed alive and left no fresh {}; its process group was killed",
+                "`{program} {shown}` printed `{}` but did not exit within {} s; its process group was killed (a hang at exit is a bug to fix, not to pass)",
                 bounds.done_marker,
-                output.map_or_else(String::new, |o| o.display().to_string())
+                bounds.grace.as_secs()
             );
         }
         if start.elapsed() > bounds.limit {
@@ -210,15 +199,6 @@ pub fn run_bounded(
         bail!("`{program} {shown}` failed with {status}");
     }
     Ok(())
-}
-
-/// Whether `path` exists and was modified at or after `since` (a stale file of an earlier run
-/// does not count). File times come from a coarse kernel clock that can lag `SystemTime::now`
-/// by a few milliseconds, so 2 s of slack is allowed; a build takes far longer than that.
-fn is_fresh(path: &Path, since: std::time::SystemTime) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .is_ok_and(|m| m + Duration::from_secs(2) >= since)
 }
 
 /// Fails when a page under `src/content/docs` is neither listed in the sidebar of
@@ -2866,15 +2846,8 @@ mod tests {
 
     #[test]
     fn a_process_that_exits_passes_and_a_failing_one_fails() {
-        run_bounded(
-            "sh",
-            &["-c", "echo Complete!"],
-            &[],
-            &quick(5000, 5000),
-            None,
-        )
-        .unwrap();
-        let e = run_bounded("sh", &["-c", "exit 3"], &[], &quick(5000, 5000), None).unwrap_err();
+        run_bounded("sh", &["-c", "echo Complete!"], &[], &quick(5000, 5000)).unwrap();
+        let e = run_bounded("sh", &["-c", "exit 3"], &[], &quick(5000, 5000)).unwrap_err();
         assert!(e.to_string().contains("failed with"), "{e}");
     }
 
@@ -2887,7 +2860,7 @@ mod tests {
         let pid = std::env::temp_dir().join(format!("sc-hang-{}", std::process::id()));
         let script = format!("sleep 300 & echo $! > {}; wait", pid.display());
         let t = Instant::now();
-        let e = run_bounded("sh", &["-c", &script], &[], &quick(400, 5000), None).unwrap_err();
+        let e = run_bounded("sh", &["-c", &script], &[], &quick(400, 5000)).unwrap_err();
         assert!(t.elapsed() < Duration::from_secs(20));
         assert!(e.to_string().contains("hung"), "{e}");
         let child: i32 = std::fs::read_to_string(&pid)
@@ -2906,38 +2879,14 @@ mod tests {
         reason = "wall-clock limits and times of a test, not a result"
     )]
     #[test]
-    fn a_process_idle_after_the_marker_passes_only_with_its_output() {
-        let out = std::env::temp_dir().join(format!("sc-idle-{}", std::process::id()));
-        let script = format!("echo x > {}; echo Complete!; sleep 300", out.display());
-        run_bounded("sh", &["-c", &script], &[], &quick(20000, 300), Some(&out)).unwrap();
-        std::fs::remove_file(&out).unwrap();
-        // A file left by an earlier run is stale: it does not count.
-        std::fs::write(&out, "old").unwrap();
-        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-        std::fs::File::options()
-            .write(true)
-            .open(&out)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+    fn a_process_idle_after_the_marker_fails() {
         let e = run_bounded(
             "sh",
             &["-c", "echo Complete!; sleep 300"],
             &[],
             &quick(20000, 300),
-            Some(&out),
         )
         .unwrap_err();
-        assert!(e.to_string().contains("stayed alive"), "{e}");
-        std::fs::remove_file(&out).unwrap();
-        let e = run_bounded(
-            "sh",
-            &["-c", "echo Complete!; sleep 300"],
-            &[],
-            &quick(20000, 300),
-            Some(&out),
-        )
-        .unwrap_err();
-        assert!(e.to_string().contains("stayed alive"), "{e}");
+        assert!(e.to_string().contains("did not exit"), "{e}");
     }
 }

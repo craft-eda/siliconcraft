@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "node --no-maglev --no-concurrent-sparkplug node_modules/astro/bin/astro.mjs build",
     "test": "node --test test/citations.test.ts test/codes.test.ts test/benchmarks.test.ts test/bench-runtime.test.ts test/bench-sections.test.ts test/bench-watchlist.test.ts test/guide.test.ts test/math.test.ts"
   },
   "dependencies": {
