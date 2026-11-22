@@ -304,6 +304,8 @@ pub const SDC_WRITE_MODE_UNKNOWN: Code = Code::error("APP1442");
 /// `io.write_sdc` on a design with several modes, without a mode.
 pub const SDC_WRITE_MODE_UNNAMED: Code = Code::error("APP1443");
 pub const POWER_NETS_OUT: Code = Code::error("APP1440");
+/// `io.read_def` found supply pins of cells that no `SPECIALNETS` connection of the file names.
+pub const DEF_SUPPLY_PINS_UNCONNECTED: Code = Code::note("APP1444");
 
 /// A flow script has an extension whose front end this build does not have.
 pub const SCRIPT_FRONT_END_MISSING: Code = Code::error("APP1301");
@@ -1146,6 +1148,11 @@ pub const CODES: &[CodeInfo] = &[
         code: STEP_ONE_CORNER,
         summary: "a step uses one corner of a design that has more",
         explanation: "The design has more than one corner, and the step works on the first one only: it reads its timing from the first corner. The message names the step and the corner. The result is right for that corner and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF_SUPPLY_PINS_UNCONNECTED,
+        summary: "supply pins of cells that the DEF file leaves unconnected",
+        explanation: "The special nets of the DEF file connect the supply pins of the cells by name with `( * pin )`. Some power or ground pins of the placed cells have a name that no such connection gives, for example the bulk pins of a cell. They stay unconnected: the rule checker treats all of them as one floating power or ground group. One note per read, with the count of pins and the pin names. Connect them in the file, or ignore the note when the cell pins are meant to float. Severity: note.",
     },
     CodeInfo {
         code: STEP_MODEL_FIXES,

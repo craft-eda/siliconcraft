@@ -108,6 +108,41 @@ fn a_short_is_reported_with_its_code_layer_and_rectangle() {
 }
 
 #[test]
+fn the_read_names_the_supply_pins_the_file_leaves_unconnected() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = standard();
+    let mut ctx = new_ctx();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    let def = dir.path().join("design.def");
+    std::fs::write(&def, ROUTED).unwrap();
+    run(
+        &reg,
+        "io.read_placed_def",
+        &mut ctx,
+        json!({"def": def.display().to_string()}),
+    )
+    .unwrap();
+    let (diags, _) = ctx.env.events.take_sorted();
+    let notes: Vec<_> = diags
+        .iter()
+        .filter(|d| d.2.code().as_str() == "APP1444")
+        .collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert!(
+        notes[0].2.message.starts_with("66 supply pins")
+            && notes[0].2.message.ends_with("VNB, VPB"),
+        "{}",
+        notes[0].2.message
+    );
+}
+
+#[test]
 fn rails_do_not_short_against_their_own_power_pins() {
     // The special nets of the file connect the supply pins of the cells with `( * pin )`, so
     // the rails of the file and the pins of the cells are one net.

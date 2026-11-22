@@ -196,7 +196,7 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
 /// Binds the supply pins that the `( * pin )` connections of `SPECIALNETS` name: the nets with
 /// `USE POWER` or `USE GROUND` become the supply nets of the design, as `floorplan.supply_nets`
 /// declares them, so the checker and the router see a power pin of a cell on its rail. A design
-/// that has supply nets already keeps them. The warning for pins the file leaves unconnected is not given.
+/// that has supply nets already keeps them. One note (`APP1444`) names the pins the file leaves unconnected.
 ///
 /// # Errors
 /// The errors of `sc_floorplan::pdn::supply::supply_nets`.
@@ -245,8 +245,17 @@ fn bind_supplies(ctx: &mut Ctx, model: &def::Def) -> Result<(), Diagnostic> {
         return Err(Diagnostic::from(e));
     }
     let _ = t.commit("io.read_def");
-    // The warning `FLP0020` for the pins that the file leaves unconnected (the bulk pins of
-    // a cell, for example) is not given: the file states what it connects.
+    // `FLP0020` names instance pins; the read gives one note with the count and the names.
+    if plan.unconnected > 0 {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::DEF_SUPPLY_PINS_UNCONNECTED,
+            format!(
+                "{} supply pins of cells are not connected by the special nets of the file: {}",
+                plan.unconnected,
+                plan.unconnected_names.join(", ")
+            ),
+        ));
+    }
     Ok(())
 }
 

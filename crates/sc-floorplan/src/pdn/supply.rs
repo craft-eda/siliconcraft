@@ -32,6 +32,8 @@ pub struct SupplyPlan {
     pub connected: u64,
     /// The PG pins of instances that no supply net connects.
     pub unconnected: u64,
+    /// The names of the unconnected PG pins, sorted, each once.
+    pub unconnected_names: Vec<String>,
     /// The warning `FLP0020` when some PG pin is unconnected.
     pub warning: Option<Diagnostic>,
     /// The warning `FLP0043` when strategies of the plan name nets no longer declared.
@@ -247,6 +249,8 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
     let mut connected = 0u64;
     let mut unconnected = 0u64;
     let mut listed: Vec<String> = Vec::new();
+    let mut unconnected_names: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let mut rule = PinSupplies::new(&data);
     for (inst, c) in top_cells(d, top) {
         let m = libs.master(c);
@@ -257,6 +261,7 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
             let pin = &p.name;
             let Some(s) = sup.map(|k| &data.supplies[k]) else {
                 unconnected += 1;
+                unconnected_names.insert(pin.clone());
                 if listed.len() < LISTED {
                     listed.push(format!("{}/{pin}", d.name(*d.insts.name.get(inst.raw()))));
                 }
@@ -300,6 +305,7 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
         add_nets,
         connected,
         unconnected,
+        unconnected_names: unconnected_names.into_iter().collect(),
         warning,
         dropped,
     })
