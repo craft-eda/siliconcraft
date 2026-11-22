@@ -5,7 +5,7 @@ description: UPF as the one source of power intent, the sandboxed reader, the ca
 
 ## Overview
 
-Power intent says which parts of a design run on which supply, how supplies switch, and what protects the signals between them. We read it from UPF, IEEE Std 1801-2018 [@ieee1801-2018], and keep it as one record that every multi-voltage step reads. This page records the decisions behind the reader (`sc-upf`), the interpreter it runs on (`sc-tclcore`) and the checks around them. The file formats are on the [UPF reference](/formats/upf/).
+Power intent says which parts of a design run on which supply, how supplies switch, and what protects the signals between them. We read it from UPF, IEEE Std 1801-2018 [@ieee1801-2018], and keep it as one record that every multi-voltage step reads. This page records the decisions behind the reader (`sc-upf`), the interpreter it runs on (`sc-tclcore`) and the checks around them. The file formats are on the [UPF reference](/formats/upf/). [How power intent works](/design/power-intent/how-power-intent-works/) explains the ideas from the first one up.
 
 ```mermaid
 flowchart TD

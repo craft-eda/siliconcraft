@@ -285,7 +285,7 @@ export default defineConfig({
             {
               label: "Power intent",
               collapsed: true,
-              items: ["design/power-intent"],
+              items: ["design/power-intent", "design/power-intent/how-power-intent-works"],
             },
             {
               label: "Equivalence",
