@@ -19,6 +19,7 @@ mod flatten_sky130;
 mod flatten_writeback;
 mod floorplan_tracks;
 mod frontend_commands;
+mod fuse_drift;
 mod guard;
 mod interactive_session;
 mod io_bytes;
