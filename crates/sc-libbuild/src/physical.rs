@@ -896,6 +896,10 @@ fn master(
             pad: None,
             antenna,
             internal: Vec::new(),
+            supply: None,
+            related: sc_db::library::RelatedPins::default(),
+            power_down: None,
+            low_power: sc_db::library::PinLowPower::default(),
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -930,6 +934,7 @@ fn master(
         frame: frame(m, file, dbu, ctx),
         leakage_nw: None,
         leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
     }
 }
 

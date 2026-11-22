@@ -12,6 +12,7 @@ mod function;
 #[cfg(any(test, feature = "testing"))]
 pub mod fuzz;
 mod knobs;
+mod lowpower;
 mod merge;
 mod pads;
 mod physical;

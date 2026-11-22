@@ -31,18 +31,39 @@ fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
         pad,
         antenna: sc_db::library::PinAntenna::default(),
         internal: Vec::new(),
+        supply: None,
+        related: sc_db::library::RelatedPins::default(),
+        power_down: None,
+        low_power: sc_db::library::PinLowPower::default(),
     }
 }
 
 /// A `pg_pin` marked as the pad, on a supply named `volt` of `volts` volts.
-fn rail(volt: &str, volts: f64) -> PinPad {
-    PinPad {
-        is_pad: true,
+fn rail_pin(name: &str, use_: PinUse, volt: &str, volts: f64) -> MasterPin {
+    let mut p = pin(
+        name,
+        use_,
+        Some(PinPad {
+            is_pad: true,
+            ..PinPad::default()
+        }),
+    );
+    p.supply = Some(sc_db::library::PinSupply {
+        pg_type: if use_ == PinUse::Power {
+            sc_db::library::PgType::PrimaryPower
+        } else {
+            sc_db::library::PgType::PrimaryGround
+        },
         voltage_name: Some(volt.to_owned()),
         volts: Some(volts),
-        pg_pin: true,
-        ..PinPad::default()
-    }
+        pg_function: None,
+        switch_function: None,
+        related_bias: None,
+        std_cell_main_rail: false,
+        direction: None,
+        permit_power_down: None,
+    });
+    p
 }
 
 fn master(
@@ -79,6 +100,7 @@ fn master(
         frame: sc_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
     }
 }
 
@@ -115,7 +137,13 @@ const KIT: Kit = Kit {
 /// core cell.
 #[allow(clippy::too_many_lines, reason = "one list of cells")]
 fn library(k: Kit) -> Library {
-    let rail = |n: &str, v: f64| if k.lef_only { None } else { Some(rail(n, v)) };
+    let rail = |n: &str, u: PinUse, v: f64| {
+        if k.lef_only {
+            pin(n, u, None)
+        } else {
+            rail_pin(n, u, n, v)
+        }
+    };
     let site = k.site.map(|_| 0);
     let sig = master(
         "sig",
@@ -124,18 +152,21 @@ fn library(k: Kit) -> Library {
         20_000,
         site,
         vec![
-            pin(
-                "PAD",
-                PinUse::Signal,
-                Some(PinPad {
-                    is_pad: true,
-                    related_power: Some("VDDIO".to_owned()),
-                    related_ground: Some("VSSIO".to_owned()),
-                    ..PinPad::default()
-                }),
-            ),
-            pin("VDDIO", PinUse::Power, rail("VDDIO", 3.3)),
-            pin("VSSIO", PinUse::Ground, rail("VSSIO", 0.0)),
+            {
+                let mut p = pin(
+                    "PAD",
+                    PinUse::Signal,
+                    Some(PinPad {
+                        is_pad: true,
+                        ..PinPad::default()
+                    }),
+                );
+                p.related.power = Some(1);
+                p.related.ground = Some(2);
+                p
+            },
+            rail("VDDIO", PinUse::Power, 3.3),
+            rail("VSSIO", PinUse::Ground, 0.0),
         ],
     );
     let mut ms = vec![
@@ -146,7 +177,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             site,
-            vec![pin("VDD", PinUse::Power, rail("VDD", 1.8))],
+            vec![rail("VDD", PinUse::Power, 1.8)],
         ),
         master(
             "vddio_pad",
@@ -154,7 +185,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             if k.second_site { Some(1) } else { site },
-            vec![pin("VDDIO", PinUse::Power, rail("VDDIO", 3.3))],
+            vec![rail("VDDIO", PinUse::Power, 3.3)],
         ),
         master(
             "corner",
@@ -175,7 +206,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             site,
-            vec![pin("VSS", PinUse::Ground, rail("VSS", 0.0))],
+            vec![rail("VSS", PinUse::Ground, 0.0)],
         ));
         ms.push(master(
             "vssio_pad",
@@ -183,7 +214,7 @@ fn library(k: Kit) -> Library {
             Some(ClassSub::PadPower),
             20_000,
             site,
-            vec![pin("VSSIO", PinUse::Ground, rail("VSSIO", 0.0))],
+            vec![rail("VSSIO", PinUse::Ground, 0.0)],
         ));
     }
     if k.spacers {
@@ -233,6 +264,8 @@ fn library(k: Kit) -> Library {
         design_rules: DesignRules::default(),
         wire_loads: WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
     }
 }
 

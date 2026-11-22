@@ -1091,6 +1091,10 @@ mod tests {
             pad: None,
             antenna: sc_db::library::PinAntenna::default(),
             internal: Vec::new(),
+            supply: None,
+            related: sc_db::library::RelatedPins::default(),
+            power_down: None,
+            low_power: sc_db::library::PinLowPower::default(),
         }
     }
 
@@ -1118,6 +1122,7 @@ mod tests {
             frame: sc_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
+            low_power: sc_db::library::MasterLowPower::default(),
         }
     }
 

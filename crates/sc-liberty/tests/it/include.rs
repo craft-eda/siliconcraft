@@ -59,7 +59,9 @@ const CELL_B: &str = "cell (b) { area : 2.0; pin (z) { direction : output; } }";
 #[test]
 fn an_included_cell_reads_as_if_inline() {
     let main = "library (l) { delay_model : table_lookup;\n  cell (a) { area : 1.0; }\n  include_file (b.lib);\n}";
-    let inline = format!("library (l) {{ delay_model : table_lookup; cell (a) {{ area : 1.0; }} {CELL_B} }}");
+    let inline = format!(
+        "library (l) {{ delay_model : table_lookup; cell (a) {{ area : 1.0; }} {CELL_B} }}"
+    );
     let (lib, d) = read_with(main, &mut Files::new(&[("b.lib", CELL_B)])).unwrap();
     assert!(d.is_empty(), "{d:?}");
     let (want, _) = liberty::read(inline.as_bytes(), "i.lib").unwrap();
@@ -79,12 +81,18 @@ fn spans_of_an_included_cell_point_into_the_included_file() {
     let (file, span) = lib.locate("main.lib", lib.cells[0].span);
     assert_eq!(file, "b.lib");
     assert_eq!(
-        &inc[span.start as usize..span.end as usize].split('{').next().unwrap(),
+        &inc[span.start as usize..span.end as usize]
+            .split('{')
+            .next()
+            .unwrap(),
         &"cell (b) "
     );
     assert_eq!(lib.includes.len(), 1);
     let i = &lib.includes[0];
-    assert_eq!((i.name.as_str(), i.path.as_str(), i.from.as_str()), ("b.lib", "b.lib", "main.lib"));
+    assert_eq!(
+        (i.name.as_str(), i.path.as_str(), i.from.as_str()),
+        ("b.lib", "b.lib", "main.lib")
+    );
     assert_eq!((i.base as usize, i.len as usize), (main.len(), inc.len()));
     let (file, span) = lib.locate("main.lib", i.span);
     assert_eq!(file, "main.lib");
@@ -162,7 +170,9 @@ fn a_diagnostic_of_an_included_file_names_that_file() {
     let d = read_with(main, &mut Files::new(&[("b.lib", inc)])).unwrap_err();
     let bad: Vec<_> = d.iter().filter(|d| d.code() == liberty::LIB0007).collect();
     assert_eq!(bad.len(), 1, "{d:?}");
-    let [(file, start, end)] = files_of(bad[0])[..] else { panic!("{:?}", bad[0].locations) };
+    let [(file, start, end)] = files_of(bad[0])[..] else {
+        panic!("{:?}", bad[0].locations)
+    };
     assert_eq!(file, "b.lib");
     assert_eq!(&inc[start as usize..end as usize], "area : oops;");
 }
@@ -173,7 +183,10 @@ fn a_folded_note_of_an_included_file_names_that_file() {
     let main = "library (l) { cell (a) { vhdl_name : \"A\"; } include_file (b.lib); }";
     let (_, d) = read_with(main, &mut Files::new(&[("b.lib", inc)])).unwrap();
     let notes: Vec<_> = d.iter().filter(|d| d.code() == liberty::LIB0005).collect();
-    let mut at: Vec<_> = notes.iter().map(|d| (files_of(d)[0].0, d.payload["count"].as_u64())).collect();
+    let mut at: Vec<_> = notes
+        .iter()
+        .map(|d| (files_of(d)[0].0, d.payload["count"].as_u64()))
+        .collect();
     at.sort_unstable();
     assert_eq!(at, [("b.lib", Some(1)), ("main.lib", Some(1))], "{d:?}");
 }
@@ -187,8 +200,13 @@ fn a_missing_include_is_lib0019_with_name_and_reason() {
         e.message,
         "cannot open include file `gone.lib` of `main.lib`: no file `gone.lib` in the test folder"
     );
-    let [(file, start, end)] = files_of(e)[..] else { panic!() };
-    assert_eq!(&main[start as usize..end as usize], "include_file (gone.lib);");
+    let [(file, start, end)] = files_of(e)[..] else {
+        panic!()
+    };
+    assert_eq!(
+        &main[start as usize..end as usize],
+        "include_file (gone.lib);"
+    );
     assert_eq!(file, "main.lib");
 }
 
@@ -214,7 +232,11 @@ fn the_main_file_included_by_another_name_is_a_cycle() {
 #[test]
 fn the_same_file_included_twice_is_not_a_cycle() {
     let main = "library (l) { delay_model : table_lookup; cell (a) { include_file (p.lib); } cell (b) { include_file (p.lib); } }";
-    let (lib, d) = read_with(main, &mut Files::new(&[("p.lib", "pin (x) { direction : input; }")])).unwrap();
+    let (lib, d) = read_with(
+        main,
+        &mut Files::new(&[("p.lib", "pin (x) { direction : input; }")]),
+    )
+    .unwrap();
     assert!(d.is_empty(), "{d:?}");
     assert_eq!(lib.cells[0].pins.len() + lib.cells[1].pins.len(), 2);
     assert_eq!(lib.includes.len(), 2);
@@ -292,8 +314,14 @@ fn an_include_where_the_reference_has_none_is_an_unknown_construct() {
 #[test]
 fn an_include_is_a_name_in_parentheses() {
     for (stmt, why) in [
-        ("include_file : b.lib;", "expected one file name in parentheses"),
-        ("include_file (a.lib, b.lib);", "expected exactly one argument"),
+        (
+            "include_file : b.lib;",
+            "expected one file name in parentheses",
+        ),
+        (
+            "include_file (a.lib, b.lib);",
+            "expected exactly one argument",
+        ),
     ] {
         let d = read_with(&format!("library (l) {{ {stmt} }}"), &mut Files::default()).unwrap_err();
         let e = d.iter().find(|d| d.code() == liberty::LIB0007).unwrap();
@@ -304,7 +332,10 @@ fn an_include_is_a_name_in_parentheses() {
 #[test]
 fn an_included_file_cannot_cross_a_group_boundary() {
     let main = "library (l) { cell (a) { include_file (x.lib); } }";
-    for (inc, why) in [("} cell (b) { ", "unmatched"), ("pin (p) {", "unclosed group")] {
+    for (inc, why) in [
+        ("} cell (b) { ", "unmatched"),
+        ("pin (p) {", "unclosed group"),
+    ] {
         let d = read_with(main, &mut Files::new(&[("x.lib", inc)])).unwrap_err();
         let e = d.iter().find(|d| d.code() == liberty::LIB0001).unwrap();
         assert!(e.message.contains(why), "{}", e.message);

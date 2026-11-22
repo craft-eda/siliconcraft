@@ -147,9 +147,10 @@ fn sky130_ef_io_builds_with_only_the_listed_diagnostics() {
             ("LB0088", Note, 189),
             ("LB0089", Note, 2),
             ("LB0129", Note, 50),
+            ("LB0144", Note, 8),
             ("LEF0003", Note, 55),
             ("LEF0011", Note, 5),
-            ("LIB0005", Note, 504),
+            ("LIB0005", Note, 392),
             ("LIB0006", Warning, 50),
         ])
     );
@@ -286,8 +287,10 @@ fn sky130_pad_pin_levels_are_resolved_in_volts() {
     assert!(io.pad_cell && io.dont_touch && !io.is_filler_cell);
     let pad = pad_of(m, "PAD");
     assert!(pad.is_pad);
-    assert_eq!(pad.related_power.as_deref(), Some("VDDIO"));
-    assert_eq!(pad.related_ground.as_deref(), Some("VSSIO"));
+    let pad_pin = m.pins.iter().find(|p| p.name == "PAD").unwrap();
+    let name = |i: Option<u16>| i.map(|i| m.pins[usize::from(i)].name.as_str());
+    assert_eq!(name(pad_pin.related.power), Some("VDDIO"));
+    assert_eq!(name(pad_pin.related.ground), Some("VSSIO"));
     let core = m
         .pins
         .iter()
@@ -318,7 +321,7 @@ fn ihp_builds_for_every_corner_with_only_the_listed_diagnostics() {
             ("LB0126", Note, 22),
             ("LEF0003", Note, 26),
             ("LEF0011", Note, 26),
-            ("LIB0005", Note, 75),
+            ("LIB0005", Note, 73),
         ]);
         rows.sort_by(|a, b| (a.0, a.1 as u8).cmp(&(b.0, b.1 as u8)));
         expect(&rows)

@@ -315,6 +315,10 @@ mod tests {
             pad: None,
             antenna: crate::library::PinAntenna::default(),
             internal: Vec::new(),
+            supply: None,
+            related: crate::library::RelatedPins::default(),
+            power_down: None,
+            low_power: crate::library::PinLowPower::default(),
         };
         let build = |sense| {
             let mut l = tiny("l", &["AND"], &["met1"]);
@@ -356,6 +360,10 @@ mod tests {
             pad: None,
             antenna: crate::library::PinAntenna::default(),
             internal: Vec::new(),
+            supply: None,
+            related: crate::library::RelatedPins::default(),
+            power_down: None,
+            low_power: crate::library::PinLowPower::default(),
         }
     }
 

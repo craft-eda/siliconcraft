@@ -201,6 +201,10 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             pad: None,
             antenna: sc_db::library::PinAntenna::default(),
             internal: Vec::new(),
+            supply: None,
+            related: sc_db::library::RelatedPins::default(),
+            power_down: None,
+            low_power: sc_db::library::PinLowPower::default(),
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -259,6 +263,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         frame: sc_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
     }
 }
 
@@ -305,6 +310,10 @@ fn check_knobs(knobs: &SyntheticKnobs, ctx: &mut Ctx) -> Option<DbuPerMicron> {
 /// length that is not a whole number of DBU, `LB0007` for a length or delay that is not finite,
 /// `LB0005` for a repeated cell name, `LB0041` for a repeated pin name, `LB0029` for a cell with more than 65535 pins,
 /// `LB0030` for a unit delay that is zero or negative, or an `.sclib` encoding error.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the source: cells, pins, arcs"
+)]
 pub fn build_synthetic(
     src: &SyntheticSource,
     files: &[SourceFile],
@@ -355,6 +364,8 @@ pub fn build_synthetic(
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
         source_units: None,
         inputs: files
             .iter()

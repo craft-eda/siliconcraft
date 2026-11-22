@@ -1421,6 +1421,8 @@ mod tests {
             design_rules: sc_db::library::DesignRules::default(),
             wire_loads: sc_db::library::WireLoads::default(),
             nom_voltage_v: None,
+            operating_conditions: Vec::new(),
+            default_operating_conditions: None,
             source_units: None,
             inputs: vec![],
             layers: vec![],

@@ -740,6 +740,7 @@ fn tiny_library(path: &std::path::Path) {
             frame: sc_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
+            low_power: sc_db::library::MasterLowPower::default(),
         }],
         families: vec![],
         route: sc_db::library::route::RouteRules {
@@ -755,6 +756,8 @@ fn tiny_library(path: &std::path::Path) {
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
         source_units: None,
     };
     let bytes = sc_db::library::encode(

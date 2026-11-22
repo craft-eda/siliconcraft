@@ -1432,7 +1432,7 @@ fn every_special_role_keeps_a_cell_out() {
         SpecialRole::ClockIsolation,
         SpecialRole::LevelShifter(Some("HL".to_owned())),
         SpecialRole::AlwaysOn,
-        SpecialRole::Retention,
+        SpecialRole::Retention(None),
         SpecialRole::Switch("coarse_grain".to_owned()),
         SpecialRole::BackupSupply,
     ];

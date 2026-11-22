@@ -23,21 +23,21 @@ use crate::ctx::Ctx;
 
 /// A supply voltage of a `voltage_map`.
 #[derive(PartialEq)]
-struct SupplyVoltage {
-    name: String,
-    volts: f64,
+pub(crate) struct SupplyVoltage {
+    pub(crate) name: String,
+    pub(crate) volts: f64,
 }
 
 /// A unit of the file as a fraction: value * num / den in the base unit (V or mA). The
 /// division is the only rounding, so a value like 3300 mV is exactly 3.3 V.
 #[derive(Clone, Copy)]
-struct Scale {
+pub(crate) struct Scale {
     num: f64,
     den: f64,
 }
 
 impl Scale {
-    fn apply(self, n: &Num) -> f64 {
+    pub(crate) fn apply(self, n: &Num) -> f64 {
         let v = n.value * self.num / self.den;
         // `-0.0` is stored as `0.0`.
         if v == 0.0 { 0.0 } else { v }
@@ -46,7 +46,7 @@ impl Scale {
 
 /// The volts of one `voltage_unit` unit: 1mV, 10mV, 100mV or 1V; 1V when the attribute is
 /// absent (Reference Manual R-2020.09, p33).
-fn voltage_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Scale> {
+pub(crate) fn voltage_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Scale> {
     let Some(u) = &lib.voltage_unit else {
         return Some(Scale { num: 1.0, den: 1.0 });
     };
@@ -134,8 +134,8 @@ fn current_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Option<Scal
 /// `output_voltage` groups. A pin takes its values from the file of its own cell, since another
 /// file of the same build may give a supply name another voltage.
 #[derive(Default)]
-struct FileVoltages {
-    supplies: Vec<SupplyVoltage>,
+pub(crate) struct FileVoltages {
+    pub(crate) supplies: Vec<SupplyVoltage>,
     inputs: Vec<InputLevels>,
     outputs: Vec<OutputLevels>,
 }
@@ -167,7 +167,7 @@ fn join<T: PartialEq>(
 }
 
 /// The voltages of a file. `None` after `LB0094` for a bad `voltage_unit`.
-fn voltages(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<FileVoltages> {
+pub(crate) fn voltages(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<FileVoltages> {
     let s = voltage_scale(lib, file, ctx)?;
     let opt = |n: &Option<Num>| n.as_ref().map(|n| s.apply(n));
     let mut out = FileVoltages::default();
@@ -439,20 +439,11 @@ impl Dropped {
         for p in &cell.pins {
             self.one("is_pad", u64::from(p.is_pad));
             self.one("drive_current", u64::from(p.drive_current.is_some()));
-            self.one(
-                "related_power_pin",
-                u64::from(p.related_power_pin.is_some()),
-            );
-            self.one(
-                "related_ground_pin",
-                u64::from(p.related_ground_pin.is_some()),
-            );
             self.one("input_voltage", u64::from(p.input_voltage.is_some()));
             self.one("output_voltage", u64::from(p.output_voltage.is_some()));
         }
         for g in &cell.pg_pins {
             self.one("is_pad", u64::from(g.is_pad));
-            self.one("voltage_name", u64::from(g.voltage_name.is_some()));
         }
     }
 
@@ -546,8 +537,6 @@ fn store(
         let data = PinPad {
             is_pad: p.is_pad,
             drive_current_ma: drive,
-            related_power: p.related_power_pin.clone(),
-            related_ground: p.related_ground_pin.clone(),
             input_voltage: p.input_voltage.as_ref().map(|n| {
                 volts.inputs.iter().find(|g| g.name == *n).cloned().unwrap_or_else(|| {
                     ctx.push(
@@ -578,9 +567,6 @@ fn store(
                     OutputLevels { name: n.clone(), vol: None, voh: None, vomin: None, vomax: None }
                 })
             }),
-            voltage_name: None,
-            volts: None,
-            pg_pin: false,
             source,
         };
         if data != PinPad::default()
@@ -590,15 +576,10 @@ fn store(
         }
     }
     for g in &cell.pg_pins {
+        // The supply data is `MasterPin::supply` (`lowpower.rs`); the pad data of a supply pin
+        // of an I/O cell is kept for its marker and its Liberty file.
         let data = PinPad {
             is_pad: g.is_pad,
-            voltage_name: g.voltage_name.clone(),
-            volts: g
-                .voltage_name
-                .as_deref()
-                .and_then(|n| volts.supplies.iter().find(|x| x.name == n))
-                .map(|x| x.volts),
-            pg_pin: true,
             source,
             ..PinPad::default()
         };
@@ -728,7 +709,6 @@ mod tests {
             .unwrap();
         assert!(pad.is_pad);
         assert_eq!(pad.drive_current_ma, Some(4.0));
-        assert_eq!(pad.related_power.as_deref(), Some("vdd"));
         let lv = pad.input_voltage.unwrap();
         assert_eq!(
             (lv.vil, lv.vih, lv.vimin, lv.vimax),
@@ -742,8 +722,8 @@ mod tests {
             .pad
             .clone()
             .unwrap();
-        assert!(vdd.pg_pin && !vdd.is_pad);
-        assert_eq!(vdd.volts, Some(3.3));
+        // The supply data of the pin is `MasterPin::supply`, from `lowpower.rs`.
+        assert!(!vdd.is_pad);
     }
 
     #[test]
@@ -998,7 +978,6 @@ mod tests {
             .clone()
             .unwrap();
         assert!(pad.is_pad);
-        assert_eq!(pad.related_power.as_deref(), Some("vdd"));
         assert!(m[0].io.is_some());
     }
 

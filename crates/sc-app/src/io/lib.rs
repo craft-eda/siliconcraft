@@ -287,6 +287,11 @@ fn class_words(m: &Master) -> String {
     }
 }
 
+/// The name of the supply pin at `index` of the master.
+fn related_name(m: &sc_db::library::Master, index: Option<u16>) -> Option<String> {
+    m.pins.get(usize::from(index?)).map(|q| q.name.clone())
+}
+
 fn cell_out(lib: &Library, c: &sc_db::library::IoCell) -> IoCellOut {
     let m = &lib.masters[c.master];
     let um = |d: i32| f64::from(d) / f64::from(lib.dbu_per_micron);
@@ -308,15 +313,15 @@ fn cell_out(lib: &Library, c: &sc_db::library::IoCell) -> IoCellOut {
                     Polarity::Ground
                 },
                 pad: pad.is_pad,
-                voltage_v: pad.volts,
+                voltage_v: p.supply.as_ref().and_then(|s| s.volts),
             }),
             _ => signal_pins.push(IoSignalPin {
                 name: p.name.clone(),
                 direction: p.direction,
                 pad: pad.is_pad,
                 drive_current_ma: pad.drive_current_ma,
-                power: pad.related_power,
-                ground: pad.related_ground,
+                power: related_name(m, p.related.power),
+                ground: related_name(m, p.related.ground),
                 input_levels: pad.input_voltage,
                 output_levels: pad.output_voltage,
             }),

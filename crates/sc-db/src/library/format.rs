@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use super::intern::ArcInterner;
 use super::model::{
     Aig, ClockGate, DelayKind, Fit, FnVar, Function, GateTest, InputRole, Library, Master,
-    MasterPin, Nldm, PinDirection, PinThresholds, ScanRoles, SeqKind, Sequential, Shape, Table,
-    Thresholds,
+    MasterPin, Nldm, PgType, PinDirection, PinThresholds, ScanRoles, SeqKind, Sequential, Shape,
+    Table, Thresholds,
 };
 
 /// The format version. The format is not stable and stays at 1.
@@ -883,7 +883,6 @@ fn check_pin_pad(
     };
     opt_num(d.drive_current_ma, format_args!("{pf}.drive_current_ma"))?;
     non_negative(d.drive_current_ma, format_args!("{pf}.drive_current_ma"))?;
-    opt_num(d.volts, format_args!("{pf}.volts"))?;
     if let Some(l) = &d.input_voltage {
         for (x, n) in [
             (l.vil, "vil"),
@@ -908,6 +907,114 @@ fn check_pin_pad(
         return Err(invalid(format!(
             "{pf}: pad data on a cell without I/O data"
         )));
+    }
+    Ok(())
+}
+
+fn check_range(r: Option<(f64, f64)>, field: Arguments<'_>) -> Result<(), LibraryError> {
+    if let Some((a, b)) = r {
+        num(a, format_args!("{field}.low"))?;
+        num(b, format_args!("{field}.high"))?;
+    }
+    Ok(())
+}
+
+/// The low-power data of a master: finite ranges and functions over the pins of the master.
+fn check_master_low_power(
+    l: &crate::library::MasterLowPower,
+    pins: usize,
+    has_seq: bool,
+    field: &Arguments<'_>,
+) -> Result<(), LibraryError> {
+    check_range(l.input_range_v, format_args!("{field}.input_range_v"))?;
+    check_range(l.output_range_v, format_args!("{field}.output_range_v"))?;
+    if let Some(r) = &l.retention_condition {
+        check_opt_function(
+            r.power_down_function.as_ref(),
+            pins,
+            has_seq,
+            format_args!("{field}.retention_condition.power_down_function"),
+        )?;
+        check_opt_function(
+            r.required_condition.as_ref(),
+            pins,
+            has_seq,
+            format_args!("{field}.retention_condition.required_condition"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The supply, related pins, power-down function and low-power data of a pin. A related pin is a
+/// pin of the master with a supply of the matching kind.
+fn check_pin_low_power(p: &MasterPin, m: &Master, pf: &Arguments<'_>) -> Result<(), LibraryError> {
+    let pins = m.pins.len();
+    let has_seq = m.seq.is_some();
+    let supply_of = |i: u16, what: &str, ok: fn(PgType) -> bool| -> Result<(), LibraryError> {
+        let q = m
+            .pins
+            .get(usize::from(i))
+            .ok_or_else(|| invalid(format!("{pf}.{what}: pin index out of range")))?;
+        match &q.supply {
+            Some(s) if ok(s.pg_type) => Ok(()),
+            _ => Err(invalid(format!(
+                "{pf}.{what}: pin {i} is not a supply pin of the right type"
+            ))),
+        }
+    };
+    if let Some(i) = p.related.power {
+        supply_of(i, "related.power", PgType::is_power)?;
+    }
+    if let Some(i) = p.related.ground {
+        supply_of(i, "related.ground", PgType::is_ground)?;
+    }
+    if let Some(i) = p.related.bias {
+        supply_of(i, "related.bias", PgType::is_bias)?;
+    }
+    if let Some(s) = &p.supply {
+        opt_num(s.volts, format_args!("{pf}.supply.volts"))?;
+        if let Some(i) = s.related_bias {
+            supply_of(i, "supply.related_bias", PgType::is_bias)?;
+        }
+        check_opt_function(
+            s.pg_function.as_ref(),
+            pins,
+            has_seq,
+            format_args!("{pf}.supply.pg_function"),
+        )?;
+        check_opt_function(
+            s.switch_function.as_ref(),
+            pins,
+            has_seq,
+            format_args!("{pf}.supply.switch_function"),
+        )?;
+    }
+    check_opt_function(
+        p.power_down.as_ref(),
+        pins,
+        has_seq,
+        format_args!("{pf}.power_down"),
+    )?;
+    let l = &p.low_power;
+    check_range(
+        l.input_range_v,
+        format_args!("{pf}.low_power.input_range_v"),
+    )?;
+    check_range(
+        l.output_range_v,
+        format_args!("{pf}.low_power.output_range_v"),
+    )?;
+    for (f, n) in [
+        (&l.isolation_enable_condition, "isolation_enable_condition"),
+        (&l.pg_function, "pg_function"),
+        (&l.switch_function, "switch_function"),
+    ] {
+        check_opt_function(
+            f.as_ref(),
+            pins,
+            has_seq,
+            format_args!("{pf}.low_power.{n}"),
+        )?;
     }
     Ok(())
 }
@@ -957,6 +1064,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
         check_pin_pad(p, m, &pf)?;
         check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
+        check_pin_low_power(p, m, &pf)?;
         for (i, a) in p.internal.iter().enumerate() {
             let af = format_args!("{pf}.internal[{i}]");
             for (k, &r) in a.related.iter().enumerate() {
@@ -981,6 +1089,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
             }
         }
     }
+    check_master_low_power(&m.low_power, pins, has_seq, &field)?;
     opt_num(m.leakage_nw, format_args!("{field}.leakage_nw"))?;
     for (i, s) in m.leakage_states.iter().enumerate() {
         let lf = format_args!("{field}.leakage_states[{i}]");
@@ -1167,6 +1276,19 @@ impl Library {
             opt_num(l.via_r_kohm, format_args!("{f}.via_r_kohm"))?;
         }
         check_route(self)?;
+        for o in &self.operating_conditions {
+            let f = format_args!("operating_conditions {}", o.name);
+            opt_num(o.process, format_args!("{f}.process"))?;
+            opt_num(o.temperature_c, format_args!("{f}.temperature_c"))?;
+            opt_num(o.voltage_v, format_args!("{f}.voltage_v"))?;
+        }
+        if self.operating_conditions.iter().enumerate().any(|(i, o)| {
+            self.operating_conditions[..i]
+                .iter()
+                .any(|q| q.name == o.name)
+        }) {
+            return Err(invalid("operating_conditions: a name is listed twice"));
+        }
         if self.masters.windows(2).any(|w| w[0].name >= w[1].name) {
             return Err(invalid(
                 "masters are not sorted by name or have a duplicate",
@@ -1475,6 +1597,10 @@ mod tests {
             pad: None,
             antenna: crate::library::PinAntenna::default(),
             internal: Vec::new(),
+            supply: None,
+            related: crate::library::RelatedPins::default(),
+            power_down: None,
+            low_power: crate::library::PinLowPower::default(),
         }
     }
 
@@ -1578,6 +1704,7 @@ mod tests {
                     pg_pin: None,
                 },
             ],
+            low_power: crate::library::MasterLowPower::default(),
         }
     }
 
@@ -1598,6 +1725,8 @@ mod tests {
             design_rules: crate::library::DesignRules::default(),
             wire_loads: crate::library::WireLoads::default(),
             nom_voltage_v: Some(1.8),
+            operating_conditions: Vec::new(),
+            default_operating_conditions: None,
             source_units: Some(SourceUnits {
                 time_ps: 1000.0,
                 cap_ff: 1000.0,
@@ -3199,6 +3328,172 @@ mod tests {
         }
     }
 
+    /// A library whose first master has every kind of low-power data: three supply pins
+    /// (ground 2, power 3, well 4), related pins, a power-down function, pin roles and ranges.
+    fn low_power_lib() -> Library {
+        use crate::library::{
+            MasterLowPower, OperatingCondition, PgType, PinLowPower, PinRole, PinSupply,
+            RelatedPins, RetentionCondition,
+        };
+        let mut l = lib();
+        let supply = |pg_type, volts, related_bias| PinSupply {
+            pg_type,
+            voltage_name: Some("V".into()),
+            volts: Some(volts),
+            pg_function: Some(Function::TruthTable {
+                vars: vec![FnVar::Pin(0)],
+                bits: 0b01,
+            }),
+            switch_function: None,
+            related_bias,
+            std_cell_main_rail: true,
+            direction: Some(PinDirection::Internal),
+            permit_power_down: Some(false),
+        };
+        let m = &mut l.masters[0];
+        for (n, s) in [
+            ("Zg", supply(PgType::PrimaryGround, 0.0, None)),
+            ("Zp", supply(PgType::PrimaryPower, 1.8, Some(4))),
+            ("Zw", supply(PgType::Nwell, 1.8, None)),
+        ] {
+            let mut p = pin(n, PinDirection::Inout, None);
+            p.supply = Some(s);
+            m.pins.push(p);
+        }
+        m.pins[0].related = RelatedPins {
+            power: Some(3),
+            ground: Some(2),
+            bias: Some(4),
+        };
+        m.pins[1].power_down = Some(Function::TruthTable {
+            vars: vec![FnVar::Pin(2), FnVar::Pin(3)],
+            bits: 0b0110,
+        });
+        m.pins[1].low_power = PinLowPower {
+            role: Some(PinRole::Retention {
+                class: "save".into(),
+                disable_value: "0".into(),
+            }),
+            always_on: true,
+            input_range_v: Some((1.2, 2.1)),
+            output_range_v: Some((0.0, 1.0)),
+            input_signal_level: Some("V".into()),
+            isolation_enable_condition: Some(Function::TruthTable {
+                vars: vec![FnVar::Pin(0)],
+                bits: 0b10,
+            }),
+            save: Some("L".into()),
+            restore: Some("H".into()),
+            permit_power_down: Some(true),
+            ..PinLowPower::default()
+        };
+        m.low_power = MasterLowPower {
+            input_range_v: Some((1.0, 2.0)),
+            retention_condition: Some(RetentionCondition {
+                power_down_function: Some(Function::TruthTable {
+                    vars: vec![FnVar::Pin(3)],
+                    bits: 0b01,
+                }),
+                required_condition: None,
+            }),
+            power_cell_type: Some("standard".into()),
+            is_decap: Some(false),
+            ..MasterLowPower::default()
+        };
+        l.operating_conditions = vec![OperatingCondition {
+            name: "tt".into(),
+            process: Some(1.0),
+            temperature_c: Some(25.0),
+            voltage_v: Some(1.8),
+            tree_type: Some("balanced_tree".into()),
+            process_label: None,
+            calc_mode: None,
+        }];
+        l.default_operating_conditions = Some("tt".into());
+        l
+    }
+
+    #[test]
+    fn sclib_round_trips_the_low_power_data() {
+        type Edit = fn(&mut Library);
+        let l = low_power_lib();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        assert_eq!(
+            back.masters[0].pins[3]
+                .supply
+                .as_ref()
+                .unwrap()
+                .related_bias,
+            Some(4)
+        );
+        assert_eq!(back.masters[0].pins[0].related.power, Some(3));
+        assert_eq!(back.default_operating_conditions.as_deref(), Some("tt"));
+        // The data is part of the identity.
+        assert_ne!(l.digest().unwrap(), lib().digest().unwrap());
+        let cases: [(Edit, &str); 11] = [
+            (
+                |l| l.masters[0].pins[0].related.power = Some(9),
+                "related.power: pin index out of range",
+            ),
+            (
+                |l| l.masters[0].pins[0].related.power = Some(2),
+                "related.power: pin 2 is not a supply pin of the right type",
+            ),
+            (
+                |l| l.masters[0].pins[0].related.ground = Some(3),
+                "related.ground: pin 3 is not a supply pin",
+            ),
+            (
+                |l| l.masters[0].pins[0].related.bias = Some(1),
+                "related.bias: pin 1 is not a supply pin",
+            ),
+            (
+                |l| l.masters[0].pins[3].supply.as_mut().unwrap().related_bias = Some(2),
+                "supply.related_bias: pin 2",
+            ),
+            (
+                |l| l.masters[0].pins[3].supply.as_mut().unwrap().volts = Some(f64::NAN),
+                "supply.volts",
+            ),
+            (
+                |l| {
+                    l.masters[0].pins[1].power_down = Some(Function::TruthTable {
+                        vars: vec![FnVar::Pin(9)],
+                        bits: 0,
+                    });
+                },
+                "power_down",
+            ),
+            (
+                |l| l.masters[0].pins[1].low_power.input_range_v = Some((f64::NAN, 1.0)),
+                "low_power.input_range_v",
+            ),
+            (
+                |l| l.masters[0].low_power.output_range_v = Some((0.0, f64::INFINITY)),
+                "output_range_v",
+            ),
+            (
+                |l| l.operating_conditions[0].voltage_v = Some(f64::NAN),
+                "operating_conditions tt.voltage_v",
+            ),
+            (
+                |l| {
+                    let o = l.operating_conditions[0].clone();
+                    l.operating_conditions.push(o);
+                },
+                "a name is listed twice",
+            ),
+        ];
+        for (edit, want) in cases {
+            let mut l = low_power_lib();
+            edit(&mut l);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+        }
+    }
+
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
     /// internal power groups, and with `LeakageState` as a record of its own. The format version
     /// stays 1 before the first release candidate.
@@ -3208,11 +3503,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "3ac4e269931ae5cf9f9c1bab73a0d5847d1e1af04de3fa95adcab4857f0fbdcb"
+            "00839ac618150871547dffe8025f80ebff1e9b2fa18e7fd4a2934ff5f1c3c2f4"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "931878df706ba0ab925e4ff20f09c0a8b732c88aa6675ab43a3f639c24a1fd7c"
+            "6e537d5fcaec01a55b340c1df0bc6a27274f49f07db64efac9cda4629807a182"
         );
     }
 

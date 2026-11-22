@@ -5,6 +5,7 @@ mod bookshelf_load;
 mod bookshelf_write;
 mod bus_order;
 mod io_cells;
+mod lowpower;
 mod scan;
 mod sky130;
 mod sram;

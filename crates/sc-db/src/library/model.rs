@@ -51,6 +51,31 @@ pub struct Library {
     /// The supply voltage of the library in volts (`nom_voltage` times the `voltage_unit`).
     /// `None` when the library gives none: nothing assumes one.
     pub nom_voltage_v: Option<f64>,
+    /// The `operating_conditions` groups of the Liberty sources, in file order. A name that two
+    /// files give with the same values is listed once.
+    pub operating_conditions: Vec<OperatingCondition>,
+    /// The `default_operating_conditions` name of the first Liberty file that gives one.
+    pub default_operating_conditions: Option<String>,
+}
+
+/// One `operating_conditions` group of a Liberty file (Liberty Reference Manual R-2020.09,
+/// p72). A value the group does not give is `None`: nothing assumes one.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct OperatingCondition {
+    /// The group name.
+    pub name: String,
+    /// `process`: the process scaling factor.
+    pub process: Option<f64>,
+    /// `temperature` in degrees Celsius.
+    pub temperature_c: Option<f64>,
+    /// `voltage` in volts (the `voltage_unit` of its file applied).
+    pub voltage_v: Option<f64>,
+    /// `tree_type`, as written.
+    pub tree_type: Option<String>,
+    /// `process_label`, as written.
+    pub process_label: Option<String>,
+    /// `calc_mode`, as written.
+    pub calc_mode: Option<String>,
 }
 
 /// The wire-load models of a library (`wire_load` groups, `default_wire_load`,
@@ -369,8 +394,8 @@ pub enum SpecialRole {
     LevelShifter(Option<String>),
     /// The cell has `always_on : true`.
     AlwaysOn,
-    /// The cell has a `retention_cell` attribute.
-    Retention,
+    /// The cell has a `retention_cell` attribute, with its style text as written.
+    Retention(Option<String>),
     /// The cell has a `switch_cell_type`, as written.
     Switch(String),
     /// A `pg_pin` with `pg_type` `backup_power`, `backup_ground`, `internal_power` or
@@ -458,6 +483,236 @@ pub struct Master {
     /// is drawn from. In file order; the conditions need not cover every state. Empty when the
     /// cell has none.
     pub leakage_states: Vec<LeakageState>,
+    /// The low-power data of the cell that the pins do not carry.
+    pub low_power: MasterLowPower,
+}
+
+/// The low-power data of a cell master (Liberty Reference Manual R-2020.09 and User Guide
+/// Volume 1, R-2020.09). The role list of the cell is [`Master::special`]; the data of its pins
+/// is in [`MasterPin::supply`], [`MasterPin::related`], [`MasterPin::power_down`] and
+/// [`MasterPin::low_power`].
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
+pub struct MasterLowPower {
+    /// `input_voltage_range (low, high)` of the cell in volts (UG1 p410). A pin that gives its
+    /// own range overrides it for that pin (RM p122).
+    pub input_range_v: Option<(f64, f64)>,
+    /// `output_voltage_range (low, high)` of the cell in volts.
+    pub output_range_v: Option<(f64, f64)>,
+    /// The `retention_condition` group (RM p215).
+    pub retention_condition: Option<RetentionCondition>,
+    /// `power_cell_type`, as written (RM p117).
+    pub power_cell_type: Option<String>,
+    /// `power_gating_cell`, as written (RM p117).
+    pub power_gating_cell: Option<String>,
+    /// `is_macro_cell` (RM p114): `None` when the cell does not say.
+    pub is_macro: Option<bool>,
+    /// `is_decap_cell` (UG1 p112).
+    pub is_decap: Option<bool>,
+    /// `is_tap_cell` (UG1 p112).
+    pub is_tap: Option<bool>,
+    /// `antenna_diode_type` of the cell, as written (RM p101).
+    pub antenna_diode_type: Option<String>,
+}
+
+/// The `retention_condition` group of a cell (RM p215): the conditions, as functions of the pins
+/// of the master (supply pins included).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
+pub struct RetentionCondition {
+    /// `power_down_function`.
+    pub power_down_function: Option<Function>,
+    /// `required_condition`.
+    pub required_condition: Option<Function>,
+}
+
+/// The type of a supply pin (`pg_type`, Liberty Reference Manual R-2020.09, p210).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PgType {
+    /// `primary_power`.
+    PrimaryPower,
+    /// `primary_ground`.
+    PrimaryGround,
+    /// `backup_power`.
+    BackupPower,
+    /// `backup_ground`.
+    BackupGround,
+    /// `internal_power`.
+    InternalPower,
+    /// `internal_ground`.
+    InternalGround,
+    /// `nwell`.
+    Nwell,
+    /// `pwell`.
+    Pwell,
+    /// `deepnwell`.
+    Deepnwell,
+    /// `deeppwell`.
+    Deeppwell,
+}
+
+impl PgType {
+    /// The type of a Liberty `pg_type` value, `None` for a value the reference does not list.
+    #[must_use]
+    pub fn from_liberty(v: &str) -> Option<Self> {
+        Some(match v {
+            "primary_power" => Self::PrimaryPower,
+            "primary_ground" => Self::PrimaryGround,
+            "backup_power" => Self::BackupPower,
+            "backup_ground" => Self::BackupGround,
+            "internal_power" => Self::InternalPower,
+            "internal_ground" => Self::InternalGround,
+            "nwell" => Self::Nwell,
+            "pwell" => Self::Pwell,
+            "deepnwell" => Self::Deepnwell,
+            "deeppwell" => Self::Deeppwell,
+            _ => return None,
+        })
+    }
+
+    /// The Liberty value.
+    #[must_use]
+    pub fn liberty(self) -> &'static str {
+        match self {
+            Self::PrimaryPower => "primary_power",
+            Self::PrimaryGround => "primary_ground",
+            Self::BackupPower => "backup_power",
+            Self::BackupGround => "backup_ground",
+            Self::InternalPower => "internal_power",
+            Self::InternalGround => "internal_ground",
+            Self::Nwell => "nwell",
+            Self::Pwell => "pwell",
+            Self::Deepnwell => "deepnwell",
+            Self::Deeppwell => "deeppwell",
+        }
+    }
+
+    /// A power supply (`primary_power`, `backup_power` or `internal_power`).
+    #[must_use]
+    pub fn is_power(self) -> bool {
+        matches!(
+            self,
+            Self::PrimaryPower | Self::BackupPower | Self::InternalPower
+        )
+    }
+
+    /// A ground supply (`primary_ground`, `backup_ground` or `internal_ground`).
+    #[must_use]
+    pub fn is_ground(self) -> bool {
+        matches!(
+            self,
+            Self::PrimaryGround | Self::BackupGround | Self::InternalGround
+        )
+    }
+
+    /// A well (`nwell`, `pwell`, `deepnwell` or `deeppwell`): a bias pin.
+    #[must_use]
+    pub fn is_bias(self) -> bool {
+        matches!(
+            self,
+            Self::Nwell | Self::Pwell | Self::Deepnwell | Self::Deeppwell
+        )
+    }
+}
+
+/// A Liberty `pg_pin` of a cell, on the master pin of the same name (which the LEF `POWER` or
+/// `GROUND` pin provides). Every supply pin of every cell has one, not only those of I/O cells.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct PinSupply {
+    /// `pg_type`.
+    pub pg_type: PgType,
+    /// `voltage_name`: the supply name that `voltage_map` gives a voltage.
+    pub voltage_name: Option<String>,
+    /// The voltage of `voltage_name` in volts, from the `voltage_map` of the same Liberty file.
+    pub volts: Option<f64>,
+    /// `pg_function` of a virtual or derived supply pin, over the pins of the master (UG1 p469).
+    pub pg_function: Option<Function>,
+    /// `switch_function`, over the pins of the master (UG1 p469).
+    pub switch_function: Option<Function>,
+    /// `related_bias_pin`: the well pin that biases this supply pin, as a pin index of the
+    /// master (RM p209).
+    pub related_bias: Option<u16>,
+    /// `std_cell_main_rail` (UG1 p416).
+    pub std_cell_main_rail: bool,
+    /// `direction` of the supply pin, if given: `Internal` for a pin that is not visible at the
+    /// boundary of the cell (UG1 p473).
+    pub direction: Option<PinDirection>,
+    /// `permit_power_down` (UG1 p441).
+    pub permit_power_down: Option<bool>,
+}
+
+/// The supply pins a pin names (`related_power_pin`, `related_ground_pin`, `related_bias_pin`),
+/// as pin indices of the master. Each names a pin of the master with the matching `pg_type`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RelatedPins {
+    /// `related_power_pin`.
+    pub power: Option<u16>,
+    /// `related_ground_pin`.
+    pub ground: Option<u16>,
+    /// `related_bias_pin`.
+    pub bias: Option<u16>,
+}
+
+/// The role of a pin of an isolation, level shifter, retention or power gating cell.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub enum PinRole {
+    /// `isolation_cell_enable_pin : true` (RM p259).
+    IsolationEnable,
+    /// `isolation_cell_data_pin : true`.
+    IsolationData,
+    /// `level_shifter_enable_pin : true` (RM p260).
+    LevelShifterEnable,
+    /// `level_shifter_data_pin : true`.
+    LevelShifterData,
+    /// `retention_pin (class, disable_value)` (RM p282), as written.
+    Retention {
+        /// `restore`, `save` or `save_restore`.
+        class: String,
+        /// The value of the pin in normal mode.
+        disable_value: String,
+    },
+    /// `power_gating_pin (class, default_level)` (RM p281), as written.
+    PowerGating {
+        /// The pin class.
+        class: String,
+        /// The default level.
+        default_level: String,
+    },
+}
+
+/// The low-power data of a signal pin.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
+pub struct PinLowPower {
+    /// The role of the pin, if it has one.
+    pub role: Option<PinRole>,
+    /// `always_on` of the pin (RM p230).
+    pub always_on: bool,
+    /// `input_voltage_range (low, high)` of the pin in volts (UG1 p410).
+    pub input_range_v: Option<(f64, f64)>,
+    /// `output_voltage_range (low, high)` of the pin in volts.
+    pub output_range_v: Option<(f64, f64)>,
+    /// `input_signal_level`: the supply name, as written (RM p252).
+    pub input_signal_level: Option<String>,
+    /// `output_signal_level`: the supply name, as written (RM p266).
+    pub output_signal_level: Option<String>,
+    /// `isolation_enable_condition`, over the pins of the master (RM p260).
+    pub isolation_enable_condition: Option<Function>,
+    /// `save_action`, as written (`L`, `H`, `R` or `F`; RM p273).
+    pub save: Option<String>,
+    /// `restore_action`, as written (RM p270).
+    pub restore: Option<String>,
+    /// `pg_function` of a pin, over the pins of the master (RM p266).
+    pub pg_function: Option<Function>,
+    /// `switch_function` of a pin, over the pins of the master (RM p279).
+    pub switch_function: Option<Function>,
+    /// `std_cell_main_rail` of the pin (RM p278).
+    pub std_cell_main_rail: bool,
+    /// `antenna_diode_type` of the pin, as written (RM p231).
+    pub antenna_diode_type: Option<String>,
+    /// `permit_power_down` (RM p209).
+    pub permit_power_down: Option<bool>,
+    /// `alive_during_power_up` (RM p230).
+    pub alive_during_power_up: Option<bool>,
+    /// `alive_during_partial_power_down` (RM p229).
+    pub alive_during_partial_power_down: Option<bool>,
 }
 
 /// One `leakage_power` group of a cell.
@@ -550,6 +805,16 @@ pub struct MasterPin {
     /// The internal power groups of the pin (`internal_power`), one entry per group, in file
     /// order. Empty when the pin has none.
     pub internal: Vec<InternalPowerArc>,
+    /// The Liberty `pg_pin` data of a supply pin. `None` for a pin that is no Liberty `pg_pin`.
+    pub supply: Option<PinSupply>,
+    /// The supply pins this pin names (`related_power_pin`, `related_ground_pin`,
+    /// `related_bias_pin`).
+    pub related: RelatedPins,
+    /// `power_down_function`: when the pin is off because a supply is off, as a function of the
+    /// pins of the master, supply pins included (RM p267).
+    pub power_down: Option<Function>,
+    /// The low-power roles and levels of the pin.
+    pub low_power: PinLowPower,
 }
 
 /// One `internal_power` group of a pin: the energy per transition of the pin, as tables over

@@ -660,7 +660,7 @@ fn special_roles(cell: &Cell) -> Vec<SpecialRole> {
         v.push(SpecialRole::AlwaysOn);
     }
     if cell.retention_cell.is_some() {
-        v.push(SpecialRole::Retention);
+        v.push(SpecialRole::Retention(cell.retention_cell.clone()));
     }
     if let Some(t) = &cell.switch_cell_type {
         v.push(SpecialRole::Switch(t.clone()));
@@ -2590,7 +2590,7 @@ pub(crate) mod tests {
         assert_eq!(build("always_on : true;", ""), [SpecialRole::AlwaysOn]);
         assert_eq!(
             build("retention_cell : \"style\";", ""),
-            [SpecialRole::Retention]
+            [SpecialRole::Retention(Some("style".to_owned()))]
         );
         assert_eq!(
             build("switch_cell_type : coarse_grain;", ""),

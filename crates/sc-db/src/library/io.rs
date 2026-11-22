@@ -6,7 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::model::{Library, Master, MasterClass, PinUse};
+use super::model::{Library, Master, MasterClass, MasterPin, PinUse};
 
 /// A LEF macro subclass that the library keeps (LEF/DEF 5.7, p172 and p173): the pad
 /// subclasses, `COVER BUMP` and the corner subclasses of `ENDCAP`. Other subclasses are not
@@ -79,29 +79,21 @@ pub struct MasterIo {
 }
 
 /// The Liberty pad data of a pin of an I/O cell (a cell with [`MasterIo`]). It holds what the
-/// roles and the I/O steps need; the names are those of the Liberty file.
+/// roles and the I/O steps need; the names are those of the Liberty file. The supply pins and
+/// the related pins of a cell are [`super::MasterPin::supply`] and
+/// [`super::MasterPin::related`], for every cell.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
 pub struct PinPad {
     /// Liberty `is_pad`: the pin (or supply pin) is the pad.
     pub is_pad: bool,
     /// Liberty `drive_current` in mA.
     pub drive_current_ma: Option<f64>,
-    /// Liberty `related_power_pin`.
-    pub related_power: Option<String>,
-    /// Liberty `related_ground_pin`.
-    pub related_ground: Option<String>,
     /// Liberty `input_voltage`: the group of that name of the same Liberty file. Its values are
     /// `None` when the file has no such group.
     pub input_voltage: Option<InputLevels>,
     /// Liberty `output_voltage`: the group of that name of the same Liberty file. Its values are
     /// `None` when the file has no such group.
     pub output_voltage: Option<OutputLevels>,
-    /// Liberty `voltage_name` of a `pg_pin`.
-    pub voltage_name: Option<String>,
-    /// The voltage of `voltage_name` in volts, from the `voltage_map` of the same Liberty file.
-    pub volts: Option<f64>,
-    /// The data is that of a Liberty `pg_pin` group, not of a `pin` group.
-    pub pg_pin: bool,
     /// The index, in the build, of the Liberty file this data comes from. A supply name and its
     /// voltage mean the same supply only inside one file.
     pub source: u32,
@@ -243,14 +235,12 @@ fn pad_pins(m: &Master) -> (bool, bool) {
     (signal, supply)
 }
 
-/// The identity of the supply of a `pg_pin`: its Liberty file, its `voltage_name` and its voltage,
-/// which comes from `voltage_map` of that file. `None` for a pin without both: it does not name
-/// a supply.
-fn supply_identity(d: &PinPad) -> Option<(u32, &str, u64)> {
-    if !d.pg_pin {
-        return None;
-    }
-    Some((d.source, d.voltage_name.as_deref()?, d.volts?.to_bits()))
+/// The identity of the supply of a `pg_pin`: the Liberty file `source` of its cell, its
+/// `voltage_name` and its voltage, which comes from `voltage_map` of that file. `None` for a
+/// pin that is no `pg_pin` or has not both: it does not name a supply.
+fn supply_identity(source: u32, p: &MasterPin) -> Option<(u32, &str, u64)> {
+    let s = p.supply.as_ref()?;
+    Some((source, s.voltage_name.as_deref()?, s.volts?.to_bits()))
 }
 
 fn role_of(m: &Master) -> Option<Role> {
@@ -319,13 +309,11 @@ impl Library {
                 let Some(d) = p.pad.as_ref().filter(|d| d.is_pad) else {
                     continue;
                 };
-                for related in [&d.related_power, &d.related_ground].into_iter().flatten() {
+                for related in [p.related.power, p.related.ground].into_iter().flatten() {
                     let id = m
                         .pins
-                        .iter()
-                        .find(|q| q.name == *related)
-                        .and_then(|q| q.pad.as_ref())
-                        .and_then(supply_identity);
+                        .get(usize::from(related))
+                        .and_then(|q| supply_identity(d.source, q));
                     io_supplies.extend(id);
                 }
             }
@@ -347,20 +335,23 @@ impl Library {
                         continue;
                     };
                     // A `pg_pin` marked as the pad is the rail. For a `pin` the related pin is
-                    // kept as written and decides nothing.
-                    let rail = d.pg_pin.then(|| p.name.clone());
-                    let related = if d.pg_pin {
+                    // kept by name and decides nothing.
+                    let is_rail = p.supply.is_some();
+                    let rail = is_rail.then(|| p.name.clone());
+                    let related = if is_rail {
                         None
                     } else {
                         match polarity {
-                            Polarity::Power => d.related_power.clone(),
-                            Polarity::Ground => d.related_ground.clone(),
+                            Polarity::Power => p.related.power,
+                            Polarity::Ground => p.related.ground,
                         }
+                        .and_then(|i| m.pins.get(usize::from(i)))
+                        .map(|q| q.name.clone())
                     };
-                    let domain = supply_identity(d)
+                    let domain = supply_identity(d.source, p)
                         .is_some_and(|id| io_supplies.contains(&id))
                         .then_some(Domain::Io);
-                    let volts = d.volts;
+                    let volts = p.supply.as_ref().and_then(|s| s.volts);
                     supplies.push(PadSupply {
                         pin: p.name.clone(),
                         polarity,
@@ -423,7 +414,38 @@ mod tests {
             pad,
             antenna: crate::library::PinAntenna::default(),
             internal: Vec::new(),
+            supply: None,
+            related: crate::library::RelatedPins::default(),
+            power_down: None,
+            low_power: crate::library::PinLowPower::default(),
         }
+    }
+
+    /// A `pg_pin` of the supply `voltage_name` at `volts`, marked as the pad when `is_pad`, in
+    /// the Liberty file `source`.
+    fn rail(name: &str, use_: PinUse, voltage_name: Option<&str>, volts: Option<f64>) -> MasterPin {
+        let mut p = pin(name, use_, None);
+        p.supply = Some(crate::library::PinSupply {
+            pg_type: crate::library::PgType::PrimaryPower,
+            voltage_name: voltage_name.map(str::to_owned),
+            volts,
+            pg_function: None,
+            switch_function: None,
+            related_bias: None,
+            std_cell_main_rail: false,
+            direction: None,
+            permit_power_down: None,
+        });
+        p
+    }
+
+    fn marked(mut p: MasterPin, source: u32) -> MasterPin {
+        p.pad = Some(PinPad {
+            is_pad: true,
+            source,
+            ..PinPad::default()
+        });
+        p
     }
 
     fn pad(is_pad: bool) -> PinPad {
@@ -465,6 +487,7 @@ mod tests {
             frame: crate::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
+            low_power: crate::library::MasterLowPower::default(),
         }
     }
 
@@ -488,6 +511,8 @@ mod tests {
             design_rules: DesignRules::default(),
             wire_loads: WireLoads::default(),
             nom_voltage_v: None,
+            operating_conditions: Vec::new(),
+            default_operating_conditions: None,
         }
     }
 
@@ -636,34 +661,26 @@ mod tests {
         reason = "one table of cells and its assertions"
     )]
     fn the_io_domain_is_a_rail_a_signal_pad_pin_is_powered_from() {
-        let mut sig_pad = pad(true);
-        sig_pad.related_power = Some("p".to_owned());
-        let rail = |supply: &str, volts: f64| PinPad {
-            pg_pin: true,
-            voltage_name: Some(supply.to_owned()),
-            volts: Some(volts),
-            ..PinPad::default()
-        };
-        // The signal pad names its supply pin `p`; the supply is `IO` at 3.3 V.
+        // The signal pad names its supply pin `p` (index 0); the supply is `IO` at 3.3 V.
+        let mut sig_pad = marked(pin("pad", PinUse::Signal, None), 0);
+        sig_pad.related.power = Some(0);
         let signal = master(
             "sig",
             MasterClass::Pad,
             Some(ClassSub::PadInout),
-            vec![
-                pin("p", PinUse::Power, Some(rail("IO", 3.3))),
-                pin("pad", PinUse::Signal, Some(sig_pad)),
-            ],
+            vec![rail("p", PinUse::Power, Some("IO"), Some(3.3)), sig_pad],
         );
         // Another cell uses the pin name `p` for a different supply, and a third calls the
         // I/O supply `q`: only the identity decides, never the pin name.
         let supply = |name: &str, pin_name: &str, supply: &str, volts: f64| {
-            let mut d = rail(supply, volts);
-            d.is_pad = true;
             master(
                 name,
                 MasterClass::Pad,
                 Some(ClassSub::PadPower),
-                vec![pin(pin_name, PinUse::Power, Some(d))],
+                vec![marked(
+                    rail(pin_name, PinUse::Power, Some(supply), Some(volts)),
+                    0,
+                )],
             )
         };
         let lib = library(vec![
@@ -675,30 +692,13 @@ mod tests {
                 "other_file",
                 MasterClass::Pad,
                 Some(ClassSub::PadPower),
-                vec![pin(
-                    "q",
-                    PinUse::Power,
-                    Some(PinPad {
-                        is_pad: true,
-                        source: 1,
-                        ..rail("IO", 3.3)
-                    }),
-                )],
+                vec![marked(rail("q", PinUse::Power, Some("IO"), Some(3.3)), 1)],
             ),
             master(
                 "noname",
                 MasterClass::Pad,
                 Some(ClassSub::PadPower),
-                vec![pin(
-                    "q",
-                    PinUse::Power,
-                    Some(PinPad {
-                        is_pad: true,
-                        pg_pin: true,
-                        volts: Some(3.3),
-                        ..PinPad::default()
-                    }),
-                )],
+                vec![marked(rail("q", PinUse::Power, None, Some(3.3)), 0)],
             ),
             master(
                 "bare",
@@ -747,17 +747,19 @@ mod tests {
 
     #[test]
     fn a_signal_pin_marked_as_the_pad_keeps_its_related_pin_and_decides_no_rail() {
-        let mut up = pad(true);
-        up.related_power = Some("VDDIO".to_owned());
-        let mut down = pad(true);
-        down.related_ground = Some("VSSD".to_owned());
+        let mut up = marked(pin("VDDIO_PAD", PinUse::Power, None), 0);
+        up.related.power = Some(0);
+        let mut down = marked(pin("VSSD_PAD", PinUse::Ground, None), 0);
+        down.related.ground = Some(1);
         let lib = library(vec![master(
             "pw",
             MasterClass::Pad,
             Some(ClassSub::PadPower),
             vec![
-                pin("VDDIO_PAD", PinUse::Power, Some(up)),
-                pin("VSSD_PAD", PinUse::Ground, Some(down)),
+                rail("VDDIO", PinUse::Power, Some("IO"), Some(3.3)),
+                rail("VSSD", PinUse::Ground, Some("SS"), Some(0.0)),
+                up,
+                down,
             ],
         )]);
         let c = &lib.io_cells()[0];

@@ -324,7 +324,32 @@ fn overlay(base: &mut Pin, over: &Pin) {
         clock_gate_obs_pin,
         clock_gate_out_pin,
         function,
-        three_state
+        three_state,
+        related_power_pin,
+        related_ground_pin,
+        related_bias_pin,
+        power_down_function,
+        pg_function,
+        switch_function,
+        isolation_cell_enable_pin,
+        isolation_cell_data_pin,
+        isolation_enable_condition,
+        level_shifter_enable_pin,
+        level_shifter_data_pin,
+        input_voltage_range,
+        output_voltage_range,
+        input_signal_level,
+        output_signal_level,
+        always_on,
+        retention_pin,
+        save_action,
+        restore_action,
+        std_cell_main_rail,
+        antenna_diode_type,
+        power_gating_pin,
+        permit_power_down,
+        alive_during_power_up,
+        alive_during_partial_power_down
     );
     base.clock |= over.clock;
     let (b, o) = (&mut base.thresholds, &over.thresholds);

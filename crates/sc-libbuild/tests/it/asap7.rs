@@ -43,7 +43,7 @@ fn inputs(liberty: &str) -> LibInputs {
 }
 
 /// The five groups in one library.
-fn seq() -> &'static Built {
+pub(crate) fn seq() -> &'static Built {
     static B: OnceLock<Built> = OnceLock::new();
     B.get_or_init(|| {
         let more: Vec<SourceFile> = GROUPS[1..].iter().map(|g| file(g)).collect();

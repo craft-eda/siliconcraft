@@ -905,6 +905,10 @@ fn pin(name: &str, direction: PinDirection, use_: PinUse) -> MasterPin {
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
         internal: Vec::new(),
+        supply: None,
+        related: sc_db::library::RelatedPins::default(),
+        power_down: None,
+        low_power: sc_db::library::PinLowPower::default(),
     }
 }
 
@@ -1040,6 +1044,7 @@ fn icg_set() -> LibSet {
             frame: sc_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
+            low_power: sc_db::library::MasterLowPower::default(),
         })
         .collect();
     let mut masters = masters;
@@ -1124,6 +1129,8 @@ fn icg_set() -> LibSet {
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
         source_units: None,
         inputs: vec![],
         layers: vec![],

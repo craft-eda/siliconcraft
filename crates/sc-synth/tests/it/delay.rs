@@ -65,6 +65,10 @@ fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> M
         pad: None,
         antenna: sc_db::library::PinAntenna::default(),
         internal: Vec::new(),
+        supply: None,
+        related: sc_db::library::RelatedPins::default(),
+        power_down: None,
+        low_power: sc_db::library::PinLowPower::default(),
     }
 }
 
@@ -130,6 +134,7 @@ fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)])
         frame: sc_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
     }
 }
 
@@ -149,6 +154,8 @@ fn libset(mut masters: Vec<Master>) -> LibSet {
         design_rules: sc_db::library::DesignRules::default(),
         wire_loads: sc_db::library::WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),

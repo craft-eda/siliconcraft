@@ -428,6 +428,52 @@ pub const LB0130: Code = Code::note("LB0130");
 /// a function that disagrees (error).
 pub const LB0131: Code = Code::error("LB0131");
 
+/// A related pin names no supply pin of the right `pg_type` (error).
+pub const LB0132: Code = Code::error("LB0132");
+
+/// An isolation cell without exactly one enable pin and at least one data pin (error).
+pub const LB0133: Code = Code::error("LB0133");
+
+/// A level shifter without a data pin (error).
+pub const LB0134: Code = Code::error("LB0134");
+
+/// A `voltage_name` that the `voltage_map` of its file does not list (error).
+pub const LB0135: Code = Code::error("LB0135");
+
+/// A pin range and a cell range both apply and differ (note).
+pub const LB0136: Code = Code::note("LB0136");
+
+/// A Liberty class flag disagrees with the LEF class (warning).
+pub const LB0137: Code = Code::warning("LB0137");
+
+/// A `pg_pin` without `pg_type` (error).
+pub const LB0138: Code = Code::error("LB0138");
+
+/// A `pg_type` the reference does not list (error).
+pub const LB0139: Code = Code::error("LB0139");
+
+/// A pin with more than one low-power role (error).
+pub const LB0140: Code = Code::error("LB0140");
+
+/// A low-power group is read and not stored in the compiled library (note).
+pub const LB0141: Code = Code::note("LB0141");
+
+/// A name two Liberty files give with other values: operating conditions (error).
+pub const LB0142: Code = Code::error("LB0142");
+
+/// Low-power voltage data without `voltage_unit`: 1V applies (note).
+pub const LB0143: Code = Code::note("LB0143");
+
+/// A later Liberty file gives another `default_operating_conditions` name; the first is kept
+/// (note).
+pub const LB0144: Code = Code::note("LB0144");
+
+/// A related pin names no supply pin of the master (warning).
+pub const LB0145: Code = Code::warning("LB0145");
+
+/// A `default_operating_conditions` that names no `operating_conditions` group (warning).
+pub const LB0146: Code = Code::warning("LB0146");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1243,9 +1289,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "I/O cell data of a cell that is not an I/O cell is not stored",
         explanation: "A Liberty cell that is not an I/O cell has attributes that the \
                       library keeps only for I/O cells: `dont_touch`, `is_filler_cell`, \
-                      `is_pad`, `drive_current`, `related_power_pin`, \
-                      `related_ground_pin`, `input_voltage`, `output_voltage`, \
-                      `voltage_name` or a `define_cell_area` resource. An I/O cell is a \
+                      `is_pad`, `drive_current`, `input_voltage`, `output_voltage` or a `define_cell_area` resource. An I/O cell is a \
                       cell with `pad_cell`, a cell whose LEF class is `PAD` or `COVER`, \
                       and a cell of class `ENDCAP` with a corner subclass; the others do \
                       not keep these attributes. A library with no I/O cell also does \
@@ -1494,6 +1538,81 @@ pub const CODES: &[CodeInfo] = &[
                       `next_state` of the test cell. The message names the cell and the pin. \
                       The build fails. Severity: error.",
     },
+    CodeInfo {
+        code: LB0132,
+        summary: "related pin is a supply pin of the wrong type",
+        explanation: "A `related_power_pin`, `related_ground_pin` or `related_bias_pin` of a pin or of a `pg_pin` names a `pg_pin` of the cell that has no usable `pg_type` or a `pg_type` of the wrong kind (a power pin needs `primary_power`, `backup_power` or `internal_power`, a ground pin the ground types, a bias pin `nwell`, `pwell`, `deepnwell` or `deeppwell`; Liberty Reference Manual R-2020.09, p209, p210, p213, p269 and p270). The message names the cell, the pin, the attribute and the name. The pin keeps no related pin of that kind. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0133,
+        summary: "isolation cell without its pin roles",
+        explanation: "A cell with `is_isolation_cell : true` has not exactly one pin with `isolation_cell_enable_pin : true` and at least one with `isolation_cell_data_pin : true` (Liberty Reference Manual R-2020.09, p113 and p259). The message gives both counts. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0134,
+        summary: "level shifter without a data pin",
+        explanation: "A cell with `is_level_shifter : true` has no pin with `level_shifter_data_pin : true` (Liberty Reference Manual R-2020.09, p114 and p260). Severity: error.",
+    },
+    CodeInfo {
+        code: LB0135,
+        summary: "voltage_name is not in the voltage_map",
+        explanation: "A `pg_pin` has a `voltage_name` that the `voltage_map` attributes of its Liberty file do not list, so its voltage is not known (Liberty Reference Manual R-2020.09, p39 and p209). The message names the cell, the supply pin, the name and the file. The supply pin keeps its name and no voltage. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0136,
+        summary: "pin range overrides the cell range",
+        explanation: "A pin has an `input_voltage_range` or `output_voltage_range` and its cell has one too, and they differ. The pin range is used for that pin (Liberty Reference Manual R-2020.09, p122; User Guide Volume 1, R-2020.09, p410). The message gives both ranges. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0137,
+        summary: "Liberty class flag disagrees with the LEF class",
+        explanation: "`is_tap_cell`, `is_decap_cell`, `is_macro_cell` or `antenna_diode_type` of a Liberty cell does not fit the LEF `CLASS` of the macro (User Guide Volume 1, R-2020.09, p112). The LEF class stays the class of the master. The message names the attribute and the class. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0138,
+        summary: "pg_pin without pg_type",
+        explanation: "A `pg_pin` has no `pg_type`. The reference gives no default for the optional attribute (Liberty Reference Manual R-2020.09, p210), so the supply data of the pin is not stored and the build fails. The message names the cell and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0139,
+        summary: "pg_type is not a listed value",
+        explanation: "A `pg_pin` has a `pg_type` other than `primary_power`, `primary_ground`, `backup_power`, `backup_ground`, `internal_power`, `internal_ground`, `nwell`, `pwell`, `deepnwell` or `deeppwell` (Liberty Reference Manual R-2020.09, p210). The supply data of the pin is not stored. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0140,
+        summary: "pin with more than one low-power role",
+        explanation: "A pin sets more than one of `isolation_cell_enable_pin`, `isolation_cell_data_pin`, `level_shifter_enable_pin`, `level_shifter_data_pin`, `retention_pin` and `power_gating_pin`. The compiled library keeps one role for a pin, so the first is kept. The message names the attributes. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0141,
+        summary: "low-power group read and not stored",
+        explanation: "A `dc_current` group of a cell, or a `power_supply` group, a `voltage_state_range_list` group or a `pg_current_template` group of a library, is read by the parser and has no field in the compiled library. The message names the group; the count is in the payload. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0142,
+        summary: "name has other values in another file",
+        explanation: "Two Liberty files of one build give an `operating_conditions` group of one name with other values. The first is kept. The message names the file and the name. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0143,
+        summary: "low-power voltage data without voltage_unit",
+        explanation: "A Liberty file has voltage ranges or operating conditions and no `voltage_unit`. The Liberty Reference Manual R-2020.09 (p33) gives the default 1V and the library applies it. The message names the file. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0144,
+        summary: "other default_operating_conditions in a later file",
+        explanation: "A Liberty file of the build gives a `default_operating_conditions` name other than that of the first file that gives one (Liberty Reference Manual R-2020.09, p72). Each file has its own list of conditions, so this is not a conflict; the compiled library keeps the first name. The message names both files; the count is in the payload. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0145,
+        summary: "related pin is no supply pin of the master",
+        explanation: "A `related_power_pin`, `related_ground_pin` or `related_bias_pin` of a pin or of a `pg_pin` names something that is not a `pg_pin` of the cell, or a `pg_pin` that is not a pin of the LEF macro. Real files do this, so it is a warning (Liberty Reference Manual R-2020.09, p209, p269 and p270). The message names the cell, the pin, the attribute and the name. The pin keeps no related pin of that kind. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0146,
+        summary: "default operating conditions name no group",
+        explanation: "A `default_operating_conditions` attribute names a condition that no `operating_conditions` group of the Liberty files of the build has (Liberty Reference Manual R-2020.09, p72). The compiled library stores no default instead of a name it cannot find. The message names the file and the name. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -1509,9 +1628,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0131 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 130);
-        for n in (1..=131).filter(|&n| n != 111) {
+        // LB0001 to LB0146 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 145);
+        for n in (1..=146).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

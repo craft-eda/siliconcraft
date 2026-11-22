@@ -128,6 +128,15 @@ note = "Reads cell timing, functions and power data, including leakage per state
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"
+name = "Low-power cell data from Liberty"
+need = "Know the supplies, isolation, level shifting and retention of every cell"
+reference = "OpenSTA liberty reader"
+status = "done"
+issues = [1492]
+note = "sc-liberty reads the supply pins, related pins, pin roles, voltage ranges and operating conditions; the lib build compiles them into every master: supply pins with type and voltage, the supplies each pin names, power-down functions, isolation, level shifter, retention and power gating pin roles, cell class flags"
+
+[[capability]]
+guide = "preparing/kits-and-libraries#reading-liberty"
 name = "Liberty buses and bundles"
 need = "Read the bus pins of memories and multibit cells"
 reference = "OpenSTA liberty reader"

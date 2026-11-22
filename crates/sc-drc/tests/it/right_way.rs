@@ -171,6 +171,8 @@ fn libs() -> LibSet {
         design_rules: DesignRules::default(),
         wire_loads: WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
         source_units: None,
         inputs: Vec::new(),
         layers: crate::common::layers(),

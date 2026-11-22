@@ -34,7 +34,7 @@ fn inputs_of(liberty: &str) -> LibInputs {
     }
 }
 
-fn built() -> &'static Built {
+pub(crate) fn built() -> &'static Built {
     static B: OnceLock<Built> = OnceLock::new();
     B.get_or_init(|| build(&inputs(), "test").unwrap())
 }
@@ -184,7 +184,7 @@ fn sky130_diagnostics() {
         ("LEF0003", Note, 7),
         ("LEF0011", Note, 1),
         ("LEF0012", Note, 1),
-        ("LIB0005", Note, 39),
+        ("LIB0005", Note, 28),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -551,8 +551,9 @@ fn sky130_thresholds_and_units_are_read() {
 /// another host. Update it only after checking why the output changed. It changed with the
 /// supply pin of the power groups (the format of the library) and with the default cell
 /// leakage, which the build applies to a cell that gives none, and with the scan roles of the
-/// scan flops.
-const SKY130_BODY_DIGEST: &str = "ab254c94a27f3e333a6072456f2cae5ee2a7eacd6777e8b071a80a5f66162af1";
+/// scan flops, and with the low-power data of the cells (supply pins, related pins, roles,
+/// ranges, operating conditions).
+const SKY130_BODY_DIGEST: &str = "ba5bee406d5332594f3f1004cc9805a305c2b059048d56adefdf873f19187f99";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

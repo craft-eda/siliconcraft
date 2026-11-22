@@ -126,11 +126,34 @@ A master has `io` (`MasterIo`) when its LEF class has a kept subclass (`PAD INPU
 `PAD INOUT`, `PAD POWER`, `PAD SPACER`, `PAD AREAIO`, `COVER BUMP`, the four corner subclasses of
 `ENDCAP`) or when it is a cell of class `PAD`, `COVER` or `ENDCAP` with a Liberty `pad_cell`,
 `is_filler_cell`, `dont_touch` or `bond_pads`. The pins of such a cell have `pad` (`PinPad`) when
-Liberty gives `is_pad`, `drive_current`, `related_power_pin`, `related_ground_pin`, an
-`input_voltage` or `output_voltage` group or a `pg_pin` voltage. Voltages are volts and the drive
-current is mA, resolved in the Liberty file of the cell. `validate` checks that every number is
-finite and that a pin has pad data only in a cell with `io`. The roles of the cells are not stored:
-`Library::io_cells` derives them (design page "I/O cell roles").
+Liberty gives `is_pad`, `drive_current` or an `input_voltage` or `output_voltage` group, and
+every supply pin of such a cell has it, with the index of its Liberty file (`source`). Voltages
+are volts and the drive current is mA, resolved in the Liberty file of the cell. The supply data
+of the pins is in the low-power data of every cell (next section). `validate` checks that every
+number is finite and that a pin has pad data only in a cell with `io`. The roles of the cells are
+not stored: `Library::io_cells` derives them (design page "I/O cell roles").
+
+# Low-power data
+
+Every cell has its low-power data, not only I/O cells. A Liberty `pg_pin` is `supply`
+(`PinSupply`) on the master pin of the same name: `pg_type` (`PgType`, the ten values of the
+reference), `voltage_name`, the voltage in volts from the `voltage_map` of the same Liberty file,
+`pg_function` and `switch_function` as functions of the pins of the master, `related_bias`,
+`std_cell_main_rail`, `direction` and `permit_power_down`. A pin has `related` (`RelatedPins`:
+`power`, `ground` and `bias`), the pin indices of the supply pins its `related_power_pin`,
+`related_ground_pin` and `related_bias_pin` name; each is a pin of the master with a supply of the
+matching kind (a power, ground or well `pg_type`). A pin has `power_down` (`power_down_function`
+over the pins of the master, supply pins included) and `low_power` (`PinLowPower`): its role
+(`PinRole`: isolation enable or data, level shifter enable or data, retention, power gating), the
+`always_on` flag, the voltage ranges in volts, `input_signal_level` and `output_signal_level`, the
+`isolation_enable_condition`, the save and restore actions and the other pin attributes. A master
+has `low_power` (`MasterLowPower`): the cell ranges (a range of the pin overrides that of the cell,
+Reference Manual R-2020.09 p122), the retention condition, the power cell and power gating cell
+types and the macro, decap, tap and antenna diode flags. `Master::special` stays the list of the
+cell roles that synthesis reads. The library has `operating_conditions` (voltages in volts, in file
+order, a name two files give with the same values once) and the first
+`default_operating_conditions`. `validate` checks that every number is finite, that every function
+and pin index is in range and that a related pin is a pin with a supply of the matching kind.
 
 # Antenna data of pins and layers
 

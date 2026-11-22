@@ -486,6 +486,7 @@ fn import(
             &mut masters,
             ctx,
         );
+        crate::lowpower::apply(lib, path, &mut masters, ctx);
         if i > 0 {
             let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
             if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
@@ -504,6 +505,7 @@ fn import(
         crate::bus::attach(orders, &mut masters);
     }
     crate::pads::apply(&libs, &mut masters, ctx)?;
+    let (operating_conditions, default_operating_conditions) = crate::lowpower::library(&libs, ctx);
     let mut library = Library {
         route,
         name: libs
@@ -519,6 +521,8 @@ fn import(
         design_rules,
         wire_loads,
         nom_voltage_v,
+        operating_conditions,
+        default_operating_conditions,
         source_units: Some(units::source_units(u)?),
         inputs: Vec::new(),
         layers,

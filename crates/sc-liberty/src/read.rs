@@ -3262,7 +3262,8 @@ impl Reader {
         let at = self.local(span);
         // `include_file` is served by the loop that owns the scanner (`run`); anywhere but a
         // `library` or `cell` group it is an unknown construct like any other.
-        if name == "include_file" && matches!(self.stack.last(), Some(Frame::Library(_) | Frame::Cell(_)))
+        if name == "include_file"
+            && matches!(self.stack.last(), Some(Frame::Library(_) | Frame::Cell(_)))
         {
             match stmt {
                 Stmt::Complex(args) => match one_arg(args) {

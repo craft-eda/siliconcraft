@@ -113,8 +113,8 @@
         "direction": "Input",
         "pad": false,
         "drive_current_ma": null,
-        "power": null,
-        "ground": null,
+        "power": "VCCD",
+        "ground": "VSSD",
         "input_levels": null,
         "output_levels": null
       },
@@ -123,8 +123,8 @@
         "direction": "Input",
         "pad": false,
         "drive_current_ma": null,
-        "power": null,
-        "ground": null,
+        "power": "VCCD",
+        "ground": "VSSD",
         "input_levels": null,
         "output_levels": null
       },
@@ -133,8 +133,8 @@
         "direction": "Input",
         "pad": false,
         "drive_current_ma": null,
-        "power": null,
-        "ground": null,
+        "power": "VCCD",
+        "ground": "VSSD",
         "input_levels": null,
         "output_levels": null
       },

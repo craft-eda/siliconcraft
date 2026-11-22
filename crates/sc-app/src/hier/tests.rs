@@ -52,6 +52,7 @@ fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u3
         frame: sc_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
     }
 }
 
@@ -68,6 +69,8 @@ fn libs() -> LibSet {
         design_rules: DesignRules::default(),
         wire_loads: WireLoads::default(),
         nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),
