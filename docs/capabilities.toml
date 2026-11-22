@@ -247,8 +247,9 @@ guide = "preparing/timing-constraints#writing-constraints"
 name = "SDC writer"
 need = "Constraint file output at handoff"
 reference = "OpenSTA write_sdc"
-status = "planned"
+status = "done"
 issues = [220]
+note = "`io.write_sdc` writes the commands of one mode as SDC; the file reads back to the same constraints"
 
 [[capability]]
 guide = "timing/extraction#writing-spef"

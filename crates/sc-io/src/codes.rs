@@ -319,6 +319,16 @@ pub const SDC0025: Code = Code::error("SDC0025");
 pub const SDC0026: Code = Code::error("SDC0026");
 /// A skip of the flow that names a file that is not read (error).
 pub const SDC0027: Code = Code::error("SDC0027");
+/// The SDC writer leaves out a constraint that has no SDC command (warning).
+pub const SDC0028: Code = Code::warning("SDC0028");
+/// The SDC writer leaves out a declaration of the flow (note).
+pub const SDC0029: Code = Code::note("SDC0029");
+/// The SDC writer cannot write a name, pattern or text (error).
+pub const SDC0030: Code = Code::error("SDC0030");
+/// The SDC writer cannot write a number that is not finite (error).
+pub const SDC0031: Code = Code::error("SDC0031");
+/// The SDC writer cannot write a command that lacks a part SDC needs (error).
+pub const SDC0032: Code = Code::error("SDC0032");
 
 /// A Verilog instance whose master is neither a module nor a library cell.
 pub const VLG0101: Code = Code::error("VLG0101");
@@ -1411,6 +1421,47 @@ pub const CODES: &[CodeInfo] = &[
                       the reason. Correct the file name or remove the skip. Severity: error.",
     },
     CodeInfo {
+        code: SDC0028,
+        summary: "constraint with no SDC command left out of the written file",
+        explanation: "The constraints hold a setting that is not an SDC command (the latency \
+                      of a clock at the ports, set by `timing.set_io_latency`), so the \
+                      written SDC file does not have it and a tool that reads the file times \
+                      the design differently from this tool. The message gives the number of \
+                      such settings and the first. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0029,
+        summary: "declaration of the flow left out of the written SDC file",
+        explanation: "The constraints hold declarations of the flow that name objects the \
+                      netlist cannot have (`unresolved` of `io.read_sdc`). They are not SDC \
+                      commands and change no timing, so the written file does not have them. \
+                      The message gives their number. Severity: note.",
+    },
+    CodeInfo {
+        code: SDC0030,
+        summary: "SDC name or text cannot be written",
+        explanation: "A name, pattern or text of a constraint cannot be written so that it \
+                      reads back as itself: it has a backslash or an unbalanced brace (which \
+                      the reader does not unescape), starts with a dash (it would read as an \
+                      option), or, in a list of mixed names and queries, has a character that \
+                      needs quoting. The message names the text. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0031,
+        summary: "SDC number is not finite",
+        explanation: "A value of a constraint is not a finite number, so no SDC text reads \
+                      back as it. The message names the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0032,
+        summary: "constraint lacks a part SDC needs",
+        explanation: "The constraint cannot be written as an SDC command that reads back as \
+                      itself: an input or output delay without a clock, an exception with a \
+                      transition at its end point and no end point, or a list of `-through` \
+                      transitions that does not match the list. The message names the command \
+                      and the part. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0025,
         summary: "skip of the flow that matches no command",
         explanation: "The flow names a line of an SDC file to leave out, and no command of \
@@ -1828,6 +1879,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 197);
+        assert_eq!(CODES.len(), 202);
     }
 }

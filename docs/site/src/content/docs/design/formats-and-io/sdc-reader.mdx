@@ -77,6 +77,8 @@ Limits:
 - A variable read by `expr` as a number is at most 64 bytes long, and is counted at each use.
 - The input is at most `u32::MAX` bytes and valid UTF-8.
 
+The writer (`io.write_sdc`, `sdc::write`) is the inverse of the reader on the stored commands: every command of the reader is written with all its options, and reading the text gives the same commands apart from spans and file indices. Queries are written as read, never resolved. A name or pattern list is one braced word, so a bus bit needs no escape; a single query is a bracket, several are `[list ...]`, and names mixed with queries are one quoted word. Numbers are the shortest text that reads back to the same value. The reader reads no escapes in lists, so a name with a backslash or an unbalanced brace is refused (`SDC0030`), as is one that starts with a dash. The latency at the ports set by `timing.set_io_latency` is not an SDC command and is left out with `SDC0028`. No crate was used: the model is ours and the text is a few lines per command.
+
 ## Evidence
 
 - Platform spec 5: "SDC is parsed as data, with no Tcl interpreter"; bracket substitution only for object queries.

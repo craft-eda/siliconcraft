@@ -299,6 +299,10 @@ pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
+/// `io.write_sdc` names a mode the design does not have.
+pub const SDC_WRITE_MODE_UNKNOWN: Code = Code::error("APP1442");
+/// `io.write_sdc` on a design with several modes, without a mode.
+pub const SDC_WRITE_MODE_UNNAMED: Code = Code::error("APP1443");
 pub const POWER_NETS_OUT: Code = Code::error("APP1440");
 
 /// A flow script has an extension whose front end this build does not have.
@@ -1112,6 +1116,16 @@ pub const CODES: &[CodeInfo] = &[
         code: UNKNOWN_POWER_SCENARIO,
         summary: "power.report names a scenario the design does not have",
         explanation: "The `scenario` parameter of `power.report` names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out to report every scenario. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC_WRITE_MODE_UNKNOWN,
+        summary: "io.write_sdc names a mode the design does not have",
+        explanation: "The `mode` parameter of `io.write_sdc` names a mode that no constraint file of the design is in. The message lists the modes of the design. Give one of them. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC_WRITE_MODE_UNNAMED,
+        summary: "io.write_sdc needs a mode",
+        explanation: "The design has constraint files in more than one mode, and an SDC file holds the constraints of one. The message lists the modes. Name one with the `mode` parameter. Severity: error.",
     },
     CodeInfo {
         code: POWER_NETS_OUT,

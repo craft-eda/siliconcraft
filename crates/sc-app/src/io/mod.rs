@@ -13,6 +13,7 @@ mod sdc;
 mod spef;
 mod verilog;
 mod waveform;
+mod write_sdc;
 mod write_spef;
 
 pub(crate) use def::write_def_file;
@@ -53,5 +54,6 @@ pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
     spef::add(reg);
     verilog::add(reg);
     waveform::add(reg);
+    write_sdc::add(reg);
     write_spef::add(reg);
 }

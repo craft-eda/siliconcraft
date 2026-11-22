@@ -1926,7 +1926,7 @@ fn index_end(src: &[u8], at: usize, to: usize) -> Option<usize> {
 /// One element of a Tcl list as text: bare when that reads back as one element, in braces when
 /// it is empty, has white space or starts with a brace or quote. `None` when braces cannot hold
 /// it: an unbalanced brace or a backslash.
-fn list_element(e: &str) -> Option<String> {
+pub(super) fn list_element(e: &str) -> Option<String> {
     let plain = !e.is_empty()
         && !e.starts_with(['{', '"'])
         && !e.contains(|c: char| c.is_ascii_whitespace());

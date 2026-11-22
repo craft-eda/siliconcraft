@@ -1,6 +1,7 @@
 //! The integration tests of `sc-io`: one binary, one module per former test file.
 
 mod keywords;
+mod sdc_write;
 mod sram_macros;
 mod tech_rules;
 

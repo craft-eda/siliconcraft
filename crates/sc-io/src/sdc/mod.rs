@@ -14,10 +14,12 @@ pub mod ports;
 mod read;
 mod scan;
 pub mod scope;
+mod write;
 pub use constructs::{CONSTRUCTS, EVALUATED, PARSED};
 pub use eval::{Skip, Vars};
 pub use ports::{PortName, PortNames};
 pub use read::{read, read_in, read_skipping, read_with};
+pub use write::{WRITTEN, Written, write};
 
 /// The inventory of the SDC 2.2 application note: one line per command and argument (see the
 /// file header).

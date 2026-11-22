@@ -17,8 +17,17 @@ Which commands the reader supports and which it reports.
 
 ## Writing constraints
 
-<GuideSection id="writing-constraints">
-Writing resolved constraints back to a file.
+<GuideSection id="writing-constraints" written>
+`io.write_sdc` writes the constraints of the design as an SDC file for another tool, for example at the end of a run:
+
+```toml
+[[step]]
+path = "sdc"
+command = "io.write_sdc"
+params = { path = "out/final.sdc" }
+```
+
+The file has the commands you read, in order, with the objects as the queries you wrote. A design with constraint files in more than one mode needs `mode`, since one file holds one mode. Read the diagnostics of the step: a setting that is not an SDC command, such as the latency at the ports from `timing.set_io_latency`, is left out with a warning, so the other tool does not see it.
 </GuideSection>
 
 ## Constraints against the design
