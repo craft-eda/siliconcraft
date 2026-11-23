@@ -1045,6 +1045,8 @@ mod tests {
     use sc_kernel::Ctx;
     use serde_json::json;
 
+    use std::fmt::Write as _;
+
     use super::*;
     use crate::{BuildId, Registry};
 
@@ -1189,18 +1191,20 @@ endmodule
         let mut v =
             String::from("module top (clk, d, y);\n  input clk;\n  input d;\n  output y;\n");
         for i in 0..74 {
-            v.push_str(&format!("  wire q{i};\n"));
+            let _ = writeln!(v, "  wire q{i};");
         }
         for i in 0..70 {
-            v.push_str(&format!(
-                "  sky130_fd_sc_hd__dfxtp_1 \\mem_reg[{i}]  (.CLK(clk), .D(d), .Q(q{i}));\n"
-            ));
+            let _ = writeln!(
+                v,
+                "  sky130_fd_sc_hd__dfxtp_1 \\mem_reg[{i}]  (.CLK(clk), .D(d), .Q(q{i}));"
+            );
         }
         for i in 0..4 {
-            v.push_str(&format!(
-                "  sky130_fd_sc_hd__dfxtp_1 \\small_reg[{i}]  (.CLK(clk), .D(d), .Q(q{}));\n",
+            let _ = writeln!(
+                v,
+                "  sky130_fd_sc_hd__dfxtp_1 \\small_reg[{i}]  (.CLK(clk), .D(d), .Q(q{}));",
                 70 + i
-            ));
+            );
         }
         v.push_str(
             "  sky130_fd_sc_hd__dfxtp_1 \\small_reg[4]  (.CLK(clk), .D(d), .Q(y));\nendmodule\n",

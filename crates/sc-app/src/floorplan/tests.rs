@@ -278,7 +278,11 @@ fn sky130_flat_netlist_gets_a_floorplan() {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss, reason = "lengths of a small test design")]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    reason = "lengths of a small test design"
+)]
 fn init_reports_the_cell_utilisation_and_the_raw_capacity() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();

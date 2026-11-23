@@ -480,7 +480,7 @@ pub(crate) struct Capacity {
 }
 
 /// The capacity that `route.estimate`, `route.global` and the wire ratio of `place.check` read:
-/// the layers from `min` to `max`, the free tracks of a grid of `tile_um` GCells over the die
+/// the layers from `min` to `max`, the free tracks of a grid of `tile_um` `GCell`s over the die
 /// without the blockers, coarsened and reserved by the knobs `route.estimate.*`. Emits the
 /// notes of the layers and the blockers, and the note `RTE0007` with `pin_note`.
 ///

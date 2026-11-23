@@ -2,7 +2,12 @@
 //! the file, the usable capacity equal to the one `route.estimate` counts, the ratios and their
 //! split by direction, the codes and the same values at any thread count.
 
-#![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::cast_precision_loss,
+    reason = "test code"
+)]
 
 use sc_api::knob::Knobs as _;
 use serde_json::{Value, json};
@@ -35,7 +40,7 @@ fn placed() -> sc_kernel::Ctx {
     ctx
 }
 
-fn check(ctx: &mut sc_kernel::Ctx, extra: Value) -> Value {
+fn check(ctx: &mut sc_kernel::Ctx, extra: &Value) -> Value {
     let mut p = json!({"require": "report"});
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
@@ -50,7 +55,7 @@ fn layers() -> Value {
 #[test]
 fn the_wire_ratio_divides_the_hpwl_by_the_usable_capacity_of_route_estimate() {
     let mut ctx = placed();
-    let out = check(&mut ctx, layers());
+    let out = check(&mut ctx, &layers());
     let est = run(
         &standard(),
         "route.estimate",
@@ -86,7 +91,7 @@ fn the_wire_ratio_divides_the_hpwl_by_the_usable_capacity_of_route_estimate() {
 #[test]
 fn the_notes_and_metrics_carry_the_values() {
     let mut ctx = placed();
-    let out = check(&mut ctx, layers());
+    let out = check(&mut ctx, &layers());
     let (diags, metrics) = ctx.env.events.take_sorted();
     let note = |code: &str| {
         diags
@@ -137,7 +142,7 @@ fn codes_of<K, N>(diags: &[(K, N, sc_api::diag::Diagnostic)]) -> Vec<String> {
 #[test]
 fn without_the_layers_there_is_no_ratio_and_a_note() {
     let mut ctx = placed();
-    let out = check(&mut ctx, json!({}));
+    let out = check(&mut ctx, &json!({}));
     assert!(out["wire"].is_null());
     let (diags, metrics) = ctx.env.events.take_sorted();
     let codes = codes_of(&diags);
@@ -150,8 +155,8 @@ fn without_the_layers_there_is_no_ratio_and_a_note() {
 #[test]
 fn the_values_do_not_depend_on_the_thread_count() {
     let mut a = placed();
-    let one = sc_kernel::run_at(1, || check(&mut a, layers())).unwrap();
+    let one = sc_kernel::run_at(1, || check(&mut a, &layers())).unwrap();
     let mut b = placed();
-    let eight = sc_kernel::run_at(8, || check(&mut b, layers())).unwrap();
+    let eight = sc_kernel::run_at(8, || check(&mut b, &layers())).unwrap();
     assert_eq!(one.to_string(), eight.to_string());
 }

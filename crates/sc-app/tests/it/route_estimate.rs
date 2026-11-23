@@ -387,6 +387,11 @@ fn a_reserve_minimum_above_the_maximum_is_an_error() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "one run checked against the map file; small counts"
+)]
 fn the_estimate_reports_the_ratios_and_the_use_of_each_layer() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = placed(dir.path());

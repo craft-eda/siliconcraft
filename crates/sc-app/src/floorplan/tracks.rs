@@ -133,7 +133,7 @@ pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &sc_db::Design) -> Vec<RawCapa
     ctx.env
         .events
         .metric(None, "floorplan.raw_capacity_um", total);
-    let list: Vec<String> = out
+    let parts: Vec<String> = out
         .iter()
         .map(|c| format!("{} ({}) {:.1} um", c.layer, &c.direction[..1], c.um))
         .collect();
@@ -141,7 +141,7 @@ pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &sc_db::Design) -> Vec<RawCapa
         sc_floorplan::codes::RAW_CAPACITY,
         format!(
             "raw routing capacity {total:.1} um (tracks in the core times the core length): {}",
-            list.join(", ")
+            parts.join(", ")
         ),
     ));
     out

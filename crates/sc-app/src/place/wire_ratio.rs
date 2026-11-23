@@ -4,7 +4,7 @@
 //! The raw capacity of a layer is the track length inside the core: the tracks of its patterns
 //! that lie in the core times the core length along them, which is core area over track pitch for
 //! a uniform pattern. The usable capacity is the free track length of the capacity map that the
-//! global router works on (`route::estimate::usable_capacity`, as the edges between GCells that
+//! global router works on (`route::estimate::usable_capacity`, as the edges between `GCell`s that
 //! the router counts): blockers taken out, merged by
 //! `route.estimate.coarsen`, the reserve of `route.estimate.reserve_*` applied. A ratio is a
 //! length over a capacity; horizontal wire is counted against horizontal layers and vertical wire

@@ -443,6 +443,10 @@ params = { require = "legal" }
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the measures, the notes and the checks of one command in order"
+    )]
     fn run(&self, ctx: &mut Ctx, p: PlaceCheckParams) -> Result<PlaceChecked, Diagnostic> {
         let snap = ctx.db.snapshot();
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
