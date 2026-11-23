@@ -8,6 +8,7 @@
 pub mod aiger;
 pub mod codes;
 pub mod cut;
+pub mod digest;
 pub mod ext;
 pub mod flat;
 #[cfg(any(test, feature = "testing"))]
@@ -17,6 +18,7 @@ pub mod ids;
 pub mod ir;
 pub mod kind;
 pub mod lit;
+pub mod merge;
 pub mod names;
 pub mod origin;
 pub mod text;
@@ -53,6 +55,7 @@ pub use codes::{
     BIT0405, BIT0406, BIT0601, BIT0602, BIT0603, BIT0604, BIT0605, BIT0606, BIT0607, CODES,
 };
 pub use cut::{CutPoint, SeqPin, TriPin, is_cut_point};
+pub use digest::{ModuleDigests, definition_name};
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
 pub use ir::note_visits;
@@ -61,6 +64,7 @@ pub use ir::rows_visited;
 pub use ir::{BitIr, BitMark, DffSpec, Hits, SeqInfo, SetReset, UseIndex};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;
+pub use merge::{MergeReport, merge_equal};
 pub use names::{name_key, name_key_in};
 pub use origin::{FlatScopes, ModuleScopes, ParentRows, ScopeTree, lca, pick_origin};
 pub use verify::{ReadsAll, Report, verify, verify_with};

@@ -612,6 +612,10 @@ impl<'a> Verifier<'a> {
         n < self.node_count() && *self.ir.nodes.alive.get(n)
     }
 
+    fn exists_module(&self, m: u32) -> bool {
+        m < self.ir.modules.alive.len()
+    }
+
     fn live_module(&self, m: u32) -> bool {
         m < self.ir.modules.alive.len() && *self.ir.modules.alive.get(m)
     }
@@ -1194,10 +1198,14 @@ impl<'a> Verifier<'a> {
         for w in 0..ir.wires.module.len() {
             let module = *ir.wires.module.get(w);
             let name = wire_name(w);
-            if !self.live_module(module) {
+            if !self.exists_module(module) {
                 self.err(BIT0116, Obj::Wire, w, || {
-                    format!("wire {name:?}: its module {module} does not exist or is dead")
+                    format!("wire {name:?}: its module {module} does not exist")
                 });
+                continue;
+            }
+            if !self.live_module(module) {
+                // The wire of a module that a merge retired: wires have no live flag.
                 continue;
             }
             let [start, count] = *ir.wires.members.get(w);
@@ -1305,10 +1313,13 @@ impl<'a> Verifier<'a> {
                 *ir.ports.dir.get(p),
                 *ir.ports.bit.get(p),
             );
-            if !self.live_module(module) {
+            if !self.exists_module(module) {
                 self.err(BIT0104, Obj::Port, p, || {
-                    format!("{id}: its module {module} does not exist or is dead")
+                    format!("{id}: its module {module} does not exist")
                 });
+            } else if !self.live_module(module) {
+                // The port of a module that a merge retired: ports have no live flag.
+                continue;
             }
             if name >= ir.strings.len() {
                 self.err(BIT0104, Obj::Port, p, || {
@@ -1371,7 +1382,10 @@ impl<'a> Verifier<'a> {
         let ir = self.ir;
         let mut refs = vec![0u32; ir.tris.alive.len() as usize];
         for p in 0..ir.ports.dir.len() {
-            if *ir.ports.dir.get(p) != BitPortDir::TriOut {
+            if *ir.ports.dir.get(p) != BitPortDir::TriOut
+                || (self.exists_module(*ir.ports.module.get(p))
+                    && !self.live_module(*ir.ports.module.get(p)))
+            {
                 continue;
             }
             let id = BPortId::new(p);

@@ -80,6 +80,8 @@ pub const SYN0130: Code = Code::note("SYN0130");
 pub const SYN0132: Code = Code::note("SYN0132");
 /// The golden side of `synth.check` lowered a chained sum as a counter tree again.
 pub const SYN0133: Code = Code::error("SYN0133");
+/// Modules with equal content were merged after the lowering.
+pub const SYN0134: Code = Code::note("SYN0134");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -669,6 +671,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0133,
         summary: "a chained sum came back as a counter tree on the golden side",
         explanation: "When the proof of a counter tree of the golden side of `synth.check` does not finish (`SYN0132`), the root of the sum is lowered as chained adders and the golden side is lowered again. A root that was set to chained adders was proved again as a counter tree, or no root was new, so another lowering would give the same circuit and the loop would not end. This is a fault of the lowering, not of the design or the netlist; the check stops. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0134,
+        summary: "modules with equal content are one module",
+        explanation: "After the lowering, Bit IR modules with equal content are merged, so the later passes work once for each distinct content. Two modules have equal content when every field a pass reads is equal (logic, names, ports in order, library cells and the instances below them by content); a module of another parameter set with different logic is a different content. The message gives the number of modules merged, and for each definition (the module name without its `__<digits>` parameter-set suffix) the number of distinct contents and the number of occurrences in the design. One note for the design. Severity: note.",
     },
     CodeInfo {
         code: SYN0540,

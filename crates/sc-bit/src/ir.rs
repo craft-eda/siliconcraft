@@ -178,13 +178,13 @@ pub(crate) struct TriTable {
 /// its module only. Rows are never removed or moved to another module (a kill only clears
 /// `alive`), so appends keep the lists right.
 #[derive(Clone, Debug, Default)]
-struct ModRows {
-    nodes: Vec<u32>,
-    ports: Vec<u32>,
-    cells: Vec<u32>,
-    insts: Vec<u32>,
-    tris: Vec<u32>,
-    wires: Vec<u32>,
+pub(crate) struct ModRows {
+    pub(crate) nodes: Vec<u32>,
+    pub(crate) ports: Vec<u32>,
+    pub(crate) cells: Vec<u32>,
+    pub(crate) insts: Vec<u32>,
+    pub(crate) tris: Vec<u32>,
+    pub(crate) wires: Vec<u32>,
     /// The first wire (a row of the wire table) that each cell (`0`) or instance (`1`) of the
     /// module is a member of, by kind and row: what a kill asks.
     wire_owners: std::collections::BTreeMap<(u8, u32), u32>,
@@ -1475,7 +1475,7 @@ impl BitIr {
     }
 
     /// The rows of module `m`, or none for a module that does not exist.
-    fn rows_of(&self, m: BModuleId) -> &ModRows {
+    pub(crate) fn rows_of(&self, m: BModuleId) -> &ModRows {
         static EMPTY: ModRows = ModRows {
             nodes: Vec::new(),
             ports: Vec::new(),
@@ -1859,7 +1859,13 @@ impl BitIr {
                 (start..start + count).map(Slot::InstPin)
             });
         let ports = (from.ports..to.ports)
-            .filter(|&p| *self.ports.dir.get(p) == BitPortDir::Out)
+            .filter(|&p| {
+                *self.ports.dir.get(p) == BitPortDir::Out && {
+                    // The ports of a dead module have no live flag; they read nothing.
+                    let m = *self.ports.module.get(p);
+                    m >= self.modules.alive.len() || *self.modules.alive.get(m)
+                }
+            })
             .map(Slot::PortDriver);
         let tris = (from.tris..to.tris)
             .filter(|&t| *self.tris.alive.get(t))
@@ -2831,6 +2837,59 @@ impl BitIr {
             c[3] = c[3].saturating_sub(1);
         }
         Ok(())
+    }
+
+    /// Points the live instance `inst` at `callee` and moves the count of live instances of the
+    /// two modules. The caller guarantees that `callee` has the same ports as the old callee.
+    pub(crate) fn retarget_inst(&mut self, inst: u32, callee: BModuleId) {
+        let old = *self.insts.callee.get(inst) as usize;
+        if old == callee.index() {
+            return;
+        }
+        self.insts.callee.set(inst, callee.raw());
+        if let Some(c) = self.mod_ports.get_mut(old) {
+            c[3] = c[3].saturating_sub(1);
+        }
+        if let Some(c) = self.mod_ports.get_mut(callee.index()) {
+            c[3] += 1;
+        }
+    }
+
+    /// Marks module `m` dead with every live node, cell, instance and tri-state node it owns.
+    /// The instances give up their count on their callees. Ports and wires have no live flag
+    /// and stay. Nothing outside `m` may read a row of `m` (the caller has retargeted the
+    /// instances of `m` first).
+    pub(crate) fn retire_module(&mut self, m: BModuleId) {
+        let Some(rows) = self.rows.get(m.index()).cloned() else {
+            return;
+        };
+        for &i in &rows.insts {
+            if *self.insts.alive.get(i) {
+                self.insts.alive.set(i, false);
+                let callee = *self.insts.callee.get(i) as usize;
+                if let Some(c) = self.mod_ports.get_mut(callee) {
+                    c[3] = c[3].saturating_sub(1);
+                }
+            }
+        }
+        for &i in &rows.nodes {
+            self.nodes.alive.set(i, false);
+        }
+        for &i in &rows.cells {
+            self.cells.alive.set(i, false);
+        }
+        for &i in &rows.tris {
+            self.tris.alive.set(i, false);
+        }
+        let keys: Vec<(u32, u32)> = self
+            .arith
+            .range((m.raw(), 0)..=(m.raw(), u32::MAX))
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            self.arith.remove(&k);
+        }
+        self.modules.alive.set(m.raw(), false);
     }
 
     /// A cell or instance that is on a wire is not removed: the wire would lose a member

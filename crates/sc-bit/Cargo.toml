@@ -20,6 +20,7 @@ sc-irtext = { path = "../sc-irtext" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+sc-bit = { path = ".", features = ["testing"] }
 sc-irtext = { path = "../sc-irtext", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 proptest = "1.12.0"

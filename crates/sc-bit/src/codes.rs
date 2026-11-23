@@ -161,7 +161,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0104,
         summary: "port not valid",
-        explanation: "A port names a live module and a string of the pool. The bits of one name are unique and ascending in port order, for inputs and outputs apart. An input port is driven by the uncomplemented input node that names the port back. An output port is driven by a valid literal. The vector mark of a port is on bit 0 of a name that has no other bit. Severity: error.",
+        explanation: "A port names a module that exists and a string of the pool (the ports of a dead module, such as one retired by `merge_equal`, are not checked). The bits of one name are unique and ascending in port order, for inputs and outputs apart. An input port is driven by the uncomplemented input node that names the port back. An output port is driven by a valid literal. The vector mark of a port is on bit 0 of a name that has no other bit. Severity: error.",
     },
     CodeInfo {
         code: BIT0105,
@@ -199,7 +199,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0110,
         summary: "tri-state row and port disagree",
-        explanation: "Each tri-state output port names a live tri-state row of its module, and each live row is named by exactly one port. Severity: error.",
+        explanation: "Each tri-state output port names a live tri-state row of its module, and each live row is named by exactly one port. The ports of a dead module are not checked. Severity: error.",
     },
     CodeInfo {
         code: BIT0111,
@@ -229,7 +229,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0116,
         summary: "wire member names something that is not there",
-        explanation: "A member of a wire is an `inout` port bit of the module, an `inout` pin of a fixed cell (a master pin that is no input or output of the cell) or of an instance (an `inout` port bit of its callee), the `cell_out` or `inst_out` node that drives the wire, or an input of a fixed cell (a load). Each must be live and in the module of the wire, and a wire has at least one member. The message names the wire and the member. Severity: error.",
+        explanation: "A member of a wire is an `inout` port bit of the module, an `inout` pin of a fixed cell (a master pin that is no input or output of the cell) or of an instance (an `inout` port bit of its callee), the `cell_out` or `inst_out` node that drives the wire, or an input of a fixed cell (a load). Each must be live and in the module of the wire, and a wire has at least one member. A wire names a module that exists; the wires of a dead module are not checked. The message names the wire and the member. Severity: error.",
     },
     CodeInfo {
         code: BIT0117,
