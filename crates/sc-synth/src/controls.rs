@@ -412,24 +412,17 @@ pub fn take_controls_with(
     let mut ir = word.clone();
     let mut counts = ControlCounts::default();
     let mut notes = Vec::new();
-    // A hold arm that is the register through `slice` and `concat` becomes the register; the
-    // checks below compare against the Word IR after that exact rewrite.
-    for m in word.modules() {
-        if !word.is_library(m) {
-            counts.hold_arms += arms::normalise_module(&mut ir, m)?;
-        }
-    }
-    let base;
-    let word = if counts.hold_arms > 0 {
-        base = ir.clone();
-        &base
-    } else {
-        word
-    };
     for m in word.modules() {
         if word.is_library(m) {
             continue;
         }
+        // The large `concat` ops of the module, found by index: the ops of the rows do not
+        // change below, so the table stays valid for the whole module.
+        let idx = holds::Concats::of_module(&ir, m);
+        // A hold arm that is the register through `slice` and `concat` becomes the register.
+        // The exact check below compares against the input and reads such an arm as the
+        // register on both sides.
+        counts.hold_arms += arms::normalise_module(&mut ir, m, &idx)?;
         let regs: Vec<OpId> = word
             .ops_of(m)
             .into_iter()
@@ -444,6 +437,7 @@ pub fn take_controls_with(
                     (m, op),
                     &p,
                     (budget, job),
+                    &idx,
                     &mut counts,
                     &mut notes,
                     &mut bypassed,
@@ -452,7 +446,7 @@ pub fn take_controls_with(
                 // The register keeps its multiplexers as data (`SYN0115`).
                 continue;
             }
-            let f = holds::fold(&mut ir, m, op, budget, job)?;
+            let f = holds::fold(&mut ir, &idx, m, op, budget, job)?;
             counts.folded += f.holds;
             bypassed.extend(f.removed);
             if let Some(n) = f.note {
@@ -477,6 +471,7 @@ fn take(
     (m, op): (WModuleId, OpId),
     p: &Plan,
     (budget, job): (ProofBudget, &Job),
+    idx: &holds::Concats,
     counts: &mut ControlCounts,
     notes: &mut Vec<Diagnostic>,
     bypassed: &mut Vec<OpId>,
@@ -512,7 +507,7 @@ fn take(
         }),
     };
     ir.set_reg_controls(op, p.d, en, reset)?;
-    if let Some(u) = check_register(word, ir, m, op, budget, job)? {
+    if let Some(u) = check_register(word, ir, m, op, budget, job, [idx, idx])? {
         restore(word, ir, op)?;
         if !added.is_empty() {
             ir.kill_ops(&added)?;
@@ -622,11 +617,19 @@ type RegParts = (
 /// The arm a register chooses at the next edge under `assign`: the reset value, the register
 /// itself, or the arm its data reaches through the multiplexers whose select is made of the
 /// variables only.
-fn arm(ir: &WordIr, op: OpId, vars: &[ValueId], muxes: &Muxes, assign: &[bool]) -> ValueId {
+fn arm(
+    ir: &WordIr,
+    op: OpId,
+    vars: &[ValueId],
+    muxes: &Muxes,
+    canon: &Canon<'_>,
+    assign: &[bool],
+) -> ValueId {
     let q = ValueId::new(ir.op_results(op).start);
-    let Some((mut d, en, reset)) = reg_parts(ir, op) else {
+    let Some((d, en, reset)) = reg_parts(ir, op) else {
         return q;
     };
+    let mut d = canon.of(d);
     let mut memo = BTreeMap::new();
     while let Some([s, t, f]) = muxes.get(&d) {
         d = if bit(ir, *s, vars, assign, &mut memo) {
@@ -660,11 +663,36 @@ struct Side {
     muxes: Muxes,
 }
 
+/// The pieces of `slice` and `concat` that is the register itself, read as its output. A hold
+/// arm that is the bits of the register through `slice` and `concat` is the register, so both
+/// sides of a check name the same arm whether `arms` rewrote it or not.
+struct Canon<'a> {
+    ir: &'a WordIr,
+    idx: &'a holds::Concats,
+    /// The output of the register and its width.
+    q: ValueId,
+    w: u32,
+}
+
+/// The pieces of the value `v` that [`Canon::of`] follows at most.
+const WHOLE_LIMIT: usize = 64;
+
+impl Canon<'_> {
+    /// `q` when `v` is the whole register through `slice` and `concat`, else `v`.
+    fn of(&self, v: ValueId) -> ValueId {
+        let whole = v == self.q
+            || (self.ir.value_width(v) == self.w
+                && holds::is_whole(self.ir, self.idx, v, self.q, WHOLE_LIMIT));
+        if whole { self.q } else { v }
+    }
+}
+
 /// Collects the multiplexers on the selects under `root` into `side` and the values they
-/// choose from into `leaves`. Every multiplexer and every op visited to find the atoms of a
-/// select counts one in `count`; false when it passes `limit`.
+/// choose from into `leaves`, an arm that is the register as the register. Every multiplexer
+/// and every op visited to find the atoms of a select counts one in `count`; false when it
+/// passes `limit`.
 fn cone(
-    ir: &WordIr,
+    canon: &Canon<'_>,
     root: ValueId,
     vars: &[ValueId],
     limit: usize,
@@ -672,9 +700,10 @@ fn cone(
     leaves: &mut BTreeSet<ValueId>,
     count: &mut usize,
 ) -> bool {
+    let ir = canon.ir;
     let mut seen = BTreeSet::new();
     let mut select_ok: BTreeMap<ValueId, bool> = BTreeMap::new();
-    let mut stack = vec![(root, false)];
+    let mut stack = vec![(canon.of(root), false)];
     while let Some((v, done)) = stack.pop() {
         if done {
             side.order.push(v);
@@ -693,8 +722,9 @@ fn cone(
             });
         if mux {
             *count += 1;
-            side.muxes.insert(v, [a[0], a[1], a[2]]);
-            stack.extend([(v, true), (a[1], false), (a[2], false)]);
+            let (t, f) = (canon.of(a[1]), canon.of(a[2]));
+            side.muxes.insert(v, [a[0], t, f]);
+            stack.extend([(v, true), (t, false), (f, false)]);
         } else {
             leaves.insert(v);
         }
@@ -790,6 +820,7 @@ impl Cnf {
         op: OpId,
         vars: &[ValueId],
         side: &Side,
+        canon: &Canon<'_>,
         code: &BTreeMap<ValueId, Vec<Lit>>,
     ) -> Vec<Lit> {
         self.controls.clear();
@@ -797,6 +828,7 @@ impl Cnf {
         let Some((d, en, reset)) = reg_parts(ir, op) else {
             return code[&q].clone();
         };
+        let d = canon.of(d);
         let mut muxes: BTreeMap<ValueId, Vec<Lit>> = BTreeMap::new();
         for v in &side.order {
             let [s, t, f] = side.muxes[v];
@@ -854,6 +886,7 @@ fn check_register(
     op: OpId,
     budget: ProofBudget,
     job: &Job,
+    idx: [&holds::Concats; 2],
 ) -> Result<Option<Unproven>, Diagnostic> {
     let name = before.str(sc_word::StrId::new(before.op_attr(op)[1]));
     let fail = |why: String| {
@@ -906,10 +939,25 @@ fn check_register(
     let q = ValueId::new(before.op_results(op).start);
     let mut leaves = BTreeSet::from([q]);
     let mut sides = [Side::default(), Side::default()];
+    let w = before.value_width(q);
+    let canon = [
+        Canon {
+            ir: before,
+            idx: idx[0],
+            q,
+            w,
+        },
+        Canon {
+            ir: after,
+            idx: idx[1],
+            q,
+            w,
+        },
+    ];
     for (k, (ir, a)) in [(before, &ab), (after, &aa)].into_iter().enumerate() {
         if count > budget.ops
             || !cone(
-                ir,
+                &canon[k],
                 a[1],
                 &vars,
                 budget.ops,
@@ -926,8 +974,8 @@ fn check_register(
     }
     let differs = |assign: &[bool]| {
         let (x, y) = (
-            arm(before, op, &vars, &sides[0].muxes, assign),
-            arm(after, op, &vars, &sides[1].muxes, assign),
+            arm(before, op, &vars, &sides[0].muxes, &canon[0], assign),
+            arm(after, op, &vars, &sides[1].muxes, &canon[1], assign),
         );
         (x != y).then(|| {
             let values: Vec<String> = vars
@@ -969,8 +1017,8 @@ fn check_register(
             )
         })
         .collect();
-    let x = cnf.arm(before, op, &vars, &sides[0], &code);
-    let y = cnf.arm(after, op, &vars, &sides[1], &code);
+    let x = cnf.arm(before, op, &vars, &sides[0], &canon[0], &code);
+    let y = cnf.arm(after, op, &vars, &sides[1], &canon[1], &code);
     let mut any = Vec::with_capacity(width);
     for (a, b) in x.iter().zip(&y) {
         let d = cnf.fresh();
@@ -1017,6 +1065,10 @@ pub fn verify_controls(
         if before.is_library(m) {
             continue;
         }
+        let (bi, ai) = (
+            holds::Concats::of_module(before, m),
+            holds::Concats::of_module(after, m),
+        );
         for op in before.ops_of(m) {
             if before.op_kind(op) != OpKind::Reg
                 || (before.op_args(op) == after.op_args(op)
@@ -1024,7 +1076,15 @@ pub fn verify_controls(
             {
                 continue;
             }
-            out.extend(check_register(before, after, m, op, budget, job)?);
+            out.extend(check_register(
+                before,
+                after,
+                m,
+                op,
+                budget,
+                job,
+                [&bi, &ai],
+            )?);
         }
     }
     Ok(out)
