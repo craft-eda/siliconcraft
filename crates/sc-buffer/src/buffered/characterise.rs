@@ -25,8 +25,9 @@
               loops over the two edges index several arrays"
 )]
 
+use sc_core::digest::StableHasher;
 use std::cell::Cell;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
@@ -987,7 +988,7 @@ pub(super) fn round_i64(x: f64) -> i64 {
     x.round().clamp(0.0, 2_147_483_648.0) as i64
 }
 
-fn hash_f(h: &mut DefaultHasher, v: &[f64]) {
+fn hash_f(h: &mut StableHasher, v: &[f64]) {
     for x in v {
         x.to_bits().hash(h);
     }
@@ -1219,7 +1220,7 @@ impl Characterised {
     }
 
     fn hash(&self) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = StableHasher::new();
         "sc-buffer.buffered.characterised".hash(&mut h);
         let k = &self.knobs;
         hash_f(&mut h, &[k.share, k.gain, k.dbu_per_um, k.steiner.pd_alpha]);

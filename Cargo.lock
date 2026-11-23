@@ -5030,6 +5030,7 @@ dependencies = [
 name = "sc-core"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "nucleo-matcher",
  "proptest",
  "schemars 1.2.3",

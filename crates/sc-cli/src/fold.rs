@@ -2,8 +2,9 @@
 //! of each kind are drawn and the later ones are counted. The record keeps every diagnostic. No
 //! terminal code here.
 
+use sc_core::digest::StableHasher;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 
 use sc_api::diag::{Diagnostic, Severity};
 
@@ -112,8 +113,8 @@ fn normalise(text: &str) -> String {
 }
 
 /// The key of a warning or note, a 64-bit hash (a collision, about 1e-12 for the most keys,
-/// would hide a different problem). `DefaultHasher` is not promised stable across Rust
-/// versions: the keys live in memory for one run and are only looked up, never stored.
+/// would hide a different problem). The hash is stable across Rust
+/// versions, though the keys live in memory for one run and are only looked up.
 fn key_of(d: &Diagnostic) -> Option<u64> {
     if d.severity() == Severity::Error {
         return None;
@@ -131,8 +132,8 @@ fn key_of(d: &Diagnostic) -> Option<u64> {
     }))
 }
 
-fn hash_of(parts: impl FnOnce(&mut DefaultHasher)) -> u64 {
-    let mut h = DefaultHasher::new();
+fn hash_of(parts: impl FnOnce(&mut StableHasher)) -> u64 {
+    let mut h = StableHasher::new();
     parts(&mut h);
     h.finish()
 }

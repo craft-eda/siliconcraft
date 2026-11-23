@@ -198,7 +198,7 @@ build-allow = []
 # have.
 [isolated.equiv.shared-external]
 "sc-api" = ["clap", "schemars", "serde", "serde_json", "tracing", "tracing-subscriber"]
-"sc-core" = ["nucleo-matcher", "schemars", "serde"]
+"sc-core" = ["blake3", "nucleo-matcher", "schemars", "serde"]
 "sc-mmap" = ["memmap2", "tempfile"]
 "sc-db" = [
   "blake3",

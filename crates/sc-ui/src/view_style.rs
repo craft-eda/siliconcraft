@@ -381,7 +381,7 @@ fn preview_cuts_overview(
 pub fn install(ctx: &Context, catalog: &[TechnologyLayer]) {
     let scheme = selected_scheme(ctx);
     let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let mut hash = sc_core::digest::StableHasher::new();
     dark.hash(&mut hash);
     scheme.hash(&mut hash);
     for layer in catalog {

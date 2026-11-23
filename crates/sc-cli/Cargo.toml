@@ -33,7 +33,6 @@ tui = [
   "dep:ratatui",
   "dep:ratatui-textarea",
   "dep:rustix",
-  "dep:sc-core",
   "dep:tempfile",
   "dep:unicode-width",
 ]
@@ -53,7 +52,7 @@ ratatui-textarea = { version = "0.9.3", default-features = false, features = [
 ], optional = true }
 sc-api = { path = "../sc-api", features = ["command_line"] }
 sc-app = { path = "../sc-app" }
-sc-core = { path = "../sc-core", optional = true }
+sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-mmap = { path = "../sc-mmap" }
 sc-server = { path = "../sc-server" }
@@ -80,7 +79,6 @@ rustix = { version = "1.1.5", features = ["event", "std"], optional = true }
 [dev-dependencies]
 sc-api = { path = "../sc-api", features = ["testing"] }
 blake3 = "1.8.7"
-sc-core = { path = "../sc-core" }
 sc-testdata = { path = "../sc-testdata" }
 sc-server = { path = "../sc-server", features = ["testing"] }
 proptest = "1.12.0"

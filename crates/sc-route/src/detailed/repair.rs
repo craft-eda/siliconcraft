@@ -2153,8 +2153,8 @@ struct Probe {
 /// not matter) and the metal and terminals of its own nets.
 fn signature(w: &RWin, context: &[Shape], plans: &[RipPlan]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let one = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
-        let mut h = std::hash::DefaultHasher::new();
+    let one = |f: &dyn Fn(&mut sc_core::digest::StableHasher)| {
+        let mut h = sc_core::digest::StableHasher::new();
         f(&mut h);
         h.finish()
     };

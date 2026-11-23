@@ -12,8 +12,9 @@
 //! that no longer reaches back and a change of the whole placement mark every net; a failed
 //! sync leaves the estimator in "rebuild all": every entry dropped, every net marked, no cursor.
 
+use sc_core::digest::StableHasher;
 use std::collections::{BTreeMap, VecDeque};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -865,7 +866,7 @@ fn pin_nets(d: &Design, i: InstId, out: &mut Vec<NetId>) {
 #[must_use]
 pub fn fingerprint(spec: &NetSpec) -> Fingerprint {
     let run = |salt: u8| {
-        let mut h = DefaultHasher::new();
+        let mut h = StableHasher::new();
         salt.hash(&mut h);
         spec.pins.len().hash(&mut h);
         for p in &spec.pins {
