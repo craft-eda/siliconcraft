@@ -119,12 +119,12 @@ fn the_plan_lists_the_occurrences_of_the_one_walk() {
     for (ir, top) in [hand_design(false), wide(5, false), (dead, dtop)] {
         let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
         let walk = sc_db::occurrence::occurrences(&ir.hier(top));
-        assert!(walk.cuts().is_empty());
-        assert!((0..walk.len() as u32).all(|o| walk.name(o) != "gone"));
+        assert_eq!(walk.cuts(), []);
+        assert!((0..u32::try_from(walk.len()).unwrap()).all(|o| walk.name(o) != "gone"));
         assert_eq!(plan.occurrences(), walk.len() as u64);
         assert_eq!(plan.origin_parents(), walk.parents());
-        for o in 0..walk.len() as u32 {
-            assert_eq!(plan.module(o), walk.modules()[o as usize], "{o}");
+        for (o, &m) in (0u32..).zip(walk.modules()) {
+            assert_eq!(plan.module(o), m, "{o}");
             assert_eq!(plan.path(o), walk.path(o).unwrap().as_flat(), "{o}");
         }
     }

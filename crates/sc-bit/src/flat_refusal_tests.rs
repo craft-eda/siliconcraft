@@ -769,7 +769,7 @@ fn the_partial_copy_behaves_as_the_hierarchy_with_stops_at_depth_one_and_two() {
         };
         if stop == [mid] {
             assert_eq!(names(top), ["m1", "m2"]);
-            assert!(names(mid).is_empty());
+            assert_eq!(names(mid), Vec::<String>::new());
         } else {
             assert_eq!(names(top), ["m1/l", "m2/l", "u1", "u2"]);
         }

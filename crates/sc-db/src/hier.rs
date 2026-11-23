@@ -134,11 +134,11 @@ pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> 
             module: module.map_or_else(String::new, |m| {
                 d.names.get(d.modules.name.get(m.raw()).raw()).to_string()
             }),
-            count: count as u32,
+            count: u32::try_from(count).unwrap_or(u32::MAX),
         });
     }
-    for (o, m) in occ.modules().iter().enumerate() {
-        prefix[m.index()] = Some(scope_text(&occ, o as u32));
+    for (o, m) in (0u32..).zip(occ.modules()) {
+        prefix[m.index()] = Some(scope_text(&occ, o));
     }
     Ok(prefix)
 }
@@ -555,15 +555,15 @@ mod tests {
     fn deep_shared() -> Db {
         let mut db = Db::new();
         let mut t = db.begin();
-        let [top, b, a, c] = ["top", "b", "a", "c"].map(|n| t.add_module(n));
+        let [top, mb, ma, mc] = ["top", "b", "a", "c"].map(|n| t.add_module(n));
         t.set_top(Some(top)).unwrap();
         for (name, parent, master) in [
-            ("u1", top, b),
-            ("u2", top, a),
-            ("gone", top, c),
-            ("x", b, a),
-            ("y", b, c),
-            ("z", a, c),
+            ("u1", top, mb),
+            ("u2", top, ma),
+            ("gone", top, mc),
+            ("x", mb, ma),
+            ("y", mb, mc),
+            ("z", ma, mc),
         ] {
             let i = t.add_inst(name, parent, MasterRef::Module(master)).unwrap();
             if name == "gone" {

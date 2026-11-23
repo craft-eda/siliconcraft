@@ -1384,9 +1384,9 @@ impl<'a> FlatPlan<'a> {
         );
 
         let total_insts = *self.stop_base.last().unwrap_or(&0);
-        let total_spins = *self.stop_pin_base.last().unwrap_or(&0);
-        let raw_spins = run(par, nblocks(total_spins, b), |j| {
-            self.stop_pin_block(span(j, total_spins, b))
+        let total_stop_pins = *self.stop_pin_base.last().unwrap_or(&0);
+        let raw_stop_pins = run(par, nblocks(total_stop_pins, b), |j| {
+            self.stop_pin_block(span(j, total_stop_pins, b))
         })?;
         let raw_insts = run(par, nblocks(total_insts, b), |j| {
             Ok(self.inst_block(span(j, total_insts, b), &names.inst))
@@ -1454,8 +1454,11 @@ impl<'a> FlatPlan<'a> {
         let pin_blocks = run(par, raw_pins.v.len(), |j| {
             Ok(raw_pins.v[j].iter().map(|&l| fix(l)).collect::<Vec<u32>>())
         })?;
-        let spin_blocks = run(par, raw_spins.len(), |j| {
-            Ok(raw_spins[j].iter().map(|&l| fix(l)).collect::<Vec<u32>>())
+        let spin_blocks = run(par, raw_stop_pins.len(), |j| {
+            Ok(raw_stop_pins[j]
+                .iter()
+                .map(|&l| fix(l))
+                .collect::<Vec<u32>>())
         })?;
         for (row, d) in out_ports.iter().map(|x| x.0).zip(out_raw) {
             ports.driver.set(row, fix(d));
@@ -2128,6 +2131,10 @@ impl Walk<'_, '_> {
 
     /// The raw literal (`node << 1 | complement`, the node in the layout order, the
     /// complement of the literal and the bindings) of the literal `lit` of occurrence `o`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one walk through the bindings, with a case per kind of source"
+    )]
     fn resolve(&self, mut o: u32, lit: Lit) -> Result<u32, FlatError> {
         let p = self.p;
         let src = p.src;

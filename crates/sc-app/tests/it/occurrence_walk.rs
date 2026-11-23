@@ -107,11 +107,12 @@ fn the_walk_agrees_with_the_db_walk() {
         .unwrap();
     let walk = occurrences(&ir.hier(top));
     assert_eq!(walk.len(), 7);
-    let theirs: Vec<(String, String)> = (0..walk.len() as u32)
-        .map(|o| {
+    let theirs: Vec<(String, String)> = (0u32..)
+        .zip(walk.modules())
+        .map(|(o, &m)| {
             (
                 walk.path(o).unwrap().display(),
-                ir.module_name(walk.modules()[o as usize]).to_owned(),
+                ir.module_name(m).to_owned(),
             )
         })
         .collect();
@@ -252,11 +253,11 @@ fn prefixes_are_the_paths_of_the_occurrence_table() {
         prefix
     );
     let walk = occurrences(&d.hier());
-    assert!(walk.cuts().is_empty());
+    assert_eq!(walk.cuts(), []);
     // top, u1, u1/x, u1/x/z, u2, u2/y, u2/y/w: the dead instance has no occurrence.
     assert_eq!(walk.len(), 7);
-    for (o, m) in walk.modules().iter().enumerate() {
-        let want = match walk.joined(o as u32, "/") {
+    for (o, m) in (0u32..).zip(walk.modules()) {
+        let want = match walk.joined(o, "/") {
             p if p.is_empty() => String::new(),
             p => p,
         };
@@ -284,7 +285,7 @@ fn shared_modules_are_reported_alike_by_the_table_and_both_variants() {
         SharedModule {
             inst: once.path_of_cut(first).unwrap().as_flat().to_owned(),
             module: "c".to_owned(),
-            count: once.cuts().len() as u32,
+            count: u32::try_from(once.cuts().len()).unwrap(),
         }
     );
     assert_eq!(plain.inst, "u1/y");

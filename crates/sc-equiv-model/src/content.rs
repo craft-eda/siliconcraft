@@ -57,17 +57,6 @@
 //! memory is 32 bytes of digest and one class per module, plus one task state for each
 //! thread: threads times the largest content under comparison, which is read in place.
 
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "ids and row counts are u32 in the model (module and signal ids); the digest writes them as u32"
-)]
-#![allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    clippy::needless_for_each,
-    reason = "the op digest is a table with one arm per op, and the compare reads two modules a and b"
-)]
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Mutex;
@@ -176,7 +165,7 @@ pub fn occurrences_of(m: &Model) -> Result<Vec<(HierPath, ModuleId)>, Refusal> {
         }
         let here = path.concat(&inst.name);
         on_path[child] = true;
-        out.push((here.clone(), ModuleId(child as u32)));
+        out.push((here.clone(), ModuleId(n32(child))));
         stack.push((child, 0, here));
     }
     Ok(out)
@@ -196,7 +185,7 @@ fn side_by_module(m: &Model) -> Result<Vec<Vec<u32>>, Refusal> {
         let Some(list) = out.get_mut(s.module.index()) else {
             return Err(bad_id(m, usize::MAX, "a side condition", s.module.0, n));
         };
-        list.push(i as u32);
+        list.push(n32(i));
     }
     Ok(out)
 }
@@ -286,10 +275,20 @@ fn h_bits(d: &mut Digest, b: &Bits4) {
     d.bytes(&packed);
 }
 
+/// A count or an index of the model as the `u32` of its ids: the model numbers its modules,
+/// signals and rows with `u32` ids, so every count and index of them fits.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the model numbers its rows with u32 ids, so a count or an index of them fits"
+)]
+fn n32(x: usize) -> u32 {
+    x as u32
+}
+
 fn h_name(d: &mut Digest, n: &DeclName) {
-    d.u32(n.pieces.len() as u32);
+    d.u32(n32(n.pieces.len()));
     for p in &n.pieces {
-        d.bytes(p.prefix.as_bytes()).u32(p.selectors.len() as u32);
+        d.bytes(p.prefix.as_bytes()).u32(n32(p.selectors.len()));
         for s in &p.selectors {
             match s {
                 Selector::Index(i) => d.u32(0).bytes(&i.to_le_bytes()),
@@ -302,8 +301,10 @@ fn h_name(d: &mut Digest, n: &DeclName) {
 }
 
 fn h_names(d: &mut Digest, ns: &[DeclName]) {
-    d.u32(ns.len() as u32);
-    ns.iter().for_each(|n| h_name(d, n));
+    d.u32(n32(ns.len()));
+    for n in ns {
+        h_name(d, n);
+    }
 }
 
 fn h_sig(d: &mut Digest, s: SigId) {
@@ -348,6 +349,10 @@ fn form_tag(x: SelectForm) -> u32 {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the op digest is a table with one arm per op"
+)]
 fn h_op(d: &mut Digest, op: &Op) {
     // One tag per variant; no wildcard, so a new op does not compile until it has a tag.
     match op {
@@ -482,9 +487,9 @@ fn h_op(d: &mut Digest, op: &Op) {
             d.u32(40).u32(form_tag(*form));
         }
         Op::Select { form, wild } => {
-            d.u32(41).u32(form_tag(*form)).u32(wild.len() as u32);
+            d.u32(41).u32(form_tag(*form)).u32(n32(wild.len()));
             for w in wild {
-                d.u32(w.len() as u32);
+                d.u32(n32(w.len()));
                 let packed: Vec<u8> = w
                     .chunks(8)
                     .map(|c| {
@@ -530,11 +535,17 @@ fn h_sigrow(d: &mut Digest, s: &Sig) {
 
 fn h_node(d: &mut Digest, n: &Node) {
     h_op(d, &n.op);
-    d.u32(n.args.len() as u32);
-    n.args.iter().for_each(|a| h_sig(d, *a));
+    d.u32(n32(n.args.len()));
+    for a in &n.args {
+        h_sig(d, *a);
+    }
     h_sig(d, n.out);
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the fields of a register row read as the letters of the model (d, q, s, l, v)"
+)]
 fn h_reg(d: &mut Digest, r: &Reg) {
     h_names(d, &r.name.0);
     h_sig(d, r.clk);
@@ -577,8 +588,7 @@ fn h_gate(d: &mut Digest, g: &ClockGate) {
 }
 
 fn h_inst(d: &mut Digest, i: &Inst, child: &[[u8; 32]]) {
-    d.bytes(i.name.as_flat().as_bytes())
-        .u32(i.conns.len() as u32);
+    d.bytes(i.name.as_flat().as_bytes()).u32(n32(i.conns.len()));
     for c in &i.conns {
         d.bytes(c.port.as_bytes()).u32(dir_tag(c.dir)).u32(c.sig.0);
     }
@@ -589,8 +599,10 @@ fn h_inst(d: &mut Digest, i: &Inst, child: &[[u8; 32]]) {
 }
 
 fn rows<'a, T: 'a>(d: &mut Digest, tag: &str, items: &'a [T], h: impl Fn(&mut Digest, &'a T)) {
-    d.bytes(tag.as_bytes()).u32(items.len() as u32);
-    items.iter().for_each(|x| h(d, x));
+    d.bytes(tag.as_bytes()).u32(n32(items.len()));
+    for x in items {
+        h(d, x);
+    }
 }
 
 /// The digest of the rows of module `i`, with the digest of each callee for its instances.
@@ -603,16 +615,19 @@ fn body_digest(m: &Model, i: usize, side: &[u32], child: &[[u8; 32]]) -> [u8; 32
     rows(&mut d, "regs", &module.regs, h_reg);
     rows(&mut d, "latches", &module.latches, h_latch);
     rows(&mut d, "gates", &module.clock_gates, h_gate);
-    d.bytes(b"insts").u32(module.insts.len() as u32);
-    module.insts.iter().for_each(|x| h_inst(&mut d, x, child));
-    let wires = m.wires.get(&(i as u32)).map_or(&[][..], Vec::as_slice);
-    d.bytes(b"wires").u32(wires.len() as u32);
-    wires.iter().for_each(|w| {
-        d.u32(w.members.len() as u32);
-    });
-    d.bytes(b"side").u32(side.len() as u32);
-    side.iter()
-        .for_each(|&s| h_sig(&mut d, m.side_conditions[s as usize].sig));
+    d.bytes(b"insts").u32(n32(module.insts.len()));
+    for x in &module.insts {
+        h_inst(&mut d, x, child);
+    }
+    let wires = m.wires.get(&n32(i)).map_or(&[][..], Vec::as_slice);
+    d.bytes(b"wires").u32(n32(wires.len()));
+    for w in wires {
+        d.u32(n32(w.members.len()));
+    }
+    d.bytes(b"side").u32(n32(side.len()));
+    for &s in side {
+        h_sig(&mut d, m.side_conditions[s as usize].sig);
+    }
     d.finish()
 }
 
@@ -630,9 +645,13 @@ fn same_inst(a: &Inst, b: &Inst, class: &[usize]) -> bool {
 
 /// The full compare of modules `a` and `b`: every row equal, callees of the same class, the
 /// wires and side conditions equal by value.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the compare reads two modules a and b, their rows x and y and their side conditions p and q"
+)]
 fn same_body(m: &Model, side: &[Vec<u32>], a: usize, b: usize, class: &[usize]) -> bool {
     let (x, y) = (&m.modules[a], &m.modules[b]);
-    let wires = |i: usize| m.wires.get(&(i as u32)).map_or(&[][..], Vec::as_slice);
+    let wires = |i: usize| m.wires.get(&n32(i)).map_or(&[][..], Vec::as_slice);
     x.ports == y.ports
         && x.sigs == y.sigs
         && x.nodes == y.nodes
@@ -665,7 +684,7 @@ fn cost(m: &Model, i: usize) -> usize {
         + x.latches.len()
         + x.clock_gates.len()
         + x.insts.len()
-        + m.wires.get(&(i as u32)).map_or(0, Vec::len)
+        + m.wires.get(&n32(i)).map_or(0, Vec::len)
 }
 
 /// The smallest cost worth a chunk of its own.

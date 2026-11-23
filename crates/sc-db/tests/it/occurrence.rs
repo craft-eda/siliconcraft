@@ -66,7 +66,7 @@ fn walk_is_depth_first_in_instance_order() {
     assert_eq!(names, ["", "a", "x", "b"]);
     assert_eq!(occ.path(2).unwrap().as_flat(), "a/x");
     assert_eq!(occ.path(0).unwrap().as_flat(), "");
-    assert!(occ.cuts().is_empty());
+    assert_eq!(occ.cuts(), []);
 }
 
 #[test]

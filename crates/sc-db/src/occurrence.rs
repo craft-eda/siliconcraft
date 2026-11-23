@@ -209,6 +209,9 @@ pub fn occurrences_once<S: HierSource>(s: &S) -> Occurrences<S::Module> {
     walk(s, true)
 }
 
+/// A frame of the walk: the occurrence, its module and the instances of the module still to visit.
+type WalkFrame<'a, M> = (u32, M, IntoIter<(&'a str, Option<M>)>);
+
 fn walk<S: HierSource>(s: &S, once: bool) -> Occurrences<S::Module> {
     let mut seen: BTreeSet<S::Module> = BTreeSet::new();
     let mut out = Occurrences {
@@ -221,7 +224,7 @@ fn walk<S: HierSource>(s: &S, once: bool) -> Occurrences<S::Module> {
     for top in s.tops() {
         let mut on_path: BTreeSet<S::Module> = BTreeSet::new();
         if once && !seen.insert(top) {
-            let at = out.module.len() as u32;
+            let at = next_id(&out);
             let name = intern(&mut out.text, "");
             out.cuts.push(Cut {
                 kind: CutKind::Repeat,
@@ -234,7 +237,7 @@ fn walk<S: HierSource>(s: &S, once: bool) -> Occurrences<S::Module> {
         }
         let root = push(&mut out, top, NO_PARENT, "");
         on_path.insert(top);
-        let mut stack: Vec<(u32, S::Module, IntoIter<(&str, Option<S::Module>)>)> =
+        let mut stack: Vec<WalkFrame<'_, S::Module>> =
             vec![(root, top, s.instances(top).into_iter())];
         while let Some((o, m, it)) = stack.last_mut() {
             let (o, m) = (*o, *m);
@@ -252,7 +255,7 @@ fn walk<S: HierSource>(s: &S, once: bool) -> Occurrences<S::Module> {
                 None
             };
             if let Some(kind) = kind {
-                let at = out.module.len() as u32;
+                let at = next_id(&out);
                 let name = intern(&mut out.text, name);
                 out.cuts.push(Cut {
                     kind,
@@ -280,18 +283,31 @@ fn intern(text: &mut String, name: &str) -> NameRef {
     }
 }
 
+/// The id the next occurrence of `out` gets. A table of `u32::MAX` occurrences (more than 80 GiB
+/// of rows) is never built, so the id saturates only at a size the walk cannot reach; a debug
+/// build asserts it.
+fn next_id<M>(out: &Occurrences<M>) -> u32 {
+    let id = u32::try_from(out.module.len()).unwrap_or(NO_PARENT);
+    debug_assert!(id != NO_PARENT, "the occurrence table has u32::MAX entries");
+    id
+}
+
 fn push<M: Copy>(out: &mut Occurrences<M>, m: M, parent: u32, name: &str) -> u32 {
+    let id = next_id(out);
     let n = intern(&mut out.text, name);
     out.module.push(m);
     out.parent.push(parent);
     out.name.push(n);
-    (out.module.len() - 1) as u32
+    id
 }
 
 /// The definition graph below the tops: the modules in post order (a module after every module
 /// it instantiates) and the module instances of each, one entry per instance, an instance that
 /// closes a loop left out.
-fn graph<S: HierSource>(s: &S) -> (Vec<S::Module>, BTreeMap<S::Module, Vec<S::Module>>) {
+/// The modules of [`graph`] in post order and the module instances of each.
+type Graph<M> = (Vec<M>, BTreeMap<M, Vec<M>>);
+
+fn graph<S: HierSource>(s: &S) -> Graph<S::Module> {
     let mut edges: BTreeMap<S::Module, Vec<S::Module>> = BTreeMap::new();
     let mut post = Vec::new();
     let mut open: BTreeSet<S::Module> = BTreeSet::new();
@@ -316,8 +332,8 @@ fn graph<S: HierSource>(s: &S) -> (Vec<S::Module>, BTreeMap<S::Module, Vec<S::Mo
             if let Some(list) = edges.get_mut(&m) {
                 list.push(c);
             }
-            if !edges.contains_key(&c) {
-                edges.insert(c, Vec::new());
+            if let std::collections::btree_map::Entry::Vacant(e) = edges.entry(c) {
+                e.insert(Vec::new());
                 open.insert(c);
                 stack.push((c, kids(s, c).into_iter()));
             }

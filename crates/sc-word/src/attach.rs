@@ -471,9 +471,9 @@ impl WordIr {
     fn flatten_all(&self, top: WModuleId, uf: &mut FlatNodes) {
         // The occurrences of the one walk, each flattened at its path from the top.
         let occ = occurrences(&self.hier(top));
-        for o in 0..occ.len() as u32 {
+        for (o, &m) in (0u32..).zip(occ.modules()) {
             let path = occ.joined(o, ".");
-            self.flatten_into(occ.modules()[o as usize], &path, uf);
+            self.flatten_into(m, &path, uf);
         }
     }
 

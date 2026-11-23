@@ -1,6 +1,10 @@
 //! `synth.logic_opt`: the contract, the knobs, what the command commits and how it fails (needs
 //! `SC_SKY130_HD`). The worker is the fake `sc-fake-abc`.
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code: the fixtures name their values by one letter"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

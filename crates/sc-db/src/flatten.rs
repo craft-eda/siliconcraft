@@ -2687,7 +2687,7 @@ mod tests {
         let original = build().snapshot().design;
         assert_eq!(dump(&unflatten(&d).unwrap()), dump(&original));
         // The markers were cleared.
-        assert_eq!(blocks(&r).count(), 0);
+        assert_eq!(blocks(r).count(), 0);
     }
 
     #[test]

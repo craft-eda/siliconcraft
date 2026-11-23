@@ -156,6 +156,10 @@ fn refuse(ctx: &mut Ctx, diags: Vec<Diagnostic>, code: Code, side: &str) -> Resu
 
 /// Propagates the constants across module boundaries, verifies the result and reports the
 /// counts as metrics and the notes `SYN0120`, `SYN0121`, `SYN0124` and `SYN0125`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the step context, the Bit IR, the design it reads and the boundaries of the run"
+)]
 fn propagate_constants(
     ctx: &mut Ctx,
     bit: &mut BitIr,

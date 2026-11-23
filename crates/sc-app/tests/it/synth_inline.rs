@@ -107,7 +107,7 @@ fn shared_with_no_boundary_copies_like_flat() {
     let bit = bit_of(&c);
     let m = bit.modules()[0];
     assert_eq!(bit.module_name(m), "top");
-    assert!(bit.insts_of(m).is_empty());
+    assert_eq!(bit.insts_of(m), []);
 }
 
 #[test]

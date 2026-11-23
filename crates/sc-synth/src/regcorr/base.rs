@@ -447,8 +447,7 @@ fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
     let mut out: BTreeMap<BModuleId, Vec<String>> = BTreeMap::new();
     for root in crate::shared::roots_of(ir, &[]) {
         let occ = sc_db::occurrence::occurrences(&ir.hier(root));
-        for (o, &m) in occ.modules().iter().enumerate() {
-            let o = u32::try_from(o).expect("an occurrence id fits in u32");
+        for (o, &m) in (0u32..).zip(occ.modules()) {
             out.entry(m).or_default().push(occ.joined(o, "/"));
         }
     }

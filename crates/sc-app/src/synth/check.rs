@@ -108,7 +108,7 @@ fn name_contents(design: &sc_db::Design, diags: Vec<Diagnostic>) -> Vec<Diagnost
             let Some(m) = (0..design.modules.len())
                 .filter(|&m| *design.modules.alive.get(m))
                 .map(sc_core::id::ModuleId::new)
-                .find(|&m| &**design.names.get(design.modules.name.get(m.raw()).raw()) == name)
+                .find(|&m| **design.names.get(design.modules.name.get(m.raw()).raw()) == *name)
             else {
                 return d;
             };

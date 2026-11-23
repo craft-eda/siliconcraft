@@ -177,23 +177,23 @@ impl<'a> Local<'a> {
         scope_rows: &'a [u32],
         dp: &'a DpRegionTable,
     ) -> Local<'a> {
-        let rows = ir.rows_of(m);
-        let node_rank = live_ranks(&rows.nodes, |i| *ir.nodes.alive.get(i));
-        let cell_rank = live_ranks(&rows.cells, |i| *ir.cells.alive.get(i));
-        let starts: Vec<usize> = node_rank
-            .iter()
-            .enumerate()
-            .filter(|&(_, &r)| r != NONE && r as usize % NODE_CHUNK == 0)
-            .map(|(k, _)| k)
-            .collect();
-        let mut regions: Vec<u32> = Vec::new();
-        let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
         fn add(regions: &mut Vec<u32>, seen: &mut BTreeMap<u32, u32>, r: u32) {
             seen.entry(r).or_insert_with(|| {
                 regions.push(r);
                 u32::try_from(regions.len() - 1).unwrap_or(NONE)
             });
         }
+        let rows = ir.rows_of(m);
+        let node_rank = live_ranks(&rows.nodes, |i| *ir.nodes.alive.get(i));
+        let cell_rank = live_ranks(&rows.cells, |i| *ir.cells.alive.get(i));
+        let starts: Vec<usize> = node_rank
+            .iter()
+            .enumerate()
+            .filter(|&(_, &r)| r != NONE && (r as usize).is_multiple_of(NODE_CHUNK))
+            .map(|(k, _)| k)
+            .collect();
+        let mut regions: Vec<u32> = Vec::new();
+        let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
         for (k, &i) in rows.nodes.iter().enumerate() {
             if node_rank[k] != NONE
                 && let Some(r) = *ir.nodes.dp_region.get(i)
@@ -271,23 +271,21 @@ impl<'a> Local<'a> {
 
     /// A reference to a row of `list` as its rank.
     fn rowref(s: &mut impl Sink, list: &[u32], ranks: &[u32], id: u32) {
-        match rank_in(list, ranks, id) {
-            Some(r) => s.word(r),
-            None => {
-                s.word(UNRESOLVED);
-                s.word(id);
-            }
+        if let Some(r) = rank_in(list, ranks, id) {
+            s.word(r);
+        } else {
+            s.word(UNRESOLVED);
+            s.word(id);
         }
     }
 
     /// A reference to a port of the module (every port row counts, as a port has no live flag).
     fn port_ref(s: &mut impl Sink, list: &[u32], id: u32) {
-        match list.binary_search(&id) {
-            Ok(k) => s.word(u32::try_from(k).unwrap_or(UNRESOLVED)),
-            Err(_) => {
-                s.word(UNRESOLVED);
-                s.word(id);
-            }
+        if let Ok(k) = list.binary_search(&id) {
+            s.word(u32::try_from(k).unwrap_or(UNRESOLVED));
+        } else {
+            s.word(UNRESOLVED);
+            s.word(id);
         }
     }
 

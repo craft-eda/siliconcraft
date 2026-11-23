@@ -1,4 +1,10 @@
 //! Tests of the body and content digests and of `same_body`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "test code: the fixtures name their nodes by one letter"
+)]
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -123,7 +129,7 @@ fn build_in(
     ir.set_module_scopes(m, 3).unwrap();
     ir.set_scope_tree(
         m,
-        &[u32::MAX, 0, if on(6) { 1 } else { 0 }],
+        &[u32::MAX, 0, u32::from(on(6))],
         &["", if on(7) { "w" } else { "u" }, "v"],
     )
     .unwrap();
@@ -219,8 +225,7 @@ fn build_in(
         if on(26) { inv(cg) } else { cg },
     )
     .unwrap();
-    ir.add_output(m, "f", if on(41) { 1 } else { 0 }, fo[0])
-        .unwrap();
+    ir.add_output(m, "f", u32::from(on(41)), fo[0]).unwrap();
     ir.add_output(m, "h", 0, ha[0]).unwrap();
     ir.add_output(m, "k", 0, outs[0]).unwrap();
     ir.set_arith_ports(
@@ -278,13 +283,13 @@ fn build_in(
         }],
     )
     .unwrap();
-    let (pe, pouts) = ir
+    let (pe, pe_outs) = ir
         .fixed_cell(m2, lc(9), "pe", &[(0, en), (1, d)], &[2, 3], None)
         .unwrap();
     ir.add_wire(
         m2,
         "wd",
-        &[WireMember::Drive(pouts[usize::from(on(45))].node())],
+        &[WireMember::Drive(pe_outs[usize::from(on(45))].node())],
     )
     .unwrap();
     ir.add_wire(
@@ -454,6 +459,10 @@ fn dead_rows_do_not_decide_the_chunks() {
 pub struct Threads(pub usize);
 
 impl sc_bit::flat::Par for Threads {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "sc-bit is below the kernel; the test map takes work from a counter on purpose, so the schedule changes from run to run, and puts the results back by index"
+    )]
     fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R> {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let out: Vec<std::sync::Mutex<Option<R>>> =

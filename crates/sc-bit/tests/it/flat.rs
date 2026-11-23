@@ -1,5 +1,10 @@
 //! Tests of the flat copy that stops at modules (`FlatPlan::new_with` with a stop set) and of
 //! the write-back of the partial copy (`BitIr::replace_body`).
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code: the fixtures name their nodes by one letter"
+)]
 
 use sc_bit::flat::{FlatPlan, Serial, inline_all};
 use sc_bit::{BModuleId, BitIr, DffSpec, NodeKind, verify};
@@ -115,7 +120,7 @@ fn an_instance_of_a_stop_module_stays_an_instance_with_its_path() {
 fn with_no_stop_the_copy_has_no_instance() {
     let (ir, top, _, _, _) = design(true);
     let part = partial(&ir, top, &[]);
-    assert!(part.insts_of(part.modules()[0]).is_empty());
+    assert_eq!(part.insts_of(part.modules()[0]), []);
 }
 
 #[test]

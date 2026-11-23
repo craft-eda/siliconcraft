@@ -114,7 +114,7 @@ impl BitIr {
                 rows.wire_owners.clear();
             }
             if let Some(rows) = self.rows.get_mut(grave.index()) {
-                rows.wires = old.wires.clone();
+                rows.wires.clone_from(&old.wires);
             }
         }
         let keys: Vec<(u32, u32)> = self

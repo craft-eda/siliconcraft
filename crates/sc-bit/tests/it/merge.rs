@@ -1,4 +1,5 @@
 //! Tests of `merge_equal`.
+#![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_bit::flat::Serial;
 use sc_bit::merge::merge_equal_with_equal_digests;
@@ -274,7 +275,7 @@ fn equal_gates_with_different_region_records_stay_apart() {
     let mut other = ir.clone();
     let r = merge_equal(&mut ir, &Serial, &table, &[]);
     assert_eq!(r.merged, 0);
-    assert!(r.retired_regions.is_empty());
+    assert_eq!(r.retired_regions, []);
     table.record.set(5, rec(8));
     let r = merge_equal(&mut other, &Serial, &table, &[]);
     assert_eq!(r.merged, 1);

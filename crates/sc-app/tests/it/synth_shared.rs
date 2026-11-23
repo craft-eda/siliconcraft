@@ -1,6 +1,10 @@
 //! `synth.lower` with `hier.mode = shared`: the merge of equal modules, the boundary set and
 //! the facts that do not cross it (needs `SC_SKY130_HD`).
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "test code: the fixtures name their values by one letter"
+)]
 
 use std::sync::Arc;
 
@@ -197,10 +201,13 @@ fn flat_mode_is_unchanged() {
     // No merge: three modules, no contents, no occurrences, no note of the shared mode.
     assert_eq!(out["modules"], 3, "{out}");
     assert!(out.get("contents").is_none() && out.get("occurrences").is_none());
-    assert!(notes(&mut c, "SYN0134").is_empty());
-    assert!(notes(&mut c, "SYN0135").is_empty());
+    assert_eq!(notes(&mut c, "SYN0134"), Vec::<String>::new());
+    assert_eq!(notes(&mut c, "SYN0135"), Vec::<String>::new());
     let snap = c.db.snapshot();
-    assert!(snap.design.ext::<Tops>(&TOPS).unwrap().applied().is_empty());
+    assert_eq!(
+        snap.design.ext::<Tops>(&TOPS).unwrap().applied(),
+        Vec::<u32>::new()
+    );
     // The constant of the instances is part of the leaves, as before.
     let ir = bit(&c);
     assert_eq!(gates(&ir, "leaf"), 2);
@@ -251,7 +258,7 @@ fn no_constant_crosses_a_shared_port() {
     let mut c = ctx(&reg, &shared(1_000_000));
     lower(&reg, &mut c).unwrap();
     assert_eq!(gates(&bit(&c), "leaf"), 2);
-    assert!(notes(&mut c, "SYN0135").is_empty());
+    assert_eq!(notes(&mut c, "SYN0135"), Vec::<String>::new());
 }
 
 #[test]
@@ -518,7 +525,7 @@ fn deep_design() -> (WordIr, WModuleId, [WModuleId; 3]) {
         )
         .unwrap();
     for (k, name) in ["y1", "y2"].into_iter().enumerate() {
-        let v = ValueId::new(ir.op_results(u).start + k as u32);
+        let v = ValueId::new(ir.op_results(u).start + u32::try_from(k).unwrap());
         ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
             .unwrap();
     }
@@ -650,7 +657,7 @@ fn copy_stops_at_blocks_and_shared_contents_at_any_depth() {
         inst_names(&ir, "mid"),
         [("s".to_owned(), "small".to_owned())]
     );
-    assert!(inst_names(&ir, "small").is_empty());
+    assert_eq!(inst_names(&ir, "small"), []);
     assert_eq!(out["inlined"], true);
     // One parent was copied, the top: itself and the wrap.
     assert_eq!(out["occurrences"], 2, "{out}");
@@ -1048,7 +1055,7 @@ fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
             ("k2".to_owned(), "blk".to_owned())
         ]
     );
-    assert!(inst_names(&ir, "mid").is_empty());
+    assert_eq!(inst_names(&ir, "mid"), []);
     // Two plans: `blk` and `mid`; each copy of `small` made its own regions.
     assert_eq!(out["occurrences"], 4, "{out}");
     assert!(out["regions"].as_u64().unwrap() >= 2, "{out}");
@@ -1222,7 +1229,7 @@ fn pair_design() -> (WordIr, WModuleId) {
         )
         .unwrap();
     for (k, name) in ["z1", "z2"].into_iter().enumerate() {
-        let v = ValueId::new(ir.op_results(u).start + k as u32);
+        let v = ValueId::new(ir.op_results(u).start + u32::try_from(k).unwrap());
         ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
             .unwrap();
     }

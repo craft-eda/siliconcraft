@@ -157,9 +157,9 @@ impl BitIr {
         // limit on the depth; an instance of a module on its own path adds nothing (the
         // verifier reports it).
         let occ = occurrences(&self.hier(top));
-        for o in 0..occ.len() as u32 {
+        for (o, &m) in (0u32..).zip(occ.modules()) {
             let path = occ.joined(o, ".");
-            self.flatten_wires(occ.modules()[o as usize], &path, pin_name, &mut uf);
+            self.flatten_wires(m, &path, pin_name, &mut uf);
         }
         uf.groups()
     }
