@@ -216,6 +216,9 @@ pub struct Case<'a> {
     /// The required time in ps the recovery pass does not give back
     /// (`opt.buffer.rebuffer_margin_ps`): the relaxation is reduced by it, not below 0.
     pub recover_margin_ps: f64,
+    /// Whether a root above `dp_sinks` leaves is planned by the isolation of its critical sinks
+    /// (`opt.rebuffer.isolate`).
+    pub isolate: bool,
 }
 
 /// What the strip of a tree reads from the design.
@@ -528,7 +531,7 @@ pub fn plan_net_with(
     };
     // A net above `dp_sinks` leaves: the critical sinks and clusters of the others are the
     // terminals of the dynamic programs.
-    let iso = isolate(case)?;
+    let iso = if case.isolate { isolate(case)? } else { None };
     let terms: &[Term] = iso.as_ref().map_or(&case.leaves[..], |i| &i.terms[..]);
     let widen = |s: &Solution| -> Solution {
         iso.as_ref()

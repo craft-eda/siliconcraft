@@ -914,3 +914,24 @@ fn a_large_net_isolates_its_critical_sink_and_clusters_the_others() {
         "{on_root} flops left on the net of the driver"
     );
 }
+
+#[test]
+fn without_the_isolation_a_large_net_keeps_its_tree() {
+    // The net of the test above with `opt.rebuffer.isolate` off: the root above `dp_sinks` is
+    // not planned, nothing is rebuffered and the critical flop keeps its slack.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = weak_placed(dir.path(), 120);
+    knob(&mut c, "opt.buffer.dp_sinks", KnobValue::Int(16));
+    knob(&mut c, "opt.rebuffer.isolate", KnobValue::Bool(false));
+    let before = slack(&reg, &mut c, "f0/D");
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    let after = slack(&reg, &mut c, "f0/D");
+    assert_eq!(out["above_dp_sinks"], 1, "{out} {m:?}");
+    assert_eq!(out["above_rebuffered"], 0, "{out} {m:?}");
+    assert_eq!(out["buffers_in"], 0, "{out}");
+    assert!(
+        (after - before).abs() < 1e-9,
+        "before {before} after {after}"
+    );
+}

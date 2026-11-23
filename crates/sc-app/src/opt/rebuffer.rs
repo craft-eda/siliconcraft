@@ -584,6 +584,7 @@ struct Setup {
     knobs: BuildKnobs,
     slew_ps: f64,
     margin_ps: f64,
+    isolate: bool,
 }
 
 impl Setup {
@@ -712,7 +713,7 @@ impl Command<Ctx> for RebufferCmd {
         )
         .with_description(
             "Rebuffers every net for timing on the committed placement, from the last level of the timing graph to the first. The root of a net is its driver: a cell output that is no removable buffer, or a top-level input port with a driving cell. A tree is the root net and the nets of the plain buffers that `opt.remove_buffers` with `scope = \"all\"` takes out below it. The command takes those buffers out of each tree and builds the tree for the largest required time at the driver (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width. The old tree, the best tree and the recovered tree are all judged by the same model of a tree of stages, and the one with the least width within the floor wins, so a tree that is already good stays as it is.\n\n\
-            The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters, each behind one buffer, as terminals; the buffers nearest the root whose subtree is small enough are rebuffered as roots of their own first. Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver, and nets in a guarded module are left out and counted, and so are nets that drive an output port (`OPT0099`) and input ports without a driving cell (`OPT0098`). The buffers the removal keeps stay: a buffer on a net with a port, on the clock network, named by a constraint or fixed is a leaf of the tree above it and the root of its own. A tree with a buffer or a net that `set_dont_touch` marks is left as it is, as in every other move (`OPT0090`).\n\n\
+            The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters, each behind one buffer, as terminals (`opt.rebuffer.isolate`; off, the root keeps its tree); the buffers nearest the root whose subtree is small enough are rebuffered as roots of their own first. Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver, and nets in a guarded module are left out and counted, and so are nets that drive an output port (`OPT0099`) and input ports without a driving cell (`OPT0098`). The buffers the removal keeps stay: a buffer on a net with a port, on the clock network, named by a constraint or fixed is a leaf of the tree above it and the root of its own. A tree with a buffer or a net that `set_dont_touch` marks is left as it is, as in every other move (`OPT0090`).\n\n\
             Each level is one barrier. The trees of a level are planned in parallel, and the old buffers are taken out in one transaction and the new trees built in a second, each checked by an independent check (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site (`opt.repair_design` or the legaliser put them on sites). A failed run takes back all its commits. The result is the same at any thread count.",
         )
         .with_examples(const { &[Example::flow(
@@ -937,13 +938,15 @@ fn body(
         {
             knobs.step_dbu = knobs.step_dbu.max(l / knobs.segments);
         }
+        let rk = sc_opt::OptRebufferKnobs::from_values(&ctx.env.knobs)?;
         setup = Setup {
             bufs,
             widths,
             fast,
             knobs,
             slew_ps: target_slew(&model, &fast_cells)?,
-            margin_ps: sc_opt::OptRebufferKnobs::from_values(&ctx.env.knobs)?.margin_ps,
+            margin_ps: rk.margin_ps,
+            isolate: rk.isolate,
         };
         // The roots: every net of the graph that is no tree net.
         let _classify = ctx.env.live.phase("classify");
@@ -973,7 +976,7 @@ fn body(
         let seeds = try_map_costed(
             &nets,
             |&n| tmr.net_sinks(n) as u64,
-            |_, &n| Ok(seed(&env, n, dp_sinks)),
+            |_, &n| Ok(seed(&env, n, dp_sinks, setup.isolate)),
         )?;
         for s in seeds {
             match s {
@@ -1190,6 +1193,7 @@ fn body(
                         model: &model,
                         in_slew_ps: Some(setup.slew_ps),
                         recover_margin_ps: setup.margin_ps,
+                        isolate: setup.isolate,
                     };
                     let over_cap = p.root.port.is_none()
                         && model
@@ -1415,7 +1419,7 @@ fn net_name(d: &sc_db::Design, n: NetId) -> String {
 
 /// The look at one net of the graph at the start: a root, the small subtrees of a large tree,
 /// or the reason it gives none.
-fn seed(env: &Env<'_>, flat: u32, dp_sinks: u32) -> Seed {
+fn seed(env: &Env<'_>, flat: u32, dp_sinks: u32, isolate: bool) -> Seed {
     match prepare(env, flat, false) {
         Ok(p) => {
             let n = p.walk.leaves.len();
@@ -1437,7 +1441,7 @@ fn seed(env: &Env<'_>, flat: u32, dp_sinks: u32) -> Seed {
             // the old one only where it wins; the small subtrees below are rebuffered first, as
             // roots of their own, and the root then reads the result.
             let mut roots = Vec::new();
-            if let Some(l) = level_of(env.tm.timer(), p.root.id) {
+            if isolate && let Some(l) = level_of(env.tm.timer(), p.root.id) {
                 roots.push((l, p.root.id));
             }
             for j in p.walk.small_subtrees(dp_sinks) {

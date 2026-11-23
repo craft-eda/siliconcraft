@@ -71,6 +71,10 @@ sc_api::knobs! {
         /// the relaxation of the floor is reduced by it (never below 0), so a larger value keeps
         /// more of the slack of the timing tree for what the later steps take.
         margin_ps: f64 = 0.0, range(0.0, 1.0e12), proposed, experimental, semantic;
+        /// The root of a tree with more leaves than `opt.buffer.dp_sinks` is planned with its
+        /// critical sinks and clusters of the others as terminals. Off, such a root keeps its
+        /// tree and only the small subtrees below it are rebuffered.
+        isolate: bool = true, any, proposed, experimental, semantic;
     }
 }
 
