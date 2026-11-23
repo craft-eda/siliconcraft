@@ -16,6 +16,7 @@ const OPTS: LowerOptions = LowerOptions {
     array_warn_bits: u64::MAX,
     unroll_limit: 1 << 20,
     array_marks: false,
+    array_min_rows: 16,
 };
 
 fn konst(m: &mut ModBuilder<'_>, w: u32, hex: &str) -> u32 {

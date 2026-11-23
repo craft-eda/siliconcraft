@@ -164,7 +164,7 @@ fn indexed(
         return Err(bad(cx));
     }
     if decoded_is_smaller(n, w) {
-        if cx.opts.array_marks && !constant_entries(cx, s.entries) {
+        if cx.opts.array_marks && n >= cx.opts.array_min_rows && !constant_entries(cx, s.entries) {
             let mut hits = Vec::with_capacity(s.entries.len());
             for p in 0..n {
                 let k = int_const(cx, width, i128::from(p), span)?;

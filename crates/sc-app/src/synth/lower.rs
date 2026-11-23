@@ -360,7 +360,6 @@ command = "synth.lower"
         let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
         let marks = datapath.arith_marks;
         let arrays = datapath.array_marks;
-        let array_min = u32::try_from(datapath.array_min_rows).unwrap_or(u32::MAX);
         let arith_base = design.dp_regions.len().max(ctx.db.high_water().dp_regions);
         let mut lowered = match lower_live(
             word,
@@ -370,7 +369,7 @@ command = "synth.lower"
                 // The regions of the adders go after the regions the design has.
                 arith_regions: (marks || arrays).then_some(arith_base),
                 adders: marks,
-                array_min_rows: arrays.then_some(array_min),
+                arrays,
                 ..LowerOpts::for_flow(datapath, gating, &lib)
             },
             &|d, n| ctx.env.live.progress(d, n),

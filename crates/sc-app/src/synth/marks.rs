@@ -17,8 +17,8 @@ pub(super) fn prune_notes(bit: &mut BitIr) -> Vec<Diagnostic> {
                 Diagnostic::new(
                     SYN0921,
                     format!(
-                        "array region {r} lost the roles of {n} data {} that nothing reads",
-                        if n == 1 { "bit" } else { "bits" }
+                        "array region {r} lost the roles of {n} {} that nothing reads",
+                        if n == 1 { "signal" } else { "signals" }
                     ),
                 )
             } else {
@@ -163,7 +163,6 @@ mod tests {
         let sel1 = ir.and(m, s0, x, None).unwrap();
         let o0 = ir.and(m, s0, d0, Some(r)).unwrap();
         let o1 = ir.and(m, s0, d1, Some(r)).unwrap();
-        ir.add_output(m, "o0", 0, o0).unwrap();
         ir.set_arith_ports(
             m,
             r,
@@ -197,7 +196,7 @@ mod tests {
         assert_eq!(
             pruned[0].message,
             format!(
-                "array region {} lost the roles of 1 data bit that nothing reads",
+                "array region {} lost the roles of 1 signal that nothing reads",
                 DpRegionId::new(0)
             )
         );
@@ -223,11 +222,35 @@ mod tests {
     }
 
     #[test]
-    fn an_array_region_that_lost_a_row_select_is_dissolved_with_db0016() {
+    fn an_unread_row_select_of_an_array_region_loses_its_role_and_the_region_stays() {
         let (mut db, mut ir, sel1, _) = array_fixture();
         ir.kill_node(sel1.node()).unwrap();
-        // Rows are inputs of the read, not outputs: no role is pruned.
-        assert_eq!(super::prune_notes(&mut ir).len(), 0);
+        let pruned = super::prune_notes(&mut ir);
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].code().as_str(), "SYN0921");
+        let bit = Arc::new(ir);
+        let mut t = db.begin();
+        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+            .unwrap();
+        assert_eq!(dissolve_lost(&mut t, &bit).unwrap().len(), 0);
+        let _ = t.commit("step");
+        let m = bit.modules()[0];
+        let roles: Vec<Role> = bit
+            .arith_ports(m, DpRegionId::new(0))
+            .iter()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(roles, vec![Role::Row(0, 0), Role::RData(0), Role::RData(1)]);
+    }
+
+    #[test]
+    fn an_array_region_with_no_data_bit_left_is_dissolved_with_db0016() {
+        let (mut db, mut ir, _, o1) = array_fixture();
+        // Both data bits go.
+        let o0 = ir.arith_ports(ir.modules()[0], DpRegionId::new(0))[2].1;
+        ir.kill_node(o1.node()).unwrap();
+        ir.kill_node(o0.node()).unwrap();
+        assert_eq!(super::prune_notes(&mut ir).len(), 1);
         let bit = Arc::new(ir);
         let mut t = db.begin();
         t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)

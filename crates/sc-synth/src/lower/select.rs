@@ -59,11 +59,10 @@ impl Lowerer<'_> {
         // The read of a memory (an op that the frontend marked, never a `case` merge or a table)
         // is a region of its own (the region of the op is its parent):
         // the gates of all bits carry its tag, the row selects and the data bits are its roles.
-        let open = match self.array_min {
-            Some(min) if self.word.is_array_read(op) && data.len() >= min as usize => {
-                self.open_arith(ArithKind::ArrayRead, md.b, width, dp)
-            }
-            _ => None,
+        let open = if self.arrays && self.word.is_array_read(op) {
+            self.open_arith(ArithKind::ArrayRead, md.b, width, dp)
+        } else {
+            None
         };
         let tag = open.map_or(dp, |(id, _)| Some(id));
         let mut out = Vec::with_capacity(width);

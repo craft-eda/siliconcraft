@@ -30,6 +30,7 @@ pub(crate) const OPTS: LowerOptions = LowerOptions {
     array_warn_bits: 4096,
     unroll_limit: 65536,
     array_marks: false,
+    array_min_rows: 16,
 };
 
 /// One read of a variable that the lowering made.
