@@ -6,7 +6,7 @@ Layer 3, see `xtask/layers.toml`. Owns the clock tree builders on plain data: si
 
 - `geom.rs`: `Trr`, merging regions in `(u, v) = (x + y, x - y)`, integer coordinates.
 - `merge.rs`: the tapping point of one merge under the Elmore delay (`split`), with detours and the skew bound.
-- `model.rs`: `DelayModel` (extension point E7), `Linear` (straight-line delay and slew per cell), `WireRc`, `BuildLimits`, `stage_fits`, `pick_cell`.
+- `model.rs`: `DelayModel` (extension point E7), `Linear` (straight-line delay and slew per cell), `Tabled` (`StageTable` per cell over input slew and load, read at one assumed slew by the builders and at the slew from the stage above by `evaluate`; with Steiner knobs a stage is loaded with the Steiner wire of its pins, `DelayModel::stage_wire`, in `evaluate` and in the leaf and level clusters), `WireRc`, `BuildLimits`, `stage_fits`, `pick_cell`. `cts.stage_model` chooses between them in `sc-app`.
 - `dme.rs`: the arena `Node` (96 bytes) and `greedy`, greedy DME in rounds of mutually nearest pairs (index: `rstar`), with optional buffering per merge and delay buffers on the faster side.
 - `cluster.rs`: leaf clusters by recursive bisection, each a zero-skew subtree with its cell; `groups`, the same bisection by distance and count (the groups of a gathering level).
 - `build.rs`: `TreeBuilder` (extension point E1), `GreedyDme`, `Built`, `embed`, `root_buffer`.

@@ -2,11 +2,24 @@
 //!
 //! Values are `f64` in ps, fF and kOhm (kOhm times fF is ps), positions in database units.
 //! A wire of length `l` with downstream capacitance `C` has the Elmore delay
-//! `r l (c l / 2 + C)` \[@elmore48\]. A clock cell is characterised by the caller at one input
-//! slew (the slew limit): its delay and output slew as straight lines in the load, fitted to
-//! the timer's tables. The slew at a sink adds `k` times the Elmore delay of the wire to the
-//! driver slew, the one-pole response between the slew thresholds, with
+//! `r l (c l / 2 + C)` \[@elmore48\]. The slew at a sink adds `k` times the Elmore delay of the
+//! wire to the driver slew, the one-pole response between the slew thresholds, with
 //! `k = ln((1 - p_lo) / (1 - p_hi))` for the slew thresholds `p_lo` and `p_hi` of the library.
+//!
+//! Two models of a clock cell:
+//!
+//! - [`Linear`]: delay and output slew as straight lines in the load, at one input slew.
+//! - [`Tabled`]: delay and output slew as tables over the input slew and the load, read as the
+//!   timer reads a Liberty table (linear between the points of an axis and beyond its ends,
+//!   one axis after the other \[@liberty-ug1, p. 244\]). The builders read it at one assumed
+//!   input slew ([`Tabled::in_slew_ps`]), since the stage above a node is built after it;
+//!   [`crate::evaluate`] reads it at the slew that reaches each buffer from the stage above.
+//!   The load of a stage is its pins and the rectilinear Steiner tree of them
+//!   ([`DelayModel::stage_wire`], FLUTE \[@flute08\] through `sc-steiner`), the wire the timer and
+//!   the router make of the net; the planned topology and its detours are not built.
+
+use sc_core::geom::Point;
+use sc_steiner::{Lut, SteinerKnobs};
 
 /// The wire of the clock nets: resistance and capacitance per database unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +89,30 @@ pub trait DelayModel: Sync {
     fn slew(&self, i: usize, load_ff: f64) -> f64;
     /// The slew a wire with Elmore delay `elmore_ps` adds at its sink.
     fn wire_slew(&self, elmore_ps: f64) -> f64;
+    /// The delay in ps of cell `i` driving `load_ff` at the input slew `in_slew_ps`; a model
+    /// without input slew gives [`DelayModel::delay`].
+    fn delay_at(&self, i: usize, load_ff: f64, in_slew_ps: f64) -> f64 {
+        let _ = in_slew_ps;
+        self.delay(i, load_ff)
+    }
+    /// The output slew in ps of cell `i` driving `load_ff` at the input slew `in_slew_ps`; a
+    /// model without input slew gives [`DelayModel::slew`].
+    fn slew_at(&self, i: usize, load_ff: f64, in_slew_ps: f64) -> f64 {
+        let _ = in_slew_ps;
+        self.slew(i, load_ff)
+    }
+    /// The slew in ps at the root pin of a tree, which drives its first stage: the input slew
+    /// the builders assume; 0 for a model without input slew.
+    fn root_slew(&self) -> f64 {
+        0.0
+    }
+    /// The wire in database units that a stage from `driver` to `leaves` has once built: the
+    /// rectilinear Steiner tree of its pins, which the timer and the router make of the net.
+    /// `None` for a model that takes the planned wire (topology and detours) as built.
+    fn stage_wire(&self, driver: Point, leaves: &[Point]) -> Option<i64> {
+        let _ = (driver, leaves);
+        None
+    }
 }
 
 /// The characterised straight-line model.
@@ -110,6 +147,124 @@ impl DelayModel for Linear {
 
     fn wire_slew(&self, elmore_ps: f64) -> f64 {
         self.slew_k * elmore_ps
+    }
+}
+
+/// The delay and output slew of one cell over the input slew and the load, row by row: the
+/// value at `slews[j]` and `loads[k]` is at `j * loads.len() + k`. Both axes rise strictly
+/// and have at least two points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageTable {
+    /// The input slews in ps.
+    pub slews: Vec<f64>,
+    /// The loads in fF.
+    pub loads: Vec<f64>,
+    /// The delays in ps.
+    pub delay: Vec<f64>,
+    /// The output slews in ps.
+    pub slew: Vec<f64>,
+}
+
+/// The segment of `axis` that `x` falls in (the first or last below or above it) and the
+/// fraction of `x` along it, which lies outside `[0, 1]` beyond the ends.
+fn segment(axis: &[f64], x: f64) -> (usize, f64) {
+    let n = axis.len();
+    let k = axis[1..n - 1].partition_point(|&a| a <= x);
+    let (a, b) = (axis[k], axis[k + 1]);
+    (k, (x - a) / (b - a))
+}
+
+impl StageTable {
+    /// The value of `v` (`delay` or `slew`) at `in_slew` and `load`: linear on each axis inside
+    /// and beyond its ends, the slew axis after the load axis.
+    fn read(&self, v: &[f64], in_slew: f64, load: f64) -> f64 {
+        let (j, u) = segment(&self.slews, in_slew);
+        let (k, t) = segment(&self.loads, load);
+        let n = self.loads.len();
+        let row = |r: usize| {
+            let a = v[r * n + k];
+            a + t * (v[r * n + k + 1] - a)
+        };
+        let (a, b) = (row(j), row(j + 1));
+        a + u * (b - a)
+    }
+
+    /// The delay in ps at `in_slew` and `load`.
+    #[must_use]
+    pub fn delay_at(&self, in_slew: f64, load: f64) -> f64 {
+        self.read(&self.delay, in_slew, load)
+    }
+
+    /// The output slew in ps at `in_slew` and `load`, at least 0.
+    #[must_use]
+    pub fn slew_at(&self, in_slew: f64, load: f64) -> f64 {
+        self.read(&self.slew, in_slew, load).max(0.0)
+    }
+}
+
+/// The tabled model: per cell a [`StageTable`], read by the builders at one input slew.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tabled {
+    /// The wire.
+    pub wire: WireRc,
+    /// The cells, weakest first; their straight lines are not read.
+    pub cells: Vec<CellModel>,
+    /// The table of each cell.
+    pub tables: Vec<StageTable>,
+    /// `ln((1 - p_lo) / (1 - p_hi))` of the slew thresholds.
+    pub slew_k: f64,
+    /// The input slew the builders assume at every buffer, in ps.
+    pub in_slew_ps: f64,
+    /// The parameters of the Steiner trees of the stages, those of the timer; `None` takes the
+    /// planned wire.
+    pub steiner: Option<SteinerKnobs>,
+}
+
+impl DelayModel for Tabled {
+    fn wire(&self) -> WireRc {
+        self.wire
+    }
+
+    fn cells(&self) -> &[CellModel] {
+        &self.cells
+    }
+
+    fn delay(&self, i: usize, load_ff: f64) -> f64 {
+        self.tables[i].delay_at(self.in_slew_ps, load_ff)
+    }
+
+    fn slew(&self, i: usize, load_ff: f64) -> f64 {
+        self.tables[i].slew_at(self.in_slew_ps, load_ff)
+    }
+
+    fn wire_slew(&self, elmore_ps: f64) -> f64 {
+        self.slew_k * elmore_ps
+    }
+
+    fn delay_at(&self, i: usize, load_ff: f64, in_slew_ps: f64) -> f64 {
+        self.tables[i].delay_at(in_slew_ps, load_ff)
+    }
+
+    fn slew_at(&self, i: usize, load_ff: f64, in_slew_ps: f64) -> f64 {
+        self.tables[i].slew_at(in_slew_ps, load_ff)
+    }
+
+    fn root_slew(&self) -> f64 {
+        self.in_slew_ps
+    }
+
+    fn stage_wire(&self, driver: Point, leaves: &[Point]) -> Option<i64> {
+        let k = self.steiner.as_ref()?;
+        if let [one] = leaves {
+            return Some(crate::geom::manhattan(driver, *one));
+        }
+        let lut = Lut::load().ok()?;
+        let mut pins = Vec::with_capacity(leaves.len() + 1);
+        pins.push((driver, 0u32));
+        for (n, &p) in (1u32..).zip(leaves) {
+            pins.push((p, n));
+        }
+        Some(sc_steiner::steiner(&pins, k, lut).length())
     }
 }
 
@@ -163,4 +318,47 @@ pub fn pick_cell(
         }
     }
     (n.saturating_sub(1), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> StageTable {
+        // delay = 100 + 2 C + 0.5 s, slew = 20 + 3 C + 0.1 s: planar, so every read is exact.
+        let slews = vec![50.0, 150.0, 300.0];
+        let loads = vec![2.0, 10.0, 40.0, 100.0];
+        let mut delay = Vec::new();
+        let mut slew = Vec::new();
+        for &s in &slews {
+            for &c in &loads {
+                delay.push(100.0 + 2.0 * c + 0.5 * s);
+                slew.push(20.0 + 3.0 * c + 0.1 * s);
+            }
+        }
+        StageTable {
+            slews,
+            loads,
+            delay,
+            slew,
+        }
+    }
+
+    /// Inside, between the points and beyond both ends the read follows the plane.
+    #[test]
+    fn a_table_reads_linear_inside_and_beyond_its_ends() {
+        let t = table();
+        for (s, c) in [
+            (100.0, 25.0),
+            (50.0, 2.0),
+            (10.0, 0.0),
+            (400.0, 150.0),
+            (300.0, 1.0),
+        ] {
+            let want = 100.0 + 2.0 * c + 0.5 * s;
+            assert!((t.delay_at(s, c) - want).abs() < 1e-9, "{s} {c}");
+            let want = 20.0 + 3.0 * c + 0.1 * s;
+            assert!((t.slew_at(s, c) - want).abs() < 1e-9, "{s} {c}");
+        }
+    }
 }

@@ -91,6 +91,14 @@ fn try_cluster(sinks: &[Sink], part: &[u32], cx: &Cx<'_>) -> Result<Option<Clust
     let leaves: Vec<u32> = (0..u32::try_from(part.len()).unwrap_or(NONE)).collect();
     let mut over = 0;
     let root = greedy(&mut nodes, leaves, cx, false, &mut over)?;
+    // A model that knows the built wire gives the load of the cluster's stage: its pins and the
+    // Steiner tree of them from the point of the buffer.
+    let pts: Vec<Point> = part.iter().map(|&s| sinks[s as usize].at).collect();
+    let at = nodes[root as usize].arc.nearest(part_centroid(sinks, part));
+    if let Some(len) = cx.model.stage_wire(at, &pts) {
+        let pins: f64 = part.iter().map(|&s| sinks[s as usize].cap_ff).sum();
+        nodes[root as usize].below.cap = pins + cx.model.wire().cap(len);
+    }
     let top = nodes[root as usize];
     if !single && !cx.strong_fits(top.below.cap, top.w) {
         return Ok(None);
