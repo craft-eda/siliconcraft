@@ -1267,8 +1267,8 @@ fn every_bit_of_an_array_read_groups_the_rows_the_same_way() {
 #[test]
 fn a_read_below_the_row_limit_or_with_the_marks_off_opens_no_region() {
     let ir = memory_read(16);
-    assert!(lowered_array(&ir, Some(17), true).regions.is_empty());
-    assert!(lowered_array(&ir, None, true).regions.is_empty());
+    assert_eq!(lowered_array(&ir, Some(17), true).regions.len(), 0);
+    assert_eq!(lowered_array(&ir, None, true).regions.len(), 0);
     // The marks of the adders off: the array read still has its region.
     assert_eq!(lowered_array(&ir, Some(16), false).regions.len(), 1);
 }
