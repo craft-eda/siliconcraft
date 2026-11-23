@@ -477,7 +477,8 @@ fn logic_opt_run(
     live: &Live,
 ) -> Result<OptReport, Vec<Diagnostic>> {
     let mut report = logic_opt_rounds(ir, env, lib, opts, windows, progress, cache, live)?;
-    if opts.recipes > 0 {
+    // With region cuts off the array jobs run, so no gate is held (`SYN0922` says so).
+    if opts.recipes > 0 && opts.region_cuts {
         let (regions, gates) = array_regions_held(ir);
         if regions > 0 {
             report.diags.push(Diagnostic::new(
