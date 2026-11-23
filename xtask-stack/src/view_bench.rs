@@ -569,6 +569,8 @@ fn tile_route(root: &Path, given: Option<&Path>) -> Result<PathBuf> {
     if let Some(p) = given {
         return Ok(p.to_owned());
     }
+    let target = crate::ref_designs::target_dir(root);
+    crate::ref_designs::claim_target(root, &target)?;
     xtask::cmd::run(
         "cargo",
         &[
@@ -582,8 +584,6 @@ fn tile_route(root: &Path, given: Option<&Path>) -> Result<PathBuf> {
             "tile-route",
         ],
     )?;
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d));
     let bin = target.join("debug/tile-route");
     if !bin.is_file() {
         bail!("{} was not built", bin.display());
