@@ -524,6 +524,29 @@ pub fn plan_net(case: &Case<'_>, strip: &Strip<'_>) -> Result<NetPlan, Diagnosti
     plan_net_with(case, strip, RECOVER_SKIP_WORK)
 }
 
+impl NetPlan {
+    /// The plan that keeps the old tree of `case`, evaluated as `old`: nothing planned yet.
+    fn keep(case: &Case<'_>, old: TreeEval) -> NetPlan {
+        NetPlan {
+            root_net: case.root_net,
+            root_pin: case.root_pin,
+            pick: Pick::Old,
+            strip: RemovePlan::default(),
+            build: BufferPlan::default(),
+            old,
+            best: None,
+            rec: None,
+            slack_best: case.slack_old,
+            relax: 0.0,
+            dp_floor: None,
+            work: 0,
+            candidates: 0,
+            old_buffers: case.tree_insts.len(),
+            capped: false,
+        }
+    }
+}
+
 /// [`plan_net`] with the work of the timing pass above which the recovery does not run
 /// (`RECOVER_SKIP_WORK`) given, for tests.
 ///
@@ -535,23 +558,7 @@ pub fn plan_net_with(
     skip_work: u64,
 ) -> Result<NetPlan, Diagnostic> {
     let old = evaluate(case.model, &case.old)?;
-    let mut plan = NetPlan {
-        root_net: case.root_net,
-        root_pin: case.root_pin,
-        pick: Pick::Old,
-        strip: RemovePlan::default(),
-        build: BufferPlan::default(),
-        old,
-        best: None,
-        rec: None,
-        slack_best: case.slack_old,
-        relax: 0.0,
-        dp_floor: None,
-        work: 0,
-        candidates: 0,
-        old_buffers: case.tree_insts.len(),
-        capped: false,
-    };
+    let mut plan = NetPlan::keep(case, old);
     // A net above `dp_sinks` leaves: the critical sinks and clusters of the others are the
     // terminals of the dynamic programs.
     let iso = if case.isolate { isolate(case)? } else { None };
