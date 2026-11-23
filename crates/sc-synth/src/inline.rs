@@ -167,11 +167,13 @@ pub struct Copied {
 /// retired. A parent with nothing to copy is left as it is.
 ///
 /// The parents go in waves of the number of threads, in ID order. For each wave the plans are
-/// made in parallel (each on its own module tree; the first error by ID wins), `regions` is
-/// called for each plan of the wave in ID order (it creates the region tags of the copy and
-/// returns the first id and the count), the bodies are built in parallel (each parallel inside)
-/// and written back in ID order, and the plans and bodies are dropped. The result does not
-/// depend on the thread count. The write-back is serial and costs the rows of the body.
+/// made in parallel (each on its own module tree), `regions` is called for each plan of the wave
+/// in ID order up to the first plan that failed (it creates the region tags of the copy and
+/// returns the first id and the count), those bodies are built in parallel (each parallel
+/// inside) and written back in ID order, and the plans and bodies are dropped. The error is the
+/// first in parent order, whichever step of its parent failed (plan, regions, build or
+/// write-back), so the result and the error do not depend on the thread count. The write-back
+/// is serial and costs the rows of the body.
 ///
 /// Memory: at most threads times the largest parent content (the layouts of its tree and its
 /// built body) at one time, plus the clone of `ir` that is written to; a module below two parents
@@ -195,11 +197,18 @@ pub fn copy_shared(
         let made = KernelPar.map(chunk.len(), |k| {
             FlatPlan::new_with(ir, chunk[k], &KernelPar, libs, stop).map_err(diag)
         });
+        // The plans before the first that fails, in parent order; that error comes after
+        // every error of the parents before it, so it waits until they are built.
         let mut plans = Vec::new();
+        let mut failed = None;
         for p in made {
-            let plan = p?;
-            if plan.occurrences() > 1 {
-                plans.push(plan);
+            match p {
+                Ok(plan) if plan.occurrences() > 1 => plans.push(plan),
+                Ok(_) => {}
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
             }
         }
         let mut tags = Vec::with_capacity(plans.len());
@@ -215,6 +224,9 @@ pub fn copy_shared(
                 first,
                 made,
             });
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
     }
     if !done.is_empty() {
@@ -318,6 +330,67 @@ mod tests {
             notes[0].message,
             "the library cell #7 of a fixed cell has outputs that read every input in the loop checks: the library set has no data for the cell (fixed cells of it in the modules of the tree: 1)"
         );
+    }
+
+    /// A module with the flop `name` on its input `d` (clock `clk`), its output `o`.
+    fn flop(ir: &mut BitIr, m: BModuleId, name: &str) {
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let d = ir.add_input(m, "d", 0).unwrap();
+        let spec = sc_bit::DffSpec {
+            clk,
+            d,
+            en: None,
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (_, q) = ir.dff(m, spec, name, None).unwrap();
+        ir.add_output(m, "o", 0, q).unwrap();
+    }
+
+    /// An instance `name` of `callee` in `m` on the inputs of `m`, its output an output `o_<name>`.
+    fn place(ir: &mut BitIr, m: BModuleId, callee: BModuleId, name: &str) {
+        let ins: Vec<_> = ir
+            .ports_of(m)
+            .into_iter()
+            .filter(|&p| ir.port_info(p).dir == sc_bit::BitPortDir::In)
+            .map(|p| sc_bit::Lit::from_raw(ir.port_info(p).driver))
+            .collect();
+        let (_, outs) = ir.inst(m, callee, name, &ins[..2]).unwrap();
+        ir.add_output(m, &format!("o_{name}"), 0, outs[0]).unwrap();
+    }
+
+    #[test]
+    fn the_first_error_of_the_shared_copy_is_the_same_at_any_thread_count() {
+        // `p1` (the lower ID) plans but fails to build: its flop `u/q` and the flop `q` of its
+        // instance `u` have one flat name. `p2` fails to plan: a flop below it has a `/` in its
+        // name. Both are boundaries below `top`; the error is the one of `p1` at any thread
+        // count, though `p2` is planned in the same wave as `p1` with more than one thread.
+        let mut ir = BitIr::new();
+        let c1 = ir.add_module("c1");
+        flop(&mut ir, c1, "q");
+        let c2 = ir.add_module("c2");
+        flop(&mut ir, c2, "x/y");
+        let p1 = ir.add_module("p1");
+        flop(&mut ir, p1, "u/q");
+        place(&mut ir, p1, c1, "u");
+        let p2 = ir.add_module("p2");
+        flop(&mut ir, p2, "r");
+        place(&mut ir, p2, c2, "v");
+        let top = ir.add_module("top");
+        flop(&mut ir, top, "t");
+        place(&mut ir, top, p1, "a");
+        place(&mut ir, top, p2, "b");
+        let run = |threads: usize| {
+            sc_kernel::run_at(threads, || {
+                let e = copy_shared(&ir, top, &[p1, p2], None, |_| Ok((None, 0))).unwrap_err();
+                (e.code().as_str().to_owned(), e.message)
+            })
+            .unwrap()
+        };
+        let one = run(1);
+        assert_eq!(one.0, "SYN1007", "{one:?}");
+        assert!(one.1.contains("u/q"), "{one:?}");
+        assert_eq!(run(8), one);
     }
 
     #[test]
