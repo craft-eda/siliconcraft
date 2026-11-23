@@ -2084,7 +2084,9 @@ fn body(
                     format!(
                         "endpoint {t} was given up: no stage of its worst path has a move \
                              left; slack {:.1} ps",
-                        slack_of(&below, t)
+                        bk.iter()
+                            .position(|x| *x == t)
+                            .map_or(f64::INFINITY, |i| below[i].1)
                     ),
                 ));
             }
