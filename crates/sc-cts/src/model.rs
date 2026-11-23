@@ -288,6 +288,9 @@ pub struct BuildLimits {
     /// Whether a cell choice that aims at a delay takes only cells that are faster at the load
     /// than every smaller cell (`cts.useful_cells`).
     pub useful_cells: bool,
+    /// Whether a gate input joins the first level whose latest delay reaches its offset and
+    /// gets delay stages there before the level is clustered (`cts.gate_stages`).
+    pub gate_stages: bool,
 }
 
 /// Whether cell `i` drives a stage of load `load_ff` whose wire has the largest Elmore delay

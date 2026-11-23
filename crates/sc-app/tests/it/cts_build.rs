@@ -1315,3 +1315,70 @@ fn a_gate_whose_output_breaks_the_slew_limit_takes_a_stronger_cell() {
         assert!(slew <= 80.0, "{g}: {slew} ps");
     }
 }
+
+/// A design with one clock gate per entry of `sizes` on `clk`, gate `k` driving `sizes[k]`
+/// registers, and `free` registers on the clock port: trees below the gates of very different
+/// latencies. The registers share one data input and their outputs are open, so the design has
+/// few ports.
+fn many_gated(sizes: &[usize], free: usize) -> String {
+    use std::fmt::Write as _;
+    let mut v = String::from("module top (clk, en, d);\n  input clk, en, d;\n");
+    let mut i = 0;
+    for (k, &size) in sizes.iter().enumerate() {
+        let _ = writeln!(
+            v,
+            "  wire g{k};\n  sky130_fd_sc_hd__dlclkp_1 cg{k} (.CLK(clk), .GATE(en), .GCLK(g{k}));"
+        );
+        for _ in 0..size {
+            let _ = writeln!(
+                v,
+                "  sky130_fd_sc_hd__dfxtp_1 f{i} (.D(d), .CLK(g{k}), .Q());"
+            );
+            i += 1;
+        }
+    }
+    for _ in 0..free {
+        let _ = writeln!(
+            v,
+            "  sky130_fd_sc_hd__dfxtp_1 f{i} (.D(d), .CLK(clk), .Q());"
+        );
+        i += 1;
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// `cts.build` of [`many_gated`] with `knobs`: the model skew and the buffers of its output.
+fn gated_build(knobs: &str) -> (f64, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let sizes: Vec<usize> = (0..36).map(|k| 1 << (k % 6)).collect();
+    let (_, r, sink) = run_report(&flow_util(
+        dir.path(),
+        &many_gated(&sizes, 64),
+        "set_units -time ns -capacitance pF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_transition 0.1 [all_inputs]\nset_input_delay 0.2 -clock clk [get_ports {d en}]\n",
+        knobs,
+        &check_build_report(),
+        0.25,
+    ));
+    assert!(r.ok, "{:?}", codes(&sink));
+    let out = output(&r, "cts");
+    (
+        out["model_skew_ps"].as_f64().unwrap(),
+        out["buffers"].as_u64().unwrap(),
+    )
+}
+
+/// `cts.gate_stages` reaches the builder: it adds buffers, the model skew of the tree above with the latencies of the gates' trees
+/// drops by more than half, and the built trees pass the self-check of the netlist traced
+/// again.
+#[test]
+fn gate_stages_give_the_gate_inputs_delay_stages() {
+    let (skew_off, buf_off) = gated_build(CELLS);
+    let (skew_on, buf_on) = gated_build(&format!("{CELLS}\"cts.gate_stages\" = true\n"));
+    assert!(buf_on > buf_off, "buffers {buf_off} and {buf_on}");
+    // 267 ps without the stages, 74 ps with them.
+    assert!(
+        skew_on < 0.5 * skew_off,
+        "model skew {skew_off} and {skew_on}"
+    );
+}
