@@ -423,6 +423,10 @@ pub fn netlist_stats(db: &Db) -> Option<NetlistStats> {
 /// The cost is a few milliseconds per step on a design of 17,000 cells, small against the step
 /// (edit-sized), so no 1-thread against N-thread measurement was made.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one merge of the per-module counts into the totals"
+)]
 pub fn design_stats(d: &Design) -> Option<NetlistStats> {
     // Without a library there are no cells to classify: no statistics, not zeros.
     let libs = d.libs.as_deref()?;
