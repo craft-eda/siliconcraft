@@ -9,6 +9,7 @@ mod check_regcorr;
 mod check_units;
 mod clock_gate;
 mod clock_gate_check;
+mod clock_gate_rows;
 mod clock_gate_share;
 mod common;
 mod controls;

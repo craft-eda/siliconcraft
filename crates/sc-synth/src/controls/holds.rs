@@ -47,14 +47,14 @@ use crate::codes::{SYN0117, SYN0118, SYN0119};
 
 /// `w` bits of value `v` from bit `lo` on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Slot {
-    v: ValueId,
-    lo: u32,
-    w: u32,
+pub(super) struct Slot {
+    pub(super) v: ValueId,
+    pub(super) lo: u32,
+    pub(super) w: u32,
 }
 
 /// What [`resolve`] finds.
-enum Res {
+pub(super) enum Res {
     /// The op that makes the bits, through `slice` and `concat`.
     At(Slot),
     /// A `concat` whose parts split the bits: the slot of the `concat` and the first cut,
@@ -63,7 +63,7 @@ enum Res {
 }
 
 /// Follows `s` through `slice` and `concat` to the op that makes its bits.
-fn resolve(ir: &WordIr, mut s: Slot) -> Res {
+pub(super) fn resolve(ir: &WordIr, mut s: Slot) -> Res {
     loop {
         let op = ir.value_op(s.v);
         match ir.op_kind(op) {
