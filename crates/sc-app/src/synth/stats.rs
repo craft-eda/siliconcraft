@@ -1380,7 +1380,9 @@ endmodule
 
     /// Eight flops as 4 rows by 2 bits and one a22oi-like first level per pair of rows and bit.
     fn memory(pairs: [[(u32, u32); 2]; 2]) -> String {
-        let mut v = String::from("module top (clk, d, y0, y1);\n  input clk;\n  input d;\n  output y0;\n  output y1;\n");
+        let mut v = String::from(
+            "module top (clk, d, y0, y1);\n  input clk;\n  input d;\n  output y0;\n  output y1;\n",
+        );
         for r in 0..4 {
             for b in 0..2 {
                 let _ = writeln!(v, "  wire q{r}_{b};");
