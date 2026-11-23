@@ -2079,6 +2079,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "map.netlist.array_memories"
+stage = "synth"
+label = "map netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.array_groupings_max"
+stage = "synth"
+label = "map netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "map netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "map.netlist.high_fanout_nets"
 stage = "synth"
 label = "map netlist: nets with fanout above 32"
@@ -2352,6 +2376,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "map_delay.netlist.array_memories"
+stage = "synth"
+label = "map_delay netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.array_groupings_max"
+stage = "synth"
+label = "map_delay netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "map_delay netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "map_delay.netlist.high_fanout_nets"
 stage = "synth"
 label = "map_delay netlist: nets with fanout above 32"
@@ -2609,6 +2657,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "uniquify.netlist.array_memories"
+stage = "synth"
+label = "uniquify netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.array_groupings_max"
+stage = "synth"
+label = "uniquify netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "uniquify netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "uniquify.netlist.high_fanout_nets"
 stage = "synth"
 label = "uniquify netlist: nets with fanout above 32"
@@ -2810,6 +2882,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "ties.netlist.array_memories"
+stage = "synth"
+label = "ties netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.array_groupings_max"
+stage = "synth"
+label = "ties netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "ties netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "ties.netlist.high_fanout_nets"
 stage = "synth"
 label = "ties netlist: nets with fanout above 32"
@@ -3008,6 +3104,30 @@ stage = "synth"
 label = "buffer netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.array_memories"
+stage = "synth"
+label = "buffer netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.array_groupings_max"
+stage = "synth"
+label = "buffer netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "buffer netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -3349,6 +3469,30 @@ stage = "synth"
 label = "verilog netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.array_memories"
+stage = "synth"
+label = "verilog netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.array_groupings_max"
+stage = "synth"
+label = "verilog netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "verilog netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -4427,6 +4571,30 @@ stage = "placement"
 label = "repair netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "repair.netlist.array_memories"
+stage = "placement"
+label = "repair netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.array_groupings_max"
+stage = "placement"
+label = "repair netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.array_shared_pairs_min"
+stage = "placement"
+label = "repair netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -5537,6 +5705,30 @@ stage = "placement"
 label = "repair_legal netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.array_memories"
+stage = "placement"
+label = "repair_legal netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.array_groupings_max"
+stage = "placement"
+label = "repair_legal netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.array_shared_pairs_min"
+stage = "placement"
+label = "repair_legal netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -7934,6 +8126,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "repair_last.netlist.array_memories"
+stage = "cts"
+label = "repair_last netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.array_groupings_max"
+stage = "cts"
+label = "repair_last netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.array_shared_pairs_min"
+stage = "cts"
+label = "repair_last netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "repair_last.netlist.high_fanout_nets"
 stage = "cts"
 label = "repair_last netlist: nets with fanout above 32"
@@ -8499,6 +8715,30 @@ stage = "cts"
 label = "repair_again netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.array_memories"
+stage = "cts"
+label = "repair_again netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.array_groupings_max"
+stage = "cts"
+label = "repair_again netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.array_shared_pairs_min"
+stage = "cts"
+label = "repair_again netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -9070,6 +9310,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "repair_third.netlist.array_memories"
+stage = "cts"
+label = "repair_third netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.array_groupings_max"
+stage = "cts"
+label = "repair_third netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.array_shared_pairs_min"
+stage = "cts"
+label = "repair_third netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "repair_third.netlist.high_fanout_nets"
 stage = "cts"
 label = "repair_third netlist: nets with fanout above 32"
@@ -9635,6 +9899,30 @@ stage = "cts"
 label = "repair_fourth netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.array_memories"
+stage = "cts"
+label = "repair_fourth netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.array_groupings_max"
+stage = "cts"
+label = "repair_fourth netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.array_shared_pairs_min"
+stage = "cts"
+label = "repair_fourth netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -10321,7 +10609,6 @@ unit = ""
 digits = 0
 better = "none"
 
-
 [[metric]]
 key = "antenna.nets_without_gates"
 stage = "routing"
@@ -10329,7 +10616,6 @@ label = "antenna: nets without gates"
 unit = ""
 digits = 0
 better = "none"
-
 
 [[metric]]
 key = "antenna.violations"
@@ -12676,6 +12962,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "trees_logical.netlist.array_memories"
+stage = "synth"
+label = "buffer netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.array_groupings_max"
+stage = "synth"
+label = "buffer netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.array_shared_pairs_min"
+stage = "synth"
+label = "buffer netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "trees_logical.netlist.high_fanout_nets"
 stage = "synth"
 label = "buffer netlist: nets with fanout above 32"
@@ -13168,6 +13478,30 @@ stage = "placement"
 label = "trees_verilog netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.array_memories"
+stage = "placement"
+label = "trees_verilog netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.array_groupings_max"
+stage = "placement"
+label = "trees_verilog netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.array_shared_pairs_min"
+stage = "placement"
+label = "trees_verilog netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -13670,6 +14004,30 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "drc_coarse.netlist.array_memories"
+stage = "placement"
+label = "drc_coarse netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.array_groupings_max"
+stage = "placement"
+label = "drc_coarse netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.array_shared_pairs_min"
+stage = "placement"
+label = "drc_coarse netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "drc_coarse.netlist.high_fanout_nets"
 stage = "placement"
 label = "drc_coarse netlist: nets with fanout above 32"
@@ -14084,6 +14442,30 @@ stage = "placement"
 label = "trees netlist: flop array area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "trees.netlist.array_memories"
+stage = "placement"
+label = "trees netlist: memories in the read tree census"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.array_groupings_max"
+stage = "placement"
+label = "trees netlist: most row groupings of a memory"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.array_shared_pairs_min"
+stage = "placement"
+label = "trees netlist: fewest row sets shared by all bits"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]

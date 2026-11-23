@@ -132,6 +132,17 @@ pub struct NetlistShape {
     /// The area of the flops of `flop_array_cells` divided by the area of all cells, 0 for a
     /// design without area.
     pub flop_array_area_share: f64,
+    /// The memories of the census of read trees: groups of flops of one module whose names
+    /// end in a row index and a bit index (`mem_reg[3][5]`), at least [`CENSUS_MIN_FLOPS`]
+    /// flops. A module that is instantiated `n` times counts `n` times.
+    pub array_memories: u64,
+    /// The most distinct row groupings of any memory. The grouping of a bit is the set of the
+    /// row sets that the first-level cells of its read tree combine (cells that read the flops
+    /// of two rows or more of that bit directly). One grouping for every bit is 1.
+    pub array_groupings_max: u64,
+    /// The fewest row sets that every bit of a memory has in its grouping (the least over the
+    /// memories; 0 with no memory). The row pairs the bits share.
+    pub array_shared_pairs_min: u64,
     /// The nets with more than [`HIGH_FANOUT`] loads, counted as `largest_fanout` counts loads.
     pub high_fanout_nets: u64,
     /// `high_fanout_nets` over `nets`, 0 for a design without nets.
@@ -144,6 +155,104 @@ pub const FLOP_ARRAY_MIN: u64 = 64;
 
 /// A net with more loads than this is a high-fanout net.
 pub const HIGH_FANOUT: u32 = 32;
+
+/// The least number of flops of a name group to be a memory of the census of read trees.
+pub const CENSUS_MIN_FLOPS: usize = 4;
+
+/// The row and bit index of a flop name: the last two numbers in brackets (`mem_reg[3][5]`)
+/// or, without brackets, the last two `_<n>_` groups of a flattened name (`mem_3__5_`).
+#[must_use]
+pub fn row_bit(name: &str) -> Option<(u32, u32)> {
+    let mut nums: Vec<u32> = Vec::new();
+    let mut rest = name;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else { break };
+        if let Ok(n) = after[..close].parse::<u32>() {
+            nums.push(n);
+        }
+        rest = &after[close + 1..];
+    }
+    if nums.len() < 2 {
+        nums.clear();
+        let t = name.trim_end_matches('_');
+        for part in t.rsplit('_').filter(|p| !p.is_empty()).take(2) {
+            nums.push(part.parse::<u32>().ok()?);
+        }
+        nums.reverse();
+    }
+    match nums.as_slice() {
+        [.., r, b] => Some((*r, *b)),
+        _ => None,
+    }
+}
+
+/// One memory of the census: the distinct groupings and the row sets every bit shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryCensus {
+    /// The distinct groupings over the bits.
+    pub groupings: u64,
+    /// The row sets that are in the grouping of every bit.
+    pub shared: u64,
+}
+
+/// The census of the read trees. `flops` are `(group, row, bit, output net)`; `cells` are the
+/// input nets of each combinational cell. A first-level cell reads the output nets of the flops
+/// of two rows or more of one bit of one group; the grouping of a bit is the sorted list of
+/// those row sets. Memories come in group order.
+#[must_use]
+pub fn read_tree_census(
+    flops: &[(u32, u32, u32, usize)],
+    cells: &[&[u32]],
+) -> Vec<(u32, MemoryCensus)> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let mut by_net: HashMap<usize, (u32, u32, u32)> = HashMap::new();
+    let mut bits: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for &(g, r, b, q) in flops {
+        by_net.insert(q, (g, r, b));
+        bits.entry(g).or_default().insert(b);
+    }
+    // (group, bit) to the row sets of its first-level cells.
+    let mut sets: BTreeMap<(u32, u32), BTreeSet<Vec<u32>>> = BTreeMap::new();
+    for ins in cells {
+        let mut hit: Vec<(u32, u32, u32)> = ins
+            .iter()
+            .filter_map(|&n| by_net.get(&(n as usize)).copied())
+            .collect();
+        hit.sort_unstable();
+        hit.dedup();
+        let Some(&(g, _, b)) = hit.first() else {
+            continue;
+        };
+        if hit.iter().any(|h| h.0 != g || h.2 != b) {
+            continue;
+        }
+        let rows: Vec<u32> = hit.iter().map(|h| h.1).collect();
+        if rows.len() >= 2 {
+            sets.entry((g, b)).or_default().insert(rows);
+        }
+    }
+    let mut out = Vec::new();
+    for (g, bs) in &bits {
+        let per: Vec<BTreeSet<Vec<u32>>> = bs
+            .iter()
+            .map(|b| sets.get(&(*g, *b)).cloned().unwrap_or_default())
+            .collect();
+        let distinct: BTreeSet<&BTreeSet<Vec<u32>>> = per.iter().collect();
+        let mut shared = per.first().cloned().unwrap_or_default();
+        for p in &per {
+            shared.retain(|x| p.contains(x));
+        }
+        out.push((
+            *g,
+            MemoryCensus {
+                groupings: distinct.len() as u64,
+                shared: shared.len() as u64,
+            },
+        ));
+    }
+    out
+}
 
 /// The name of a flop without its indices and its `_reg` suffix: the group an array of flops
 /// shares. The bracketed indices (`a[3][4]`), the trailing indices of a flattened name (`a_3_`,
@@ -288,6 +397,8 @@ struct ModuleStats {
     buffers: u64,
     area: f64,
     flop_area: f64,
+    /// The memories of the census of read trees, one per name group.
+    census: Vec<MemoryCensus>,
     /// The flops of arrays and their area.
     array_cells: u64,
     array_area: f64,
@@ -327,6 +438,7 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
     let mut out = NetlistStats::default();
     let mut flop_area = 0.0_f64;
     let mut array_area = 0.0_f64;
+    let mut census_min: Option<u64> = None;
     let mut mix = CellMix::default();
     for (m, s) in per.iter().enumerate() {
         let n = mult[m];
@@ -373,6 +485,12 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
         out.area_um2 += s.area * times;
         flop_area += s.flop_area * times;
         array_area += s.array_area * times;
+        for c in &s.census {
+            let sh = &mut out.shape;
+            sh.array_memories = sh.array_memories.saturating_add(n);
+            sh.array_groupings_max = sh.array_groupings_max.max(c.groupings);
+            census_min = Some(census_min.map_or(c.shared, |m: u64| m.min(c.shared)));
+        }
         out.shape.flop_array_cells = out
             .shape
             .flop_array_cells
@@ -382,6 +500,7 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
             .high_fanout_nets
             .saturating_add(s.high_nets.saturating_mul(n));
     }
+    out.shape.array_shared_pairs_min = census_min.unwrap_or(0);
     mix.flops = out.flops;
     mix.other = out
         .cells
@@ -552,6 +671,8 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
     let mut driven: Vec<(u32, u32, i32, usize)> = Vec::new();
     // The group key and the area of each flop, for the arrays.
     let mut flop_names: Vec<(String, f64)> = Vec::new();
+    // The flops with a row and bit index, for the census of read trees: key, row, bit, Q net.
+    let mut census_flops: Vec<(String, u32, u32, usize)> = Vec::new();
     for &i in by.insts.row(module) {
         let pins = d.pins_of(sc_core::id::InstId::new(i));
         match *d.insts.master.get(i) {
@@ -623,6 +744,7 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                     Kind::Logic | Kind::Other => {}
                 }
                 let comb = matches!(cell.kind, Kind::Inverter | Kind::Buffer | Kind::Logic);
+                let mut q_slot = None;
                 for pin in pins {
                     let name = d.name(*d.pins.port.get(pin.raw()));
                     let role = cell
@@ -646,6 +768,9 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                             }
                         }
                         Role::Out => {
+                            if cell.kind == Kind::Flop && q_slot.is_none() {
+                                q_slot = Some(slot);
+                            }
                             all.outs.push(net_ix);
                             if comb {
                                 out_nets.push(net_ix);
@@ -653,6 +778,12 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                         }
                         // A pin that is not an output reads its net (analog, inout, power).
                         Role::None => all.ins.push(net_ix),
+                    }
+                }
+                if let (Kind::Flop, Some(q)) = (cell.kind, q_slot) {
+                    let name = d.name(*d.insts.name.get(i));
+                    if let Some((r, b)) = row_bit(name) {
+                        census_flops.push((array_key(name), r, b, q));
                     }
                 }
                 // A cell with no output pin or with no logic to follow is kept.
@@ -676,6 +807,26 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
             st.array_cells += group.len() as u64;
             st.array_area += group.iter().map(|g| g.1).sum::<f64>();
         }
+    }
+    {
+        census_flops.sort();
+        let mut groups: Vec<(u32, u32, u32, usize)> = Vec::new();
+        let mut kept = 0;
+        for grp in census_flops.chunk_by(|a, b| a.0 == b.0) {
+            if grp.len() >= CENSUS_MIN_FLOPS {
+                let g = u32::try_from(kept).unwrap_or(u32::MAX);
+                kept += 1;
+                groups.extend(grp.iter().map(|f| (g, f.1, f.2, f.3)));
+            }
+        }
+        let cells: Vec<&[u32]> = in_start
+            .windows(2)
+            .map(|w| &in_nets[w[0] as usize..w[1] as usize])
+            .collect();
+        st.census = read_tree_census(&groups, &cells)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
     }
     let weight: Vec<u32> = comb_kinds
         .iter()
@@ -1227,6 +1378,60 @@ endmodule
         assert_eq!(one, eight);
     }
 
+    /// Eight flops as 4 rows by 2 bits and one a22oi-like first level per pair of rows and bit.
+    fn memory(pairs: [[(u32, u32); 2]; 2]) -> String {
+        let mut v = String::from("module top (clk, d, y0, y1);\n  input clk;\n  input d;\n  output y0;\n  output y1;\n");
+        for r in 0..4 {
+            for b in 0..2 {
+                let _ = writeln!(v, "  wire q{r}_{b};");
+                let _ = writeln!(
+                    v,
+                    "  sky130_fd_sc_hd__dfxtp_1 \\mem_reg[{r}][{b}]  (.CLK(clk), .D(d), .Q(q{r}_{b}));"
+                );
+            }
+        }
+        for (b, ps) in pairs.iter().enumerate() {
+            for (k, (x, y)) in ps.iter().enumerate() {
+                let _ = writeln!(v, "  wire h{b}_{k};");
+                let _ = writeln!(
+                    v,
+                    "  sky130_fd_sc_hd__nand2_1 g{b}_{k} (.A(q{x}_{b}), .B(q{y}_{b}), .Y(h{b}_{k}));"
+                );
+            }
+            let _ = writeln!(
+                v,
+                "  sky130_fd_sc_hd__nand2_1 t{b} (.A(h{b}_0), .B(h{b}_1), .Y(y{b}));"
+            );
+        }
+        v.push_str("endmodule\n");
+        v
+    }
+
+    #[test]
+    fn the_census_counts_row_groupings_and_shared_pairs() {
+        let dir = tempfile::tempdir().unwrap();
+        // Bit 0 pairs (0,1) (2,3); bit 1 pairs (0,2) (1,3): two groupings, none shared.
+        let (_, ctx) = session(dir.path(), &memory([[(0, 1), (2, 3)], [(0, 2), (1, 3)]]));
+        let s = netlist_stats(&ctx.db).unwrap();
+        assert_eq!(s.shape.array_memories, 1);
+        assert_eq!(s.shape.array_groupings_max, 2);
+        assert_eq!(s.shape.array_shared_pairs_min, 0);
+        // The same pairs for both bits: one grouping, both pairs shared.
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), &memory([[(0, 1), (2, 3)], [(0, 1), (2, 3)]]));
+        let s = netlist_stats(&ctx.db).unwrap();
+        assert_eq!(s.shape.array_groupings_max, 1);
+        assert_eq!(s.shape.array_shared_pairs_min, 2);
+    }
+
+    #[test]
+    fn row_and_bit_come_from_the_last_two_indices() {
+        assert_eq!(row_bit("mem_reg[3][5]"), Some((3, 5)));
+        assert_eq!(row_bit("u[2]/mem_reg[3][5]"), Some((3, 5)));
+        assert_eq!(row_bit("mem_3__5_"), Some((3, 5)));
+        assert_eq!(row_bit("small_reg[4]"), None);
+    }
+
     /// Two instances of a module.
     const HIER: &str = "module stage (a, y);
   input a;
@@ -1328,6 +1533,9 @@ endmodule
                     flop_area_share: 0.0,
                     flop_array_cells: 0,
                     flop_array_area_share: 0.0,
+                    array_memories: 0,
+                    array_groupings_max: 0,
+                    array_shared_pairs_min: 0,
                     high_fanout_nets: 0,
                     high_fanout_net_share: 0.0,
                 },
