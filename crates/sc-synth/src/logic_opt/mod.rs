@@ -762,6 +762,11 @@ fn run_round(
             Cutter::Windows(set, seams)
         });
         for m in ir.modules() {
+            // A round of windows plans the modules that received a copy; the others were run
+            // whole by the pass before.
+            if windows.is_some_and(|(set, _)| set.copied_only) && ir.scope_tree(m).is_none() {
+                continue;
+            }
             let frozen = if opts.keep_mux {
                 keep::frozen_cones(ir, m, lib).map_err(|d| vec![d])?
             } else {

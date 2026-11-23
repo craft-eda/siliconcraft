@@ -28,6 +28,7 @@ fn settings(window_cost: f64, round: u32) -> WindowSettings {
         round,
         seed: 7,
         whole_first: false,
+        copied_only: false,
     }
 }
 
@@ -725,6 +726,7 @@ fn two_instances_with_equal_cones_and_two_rounds_do_not_depend_on_the_numbering(
 fn whole_first(window_cost: f64) -> WindowSettings {
     WindowSettings {
         whole_first: true,
+        copied_only: false,
         ..settings(window_cost, 0)
     }
 }
@@ -853,6 +855,7 @@ fn add_module_of(ir: &mut BitIr, name: &str, spec: &[GateSpec], k: usize) -> BMo
 fn windows_of_cost_60(whole: bool) -> WindowSettings {
     WindowSettings {
         whole_first: whole,
+        copied_only: false,
         ..settings(cost(60), 0)
     }
 }

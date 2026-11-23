@@ -24,6 +24,7 @@ use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 use crate::lit::Lit;
 use crate::wires::{Wire, WireMember, WireTable, member_row};
 
+mod graft;
 mod uses;
 #[cfg(test)]
 pub(crate) use uses::entries_read;

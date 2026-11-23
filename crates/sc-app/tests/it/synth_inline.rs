@@ -97,16 +97,40 @@ fn bit_of(c: &Ctx) -> BitIr {
 }
 
 #[test]
-fn shared_copies_nothing_and_says_so() {
+fn shared_with_no_boundary_copies_like_flat() {
     let mut c = ctx(Some(two_level(false)), &["top"], false, false);
-    let epoch = c.db.snapshot().epoch;
+    let out = inline(&mut c).unwrap();
+    assert_eq!(out["inlined"], true);
+    assert_eq!(out["occurrences"], 3);
+    assert_eq!(out["modules_before"], 2);
+    assert_eq!(out["modules_after"], 1);
+    let bit = bit_of(&c);
+    let m = bit.modules()[0];
+    assert_eq!(bit.module_name(m), "top");
+    assert!(bit.insts_of(m).is_empty());
+}
+
+#[test]
+fn shared_with_a_boundary_leaf_copies_nothing_and_says_so() {
+    let mut c = ctx(Some(two_level(false)), &["top"], false, false);
+    // `leaf` (Word IR id 0) is the boundary: the instances of it stay.
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(Tops::new(&[1]).with_applied(&[0])))
+        .unwrap();
+    let _ = t.commit("boundary");
+    let before = bit_of(&c);
     let out = inline(&mut c).unwrap();
     assert_eq!(out["inlined"], false);
     assert_eq!(out["occurrences"], 0);
     assert_eq!(out["modules_before"], 2);
     assert_eq!(out["modules_after"], 2);
-    assert_eq!(c.db.snapshot().epoch, epoch);
-    assert_eq!(bit_of(&c).modules().len(), 2);
+    // The Bit IR is as it was; only the record of the copy is new.
+    assert!(bit_of(&c).content_eq(&before));
+    let snap = c.db.snapshot();
+    assert_eq!(
+        snap.design.ext::<Tops>(&TOPS).unwrap().copied(),
+        Some(sc_synth::CopyMode::Shared)
+    );
 }
 
 #[test]
@@ -211,7 +235,10 @@ fn flow_check(top: &str, set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagn
 fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden() {
     let (keep_modules, keep, _) = flow_check(
         "hier_uniquify",
-        &[("hier.mode", KnobValue::Str("shared".into()))],
+        &[
+            ("hier.mode", KnobValue::Str("shared".into())),
+            ("hier.share_min_gates", KnobValue::Int(0)),
+        ],
     );
     let keep = keep.unwrap();
     assert!(keep_modules > 1, "{keep_modules}");
@@ -225,21 +252,28 @@ fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden(
 }
 
 #[test]
-fn the_check_against_the_hierarchy_does_not_accept_the_flat_netlist() {
-    // The flat netlist checked with `hier.mode = shared` lacks the modules of the hierarchy: the check
-    // really reads the knob, it does not pass on the flat copy by accident.
-    let (_, _, mut c) = flow_check("hier_uniquify", &flat_knobs());
+fn the_flat_check_does_not_accept_the_copy_of_a_shared_inline() {
+    // A netlist that kept its modules (`hier.mode = shared` with a boundary), checked with
+    // `hier.mode = flat`: the check really reads the knob, it does not pass by accident.
+    let (_, _, mut c) = flow_check(
+        "hier_uniquify",
+        &[
+            ("hier.mode", KnobValue::Str("shared".into())),
+            ("hier.share_min_gates", KnobValue::Int(0)),
+        ],
+    );
     c.env
         .knobs
-        .insert("hier.mode".into(), KnobValue::Str("shared".into()));
+        .insert("hier.mode".into(), KnobValue::Str("flat".into()));
     let reg = registry();
     let e = reg
         .command("synth.check")
         .unwrap()
         .run_json(&mut c, json!({}));
     let e = e.unwrap_err();
-    assert_eq!(e.code().as_str(), "CHK0101", "{}", e.message);
-    assert!(e.message.contains("module leaf"), "{}", e.message);
+    // The record of `synth.inline` says `shared`, so the flat check refuses before it counts
+    // the modules of the netlist.
+    assert_eq!(e.code().as_str(), "SYN1118", "{}", e.message);
 }
 
 /// The knobs of a run with a reset and a clock, so that `synth.hold_constants` (on by default)

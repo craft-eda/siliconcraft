@@ -135,7 +135,8 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
-    // These tests run the command on a hand-built module: per module, no inlined body.
+    // These tests run the command on hand-built modules with no copy of `synth.inline` (no
+    // scope tree), so the window planner is off unless a test asks for it.
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     if let Some(r) = rig {
@@ -447,14 +448,52 @@ fn logic_opt_running_jobs_are_named() {
         );
     }
 }
+/// `duplicated` logic in a top that holds a leaf (`u`) and a wrap of a leaf (`w`); with
+/// `copied`, the wrap is copied into the top and the leaves stay instances (what `synth.inline`
+/// does with `hier.mode = shared` and the leaf as a boundary).
+fn top_with_leaves(copied: bool) -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    ir.add_output(leaf, "y", 0, a).unwrap();
+    let wrap = ir.add_module("wrap");
+    let a = ir.add_input(wrap, "a", 0).unwrap();
+    let (_, o) = ir.inst(wrap, leaf, "l", &[a]).unwrap();
+    ir.add_output(wrap, "y", 0, o[0]).unwrap();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let b = ir.add_input(top, "b", 0).unwrap();
+    let c = ir.add_input(top, "c", 0).unwrap();
+    let x1 = ir.and(top, a, b, None).unwrap();
+    let x2 = ir.and(top, a, b, None).unwrap();
+    let y1 = ir.and(top, x1, c, None).unwrap();
+    let y2 = ir.and(top, x2, c, None).unwrap();
+    let (_, u) = ir.inst(top, leaf, "u", &[a]).unwrap();
+    let (_, w) = ir.inst(top, wrap, "w", &[b]).unwrap();
+    let z = ir.xor(top, u[0], w[0], None).unwrap();
+    ir.add_output(top, "o0", 0, y1).unwrap();
+    ir.add_output(top, "o1", 0, y2).unwrap();
+    ir.add_output(top, "o2", 0, z).unwrap();
+    if copied {
+        let plan = sc_bit::flat::FlatPlan::new_with(&ir, top, &sc_bit::flat::Serial, None, &[leaf])
+            .unwrap();
+        let part = plan.build(&sc_bit::flat::Serial, None).unwrap();
+        drop(plan);
+        ir.replace_body(top, &part).unwrap();
+        ir.retire_unreachable(top);
+    }
+    ir
+}
+
 #[test]
-fn the_window_planner_follows_the_hierarchy_mode() {
-    // `hier.mode` is `flat` by default: the planner runs although `logic_opt.windows` is off.
-    // With `shared` and the knob off it does not (no planner metrics).
+fn the_window_planner_follows_the_copy_of_synth_inline() {
+    // `logic_opt.windows` is off. A module that received a copy (it has a scope tree) is
+    // planned in windows, also when it still holds instances of boundaries; modules that did
+    // not are run whole and never planned (no planner metrics).
     let reg = registry();
-    let planner_metrics = |mode: &str| {
+    let planner_metrics = |mode: &str, bit: BitIr| {
         let r = rig("strash");
-        let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
+        let mut c = ctx(&reg, true, Some(bit), Some(&r));
         assert_eq!(
             c.env.knobs.get("logic_opt.windows"),
             Some(&KnobValue::Bool(false))
@@ -470,6 +509,28 @@ fn the_window_planner_follows_the_hierarchy_mode() {
             .iter()
             .any(|m| m.name == "synth.logic_opt.rounds")
     };
-    assert!(planner_metrics("flat"));
-    assert!(!planner_metrics("shared"));
+    for mode in ["flat", "shared"] {
+        assert!(!planner_metrics(mode, duplicated()), "{mode}: no copy");
+        assert!(
+            !planner_metrics(mode, top_with_leaves(false)),
+            "{mode}: no copy"
+        );
+        let copy = top_with_leaves(true);
+        let top = copy
+            .modules()
+            .into_iter()
+            .find(|&m| copy.module_name(m) == "top")
+            .unwrap();
+        assert!(!copy.insts_of(top).is_empty() && copy.scope_tree(top).is_some());
+        assert!(
+            planner_metrics(mode, copy),
+            "{mode}: a copied top that holds instances"
+        );
+        let (flat, _) = {
+            let b = duplicated();
+            let t = b.modules()[0];
+            sc_bit::flat::inline_all(&b, t).unwrap()
+        };
+        assert!(planner_metrics(mode, flat), "{mode}: a flat body");
+    }
 }

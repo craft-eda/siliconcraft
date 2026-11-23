@@ -351,3 +351,22 @@ pub fn shared_note(report: &MergeReport) -> Diagnostic {
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_merged_module_that_is_no_boundary_is_syn0136() {
+        let mut ir = BitIr::new();
+        let a = ir.add_module("a");
+        let b = ir.add_module("b");
+        let e = check_merged_are_boundaries(&ir, &[], &[(b, a)]).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN0136");
+        assert_eq!(
+            e.message,
+            "module a stands for merged modules but is not a boundary"
+        );
+        assert!(check_merged_are_boundaries(&ir, &[a], &[(b, a)]).is_ok());
+    }
+}

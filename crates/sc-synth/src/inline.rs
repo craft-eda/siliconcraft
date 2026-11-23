@@ -91,6 +91,9 @@ fn diag(e: FlatError) -> Diagnostic {
 ///
 /// `kept` are the keep boundaries (`applied_in`); one that is instantiated below `top` is
 /// refused, because the copy cannot leave it as an instance. A kept top is copied as any top.
+/// `stop` are the modules whose instances the copy keeps as instances (the boundaries of
+/// `hier.mode = shared`); nothing below them is walked, and no `SYN1003` applies to them. With
+/// an empty `stop` the copy has no instance.
 /// `libs` gives the combinational arcs of the fixed cells to every loop check of the copy (an
 /// output reads the inputs that have an arc to it; without data it reads every input, see
 /// [`arc_notes`]).
@@ -102,6 +105,7 @@ pub fn plan_flat<'a>(
     ir: &'a BitIr,
     top: BModuleId,
     kept: &[BModuleId],
+    stop: &[BModuleId],
     libs: Option<&LibSet>,
 ) -> Result<FlatPlan<'a>, Diagnostic> {
     let tree = below(ir, top);
@@ -117,7 +121,106 @@ pub fn plan_flat<'a>(
             ));
         }
     }
-    FlatPlan::new_with(ir, top, &KernelPar, libs).map_err(diag)
+    FlatPlan::new_with(ir, top, &KernelPar, libs, stop).map_err(diag)
+}
+
+/// The modules whose body a shared copy rewrites: the top and every boundary below it that has
+/// an instance of its own, in ID order. A boundary without an instance is a leaf and stays as
+/// it is.
+#[must_use]
+pub fn shared_parents(ir: &BitIr, top: BModuleId, stop: &[BModuleId]) -> Vec<BModuleId> {
+    let mut parents: BTreeSet<u32> = below(ir, top)
+        .into_iter()
+        .filter(|&m| {
+            stop.iter().any(|s| s.raw() == m) && !ir.insts_of(BModuleId::new(m)).is_empty()
+        })
+        .collect();
+    parents.insert(top.raw());
+    parents.into_iter().map(BModuleId::new).collect()
+}
+
+/// Whether an instance of a module of `stop` is reachable below `top`. Without one the shared
+/// copy copies every instance, which is the flat copy: callers take that path, so the result is
+/// the flat result byte for byte.
+#[must_use]
+pub fn reaches_boundary(ir: &BitIr, top: BModuleId, stop: &[BModuleId]) -> bool {
+    let below = below(ir, top);
+    stop.iter().any(|s| below.contains(&s.raw()))
+}
+
+/// What the shared copy did to one parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copied {
+    /// The module whose body was replaced.
+    pub parent: BModuleId,
+    /// The occurrences of its copy, the parent included.
+    pub occurrences: u64,
+    /// The first region the copy created for it, and how many (`regions` made them).
+    pub first: Option<u32>,
+    /// The number of regions.
+    pub made: u32,
+}
+
+/// The shared copy of `top`: the top and each boundary below it ([`shared_parents`]) that has an
+/// instance outside `stop` get their body replaced by the partial copy that keeps the instances
+/// of the modules in `stop`; the modules that nothing below `top` instantiates any more are
+/// retired. A parent with nothing to copy is left as it is.
+///
+/// The parents go in waves of the number of threads, in ID order. For each wave the plans are
+/// made in parallel (each on its own module tree; the first error by ID wins), `regions` is
+/// called for each plan of the wave in ID order (it creates the region tags of the copy and
+/// returns the first id and the count), the bodies are built in parallel (each parallel inside)
+/// and written back in ID order, and the plans and bodies are dropped. The result does not
+/// depend on the thread count. The write-back is serial and costs the rows of the body.
+///
+/// Memory: at most threads times the largest parent content (the layouts of its tree and its
+/// built body) at one time, plus the clone of `ir` that is written to; a module below two parents
+/// is laid out in both.
+///
+/// # Errors
+/// As [`plan_flat`] without `SYN1003`, as [`build_flat`], the error of `regions`, and `BIT0105`
+/// or `BIT0115` from the write-back.
+pub fn copy_shared(
+    ir: &BitIr,
+    top: BModuleId,
+    stop: &[BModuleId],
+    libs: Option<&LibSet>,
+    mut regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
+) -> Result<(BitIr, Vec<Copied>), Diagnostic> {
+    let parents = shared_parents(ir, top, stop);
+    let wave = sc_kernel::threads().max(1);
+    let mut out = ir.clone();
+    let mut done = Vec::new();
+    for chunk in parents.chunks(wave) {
+        let made = KernelPar.map(chunk.len(), |k| {
+            FlatPlan::new_with(ir, chunk[k], &KernelPar, libs, stop).map_err(diag)
+        });
+        let mut plans = Vec::new();
+        for p in made {
+            let plan = p?;
+            if plan.occurrences() > 1 {
+                plans.push(plan);
+            }
+        }
+        let mut tags = Vec::with_capacity(plans.len());
+        for plan in &plans {
+            tags.push(regions(plan)?);
+        }
+        let built = KernelPar.map(plans.len(), |k| build_flat(&plans[k], tags[k].0));
+        for ((plan, part), (first, made)) in plans.iter().zip(built).zip(tags) {
+            out.replace_body(plan.top(), &part?)?;
+            done.push(Copied {
+                parent: plan.top(),
+                occurrences: plan.occurrences(),
+                first,
+                made,
+            });
+        }
+    }
+    if !done.is_empty() {
+        out.retire_unreachable(top);
+    }
+    Ok((out, done))
 }
 
 /// One note `SYN1012` for each library cell of the fixed cells in the tree of `top` that has an
@@ -163,7 +266,7 @@ pub fn inline_flat(
     top: BModuleId,
     kept: &[BModuleId],
 ) -> Result<(BitIr, FlatStats), Diagnostic> {
-    let plan = plan_flat(ir, top, kept, None)?;
+    let plan = plan_flat(ir, top, kept, &[], None)?;
     let flat = build_flat(&plan, None)?;
     Ok((
         flat,

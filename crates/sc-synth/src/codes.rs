@@ -428,6 +428,8 @@ pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
 /// The netlist under `hier.mode = flat` has more than one module at the check.
 pub const SYN1117: Code = Code::error("SYN1117");
+/// `synth.inline` copied in one `hier.mode` and the check runs in the other.
+pub const SYN1118: Code = Code::error("SYN1118");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
 /// Register bits that joined the gate of an enable that their own enable implies.
@@ -1480,6 +1482,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
         explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check; keeping modules is not supported at present), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1118,
+        summary: "the copy that synth.inline made is not the one of hier.mode",
+        explanation: "`synth.inline` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of `synth.remove_unread` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for `synth.inline`, or run `synth.lower` and the flow again. Severity: error.",
     },
     CodeInfo {
         code: SYN1201,

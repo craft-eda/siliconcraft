@@ -44,8 +44,8 @@ pub mod tops;
 pub mod word;
 
 pub use check::{
-    Checked, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
-    check_golden_inlined, check_golden_units, check_golden_with, golden_bit,
+    Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
+    check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, golden_bit,
 };
 pub use clock_gate::{
     ClassCount, ClockGateOpts, ClockGatePass, ClockGateRefinement, EqualOpen, GateClass, GateEn,
@@ -108,5 +108,5 @@ pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
-pub use tops::{TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
+pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
 pub use word::{WordRefinement, WordSubject};

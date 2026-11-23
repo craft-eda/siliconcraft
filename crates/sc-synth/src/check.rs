@@ -20,7 +20,7 @@ use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
 
-use crate::codes::SYN1117;
+use crate::codes::{SYN1117, SYN1118};
 use crate::hold::{HoldCheck, HoldInputs};
 use crate::lower::prove::{chain_unproved, prove_lowered};
 use crate::lower::{LowerOpts, Lowered, lower};
@@ -29,6 +29,7 @@ use crate::map::units::UNIT_COST;
 use crate::matchlib::MatchLib;
 use crate::progress::CheckProgress;
 use crate::timing::{LitNets, ModuleNets};
+use crate::tops::CopyMode;
 
 /// What the check covered.
 #[derive(Clone, Debug, Default)]
@@ -285,7 +286,7 @@ pub fn check_golden_hooked(
         libs,
         lower_opts,
         subject,
-        (args, false),
+        (args, GoldMode::Held),
         job,
         progress,
     )
@@ -318,10 +319,56 @@ pub fn check_golden_inlined(
         libs,
         lower_opts,
         subject,
-        ((opts, unit_cost, hold, &[]), true),
+        ((opts, unit_cost, hold, &[]), GoldMode::Flat),
         job,
         progress,
     )
+}
+
+/// [`check_golden_held`] for `hier.mode = shared`: the lowered Word IR side gets the partial copy
+/// of `synth.inline` (every instance copied except those of the boundaries), so each module of
+/// the netlist is compared with the module of the same copy, the instances of the boundaries
+/// being cut points.
+///
+/// # Errors
+/// The errors of [`check_golden_held`]; `SYN1002`, `SYN1004` to `SYN1009` for what the copy
+/// refuses.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_held plus the inline switch"
+)]
+pub fn check_golden_shared(
+    golden: &WordIr,
+    design: &Design,
+    libs: (&LibSet, &MatchLib),
+    lower_opts: impl Into<LowerOpts>,
+    subject: Option<(&BitIr, &LitNets)>,
+    (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
+    job: &Job,
+    progress: &dyn CheckProgress,
+) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_mode(
+        golden,
+        design,
+        libs,
+        lower_opts,
+        subject,
+        ((opts, unit_cost, hold, &[]), GoldMode::Shared),
+        job,
+        progress,
+    )
+}
+
+/// How the golden side treats the hierarchy.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GoldMode {
+    /// The modules as lowered, the kept ones apart.
+    Held,
+    /// Every instance copied into the top (`hier.mode = flat`).
+    Flat,
+    /// Every instance copied except those of the boundaries (`hier.mode = shared`): the top and
+    /// each boundary that has instances get the partial copy of `synth.inline`.
+    Shared,
 }
 
 /// The golden side as `synth.check` compares it before the hold step: the frozen Word IR
@@ -402,7 +449,7 @@ pub fn golden_bit(
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: &LowerOpts,
-    flat: bool,
+    mode: GoldMode,
     job: &Job,
     check: Option<&CheckOpts>,
 ) -> Result<GoldenBit, Vec<Diagnostic>> {
@@ -444,10 +491,33 @@ pub fn golden_bit(
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::regcorr::check::Occurrences> = None;
-    let (tops, kept) = if flat {
+    // What `synth.inline` recorded decides what the golden side copies.
+    let recorded = recorded_copy(design, mode)?;
+    let shared_copy = mode == GoldMode::Shared && recorded == Some(CopyMode::Shared);
+    let as_flat = if shared_copy {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
-        let plan =
-            crate::inline::plan_flat(&lowered.bit, top, &kept, Some(libs)).map_err(|d| vec![d])?;
+        !crate::inline::reaches_boundary(&lowered.bit, top, &kept)
+    } else {
+        false
+    };
+    let (tops, kept) = if shared_copy && !as_flat {
+        // The same partial copy as `synth.inline`: the instances of the boundaries stay.
+        let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
+        let (bit, _) =
+            crate::inline::copy_shared(&lowered.bit, top, &kept, Some(libs), |_| Ok((None, 0)))
+                .map_err(|d| vec![d])?;
+        lowered.bit = bit;
+        (tops, kept)
+    } else if mode == GoldMode::Flat || as_flat {
+        let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
+        let plan = crate::inline::plan_flat(
+            &lowered.bit,
+            top,
+            if as_flat { &[] } else { &kept },
+            &[],
+            Some(libs),
+        )
+        .map_err(|d| vec![d])?;
         let one = crate::inline::build_flat(&plan, None).map_err(|d| vec![d])?;
         // The paths of the occurrences, by the rule that built the flat names (`plan.path`).
         occurrences = Some(crate::regcorr::check::occurrences_of(&plan, &lowered.bit));
@@ -473,6 +543,30 @@ pub fn golden_bit(
     })
 }
 
+/// What `synth.inline` recorded in `Tops`, for the golden side of `mode`.
+///
+/// # Errors
+/// `SYN1118` when the record is of the other mode.
+fn recorded_copy(design: &Design, mode: GoldMode) -> Result<Option<CopyMode>, Vec<Diagnostic>> {
+    let recorded = design
+        .ext::<crate::tops::Tops>(&crate::tops::TOPS)
+        .and_then(crate::tops::Tops::copied);
+    let wrong = match (mode, recorded) {
+        (GoldMode::Flat, Some(CopyMode::Shared)) => Some(("shared", "flat")),
+        (GoldMode::Shared, Some(CopyMode::Flat)) => Some(("flat", "shared")),
+        _ => None,
+    };
+    match wrong {
+        Some((did, now)) => Err(vec![Diagnostic::new(
+            SYN1118,
+            format!(
+                "synth.inline copied with hier.mode = {did} and hier.mode is {now} now: the golden side cannot make the same copy"
+            ),
+        )]),
+        None => Ok(recorded),
+    }
+}
+
 /// The lowered Bit IR of the check, named for the code below.
 struct LoweredBit {
     bit: BitIr,
@@ -489,11 +583,12 @@ fn check_golden_mode(
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: impl Into<LowerOpts>,
     subject: Option<(&BitIr, &LitNets)>,
-    ((opts, unit_cost, hold, extra), flat): (HoldArgs<'_>, bool),
+    ((opts, unit_cost, hold, extra), mode): (HoldArgs<'_>, GoldMode),
     job: &Job,
     progress: &dyn CheckProgress,
 ) -> Result<Checked, Vec<Diagnostic>> {
-    if flat {
+    recorded_copy(design, mode)?;
+    if mode == GoldMode::Flat {
         let live = (0..design.modules.len())
             .filter(|&m| *design.modules.alive.get(m))
             .count();
@@ -519,7 +614,7 @@ fn check_golden_mode(
         design,
         (libs, lib),
         &lower_opts.into(),
-        flat,
+        mode,
         job,
         Some(opts),
     )?;

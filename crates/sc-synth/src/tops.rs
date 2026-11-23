@@ -23,6 +23,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "The Word IR module of each boundary in effect that `synth.lower` applied (every member of a merged group in `shared` mode); the later passes and `synth.check` read this set, not the markers; strictly ascending.",
         },
         SectionDoc {
+            name: "tops.copied",
+            kind: ElemKind::U32,
+            doc: "What `synth.inline` copied: no row when it did not run since the lowering, else one row, 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
+        },
+        SectionDoc {
             name: "tops.module",
             kind: ElemKind::U32,
             doc: "The Word IR module of each top; strictly ascending.",
@@ -36,6 +41,16 @@ pub static TOPS: ExtensionDef = ExtensionDef {
 pub struct Tops {
     module: Column<u32>,
     applied: Column<u32>,
+    copied: Column<u32>,
+}
+
+/// What `synth.inline` copied (see [`Tops::copied`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CopyMode {
+    /// `hier.mode = flat`: every instance into the top.
+    Flat,
+    /// `hier.mode = shared`: every instance but those of the boundaries.
+    Shared,
 }
 
 impl Tops {
@@ -52,18 +67,42 @@ impl Tops {
         s
     }
 
-    /// `self` with the boundaries in effect that `synth.lower` applied (Word IR module IDs).
+    /// `self` with the boundaries in effect that `synth.lower` applied (Word IR module IDs). A
+    /// new lowering starts with nothing copied, so the record of the copy is cleared.
     #[must_use]
     pub fn with_applied(&self, applied: &[u32]) -> Tops {
         let mut sorted = applied.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
         let mut s = self.clone();
+        s.copied = Column::default();
         s.applied = Column::default();
         for m in sorted {
             s.applied.push(m);
         }
         s
+    }
+
+    /// `self` with the record that `synth.inline` copied in `mode`.
+    #[must_use]
+    pub fn with_copied(&self, mode: CopyMode) -> Tops {
+        let mut s = self.clone();
+        s.copied = Column::default();
+        s.copied.push(match mode {
+            CopyMode::Flat => 1,
+            CopyMode::Shared => 2,
+        });
+        s
+    }
+
+    /// What `synth.inline` copied since the lowering, `None` when it did not run.
+    #[must_use]
+    pub fn copied(&self) -> Option<CopyMode> {
+        match self.copied.iter().next() {
+            Some(1) => Some(CopyMode::Flat),
+            Some(2) => Some(CopyMode::Shared),
+            _ => None,
+        }
     }
 
     /// The Word IR modules of the boundaries in effect that `synth.lower` applied, ascending.
@@ -83,7 +122,11 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let s = Tops {
         module: r.column("tops.module", Some::<u32>)?,
         applied: r.column("tops.applied", Some::<u32>)?,
+        copied: r.column("tops.copied", Some::<u32>)?,
     };
+    if s.copied.len() > 1 || s.copied.iter().any(|&v| v != 1 && v != 2) {
+        return Err(r.malformed("tops.copied", "no row, or one row that is 1 or 2"));
+    }
     if (1..s.module.len()).any(|k| s.module.get(k - 1) >= s.module.get(k)) {
         return Err(r.malformed("tops.module", "the modules do not ascend strictly"));
     }
@@ -101,6 +144,7 @@ impl Extension for Tops {
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         Ok(vec![
             RawSection::pod("tops.applied", ElemKind::U32, &self.applied),
+            RawSection::pod("tops.copied", ElemKind::U32, &self.copied),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
         ])
     }
@@ -111,6 +155,8 @@ impl Extension for Tops {
                 && self.module.iter().eq(o.module.iter())
                 && self.applied.len() == o.applied.len()
                 && self.applied.iter().eq(o.applied.iter())
+                && self.copied.len() == o.copied.len()
+                && self.copied.iter().eq(o.copied.iter())
         })
     }
 

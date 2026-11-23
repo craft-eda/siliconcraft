@@ -77,6 +77,14 @@ pub(crate) struct Rig {
     root: PathBuf,
 }
 
+impl Rig {
+    /// Gives `c` the workers of the rig.
+    pub(crate) fn attach(&self, c: &mut Ctx) {
+        c.env.workers = Some(Arc::new(self.workers.clone()));
+        c.env.scratch = Some(self.scratch.clone());
+    }
+}
+
 pub(crate) fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let abc = dir.path().join("abc");

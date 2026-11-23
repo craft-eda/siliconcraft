@@ -284,16 +284,47 @@ struct ModLayout {
     outs: Vec<u32>,
     /// The live instances, by row.
     insts: Vec<u32>,
+    /// The instances that the copy keeps as instances (their callee is a stop module), by
+    /// place in `insts`.
+    stops: Vec<Stop>,
+    /// Before each stopped instance, the output nodes and the input literals of the stopped
+    /// instances before it; one more entry at the end.
+    stop_out: Vec<u32>,
+    stop_pin: Vec<u32>,
     /// The wires of the module, each as its members by place in this layout.
     wires: Vec<Vec<WireRef>>,
     /// The distinct region tags of the gates, elements and cells, sorted.
     regions: Vec<u32>,
 }
 
+/// An instance of a module in the stop set: the copy keeps it as an instance.
+#[derive(Copy, Clone)]
+struct Stop {
+    /// Its place among the live instances of the module.
+    k: u32,
+    n_in: u32,
+    n_out: u32,
+}
+
 impl ModLayout {
-    /// Nodes of one occurrence.
+    /// Nodes of one occurrence: gates, cell outputs, then the outputs of the stopped instances.
     fn n_nodes(&self) -> u32 {
+        self.gates.len() as u32
+            + self.cell_out.last().copied().unwrap_or(0)
+            + self.stop_out.last().copied().unwrap_or(0)
+    }
+
+    /// The first node (rank) of the outputs of the stopped instances.
+    fn stop_rank(&self) -> u32 {
         self.gates.len() as u32 + self.cell_out.last().copied().unwrap_or(0)
+    }
+
+    fn n_stops(&self) -> u32 {
+        self.stops.len() as u32
+    }
+
+    fn n_stop_pins(&self) -> u32 {
+        self.stop_pin.last().copied().unwrap_or(0)
     }
 
     fn n_seqs(&self) -> u32 {
@@ -458,6 +489,7 @@ fn layout(
     m: BModuleId,
     is_top: bool,
     outs_of: &dyn Fn(u32) -> u32,
+    stop_of: &dyn Fn(u32) -> Option<(u32, u32)>,
     comb: &Comb,
 ) -> Result<ModLayout, FlatError> {
     let mname = src.module_name(m);
@@ -599,6 +631,21 @@ fn layout(
         cell_master.push(ms.checked_add(masters).ok_or_else(|| too_big("pins"))?);
     }
     let insts: Vec<u32> = insts_rows.into_iter().map(BInstId::raw).collect();
+    let mut stops = Vec::new();
+    let (mut stop_out, mut stop_pin) = (vec![0u32], vec![0u32]);
+    for (k, &i) in insts.iter().enumerate() {
+        if let Some((n_in, n_out)) = stop_of(*src.insts.callee.get(i)) {
+            stops.push(Stop {
+                k: k as u32,
+                n_in,
+                n_out,
+            });
+            let last = |v: &Vec<u32>| v.last().copied().unwrap_or(0);
+            let (o, p) = (last(&stop_out), last(&stop_pin));
+            stop_out.push(o.checked_add(n_out).ok_or_else(|| too_big("nodes"))?);
+            stop_pin.push(p.checked_add(n_in).ok_or_else(|| too_big("pins"))?);
+        }
+    }
     let wire_refs = wire_members(src, m, &wire_rows, &insts, &cells)?;
     let l = ModLayout {
         module: m,
@@ -611,6 +658,9 @@ fn layout(
         inputs,
         outs,
         insts,
+        stops,
+        stop_out,
+        stop_pin,
         wires: wire_refs,
         regions: regions.into_iter().collect(),
     };
@@ -670,7 +720,7 @@ fn succ(src: &BitIr, l: &ModLayout, comb: &Comb, rank: u32) -> Vec<u32> {
 /// the loop in order (the first again at the end, at most [`crate::verify::LOOP_SHOWN`] of
 /// them), if there is one. An iterative search with the size of the module.
 fn find_loop(src: &BitIr, l: &ModLayout, comb: &Comb) -> Option<(String, Vec<String>)> {
-    let total = l.n_nodes() as usize;
+    let total = l.stop_rank() as usize;
     let g = l.gates.len() as u32;
     // 0 not seen, 1 on the stack, 2 done.
     let mut color = vec![0u8; total];
@@ -825,6 +875,10 @@ pub struct FlatPlan<'a> {
     pin_base: Vec<u32>,
     master_base: Vec<u32>,
     reg_base: Vec<u32>,
+    /// First stopped instance row of each occurrence, and the first input literal of each, in
+    /// the instance table of the copy; `occs.len() + 1` entries.
+    stop_base: Vec<u32>,
+    stop_pin_base: Vec<u32>,
     /// The number of input nodes of the top: they are nodes 1 to this.
     top_inputs: u32,
     /// The most bindings a literal can pass before it is a loop: the number of ports of all
@@ -857,7 +911,7 @@ impl<'a> FlatPlan<'a> {
         reason = "the steps of the layout in their order"
     )]
     pub fn new<P: Par>(src: &'a BitIr, top: BModuleId, par: &P) -> Result<FlatPlan<'a>, FlatError> {
-        Self::new_with(src, top, par, None)
+        Self::new_with(src, top, par, None, &[])
     }
 
     /// [`FlatPlan::new`] with the library set of the fixed cells. An output of a fixed cell
@@ -867,6 +921,11 @@ impl<'a> FlatPlan<'a> {
     /// that the set does not have, or a master without Liberty data, and without a set, an
     /// output reads every input ([`FlatPlan::cells_without_arcs`] lists them). The checks of the
     /// modules and of the flat body use this one rule.
+    ///
+    /// An instance of a module in `stop` stays an instance in the copy: its inputs are the
+    /// literals that its parent binds, its outputs are `InstOut` nodes of the copy and its name
+    /// is the instance path. The tree below it is not walked. With an empty `stop` the copy
+    /// has no instance.
     ///
     /// # Errors
     /// As [`FlatPlan::new`].
@@ -879,39 +938,58 @@ impl<'a> FlatPlan<'a> {
         top: BModuleId,
         par: &P,
         libs: Option<&LibSet>,
+        stop: &[BModuleId],
     ) -> Result<FlatPlan<'a>, FlatError> {
         let comb = libs.map(|l| comb_inputs(src, l)).unwrap_or_default();
-        // The modules below the top, with the top, by id.
+        let is_stop = |m: BModuleId| m != top && stop.contains(&m);
+        // The modules below the top, with the top, by id: the walk does not go below a stop
+        // module, which is listed for its ports only.
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         seen.insert(top.raw());
         let mut stack = vec![top];
         while let Some(m) = stack.pop() {
             for i in src.insts_of(m) {
                 let c = src.inst_callee(i);
-                if seen.insert(c.raw()) {
+                if seen.insert(c.raw()) && !is_stop(c) {
                     stack.push(c);
                 }
             }
         }
-        let modules: Vec<u32> = seen.into_iter().collect();
-        let n_outs: BTreeMap<u32, u32> = modules
+        let modules: Vec<u32> = seen
+            .iter()
+            .copied()
+            .filter(|&m| !is_stop(BModuleId::new(m)))
+            .collect();
+        // The input and output ports of every module in the tree and of the stop modules.
+        let ports_of: BTreeMap<u32, (u32, u32)> = seen
             .iter()
             .map(|&m| {
-                let n = src
-                    .ports_of(BModuleId::new(m))
-                    .into_iter()
-                    .filter(|p| src.ports.dir.get(p.raw()) == &BitPortDir::Out)
-                    .count();
-                (m, n as u32)
+                let (mut n_in, mut n_out) = (0u32, 0u32);
+                for p in src.ports_of(BModuleId::new(m)) {
+                    match src.ports.dir.get(p.raw()) {
+                        BitPortDir::In => n_in += 1,
+                        BitPortDir::Out => n_out += 1,
+                        _ => {}
+                    }
+                }
+                (m, (n_in, n_out))
             })
             .collect();
-        let outs_of = |m: u32| n_outs.get(&m).copied().unwrap_or(0);
+        let outs_of = |m: u32| ports_of.get(&m).map_or(0, |p| p.1);
+        let stop_of = |m: u32| -> Option<(u32, u32)> {
+            if is_stop(BModuleId::new(m)) {
+                ports_of.get(&m).copied()
+            } else {
+                None
+            }
+        };
         let layouts = run(par, modules.len(), |k| {
             layout(
                 src,
                 BModuleId::new(modules[k]),
                 modules[k] == top.raw(),
                 &outs_of,
+                &stop_of,
                 &comb,
             )
         })?;
@@ -940,7 +1018,10 @@ impl<'a> FlatPlan<'a> {
             let callee = BModuleId::new(*src.insts.callee.get(ir));
             let cl = lidx(callee);
             let have = src.insts.pins.get(ir)[1];
-            let want = n_in_of(&layouts[cl as usize]);
+            let want = match stop_of(callee.raw()) {
+                Some((n_in, _)) => n_in,
+                None => n_in_of(&layouts[cl as usize]),
+            };
             if have != want {
                 let path = occs_path(src, &occs, o)
                     .and_then(|p| {
@@ -954,6 +1035,10 @@ impl<'a> FlatPlan<'a> {
                         src.module_name(callee)
                     ),
                 );
+            }
+            if stop_of(callee.raw()).is_some() {
+                // Kept as an instance: no occurrence, no walk below it.
+                continue;
             }
             if work.len() > layouts.len() {
                 return refuse(
@@ -991,6 +1076,8 @@ impl<'a> FlatPlan<'a> {
         let pin_base = prefix(of(ModLayout::n_pins), "pins")?;
         let master_base = prefix(of(ModLayout::n_masters), "pins")?;
         let reg_base = prefix(of(|l| l.regions.len() as u32), "regions")?;
+        let stop_base = prefix(of(ModLayout::n_stops), "instances")?;
+        let stop_pin_base = prefix(of(ModLayout::n_stop_pins), "pins")?;
         let ports: u64 = layouts_ref
             .iter()
             .map(|l| (l.inputs.len() + l.outs.len()) as u64)
@@ -1009,6 +1096,8 @@ impl<'a> FlatPlan<'a> {
             pin_base,
             master_base,
             reg_base,
+            stop_base,
+            stop_pin_base,
             top_inputs,
             max_chain,
             comb,
@@ -1097,6 +1186,16 @@ impl<'a> FlatPlan<'a> {
             if rank < g {
                 let n = NodeId::new(l.gates[rank as usize]);
                 format!("{} {n} ({})", top(o), node_kind_name(src.node_kind(n)))
+            } else if rank >= l.stop_rank() {
+                let k = rank - l.stop_rank();
+                let si = l.stop_out.partition_point(|&p| p <= k) - 1;
+                let i = BInstId::new(l.insts[l.stops[si].k as usize]);
+                format!(
+                    "{}/{} output {} (instance)",
+                    top(o),
+                    src.str(src.inst_name(i)),
+                    k - l.stop_out[si]
+                )
             } else {
                 let k = rank - g;
                 let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
@@ -1284,6 +1383,15 @@ impl<'a> FlatPlan<'a> {
             })?,
         );
 
+        let total_insts = *self.stop_base.last().unwrap_or(&0);
+        let total_spins = *self.stop_pin_base.last().unwrap_or(&0);
+        let raw_spins = run(par, nblocks(total_spins, b), |j| {
+            self.stop_pin_block(span(j, total_spins, b))
+        })?;
+        let raw_insts = run(par, nblocks(total_insts, b), |j| {
+            Ok(self.inst_block(span(j, total_insts, b), &names.inst))
+        })?;
+
         // Stage 3: the order and the polarity of the XOR nodes.
         let arcs = Arcs {
             comb: &self.comb,
@@ -1346,6 +1454,9 @@ impl<'a> FlatPlan<'a> {
         let pin_blocks = run(par, raw_pins.v.len(), |j| {
             Ok(raw_pins.v[j].iter().map(|&l| fix(l)).collect::<Vec<u32>>())
         })?;
+        let spin_blocks = run(par, raw_spins.len(), |j| {
+            Ok(raw_spins[j].iter().map(|&l| fix(l)).collect::<Vec<u32>>())
+        })?;
         for (row, d) in out_ports.iter().map(|x| x.0).zip(out_raw) {
             ports.driver.set(row, fix(d));
         }
@@ -1394,6 +1505,19 @@ impl<'a> FlatPlan<'a> {
             master_pin: col(masters.v, b)?,
             master_start: col(c.master_start, b)?,
         };
+        let mut ib = InstBlocks::default();
+        for blk in raw_insts {
+            ib.push(blk);
+        }
+        let insts = InstTable {
+            alive: col(ib.alive, b)?,
+            callee: col(ib.callee, b)?,
+            module: col(ib.module, b)?,
+            name: col(ib.name, b)?,
+            pins: col(ib.pins, b)?,
+            pin_lit: col(spin_blocks, b)?,
+            origin: col(ib.origin, b)?,
+        };
         let mut modules = ModTable::default();
         modules.alive.push(true);
         modules.name.push(mname);
@@ -1408,7 +1532,7 @@ impl<'a> FlatPlan<'a> {
             ports,
             seqs,
             cells,
-            InstTable::default(),
+            insts,
             TriTable::default(),
             crate::wires::WireTable::default(),
             strings,
@@ -1506,7 +1630,28 @@ impl<'a> FlatPlan<'a> {
                         ),
                         WireRef::InstPin { kid, port } => {
                             let child = self.kids[(self.kid_base[o as usize] + kid) as usize];
-                            ((0, child, port), None)
+                            if child == NONE {
+                                // Kept as an instance: the pin is a leaf of the wire.
+                                let row = l
+                                    .stops
+                                    .binary_search_by_key(&kid, |s| s.k)
+                                    .map(|si| self.stop_base[o as usize] + si as u32)
+                                    .map_err(|_| {
+                                        FlatError::Refused(
+                                            FlatRefusal::Wire,
+                                            "a pin of an instance with no copy".to_owned(),
+                                        )
+                                    })?;
+                                (
+                                    (4, row, port),
+                                    Some(WireMember::InstPin {
+                                        inst: BInstId::new(row),
+                                        port: crate::ids::BPortId::new(port),
+                                    }),
+                                )
+                            } else {
+                                ((0, child, port), None)
+                            }
                         }
                         WireRef::CellPin { cell, pin } => {
                             let dst = self.cell_base[o as usize] + cell;
@@ -1651,6 +1796,26 @@ impl<'a> FlatPlan<'a> {
                     out.cell.push(empty);
                 }
             }
+            for s in &l.stops {
+                let name = leaf_name(
+                    &path,
+                    "instance",
+                    src.str(src.inst_name(BInstId::new(l.insts[s.k as usize]))),
+                    mname,
+                )?;
+                let (id, fresh) = st.use_name(name.as_flat(), 4);
+                if !fresh {
+                    return refuse(
+                        FlatRefusal::Name,
+                        format!(
+                            "the instance {} of module {} gets a flat name that another instance has",
+                            name.as_flat(),
+                            src.module_name(l.module)
+                        ),
+                    );
+                }
+                out.inst.push(id);
+            }
         }
         Ok(out)
     }
@@ -1708,7 +1873,7 @@ impl<'a> FlatPlan<'a> {
                         b.push(kind, [self.seq_base[o as usize] + q as u32, 0], dp, o);
                     }
                 }
-            } else {
+            } else if rank < l.stop_rank() {
                 let k = rank - g;
                 let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
                 let cell = CellId::new(l.cells[ci]);
@@ -1718,6 +1883,17 @@ impl<'a> FlatPlan<'a> {
                     NodeKind::CellOut,
                     [self.cell_base[o as usize] + ci as u32, pin],
                     dp,
+                    0,
+                );
+            } else {
+                // An output of a stopped instance: the row of the instance in the copy and
+                // the output.
+                let k = rank - l.stop_rank();
+                let si = l.stop_out.partition_point(|&p| p <= k) - 1;
+                b.push(
+                    NodeKind::InstOut,
+                    [self.stop_base[o as usize] + si as u32, k - l.stop_out[si]],
+                    None,
                     0,
                 );
             }
@@ -1814,6 +1990,52 @@ impl<'a> FlatPlan<'a> {
         Ok(v)
     }
 
+    /// The raw input literals of the stopped instances `rows`.
+    fn stop_pin_block(&self, rows: std::ops::Range<u32>) -> Result<Vec<u32>, FlatError> {
+        let src = self.src;
+        let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
+        let walk = Walk { p: self };
+        let mut o = Self::occ_of(&self.stop_pin_base, rows.start);
+        for r in rows {
+            while r >= self.stop_pin_base[o as usize + 1] {
+                o += 1;
+            }
+            let l = self.layout_of(o);
+            let j = r - self.stop_pin_base[o as usize];
+            let si = l.stop_pin.partition_point(|&p| p <= j) - 1;
+            let k = j - l.stop_pin[si];
+            let inst = l.insts[l.stops[si].k as usize];
+            let start = src.insts.pins.get(inst)[0];
+            let lit = Lit::from_raw(*src.insts.pin_lit.get(start + k));
+            v.push(walk.resolve(o, lit)?);
+        }
+        Ok(v)
+    }
+
+    /// The rows of the stopped instances `rows`.
+    fn inst_block(&self, rows: std::ops::Range<u32>, names: &[u32]) -> InstBlock {
+        let src = self.src;
+        let mut b = InstBlock::default();
+        let mut o = Self::occ_of(&self.stop_base, rows.start);
+        for r in rows {
+            while r >= self.stop_base[o as usize + 1] {
+                o += 1;
+            }
+            let l = self.layout_of(o);
+            let si = (r - self.stop_base[o as usize]) as usize;
+            let s = l.stops[si];
+            let inst = l.insts[s.k as usize];
+            b.alive.push(true);
+            b.callee.push(*src.insts.callee.get(inst));
+            b.module.push(0);
+            b.name.push(names[r as usize]);
+            b.pins
+                .push([self.stop_pin_base[o as usize] + l.stop_pin[si], s.n_in]);
+            b.origin.push(o);
+        }
+        b
+    }
+
     fn master_block(&self, rows: std::ops::Range<u32>) -> Vec<u16> {
         let src = self.src;
         let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
@@ -1849,7 +2071,8 @@ fn span(j: usize, rows: u32, b: u32) -> std::ops::Range<u32> {
 struct Strings {
     rows: Vec<Arc<str>>,
     interner: BTreeMap<Arc<str>, u32>,
-    /// Bit 0: a name of a sequential element; bit 1: a name of a fixed cell.
+    /// Bit 0: a name of a sequential element; bit 1: a name of a fixed cell; bit 2: a name of
+    /// a stopped instance.
     used: BTreeMap<u32, u8>,
 }
 
@@ -1879,6 +2102,8 @@ impl Strings {
 struct Names {
     seq: Vec<u32>,
     cell: Vec<u32>,
+    /// The flat names of the stopped instances, in row order.
+    inst: Vec<u32>,
 }
 
 /// The walk from a literal of an occurrence to the node that holds its value: it follows
@@ -1974,6 +2199,24 @@ impl Walk<'_, '_> {
                         return self.no_copy(o, n);
                     };
                     let child = p.kids[(p.kid_base[o as usize] as usize) + idx];
+                    if child == NONE {
+                        // Kept as an instance: the value is its output node in the copy.
+                        let Ok(si) = l.stops.binary_search_by_key(&(idx as u32), |s| s.k) else {
+                            return self.no_copy(o, n);
+                        };
+                        let have = l.stops[si].n_out;
+                        if k >= have {
+                            return refuse(
+                                FlatRefusal::PortCount,
+                                format!(
+                                    "output {k} of instance {} in module {} does not exist: it has {have}",
+                                    src.str(src.inst_name(BInstId::new(i))),
+                                    src.module_name(l.module),
+                                ),
+                            );
+                        }
+                        return Ok(at(l.stop_rank() + l.stop_out[si] + k));
+                    }
                     let cl = p.layout_of(child);
                     let Some(&d) = cl.outs.get(k as usize) else {
                         return refuse(
@@ -2416,6 +2659,37 @@ struct CellBlock {
     dp: Vec<Option<DpRegionId>>,
     origin: Vec<u32>,
     master_start: Vec<u32>,
+}
+
+#[derive(Default)]
+struct InstBlock {
+    alive: Vec<bool>,
+    callee: Vec<u32>,
+    module: Vec<u32>,
+    name: Vec<u32>,
+    pins: Vec<[u32; 2]>,
+    origin: Vec<u32>,
+}
+
+#[derive(Default)]
+struct InstBlocks {
+    alive: Vec<Vec<bool>>,
+    callee: Vec<Vec<u32>>,
+    module: Vec<Vec<u32>>,
+    name: Vec<Vec<u32>>,
+    pins: Vec<Vec<[u32; 2]>>,
+    origin: Vec<Vec<u32>>,
+}
+
+impl InstBlocks {
+    fn push(&mut self, b: InstBlock) {
+        self.alive.push(b.alive);
+        self.callee.push(b.callee);
+        self.module.push(b.module);
+        self.name.push(b.name);
+        self.pins.push(b.pins);
+        self.origin.push(b.origin);
+    }
 }
 
 #[derive(Default)]

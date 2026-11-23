@@ -253,7 +253,7 @@ sc_api::knobs! {
         /// Run each job whole first (one run of the worker, one check of its answer) and cut
         /// only the jobs that are not accepted whole into windows of a fixed estimated cost by
         /// min-cut bisection, for `logic_opt.rounds` rounds with the cuts of the round before
-        /// moved inside windows. Always on with `hier.mode = flat`, whatever this value is.
+        /// moved inside windows. Always on for a module that received a copy of `synth.inline` (it has a scope tree), whatever this value is.
         windows: bool = false, any, proposed, experimental, semantic;
         /// The target estimated cost of a window, in units where a window of 1000 gates costs
         /// 1000. Read when `logic_opt.windows` is on.

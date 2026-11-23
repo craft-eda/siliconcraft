@@ -2256,6 +2256,84 @@ pub fn check_netlist_units(
     })
 }
 
+/// Merges the golden modules that the netlist has no module for into the module that the
+/// netlist put in their place (`hier.mode = shared`: the lowering merged modules of equal
+/// content, and the instances of each member now name the survivor in the netlist).
+///
+/// A golden module `G` that is a boundary (in `applied`) and has no module of its name in the
+/// netlist is paired with a survivor through the instances: an instance of `G` in a module that
+/// the netlist has too, and the instance of the same name there, which names a module `S` of the
+/// netlist that the golden side has as well. `G` is merged into `S` only when the two have equal
+/// content on the golden side (`merge_equal` decides with an exact compare), so a member that
+/// the lowering of the golden side made different stays without a partner and fails as
+/// `CHK0101`.
+fn merge_golden_members(
+    gold: &mut BitIr,
+    (imp, by_name, canon): (
+        &BitIr,
+        &BTreeMap<String, BModuleId>,
+        &BTreeMap<String, String>,
+    ),
+    applied: &[BModuleId],
+    dp: &sc_db::tables::DpRegionTable,
+) {
+    let is_applied: BTreeSet<BModuleId> = applied.iter().copied().collect();
+    let gold_ids: BTreeMap<String, BModuleId> = gold
+        .modules()
+        .into_iter()
+        .map(|m| (gold.module_name(m).to_owned(), m))
+        .collect();
+    // The survivor of each member, by module.
+    let mut survivor: BTreeMap<BModuleId, BModuleId> = BTreeMap::new();
+    for p in gold.modules() {
+        let Some(&ip) = by_name.get(gold.module_name(p)) else {
+            continue;
+        };
+        let theirs: BTreeMap<String, String> = imp
+            .insts_of(ip)
+            .into_iter()
+            .map(|i| {
+                // A copy of `design.uniquify` is its origin here.
+                let callee = imp.module_name(imp.inst_callee(i));
+                (
+                    imp.str(imp.inst_name(i)).to_owned(),
+                    canon.get(callee).map_or(callee, String::as_str).to_owned(),
+                )
+            })
+            .collect();
+        for i in gold.insts_of(p) {
+            let g = gold.inst_callee(i);
+            if !is_applied.contains(&g) || by_name.contains_key(gold.module_name(g)) {
+                continue;
+            }
+            let Some(s) = theirs
+                .get(gold.str(gold.inst_name(i)))
+                .and_then(|n| gold_ids.get(n))
+            else {
+                continue;
+            };
+            survivor.entry(g).or_insert(*s);
+        }
+    }
+    if survivor.is_empty() {
+        return;
+    }
+    // One class for each survivor; a member takes the class of its survivor; every other module
+    // has a class of its own, so only these merge.
+    let mut class: Vec<u32> = (0..gold
+        .modules()
+        .iter()
+        .map(|m| m.index() + 1)
+        .max()
+        .unwrap_or(0))
+        .map(|k| u32::try_from(k).unwrap_or(u32::MAX) + 1)
+        .collect();
+    for (g, s) in &survivor {
+        class[g.index()] = class[s.index()];
+    }
+    sc_bit::merge_equal(gold, &crate::inline::KernelPar, dp, &class);
+}
+
 /// What [`check_netlist`] found when no output differs.
 #[derive(Clone, Debug, Default)]
 pub struct NetlistChecked {
@@ -3221,6 +3299,14 @@ pub(crate) fn compare_netlist(
         _ => None,
     };
     let mut gold = gold.clone();
+    if pass == Pass::Check {
+        merge_golden_members(
+            &mut gold,
+            (&imp, &by_name, &canon),
+            applied,
+            &design.dp_regions,
+        );
+    }
     // The registers that the netlist lacks and that something reads: when they hold their reset
     // value, the golden side is compared without them (`hold::check`).
     if pass == Pass::Check

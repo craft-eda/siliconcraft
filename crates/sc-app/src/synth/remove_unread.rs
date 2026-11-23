@@ -423,7 +423,15 @@ command = "synth.remove_unread"
         } else {
             HoldCounts::default()
         };
-        let flat = p.flat_only && flat_mode;
+        // `shared` with every instance copied (no boundary below the top) is the flat body.
+        let copied_all = design.ext::<WordIr>(&WORD).is_some_and(|w| {
+            let tops = design.ext::<Tops>(&TOPS);
+            let top = tops_in(bit, w, tops);
+            tops.is_some_and(|t| t.copied() == Some(sc_synth::CopyMode::Shared))
+                && top.len() == 1
+                && !sc_synth::inline::reaches_boundary(bit, top[0], &subject.kept)
+        });
+        let flat = p.flat_only && (flat_mode || copied_all);
         let (seq, rows, gold) = seq_sweep(ctx, &mut subject, flat)?;
         let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
         let facts = held.proven.len() + rows.len();

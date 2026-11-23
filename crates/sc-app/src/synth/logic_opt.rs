@@ -217,7 +217,6 @@ command = "synth.logic_opt"
     fn run(&self, ctx: &mut Ctx, _: LogicOptParams) -> Result<LogicOptimisation, Diagnostic> {
         let knobs = LogicOptKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
-        let hier = sc_synth::HierKnobs::from_values(&ctx.env.knobs)?;
         let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
             Ok(d) => d,
             Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
@@ -252,13 +251,23 @@ command = "synth.logic_opt"
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
             reuse: knobs.reuse,
         };
-        let windows = (knobs.windows || hier.mode == "flat").then(|| WindowSettings {
+        // A module that received a copy of `synth.inline` (it has a scope tree: the top with
+        // every instance copied into it, or a parent content with the instances of the
+        // boundaries still in it) is one big job, so the window planner cuts it whatever
+        // `logic_opt.windows` says: a job that is refused would keep its logic with nothing to
+        // cut it into pieces. Its instances are outputs and inputs of its jobs.
+        let any_copied = bit
+            .modules()
+            .into_iter()
+            .any(|m| bit.scope_tree(m).is_some());
+        let windows = (knobs.windows || any_copied).then(|| WindowSettings {
             cost: f64::from(i32::try_from(knobs.window_cost).unwrap_or(i32::MAX)),
             rounds: u32::try_from(knobs.rounds).unwrap_or(1),
             round_gain: knobs.round_gain,
             round: 0,
             seed: opts.seed,
             whole_first: true,
+            copied_only: !knobs.windows,
         });
         let optimise = ctx.env.live.phase("optimise");
         let mut work = bit.clone();

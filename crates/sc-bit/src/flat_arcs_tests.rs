@@ -317,7 +317,7 @@ fn in_module(
 }
 
 fn plan(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Result<BitIr, FlatError> {
-    FlatPlan::new_with(ir, top, &Serial, libs).and_then(|p| p.build(&Serial, None))
+    FlatPlan::new_with(ir, top, &Serial, libs, &[]).and_then(|p| p.build(&Serial, None))
 }
 
 fn refused(r: Result<BitIr, FlatError>) -> String {
@@ -531,7 +531,7 @@ fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reaso
     for (name, ins, outs, why) in cases {
         let cell = id(&set, name);
         let (ir, top) = plain(cell, ins, outs);
-        let p = FlatPlan::new_with(&ir, top, &Serial, Some(&set)).unwrap();
+        let p = FlatPlan::new_with(&ir, top, &Serial, Some(&set), &[]).unwrap();
         let want: Vec<_> = why.into_iter().map(|w| (cell, 1, vec![w])).collect();
         assert_eq!(p.cells_without_arcs(), want, "{name}");
         assert_eq!(cells_without_arcs(&ir, top, Some(&set)), want, "{name}");
@@ -547,7 +547,7 @@ fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reaso
     // Without a library set every fixed cell is listed.
     let ram = id(&set, "RAM");
     let (ir, top) = plain(ram, &[0, 1], &[2]);
-    let p = FlatPlan::new_with(&ir, top, &Serial, None).unwrap();
+    let p = FlatPlan::new_with(&ir, top, &Serial, None, &[]).unwrap();
     assert_eq!(
         p.cells_without_arcs(),
         vec![(ram, 1, vec![ReadsAll::NoData])]

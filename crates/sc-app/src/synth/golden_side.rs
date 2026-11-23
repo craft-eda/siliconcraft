@@ -13,8 +13,8 @@ use sc_synth::TreeCounts;
 use sc_synth::codes::{SYN0110, SYN1116};
 use sc_synth::lower::prove::TreeProof;
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, GoldBase, HierKnobs, HoldInputs, LowerOpts, MatchLib,
-    golden_bit,
+    ClockGateKnobs, DatapathKnobs, DontUse, GoldBase, GoldMode, HierKnobs, HoldInputs, LowerOpts,
+    MatchLib, golden_bit,
 };
 use sc_word::{WORD_GOLDEN, WordIr};
 
@@ -48,7 +48,10 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
     let dont_use = DontUse::from_knobs(&ctx.env.knobs).map_err(first)?;
     let lib = MatchLib::new(libs, &dont_use).map_err(first)?;
     let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
-    let flat = HierKnobs::from_values(&ctx.env.knobs)?.mode == "flat";
+    let mode = match HierKnobs::from_values(&ctx.env.knobs)?.mode.as_str() {
+        "flat" => GoldMode::Flat,
+        _ => GoldMode::Shared,
+    };
     // The lowering of `synth.lower`, so the hold facts and the relations are asked of the same circuit.
     let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
     let proof = TreeProof::from_knobs(
@@ -61,7 +64,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
         design,
         (libs, &lib),
         &lower,
-        flat,
+        mode,
         &ctx.env.job,
         None,
     )

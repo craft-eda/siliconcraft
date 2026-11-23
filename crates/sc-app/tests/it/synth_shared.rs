@@ -115,6 +115,10 @@ fn design() -> (WordIr, WModuleId) {
 }
 
 fn ctx(reg: &Registry, set: &[(&str, KnobValue)]) -> Ctx {
+    ctx_of(reg, set, design())
+}
+
+fn ctx_of(reg: &Registry, set: &[(&str, KnobValue)], design: (WordIr, WModuleId)) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -124,7 +128,7 @@ fn ctx(reg: &Registry, set: &[(&str, KnobValue)]) -> Ctx {
         knobs.insert((*k).to_owned(), v.clone());
     }
     c.env.knobs = knobs;
-    let (word, top) = design();
+    let (word, top) = design;
     let mut t = c.db.begin();
     t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
     t.set_extension(Arc::new(word.golden())).unwrap();
@@ -336,4 +340,833 @@ fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
     assert_eq!(gates(&bit(&c), "leaf"), 4);
     run(&mut c, json!({"flat_only": true}));
     assert_eq!(gates(&bit(&c), "leaf"), 4);
+}
+
+// ---- the copy that stops at boundaries ----
+
+/// Runs the commands in order, each with no parameters.
+fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
+    for id in ids {
+        reg.command(id)
+            .unwrap()
+            .run_json(c, json!({}))
+            .unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message));
+    }
+}
+
+fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(c, p)
+}
+
+fn reg_of(ir: &mut WordIr, m: WModuleId, clk: ValueId, d: ValueId) -> ValueId {
+    let op = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ValueId::new(ir.op_results(op).start)
+}
+
+/// `rleaf` and `rleaf__1` (equal content: a flop on `a`), and `top` with one instance of each,
+/// `u0` and `u1`. The leaves have no gate.
+fn reg_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let mut leaves = Vec::new();
+    for name in ["rleaf", "rleaf__1"] {
+        let m = ir.add_module(name).unwrap();
+        let clk = input(&mut ir, m, "clk", 1);
+        let a = input(&mut ir, m, "a", 1);
+        let q = reg_of(&mut ir, m, clk, a);
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: q,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        leaves.push(m);
+    }
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let a = input(&mut ir, top, "a", 1);
+    for (k, callee) in leaves.into_iter().enumerate() {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[clk, a],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("y{k}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// `small(a, b) = a & b`; `mid(a, b)` has three gates of its own around one `small`; `wrap`
+/// holds two `mid`s (`m1`, `m2`, with the inputs swapped); `top` holds one `wrap` (`w`). Gives
+/// the IR, the top and the module IDs of `small`, `mid` and `wrap`.
+fn deep_design() -> (WordIr, WModuleId, [WModuleId; 3]) {
+    let mut ir = WordIr::new();
+    let small = ir.add_module("small").unwrap();
+    let a = input(&mut ir, small, "a", 1);
+    let b = input(&mut ir, small, "b", 1);
+    let y = nary(&mut ir, small, OpKind::And, &[a, b]);
+    ir.add_op(
+        small,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let mid = ir.add_module("mid").unwrap();
+    let a = input(&mut ir, mid, "a", 1);
+    let b = input(&mut ir, mid, "b", 1);
+    let u = ir
+        .add_op(
+            mid,
+            OpSpec::Inst {
+                callee: small,
+                name: "s",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let x = ValueId::new(ir.op_results(u).start);
+    let p = nary(&mut ir, mid, OpKind::Xor, &[x, a]);
+    let q = nary(&mut ir, mid, OpKind::Xor, &[x, b]);
+    let y = nary(&mut ir, mid, OpKind::And, &[p, q]);
+    ir.add_op(
+        mid,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let wrap = ir.add_module("wrap").unwrap();
+    let a = input(&mut ir, wrap, "a", 1);
+    let b = input(&mut ir, wrap, "b", 1);
+    let mut outs = Vec::new();
+    for (name, args) in [("m1", [a, b]), ("m2", [b, a])] {
+        let u = ir
+            .add_op(
+                wrap,
+                OpSpec::Inst {
+                    callee: mid,
+                    name,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push(ValueId::new(ir.op_results(u).start));
+    }
+    for (name, v) in ["y1", "y2"].into_iter().zip(outs) {
+        ir.add_op(wrap, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 1);
+    let b = input(&mut ir, top, "b", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: wrap,
+                name: "w",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    for (k, name) in ["y1", "y2"].into_iter().enumerate() {
+        let v = ValueId::new(ir.op_results(u).start + k as u32);
+        ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    (ir, top, [small, mid, wrap])
+}
+
+fn inst_names(ir: &BitIr, module: &str) -> Vec<(String, String)> {
+    let m = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == module)
+        .unwrap();
+    let mut v: Vec<(String, String)> = ir
+        .insts_of(m)
+        .into_iter()
+        .map(|i| {
+            (
+                ir.str(ir.inst_name(i)).to_owned(),
+                ir.module_name(ir.inst_callee(i)).to_owned(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn live_names(ir: &BitIr) -> Vec<String> {
+    ir.modules()
+        .into_iter()
+        .map(|m| ir.module_name(m).to_owned())
+        .collect()
+}
+
+/// The Verilog text of the design after the steps, written to a file.
+fn verilog(reg: &Registry, c: &mut Ctx) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.v");
+    call(
+        reg,
+        c,
+        "io.write_verilog",
+        json!({"out": out, "hierarchy": "stored"}),
+    )
+    .unwrap();
+    std::fs::read_to_string(out).unwrap()
+}
+
+/// A single module: `y = a + b` on two bits.
+fn one_module() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let y = nary(&mut ir, top, OpKind::Add, &[a, b]);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    (ir, top)
+}
+
+/// The Verilog of a design after the whole synthesis flow with the fake workers.
+fn flow_bytes(reg: &Registry, set: &[(&str, KnobValue)], d: (WordIr, WModuleId)) -> String {
+    let rig = crate::synth_check::rig();
+    let mut c = ctx_of(reg, set, d);
+    rig.attach(&mut c);
+    steps(
+        reg,
+        &mut c,
+        &["synth.lower", "synth.remove_unread", "synth.inline"],
+    );
+    call(
+        reg,
+        &mut c,
+        "synth.remove_unread",
+        json!({"flat_only": true}),
+    )
+    .unwrap();
+    steps(reg, &mut c, &["synth.logic_opt", "synth.map"]);
+    verilog(reg, &mut c)
+}
+
+/// Every instance copied (a threshold above every content) is the flat flow: the same netlist,
+/// byte for byte, through the whole flow, with gates and two levels, and for one module.
+#[test]
+fn shared_with_every_instance_copied_gives_flat_bytes() {
+    let reg = registry();
+    let designs: [fn() -> (WordIr, WModuleId); 3] = [reg_design, deep_like, one_module];
+    for design in designs {
+        let flat = flow_bytes(&reg, &[], design());
+        let shared_bytes = flow_bytes(&reg, &shared(1_000_000), design());
+        assert_eq!(flat, shared_bytes);
+    }
+    // The flop names carry the instance paths.
+    let a = flow_bytes(&reg, &shared(1_000_000), reg_design());
+    assert!(a.contains("u0/q"), "{a}");
+}
+
+/// A block stops the copy at any depth and a shared content keeps its instances: the wrap is
+/// copied into the top, the `mid`s stay instances (a boundary of more than one occurrence), and
+/// below them the `small` that is a block stays an instance in `mid`.
+#[test]
+fn copy_stops_at_blocks_and_shared_contents_at_any_depth() {
+    let reg = registry();
+    let (word, top, _) = deep_design();
+    let mut c = ctx_of(&reg, &shared(3), (word, top));
+    call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
+    steps(&reg, &mut c, &["synth.lower"]);
+    let before = bit(&c);
+    assert_eq!(live_names(&before), ["small", "mid", "wrap", "top"]);
+    let out = call(&reg, &mut c, "synth.inline", json!({})).unwrap();
+    let ir = bit(&c);
+    // `wrap` has one occurrence and is copied into the top; its two `mid`s stay.
+    assert_eq!(live_names(&ir), ["small", "mid", "top"], "{out}");
+    assert_eq!(
+        inst_names(&ir, "top"),
+        [
+            ("w/m1".to_owned(), "mid".to_owned()),
+            ("w/m2".to_owned(), "mid".to_owned())
+        ]
+    );
+    assert_eq!(
+        inst_names(&ir, "mid"),
+        [("s".to_owned(), "small".to_owned())]
+    );
+    assert!(inst_names(&ir, "small").is_empty());
+    assert_eq!(out["inlined"], true);
+    // One parent was copied, the top: itself and the wrap.
+    assert_eq!(out["occurrences"], 2, "{out}");
+}
+
+/// A module with an `inout` port is a boundary at any size (the copy would refuse it), so below
+/// the default threshold it stays an instance with its wire while a plain module next to it is
+/// copied: `synth.inline` with the boundaries `shared_boundaries` computes.
+#[test]
+fn an_inout_content_stays_shared_below_the_threshold() {
+    use sc_bit::WireMember;
+    let mut ir = BitIr::new();
+    let pad = ir.add_module("pad");
+    let a = ir.add_input(pad, "a", 0).unwrap();
+    ir.add_output(pad, "y", 0, a).unwrap();
+    let pad_io = ir.add_inout(pad, "io", 0).unwrap();
+    ir.add_wire(pad, "io", &[WireMember::Port(pad_io)]).unwrap();
+    let inner = ir.add_module("inner");
+    let a = ir.add_input(inner, "a", 0).unwrap();
+    ir.add_output(inner, "y", 0, a.not()).unwrap();
+    let wrap = ir.add_module("wrap");
+    let a = ir.add_input(wrap, "a", 0).unwrap();
+    let (_, o) = ir.inst(wrap, inner, "n", &[a]).unwrap();
+    ir.add_output(wrap, "y", 0, o[0]).unwrap();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let top_io = ir.add_inout(top, "io", 0).unwrap();
+    let (p, po) = ir.inst(top, pad, "p", &[a]).unwrap();
+    let (_, wo) = ir.inst(top, wrap, "w", &[a]).unwrap();
+    let z = ir.xor(top, po[0], wo[0], None).unwrap();
+    ir.add_output(top, "y", 0, z).unwrap();
+    ir.add_wire(
+        top,
+        "io",
+        &[
+            WireMember::Port(top_io),
+            WireMember::InstPin {
+                inst: p,
+                port: pad_io,
+            },
+        ],
+    )
+    .unwrap();
+    // The default threshold (1000 gates): the pad and the top are boundaries by their `inout`
+    // port alone, the plain `wrap` and `inner` are not.
+    let counts = [(pad, 1u64), (inner, 1), (wrap, 1)].into_iter().collect();
+    let stop = sc_synth::shared::shared_boundaries(&ir, &[], &counts, 1000);
+    assert_eq!(stop, [pad, top]);
+    let mut word = WordIr::new();
+    let ids: Vec<u32> = ["pad", "inner", "wrap", "top"]
+        .into_iter()
+        .map(|n| word.add_module(n).unwrap().raw())
+        .collect();
+    let applied: Vec<u32> = stop.iter().map(|m| ids[m.index()]).collect();
+    let reg = registry();
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(word)).unwrap();
+    t.set_extension(Arc::new(Tops::new(&[ids[3]]).with_applied(&applied)))
+        .unwrap();
+    t.set_extension(Arc::new(ir)).unwrap();
+    let _ = t.commit("setup");
+    let out = call(&reg, &mut c, "synth.inline", json!({}))
+        .unwrap_or_else(|e| panic!("{e:?} {:?}", c.env.events.take_sorted().0));
+    assert_eq!(out["inlined"], true, "{out}");
+    let out = bit(&c);
+    assert_eq!(live_names(&out), ["pad", "top"]);
+    // `wrap` and `inner` are copied into the top; the pad stays an instance.
+    assert_eq!(
+        inst_names(&out, "top"),
+        [("p".to_owned(), "pad".to_owned())]
+    );
+    let t = out
+        .modules()
+        .into_iter()
+        .find(|&m| out.module_name(m) == "top")
+        .unwrap();
+    let wires = out.wires_of(t);
+    assert_eq!(wires.len(), 1, "{wires:?}");
+    assert!(matches!(wires[0].members[0], WireMember::Port(_)));
+    let WireMember::InstPin { inst, port } = wires[0].members[1] else {
+        panic!("{:?}", wires[0].members)
+    };
+    assert_eq!(out.inst_callee(inst), pad);
+    assert_eq!(port, pad_io);
+    let rec = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().copied();
+    assert_eq!(rec, Some(sc_synth::CopyMode::Shared));
+}
+
+/// `synth.check` after a shared flow compares each content once.
+#[test]
+fn check_claims_equal_distinct_contents() {
+    let reg = registry();
+    let mut c = ctx(&reg, &shared(0));
+    steps(&reg, &mut c, &["synth.lower", "synth.inline", "synth.map"]);
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    // `leaf` and `leaf__1` merged: two contents (`leaf`, `top`) for three occurrences.
+    assert_eq!(out["contents"], 2, "{out}");
+    assert_eq!(out["occurrences"], 3, "{out}");
+    assert_eq!(out["modules"], 2, "{out}");
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    // A flat flow has one content and one occurrence.
+    let mut f = ctx(&reg, &[]);
+    steps(&reg, &mut f, &["synth.lower", "synth.inline", "synth.map"]);
+    let out = call(&reg, &mut f, "synth.check", json!({})).unwrap();
+    assert_eq!(
+        (out["contents"].as_u64(), out["occurrences"].as_u64()),
+        (Some(1), Some(1))
+    );
+}
+
+/// After `design.uniquify` the copies are modules of their own: a wrong cell in one is found in
+/// that copy, and the message names the content, its occurrences and the path of the first.
+#[test]
+fn a_wrong_cell_in_one_copy_is_named_by_path() {
+    use sc_core::id::{InstId, NetId};
+    use sc_core::names::NameLookup;
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    steps(
+        &reg,
+        &mut c,
+        &[
+            "synth.lower",
+            "synth.inline",
+            "synth.map",
+            "design.uniquify",
+        ],
+    );
+    // The data pin of the flop in the module of the instance `u1` moves to another net.
+    let mut t = c.db.begin();
+    let d = t.design();
+    let u1 = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .find(|&i| d.name(*d.insts.name.get(i)) == "u1")
+        .unwrap();
+    let sc_db::MasterRef::Module(copy) = *d.insts.master.get(u1) else {
+        panic!("u1 is not a module instance")
+    };
+    let copy_name = d.name(*d.modules.name.get(copy.raw())).to_owned();
+    let flop = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == copy)
+        .find(|&i| {
+            d.pins_of(InstId::new(i))
+                .iter()
+                .any(|p| d.name(*d.pins.port.get(p.raw())) == "D")
+        })
+        .unwrap();
+    let (pin, net) = d
+        .pins_of(InstId::new(flop))
+        .into_iter()
+        .find(|p| d.name(*d.pins.port.get(p.raw())) == "D")
+        .map(|p| (p, d.pins.net.get(p.raw()).unwrap()))
+        .unwrap();
+    let other = (0..d.nets.len())
+        .map(NetId::new)
+        .find(|n| {
+            *d.nets.alive.get(n.raw())
+                && *n != net
+                && d.nets.constant_of(*n).is_none()
+                && *d.nets.parent.get(n.raw()) == copy
+        })
+        .unwrap();
+    t.connect(pin, Some(other)).unwrap();
+    let _ = t.commit("edit");
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
+    assert_eq!(e.payload["module"], copy_name.as_str(), "{}", e.message);
+    assert!(
+        e.message
+            .ends_with(&format!("(content {copy_name}: 1 occurrence, first at u1)")),
+        "{}",
+        e.message
+    );
+}
+
+/// The flat names of the cells of the top, sorted.
+fn cell_names(c: &Ctx) -> Vec<String> {
+    use sc_core::names::NameLookup;
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let top = d.top.unwrap();
+    let mut v: Vec<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == top)
+        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The instance paths of a shared flow, after `design.uniquify` and `design.flatten`, are the
+/// flat names of the flat flow.
+#[test]
+fn shared_names_match_flat_after_uniquify() {
+    let reg = registry();
+    let mut flat = ctx_of(&reg, &[], reg_design());
+    steps(
+        &reg,
+        &mut flat,
+        &["synth.lower", "synth.inline", "synth.map"],
+    );
+    let mut sh = ctx_of(&reg, &shared(0), reg_design());
+    steps(
+        &reg,
+        &mut sh,
+        &[
+            "synth.lower",
+            "synth.inline",
+            "synth.map",
+            "design.uniquify",
+            "design.flatten",
+        ],
+    );
+    let (a, b) = (cell_names(&flat), cell_names(&sh));
+    assert!(a.iter().any(|n| n.starts_with("u0/")), "{a:?}");
+    assert_eq!(a, b);
+}
+
+/// The flow after the mapping works on a shared netlist: `design.uniquify`, `design.flatten`,
+/// `floorplan.init`,
+/// global placement, `timing.report` and the verilog writer.
+#[test]
+fn a_shared_netlist_runs_through_the_flow() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    steps(
+        &reg,
+        &mut c,
+        &[
+            "synth.lower",
+            "synth.inline",
+            "synth.map",
+            "design.uniquify",
+        ],
+    );
+    {
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let live = (0..d.modules.len())
+            .filter(|&m| *d.modules.alive.get(m))
+            .count();
+        assert_eq!(live, 3, "top and one module for each of the two copies");
+    }
+    // The floorplan reads a flat design.
+    steps(&reg, &mut c, &["design.flatten"]);
+    let before = c.db.snapshot().epoch;
+    let run = |c: &mut Ctx, id: &str, p: Value| {
+        call(&reg, c, id, p).unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message))
+    };
+    run(
+        &mut c,
+        "floorplan.init",
+        json!({
+            "utilisation": 0.3, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+            "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
+        }),
+    );
+    assert!(c.db.snapshot().epoch > before);
+    run(&mut c, "place.global", json!({"init": "center"}));
+    let dir = tempfile::tempdir().unwrap();
+    run(
+        &mut c,
+        "timing.report",
+        json!({
+            "out_dir": dir.path().display().to_string(),
+            "paths": 0, "paths_per_endpoint": 1, "digits": 3, "fanout": false, "cap": false,
+            "nets": false, "summary": true, "paths_txt": false, "paths_json": false,
+            "points": false, "endpoint_slacks": "none", "slack_bins": [0.0],
+        }),
+    );
+    let text = verilog(&reg, &mut c);
+    assert!(text.contains("u0/q") && text.contains("u1/q"), "{text}");
+}
+
+/// `small(a, b) = a + b` (two bits); `mid(a, b)` holds one `small` and a few gates of its own;
+/// `blk(a, b)` holds two `mid` (`m1`, `m2`) and one `small` (`s`); `top` holds two `blk`.
+fn two_parents() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let small = ir.add_module("small").unwrap();
+    let a = input(&mut ir, small, "a", 2);
+    let b = input(&mut ir, small, "b", 2);
+    let y = nary(&mut ir, small, OpKind::Add, &[a, b]);
+    ir.add_op(
+        small,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let inst = |ir: &mut WordIr, m, callee, name: &str, args: &[ValueId]| {
+        let u = ir
+            .add_op(m, OpSpec::Inst { callee, name, args }, None, None)
+            .unwrap();
+        ValueId::new(ir.op_results(u).start)
+    };
+    let mid = ir.add_module("mid").unwrap();
+    let a = input(&mut ir, mid, "a", 2);
+    let b = input(&mut ir, mid, "b", 2);
+    let x = inst(&mut ir, mid, small, "s", &[a, b]);
+    let p = nary(&mut ir, mid, OpKind::Xor, &[x, a]);
+    let q = nary(&mut ir, mid, OpKind::Xor, &[x, b]);
+    let r = nary(&mut ir, mid, OpKind::And, &[p, q]);
+    let y = nary(&mut ir, mid, OpKind::Xor, &[r, p]);
+    ir.add_op(
+        mid,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let blk = ir.add_module("blk").unwrap();
+    let a = input(&mut ir, blk, "a", 2);
+    let b = input(&mut ir, blk, "b", 2);
+    let m1 = inst(&mut ir, blk, mid, "m1", &[a, b]);
+    let m2 = inst(&mut ir, blk, mid, "m2", &[b, a]);
+    let s = inst(&mut ir, blk, small, "s", &[a, b]);
+    let y = nary(&mut ir, blk, OpKind::Xor, &[m1, m2]);
+    let y = nary(&mut ir, blk, OpKind::Xor, &[y, s]);
+    ir.add_op(
+        blk,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    let k1 = inst(&mut ir, top, blk, "k1", &[a, b]);
+    let k2 = inst(&mut ir, top, blk, "k2", &[b, a]);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "y1",
+            value: k1,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "y2",
+            value: k2,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    (ir, top)
+}
+
+/// A block that holds a plain child (`small`) and a shared content (`mid`, which holds a
+/// `small` too): two parents get a copy (`blk` and `mid`), each with its own regions, and the
+/// shared `mid` inside the block stays an instance.
+#[test]
+fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(8), two_parents());
+    call(&reg, &mut c, "design.block", json!({"module": "blk"})).unwrap();
+    steps(&reg, &mut c, &["synth.lower"]);
+    assert_eq!(live_names(&bit(&c)), ["small", "mid", "blk", "top"]);
+    let regions_before = c.db.snapshot().design.dp_regions.len();
+    let out = call(&reg, &mut c, "synth.inline", json!({})).unwrap();
+    let ir = bit(&c);
+    assert_eq!(live_names(&ir), ["mid", "blk", "top"], "{out}");
+    assert_eq!(
+        inst_names(&ir, "blk"),
+        [
+            ("m1".to_owned(), "mid".to_owned()),
+            ("m2".to_owned(), "mid".to_owned())
+        ]
+    );
+    assert_eq!(
+        inst_names(&ir, "top"),
+        [
+            ("k1".to_owned(), "blk".to_owned()),
+            ("k2".to_owned(), "blk".to_owned())
+        ]
+    );
+    assert!(inst_names(&ir, "mid").is_empty());
+    // Two plans: `blk` and `mid`; each copy of `small` made its own regions.
+    assert_eq!(out["occurrences"], 4, "{out}");
+    assert!(out["regions"].as_u64().unwrap() >= 2, "{out}");
+    assert!(c.db.snapshot().design.dp_regions.len() > regions_before);
+    // The flow goes on and the check passes.
+    steps(&reg, &mut c, &["synth.map"]);
+    let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(checked["contents"], 3, "{checked}");
+    assert_eq!(checked["outputs_different"], 0, "{checked}");
+}
+
+/// The shared flow gives the same netlist at 1 and 8 threads, with two plans.
+#[test]
+fn the_shared_flow_is_the_same_at_one_and_eight_threads() {
+    let reg = registry();
+    let run = |threads: usize, d: fn() -> (WordIr, WModuleId), set: &[(&str, KnobValue)]| {
+        sc_kernel::run_at(threads, || {
+            let mut c = ctx_of(&reg, set, d());
+            call(&reg, &mut c, "design.block", json!({"module": "blk"})).ok();
+            steps(&reg, &mut c, &["synth.lower", "synth.inline", "synth.map"]);
+            verilog(&reg, &mut c)
+        })
+        .unwrap()
+    };
+    assert_eq!(run(1, deep_like, &shared(0)), run(8, deep_like, &shared(0)));
+    assert_eq!(
+        run(1, two_parents, &shared(8)),
+        run(8, two_parents, &shared(8))
+    );
+}
+
+fn deep_like() -> (WordIr, WModuleId) {
+    let (ir, top, _) = deep_design();
+    (ir, top)
+}
+
+/// The golden side of a shared lowering keeps both parameter sets of the boundary unspecialised,
+/// each with its full gate count, which is the count of the survivor in the implementation.
+#[test]
+fn the_golden_side_keeps_every_member_unspecialised() {
+    use sc_synth::{DatapathKnobs, DontUse, GoldMode, LowerOpts, MatchLib};
+    let reg = registry();
+    let mut c = ctx(&reg, &shared(0));
+    steps(&reg, &mut c, &["synth.lower"]);
+    let snap = c.db.snapshot();
+    let design = &snap.design;
+    let libs = design.libs.as_deref().unwrap();
+    let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
+    let golden = design.ext::<WordIr>(&sc_word::WORD_GOLDEN).unwrap();
+    let opts = LowerOpts::for_golden(
+        DatapathKnobs::default(),
+        false,
+        &lib,
+        sc_synth::lower::prove::TreeProof::default(),
+    );
+    let g = sc_synth::golden_bit(
+        golden,
+        design,
+        (libs, &lib),
+        &opts,
+        GoldMode::Shared,
+        &sc_kernel::Job::default(),
+        None,
+    )
+    .unwrap();
+    // Both members are boundaries; the netlist holds only the survivor, with 4 gates.
+    for name in ["leaf", "leaf__1"] {
+        assert_eq!(gates(&g.bit, name), 4, "golden {name}");
+    }
+    assert_eq!(gates(design.ext::<BitIr>(&BIT).unwrap(), "leaf"), 4);
+}
+
+/// With the rule that no constant crosses a shared port removed (the constants propagated into
+/// the boundary as the flat flow does), the netlist's leaf differs from the golden leaf, which
+/// keeps its logic: `synth.check` reports it.
+#[test]
+fn the_rule_that_no_constant_crosses_a_shared_port_is_what_the_check_needs() {
+    let reg = registry();
+    let mut c = ctx(&reg, &shared(0));
+    steps(&reg, &mut c, &["synth.lower"]);
+    // The mutation: propagate with no boundary kept.
+    let snap = c.db.snapshot();
+    let design = &snap.design;
+    let mut ir = design.ext::<BitIr>(&BIT).unwrap().clone();
+    let word = design.ext::<WordIr>(&sc_word::WORD).unwrap();
+    let tops = sc_synth::specialise::tops_in(&ir, word, design.ext::<Tops>(&TOPS));
+    sc_synth::specialise::propagate_port_constants(&mut ir, &tops, &[]).unwrap();
+    drop(snap);
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(ir)).unwrap();
+    let _ = t.commit("mutation");
+    steps(&reg, &mut c, &["synth.inline", "synth.map"]);
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
+    assert!(e.message.contains("module leaf"), "{}", e.message);
+}
+
+/// `synth.inline` records what it copied and `synth.check` reads the record: a check in the other
+/// `hier.mode` is `SYN1118`, and a lowering again clears the record.
+#[test]
+fn the_check_reads_the_record_of_the_copy() {
+    let reg = registry();
+    let mut c = ctx(&reg, &shared(0));
+    let copied = |c: &Ctx| c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().copied();
+    steps(&reg, &mut c, &["synth.lower"]);
+    assert_eq!(copied(&c), None);
+    steps(&reg, &mut c, &["synth.inline", "synth.map"]);
+    assert_eq!(copied(&c), Some(sc_synth::CopyMode::Shared));
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    c.env
+        .knobs
+        .insert("hier.mode".into(), KnobValue::Str("flat".into()));
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1118", "{}", e.message);
+    assert!(
+        e.message.contains("hier.mode = shared") && e.message.contains("is flat now"),
+        "{}",
+        e.message
+    );
+    steps(&reg, &mut c, &["synth.lower"]);
+    assert_eq!(copied(&c), None);
 }

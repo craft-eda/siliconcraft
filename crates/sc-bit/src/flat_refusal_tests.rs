@@ -719,3 +719,60 @@ fn a_fixed_cell_whose_pins_do_not_fit_its_inputs_is_refused() {
         "{m}"
     );
 }
+
+// ---- the partial copy ----
+
+/// `ir` with the bodies of `parents` replaced by their partial copy that keeps the instances of
+/// `stop`, and the modules nothing names retired: what `synth.inline` does in shared mode.
+fn partial_copy(ir: &BitIr, top: BModuleId, parents: &[BModuleId], stop: &[BModuleId]) -> BitIr {
+    use crate::flat::{FlatPlan, Serial};
+    let parts: Vec<(BModuleId, BitIr)> = parents
+        .iter()
+        .map(|&p| {
+            let plan = FlatPlan::new_with(ir, p, &Serial, None, stop).unwrap();
+            (p, plan.build(&Serial, None).unwrap())
+        })
+        .collect();
+    let mut out = ir.clone();
+    for (p, part) in &parts {
+        out.replace_body(*p, part).unwrap();
+    }
+    out.retire_unreachable(top);
+    out
+}
+
+#[test]
+fn the_partial_copy_behaves_as_the_hierarchy_with_stops_at_depth_one_and_two() {
+    let (ir, top) = hand_design(false);
+    let mid = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == "mid")
+        .unwrap();
+    let leaf = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == "leaf")
+        .unwrap();
+    // Depth 1: the `mid`s stay instances of the top, the leaves of the top and of `mid` are
+    // copied (two parents). Depth 2: the leaves stay, in the top and in the copied `mid`s.
+    for (parents, stop) in [(vec![top, mid], vec![mid]), (vec![top], vec![leaf])] {
+        let copy = partial_copy(&ir, top, &parents, &stop);
+        let names = |m| -> Vec<String> {
+            let mut v: Vec<String> = copy
+                .insts_of(m)
+                .into_iter()
+                .map(|i| copy.str(copy.inst_name(i)).to_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        if stop == [mid] {
+            assert_eq!(names(top), ["m1", "m2"]);
+            assert!(names(mid).is_empty());
+        } else {
+            assert_eq!(names(top), ["m1/l", "m2/l", "u1", "u2"]);
+        }
+        assert!(same_behaviour((&ir, top), (&copy, top)), "{stop:?}");
+    }
+}
