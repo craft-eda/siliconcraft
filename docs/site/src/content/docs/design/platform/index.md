@@ -31,10 +31,11 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 6. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
 7. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
 8. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
-9. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
-10. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
-11. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
-12. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
+9. [Content identity](/design/platform/content-identity/): when two modules are one content, so synthesis and its checks work once per distinct module.
+10. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
+11. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
+12. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
+13. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
 
 ## Allocator
 

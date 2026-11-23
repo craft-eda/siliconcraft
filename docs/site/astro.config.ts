@@ -103,6 +103,7 @@ export default defineConfig({
                 "design/platform/route-segments",
                 "design/platform/extension-sections",
                 "design/platform/hierarchy-record",
+                "design/platform/content-identity",
                 "design/platform/kernel-allocation",
                 "design/platform/command-recovery",
                 "design/platform/worker-processes",
