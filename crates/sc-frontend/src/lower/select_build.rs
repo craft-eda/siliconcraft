@@ -78,6 +78,35 @@ pub(super) fn decoded_is_smaller(n: u64, w: u32) -> bool {
     n >= 3 && u64::from(w) * (n - 2) > decode_nodes(l, n)
 }
 
+/// Whether every entry of a read is a constant: each a `const`, or a slice of one value that is
+/// a `const` or a `concat` of `const`s (the elements of a constant table). Such a read is a
+/// table, not the read of a memory. The base is looked at once, so the cost is the entries.
+fn constant_entries(cx: &Cx<'_>, entries: &[ValueId]) -> bool {
+    let is_const = |v: ValueId| cx.ir.op_kind(cx.ir.value_op(v)) == OpKind::Const;
+    if entries.iter().all(|e| is_const(*e)) {
+        return true;
+    }
+    let mut base = None;
+    for e in entries {
+        let op = cx.ir.value_op(*e);
+        if cx.ir.op_kind(op) != OpKind::Slice {
+            return false;
+        }
+        let b = cx.ir.op_args(op)[0];
+        if *base.get_or_insert(b) != b {
+            return false;
+        }
+    }
+    base.is_some_and(|b| {
+        let op = cx.ir.value_op(b);
+        match cx.ir.op_kind(op) {
+            OpKind::Const => true,
+            OpKind::Concat => cx.ir.op_args(op).iter().all(|a| is_const(*a)),
+            _ => false,
+        }
+    })
+}
+
 /// The OR of the AND terms: one `or` over all of them, which lowers as a balanced tree. Groups
 /// of three terms (the shape of the three-term and-or-invert cells) were measured and give the
 /// same netlist within 0.01 % of area, because the logic optimisation restructures the tree.
@@ -135,23 +164,28 @@ fn indexed(
         return Err(bad(cx));
     }
     if decoded_is_smaller(n, w) {
-        let mut terms = Vec::with_capacity(s.entries.len());
-        let mut hits = Vec::with_capacity(s.entries.len());
-        for (p, e) in (0..n).zip(s.entries) {
-            let k = int_const(cx, width, i128::from(p), span)?;
-            let hit = icmp(cx, Pred::Eq, pos, k, span)?;
-            hits.push(hit);
-            if !cx.opts.array_marks {
-                terms.push(gated(cx, hit, *e, w, span)?);
+        if cx.opts.array_marks && !constant_entries(cx, s.entries) {
+            let mut hits = Vec::with_capacity(s.entries.len());
+            for p in 0..n {
+                let k = int_const(cx, width, i128::from(p), span)?;
+                hits.push(icmp(cx, Pred::Eq, pos, k, span)?);
             }
-        }
-        if cx.opts.array_marks && hits.len() >= 2 {
             // The hits are exclusive, so the one-hot select is exact. The first row is the
-            // lowest bit of the select.
+            // lowest bit of the select. The op is marked as the read of an array: `synth.lower`
+            // tags only these ops, never a `case` merge or a table.
             hits.reverse();
             let sel = nary(cx, OpKind::Concat, &hits, span)?;
             let data: Vec<ValueId> = s.entries.to_vec();
-            return emit_op(cx, OpSpec::OnehotMux { sel, data: &data }, span);
+            let v = emit_op(cx, OpSpec::OnehotMux { sel, data: &data }, span)?;
+            let op = cx.ir.value_op(v);
+            cx.ir.set_array_read(op)?;
+            return Ok(v);
+        }
+        let mut terms = Vec::with_capacity(s.entries.len());
+        for (p, e) in (0..n).zip(s.entries) {
+            let k = int_const(cx, width, i128::from(p), span)?;
+            let hit = icmp(cx, Pred::Eq, pos, k, span)?;
+            terms.push(gated(cx, hit, *e, w, span)?);
         }
         return or_of_terms(cx, &terms, span);
     }

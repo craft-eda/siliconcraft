@@ -10609,6 +10609,7 @@ unit = ""
 digits = 0
 better = "none"
 
+
 [[metric]]
 key = "antenna.nets_without_gates"
 stage = "routing"
@@ -10616,6 +10617,7 @@ label = "antenna: nets without gates"
 unit = ""
 digits = 0
 better = "none"
+
 
 [[metric]]
 key = "antenna.violations"

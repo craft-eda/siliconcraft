@@ -460,11 +460,71 @@ pub fn logic_opt_cached(
     logic_opt_run(ir, env, lib, opts, windows, progress, cache, &Live::none())
 }
 
+/// [`logic_opt_rounds`] and, when the design has array regions, the note `SYN0920` once, with
+/// the regions and gates that stay as lowered.
 #[allow(
     clippy::too_many_arguments,
     reason = "the state of one run, as for `run_round`"
 )]
 fn logic_opt_run(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    lib: &MatchLib,
+    opts: &LogicOptOpts,
+    windows: Option<&WindowSettings>,
+    progress: &dyn Fn(u64, u64),
+    cache: &ResultCache,
+    live: &Live,
+) -> Result<OptReport, Vec<Diagnostic>> {
+    let mut report = logic_opt_rounds(ir, env, lib, opts, windows, progress, cache, live)?;
+    if opts.recipes > 0 {
+        let (regions, gates) = array_regions_held(ir);
+        if regions > 0 {
+            report.diags.push(Diagnostic::new(
+                crate::codes::SYN0920,
+                format!(
+                    "{regions} array {} ({gates} {}) keep their logic",
+                    if regions == 1 { "region" } else { "regions" },
+                    if gates == 1 { "gate" } else { "gates" },
+                ),
+            ));
+        }
+    }
+    Ok(report)
+}
+
+/// The array regions of the design and the gates that carry their tag, which no job runs.
+fn array_regions_held(ir: &BitIr) -> (usize, usize) {
+    let (mut regions, mut gates) = (0, 0);
+    for m in ir.modules() {
+        let held: std::collections::BTreeSet<u32> = ir
+            .arith_regions_of(m)
+            .filter(|(_, ports)| ports.iter().any(|p| matches!(p.0, sc_db::Role::RData(_))))
+            .map(|(r, _)| r.raw())
+            .collect();
+        if held.is_empty() {
+            continue;
+        }
+        regions += held.len();
+        gates += ir
+            .nodes_of(m)
+            .into_iter()
+            .filter(|n| {
+                matches!(ir.node_kind(*n), NodeKind::And | NodeKind::Xor)
+                    && ir
+                        .node_dp_region(*n)
+                        .is_some_and(|r| held.contains(&r.raw()))
+            })
+            .count();
+    }
+    (regions, gates)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of one run, as for `run_round`"
+)]
+fn logic_opt_rounds(
     ir: &mut BitIr,
     env: &WorkerEnv<'_>,
     lib: &MatchLib,
@@ -695,8 +755,6 @@ fn run_round(
     let mut list: Vec<(String, JobSpec, usize, Vec<NodeId>)> = Vec::new();
     let mut plan = PlanStats::default();
     let mut role_diags: Vec<Diagnostic> = Vec::new();
-    let mut held_jobs = 0_usize;
-    let mut held_gates = 0_usize;
     {
         let _s = tracing::info_span!("cut_jobs").entered();
         let cutter = windows.map_or(Cutter::Packed(JOB_TARGET), |(set, seams)| {
@@ -710,11 +768,24 @@ fn run_round(
             };
             // Without region cuts a job builds its gates with no region tag: the roles stay
             // boundaries of the jobs, and the gates of the marked regions lose their tag.
-            if !opts.region_cuts && ir.arith_regions_of(m).next().is_some() {
+            let is_array =
+                |p: &[(sc_db::Role, Lit)]| p.iter().any(|x| matches!(x.0, sc_db::Role::RData(_)));
+            let arrays = ir.arith_regions_of(m).filter(|(_, p)| is_array(p)).count();
+            let others = ir.arith_regions_of(m).filter(|(_, p)| !is_array(p)).count();
+            if !opts.region_cuts && others > 0 {
                 role_diags.push(Diagnostic::new(
                     crate::codes::SYN0919,
                     format!(
                         "module {} has arithmetic regions and logic_opt.region_cuts is off: the gates that the jobs rebuild lose their region tag",
+                        ir.module_name(m)
+                    ),
+                ));
+            }
+            if !opts.region_cuts && arrays > 0 {
+                role_diags.push(Diagnostic::new(
+                    crate::codes::SYN0922,
+                    format!(
+                        "module {} has array regions and logic_opt.region_cuts is off: the jobs rebuild their gates with no region tag and regroup the rows",
                         ir.module_name(m)
                     ),
                 ));
@@ -728,8 +799,6 @@ fn run_round(
                 // The read of a memory keeps its gates: every bit has the same row grouping and
                 // the job would regroup them per bit.
                 if jobs::is_array(ir, &p.spec) {
-                    held_jobs += 1;
-                    held_gates += p.gates;
                     continue;
                 }
                 // The cut makes every role an input or an output of its job; a job whose answer
@@ -822,12 +891,6 @@ fn run_round(
         got_all.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     };
     let mut report = OptReport::default();
-    if held_jobs > 0 {
-        role_diags.push(Diagnostic::new(
-            crate::codes::SYN0920,
-            format!("{held_jobs} jobs of array regions ({held_gates} gates) keep their logic"),
-        ));
-    }
     report.diags.extend(role_diags);
     let splice_span = tracing::info_span!(
         "splice_all",

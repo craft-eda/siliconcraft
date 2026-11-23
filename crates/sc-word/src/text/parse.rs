@@ -402,6 +402,13 @@ impl<'a> P<'a> {
                 (self.c.values_n(3)?, Extra::Seq(name, 0))
             }
             OpKind::Tristate => (self.c.values_n(2)?, Extra::None),
+            OpKind::OnehotMux => {
+                let array = self.c.is_ident("array");
+                if array {
+                    self.c.pos += 1;
+                }
+                (self.c.values()?, Extra::Num(u32::from(array)))
+            }
             OpKind::Latch => {
                 let (name, _) = self.c.string("the latch name")?;
                 (self.c.values_n(2)?, Extra::Seq(name, 0))

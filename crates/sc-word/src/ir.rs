@@ -459,6 +459,34 @@ impl WordIr {
         Ok(())
     }
 
+    /// Marks a `onehot_mux` as the read of an array: the frontend makes it from the decoded
+    /// read of an unpacked array with a computed index, and `synth.lower` may open an array
+    /// region for it. The value of the op does not change.
+    ///
+    /// # Errors
+    /// `WRD0103` when `op` is missing, dead or not a `word.onehot_mux`. A failing call changes
+    /// nothing.
+    pub fn set_array_read(&mut self, op: OpId) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len()
+            || !self.is_alive(op)
+            || self.op_kind(op) != OpKind::OnehotMux
+        {
+            return Err(err(
+                WRD0103,
+                format!("{op} does not exist, was killed or is not a word.onehot_mux"),
+            ));
+        }
+        self.ops_attr.set(op.raw(), [1, 0]);
+        Ok(())
+    }
+
+    /// Whether `op` is a `onehot_mux` marked as the read of an array.
+    #[must_use]
+    pub fn is_array_read(&self, op: OpId) -> bool {
+        self.op_kind(op) == OpKind::OnehotMux && self.op_attr(op)[0] == 1
+    }
+
     /// The shape of a `reg` op: whether it has an enable and which reset it has. `None` when
     /// `op` is not a `reg` or its flags are not a combination that the verifier accepts.
     #[must_use]

@@ -14,7 +14,7 @@ use sc_db::Design;
 use sc_word::{OpKind, Report, VerifyOptions};
 
 use super::super::eval::{Built, Dc, OPTS, eval};
-use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
+use super::super::{BlackBox, LowerOptions, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
     RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, WIDTH_RULE,
@@ -2487,6 +2487,92 @@ fn cycle_diags(l: &Lowered) -> Vec<String> {
         .filter(|d| d.code().as_str() == "WRD0104")
         .map(|d| d.message.clone())
         .collect()
+}
+
+/// `y = mem[i]` with `mem[0] = {y[6:0], din}` and `mem[k] = src[k]` for the other rows of 16:
+/// a cycle by width through the read of an array, which no bit of `y` closes.
+fn array_read_in_a_width_cycle() -> Exchange {
+    let mut b = ExBuilder::new();
+    let t8 = b.bits(8, false, false);
+    let t1 = b.bits(1, false, false);
+    let ti = b.bits(4, false, false);
+    let at = b.array(t8, 0, 15);
+    let mut m = b.module("t");
+    let src = m.input("src", at);
+    let din = m.input("din", t1);
+    let i = m.input("i", ti);
+    let y = m.output("y", t8);
+    let mem = m.var("mem", VarKind::Variable, at);
+    let row = |m: &mut ModBuilder<'_>, arr: u32, k: u32| {
+        let base = m.refv(arr);
+        let t32 = m.bits(32, true, false);
+        let index = m.konst(t32, &format!("{k:x}"));
+        m.expr(Expr::Index {
+            base,
+            index,
+            left: 0,
+            right: 15,
+            elem: 8,
+            ty: t8,
+            span: span(),
+        })
+    };
+    for k in 1..16 {
+        let (l, r) = (row(&mut m, mem, k), row(&mut m, src, k));
+        m.assign(l, r);
+    }
+    let low = part(&mut m, y, 8, 6, 0);
+    let d = m.refv(din);
+    let cat = m.expr(Expr::Concat {
+        items: vec![low, d],
+        ty: t8,
+        span: span(),
+    });
+    let l0 = row(&mut m, mem, 0);
+    m.assign(l0, cat);
+    let (base, ri) = (m.refv(mem), m.refv(i));
+    let read = m.expr(Expr::Index {
+        base,
+        index: ri,
+        left: 0,
+        right: 15,
+        elem: 8,
+        ty: t8,
+        span: span(),
+    });
+    let ly = m.refv(y);
+    m.assign(ly, read);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn a_marked_array_read_in_a_width_cycle_is_split_like_the_or_of_ands() {
+    let ex = array_read_in_a_width_cycle();
+    for marks in [false, true] {
+        let opts = LowerOptions {
+            array_marks: marks,
+            ..OPTS
+        };
+        let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
+        assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+        let b = built(&l);
+        assert_eq!(b.count(OpKind::OnehotMux) > 0, marks, "{}", text(&l));
+        let src: Vec<(String, u128)> = (0..16)
+            .map(|k: u32| (format!("src[{k}]"), 0x10 + u128::from(k)))
+            .collect();
+        for i in 0..16u128 {
+            for din in 0..2u128 {
+                let mut ins = src.clone();
+                ins.push(("din".to_owned(), din));
+                ins.push(("i".to_owned(), i));
+                let ins: Vec<(&str, u128)> = ins.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+                // Row 0 reads its own output: every bit of y is `din`.
+                let want = if i == 0 { 0xff * din } else { 0x10 + i };
+                assert_eq!(run(&l, &ins)["y"], want, "marks {marks} i {i} din {din}");
+            }
+        }
+    }
 }
 
 #[test]

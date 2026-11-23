@@ -2270,7 +2270,7 @@ fn the_job_of_an_array_region_is_not_run() {
     assert_eq!(notes.len(), 1, "{:?}", r.diags);
     assert_eq!(
         notes[0].message,
-        "1 jobs of array regions (4 gates) keep their logic"
+        "1 array region (4 gates) keep their logic"
     );
     // The gates and their fanins are as they were: the region is identical in both Bit IRs.
     let before: Vec<_> = ir0
@@ -2287,6 +2287,83 @@ fn the_job_of_an_array_region_is_not_run() {
         .collect();
     assert_eq!(before, after);
     assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn an_array_region_with_untagged_logic_on_both_sides_is_still_held() {
+    // Untagged duplicated logic feeds the region (its row selects) and reads it (its data
+    // bits), so the region sits between two groups of the rest: the epochs keep it a job of
+    // its own, which is not run, while the logic around it is optimised.
+    let mut ir0 = BitIr::new();
+    let m = ir0.add_module("top");
+    let ins: Vec<Lit> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|n| ir0.add_input(m, n, 0).unwrap())
+        .collect();
+    let r0 = Some(DpRegionId::new(0));
+    let [z1, z2] = doubled(&mut ir0, m, [ins[0], ins[1], ins[2]], None);
+    let [y1, y2] = doubled(&mut ir0, m, [z1, z2, ins[3]], r0);
+    let [w1, w2] = doubled(&mut ir0, m, [y1, y2, ins[0]], None);
+    ir0.add_output(m, "o0", 0, w1).unwrap();
+    ir0.add_output(m, "o1", 0, w2).unwrap();
+    ir0.set_arith_ports(
+        m,
+        DpRegionId::new(0),
+        vec![
+            (sc_db::Role::Row(0, 0), z1),
+            (sc_db::Role::Row(0, 1), z2),
+            (sc_db::Role::RData(0), y1),
+            (sc_db::Role::RData(1), y2),
+        ],
+    );
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert_eq!(region_gates(&ir, m), 4);
+    assert!(
+        gates(&ir, m) < gates(&ir0, m),
+        "the logic around it is optimised"
+    );
+    assert!(
+        r.diags.iter().any(|d| d.code().as_str() == "SYN0920"
+            && d.message == "1 array region (4 gates) keep their logic"),
+        "{:?}",
+        r.diags
+    );
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn without_region_cuts_an_array_region_has_its_own_note() {
+    let (ir0, m) = array_stage();
+    let (arith, _, _) = marked_stage();
+    let o = LogicOptOpts {
+        region_cuts: false,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &o).unwrap();
+    let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
+    assert!(codes.contains(&"SYN0922"), "{codes:?}");
+    assert!(!codes.contains(&"SYN0919"), "{codes:?}");
+    let msg = r
+        .diags
+        .iter()
+        .find(|d| d.code().as_str() == "SYN0922")
+        .unwrap();
+    assert!(
+        msg.message.contains("module top has array regions"),
+        "{}",
+        msg.message
+    );
+    // The same module marked as an adder keeps the note of the adders.
+    let mut ir2 = arith;
+    let r2 = run("strash", &mut ir2, &o).unwrap();
+    let codes2: Vec<&str> = r2.diags.iter().map(|d| d.code().as_str()).collect();
+    assert!(
+        codes2.contains(&"SYN0919") && !codes2.contains(&"SYN0922"),
+        "{codes2:?}"
+    );
+    let _ = m;
 }
 
 #[test]

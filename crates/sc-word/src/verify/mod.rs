@@ -816,6 +816,17 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
         }
         OpKind::Const => check_const(ctx, sink, o, rw),
         OpKind::Inst => check_inst(ctx, sink, o, &args, &widths),
+        OpKind::OnehotMux if attr[0] > 1 || attr[1] != 0 => {
+            ctx.fault(
+                sink,
+                o,
+                WRD0109,
+                format!(
+                    "word.onehot_mux: the attribute words are {} and {}, not 0 or 1 and 0",
+                    attr[0], attr[1]
+                ),
+            );
+        }
         _ => {}
     }
 
