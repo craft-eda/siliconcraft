@@ -235,6 +235,19 @@ pub struct RoundLog {
     pub settled: u64,
     /// The calls of the sweep of the reduced model.
     pub sweep_calls: u64,
+    /// The conflicts of the sweep calls (part of `conflicts`).
+    pub sweep_conflicts: u64,
+    /// The sweep calls that proved the pair equal.
+    pub sweep_unsat: u64,
+    /// The sweep calls that gave a difference.
+    pub sweep_sat: u64,
+    /// The sweep calls that ran out of conflicts.
+    pub sweep_exhausted: u64,
+    /// The sweep pairs that an earlier round of the loop had proved equal: taken without a
+    /// call (`SweepCache`).
+    pub kept_unsat: u64,
+    /// The sweep pairs that an earlier round had shown different: taken without a call.
+    pub kept_sat: u64,
     /// Of the merges, those under a guard (an x rail): `e ? k : p` for `e | k == p`.
     pub guarded: u64,
     /// The solvers of the item calls (a group of items whose cones meet).
@@ -443,6 +456,18 @@ pub struct RoundProgress {
     pub sat_calls: u64,
     /// The calls of the sweep of the reduced model.
     pub sweep_calls: u64,
+    /// The conflicts of the sweep calls.
+    pub sweep_conflicts: u64,
+    /// The sweep calls that proved the pair equal.
+    pub sweep_unsat: u64,
+    /// The sweep calls that gave a difference.
+    pub sweep_sat: u64,
+    /// The sweep calls that ran out of conflicts.
+    pub sweep_exhausted: u64,
+    /// The sweep pairs taken from an earlier round, proved equal there.
+    pub kept_unsat: u64,
+    /// The sweep pairs taken from an earlier round, shown different there.
+    pub kept_sat: u64,
     /// The step calls that gave a counterexample.
     pub sat: u64,
     /// The candidates the round dropped.
@@ -694,6 +719,12 @@ impl Run {
             candidates: log.live,
             sat_calls: log.calls,
             sweep_calls: log.sweep_calls,
+            sweep_conflicts: log.sweep_conflicts,
+            sweep_unsat: log.sweep_unsat,
+            sweep_sat: log.sweep_sat,
+            sweep_exhausted: log.sweep_exhausted,
+            kept_unsat: log.kept_unsat,
+            kept_sat: log.kept_sat,
             sat: log.sat,
             drops: log.dropped,
             kept: log
@@ -3044,8 +3075,26 @@ mod tests {
         assert!(r.cut);
     }
 
+    /// Takes the sweep cache away for the test of a thread, for a test that counts the calls
+    /// of the sweep itself; the guard puts it back.
+    struct NoSweepCache;
+
+    impl NoSweepCache {
+        fn new() -> NoSweepCache {
+            step::set_test_mode(step::CacheMode::Off);
+            NoSweepCache
+        }
+    }
+
+    impl Drop for NoSweepCache {
+        fn drop(&mut self) {
+            step::set_test_mode(step::CacheMode::On);
+        }
+    }
+
     #[test]
     fn a_stop_inside_the_sweep_writes_a_cut_row() {
+        let _off = NoSweepCache::new();
         let d = two_counters(false, false);
         let mut c = good(&d);
         c.push(Candidate::Equal(d.lits[0], d.lits[3]));
@@ -4045,6 +4094,48 @@ mod tests {
         assert!(kept > 400, "{kept}");
         // The refinement runs in these designs: the comparison does not pass without it.
         assert!(refines > 0, "{refines}");
+    }
+
+    /// The result of a loop that a cache of the sweep can change: nothing but the lemmas, the
+    /// proved bads and how it stopped.
+    fn verdict(r: &Induction) -> (Vec<Candidate>, Vec<u32>, Option<SearchStop>) {
+        (r.lemmas.clone(), r.proves.clone(), r.stopped)
+    }
+
+    #[test]
+    fn the_sweep_cache_reaches_the_fixed_point_of_the_full_sweep() {
+        let (mut differ, mut taken, mut proved_again, mut rounds) = (Vec::new(), 0u64, 0u64, 0u64);
+        for seed in 0..400 {
+            let (aig, first, rails, c) = random_design(seed);
+            let run = |mode| {
+                step::set_test_mode(mode);
+                induct_with(&aig, &rails, first, c.clone(), &budget(), UNLIMITED)
+            };
+            let off = run(step::CacheMode::Off);
+            // Every pair that the cache knows is solved again and must give the kept answer.
+            let verified = run(step::CacheMode::Verify);
+            let on = run(step::CacheMode::On);
+            assert_eq!(verdict(&off), verdict(&verified), "verify, seed {seed}");
+            if verdict(&off) != verdict(&on) {
+                differ.push(seed);
+            }
+            taken += on
+                .log
+                .iter()
+                .map(|l| l.kept_unsat + l.kept_sat)
+                .sum::<u64>();
+            proved_again += verified
+                .log
+                .iter()
+                .map(|l| l.kept_unsat + l.kept_sat)
+                .sum::<u64>();
+            rounds += u64::from(off.rounds);
+        }
+        step::set_test_mode(step::CacheMode::On);
+        assert_eq!(differ, Vec::<u64>::new());
+        // The comparison is not between runs that never repeat a pair.
+        assert!(rounds > 400, "{rounds}");
+        assert!(taken > 0 && proved_again > 0, "{taken} {proved_again}");
     }
 
     fn store_of(states: &[(&[bool], &[bool], &[bool])]) -> CtiStore {

@@ -1563,6 +1563,8 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         "cut",
         "drops",
         "kept",
+        "kept_sat",
+        "kept_unsat",
         "loop",
         "ms",
         "replayed",
@@ -1571,6 +1573,10 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         "sat_calls",
         "slowest_call_us",
         "sweep_calls",
+        "sweep_conflicts",
+        "sweep_exhausted",
+        "sweep_sat",
+        "sweep_unsat",
     ];
     want.sort_unstable();
     let mut got = keys.clone();
