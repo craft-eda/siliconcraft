@@ -4104,7 +4104,8 @@ mod tests {
 
     #[test]
     fn the_sweep_cache_reaches_the_fixed_point_of_the_full_sweep() {
-        let (mut differ, mut taken, mut proved_again, mut rounds) = (Vec::new(), 0u64, 0u64, 0u64);
+        let (mut differ, mut taken, mut proved_again, mut rounds, mut checked) =
+            (Vec::new(), 0u64, 0u64, 0u64, 0u64);
         for seed in 0..400 {
             let (aig, first, rails, c) = random_design(seed);
             let run = |mode| {
@@ -4113,7 +4114,9 @@ mod tests {
             };
             let off = run(step::CacheMode::Off);
             // Every pair that the cache knows is solved again and must give the kept answer.
+            let before = step::verified();
             let verified = run(step::CacheMode::Verify);
+            checked += step::verified() - before;
             let on = run(step::CacheMode::On);
             assert_eq!(verdict(&off), verdict(&verified), "verify, seed {seed}");
             if verdict(&off) != verdict(&on) {
@@ -4135,7 +4138,13 @@ mod tests {
         assert_eq!(differ, Vec::<u64>::new());
         // The comparison is not between runs that never repeat a pair.
         assert!(rounds > 400, "{rounds}");
-        assert!(taken > 0 && proved_again > 0, "{taken} {proved_again}");
+        assert!(taken > 0, "{taken}");
+        // Every kept answer that Verify found was solved again and confirmed (no call here
+        // runs out of conflicts).
+        assert!(
+            checked > 0 && checked == proved_again,
+            "{checked} {proved_again}"
+        );
     }
 
     fn store_of(states: &[(&[bool], &[bool], &[bool])]) -> CtiStore {

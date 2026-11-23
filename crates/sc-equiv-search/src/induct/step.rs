@@ -73,7 +73,7 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use sc_equiv_aig::aig::Node;
@@ -91,6 +91,8 @@ type G = u32;
 const G0: G = 0;
 const G1: G = 1;
 const NONE: G = u32::MAX;
+/// A structure id not made yet.
+const UNSET: u32 = u32::MAX - 1;
 
 /// The random simulation words of each node.
 const RANDOM_WORDS: usize = 4;
@@ -326,27 +328,30 @@ pub(super) struct SweepLog {
     pub exhausted: u64,
     /// The most variables the sweep solver held at the start of a call.
     pub max_vars: u64,
-    /// The pairs of the calls that [`SweepCache`] had answered `Unsat` (taken without a call
-    /// in mode `On`).
+    /// The pairs of the calls that [`SweepCache`] had answered `Unsat`, in an earlier round or
+    /// earlier in this sweep (a node made again over merged fanins): taken without a call in
+    /// mode `On`.
     pub kept_unsat: u64,
     /// The pairs it had answered with a difference.
     pub kept_sat: u64,
-    /// The pairs of the calls that an earlier call of this sweep had answered (a node
-    /// made again over merged fanins): taken without a call in mode `On`.
-    pub repeats: u64,
 }
 
-/// The entries of the structure table of [`SweepCache`] (about 100 MiB at most).
-const CANON_CAP: usize = 1 << 22;
-/// The answers [`SweepCache`] keeps.
-const ANSWER_CAP: usize = 1 << 21;
-/// The leaf values of the refutations [`SweepCache`] keeps, in words of 8 bytes (64 MiB at
-/// most).
-const CEX_CAP: usize = 1 << 23;
+/// The ids of structures [`SweepCache`] holds. A table entry takes 24 bytes and the table has
+/// twice as many buckets as entries at most, so it is 100 MiB full and 150 MiB while it grows.
+const CANON_CAP: usize = 1 << 21;
+/// The answers [`SweepCache`] keeps. An answer takes about 40 bytes (60 MiB, 90 MiB while the
+/// table grows).
+const ANSWER_CAP: usize = 1 << 20;
+/// The leaf values of the refutations [`SweepCache`] keeps, in words of 8 bytes (32 MiB).
+const CEX_CAP: usize = 1 << 22;
+/// The nodes the cones of one refutation may have for its leaves to be walked. A difference
+/// over larger cones is kept without leaves: it still stands for the call, but gives no
+/// counterexample.
+const CONE_WALK_CAP: usize = 1 << 16;
 
-/// The newest kept refutations a sweep simulates before its first call, so that its classes
-/// start where the last round left them (up to 64 of them per pass of the sweep's own
-/// refinement).
+/// The newest refutations the cache remembers for the next sweep to simulate before its first
+/// call, so that its classes start where the last round left them (64 of them per pass of the
+/// sweep's own refinement).
 const POOL_START: usize = 4096;
 
 /// How a loop uses its [`SweepCache`]. The tests set the other modes; a run is always `On`.
@@ -367,18 +372,10 @@ pub(super) enum CacheMode {
 
 /// What a sweep call answered, for a pair of structures.
 enum Kept {
-    Unsat(u32),
-    /// The leaves of the cones that differ, packed by [`pack_leaf`], with their values.
-    Sat(u32, Arc<[u64]>),
-}
-
-impl Kept {
-    /// The sweep that made the answer.
-    fn epoch(&self) -> u32 {
-        match self {
-            Kept::Unsat(e) | Kept::Sat(e, _) => *e,
-        }
-    }
+    Unsat,
+    /// The leaves of the cones that differ, packed by [`pack_leaf`], with their values (none
+    /// when the cones were too large to walk).
+    Sat(Arc<[u64]>),
 }
 
 /// The answers of the sweep calls of the rounds of a loop, by the structure of what they
@@ -393,7 +390,15 @@ impl Kept {
 /// hypotheses). A leaf is a free variable, named by its kind and index. Structure is
 /// canonical here, without a hash: a table gives every leaf and every pair of canonical
 /// literals (ordered) an id, in the order they are first asked, so equal ids mean equal
-/// structure. When the table is full a node has no id and its calls are made.
+/// structure. Only the nodes in the cones of the calls get an id (a node no call asks about
+/// costs nothing). When the table is full a node has no id and its calls are made: from then
+/// on the cache only serves the structures it already knows, which ends its use in a loop
+/// whose cones change faster than the cap (a larger cap, or dropping the ids of structures
+/// no round has asked about lately, would change it).
+///
+/// The bound of the memory: the table of ids [`CANON_CAP`], the answers [`ANSWER_CAP`], the
+/// words of the refutations [`CEX_CAP`] and the pool of [`POOL_START`] references, so about
+/// 0.35 GiB at most with a table growing, besides a `u32` per node of the sweep's graph.
 ///
 /// `Unsat` and a difference are facts of the logic, so they are kept for the loop. A call that
 /// runs out of conflicts is not kept. A kept `Unsat` is the answer of the call, or a stronger
@@ -402,11 +407,9 @@ pub(super) struct SweepCache {
     ids: HashMap<(u64, u64), u32>,
     answers: HashMap<(u32, u32, u32), Kept>,
     cex_words: usize,
-    /// The refutations kept, in the order they were found: the counterexamples a sweep
-    /// starts from ([`POOL_START`]).
-    pool: Vec<Arc<[u64]>>,
-    /// The sweeps started so far.
-    sweeps: u32,
+    /// The newest [`POOL_START`] refutations, oldest first: the counterexamples a sweep starts
+    /// from.
+    pool: VecDeque<Arc<[u64]>>,
     pub(super) mode: CacheMode,
 }
 
@@ -418,8 +421,7 @@ impl SweepCache {
             ids,
             answers: HashMap::new(),
             cex_words: 0,
-            pool: Vec::new(),
-            sweeps: 0,
+            pool: VecDeque::new(),
             mode: default_mode(),
         }
     }
@@ -446,6 +448,14 @@ fn default_mode() -> CacheMode {
 #[cfg(test)]
 thread_local! {
     static TEST_MODE: std::cell::Cell<CacheMode> = const { std::cell::Cell::new(CacheMode::On) };
+    /// The kept answers that a call of the solver confirmed in this thread.
+    static VERIFIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The kept answers confirmed by a call so far in this thread.
+#[cfg(test)]
+pub(super) fn verified() -> u64 {
+    VERIFIED.with(std::cell::Cell::get)
 }
 
 /// Sets the mode that the loops of this thread take.
@@ -542,14 +552,12 @@ struct Sweep<'r> {
     at: SweepAt,
     /// The answers of the earlier rounds of the loop.
     cache: &'r RefCell<SweepCache>,
-    /// The number of this sweep in its cache.
-    serial: u32,
-    /// Per node of `out`, its structure id in the cache (`NONE`: none), made as far as asked.
+    /// Per node of `out`, its structure id in the cache (`UNSET`: not made, `NONE`: none).
     canon: Vec<u32>,
-    /// The node of `r` of each leaf, for the leaves of a kept refutation.
+    /// The node of `r` of each leaf that one node has, for the leaves of a kept refutation.
     leaf_node: HashMap<Leaf, u32>,
-    /// The leaves of `out` that have an id, to give no id to a second node of one leaf.
-    leaf_seen: std::collections::HashSet<Leaf>,
+    /// The leaves that two nodes of `r` have: two variables of one name, so no id.
+    leaf_twice: HashSet<Leaf>,
     /// Stamps for the walk of a cone ([`Sweep::cone_leaves`]).
     walk: Vec<u32>,
     walk_epoch: u32,
@@ -645,18 +653,14 @@ impl<'r> Sweep<'r> {
             pairs: Vec::new(),
             at: SweepAt::default(),
             cache,
-            serial: {
-                let mut c = cache.borrow_mut();
-                c.sweeps += 1;
-                c.sweeps
-            },
             canon: vec![0],
             leaf_node: HashMap::new(),
-            leaf_seen: std::collections::HashSet::new(),
+            leaf_twice: HashSet::new(),
             walk: Vec::new(),
             walk_epoch: 0,
         };
         s.pairs = s.guarded_pairs();
+        s.index_leaves();
         s.map[0] = G0;
         // Classes by the words, complemented so that bit 0 of word 0 is 0.
         let mut by_key: HashMap<Vec<u64>, u32> = HashMap::new();
@@ -911,42 +915,75 @@ impl<'r> Sweep<'r> {
         }
     }
 
-    /// The structure id of `g` as a literal (`NONE`: the table is full), making the ids of the
-    /// nodes of `out` below it that are not made yet.
-    fn canon_lit(&mut self, g: G) -> u32 {
-        let k = node(g);
-        if self.canon.len() <= k {
-            let mut cache = self.cache.borrow_mut();
-            for i in self.canon.len()..=k {
-                let id = match self.out.nodes[i] {
-                    GNode::Zero => 0,
-                    // Two nodes of one leaf would be two variables of one name: the
-                    // second has no id.
-                    GNode::Leaf(l) if !self.leaf_seen.insert(l) => NONE,
-                    GNode::Leaf(l) => cache.intern((1, pack_leaf(l, false))),
-                    GNode::And(a, b) => {
-                        let (ca, cb) = (self.canon[node(a)], self.canon[node(b)]);
-                        if ca == NONE || cb == NONE {
-                            NONE
-                        } else {
-                            let (la, lb) =
-                                (ca << 1 | u32::from(neg(a)), cb << 1 | u32::from(neg(b)));
-                            let (lo, hi) = (la.min(lb), la.max(lb));
-                            cache.intern((2, u64::from(lo) << 32 | u64::from(hi)))
-                        }
-                    }
-                };
-                self.canon.push(id);
+    /// The leaves of `r`: the node of each leaf that one node has, and the leaves that two have.
+    fn index_leaves(&mut self) {
+        if self.cache.borrow().mode == CacheMode::Off {
+            return;
+        }
+        for (k, nd) in self.r.nodes.iter().enumerate() {
+            if let GNode::Leaf(l) = nd
+                && self
+                    .leaf_node
+                    .insert(*l, u32::try_from(k).unwrap_or(NONE))
+                    .is_some()
+            {
+                self.leaf_twice.insert(*l);
             }
         }
-        match self.canon[k] {
+        for l in &self.leaf_twice {
+            self.leaf_node.remove(l);
+        }
+    }
+
+    /// The structure id of `g` as a literal (`NONE`: none), made for the cone of `g` only.
+    fn canon_lit(&mut self, g: G) -> u32 {
+        if self.canon.len() < self.out.nodes.len() {
+            self.canon.resize(self.out.nodes.len(), UNSET);
+        }
+        let mut cache = self.cache.borrow_mut();
+        let mut stack = vec![node(g)];
+        while let Some(&k) = stack.last() {
+            if self.canon[k] != UNSET {
+                stack.pop();
+                continue;
+            }
+            let id = match self.out.nodes[k] {
+                GNode::Zero => 0,
+                GNode::Leaf(l) if self.leaf_twice.contains(&l) => NONE,
+                GNode::Leaf(l) => cache.intern((1, pack_leaf(l, false))),
+                GNode::And(a, b) => {
+                    let (ca, cb) = (self.canon[node(a)], self.canon[node(b)]);
+                    if ca == UNSET || cb == UNSET {
+                        if ca == UNSET {
+                            stack.push(node(a));
+                        }
+                        if cb == UNSET {
+                            stack.push(node(b));
+                        }
+                        continue;
+                    }
+                    if ca == NONE || cb == NONE {
+                        NONE
+                    } else {
+                        let (la, lb) = (ca << 1 | u32::from(neg(a)), cb << 1 | u32::from(neg(b)));
+                        let (lo, hi) = (la.min(lb), la.max(lb));
+                        cache.intern((2, u64::from(lo) << 32 | u64::from(hi)))
+                    }
+                }
+            };
+            self.canon[k] = id;
+            stack.pop();
+        }
+        match self.canon[node(g)] {
             NONE => NONE,
             id => id << 1 | u32::from(neg(g)),
         }
     }
 
-    /// The leaves of the cones of `roots` in `out` with their value in `m`. Each node once.
-    fn cone_leaves(&mut self, m: &Model, roots: &[G]) -> Arc<[u64]> {
+    /// The leaves of the cones of `roots` in `out` with their value in `m`, each node once;
+    /// none when the cones have more than [`CONE_WALK_CAP`] nodes (the walk costs at most
+    /// that, next to the encoding of the same cones that the call made).
+    fn cone_leaves(&mut self, m: &Model, roots: &[G]) -> Option<Arc<[u64]>> {
         self.walk_epoch = self.walk_epoch.wrapping_add(1);
         if self.walk.len() < self.out.nodes.len() {
             self.walk.resize(self.out.nodes.len(), 0);
@@ -957,11 +994,16 @@ impl<'r> Sweep<'r> {
             .map(|&g| node(g))
             .collect();
         let mut words = Vec::new();
+        let mut walked = 0usize;
         while let Some(k) = stack.pop() {
             if self.walk[k] == self.walk_epoch {
                 continue;
             }
             self.walk[k] = self.walk_epoch;
+            walked += 1;
+            if walked > CONE_WALK_CAP {
+                return None;
+            }
             match self.out.nodes[k] {
                 GNode::Zero => {}
                 GNode::Leaf(l) => {
@@ -976,7 +1018,7 @@ impl<'r> Sweep<'r> {
             }
         }
         words.sort_unstable();
-        words.into()
+        Some(words.into())
     }
 
     /// Simulates the newest kept refutations of earlier rounds, so that the classes start
@@ -986,8 +1028,7 @@ impl<'r> Sweep<'r> {
         if self.cache.borrow().mode == CacheMode::Off {
             return;
         }
-        let from = self.cache.borrow().pool.len().saturating_sub(POOL_START);
-        let pool: Vec<Arc<[u64]>> = self.cache.borrow().pool[from..].to_vec();
+        let pool: Vec<Arc<[u64]>> = self.cache.borrow().pool.iter().cloned().collect();
         for w in &pool {
             self.add_kept_cex(w);
         }
@@ -995,12 +1036,8 @@ impl<'r> Sweep<'r> {
 
     /// Adds a kept refutation as a counterexample: the leaves it names that `r` has.
     fn add_kept_cex(&mut self, words: &[u64]) {
-        if self.leaf_node.is_empty() {
-            for (k, nd) in self.r.nodes.iter().enumerate() {
-                if let GNode::Leaf(l) = nd {
-                    self.leaf_node.insert(*l, u32::try_from(k).unwrap_or(NONE));
-                }
-            }
+        if words.is_empty() {
+            return;
         }
         let bit = 1u64 << self.npending;
         for &w in words {
@@ -1034,7 +1071,8 @@ impl<'r> Sweep<'r> {
     ) -> Result<Option<bool>, SearchStop> {
         let mode = self.cache.borrow().mode;
         let mut key = None;
-        let mut known: Option<(bool, Option<Arc<[u64]>>)> = None;
+        // What the cache holds for the pair: nothing, `Unsat`, or a difference.
+        let mut known: Option<Option<Arc<[u64]>>> = None;
         if mode != CacheMode::Off {
             let (cx, cy) = (self.canon_lit(x), self.canon_lit(y));
             let ce = if e == NONE {
@@ -1045,54 +1083,60 @@ impl<'r> Sweep<'r> {
             if cx != NONE && cy != NONE && ce != NONE {
                 let k = (cx, cy, ce);
                 known = self.cache.borrow().answers.get(&k).map(|a| match a {
-                    Kept::Unsat(_) => (a.epoch() == self.serial, None),
-                    Kept::Sat(_, w) => (a.epoch() == self.serial, Some(w.clone())),
+                    Kept::Unsat => None,
+                    Kept::Sat(w) => Some(Arc::clone(w)),
                 });
                 key = Some(k);
             }
         }
-        if let Some((same, w)) = &known {
-            match (same, w) {
-                (true, _) => self.log.repeats += 1,
-                (false, None) => self.log.kept_unsat += 1,
-                (false, Some(_)) => self.log.kept_sat += 1,
-            }
+        match &known {
+            Some(None) => self.log.kept_unsat += 1,
+            Some(Some(_)) => self.log.kept_sat += 1,
+            None => {}
         }
         if mode == CacheMode::On {
             match &known {
-                Some((_, None)) => return Ok(Some(true)),
-                Some((_, Some(w))) => {
+                Some(None) => return Ok(Some(true)),
+                Some(Some(w)) => {
                     self.add_kept_cex(w);
                     return Ok(Some(false));
                 }
                 None => {}
             }
         }
-        let want_cex = key.is_some();
-        let (verdict, cex) = self.solve_pair(run, x, y, e, conflicts, want_cex)?;
+        let (verdict, cex) = self.solve_pair(run, x, y, e, conflicts, key.is_some())?;
         let Some(k) = key else {
             return Ok(verdict);
         };
         let mut cache = self.cache.borrow_mut();
         match (verdict, known) {
-            (Some(true), Some((_, Some(_)))) | (Some(false), Some((_, None))) => {
-                panic!("the sweep cache answered {k:?} otherwise than the solver (mode {mode:?})")
+            (Some(true), Some(Some(_))) | (Some(false), Some(None)) => {
+                panic!("the sweep cache answered {k:?} otherwise than the solver")
             }
             (Some(true), None) => {
                 if cache.answers.len() < ANSWER_CAP {
-                    cache.answers.insert(k, Kept::Unsat(self.serial));
+                    cache.answers.insert(k, Kept::Unsat);
                 }
             }
             (Some(false), None) => {
-                let w = cex.unwrap_or_default();
+                let w = cex.unwrap_or_else(|| Arc::from([]));
                 if cache.answers.len() < ANSWER_CAP && cache.cex_words + w.len() <= CEX_CAP {
                     cache.cex_words += w.len();
-                    cache.pool.push(Arc::clone(&w));
-                    cache.answers.insert(k, Kept::Sat(self.serial, w));
+                    if !w.is_empty() {
+                        if cache.pool.len() == POOL_START {
+                            cache.pool.pop_front();
+                        }
+                        cache.pool.push_back(Arc::clone(&w));
+                    }
+                    cache.answers.insert(k, Kept::Sat(w));
                 }
             }
-            // The answer is the kept one, or the call ran out.
-            _ => {}
+            // The answer is the kept one (checked in mode `Verify`), or the call ran out.
+            (Some(_), Some(_)) => {
+                #[cfg(test)]
+                VERIFIED.with(|v| v.set(v.get() + 1));
+            }
+            (None, _) => {}
         }
         Ok(verdict)
     }
@@ -1147,7 +1191,11 @@ impl<'r> Sweep<'r> {
         Ok(match r {
             SatResult::Unsat(_) => (Some(true), None),
             SatResult::Sat(m) => {
-                let cex = want_cex.then(|| self.cone_leaves(&m, &[x, y, e]));
+                let cex = if want_cex {
+                    self.cone_leaves(&m, &[x, y, e])
+                } else {
+                    None
+                };
                 self.add_cex(&m);
                 (Some(false), cex)
             }
@@ -2819,9 +2867,62 @@ mod tests {
         )
     }
 
+    /// A model with latch, frame-0 and frame-1 input leaves of one index range (so that only
+    /// the kind tells them apart), and gates under a guard: a gold gate `e ? f | w : f` whose
+    /// partner is `f`, equal to it wherever the rail `e` is 0 and different from it only on
+    /// a rare pattern, so that the sweep pairs them. The guards are per node.
+    fn mixed_model(seed: u64) -> (Graph, Vec<G>) {
+        let leaves = 8 + u32::try_from(seed % 5).unwrap_or(0);
+        let mut g = random_model(seed, leaves, 30, 0, 0);
+        let mut state = seed ^ 0x5EED;
+        let mut next = move |n: usize| {
+            state = mix(state.wrapping_add(0x9E37_79B9_7F4A_7C15));
+            usize::try_from(state % u64::try_from(n).unwrap_or(1)).unwrap_or(0)
+        };
+        let mut pool: Vec<G> = (0..g.nodes.len())
+            .filter(|&k| matches!(g.nodes[k], GNode::Leaf(_)))
+            .map(lit_of)
+            .collect();
+        for j in 0..4 {
+            pool.push(g.leaf(Leaf::In0(j)));
+            pool.push(g.leaf(Leaf::In1(j)));
+        }
+        let mut all = pool.clone();
+        for _ in 0..40 {
+            let (x, y) = (all[next(all.len())], all[next(all.len())]);
+            let n = g.and(x ^ u32::from(next(2) == 0), y ^ u32::from(next(2) == 0));
+            all.push(n);
+        }
+        let mut gadgets = Vec::new();
+        for _ in 0..4 {
+            let pick = |next: &mut dyn FnMut(usize) -> usize, g: &mut Graph, n: usize| {
+                let mut acc = pool[next(pool.len())];
+                for _ in 1..n {
+                    let x = pool[next(pool.len())] ^ u32::from(next(2) == 0);
+                    acc = g.and(acc, x);
+                }
+                acc
+            };
+            let e = pool[next(pool.len())];
+            let f = pick(&mut next, &mut g, 3);
+            let w = pick(&mut next, &mut g, 12);
+            let fo = g.or(f, w);
+            let k = g.mux(e, fo, f);
+            gadgets.push((node(k), e));
+        }
+        let mut guard = vec![NONE; g.nodes.len()];
+        for (k, e) in gadgets {
+            if node(e) < k && matches!(g.nodes[k], GNode::And(..)) {
+                guard[k] = e;
+            }
+        }
+        (g, guard)
+    }
+
     /// `r` with the leaf `from` taken as the leaf `to`, as a round whose classes merged two
-    /// latches builds its model: the cones that do not read `from` stay as they were.
-    fn relabel(r: &Graph, from: Leaf, to: Leaf) -> Graph {
+    /// latches builds its model: the cones that do not read `from` stay as they were. The
+    /// guards follow their nodes.
+    fn relabel(r: &Graph, guard: &[G], from: Leaf, to: Leaf) -> (Graph, Vec<G>) {
         let mut g = Graph::new();
         let mut leaves: HashMap<Leaf, G> = HashMap::new();
         let mut map = vec![G0; r.nodes.len()];
@@ -2841,12 +2942,24 @@ mod tests {
                 }
             };
         }
-        g
+        let mut out = vec![NONE; g.nodes.len()];
+        for (k, &e) in guard.iter().enumerate() {
+            if e == NONE {
+                continue;
+            }
+            let (nk, ge) = (node(map[k]), map[node(e)] ^ u32::from(neg(e)));
+            if node(ge) < nk && node(ge) != 0 && out[nk] == NONE {
+                out[nk] = ge;
+            }
+        }
+        (g, out)
     }
 
-    /// Sweeps `r` with `cache` in `mode`; the swept graph and the log.
+    /// Sweeps `r` with its guards and `cache` in `mode`; the function of each node of `r` in
+    /// the swept graph, on 512 random assignments, and the log.
     fn sweep_with(
         r: &Graph,
+        guard: &[G],
         cache: &RefCell<SweepCache>,
         mode: CacheMode,
     ) -> (Vec<[u64; 8]>, SweepLog) {
@@ -2863,14 +2976,13 @@ mod tests {
             1000,
             1000,
             &vec![None; n],
-            vec![NONE; n],
+            guard.to_vec(),
             vec![false; n],
             cache,
         );
         s.start_from_pool();
         assert_eq!(s.run(&run), Ok(()));
         let log = s.log;
-        // The function of each node of `r` in the swept graph, on 512 random assignments.
         let out = std::mem::replace(&mut s.out, Graph::new());
         let mut val = vec![[0u64; 8]; out.nodes.len()];
         for (k, nd) in out.nodes.iter().enumerate() {
@@ -2905,32 +3017,41 @@ mod tests {
 
     #[test]
     fn the_cache_of_a_sweep_gives_the_swept_model_of_the_full_sweep() {
-        let (mut taken_unsat, mut taken_sat) = (0, 0);
+        let (mut taken_unsat, mut taken_sat, mut guarded) = (0, 0, 0);
+        let verified0 = verified();
         for seed in 0..400u64 {
-            let leaves = 8 + u32::try_from(seed % 5).unwrap_or(0);
-            let a = random_model(seed, leaves, 30, 0, 0);
-            let from = Leaf::Latch(u32::try_from(seed % u64::from(leaves)).unwrap_or(0));
-            let to = Leaf::Latch(u32::try_from((seed / 3 + 1) % u64::from(leaves)).unwrap_or(0));
-            let b = relabel(&a, from, to);
+            let (a, ga) = mixed_model(seed);
+            // A latch, a frame-0 input or a frame-1 input of one index goes to another.
+            let j = u32::try_from(seed % 4).unwrap_or(0);
+            let (from, to) = match seed % 3 {
+                0 => (Leaf::Latch(j), Leaf::In0(j + 1)),
+                1 => (Leaf::In0(j), Leaf::In1(j)),
+                _ => (Leaf::In1(j), Leaf::Latch(j + 2)),
+            };
+            let (b, gb) = relabel(&a, &ga, from, to);
             // The first round fills the cache. The second, over a changed model, is swept
             // from it and, to see every kept answer against the solver, with all calls made.
             let cache = RefCell::new(SweepCache::new());
-            sweep_with(&a, &cache, CacheMode::On);
-            let (full, _) = sweep_with(&b, &RefCell::new(SweepCache::new()), CacheMode::Off);
-            let (kept, lk) = sweep_with(&b, &cache, CacheMode::On);
+            sweep_with(&a, &ga, &cache, CacheMode::On);
+            let (full, _) = sweep_with(&b, &gb, &RefCell::new(SweepCache::new()), CacheMode::Off);
+            let (kept, lk) = sweep_with(&b, &gb, &cache, CacheMode::On);
             // The classes depend on the counterexamples, so the swept graphs may merge
             // different nodes; each node of the model has the same function in both.
             assert_eq!(kept, full, "seed {seed}");
-            let (checked, lv) = sweep_with(&b, &cache, CacheMode::Verify);
+            let (checked, lv) = sweep_with(&b, &gb, &cache, CacheMode::Verify);
             assert_eq!(checked, full, "verify, seed {seed}");
             taken_unsat += lk.kept_unsat + lv.kept_unsat;
             taken_sat += lk.kept_sat + lv.kept_sat;
+            guarded += lk.guarded;
         }
-        // Both kinds of answer are kept and used (the test is not between runs that never hit).
+        // Both kinds of answer are kept and used (the test is not between runs that never hit),
+        // guarded pairs merge, and a call of the solver confirmed the kept answers.
         assert!(
             taken_unsat >= 400 && taken_sat >= 400,
             "{taken_unsat} {taken_sat}"
         );
+        assert!(guarded >= 400, "{guarded}");
+        assert!(verified() - verified0 >= 400, "{}", verified() - verified0);
     }
 
     fn assert_same(seed: u64, leaves: u32, wide: usize) -> SweepLog {
