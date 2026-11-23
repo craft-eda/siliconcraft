@@ -19,9 +19,10 @@
 //! nothing reads a select again after it is built.
 
 use sc_api::diag::Diagnostic;
-use sc_word::{OpKind, Pred, ValueId};
+use sc_word::{OpKind, OpSpec, Pred, ValueId};
 
 use super::Cx;
+use super::expr::support::emit_op;
 use super::expr::{icmp, int_const, mux, nary, resize_at, slice};
 use crate::exchange::model::Span;
 
@@ -135,10 +136,22 @@ fn indexed(
     }
     if decoded_is_smaller(n, w) {
         let mut terms = Vec::with_capacity(s.entries.len());
+        let mut hits = Vec::with_capacity(s.entries.len());
         for (p, e) in (0..n).zip(s.entries) {
             let k = int_const(cx, width, i128::from(p), span)?;
             let hit = icmp(cx, Pred::Eq, pos, k, span)?;
-            terms.push(gated(cx, hit, *e, w, span)?);
+            hits.push(hit);
+            if !cx.opts.array_marks {
+                terms.push(gated(cx, hit, *e, w, span)?);
+            }
+        }
+        if cx.opts.array_marks && hits.len() >= 2 {
+            // The hits are exclusive, so the one-hot select is exact. The first row is the
+            // lowest bit of the select.
+            hits.reverse();
+            let sel = nary(cx, OpKind::Concat, &hits, span)?;
+            let data: Vec<ValueId> = s.entries.to_vec();
+            return emit_op(cx, OpSpec::OnehotMux { sel, data: &data }, span);
         }
         return or_of_terms(cx, &terms, span);
     }

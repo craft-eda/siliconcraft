@@ -872,6 +872,7 @@ fn a_static_block_variable_is_a_register() {
     let opts = LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
+        array_marks: false,
     };
     let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:?}"));
     let regs =
@@ -924,6 +925,7 @@ fn a_static_variable_in_a_loop_generate_is_one_register_per_iteration() {
     let opts = LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
+        array_marks: false,
     };
     let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:?}"));
     let regs =
