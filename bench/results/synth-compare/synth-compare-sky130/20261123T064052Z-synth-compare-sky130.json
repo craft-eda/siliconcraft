@@ -1,0 +1,4441 @@
+{
+  "schema_version": 1,
+  "sweep_id": "20261123T064052Z-synth-compare-sky130",
+  "target_id": "synth-compare-sky130",
+  "kit": "sky130",
+  "timer": "OpenSTA",
+  "constraints": "the corpus constraint file of the variant, clock periods 10 us, io delays 0, set_driving_cell and set_load as in the constraint file of abc in the reference script (library.sky130_hd.driving_cell and load_ff of bench/reference/synth.toml), no wires, OpenSTA on both netlists; the critical path is the longest setup path by delay (launch edge to endpoint) over the 20000 least-slack paths of each path group, so a half-cycle path of a clock gate latch does not stand for the design",
+  "threads": 8,
+  "siliconcraft_commit": "e29850c9e06b5652d05ea6cb3cea48a21a420220",
+  "siliconcraft_dirty": false,
+  "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
+  "yosys": "/nix/store/cfry5mn7l5qk6cy730gspaa51fahc108-yosys-0.70/bin/yosys",
+  "opensta": "/nix/store/wsi8ms4sj24whfxpayi9k4grpzys3w3w-opensta-3.1.0-b3e1b39/bin/sta",
+  "machine": {
+    "host_id": "19e0dc15f27c736a",
+    "cpu_model": "AMD Ryzen 7 7700 8-Core Processor",
+    "cores": 16,
+    "mem_total_mib": 63413,
+    "kernel": "6.12.113+deb13-amd64"
+  },
+  "loadavg_start": "109.36 142.69 143.33",
+  "loadavg_end": "41.68 58.99 74.28",
+  "caveats": [
+    "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, fanout-of-4 load) and the reference script under its own constraint file (driving cell and load of the library entry); both netlists are timed under the second, with io delays 0.",
+    "Ours includes the buffer trees of opt.buffer and the copies of modules; the reference has no buffering. The area of both counts every module instance.",
+    "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the equivalence check and the timing steps are not in it); the reference is the wall time of one Yosys process (single threaded apart from ABC)."
+  ],
+  "rows": [
+    {
+      "design_id": "pulp/ibex.minimal",
+      "top": "ibex_minimal_synth",
+      "period_ps": 13000,
+      "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
+      "ours": {
+        "area_um2": 111241.68959997314,
+        "cells": 12053,
+        "flops": 1967,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 46,
+            "area_um2": 362.8479999999998
+          },
+          "and/or": {
+            "cells": 25,
+            "area_um2": 166.4096
+          },
+          "aoi/oai": {
+            "cells": 4739,
+            "area_um2": 31993.183999999394
+          },
+          "buffer": {
+            "cells": 313,
+            "area_um2": 1176.1280000000017
+          },
+          "clock gate": {
+            "cells": 56,
+            "area_um2": 982.1919999999996
+          },
+          "fa/ha": {
+            "cells": 287,
+            "area_um2": 5107.398400000001
+          },
+          "flop": {
+            "cells": 1967,
+            "area_um2": 48621.63199999911
+          },
+          "inverter": {
+            "cells": 741,
+            "area_um2": 2791.4272000000037
+          },
+          "maj3": {
+            "cells": 24,
+            "area_um2": 241.4816000000001
+          },
+          "mux2": {
+            "cells": 54,
+            "area_um2": 561.7887999999999
+          },
+          "nand/nor": {
+            "cells": 3555,
+            "area_um2": 16862.422400000032
+          },
+          "tie/tri": {
+            "cells": 1,
+            "area_um2": 3.7536
+          },
+          "xor/xnor": {
+            "cells": 245,
+            "area_um2": 2371.0240000000017
+          }
+        },
+        "critical_path_ns": 11.6423,
+        "startpoint": "i_ibex/i_ibex_top/u_ibex_core/load_store_unit_i/ls_fsm_cs_reg[1]",
+        "endpoint": "i_ibex/i_ibex_top/u_ibex_core/cs_registers_i/mcycle_counter_i/counter_q_reg[9]/D",
+        "wall_s": 35.8
+      },
+      "reference": {
+        "area_um2": 128095.3535999943,
+        "cells": 14528,
+        "flops": 1965,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 308,
+            "area_um2": 2135.7984000000065
+          },
+          "and/or": {
+            "cells": 292,
+            "area_um2": 1913.0848000000046
+          },
+          "aoi/oai": {
+            "cells": 4676,
+            "area_um2": 28867.68639999868
+          },
+          "buffer": {
+            "cells": 1264,
+            "area_um2": 4780.835200000008
+          },
+          "flop": {
+            "cells": 1965,
+            "area_um2": 50601.03039999914
+          },
+          "inverter": {
+            "cells": 197,
+            "area_um2": 739.459200000001
+          },
+          "latch": {
+            "cells": 1,
+            "area_um2": 15.0144
+          },
+          "maj3": {
+            "cells": 92,
+            "area_um2": 920.8831999999986
+          },
+          "mux2": {
+            "cells": 1008,
+            "area_um2": 11018.067200000023
+          },
+          "mux4": {
+            "cells": 258,
+            "area_um2": 5810.572800000007
+          },
+          "nand/nor": {
+            "cells": 3806,
+            "area_um2": 15123.254400000087
+          },
+          "tie/tri": {
+            "cells": 2,
+            "area_um2": 7.5072
+          },
+          "xor/xnor": {
+            "cells": 659,
+            "area_um2": 6162.1599999999635
+          }
+        },
+        "map_netlist": {
+          "area_um2": 123314.51839999942,
+          "cells": 13264,
+          "flops": 1965
+        },
+        "critical_path_ns": 18.408304,
+        "startpoint": "_26114_",
+        "endpoint": "_26736_/D",
+        "wall_s": 78.44436577
+      },
+      "reference_label": "Yosys+ABC (bench/reference/synth.ys, abc -D period)",
+      "ratios": {
+        "area": 0.8684287639920929,
+        "critical_path": 0.6324482689985997,
+        "cells": 0.8296393171806168,
+        "wall": 0.45637439538954405
+      },
+      "ours_status": "ok",
+      "sweep": {
+        "factors": [
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1.0
+        ],
+        "points": [
+          {
+            "factor": 0.5,
+            "period_ps": 6500,
+            "ours": {
+              "area_um2": 111241.68959997314,
+              "cells": 12053,
+              "flops": 1967,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 46,
+                  "area_um2": 362.8479999999998
+                },
+                "and/or": {
+                  "cells": 25,
+                  "area_um2": 166.4096
+                },
+                "aoi/oai": {
+                  "cells": 4739,
+                  "area_um2": 31993.183999999394
+                },
+                "buffer": {
+                  "cells": 313,
+                  "area_um2": 1176.1280000000017
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 287,
+                  "area_um2": 5107.398400000001
+                },
+                "flop": {
+                  "cells": 1967,
+                  "area_um2": 48621.63199999911
+                },
+                "inverter": {
+                  "cells": 741,
+                  "area_um2": 2791.4272000000037
+                },
+                "maj3": {
+                  "cells": 24,
+                  "area_um2": 241.4816000000001
+                },
+                "mux2": {
+                  "cells": 54,
+                  "area_um2": 561.7887999999999
+                },
+                "nand/nor": {
+                  "cells": 3555,
+                  "area_um2": 16862.422400000032
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 245,
+                  "area_um2": 2371.0240000000017
+                }
+              },
+              "critical_path_ns": 11.6423,
+              "startpoint": "i_ibex/i_ibex_top/u_ibex_core/load_store_unit_i/ls_fsm_cs_reg[1]",
+              "endpoint": "i_ibex/i_ibex_top/u_ibex_core/cs_registers_i/mcycle_counter_i/counter_q_reg[9]/D",
+              "wall_s": 135.2
+            },
+            "reference": {
+              "area_um2": 128921.14559999426,
+              "cells": 14528,
+              "flops": 1965,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 308,
+                  "area_um2": 2150.812800000007
+                },
+                "and/or": {
+                  "cells": 292,
+                  "area_um2": 1915.5872000000047
+                },
+                "aoi/oai": {
+                  "cells": 4676,
+                  "area_um2": 29069.129599998676
+                },
+                "buffer": {
+                  "cells": 1264,
+                  "area_um2": 5127.417600000002
+                },
+                "flop": {
+                  "cells": 1965,
+                  "area_um2": 50601.03039999914
+                },
+                "inverter": {
+                  "cells": 197,
+                  "area_um2": 739.459200000001
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 92,
+                  "area_um2": 943.404799999999
+                },
+                "mux2": {
+                  "cells": 1008,
+                  "area_um2": 11146.940800000024
+                },
+                "mux4": {
+                  "cells": 258,
+                  "area_um2": 5810.572800000007
+                },
+                "nand/nor": {
+                  "cells": 3806,
+                  "area_um2": 15170.80000000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 659,
+                  "area_um2": 6223.468799999963
+                }
+              },
+              "map_netlist": {
+                "area_um2": 123314.51839999942,
+                "cells": 13264,
+                "flops": 1965
+              },
+              "critical_path_ns": 13.474659,
+              "startpoint": "_26111_",
+              "endpoint": "_26736_/D",
+              "wall_s": 127.756572506
+            },
+            "remap": {
+              "stop": "no_gate",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": -6210.738525618375,
+              "end_wns_ps": -6210.738525618375
+            }
+          },
+          {
+            "factor": 0.6,
+            "period_ps": 7800,
+            "ours": {
+              "area_um2": 119104.23039997247,
+              "cells": 12925,
+              "flops": 1967,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 210,
+                  "area_um2": 2149.5616
+                },
+                "and/or": {
+                  "cells": 175,
+                  "area_um2": 1363.8080000000007
+                },
+                "aoi/oai": {
+                  "cells": 4889,
+                  "area_um2": 34376.71999999926
+                },
+                "buffer": {
+                  "cells": 270,
+                  "area_um2": 1013.4720000000015
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 229,
+                  "area_um2": 4021.3568000000146
+                },
+                "flop": {
+                  "cells": 1967,
+                  "area_um2": 48621.63199999911
+                },
+                "inverter": {
+                  "cells": 960,
+                  "area_um2": 3729.827200000006
+                },
+                "maj3": {
+                  "cells": 34,
+                  "area_um2": 342.82879999999994
+                },
+                "mux2": {
+                  "cells": 69,
+                  "area_um2": 766.9855999999999
+                },
+                "nand/nor": {
+                  "cells": 3709,
+                  "area_um2": 17083.88480000013
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 356,
+                  "area_um2": 4648.208000000001
+                }
+              },
+              "critical_path_ns": 8.913261,
+              "startpoint": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/instr_rdata_alu_id_o_reg[28]",
+              "endpoint": "i_ibex/i_ibex_top/u_ibex_core/cs_registers_i/mcycle_counter_i/counter_q_reg[39]/D",
+              "wall_s": 246.30000000000004
+            },
+            "reference": {
+              "area_um2": 128921.14559999426,
+              "cells": 14528,
+              "flops": 1965,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 308,
+                  "area_um2": 2150.812800000007
+                },
+                "and/or": {
+                  "cells": 292,
+                  "area_um2": 1915.5872000000047
+                },
+                "aoi/oai": {
+                  "cells": 4676,
+                  "area_um2": 29069.129599998676
+                },
+                "buffer": {
+                  "cells": 1264,
+                  "area_um2": 5127.417600000002
+                },
+                "flop": {
+                  "cells": 1965,
+                  "area_um2": 50601.03039999914
+                },
+                "inverter": {
+                  "cells": 197,
+                  "area_um2": 739.459200000001
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 92,
+                  "area_um2": 943.404799999999
+                },
+                "mux2": {
+                  "cells": 1008,
+                  "area_um2": 11146.940800000024
+                },
+                "mux4": {
+                  "cells": 258,
+                  "area_um2": 5810.572800000007
+                },
+                "nand/nor": {
+                  "cells": 3806,
+                  "area_um2": 15170.80000000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 659,
+                  "area_um2": 6223.468799999963
+                }
+              },
+              "map_netlist": {
+                "area_um2": 123314.51839999942,
+                "cells": 13264,
+                "flops": 1965
+              },
+              "critical_path_ns": 13.474659,
+              "startpoint": "_26111_",
+              "endpoint": "_26736_/D",
+              "wall_s": 67.714858014
+            },
+            "remap": {
+              "stop": "limit",
+              "kept_rounds": 4,
+              "undone_rounds": 0,
+              "start_wns_ps": -4910.738525618375,
+              "end_wns_ps": -1022.0231624943117
+            }
+          },
+          {
+            "factor": 0.7,
+            "period_ps": 9100,
+            "ours": {
+              "area_um2": 113107.2287999728,
+              "cells": 12305,
+              "flops": 1967,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 120,
+                  "area_um2": 1124.8287999999989
+                },
+                "and/or": {
+                  "cells": 92,
+                  "area_um2": 641.865599999999
+                },
+                "aoi/oai": {
+                  "cells": 4720,
+                  "area_um2": 32257.187199999375
+                },
+                "buffer": {
+                  "cells": 322,
+                  "area_um2": 1208.6592000000016
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 275,
+                  "area_um2": 4854.656000000002
+                },
+                "flop": {
+                  "cells": 1967,
+                  "area_um2": 48622.88319999911
+                },
+                "inverter": {
+                  "cells": 823,
+                  "area_um2": 3100.4736000000044
+                },
+                "maj3": {
+                  "cells": 30,
+                  "area_um2": 301.5392
+                },
+                "mux2": {
+                  "cells": 57,
+                  "area_um2": 593.0687999999999
+                },
+                "mux4": {
+                  "cells": 1,
+                  "area_um2": 22.5216
+                },
+                "nand/nor": {
+                  "cells": 3576,
+                  "area_um2": 16615.9360000001
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 265,
+                  "area_um2": 2777.664000000003
+                }
+              },
+              "critical_path_ns": 9.418032,
+              "startpoint": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/instr_rdata_alu_id_o_reg[28]",
+              "endpoint": "i_ibex/i_ibex_top/u_ibex_core/cs_registers_i/minstret_counter_i/counter_q_reg[9]/D",
+              "wall_s": 62.6
+            },
+            "reference": {
+              "area_um2": 128921.14559999426,
+              "cells": 14528,
+              "flops": 1965,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 308,
+                  "area_um2": 2150.812800000007
+                },
+                "and/or": {
+                  "cells": 292,
+                  "area_um2": 1915.5872000000047
+                },
+                "aoi/oai": {
+                  "cells": 4676,
+                  "area_um2": 29069.129599998676
+                },
+                "buffer": {
+                  "cells": 1264,
+                  "area_um2": 5127.417600000002
+                },
+                "flop": {
+                  "cells": 1965,
+                  "area_um2": 50601.03039999914
+                },
+                "inverter": {
+                  "cells": 197,
+                  "area_um2": 739.459200000001
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 92,
+                  "area_um2": 943.404799999999
+                },
+                "mux2": {
+                  "cells": 1008,
+                  "area_um2": 11146.940800000024
+                },
+                "mux4": {
+                  "cells": 258,
+                  "area_um2": 5810.572800000007
+                },
+                "nand/nor": {
+                  "cells": 3806,
+                  "area_um2": 15170.80000000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 659,
+                  "area_um2": 6223.468799999963
+                }
+              },
+              "map_netlist": {
+                "area_um2": 123314.51839999942,
+                "cells": 13264,
+                "flops": 1965
+              },
+              "critical_path_ns": 13.474659,
+              "startpoint": "_26111_",
+              "endpoint": "_26736_/D",
+              "wall_s": 60.29807098
+            },
+            "remap": {
+              "stop": "no_gain",
+              "kept_rounds": 2,
+              "undone_rounds": 1,
+              "start_wns_ps": -3610.738525618375,
+              "end_wns_ps": -634.6362660835566
+            }
+          },
+          {
+            "factor": 0.8,
+            "period_ps": 10400,
+            "ours": {
+              "area_um2": 112313.96799997293,
+              "cells": 12165,
+              "flops": 1967,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 76,
+                  "area_um2": 680.6528000000002
+                },
+                "and/or": {
+                  "cells": 80,
+                  "area_um2": 511.7407999999989
+                },
+                "aoi/oai": {
+                  "cells": 4693,
+                  "area_um2": 32000.69119999941
+                },
+                "buffer": {
+                  "cells": 316,
+                  "area_um2": 1186.1376000000016
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 285,
+                  "area_um2": 5074.867200000001
+                },
+                "flop": {
+                  "cells": 1967,
+                  "area_um2": 48620.380799999104
+                },
+                "inverter": {
+                  "cells": 795,
+                  "area_um2": 2997.8752000000045
+                },
+                "maj3": {
+                  "cells": 25,
+                  "area_um2": 251.4912000000001
+                },
+                "mux2": {
+                  "cells": 55,
+                  "area_um2": 571.7983999999999
+                },
+                "nand/nor": {
+                  "cells": 3569,
+                  "area_um2": 17013.817600000024
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 247,
+                  "area_um2": 2418.5696000000016
+                }
+              },
+              "critical_path_ns": 9.653605,
+              "startpoint": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/instr_rdata_id_o_reg[24]",
+              "endpoint": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/compressed_decoder_i/cm_state_q_reg[1]/D",
+              "wall_s": 228.0
+            },
+            "reference": {
+              "area_um2": 128787.26719999424,
+              "cells": 14528,
+              "flops": 1965,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 308,
+                  "area_um2": 2160.822400000007
+                },
+                "and/or": {
+                  "cells": 292,
+                  "area_um2": 1913.0848000000046
+                },
+                "aoi/oai": {
+                  "cells": 4676,
+                  "area_um2": 28976.54079999868
+                },
+                "buffer": {
+                  "cells": 1264,
+                  "area_um2": 5267.552000000006
+                },
+                "flop": {
+                  "cells": 1965,
+                  "area_um2": 50601.03039999914
+                },
+                "inverter": {
+                  "cells": 197,
+                  "area_um2": 739.459200000001
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 92,
+                  "area_um2": 937.148799999999
+                },
+                "mux2": {
+                  "cells": 1008,
+                  "area_um2": 11034.332800000024
+                },
+                "mux4": {
+                  "cells": 258,
+                  "area_um2": 5810.572800000007
+                },
+                "nand/nor": {
+                  "cells": 3806,
+                  "area_um2": 15154.534400000088
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 659,
+                  "area_um2": 6169.6671999999635
+                }
+              },
+              "map_netlist": {
+                "area_um2": 123314.51839999942,
+                "cells": 13264,
+                "flops": 1965
+              },
+              "critical_path_ns": 13.833182,
+              "startpoint": "_26097_",
+              "endpoint": "_26741_/D",
+              "wall_s": 47.825375848
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 1,
+              "undone_rounds": 0,
+              "start_wns_ps": -2310.738525618375,
+              "end_wns_ps": 52.296461396708764
+            }
+          },
+          {
+            "factor": 0.9,
+            "period_ps": 11700,
+            "ours": {
+              "area_um2": 111664.59519997309,
+              "cells": 12126,
+              "flops": 1967,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 53,
+                  "area_um2": 411.6447999999998
+                },
+                "and/or": {
+                  "cells": 33,
+                  "area_um2": 217.70879999999997
+                },
+                "aoi/oai": {
+                  "cells": 4688,
+                  "area_um2": 31868.06399999933
+                },
+                "buffer": {
+                  "cells": 308,
+                  "area_um2": 1156.1088000000016
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 286,
+                  "area_um2": 5087.3792
+                },
+                "flop": {
+                  "cells": 1967,
+                  "area_um2": 48620.380799999104
+                },
+                "inverter": {
+                  "cells": 791,
+                  "area_um2": 2977.8560000000043
+                },
+                "maj3": {
+                  "cells": 25,
+                  "area_um2": 251.4912000000001
+                },
+                "mux2": {
+                  "cells": 54,
+                  "area_um2": 561.7887999999999
+                },
+                "nand/nor": {
+                  "cells": 3618,
+                  "area_um2": 17121.420800000054
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 246,
+                  "area_um2": 2404.8064000000018
+                }
+              },
+              "critical_path_ns": 10.629091,
+              "startpoint": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/instr_rdata_id_o_reg[24]",
+              "endpoint": "i_ibex/i_ibex_top/u_ibex_core/cs_registers_i/mcycle_counter_i/counter_q_reg[9]/D",
+              "wall_s": 15.899999999999999
+            },
+            "reference": {
+              "area_um2": 128180.43519999427,
+              "cells": 14528,
+              "flops": 1965,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 308,
+                  "area_um2": 2140.8032000000067
+                },
+                "and/or": {
+                  "cells": 292,
+                  "area_um2": 1913.0848000000046
+                },
+                "aoi/oai": {
+                  "cells": 4676,
+                  "area_um2": 28873.942399998683
+                },
+                "buffer": {
+                  "cells": 1264,
+                  "area_um2": 4843.395200000007
+                },
+                "flop": {
+                  "cells": 1965,
+                  "area_um2": 50601.03039999914
+                },
+                "inverter": {
+                  "cells": 197,
+                  "area_um2": 739.459200000001
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 92,
+                  "area_um2": 920.8831999999986
+                },
+                "mux2": {
+                  "cells": 1008,
+                  "area_um2": 11018.067200000023
+                },
+                "mux4": {
+                  "cells": 258,
+                  "area_um2": 5810.572800000007
+                },
+                "nand/nor": {
+                  "cells": 3806,
+                  "area_um2": 15134.515200000087
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 659,
+                  "area_um2": 6162.1599999999635
+                }
+              },
+              "map_netlist": {
+                "area_um2": 123314.51839999942,
+                "cells": 13264,
+                "flops": 1965
+              },
+              "critical_path_ns": 17.45796,
+              "startpoint": "_26114_",
+              "endpoint": "_26736_/D",
+              "wall_s": 13.107993485
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 1,
+              "undone_rounds": 0,
+              "start_wns_ps": -1010.7385256183752,
+              "end_wns_ps": 1082.3203205895243
+            }
+          },
+          {
+            "factor": 1.0,
+            "period_ps": 13000,
+            "ours": {
+              "area_um2": 111241.68959997314,
+              "cells": 12053,
+              "flops": 1967,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 46,
+                  "area_um2": 362.8479999999998
+                },
+                "and/or": {
+                  "cells": 25,
+                  "area_um2": 166.4096
+                },
+                "aoi/oai": {
+                  "cells": 4739,
+                  "area_um2": 31993.183999999394
+                },
+                "buffer": {
+                  "cells": 313,
+                  "area_um2": 1176.1280000000017
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 287,
+                  "area_um2": 5107.398400000001
+                },
+                "flop": {
+                  "cells": 1967,
+                  "area_um2": 48621.63199999911
+                },
+                "inverter": {
+                  "cells": 741,
+                  "area_um2": 2791.4272000000037
+                },
+                "maj3": {
+                  "cells": 24,
+                  "area_um2": 241.4816000000001
+                },
+                "mux2": {
+                  "cells": 54,
+                  "area_um2": 561.7887999999999
+                },
+                "nand/nor": {
+                  "cells": 3555,
+                  "area_um2": 16862.422400000032
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 245,
+                  "area_um2": 2371.0240000000017
+                }
+              },
+              "critical_path_ns": 11.6423,
+              "startpoint": "i_ibex/i_ibex_top/u_ibex_core/load_store_unit_i/ls_fsm_cs_reg[1]",
+              "endpoint": "i_ibex/i_ibex_top/u_ibex_core/cs_registers_i/mcycle_counter_i/counter_q_reg[9]/D",
+              "wall_s": 35.8
+            },
+            "reference": {
+              "area_um2": 128095.3535999943,
+              "cells": 14528,
+              "flops": 1965,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 308,
+                  "area_um2": 2135.7984000000065
+                },
+                "and/or": {
+                  "cells": 292,
+                  "area_um2": 1913.0848000000046
+                },
+                "aoi/oai": {
+                  "cells": 4676,
+                  "area_um2": 28867.68639999868
+                },
+                "buffer": {
+                  "cells": 1264,
+                  "area_um2": 4780.835200000008
+                },
+                "flop": {
+                  "cells": 1965,
+                  "area_um2": 50601.03039999914
+                },
+                "inverter": {
+                  "cells": 197,
+                  "area_um2": 739.459200000001
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 92,
+                  "area_um2": 920.8831999999986
+                },
+                "mux2": {
+                  "cells": 1008,
+                  "area_um2": 11018.067200000023
+                },
+                "mux4": {
+                  "cells": 258,
+                  "area_um2": 5810.572800000007
+                },
+                "nand/nor": {
+                  "cells": 3806,
+                  "area_um2": 15123.254400000087
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 659,
+                  "area_um2": 6162.1599999999635
+                }
+              },
+              "map_netlist": {
+                "area_um2": 123314.51839999942,
+                "cells": 13264,
+                "flops": 1965
+              },
+              "critical_path_ns": 18.408304,
+              "startpoint": "_26114_",
+              "endpoint": "_26736_/D",
+              "wall_s": 78.44436577
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": 289.2614743816248,
+              "end_wns_ps": 289.2614743816248
+            }
+          }
+        ],
+        "pareto_ours": [
+          {
+            "target_ps": 7800,
+            "achieved_ns": 8.913261,
+            "area_um2": 119104.23039997247
+          },
+          {
+            "target_ps": 9100,
+            "achieved_ns": 9.418032,
+            "area_um2": 113107.2287999728
+          },
+          {
+            "target_ps": 10400,
+            "achieved_ns": 9.653605,
+            "area_um2": 112313.96799997293
+          },
+          {
+            "target_ps": 11700,
+            "achieved_ns": 10.629091,
+            "area_um2": 111664.59519997309
+          },
+          {
+            "target_ps": 6500,
+            "achieved_ns": 11.6423,
+            "area_um2": 111241.68959997314
+          }
+        ],
+        "pareto_reference": [
+          {
+            "target_ps": 6500,
+            "achieved_ns": 13.474659,
+            "area_um2": 128921.14559999426
+          },
+          {
+            "target_ps": 10400,
+            "achieved_ns": 13.833182,
+            "area_um2": 128787.26719999424
+          },
+          {
+            "target_ps": 11700,
+            "achieved_ns": 17.45796,
+            "area_um2": 128180.43519999427
+          },
+          {
+            "target_ps": 13000,
+            "achieved_ns": 18.408304,
+            "area_um2": 128095.3535999943
+          }
+        ],
+        "area_at_design_period": {
+          "period_ns": 13.0,
+          "ours_meets": true,
+          "reference_meets": false,
+          "area_ratio": 0.8684287639920929,
+          "verdict": "reference misses"
+        },
+        "best_period": {
+          "ours_ns": 8.913261,
+          "reference_ns": 13.474659,
+          "ratio": 0.6614832330821878
+        },
+        "grade": {
+          "reference_point": [
+            20.249134400000003,
+            141813.2601599937
+          ],
+          "ours_hypervolume": 340672.71593206964,
+          "reference_hypervolume": 90046.66512174759,
+          "margins": {
+            "area": [
+              {
+                "at": 13.474659,
+                "ours": 111241.68959997314,
+                "reference": 128921.14559999426,
+                "ratio": 0.8628661270597497
+              },
+              {
+                "at": 13.833182,
+                "ours": 111241.68959997314,
+                "reference": 128787.26719999424,
+                "ratio": 0.8637631034380556
+              },
+              {
+                "at": 17.45796,
+                "ours": 111241.68959997314,
+                "reference": 128180.43519999427,
+                "ratio": 0.8678523319600814
+              },
+              {
+                "at": 18.408304,
+                "ours": 111241.68959997314,
+                "reference": 128095.3535999943,
+                "ratio": 0.8684287639920929
+              }
+            ],
+            "period": [
+              {
+                "at": 128921.14559999426,
+                "ours": 8.913261,
+                "reference": 13.474659,
+                "ratio": 0.6614832330821878
+              },
+              {
+                "at": 128787.26719999424,
+                "ours": 8.913261,
+                "reference": 13.833182,
+                "ratio": 0.6443391693971785
+              },
+              {
+                "at": 128180.43519999427,
+                "ours": 8.913261,
+                "reference": 17.45796,
+                "ratio": 0.5105557006660573
+              },
+              {
+                "at": 128095.3535999943,
+                "ours": 8.913261,
+                "reference": 18.408304,
+                "ratio": 0.4841978381061069
+              }
+            ],
+            "worst": 0.8684287639920929,
+            "losses": 0
+          },
+          "inversions_ours": [
+            [
+              6500,
+              7800
+            ],
+            [
+              6500,
+              9100
+            ],
+            [
+              6500,
+              10400
+            ],
+            [
+              6500,
+              11700
+            ]
+          ],
+          "inversions_reference": [],
+          "non_monotone_ours": [],
+          "non_monotone_reference": []
+        }
+      },
+      "loadavg_start": "109.36 142.69 143.33",
+      "loadavg_end": "94.84 90.64 105.57"
+    },
+    {
+      "design_id": "pulp/cv32e40p.default",
+      "top": "cv32e40p_core",
+      "period_ps": 14000,
+      "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
+      "ours": {
+        "area_um2": 160350.0383999422,
+        "cells": 19803,
+        "flops": 2129,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 145,
+            "area_um2": 1009.7183999999982
+          },
+          "and/or": {
+            "cells": 138,
+            "area_um2": 903.3663999999983
+          },
+          "aoi/oai": {
+            "cells": 6739,
+            "area_um2": 43158.892799999856
+          },
+          "buffer": {
+            "cells": 849,
+            "area_um2": 3186.8064000000045
+          },
+          "clock gate": {
+            "cells": 56,
+            "area_um2": 982.1919999999996
+          },
+          "fa/ha": {
+            "cells": 880,
+            "area_um2": 15687.54560000022
+          },
+          "flop": {
+            "cells": 2129,
+            "area_um2": 54848.85439999896
+          },
+          "inverter": {
+            "cells": 1221,
+            "area_um2": 4593.1552000000065
+          },
+          "maj3": {
+            "cells": 38,
+            "area_um2": 380.36479999999983
+          },
+          "mux2": {
+            "cells": 169,
+            "area_um2": 1734.163200000005
+          },
+          "nand/nor": {
+            "cells": 6590,
+            "area_um2": 26406.57599999997
+          },
+          "tie/tri": {
+            "cells": 1,
+            "area_um2": 3.7536
+          },
+          "xor/xnor": {
+            "cells": 848,
+            "area_um2": 7454.649599999924
+          }
+        },
+        "critical_path_ns": 11.368454,
+        "startpoint": "id_stage_i/alu_operator_ex_o_reg[4]",
+        "endpoint": "id_stage_i/mult_operand_b_ex_o_reg[25]/D",
+        "wall_s": 94.8
+      },
+      "reference": {
+        "area_um2": 164096.1311999859,
+        "cells": 20557,
+        "flops": 2155,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 369,
+            "area_um2": 2393.545600000004
+          },
+          "and/or": {
+            "cells": 489,
+            "area_um2": 3148.0191999999915
+          },
+          "aoi/oai": {
+            "cells": 7550,
+            "area_um2": 51159.06560000138
+          },
+          "buffer": {
+            "cells": 2022,
+            "area_um2": 7594.784000000011
+          },
+          "flop": {
+            "cells": 2155,
+            "area_um2": 53945.48799999865
+          },
+          "inverter": {
+            "cells": 292,
+            "area_um2": 1096.0512000000015
+          },
+          "latch": {
+            "cells": 1,
+            "area_um2": 15.0144
+          },
+          "maj3": {
+            "cells": 275,
+            "area_um2": 2752.639999999998
+          },
+          "mux2": {
+            "cells": 460,
+            "area_um2": 4865.916800000004
+          },
+          "mux4": {
+            "cells": 7,
+            "area_um2": 157.65120000000002
+          },
+          "nand/nor": {
+            "cells": 5166,
+            "area_um2": 20693.596800000018
+          },
+          "tie/tri": {
+            "cells": 1,
+            "area_um2": 3.7536
+          },
+          "xor/xnor": {
+            "cells": 1770,
+            "area_um2": 16270.604800000443
+          }
+        },
+        "map_netlist": {
+          "area_um2": 156501.34719998826,
+          "cells": 18535,
+          "flops": 2155
+        },
+        "critical_path_ns": 12.572,
+        "startpoint": "_38512_",
+        "endpoint": "_37047_/D",
+        "wall_s": 16.181088728
+      },
+      "reference_label": "Yosys+ABC (bench/reference/synth.ys, abc -D period)",
+      "ratios": {
+        "area": 0.9771713521053199,
+        "critical_path": 0.9042677378300987,
+        "cells": 0.9633214963272851,
+        "wall": 5.858691067922806
+      },
+      "ours_status": "ok",
+      "sweep": {
+        "factors": [
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1.0
+        ],
+        "points": [
+          {
+            "factor": 0.5,
+            "period_ps": 7000,
+            "ours": {
+              "area_um2": 160350.0383999422,
+              "cells": 19803,
+              "flops": 2129,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 145,
+                  "area_um2": 1009.7183999999982
+                },
+                "and/or": {
+                  "cells": 138,
+                  "area_um2": 903.3663999999983
+                },
+                "aoi/oai": {
+                  "cells": 6739,
+                  "area_um2": 43158.892799999856
+                },
+                "buffer": {
+                  "cells": 849,
+                  "area_um2": 3186.8064000000045
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 880,
+                  "area_um2": 15687.54560000022
+                },
+                "flop": {
+                  "cells": 2129,
+                  "area_um2": 54848.85439999896
+                },
+                "inverter": {
+                  "cells": 1221,
+                  "area_um2": 4593.1552000000065
+                },
+                "maj3": {
+                  "cells": 38,
+                  "area_um2": 380.36479999999983
+                },
+                "mux2": {
+                  "cells": 169,
+                  "area_um2": 1734.163200000005
+                },
+                "nand/nor": {
+                  "cells": 6590,
+                  "area_um2": 26406.57599999997
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 848,
+                  "area_um2": 7454.649599999924
+                }
+              },
+              "critical_path_ns": 11.368454,
+              "startpoint": "id_stage_i/alu_operator_ex_o_reg[4]",
+              "endpoint": "id_stage_i/mult_operand_b_ex_o_reg[25]/D",
+              "wall_s": 108.70000000000002
+            },
+            "reference": {
+              "area_um2": 164346.371199986,
+              "cells": 20557,
+              "flops": 2155,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 369,
+                  "area_um2": 2394.7968000000037
+                },
+                "and/or": {
+                  "cells": 489,
+                  "area_um2": 3148.0191999999915
+                },
+                "aoi/oai": {
+                  "cells": 7550,
+                  "area_um2": 51257.91040000134
+                },
+                "buffer": {
+                  "cells": 2022,
+                  "area_um2": 7664.851200000009
+                },
+                "flop": {
+                  "cells": 2155,
+                  "area_um2": 53945.48799999865
+                },
+                "inverter": {
+                  "cells": 292,
+                  "area_um2": 1096.0512000000015
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 275,
+                  "area_um2": 2775.1616000000004
+                },
+                "mux2": {
+                  "cells": 460,
+                  "area_um2": 4893.443200000003
+                },
+                "mux4": {
+                  "cells": 7,
+                  "area_um2": 157.65120000000002
+                },
+                "nand/nor": {
+                  "cells": 5166,
+                  "area_um2": 20693.596800000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 1770,
+                  "area_um2": 16300.633600000441
+                }
+              },
+              "map_netlist": {
+                "area_um2": 156501.34719998826,
+                "cells": 18535,
+                "flops": 2155
+              },
+              "critical_path_ns": 10.715655,
+              "startpoint": "_38512_",
+              "endpoint": "_37051_/D",
+              "wall_s": 36.225368873
+            },
+            "remap": {
+              "stop": "no_gate",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": -5378.028276540232,
+              "end_wns_ps": -5378.028276540232
+            }
+          },
+          {
+            "factor": 0.6,
+            "period_ps": 8400,
+            "ours": {
+              "area_um2": 160350.0383999422,
+              "cells": 19803,
+              "flops": 2129,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 145,
+                  "area_um2": 1009.7183999999982
+                },
+                "and/or": {
+                  "cells": 138,
+                  "area_um2": 903.3663999999983
+                },
+                "aoi/oai": {
+                  "cells": 6739,
+                  "area_um2": 43158.892799999856
+                },
+                "buffer": {
+                  "cells": 849,
+                  "area_um2": 3186.8064000000045
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 880,
+                  "area_um2": 15687.54560000022
+                },
+                "flop": {
+                  "cells": 2129,
+                  "area_um2": 54848.85439999896
+                },
+                "inverter": {
+                  "cells": 1221,
+                  "area_um2": 4593.1552000000065
+                },
+                "maj3": {
+                  "cells": 38,
+                  "area_um2": 380.36479999999983
+                },
+                "mux2": {
+                  "cells": 169,
+                  "area_um2": 1734.163200000005
+                },
+                "nand/nor": {
+                  "cells": 6590,
+                  "area_um2": 26406.57599999997
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 848,
+                  "area_um2": 7454.649599999924
+                }
+              },
+              "critical_path_ns": 11.368454,
+              "startpoint": "id_stage_i/alu_operator_ex_o_reg[4]",
+              "endpoint": "id_stage_i/mult_operand_b_ex_o_reg[25]/D",
+              "wall_s": 60.69999999999999
+            },
+            "reference": {
+              "area_um2": 164346.371199986,
+              "cells": 20557,
+              "flops": 2155,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 369,
+                  "area_um2": 2394.7968000000037
+                },
+                "and/or": {
+                  "cells": 489,
+                  "area_um2": 3148.0191999999915
+                },
+                "aoi/oai": {
+                  "cells": 7550,
+                  "area_um2": 51257.91040000134
+                },
+                "buffer": {
+                  "cells": 2022,
+                  "area_um2": 7664.851200000009
+                },
+                "flop": {
+                  "cells": 2155,
+                  "area_um2": 53945.48799999865
+                },
+                "inverter": {
+                  "cells": 292,
+                  "area_um2": 1096.0512000000015
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 275,
+                  "area_um2": 2775.1616000000004
+                },
+                "mux2": {
+                  "cells": 460,
+                  "area_um2": 4893.443200000003
+                },
+                "mux4": {
+                  "cells": 7,
+                  "area_um2": 157.65120000000002
+                },
+                "nand/nor": {
+                  "cells": 5166,
+                  "area_um2": 20693.596800000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 1770,
+                  "area_um2": 16300.633600000441
+                }
+              },
+              "map_netlist": {
+                "area_um2": 156501.34719998826,
+                "cells": 18535,
+                "flops": 2155
+              },
+              "critical_path_ns": 10.715655,
+              "startpoint": "_38512_",
+              "endpoint": "_37051_/D",
+              "wall_s": 89.017198575
+            },
+            "remap": {
+              "stop": "no_gate",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": -3978.0282765402317,
+              "end_wns_ps": -3978.0282765402317
+            }
+          },
+          {
+            "factor": 0.7,
+            "period_ps": 9800,
+            "ours": {
+              "area_um2": 165163.40479993823,
+              "cells": 20407,
+              "flops": 2129,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 229,
+                  "area_um2": 1711.6416000000006
+                },
+                "and/or": {
+                  "cells": 165,
+                  "area_um2": 1091.0463999999988
+                },
+                "aoi/oai": {
+                  "cells": 6903,
+                  "area_um2": 44949.359999999826
+                },
+                "buffer": {
+                  "cells": 856,
+                  "area_um2": 3214.3328000000047
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 844,
+                  "area_um2": 14989.376000000198
+                },
+                "flop": {
+                  "cells": 2129,
+                  "area_um2": 54847.603199998965
+                },
+                "inverter": {
+                  "cells": 1339,
+                  "area_um2": 5096.137600000008
+                },
+                "maj3": {
+                  "cells": 57,
+                  "area_um2": 570.5471999999994
+                },
+                "mux2": {
+                  "cells": 165,
+                  "area_um2": 1679.1104000000046
+                },
+                "nand/nor": {
+                  "cells": 6771,
+                  "area_um2": 27611.48159999989
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 892,
+                  "area_um2": 8416.822399999926
+                }
+              },
+              "critical_path_ns": 9.151046,
+              "startpoint": "id_stage_i/alu_operator_ex_o_reg[4]",
+              "endpoint": "id_stage_i/mult_operand_b_ex_o_reg[27]/D",
+              "wall_s": 55.1
+            },
+            "reference": {
+              "area_um2": 164346.371199986,
+              "cells": 20557,
+              "flops": 2155,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 369,
+                  "area_um2": 2394.7968000000037
+                },
+                "and/or": {
+                  "cells": 489,
+                  "area_um2": 3148.0191999999915
+                },
+                "aoi/oai": {
+                  "cells": 7550,
+                  "area_um2": 51257.91040000134
+                },
+                "buffer": {
+                  "cells": 2022,
+                  "area_um2": 7664.851200000009
+                },
+                "flop": {
+                  "cells": 2155,
+                  "area_um2": 53945.48799999865
+                },
+                "inverter": {
+                  "cells": 292,
+                  "area_um2": 1096.0512000000015
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 275,
+                  "area_um2": 2775.1616000000004
+                },
+                "mux2": {
+                  "cells": 460,
+                  "area_um2": 4893.443200000003
+                },
+                "mux4": {
+                  "cells": 7,
+                  "area_um2": 157.65120000000002
+                },
+                "nand/nor": {
+                  "cells": 5166,
+                  "area_um2": 20693.596800000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 1770,
+                  "area_um2": 16300.633600000441
+                }
+              },
+              "map_netlist": {
+                "area_um2": 156501.34719998826,
+                "cells": 18535,
+                "flops": 2155
+              },
+              "critical_path_ns": 10.715655,
+              "startpoint": "_38512_",
+              "endpoint": "_37051_/D",
+              "wall_s": 58.637990929
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 3,
+              "undone_rounds": 0,
+              "start_wns_ps": -2578.0282765402317,
+              "end_wns_ps": 67.99880285378458
+            }
+          },
+          {
+            "factor": 0.8,
+            "period_ps": 11200,
+            "ours": {
+              "area_um2": 161008.16959994158,
+              "cells": 19890,
+              "flops": 2129,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 150,
+                  "area_um2": 1046.0031999999985
+                },
+                "and/or": {
+                  "cells": 148,
+                  "area_um2": 968.4287999999981
+                },
+                "aoi/oai": {
+                  "cells": 6758,
+                  "area_um2": 43316.54400000003
+                },
+                "buffer": {
+                  "cells": 842,
+                  "area_um2": 3170.5408000000043
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 879,
+                  "area_um2": 15675.033600000219
+                },
+                "flop": {
+                  "cells": 2129,
+                  "area_um2": 54848.85439999896
+                },
+                "inverter": {
+                  "cells": 1238,
+                  "area_um2": 4658.217600000006
+                },
+                "maj3": {
+                  "cells": 38,
+                  "area_um2": 380.36479999999983
+                },
+                "mux2": {
+                  "cells": 172,
+                  "area_um2": 1764.1920000000046
+                },
+                "nand/nor": {
+                  "cells": 6630,
+                  "area_um2": 26730.63679999997
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 849,
+                  "area_um2": 7463.407999999924
+                }
+              },
+              "critical_path_ns": 9.980923,
+              "startpoint": "id_stage_i/alu_operator_ex_o_reg[0]",
+              "endpoint": "id_stage_i/alu_operand_a_ex_o_reg[25]/D",
+              "wall_s": 63.699999999999996
+            },
+            "reference": {
+              "area_um2": 164141.17439998587,
+              "cells": 20557,
+              "flops": 2155,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 369,
+                  "area_um2": 2393.545600000004
+                },
+                "and/or": {
+                  "cells": 489,
+                  "area_um2": 3148.0191999999915
+                },
+                "aoi/oai": {
+                  "cells": 7550,
+                  "area_um2": 51169.075200001374
+                },
+                "buffer": {
+                  "cells": 2022,
+                  "area_um2": 7604.79360000001
+                },
+                "flop": {
+                  "cells": 2155,
+                  "area_um2": 53945.48799999865
+                },
+                "inverter": {
+                  "cells": 292,
+                  "area_um2": 1096.0512000000015
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 275,
+                  "area_um2": 2761.398399999999
+                },
+                "mux2": {
+                  "cells": 460,
+                  "area_um2": 4882.182400000003
+                },
+                "mux4": {
+                  "cells": 7,
+                  "area_um2": 157.65120000000002
+                },
+                "nand/nor": {
+                  "cells": 5166,
+                  "area_um2": 20693.596800000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 1770,
+                  "area_um2": 16270.604800000443
+                }
+              },
+              "map_netlist": {
+                "area_um2": 156501.34719998826,
+                "cells": 18535,
+                "flops": 2155
+              },
+              "critical_path_ns": 11.454618,
+              "startpoint": "_38512_",
+              "endpoint": "_36922_/D",
+              "wall_s": 106.522808048
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 1,
+              "undone_rounds": 0,
+              "start_wns_ps": -1178.0282765402317,
+              "end_wns_ps": 493.352943810909
+            }
+          },
+          {
+            "factor": 0.9,
+            "period_ps": 12600,
+            "ours": {
+              "area_um2": 160350.0383999422,
+              "cells": 19803,
+              "flops": 2129,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 145,
+                  "area_um2": 1009.7183999999982
+                },
+                "and/or": {
+                  "cells": 138,
+                  "area_um2": 903.3663999999983
+                },
+                "aoi/oai": {
+                  "cells": 6739,
+                  "area_um2": 43158.892799999856
+                },
+                "buffer": {
+                  "cells": 849,
+                  "area_um2": 3186.8064000000045
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 880,
+                  "area_um2": 15687.54560000022
+                },
+                "flop": {
+                  "cells": 2129,
+                  "area_um2": 54848.85439999896
+                },
+                "inverter": {
+                  "cells": 1221,
+                  "area_um2": 4593.1552000000065
+                },
+                "maj3": {
+                  "cells": 38,
+                  "area_um2": 380.36479999999983
+                },
+                "mux2": {
+                  "cells": 169,
+                  "area_um2": 1734.163200000005
+                },
+                "nand/nor": {
+                  "cells": 6590,
+                  "area_um2": 26406.57599999997
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 848,
+                  "area_um2": 7454.649599999924
+                }
+              },
+              "critical_path_ns": 11.368454,
+              "startpoint": "id_stage_i/alu_operator_ex_o_reg[4]",
+              "endpoint": "id_stage_i/mult_operand_b_ex_o_reg[25]/D",
+              "wall_s": 107.3
+            },
+            "reference": {
+              "area_um2": 164096.1311999859,
+              "cells": 20557,
+              "flops": 2155,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 369,
+                  "area_um2": 2393.545600000004
+                },
+                "and/or": {
+                  "cells": 489,
+                  "area_um2": 3148.0191999999915
+                },
+                "aoi/oai": {
+                  "cells": 7550,
+                  "area_um2": 51159.06560000138
+                },
+                "buffer": {
+                  "cells": 2022,
+                  "area_um2": 7594.784000000011
+                },
+                "flop": {
+                  "cells": 2155,
+                  "area_um2": 53945.48799999865
+                },
+                "inverter": {
+                  "cells": 292,
+                  "area_um2": 1096.0512000000015
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 275,
+                  "area_um2": 2752.639999999998
+                },
+                "mux2": {
+                  "cells": 460,
+                  "area_um2": 4865.916800000004
+                },
+                "mux4": {
+                  "cells": 7,
+                  "area_um2": 157.65120000000002
+                },
+                "nand/nor": {
+                  "cells": 5166,
+                  "area_um2": 20693.596800000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 1770,
+                  "area_um2": 16270.604800000443
+                }
+              },
+              "map_netlist": {
+                "area_um2": 156501.34719998826,
+                "cells": 18535,
+                "flops": 2155
+              },
+              "critical_path_ns": 12.572,
+              "startpoint": "_38512_",
+              "endpoint": "_37047_/D",
+              "wall_s": 160.868077612
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": 221.97172345976833,
+              "end_wns_ps": 221.97172345976833
+            }
+          },
+          {
+            "factor": 1.0,
+            "period_ps": 14000,
+            "ours": {
+              "area_um2": 160350.0383999422,
+              "cells": 19803,
+              "flops": 2129,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 145,
+                  "area_um2": 1009.7183999999982
+                },
+                "and/or": {
+                  "cells": 138,
+                  "area_um2": 903.3663999999983
+                },
+                "aoi/oai": {
+                  "cells": 6739,
+                  "area_um2": 43158.892799999856
+                },
+                "buffer": {
+                  "cells": 849,
+                  "area_um2": 3186.8064000000045
+                },
+                "clock gate": {
+                  "cells": 56,
+                  "area_um2": 982.1919999999996
+                },
+                "fa/ha": {
+                  "cells": 880,
+                  "area_um2": 15687.54560000022
+                },
+                "flop": {
+                  "cells": 2129,
+                  "area_um2": 54848.85439999896
+                },
+                "inverter": {
+                  "cells": 1221,
+                  "area_um2": 4593.1552000000065
+                },
+                "maj3": {
+                  "cells": 38,
+                  "area_um2": 380.36479999999983
+                },
+                "mux2": {
+                  "cells": 169,
+                  "area_um2": 1734.163200000005
+                },
+                "nand/nor": {
+                  "cells": 6590,
+                  "area_um2": 26406.57599999997
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 848,
+                  "area_um2": 7454.649599999924
+                }
+              },
+              "critical_path_ns": 11.368454,
+              "startpoint": "id_stage_i/alu_operator_ex_o_reg[4]",
+              "endpoint": "id_stage_i/mult_operand_b_ex_o_reg[25]/D",
+              "wall_s": 94.8
+            },
+            "reference": {
+              "area_um2": 164096.1311999859,
+              "cells": 20557,
+              "flops": 2155,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 369,
+                  "area_um2": 2393.545600000004
+                },
+                "and/or": {
+                  "cells": 489,
+                  "area_um2": 3148.0191999999915
+                },
+                "aoi/oai": {
+                  "cells": 7550,
+                  "area_um2": 51159.06560000138
+                },
+                "buffer": {
+                  "cells": 2022,
+                  "area_um2": 7594.784000000011
+                },
+                "flop": {
+                  "cells": 2155,
+                  "area_um2": 53945.48799999865
+                },
+                "inverter": {
+                  "cells": 292,
+                  "area_um2": 1096.0512000000015
+                },
+                "latch": {
+                  "cells": 1,
+                  "area_um2": 15.0144
+                },
+                "maj3": {
+                  "cells": 275,
+                  "area_um2": 2752.639999999998
+                },
+                "mux2": {
+                  "cells": 460,
+                  "area_um2": 4865.916800000004
+                },
+                "mux4": {
+                  "cells": 7,
+                  "area_um2": 157.65120000000002
+                },
+                "nand/nor": {
+                  "cells": 5166,
+                  "area_um2": 20693.596800000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 1770,
+                  "area_um2": 16270.604800000443
+                }
+              },
+              "map_netlist": {
+                "area_um2": 156501.34719998826,
+                "cells": 18535,
+                "flops": 2155
+              },
+              "critical_path_ns": 12.572,
+              "startpoint": "_38512_",
+              "endpoint": "_37047_/D",
+              "wall_s": 16.181088728
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": 1621.9717234597683,
+              "end_wns_ps": 1621.9717234597683
+            }
+          }
+        ],
+        "pareto_ours": [
+          {
+            "target_ps": 9800,
+            "achieved_ns": 9.151046,
+            "area_um2": 165163.40479993823
+          },
+          {
+            "target_ps": 11200,
+            "achieved_ns": 9.980923,
+            "area_um2": 161008.16959994158
+          },
+          {
+            "target_ps": 7000,
+            "achieved_ns": 11.368454,
+            "area_um2": 160350.0383999422
+          }
+        ],
+        "pareto_reference": [
+          {
+            "target_ps": 7000,
+            "achieved_ns": 10.715655,
+            "area_um2": 164346.371199986
+          },
+          {
+            "target_ps": 11200,
+            "achieved_ns": 11.454618,
+            "area_um2": 164141.17439998587
+          },
+          {
+            "target_ps": 12600,
+            "achieved_ns": 12.572,
+            "area_um2": 164096.1311999859
+          }
+        ],
+        "area_at_design_period": {
+          "period_ns": 14.0,
+          "ours_meets": true,
+          "reference_meets": true,
+          "area_ratio": 0.9771713521053199,
+          "verdict": "both meet"
+        },
+        "best_period": {
+          "ours_ns": 9.151046,
+          "reference_ns": 10.715655,
+          "ratio": 0.8539884869380359
+        },
+        "grade": {
+          "reference_point": [
+            15.400000000000002,
+            181679.74527993207
+          ],
+          "ours_hypervolume": 128380.67761654449,
+          "reference_hypervolume": 82132.46613530311,
+          "margins": {
+            "area": [
+              {
+                "at": 10.715655,
+                "ours": 160659.6728435895,
+                "reference": 164346.371199986,
+                "ratio": 0.9775675098301361
+              },
+              {
+                "at": 11.454618,
+                "ours": 160350.0383999422,
+                "reference": 164141.17439998587,
+                "ratio": 0.9769031992496575
+              },
+              {
+                "at": 12.572,
+                "ours": 160350.0383999422,
+                "reference": 164096.1311999859,
+                "ratio": 0.9771713521053199
+              }
+            ],
+            "period": [
+              {
+                "at": 164346.371199986,
+                "ours": 9.31422265792495,
+                "reference": 10.715655,
+                "ratio": 0.8692163622219033
+              },
+              {
+                "at": 164141.17439998587,
+                "ours": 9.35520423817192,
+                "reference": 11.454618,
+                "ratio": 0.8167190069692346
+              },
+              {
+                "at": 164096.1311999859,
+                "ours": 9.36420019481149,
+                "reference": 12.572,
+                "ratio": 0.74484570432799
+              }
+            ],
+            "worst": 0.9775675098301361,
+            "losses": 0
+          },
+          "inversions_ours": [
+            [
+              7000,
+              9800
+            ],
+            [
+              7000,
+              11200
+            ],
+            [
+              8400,
+              9800
+            ],
+            [
+              8400,
+              11200
+            ]
+          ],
+          "inversions_reference": [],
+          "non_monotone_ours": [],
+          "non_monotone_reference": []
+        }
+      },
+      "loadavg_start": "94.84 90.64 105.57",
+      "loadavg_end": "48.93 85.91 87.44"
+    },
+    {
+      "design_id": "pulp/serial_link.default",
+      "top": "serial_link_synth",
+      "period_ps": 4800,
+      "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
+      "ours": {
+        "area_um2": 101703.79199997442,
+        "cells": 10500,
+        "flops": 2273,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 21,
+            "area_um2": 167.66080000000002
+          },
+          "and/or": {
+            "cells": 28,
+            "area_um2": 177.6704
+          },
+          "aoi/oai": {
+            "cells": 3811,
+            "area_um2": 21618.23359999972
+          },
+          "buffer": {
+            "cells": 650,
+            "area_um2": 2439.8400000000033
+          },
+          "clock gate": {
+            "cells": 22,
+            "area_um2": 385.3695999999999
+          },
+          "fa/ha": {
+            "cells": 12,
+            "area_um2": 165.1584
+          },
+          "flop": {
+            "cells": 2273,
+            "area_um2": 57655.29599999884
+          },
+          "inverter": {
+            "cells": 109,
+            "area_um2": 415.3984000000005
+          },
+          "mux2": {
+            "cells": 303,
+            "area_um2": 3264.380799999998
+          },
+          "mux4": {
+            "cells": 99,
+            "area_um2": 2229.638400000002
+          },
+          "nand/nor": {
+            "cells": 3062,
+            "area_um2": 12151.654400000018
+          },
+          "tie/tri": {
+            "cells": 1,
+            "area_um2": 3.7536
+          },
+          "xor/xnor": {
+            "cells": 109,
+            "area_um2": 1029.7376000000022
+          }
+        },
+        "critical_path_ns": 4.418891,
+        "startpoint": "i_slink/i_serial_link_protocol/commiter_state_q_reg[1]",
+        "endpoint": "i_slink/i_serial_link_protocol/credits_out_q_reg[3]/D",
+        "wall_s": 7.400000000000001
+      },
+      "reference": {
+        "area_um2": 97280.80000000095,
+        "cells": 8997,
+        "flops": 2178,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 68,
+            "area_um2": 465.4463999999996
+          },
+          "and/or": {
+            "cells": 73,
+            "area_um2": 467.9487999999992
+          },
+          "aoi/oai": {
+            "cells": 2326,
+            "area_um2": 13829.513600000479
+          },
+          "buffer": {
+            "cells": 787,
+            "area_um2": 2955.3344000000043
+          },
+          "flop": {
+            "cells": 2178,
+            "area_um2": 54516.035199998594
+          },
+          "inverter": {
+            "cells": 74,
+            "area_um2": 277.7664000000003
+          },
+          "maj3": {
+            "cells": 2,
+            "area_um2": 20.0192
+          },
+          "mux2": {
+            "cells": 1339,
+            "area_um2": 14602.75519999991
+          },
+          "mux4": {
+            "cells": 65,
+            "area_um2": 1463.9040000000011
+          },
+          "nand/nor": {
+            "cells": 1969,
+            "area_um2": 7671.107200000007
+          },
+          "tie/tri": {
+            "cells": 1,
+            "area_um2": 3.7536
+          },
+          "xor/xnor": {
+            "cells": 115,
+            "area_um2": 1007.2160000000026
+          }
+        },
+        "map_netlist": {
+          "area_um2": 94325.4656000009,
+          "cells": 8210,
+          "flops": 2178
+        },
+        "critical_path_ns": 4.349756,
+        "startpoint": "_14823_",
+        "endpoint": "_13943_/D",
+        "wall_s": 7.300898284
+      },
+      "reference_label": "Yosys+ABC (bench/reference/synth.ys, abc -D period)",
+      "ratios": {
+        "area": 1.0454662379418491,
+        "critical_path": 1.0158939949735113,
+        "cells": 1.1670556852284095,
+        "wall": 1.0135739072296328
+      },
+      "ours_status": "ok",
+      "sweep": {
+        "factors": [
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1.0
+        ],
+        "points": [
+          {
+            "factor": 0.5,
+            "period_ps": 2400,
+            "ours": {
+              "area_um2": 102998.78399997439,
+              "cells": 10617,
+              "flops": 2273,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 46,
+                  "area_um2": 464.1952000000002
+                },
+                "and/or": {
+                  "cells": 30,
+                  "area_um2": 211.45279999999997
+                },
+                "aoi/oai": {
+                  "cells": 3841,
+                  "area_um2": 22009.859199999762
+                },
+                "buffer": {
+                  "cells": 644,
+                  "area_um2": 2417.3184000000033
+                },
+                "clock gate": {
+                  "cells": 22,
+                  "area_um2": 385.3695999999999
+                },
+                "fa/ha": {
+                  "cells": 9,
+                  "area_um2": 112.608
+                },
+                "flop": {
+                  "cells": 2273,
+                  "area_um2": 57656.54719999884
+                },
+                "inverter": {
+                  "cells": 150,
+                  "area_um2": 575.5520000000007
+                },
+                "mux2": {
+                  "cells": 307,
+                  "area_um2": 3338.201599999998
+                },
+                "mux4": {
+                  "cells": 99,
+                  "area_um2": 2229.638400000002
+                },
+                "nand/nor": {
+                  "cells": 3083,
+                  "area_um2": 12348.092800000011
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 112,
+                  "area_um2": 1246.1952000000013
+                }
+              },
+              "critical_path_ns": 3.231237,
+              "startpoint": "i_slink/i_serial_link_reg/field_storage.raw_mode_en.raw_mode_en.value_reg",
+              "endpoint": "i_slink/i_serial_link_data_link/i_flow_control_fifo/fifo_i/status_cnt_q_reg[1]/D",
+              "wall_s": 10.4
+            },
+            "reference": {
+              "area_um2": 97692.44480000113,
+              "cells": 8997,
+              "flops": 2178,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 68,
+                  "area_um2": 474.20479999999975
+                },
+                "and/or": {
+                  "cells": 73,
+                  "area_um2": 479.20959999999945
+                },
+                "aoi/oai": {
+                  "cells": 2326,
+                  "area_um2": 13903.334400000485
+                },
+                "buffer": {
+                  "cells": 787,
+                  "area_um2": 3116.739200000006
+                },
+                "flop": {
+                  "cells": 2178,
+                  "area_um2": 54516.035199998594
+                },
+                "inverter": {
+                  "cells": 74,
+                  "area_um2": 277.7664000000003
+                },
+                "maj3": {
+                  "cells": 2,
+                  "area_um2": 21.270400000000002
+                },
+                "mux2": {
+                  "cells": 1339,
+                  "area_um2": 14602.75519999991
+                },
+                "mux4": {
+                  "cells": 65,
+                  "area_um2": 1463.9040000000011
+                },
+                "nand/nor": {
+                  "cells": 1969,
+                  "area_um2": 7769.952000000005
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 115,
+                  "area_um2": 1063.520000000002
+                }
+              },
+              "map_netlist": {
+                "area_um2": 94325.4656000009,
+                "cells": 8210,
+                "flops": 2178
+              },
+              "critical_path_ns": 3.400839,
+              "startpoint": "_14823_",
+              "endpoint": "_14143_/D",
+              "wall_s": 6.9193567
+            },
+            "remap": {
+              "stop": "limit",
+              "kept_rounds": 4,
+              "undone_rounds": 0,
+              "start_wns_ps": -3060.286515864519,
+              "end_wns_ps": -1102.6606516668826
+            }
+          },
+          {
+            "factor": 0.6,
+            "period_ps": 2880,
+            "ours": {
+              "area_um2": 102764.80959997432,
+              "cells": 10592,
+              "flops": 2273,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 36,
+                  "area_um2": 381.6160000000001
+                },
+                "and/or": {
+                  "cells": 29,
+                  "area_um2": 200.19199999999998
+                },
+                "aoi/oai": {
+                  "cells": 3840,
+                  "area_um2": 22026.124799999765
+                },
+                "buffer": {
+                  "cells": 644,
+                  "area_um2": 2417.3184000000033
+                },
+                "clock gate": {
+                  "cells": 22,
+                  "area_um2": 385.3695999999999
+                },
+                "fa/ha": {
+                  "cells": 10,
+                  "area_um2": 125.12
+                },
+                "flop": {
+                  "cells": 2273,
+                  "area_um2": 57656.54719999884
+                },
+                "inverter": {
+                  "cells": 141,
+                  "area_um2": 538.0160000000006
+                },
+                "mux2": {
+                  "cells": 307,
+                  "area_um2": 3333.196799999998
+                },
+                "mux4": {
+                  "cells": 99,
+                  "area_um2": 2229.638400000002
+                },
+                "nand/nor": {
+                  "cells": 3078,
+                  "area_um2": 12289.286400000014
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 112,
+                  "area_um2": 1178.6304000000014
+                }
+              },
+              "critical_path_ns": 3.216838,
+              "startpoint": "i_slink/i_serial_link_reg/field_storage.raw_mode_en.raw_mode_en.value_reg",
+              "endpoint": "i_slink/i_serial_link_data_link/i_flow_control_fifo/fifo_i/status_cnt_q_reg[1]/D",
+              "wall_s": 25.3
+            },
+            "reference": {
+              "area_um2": 97692.44480000113,
+              "cells": 8997,
+              "flops": 2178,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 68,
+                  "area_um2": 474.20479999999975
+                },
+                "and/or": {
+                  "cells": 73,
+                  "area_um2": 479.20959999999945
+                },
+                "aoi/oai": {
+                  "cells": 2326,
+                  "area_um2": 13903.334400000485
+                },
+                "buffer": {
+                  "cells": 787,
+                  "area_um2": 3116.739200000006
+                },
+                "flop": {
+                  "cells": 2178,
+                  "area_um2": 54516.035199998594
+                },
+                "inverter": {
+                  "cells": 74,
+                  "area_um2": 277.7664000000003
+                },
+                "maj3": {
+                  "cells": 2,
+                  "area_um2": 21.270400000000002
+                },
+                "mux2": {
+                  "cells": 1339,
+                  "area_um2": 14602.75519999991
+                },
+                "mux4": {
+                  "cells": 65,
+                  "area_um2": 1463.9040000000011
+                },
+                "nand/nor": {
+                  "cells": 1969,
+                  "area_um2": 7769.952000000005
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 115,
+                  "area_um2": 1063.520000000002
+                }
+              },
+              "map_netlist": {
+                "area_um2": 94325.4656000009,
+                "cells": 8210,
+                "flops": 2178
+              },
+              "critical_path_ns": 3.400839,
+              "startpoint": "_14823_",
+              "endpoint": "_14143_/D",
+              "wall_s": 12.596783889
+            },
+            "remap": {
+              "stop": "limit",
+              "kept_rounds": 4,
+              "undone_rounds": 0,
+              "start_wns_ps": -2580.286515864519,
+              "end_wns_ps": -581.6126867793246
+            }
+          },
+          {
+            "factor": 0.7,
+            "period_ps": 3360,
+            "ours": {
+              "area_um2": 102548.35199997452,
+              "cells": 10578,
+              "flops": 2273,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 36,
+                  "area_um2": 380.3648000000001
+                },
+                "and/or": {
+                  "cells": 29,
+                  "area_um2": 198.9408
+                },
+                "aoi/oai": {
+                  "cells": 3833,
+                  "area_um2": 21929.782399999753
+                },
+                "buffer": {
+                  "cells": 653,
+                  "area_um2": 2451.1008000000033
+                },
+                "clock gate": {
+                  "cells": 22,
+                  "area_um2": 385.3695999999999
+                },
+                "fa/ha": {
+                  "cells": 8,
+                  "area_um2": 100.096
+                },
+                "flop": {
+                  "cells": 2273,
+                  "area_um2": 57656.54719999884
+                },
+                "inverter": {
+                  "cells": 134,
+                  "area_um2": 506.7360000000007
+                },
+                "mux2": {
+                  "cells": 304,
+                  "area_um2": 3274.390399999998
+                },
+                "mux4": {
+                  "cells": 99,
+                  "area_um2": 2229.638400000002
+                },
+                "nand/nor": {
+                  "cells": 3073,
+                  "area_um2": 12319.315200000015
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 113,
+                  "area_um2": 1112.3168000000019
+                }
+              },
+              "critical_path_ns": 3.315428,
+              "startpoint": "i_slink/i_serial_link_reg/field_storage.raw_mode_en.raw_mode_en.value_reg",
+              "endpoint": "i_slink/i_serial_link_data_link/i_flow_control_fifo/fifo_i/status_cnt_q_reg[4]/D",
+              "wall_s": 46.199999999999996
+            },
+            "reference": {
+              "area_um2": 97412.17600000101,
+              "cells": 8997,
+              "flops": 2178,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 68,
+                  "area_um2": 466.6975999999996
+                },
+                "and/or": {
+                  "cells": 73,
+                  "area_um2": 467.9487999999992
+                },
+                "aoi/oai": {
+                  "cells": 2326,
+                  "area_um2": 13844.52800000048
+                },
+                "buffer": {
+                  "cells": 787,
+                  "area_um2": 3007.8848000000053
+                },
+                "flop": {
+                  "cells": 2178,
+                  "area_um2": 54516.035199998594
+                },
+                "inverter": {
+                  "cells": 74,
+                  "area_um2": 277.7664000000003
+                },
+                "maj3": {
+                  "cells": 2,
+                  "area_um2": 20.0192
+                },
+                "mux2": {
+                  "cells": 1339,
+                  "area_um2": 14602.75519999991
+                },
+                "mux4": {
+                  "cells": 65,
+                  "area_um2": 1463.9040000000011
+                },
+                "nand/nor": {
+                  "cells": 1969,
+                  "area_um2": 7703.638400000006
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 115,
+                  "area_um2": 1037.2448000000024
+                }
+              },
+              "map_netlist": {
+                "area_um2": 94325.4656000009,
+                "cells": 8210,
+                "flops": 2178
+              },
+              "critical_path_ns": 3.72613,
+              "startpoint": "_14823_",
+              "endpoint": "_13943_/D",
+              "wall_s": 14.798686
+            },
+            "remap": {
+              "stop": "limit",
+              "kept_rounds": 4,
+              "undone_rounds": 0,
+              "start_wns_ps": -2100.286515864519,
+              "end_wns_ps": -154.1394877240623
+            }
+          },
+          {
+            "factor": 0.8,
+            "period_ps": 3840,
+            "ours": {
+              "area_um2": 102177.99679997457,
+              "cells": 10535,
+              "flops": 2273,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 37,
+                  "area_um2": 351.5872000000001
+                },
+                "and/or": {
+                  "cells": 27,
+                  "area_um2": 176.4192
+                },
+                "aoi/oai": {
+                  "cells": 3822,
+                  "area_um2": 21840.947199999737
+                },
+                "buffer": {
+                  "cells": 631,
+                  "area_um2": 2368.521600000003
+                },
+                "clock gate": {
+                  "cells": 22,
+                  "area_um2": 385.3695999999999
+                },
+                "fa/ha": {
+                  "cells": 9,
+                  "area_um2": 120.1152
+                },
+                "flop": {
+                  "cells": 2273,
+                  "area_um2": 57657.798399998836
+                },
+                "inverter": {
+                  "cells": 140,
+                  "area_um2": 531.7600000000007
+                },
+                "mux2": {
+                  "cells": 304,
+                  "area_um2": 3274.390399999998
+                },
+                "mux4": {
+                  "cells": 99,
+                  "area_um2": 2229.638400000002
+                },
+                "nand/nor": {
+                  "cells": 3059,
+                  "area_um2": 12164.166400000022
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 111,
+                  "area_um2": 1073.5296000000017
+                }
+              },
+              "critical_path_ns": 3.558536,
+              "startpoint": "i_slink/i_serial_link_reg/field_storage.raw_mode_en.raw_mode_en.value_reg",
+              "endpoint": "i_slink/i_serial_link_data_link/i_flow_control_fifo/fifo_i/status_cnt_q_reg[4]/D",
+              "wall_s": 65.4
+            },
+            "reference": {
+              "area_um2": 97297.06560000095,
+              "cells": 8997,
+              "flops": 2178,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 68,
+                  "area_um2": 465.4463999999996
+                },
+                "and/or": {
+                  "cells": 73,
+                  "area_um2": 467.9487999999992
+                },
+                "aoi/oai": {
+                  "cells": 2326,
+                  "area_um2": 13829.513600000479
+                },
+                "buffer": {
+                  "cells": 787,
+                  "area_um2": 2960.3392000000044
+                },
+                "flop": {
+                  "cells": 2178,
+                  "area_um2": 54516.035199998594
+                },
+                "inverter": {
+                  "cells": 74,
+                  "area_um2": 277.7664000000003
+                },
+                "maj3": {
+                  "cells": 2,
+                  "area_um2": 20.0192
+                },
+                "mux2": {
+                  "cells": 1339,
+                  "area_um2": 14602.75519999991
+                },
+                "mux4": {
+                  "cells": 65,
+                  "area_um2": 1463.9040000000011
+                },
+                "nand/nor": {
+                  "cells": 1969,
+                  "area_um2": 7682.368000000006
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 115,
+                  "area_um2": 1007.2160000000026
+                }
+              },
+              "map_netlist": {
+                "area_um2": 94325.4656000009,
+                "cells": 8210,
+                "flops": 2178
+              },
+              "critical_path_ns": 3.960952,
+              "startpoint": "_14823_",
+              "endpoint": "_14128_/D",
+              "wall_s": 9.331969772
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 4,
+              "undone_rounds": 0,
+              "start_wns_ps": -1620.286515864519,
+              "end_wns_ps": 45.631283074167186
+            }
+          },
+          {
+            "factor": 0.9,
+            "period_ps": 4320,
+            "ours": {
+              "area_um2": 101677.51679997442,
+              "cells": 10494,
+              "flops": 2273,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 26,
+                  "area_um2": 241.4816
+                },
+                "and/or": {
+                  "cells": 24,
+                  "area_um2": 152.6464
+                },
+                "aoi/oai": {
+                  "cells": 3810,
+                  "area_um2": 21610.72639999973
+                },
+                "buffer": {
+                  "cells": 644,
+                  "area_um2": 2417.3184000000033
+                },
+                "clock gate": {
+                  "cells": 22,
+                  "area_um2": 385.3695999999999
+                },
+                "fa/ha": {
+                  "cells": 11,
+                  "area_um2": 152.6464
+                },
+                "flop": {
+                  "cells": 2273,
+                  "area_um2": 57655.29599999884
+                },
+                "inverter": {
+                  "cells": 120,
+                  "area_um2": 454.1856000000006
+                },
+                "mux2": {
+                  "cells": 305,
+                  "area_um2": 3284.399999999998
+                },
+                "mux4": {
+                  "cells": 99,
+                  "area_um2": 2229.638400000002
+                },
+                "nand/nor": {
+                  "cells": 3049,
+                  "area_um2": 12066.572800000016
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 110,
+                  "area_um2": 1023.4816000000021
+                }
+              },
+              "critical_path_ns": 4.418891,
+              "startpoint": "i_slink/i_serial_link_protocol/commiter_state_q_reg[1]",
+              "endpoint": "i_slink/i_serial_link_protocol/credits_out_q_reg[3]/D",
+              "wall_s": 25.000000000000004
+            },
+            "reference": {
+              "area_um2": 97279.54880000094,
+              "cells": 8997,
+              "flops": 2178,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 68,
+                  "area_um2": 465.4463999999996
+                },
+                "and/or": {
+                  "cells": 73,
+                  "area_um2": 467.9487999999992
+                },
+                "aoi/oai": {
+                  "cells": 2326,
+                  "area_um2": 13829.513600000479
+                },
+                "buffer": {
+                  "cells": 787,
+                  "area_um2": 2954.083200000004
+                },
+                "flop": {
+                  "cells": 2178,
+                  "area_um2": 54516.035199998594
+                },
+                "inverter": {
+                  "cells": 74,
+                  "area_um2": 277.7664000000003
+                },
+                "maj3": {
+                  "cells": 2,
+                  "area_um2": 20.0192
+                },
+                "mux2": {
+                  "cells": 1339,
+                  "area_um2": 14602.75519999991
+                },
+                "mux4": {
+                  "cells": 65,
+                  "area_um2": 1463.9040000000011
+                },
+                "nand/nor": {
+                  "cells": 1969,
+                  "area_um2": 7671.107200000007
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 115,
+                  "area_um2": 1007.2160000000026
+                }
+              },
+              "map_netlist": {
+                "area_um2": 94325.4656000009,
+                "cells": 8210,
+                "flops": 2178
+              },
+              "critical_path_ns": 4.349756,
+              "startpoint": "_14823_",
+              "endpoint": "_13943_/D",
+              "wall_s": 4.815609621
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 2,
+              "undone_rounds": 0,
+              "start_wns_ps": -1140.286515864519,
+              "end_wns_ps": 27.118983087486413
+            }
+          },
+          {
+            "factor": 1.0,
+            "period_ps": 4800,
+            "ours": {
+              "area_um2": 101703.79199997442,
+              "cells": 10500,
+              "flops": 2273,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 21,
+                  "area_um2": 167.66080000000002
+                },
+                "and/or": {
+                  "cells": 28,
+                  "area_um2": 177.6704
+                },
+                "aoi/oai": {
+                  "cells": 3811,
+                  "area_um2": 21618.23359999972
+                },
+                "buffer": {
+                  "cells": 650,
+                  "area_um2": 2439.8400000000033
+                },
+                "clock gate": {
+                  "cells": 22,
+                  "area_um2": 385.3695999999999
+                },
+                "fa/ha": {
+                  "cells": 12,
+                  "area_um2": 165.1584
+                },
+                "flop": {
+                  "cells": 2273,
+                  "area_um2": 57655.29599999884
+                },
+                "inverter": {
+                  "cells": 109,
+                  "area_um2": 415.3984000000005
+                },
+                "mux2": {
+                  "cells": 303,
+                  "area_um2": 3264.380799999998
+                },
+                "mux4": {
+                  "cells": 99,
+                  "area_um2": 2229.638400000002
+                },
+                "nand/nor": {
+                  "cells": 3062,
+                  "area_um2": 12151.654400000018
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 109,
+                  "area_um2": 1029.7376000000022
+                }
+              },
+              "critical_path_ns": 4.418891,
+              "startpoint": "i_slink/i_serial_link_protocol/commiter_state_q_reg[1]",
+              "endpoint": "i_slink/i_serial_link_protocol/credits_out_q_reg[3]/D",
+              "wall_s": 7.400000000000001
+            },
+            "reference": {
+              "area_um2": 97280.80000000095,
+              "cells": 8997,
+              "flops": 2178,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 68,
+                  "area_um2": 465.4463999999996
+                },
+                "and/or": {
+                  "cells": 73,
+                  "area_um2": 467.9487999999992
+                },
+                "aoi/oai": {
+                  "cells": 2326,
+                  "area_um2": 13829.513600000479
+                },
+                "buffer": {
+                  "cells": 787,
+                  "area_um2": 2955.3344000000043
+                },
+                "flop": {
+                  "cells": 2178,
+                  "area_um2": 54516.035199998594
+                },
+                "inverter": {
+                  "cells": 74,
+                  "area_um2": 277.7664000000003
+                },
+                "maj3": {
+                  "cells": 2,
+                  "area_um2": 20.0192
+                },
+                "mux2": {
+                  "cells": 1339,
+                  "area_um2": 14602.75519999991
+                },
+                "mux4": {
+                  "cells": 65,
+                  "area_um2": 1463.9040000000011
+                },
+                "nand/nor": {
+                  "cells": 1969,
+                  "area_um2": 7671.107200000007
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 115,
+                  "area_um2": 1007.2160000000026
+                }
+              },
+              "map_netlist": {
+                "area_um2": 94325.4656000009,
+                "cells": 8210,
+                "flops": 2178
+              },
+              "critical_path_ns": 4.349756,
+              "startpoint": "_14823_",
+              "endpoint": "_13943_/D",
+              "wall_s": 7.300898284
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 2,
+              "undone_rounds": 0,
+              "start_wns_ps": -660.2865158645191,
+              "end_wns_ps": 454.0288318257317
+            }
+          }
+        ],
+        "pareto_ours": [
+          {
+            "target_ps": 2880,
+            "achieved_ns": 3.216838,
+            "area_um2": 102764.80959997432
+          },
+          {
+            "target_ps": 3360,
+            "achieved_ns": 3.315428,
+            "area_um2": 102548.35199997452
+          },
+          {
+            "target_ps": 3840,
+            "achieved_ns": 3.558536,
+            "area_um2": 102177.99679997457
+          },
+          {
+            "target_ps": 4320,
+            "achieved_ns": 4.418891,
+            "area_um2": 101677.51679997442
+          }
+        ],
+        "pareto_reference": [
+          {
+            "target_ps": 2400,
+            "achieved_ns": 3.400839,
+            "area_um2": 97692.44480000113
+          },
+          {
+            "target_ps": 3360,
+            "achieved_ns": 3.72613,
+            "area_um2": 97412.17600000101
+          },
+          {
+            "target_ps": 3840,
+            "achieved_ns": 3.960952,
+            "area_um2": 97297.06560000095
+          },
+          {
+            "target_ps": 4320,
+            "achieved_ns": 4.349756,
+            "area_um2": 97279.54880000094
+          }
+        ],
+        "area_at_design_period": {
+          "period_ns": 4.8,
+          "ours_meets": true,
+          "reference_meets": true,
+          "area_ratio": 1.0454662379418491,
+          "verdict": "both meet"
+        },
+        "best_period": {
+          "ours_ns": 3.216838,
+          "reference_ns": 3.400839,
+          "ratio": 0.9458954099267858
+        },
+        "grade": {
+          "reference_point": [
+            5.28,
+            113298.66239997184
+          ],
+          "ours_hypervolume": 23226.812327028143,
+          "reference_hypervolume": 29930.22779263325,
+          "margins": {
+            "area": [
+              {
+                "at": 3.400839,
+                "ours": 102418.23531114818,
+                "reference": 97692.44480000113,
+                "ratio": 1.0483741656872425
+              },
+              {
+                "at": 3.72613,
+                "ours": 102080.50513069848,
+                "reference": 97412.17600000101,
+                "ratio": 1.0479234662687078
+              },
+              {
+                "at": 3.960952,
+                "ours": 101943.90603548774,
+                "reference": 97297.06560000095,
+                "ratio": 1.0477593070955549
+              },
+              {
+                "at": 4.349756,
+                "ours": 101717.73355329137,
+                "reference": 97279.54880000094,
+                "ratio": 1.0456229989554637
+              }
+            ],
+            "period": [
+              {
+                "at": 97692.44480000113,
+                "reference": 3.400839
+              },
+              {
+                "at": 97412.17600000101,
+                "reference": 3.72613
+              },
+              {
+                "at": 97297.06560000095,
+                "reference": 3.960952
+              },
+              {
+                "at": 97279.54880000094,
+                "reference": 4.349756
+              }
+            ],
+            "worst": 1.0483741656872425,
+            "losses": 4
+          },
+          "inversions_ours": [
+            [
+              2400,
+              2880
+            ]
+          ],
+          "inversions_reference": [],
+          "non_monotone_ours": [
+            [
+              3360,
+              4320
+            ],
+            [
+              3840,
+              4320
+            ]
+          ],
+          "non_monotone_reference": []
+        }
+      },
+      "loadavg_start": "48.93 85.91 87.44",
+      "loadavg_end": "76.69 90.44 87.54"
+    },
+    {
+      "design_id": "pulp/cvfpu.fp32_fma",
+      "top": "cvfpu_fp32_fma_synth",
+      "period_ps": 28000,
+      "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
+      "ours": {
+        "area_um2": 33160.55359999942,
+        "cells": 5448,
+        "flops": 0,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 69,
+            "area_um2": 454.1855999999992
+          },
+          "and/or": {
+            "cells": 156,
+            "area_um2": 990.9503999999968
+          },
+          "aoi/oai": {
+            "cells": 1307,
+            "area_um2": 7487.180799999916
+          },
+          "buffer": {
+            "cells": 25,
+            "area_um2": 93.84000000000003
+          },
+          "fa/ha": {
+            "cells": 426,
+            "area_um2": 7387.084799999968
+          },
+          "inverter": {
+            "cells": 601,
+            "area_um2": 2262.169600000003
+          },
+          "maj3": {
+            "cells": 49,
+            "area_um2": 490.4703999999996
+          },
+          "mux2": {
+            "cells": 96,
+            "area_um2": 978.4383999999991
+          },
+          "nand/nor": {
+            "cells": 2264,
+            "area_um2": 9028.659200000004
+          },
+          "tie/tri": {
+            "cells": 1,
+            "area_um2": 3.7536
+          },
+          "xor/xnor": {
+            "cells": 454,
+            "area_um2": 3983.8208000000322
+          }
+        },
+        "critical_path_ns": 25.941729,
+        "startpoint": "op_i[2]",
+        "endpoint": "status_o[1]",
+        "wall_s": 19.999999999999996
+      },
+      "reference": {
+        "area_um2": 33085.481599999825,
+        "cells": 4754,
+        "flops": 0,
+        "classes": {
+          "and-class, inverted input": {
+            "cells": 151,
+            "area_um2": 1025.983999999998
+          },
+          "and/or": {
+            "cells": 252,
+            "area_um2": 1601.5360000000042
+          },
+          "aoi/oai": {
+            "cells": 1139,
+            "area_um2": 7736.169599999979
+          },
+          "buffer": {
+            "cells": 305,
+            "area_um2": 1214.915200000002
+          },
+          "inverter": {
+            "cells": 174,
+            "area_um2": 653.1264000000009
+          },
+          "maj3": {
+            "cells": 194,
+            "area_um2": 1945.6160000000068
+          },
+          "mux2": {
+            "cells": 174,
+            "area_um2": 1780.4576000000045
+          },
+          "mux4": {
+            "cells": 74,
+            "area_um2": 1666.5984000000014
+          },
+          "nand/nor": {
+            "cells": 1084,
+            "area_um2": 4521.836800000007
+          },
+          "tie/tri": {
+            "cells": 2,
+            "area_um2": 7.5072
+          },
+          "xor/xnor": {
+            "cells": 1205,
+            "area_um2": 10931.734400000076
+          }
+        },
+        "map_netlist": {
+          "area_um2": 31789.238399999886,
+          "cells": 4449,
+          "flops": 0
+        },
+        "critical_path_ns": 28.68836,
+        "startpoint": "operands_i[37]",
+        "endpoint": "status_o[1]",
+        "wall_s": 11.992920371
+      },
+      "reference_label": "Yosys+ABC (bench/reference/synth.ys, abc -D period)",
+      "ratios": {
+        "area": 1.0022690315017084,
+        "critical_path": 0.904259741581603,
+        "cells": 1.1459823306689103,
+        "wall": 1.667650528920534
+      },
+      "ours_status": "ok",
+      "sweep": {
+        "factors": [
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1.0
+        ],
+        "points": [
+          {
+            "factor": 0.5,
+            "period_ps": 14000,
+            "ours": {
+              "area_um2": 33160.55359999942,
+              "cells": 5448,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 69,
+                  "area_um2": 454.1855999999992
+                },
+                "and/or": {
+                  "cells": 156,
+                  "area_um2": 990.9503999999968
+                },
+                "aoi/oai": {
+                  "cells": 1307,
+                  "area_um2": 7487.180799999916
+                },
+                "buffer": {
+                  "cells": 25,
+                  "area_um2": 93.84000000000003
+                },
+                "fa/ha": {
+                  "cells": 426,
+                  "area_um2": 7387.084799999968
+                },
+                "inverter": {
+                  "cells": 601,
+                  "area_um2": 2262.169600000003
+                },
+                "maj3": {
+                  "cells": 49,
+                  "area_um2": 490.4703999999996
+                },
+                "mux2": {
+                  "cells": 96,
+                  "area_um2": 978.4383999999991
+                },
+                "nand/nor": {
+                  "cells": 2264,
+                  "area_um2": 9028.659200000004
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 454,
+                  "area_um2": 3983.8208000000322
+                }
+              },
+              "critical_path_ns": 25.941729,
+              "startpoint": "op_i[2]",
+              "endpoint": "status_o[1]",
+              "wall_s": 6.500000000000001
+            },
+            "reference": {
+              "area_um2": 33480.8607999998,
+              "cells": 4754,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 151,
+                  "area_um2": 1037.2447999999983
+                },
+                "and/or": {
+                  "cells": 252,
+                  "area_um2": 1624.0576000000044
+                },
+                "aoi/oai": {
+                  "cells": 1139,
+                  "area_um2": 7923.849599999975
+                },
+                "buffer": {
+                  "cells": 305,
+                  "area_um2": 1288.7360000000017
+                },
+                "inverter": {
+                  "cells": 174,
+                  "area_um2": 653.1264000000009
+                },
+                "maj3": {
+                  "cells": 194,
+                  "area_um2": 1953.1232000000068
+                },
+                "mux2": {
+                  "cells": 174,
+                  "area_um2": 1780.4576000000045
+                },
+                "mux4": {
+                  "cells": 74,
+                  "area_um2": 1666.5984000000014
+                },
+                "nand/nor": {
+                  "cells": 1084,
+                  "area_um2": 4614.425600000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 1205,
+                  "area_um2": 10931.734400000076
+                }
+              },
+              "map_netlist": {
+                "area_um2": 31789.238399999886,
+                "cells": 4449,
+                "flops": 0
+              },
+              "critical_path_ns": 26.259708,
+              "startpoint": "op_i[4]",
+              "endpoint": "status_o[1]",
+              "wall_s": 4.22750085
+            },
+            "remap": {
+              "stop": "no_gate",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": -13009.858060257193,
+              "end_wns_ps": -13009.858060257193
+            }
+          },
+          {
+            "factor": 0.6,
+            "period_ps": 16800,
+            "ours": {
+              "area_um2": 33160.55359999942,
+              "cells": 5448,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 69,
+                  "area_um2": 454.1855999999992
+                },
+                "and/or": {
+                  "cells": 156,
+                  "area_um2": 990.9503999999968
+                },
+                "aoi/oai": {
+                  "cells": 1307,
+                  "area_um2": 7487.180799999916
+                },
+                "buffer": {
+                  "cells": 25,
+                  "area_um2": 93.84000000000003
+                },
+                "fa/ha": {
+                  "cells": 426,
+                  "area_um2": 7387.084799999968
+                },
+                "inverter": {
+                  "cells": 601,
+                  "area_um2": 2262.169600000003
+                },
+                "maj3": {
+                  "cells": 49,
+                  "area_um2": 490.4703999999996
+                },
+                "mux2": {
+                  "cells": 96,
+                  "area_um2": 978.4383999999991
+                },
+                "nand/nor": {
+                  "cells": 2264,
+                  "area_um2": 9028.659200000004
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 454,
+                  "area_um2": 3983.8208000000322
+                }
+              },
+              "critical_path_ns": 25.941729,
+              "startpoint": "op_i[2]",
+              "endpoint": "status_o[1]",
+              "wall_s": 14.400000000000002
+            },
+            "reference": {
+              "area_um2": 33480.8607999998,
+              "cells": 4754,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 151,
+                  "area_um2": 1037.2447999999983
+                },
+                "and/or": {
+                  "cells": 252,
+                  "area_um2": 1624.0576000000044
+                },
+                "aoi/oai": {
+                  "cells": 1139,
+                  "area_um2": 7923.849599999975
+                },
+                "buffer": {
+                  "cells": 305,
+                  "area_um2": 1288.7360000000017
+                },
+                "inverter": {
+                  "cells": 174,
+                  "area_um2": 653.1264000000009
+                },
+                "maj3": {
+                  "cells": 194,
+                  "area_um2": 1953.1232000000068
+                },
+                "mux2": {
+                  "cells": 174,
+                  "area_um2": 1780.4576000000045
+                },
+                "mux4": {
+                  "cells": 74,
+                  "area_um2": 1666.5984000000014
+                },
+                "nand/nor": {
+                  "cells": 1084,
+                  "area_um2": 4614.425600000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 1205,
+                  "area_um2": 10931.734400000076
+                }
+              },
+              "map_netlist": {
+                "area_um2": 31789.238399999886,
+                "cells": 4449,
+                "flops": 0
+              },
+              "critical_path_ns": 26.259708,
+              "startpoint": "op_i[4]",
+              "endpoint": "status_o[1]",
+              "wall_s": 16.156089805
+            },
+            "remap": {
+              "stop": "no_gate",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": -10209.858060257193,
+              "end_wns_ps": -10209.858060257193
+            }
+          },
+          {
+            "factor": 0.7,
+            "period_ps": 19600,
+            "ours": {
+              "area_um2": 33160.55359999942,
+              "cells": 5448,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 69,
+                  "area_um2": 454.1855999999992
+                },
+                "and/or": {
+                  "cells": 156,
+                  "area_um2": 990.9503999999968
+                },
+                "aoi/oai": {
+                  "cells": 1307,
+                  "area_um2": 7487.180799999916
+                },
+                "buffer": {
+                  "cells": 25,
+                  "area_um2": 93.84000000000003
+                },
+                "fa/ha": {
+                  "cells": 426,
+                  "area_um2": 7387.084799999968
+                },
+                "inverter": {
+                  "cells": 601,
+                  "area_um2": 2262.169600000003
+                },
+                "maj3": {
+                  "cells": 49,
+                  "area_um2": 490.4703999999996
+                },
+                "mux2": {
+                  "cells": 96,
+                  "area_um2": 978.4383999999991
+                },
+                "nand/nor": {
+                  "cells": 2264,
+                  "area_um2": 9028.659200000004
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 454,
+                  "area_um2": 3983.8208000000322
+                }
+              },
+              "critical_path_ns": 25.941729,
+              "startpoint": "op_i[2]",
+              "endpoint": "status_o[1]",
+              "wall_s": 22.4
+            },
+            "reference": {
+              "area_um2": 33480.8607999998,
+              "cells": 4754,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 151,
+                  "area_um2": 1037.2447999999983
+                },
+                "and/or": {
+                  "cells": 252,
+                  "area_um2": 1624.0576000000044
+                },
+                "aoi/oai": {
+                  "cells": 1139,
+                  "area_um2": 7923.849599999975
+                },
+                "buffer": {
+                  "cells": 305,
+                  "area_um2": 1288.7360000000017
+                },
+                "inverter": {
+                  "cells": 174,
+                  "area_um2": 653.1264000000009
+                },
+                "maj3": {
+                  "cells": 194,
+                  "area_um2": 1953.1232000000068
+                },
+                "mux2": {
+                  "cells": 174,
+                  "area_um2": 1780.4576000000045
+                },
+                "mux4": {
+                  "cells": 74,
+                  "area_um2": 1666.5984000000014
+                },
+                "nand/nor": {
+                  "cells": 1084,
+                  "area_um2": 4614.425600000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 1205,
+                  "area_um2": 10931.734400000076
+                }
+              },
+              "map_netlist": {
+                "area_um2": 31789.238399999886,
+                "cells": 4449,
+                "flops": 0
+              },
+              "critical_path_ns": 26.259708,
+              "startpoint": "op_i[4]",
+              "endpoint": "status_o[1]",
+              "wall_s": 15.046485355
+            },
+            "remap": {
+              "stop": "no_gate",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": -7409.858060257193,
+              "end_wns_ps": -7409.858060257193
+            }
+          },
+          {
+            "factor": 0.8,
+            "period_ps": 22400,
+            "ours": {
+              "area_um2": 37980.17599999851,
+              "cells": 6252,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 120,
+                  "area_um2": 848.3136
+                },
+                "and/or": {
+                  "cells": 217,
+                  "area_um2": 1382.5760000000007
+                },
+                "aoi/oai": {
+                  "cells": 1533,
+                  "area_um2": 9330.198399999974
+                },
+                "buffer": {
+                  "cells": 17,
+                  "area_um2": 92.58880000000003
+                },
+                "fa/ha": {
+                  "cells": 410,
+                  "area_um2": 7186.89279999997
+                },
+                "inverter": {
+                  "cells": 775,
+                  "area_um2": 2916.5472000000045
+                },
+                "maj3": {
+                  "cells": 51,
+                  "area_um2": 510.48959999999954
+                },
+                "mux2": {
+                  "cells": 76,
+                  "area_um2": 773.2415999999993
+                },
+                "nand/nor": {
+                  "cells": 2565,
+                  "area_um2": 10378.70400000001
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 487,
+                  "area_um2": 4556.870400000021
+                }
+              },
+              "critical_path_ns": 20.247892,
+              "startpoint": "op_i[2]",
+              "endpoint": "status_o[1]",
+              "wall_s": 48.2
+            },
+            "reference": {
+              "area_um2": 33480.8607999998,
+              "cells": 4754,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 151,
+                  "area_um2": 1037.2447999999983
+                },
+                "and/or": {
+                  "cells": 252,
+                  "area_um2": 1624.0576000000044
+                },
+                "aoi/oai": {
+                  "cells": 1139,
+                  "area_um2": 7923.849599999975
+                },
+                "buffer": {
+                  "cells": 305,
+                  "area_um2": 1288.7360000000017
+                },
+                "inverter": {
+                  "cells": 174,
+                  "area_um2": 653.1264000000009
+                },
+                "maj3": {
+                  "cells": 194,
+                  "area_um2": 1953.1232000000068
+                },
+                "mux2": {
+                  "cells": 174,
+                  "area_um2": 1780.4576000000045
+                },
+                "mux4": {
+                  "cells": 74,
+                  "area_um2": 1666.5984000000014
+                },
+                "nand/nor": {
+                  "cells": 1084,
+                  "area_um2": 4614.425600000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 1205,
+                  "area_um2": 10931.734400000076
+                }
+              },
+              "map_netlist": {
+                "area_um2": 31789.238399999886,
+                "cells": 4449,
+                "flops": 0
+              },
+              "critical_path_ns": 26.259708,
+              "startpoint": "op_i[4]",
+              "endpoint": "status_o[1]",
+              "wall_s": 23.355147329
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 1,
+              "undone_rounds": 0,
+              "start_wns_ps": -4609.858060257193,
+              "end_wns_ps": 721.3170307690452
+            }
+          },
+          {
+            "factor": 0.9,
+            "period_ps": 25200,
+            "ours": {
+              "area_um2": 34860.93439999901,
+              "cells": 5732,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 104,
+                  "area_um2": 710.6815999999994
+                },
+                "and/or": {
+                  "cells": 184,
+                  "area_um2": 1178.6303999999984
+                },
+                "aoi/oai": {
+                  "cells": 1362,
+                  "area_um2": 7967.641599999916
+                },
+                "buffer": {
+                  "cells": 19,
+                  "area_um2": 100.09600000000005
+                },
+                "fa/ha": {
+                  "cells": 419,
+                  "area_um2": 7291.993599999969
+                },
+                "inverter": {
+                  "cells": 674,
+                  "area_um2": 2536.182400000004
+                },
+                "maj3": {
+                  "cells": 51,
+                  "area_um2": 510.48959999999954
+                },
+                "mux2": {
+                  "cells": 88,
+                  "area_um2": 895.8591999999991
+                },
+                "nand/nor": {
+                  "cells": 2363,
+                  "area_um2": 9497.859199999997
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 467,
+                  "area_um2": 4167.747200000031
+                }
+              },
+              "critical_path_ns": 21.543875,
+              "startpoint": "op_i[3]",
+              "endpoint": "status_o[0]",
+              "wall_s": 24.2
+            },
+            "reference": {
+              "area_um2": 33480.8607999998,
+              "cells": 4754,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 151,
+                  "area_um2": 1037.2447999999983
+                },
+                "and/or": {
+                  "cells": 252,
+                  "area_um2": 1624.0576000000044
+                },
+                "aoi/oai": {
+                  "cells": 1139,
+                  "area_um2": 7923.849599999975
+                },
+                "buffer": {
+                  "cells": 305,
+                  "area_um2": 1288.7360000000017
+                },
+                "inverter": {
+                  "cells": 174,
+                  "area_um2": 653.1264000000009
+                },
+                "maj3": {
+                  "cells": 194,
+                  "area_um2": 1953.1232000000068
+                },
+                "mux2": {
+                  "cells": 174,
+                  "area_um2": 1780.4576000000045
+                },
+                "mux4": {
+                  "cells": 74,
+                  "area_um2": 1666.5984000000014
+                },
+                "nand/nor": {
+                  "cells": 1084,
+                  "area_um2": 4614.425600000009
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 1205,
+                  "area_um2": 10931.734400000076
+                }
+              },
+              "map_netlist": {
+                "area_um2": 31789.238399999886,
+                "cells": 4449,
+                "flops": 0
+              },
+              "critical_path_ns": 26.259708,
+              "startpoint": "op_i[4]",
+              "endpoint": "status_o[1]",
+              "wall_s": 5.120258303
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 1,
+              "undone_rounds": 0,
+              "start_wns_ps": -1809.8580602571928,
+              "end_wns_ps": 2609.2963015216483
+            }
+          },
+          {
+            "factor": 1.0,
+            "period_ps": 28000,
+            "ours": {
+              "area_um2": 33160.55359999942,
+              "cells": 5448,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 69,
+                  "area_um2": 454.1855999999992
+                },
+                "and/or": {
+                  "cells": 156,
+                  "area_um2": 990.9503999999968
+                },
+                "aoi/oai": {
+                  "cells": 1307,
+                  "area_um2": 7487.180799999916
+                },
+                "buffer": {
+                  "cells": 25,
+                  "area_um2": 93.84000000000003
+                },
+                "fa/ha": {
+                  "cells": 426,
+                  "area_um2": 7387.084799999968
+                },
+                "inverter": {
+                  "cells": 601,
+                  "area_um2": 2262.169600000003
+                },
+                "maj3": {
+                  "cells": 49,
+                  "area_um2": 490.4703999999996
+                },
+                "mux2": {
+                  "cells": 96,
+                  "area_um2": 978.4383999999991
+                },
+                "nand/nor": {
+                  "cells": 2264,
+                  "area_um2": 9028.659200000004
+                },
+                "tie/tri": {
+                  "cells": 1,
+                  "area_um2": 3.7536
+                },
+                "xor/xnor": {
+                  "cells": 454,
+                  "area_um2": 3983.8208000000322
+                }
+              },
+              "critical_path_ns": 25.941729,
+              "startpoint": "op_i[2]",
+              "endpoint": "status_o[1]",
+              "wall_s": 19.999999999999996
+            },
+            "reference": {
+              "area_um2": 33085.481599999825,
+              "cells": 4754,
+              "flops": 0,
+              "classes": {
+                "and-class, inverted input": {
+                  "cells": 151,
+                  "area_um2": 1025.983999999998
+                },
+                "and/or": {
+                  "cells": 252,
+                  "area_um2": 1601.5360000000042
+                },
+                "aoi/oai": {
+                  "cells": 1139,
+                  "area_um2": 7736.169599999979
+                },
+                "buffer": {
+                  "cells": 305,
+                  "area_um2": 1214.915200000002
+                },
+                "inverter": {
+                  "cells": 174,
+                  "area_um2": 653.1264000000009
+                },
+                "maj3": {
+                  "cells": 194,
+                  "area_um2": 1945.6160000000068
+                },
+                "mux2": {
+                  "cells": 174,
+                  "area_um2": 1780.4576000000045
+                },
+                "mux4": {
+                  "cells": 74,
+                  "area_um2": 1666.5984000000014
+                },
+                "nand/nor": {
+                  "cells": 1084,
+                  "area_um2": 4521.836800000007
+                },
+                "tie/tri": {
+                  "cells": 2,
+                  "area_um2": 7.5072
+                },
+                "xor/xnor": {
+                  "cells": 1205,
+                  "area_um2": 10931.734400000076
+                }
+              },
+              "map_netlist": {
+                "area_um2": 31789.238399999886,
+                "cells": 4449,
+                "flops": 0
+              },
+              "critical_path_ns": 28.68836,
+              "startpoint": "operands_i[37]",
+              "endpoint": "status_o[1]",
+              "wall_s": 11.992920371
+            },
+            "remap": {
+              "stop": "met",
+              "kept_rounds": 0,
+              "undone_rounds": 0,
+              "start_wns_ps": 990.1419397428072,
+              "end_wns_ps": 990.1419397428072
+            }
+          }
+        ],
+        "pareto_ours": [
+          {
+            "target_ps": 22400,
+            "achieved_ns": 20.247892,
+            "area_um2": 37980.17599999851
+          },
+          {
+            "target_ps": 25200,
+            "achieved_ns": 21.543875,
+            "area_um2": 34860.93439999901
+          },
+          {
+            "target_ps": 14000,
+            "achieved_ns": 25.941729,
+            "area_um2": 33160.55359999942
+          }
+        ],
+        "pareto_reference": [
+          {
+            "target_ps": 14000,
+            "achieved_ns": 26.259708,
+            "area_um2": 33480.8607999998
+          },
+          {
+            "target_ps": 28000,
+            "achieved_ns": 28.68836,
+            "area_um2": 33085.481599999825
+          }
+        ],
+        "area_at_design_period": {
+          "period_ns": 28.0,
+          "ours_meets": true,
+          "reference_meets": false,
+          "area_ratio": 1.0022690315017084,
+          "verdict": "reference misses"
+        },
+        "best_period": {
+          "ours_ns": 20.247892,
+          "reference_ns": 26.259708,
+          "ratio": 0.7710631054998783
+        },
+        "grade": {
+          "reference_point": [
+            31.557196,
+            41778.19359999836
+          ],
+          "ours_hypervolume": 83735.33532292864,
+          "reference_hypervolume": 45089.29902260993,
+          "margins": {
+            "area": [
+              {
+                "at": 26.259708,
+                "ours": 33160.55359999942,
+                "reference": 33480.8607999998,
+                "ratio": 0.9904331253036247
+              },
+              {
+                "at": 28.68836,
+                "ours": 33160.55359999942,
+                "reference": 33085.481599999825,
+                "ratio": 1.0022690315017084
+              }
+            ],
+            "period": [
+              {
+                "at": 33480.8607999998,
+                "ours": 25.11328851140426,
+                "reference": 26.259708,
+                "ratio": 0.9563430222226484
+              },
+              {
+                "at": 33085.481599999825,
+                "reference": 28.68836
+              }
+            ],
+            "worst": 1.0022690315017084,
+            "losses": 1
+          },
+          "inversions_ours": [
+            [
+              14000,
+              22400
+            ],
+            [
+              14000,
+              25200
+            ],
+            [
+              16800,
+              22400
+            ],
+            [
+              16800,
+              25200
+            ],
+            [
+              19600,
+              22400
+            ],
+            [
+              19600,
+              25200
+            ]
+          ],
+          "inversions_reference": [],
+          "non_monotone_ours": [],
+          "non_monotone_reference": []
+        }
+      },
+      "loadavg_start": "76.69 90.44 87.54",
+      "loadavg_end": "41.68 58.99 74.28"
+    }
+  ]
+}
