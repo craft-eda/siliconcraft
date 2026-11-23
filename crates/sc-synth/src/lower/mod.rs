@@ -257,6 +257,10 @@ pub(crate) type PendingTree = (Vec<sc_db::Addend>, Vec<(sc_db::Role, Lit)>);
 pub(crate) type StrashKey = (bool, u32, u32, Option<sc_core::id::DpRegionId>);
 
 /// The state of one lowering.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each option of the lowering"
+)]
 pub(crate) struct Lowerer<'a> {
     pub(crate) word: &'a WordIr,
     pub(crate) libs: &'a LibSet,
