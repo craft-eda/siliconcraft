@@ -120,14 +120,11 @@ fn fold_gate(g: &Gate, lib: &MatchLib) -> Fold {
     let mut tt = 0u64;
     for r in 0..(1usize << left.len()) {
         let mut row = 0usize;
-        for v in 0..k {
-            let bit = match fixed[v] {
-                Some(c) => c,
-                None => {
-                    let at = left.iter().position(|&x| x == v).unwrap_or(0);
-                    r >> at & 1 == 1
-                }
-            };
+        for (v, f) in fixed.iter().enumerate() {
+            let bit = f.unwrap_or_else(|| {
+                let at = left.iter().position(|&x| x == v).unwrap_or(0);
+                r >> at & 1 == 1
+            });
             row |= usize::from(bit) << v;
         }
         tt |= (bits >> row & 1) << r;
@@ -299,7 +296,7 @@ mod tests {
             Gate::single(l(11), cell("or2_1"), vec![l(10), l(6)]),
         ]);
         assert_eq!(fold_constant_pins(&mut c, &libs().1), 2);
-        assert!(c.gates.is_empty());
+        assert_eq!(c.gates, Vec::<Gate>::new());
         assert_eq!(c.area, 0.0);
         assert_eq!(c.driver(l(10)), Lit::FALSE);
         assert_eq!(c.driver(l(11)), l(6));
