@@ -410,6 +410,10 @@ fn all_checks() -> Vec<Check> {
             "fuse::check_fused_sums_external_readers_end_a_tree",
             fuse::check_fused_sums_external_readers_end_a_tree,
         ),
+        (
+            "fuse::check_fused_sums_z_operands_are_refused",
+            fuse::check_fused_sums_z_operands_are_refused,
+        ),
     ];
     [logic, seq, arith, fuse].concat()
 }
@@ -445,6 +449,11 @@ fn place(m: Mutation) -> Place {
         | Mutation::FuseReversesTerms
         | Mutation::FuseDropsProductRow
         | Mutation::FuseSignBitPositive
+        | Mutation::FuseProductXDropped
+        | Mutation::FuseShiftedOutBitsMakeX
+        | Mutation::FuseTwoSharesFree
+        | Mutation::FuseNoLookThrough
+        | Mutation::FuseIgnoresExternal
         | Mutation::LabelXzTaintDropped => Place::Model,
         Mutation::UniqueViolationKeepsOld
         | Mutation::JumpOnXNotTaken
@@ -478,6 +487,26 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::FuseSignBitPositive,
         "fuse::check_fused_sums_values",
+    ),
+    (
+        Mutation::FuseProductXDropped,
+        "fuse::check_fused_sums_x_rails_match_the_chain",
+    ),
+    (
+        Mutation::FuseShiftedOutBitsMakeX,
+        "fuse::check_fused_sums_x_rails_match_the_chain",
+    ),
+    (
+        Mutation::FuseTwoSharesFree,
+        "fuse::check_fused_sums_two_valued_free_bits",
+    ),
+    (
+        Mutation::FuseNoLookThrough,
+        "fuse::check_fused_sums_look_through_wiring",
+    ),
+    (
+        Mutation::FuseIgnoresExternal,
+        "fuse::check_fused_sums_external_readers_end_a_tree",
     ),
     (
         Mutation::IfOnXTakesElse,
@@ -647,6 +676,11 @@ model_mutation_tests! {
     model_mutation_fuse_reverses_terms_is_caught => Mutation::FuseReversesTerms,
     model_mutation_fuse_drops_product_row_is_caught => Mutation::FuseDropsProductRow,
     model_mutation_fuse_sign_bit_positive_is_caught => Mutation::FuseSignBitPositive,
+    model_mutation_fuse_product_x_dropped_is_caught => Mutation::FuseProductXDropped,
+    model_mutation_fuse_shifted_out_bits_make_x_is_caught => Mutation::FuseShiftedOutBitsMakeX,
+    model_mutation_fuse_two_shares_free_is_caught => Mutation::FuseTwoSharesFree,
+    model_mutation_fuse_no_look_through_is_caught => Mutation::FuseNoLookThrough,
+    model_mutation_fuse_ignores_external_is_caught => Mutation::FuseIgnoresExternal,
 }
 
 /// The table and the tests above agree: every model-level mutation has a test, and only those.
@@ -706,7 +740,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 35, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 40, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

@@ -1370,7 +1370,9 @@ pub struct RegBit {
 /// What [`one_clock_shared`] returns.
 #[derive(Clone, Debug)]
 pub struct Encoded {
-    /// The bits of the signals of the top module.
+    /// The bits of the signals of the top module. A signal inside a fused sum (`blast::fuse`)
+    /// has no entry: only the root of the tree, and the signals that something else reads,
+    /// have bits.
     pub sigs: BTreeMap<SigId, Vec<XLit>>,
     /// The drive of the bits of the top signals that a three-state driver drives, or that copy
     /// such a signal (see [`Blasted::drives`]). A signal with no entry is driven in every bit.
@@ -1380,7 +1382,8 @@ pub struct Encoded {
     pub cells: Vec<CellPin>,
     /// The bits of every register of the flattened design, in register order.
     pub regs: Vec<Vec<RegBit>>,
-    /// The bits of every signal of the flattened design, in signal order.
+    /// The bits of every signal of the flattened design that has bits, in signal order; a
+    /// signal inside a fused sum (`blast::fuse`) has none.
     pub all: Vec<XLit>,
     /// The signal of every side condition of the model in every instance of its module, in
     /// condition order then instance order.

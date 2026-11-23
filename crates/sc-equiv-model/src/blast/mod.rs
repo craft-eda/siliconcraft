@@ -413,7 +413,7 @@ fn comb_inner(
         }
     }
     let fuse_plan = match fuse {
-        Some(external) if rules.fuse_sums() => fuse::plan(m, external),
+        Some(external) if rules.fuse_sums() => fuse::plan(m, external, rules),
         _ => fuse::Plan::default(),
     };
     let eff: BTreeMap<usize, crate::ir::Node> = fuse_plan

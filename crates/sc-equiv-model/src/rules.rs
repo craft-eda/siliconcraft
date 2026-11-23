@@ -68,6 +68,16 @@ pub enum Mutation {
     FuseDropsProductRow,
     /// A fused sum counts the sign bit of a sign extension with a positive weight.
     FuseSignBitPositive,
+    /// A fused sum leaves the x of the factors of a product out of its x rail.
+    FuseProductXDropped,
+    /// A fused sum counts the x of a bit that a constant shift pushes out of the width.
+    FuseShiftedOutBitsMakeX,
+    /// A fused sum in the two-valued encoding shares one free input among its result bits.
+    FuseTwoSharesFree,
+    /// A fused sum does not look through wiring that changes nothing.
+    FuseNoLookThrough,
+    /// A fused sum ignores the signals that the caller reads outside the nodes.
+    FuseIgnoresExternal,
     /// A conversion to a two-state type reads an x bit as 0 (the rule before the don't care rule). Mapping level.
     ConversionReadsZero,
     /// A conversion to a two-state type makes every bit x, also a defined one. Mapping level.

@@ -1,4 +1,4 @@
-//! Fused sums for the gold side (prototype): a sum of several terms, or a sum with a product, is
+//! Fused sums for the gold side: a sum of several terms, or a sum with a product, is
 //! one counter tree and one final adder, as synthesis lowers it (`sc-synth` `lower/tree.rs`).
 //!
 //! The rules, from the synthesis order, so that gold and netlist share every counter:
@@ -16,7 +16,10 @@
 //!   constant: the shifted copies of the other factor at its canonical signed digits.
 //! - Constants meet in one integer placed at the end of the columns, then Dadda stages
 //!   (`mul::Matrix`) and the Brent-Kung adder.
-//! - x: the root x is the OR of the x bits of every placed leaf bit, in every result bit.
+//! - x: the root x is the OR of the x bits of every placed leaf bit, in every result bit. A bit
+//!   counts when the shift since the nearest `add`, `sub` or `neg` above it leaves it inside the
+//!   width (the x of such a node is one literal for all its bits), and every bit of a product
+//!   factor counts.
 
 #![allow(
     clippy::many_single_char_names,
@@ -39,6 +42,11 @@ enum Hook {
     ReverseTerms,
     DropProductRow,
     SignBitPositive,
+    ProductXDropped,
+    ShiftedOutBitsMakeX,
+    TwoSharesFree,
+    NoLookThrough,
+    IgnoresExternal,
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -50,6 +58,11 @@ fn on(rules: Rules, h: Hook) -> bool {
             Hook::ReverseTerms => M::FuseReversesTerms,
             Hook::DropProductRow => M::FuseDropsProductRow,
             Hook::SignBitPositive => M::FuseSignBitPositive,
+            Hook::ProductXDropped => M::FuseProductXDropped,
+            Hook::ShiftedOutBitsMakeX => M::FuseShiftedOutBitsMakeX,
+            Hook::TwoSharesFree => M::FuseTwoSharesFree,
+            Hook::NoLookThrough => M::FuseNoLookThrough,
+            Hook::IgnoresExternal => M::FuseIgnoresExternal,
         })
 }
 
@@ -87,6 +100,9 @@ pub(crate) enum Leaf {
 pub(crate) struct Term {
     pub neg: bool,
     pub shift: usize,
+    /// The shift since the nearest `add`, `sub` or `neg` above the addend: the bits of the
+    /// addend that this shift pushes out of the width carry no x, as in the chain.
+    pub xshift: usize,
     pub leaf: Leaf,
 }
 
@@ -153,114 +169,133 @@ impl Ctx<'_> {
         }
     }
 
+    /// Whether the value `v` is inside a tree: its only reader is an `add`, `sub` or `neg`, or a
+    /// constant `shl` that is inside one in turn (a loop, not a recursion: a chain of shifts of
+    /// any length takes no stack).
     fn absorbed(&self, v: SigId) -> bool {
-        let Some(r) = self.single(v) else {
-            return false;
-        };
-        let n = &self.m.nodes[r];
-        match n.op {
-            Op::Add | Op::Sub | Op::Neg => true,
-            Op::Shl => {
-                self.const_shift(r).is_some() && n.args.first() == Some(&v) && self.absorbed(n.out)
+        let mut v = v;
+        loop {
+            let Some(r) = self.single(v) else {
+                return false;
+            };
+            let n = &self.m.nodes[r];
+            match n.op {
+                Op::Add | Op::Sub | Op::Neg => return true,
+                Op::Shl if self.const_shift(r).is_some() && n.args.first() == Some(&v) => {
+                    v = n.out;
+                }
+                _ => return false,
             }
-            _ => false,
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the tree walk")]
+    /// Collects the addends under the roots `start` (value, subtracted, shift, shift since the
+    /// nearest `add`, `sub` or `neg` above) into `out`, in operand order, and the nodes inside
+    /// the tree into `skip`. An explicit stack, so the depth of the sum takes no stack: a
+    /// chain of 20000 additions is as cheap as one of three.
     fn collect(
         &self,
         w: usize,
-        v: SigId,
-        neg: bool,
-        shift: usize,
+        rules: Rules,
+        start: Vec<(SigId, bool, usize, usize)>,
         leaves: &mut Vec<SigId>,
         out: &mut Vec<Term>,
         skip: &mut Vec<usize>,
     ) {
-        let plain = |leaves: &mut Vec<SigId>, out: &mut Vec<Term>, s: SigId, ext: Ext| {
-            leaves.push(s);
-            out.push(Term {
-                neg,
-                shift,
-                leaf: Leaf::Plain(leaves.len() - 1, ext),
-            });
-        };
-        // Wiring that changes nothing (a one-operand concatenation, a whole-width slice, a
-        // replication once) is no node of the Word IR: look through it.
-        let mut v = v;
-        while self.count[v.index()] == 1 && width(self.m, v) == w {
-            let Some(&j) = self.def.get(&v) else { break };
-            let n = &self.m.nodes[j];
-            let same = match &n.op {
-                Op::Concat | Op::Repl(1) => n.args.len() == 1,
-                Op::Slice { lo: 0, width: sw } => *sw as usize == w && n.args.len() == 1,
-                _ => false,
-            };
-            if !same || width(self.m, n.args[0]) != w {
-                break;
-            }
-            skip.push(j);
-            v = n.args[0];
-        }
-        let node = self.def.get(&v).copied();
-        let inner = self.count[v.index()] == 1 && width(self.m, v) == w;
-        let Some(node) = node.filter(|_| inner) else {
-            plain(leaves, out, v, Ext::None);
-            return;
-        };
-        let n = &self.m.nodes[node];
-        match &n.op {
-            Op::Add => {
-                skip.push(node);
-                for &a in &n.args {
-                    self.collect(w, a, neg, shift, leaves, out, skip);
-                }
-            }
-            Op::Sub if n.args.len() == 2 => {
-                skip.push(node);
-                self.collect(w, n.args[0], neg, shift, leaves, out, skip);
-                self.collect(w, n.args[1], !neg, shift, leaves, out, skip);
-            }
-            Op::Neg if n.args.len() == 1 => {
-                skip.push(node);
-                self.collect(w, n.args[0], !neg, shift, leaves, out, skip);
-            }
-            Op::Mul if n.args.len() == 2 => {
-                skip.push(node);
-                leaves.push(n.args[0]);
-                leaves.push(n.args[1]);
+        let mut stack = start;
+        while let Some((v, neg, shift, xs)) = stack.pop() {
+            let mut plain = |s: SigId, ext: Ext| {
+                leaves.push(s);
                 out.push(Term {
                     neg,
                     shift,
-                    leaf: Leaf::Product(leaves.len() - 2, leaves.len() - 1),
+                    xshift: xs,
+                    leaf: Leaf::Plain(leaves.len() - 1, ext),
                 });
+            };
+            // Wiring that changes nothing (a one-operand concatenation, a whole-width slice, a
+            // replication once) is no node of the Word IR: look through it.
+            let mut v = v;
+            while !on(rules, Hook::NoLookThrough)
+                && self.count[v.index()] == 1
+                && width(self.m, v) == w
+            {
+                let Some(&j) = self.def.get(&v) else { break };
+                let n = &self.m.nodes[j];
+                let same = match &n.op {
+                    Op::Concat | Op::Repl(1) => n.args.len() == 1,
+                    Op::Slice { lo: 0, width: sw } => *sw as usize == w && n.args.len() == 1,
+                    _ => false,
+                };
+                if !same || width(self.m, n.args[0]) != w {
+                    break;
+                }
+                skip.push(j);
+                v = n.args[0];
             }
-            Op::Shl => match self.const_shift(node) {
-                Some(k) => {
+            let node = self.def.get(&v).copied();
+            let inner = self.count[v.index()] == 1 && width(self.m, v) == w;
+            let Some(node) = node.filter(|_| inner) else {
+                plain(v, Ext::None);
+                continue;
+            };
+            let n = &self.m.nodes[node];
+            match &n.op {
+                Op::Add => {
                     skip.push(node);
-                    if let Some(s) = shift.checked_add(k).filter(|s| *s < w) {
-                        self.collect(w, n.args[0], neg, s, leaves, out, skip);
+                    for &a in n.args.iter().rev() {
+                        stack.push((a, neg, shift, 0));
                     }
                 }
-                None => plain(leaves, out, v, Ext::None),
-            },
-            Op::Ext { signed, .. } if n.args.len() == 1 => {
-                let x = n.args[0];
-                if width(self.m, x) < w {
+                Op::Sub if n.args.len() == 2 => {
                     skip.push(node);
-                    plain(leaves, out, x, if *signed { Ext::Sign } else { Ext::Zero });
-                } else {
-                    plain(leaves, out, v, Ext::None);
+                    stack.push((n.args[1], !neg, shift, 0));
+                    stack.push((n.args[0], neg, shift, 0));
                 }
+                Op::Neg if n.args.len() == 1 => {
+                    skip.push(node);
+                    stack.push((n.args[0], !neg, shift, 0));
+                }
+                Op::Mul if n.args.len() == 2 => {
+                    skip.push(node);
+                    leaves.push(n.args[0]);
+                    leaves.push(n.args[1]);
+                    out.push(Term {
+                        neg,
+                        shift,
+                        xshift: 0,
+                        leaf: Leaf::Product(leaves.len() - 2, leaves.len() - 1),
+                    });
+                }
+                Op::Shl => match self.const_shift(node) {
+                    Some(k) => {
+                        // A shift of `w` or more leaves nothing: the addend is 0. Its `shl`
+                        // stays a node of its own (it is not skipped), so that a z operand
+                        // is refused there as in the chain of ops.
+                        if let Some(sh) = shift.checked_add(k).filter(|sh| *sh < w) {
+                            skip.push(node);
+                            stack.push((n.args[0], neg, sh, xs.saturating_add(k)));
+                        }
+                    }
+                    None => plain(v, Ext::None),
+                },
+                Op::Ext { signed, .. } if n.args.len() == 1 => {
+                    let x = n.args[0];
+                    if width(self.m, x) < w {
+                        skip.push(node);
+                        plain(x, if *signed { Ext::Sign } else { Ext::Zero });
+                    } else {
+                        plain(v, Ext::None);
+                    }
+                }
+                _ => plain(v, Ext::None),
             }
-            _ => plain(leaves, out, v, Ext::None),
         }
     }
 }
 
 /// Finds the trees of a module.
-pub(crate) fn plan(m: &Module, external: &[SigId]) -> Plan {
+pub(crate) fn plan(m: &Module, external: &[SigId], rules: Rules) -> Plan {
     let mut cx = Ctx {
         m,
         def: BTreeMap::new(),
@@ -279,8 +314,10 @@ pub(crate) fn plan(m: &Module, external: &[SigId]) -> Plan {
             cx.read(d, Some(i));
         }
     }
-    for s in external {
-        cx.read(*s, None);
+    if !on(rules, Hook::IgnoresExternal) {
+        for s in external {
+            cx.read(*s, None);
+        }
     }
     for p in &m.ports {
         cx.read(p.sig, None);
@@ -323,21 +360,15 @@ pub(crate) fn plan(m: &Module, external: &[SigId]) -> Plan {
         }
         let w = width(m, n.out);
         let (mut leaves, mut terms, mut skip) = (Vec::new(), Vec::new(), Vec::new());
-        match n.op {
-            Op::Add => {
-                for &a in &n.args {
-                    cx.collect(w, a, false, 0, &mut leaves, &mut terms, &mut skip);
-                }
-            }
+        let start: Vec<(SigId, bool, usize, usize)> = match n.op {
+            Op::Add => n.args.iter().rev().map(|a| (*a, false, 0, 0)).collect(),
             Op::Sub if n.args.len() == 2 => {
-                cx.collect(w, n.args[0], false, 0, &mut leaves, &mut terms, &mut skip);
-                cx.collect(w, n.args[1], true, 0, &mut leaves, &mut terms, &mut skip);
+                vec![(n.args[1], true, 0, 0), (n.args[0], false, 0, 0)]
             }
-            Op::Neg if n.args.len() == 1 => {
-                cx.collect(w, n.args[0], true, 0, &mut leaves, &mut terms, &mut skip);
-            }
+            Op::Neg if n.args.len() == 1 => vec![(n.args[0], true, 0, 0)],
             _ => continue,
-        }
+        };
+        cx.collect(w, rules, start, &mut leaves, &mut terms, &mut skip);
         let product = terms.iter().any(|t| matches!(t.leaf, Leaf::Product(..)));
         if terms.len() < 3 && !product {
             continue;
@@ -384,15 +415,17 @@ pub(crate) fn blast(
                 for (i, l) in v[k].iter().enumerate() {
                     let sign = ext == Ext::Sign && i + 1 == n && !on(rules, Hook::SignBitPositive);
                     put(&mut mat, i + sh, *l, t.neg ^ sign, rules);
-                    if i + sh < w {
+                    if i + t.xshift < w || on(rules, Hook::ShiftedOutBitsMakeX) {
                         xs.push(args[k][i].x);
                     }
                 }
             }
             Leaf::Product(ka, kb) => {
                 let (la, lb) = (&v[ka], &v[kb]);
-                for k in [ka, kb] {
-                    xs.extend(args[k].iter().map(|b| b.x));
+                if !on(rules, Hook::ProductXDropped) {
+                    for k in [ka, kb] {
+                        xs.extend(args[k].iter().map(|b| b.x));
+                    }
                 }
                 let split = match (mul::const_value(la), mul::const_value(lb)) {
                     (_, Some(c)) => Some((la, c)),
@@ -455,6 +488,11 @@ pub(crate) fn blast(
             !aig.and(!xall, !x)
         };
     }
+    let shared_free = if two && xall != Lit::FALSE && on(rules, Hook::TwoSharesFree) {
+        Some(aig.input(format!("arith_free_{}", aig.num_inputs())))
+    } else {
+        None
+    };
     sum.into_iter()
         .map(|r| {
             if !two {
@@ -463,7 +501,8 @@ pub(crate) fn blast(
                 XLit::defined(r)
             } else {
                 // As the chain of adders: every result bit that may be x is a fresh free value.
-                let free = aig.input(format!("arith_free_{}", aig.num_inputs()));
+                let free = shared_free
+                    .unwrap_or_else(|| aig.input(format!("arith_free_{}", aig.num_inputs())));
                 let p = aig.and(xall, free);
                 let q = aig.and(!xall, r);
                 XLit::defined(!aig.and(!p, !q))
@@ -510,7 +549,7 @@ pub struct TreeShape {
 /// side's rules without the other shows.
 #[must_use]
 pub fn shapes(m: &Module) -> Vec<TreeShape> {
-    plan(m, &[])
+    plan(m, &[], Rules::exact())
         .roots
         .iter()
         .map(|(root, f)| TreeShape {

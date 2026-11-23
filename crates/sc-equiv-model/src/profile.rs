@@ -43,7 +43,8 @@ pub(crate) struct Prof {
     pub module: Option<Module>,
     /// The variables of the next-state logic of the registers.
     pub next_span: (u32, u32),
-    /// The bits of every signal after the combinational pass.
+    /// The bits of every signal after the combinational pass; a signal inside a fused sum
+    /// (`blast::fuse`) has none.
     pub values: BTreeMap<SigId, Vec<XLit>>,
     /// The output of each register.
     pub reg_q: Vec<SigId>,

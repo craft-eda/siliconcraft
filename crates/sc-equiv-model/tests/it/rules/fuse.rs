@@ -214,6 +214,62 @@ pub fn cases(w: u32) -> Vec<Case> {
             Box::new(move |i| i[1].wrapping_add(i[2]) & m),
         ));
     }
+    // A shift above an `add`, `sub` or `neg`: the x of that node is one literal for all its
+    // bits, so a bit of its operands counts wherever the shift puts it.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(w), x.sig(w), x.sig(w));
+        let s = x.add(a, b, w);
+        let sh = x.shl(s, 1, w);
+        let y = x.add(sh, c, w);
+        v.push(x.finish(
+            "((a+b)<<1)+c",
+            y,
+            &[a, b, c],
+            Box::new(move |i| (i[0].wrapping_add(i[1]) << 1).wrapping_add(i[2]) & m),
+        ));
+    }
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(w), x.sig(w), x.sig(w));
+        let ng = x.node(Op::Neg, &[a], w);
+        let sh = x.shl(ng, 3, w);
+        let s = x.add(sh, b, w);
+        let y = x.add(s, c, w);
+        v.push(x.finish(
+            "((-a)<<3)+b+c",
+            y,
+            &[a, b, c],
+            Box::new(move |i| {
+                (i[0].wrapping_neg() << 3)
+                    .wrapping_add(i[1])
+                    .wrapping_add(i[2])
+                    & m
+            }),
+        ));
+    }
+    {
+        let mut x = B::new();
+        let (b, c, d) = (x.sig(w), x.sig(w), x.sig(n));
+        let se = x.ext(d, w, true);
+        let s = x.add(c, se, w);
+        let sh = x.shl(s, 1, w);
+        let y = x.add(sh, b, w);
+        v.push(x.finish(
+            "((c+sext(d))<<1)+b",
+            y,
+            &[b, c, d],
+            Box::new(move |i| (i[1].wrapping_add(sext(i[2], n, w)) << 1).wrapping_add(i[0]) & m),
+        ));
+    }
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(w), x.sig(w), x.sig(w));
+        let s = x.add(a, b, w);
+        let sh = x.shl(s, u64::from(w), w);
+        let y = x.add(sh, c, w);
+        v.push(x.finish("((a+b)<<w)+c", y, &[a, b, c], Box::new(move |i| i[2] & m)));
+    }
     {
         let mut x = B::new();
         let (a, b, c) = (x.sig(w), x.sig(w), x.sig(w));
@@ -541,6 +597,14 @@ impl Rng {
     }
 }
 
+/// The number of input bits of a case.
+pub fn input_bits(case: &Case) -> usize {
+    case.ins
+        .iter()
+        .map(|s| case.m.sigs[s.index()].width as usize)
+        .sum()
+}
+
 /// Checks the fused circuit and the chain against the reference on the patterns of `rounds`
 /// rounds of 64 lanes: every input assignment (`exhaustive`, at most 24 input bits) or random.
 pub fn values_of_case(
@@ -641,23 +705,36 @@ pub fn check_fused_sums_x_rails_match_the_chain(rules: &Rules) -> Result<(), Str
         for case in cases(w) {
             let fused = build(&case, rules, Encoding::Dual, true);
             let chain = build(&case, &rules.with_fuse_sums(false), Encoding::Dual, true);
+            // The x inputs in order; a round either draws sparse x at random or, in the
+            // single-bit rounds, gives lane `l` of round `r` exactly the x input `64 r + l`.
+            let xvars: Vec<u32> = fused
+                .aig
+                .inputs()
+                .filter(|(name, _)| name.starts_with('x'))
+                .map(|(_, v)| v)
+                .collect();
+            let single = xvars.len().div_ceil(64);
             let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ u64::from(w));
-            for _ in 0..24 {
+            for round in 0..24 + single {
                 let words: Vec<u64> = (0..4096).map(|_| rng.next()).collect();
-                // Sparse x: most lanes have none, some have one bit.
                 let run = |b: &Built| {
                     simulate(&b.aig, &mut |var| {
                         let i = var as usize - 1;
-                        let is_x = b.aig.num_inputs() > 0
-                            && b.aig
-                                .inputs()
-                                .any(|(name, v)| v == var && name.starts_with('x'));
                         let wv = words[i % words.len()];
-                        if is_x {
-                            wv & words[(i * 7 + 3) % words.len()]
-                                & words[(i * 11 + 5) % words.len()]
-                        } else {
-                            wv
+                        match xvars.iter().position(|v| *v == var) {
+                            None => wv,
+                            Some(o) if round >= 24 => {
+                                let at = (round - 24) * 64;
+                                if (at..at + 64).contains(&o) {
+                                    1u64 << (o - at)
+                                } else {
+                                    0
+                                }
+                            }
+                            Some(_) => {
+                                wv & words[(i * 7 + 3) % words.len()]
+                                    & words[(i * 11 + 5) % words.len()]
+                            }
                         }
                     })
                 };
@@ -667,7 +744,7 @@ pub fn check_fused_sums_x_rails_match_the_chain(rules: &Rules) -> Result<(), Str
                         let (xf, xc) = (word(&vf, f.x) >> k & 1, word(&vc, c.x) >> k & 1);
                         if xf != xc {
                             return Err(format!(
-                                "{} at {w} bits: the x of result bit {i} is {xf} fused, {xc} in the chain",
+                                "{} at {w} bits: the x of result bit {i} is {xf} fused, {xc} in the chain (round {round}, lane {k})",
                                 case.name
                             ));
                         }
@@ -899,4 +976,59 @@ pub fn check_fused_sums_external_readers_end_a_tree(rules: &Rules) -> Result<(),
         return Err("a value read outside the nodes has no value".to_owned());
     }
     values_of_case(&case, w, rules, false, 8)
+}
+
+/// A z that reaches the operand of a fused sum is refused as in the chain of ops, also when a
+/// constant shift of the width or more drops the addend, and also when it enters through a
+/// leaf of the tree.
+///
+/// # Errors
+///
+/// A sum that is accepted, or refused with another kind.
+pub fn check_fused_sums_z_operands_are_refused(rules: &Rules) -> Result<(), String> {
+    use sc_equiv_model::ir::Bit4;
+    let w = 8u32;
+    for (name, dropped) in [("(z<<w)+b+c", true), ("(z+b)+c", false)] {
+        let mut x = B::new();
+        let (b, c) = (x.sig(w), x.sig(w));
+        let z = x.node(Op::Const(Bits4::repeat(Bit4::Z, w)), &[], w);
+        let first = if dropped {
+            x.shl(z, u64::from(w), w)
+        } else {
+            z
+        };
+        let s = x.add(first, b, w);
+        let y = x.add(s, c, w);
+        let case = x.finish(name, y, &[b, c], Box::new(|_| 0));
+        let blast = |on: bool| {
+            let mut bld = AigBuilder::new();
+            let mut inputs = BTreeMap::new();
+            for (k, sg) in case.ins.iter().enumerate() {
+                let bits: Vec<XLit> = (0..w)
+                    .map(|i| XLit::defined(bld.input(format!("v{k}_{i}"))))
+                    .collect();
+                inputs.insert(*sg, bits);
+            }
+            comb_fused(
+                &case.m,
+                Encoding::Two,
+                &rules.with_fuse_sums(on),
+                &mut bld,
+                &inputs,
+                &[],
+            )
+        };
+        let (fused, chain) = (blast(true), blast(false));
+        match (&fused, &chain) {
+            (Err(f), Err(c)) if std::mem::discriminant(f) == std::mem::discriminant(c) => {}
+            _ => {
+                return Err(format!(
+                    "{name}: fused gives {:?}, the chain {:?}",
+                    fused.map(|_| ()),
+                    chain.map(|_| ())
+                ));
+            }
+        }
+    }
+    Ok(())
 }
