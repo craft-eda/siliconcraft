@@ -167,6 +167,7 @@ fn the_level_builder_balances_better_than_pairwise_merges() {
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
         useful_cells: false,
+        gate_stages: false,
     };
     let sinks = random_sinks(2_000, 500_000, 3);
     let input = TreeInput {
@@ -217,6 +218,7 @@ fn far_limits() -> BuildLimits {
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
         useful_cells: false,
+        gate_stages: false,
     }
 }
 
@@ -306,6 +308,7 @@ fn far_sinks_and_a_far_root_get_repeaters_within_the_limits() {
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
         useful_cells: false,
+        gate_stages: false,
     };
     let mut sinks = Vec::new();
     for &(x, y) in &[
@@ -360,6 +363,7 @@ fn clusters_are_split_by_the_electrical_limits() {
         cluster_diameter_dbu: i64::MAX,
         max_detour_dbu: 50_000,
         useful_cells: false,
+        gate_stages: false,
     };
     let sinks = random_sinks(400, 200_000, 9);
     let b = sc_cts::GreedyDme
@@ -599,4 +603,85 @@ fn a_lone_far_flop_keeps_its_own_buffer() {
     let parent = &b.nodes[b.nodes[s].parent as usize];
     assert!(matches!(parent.kind, NodeKind::Buffer(_)));
     assert_eq!(parent.at, b.nodes[s].at, "the buffer stands at the pin");
+}
+
+/// Registers and the inputs of 48 clock gates in one area, the gates with offsets (the latency
+/// of their trees) from 300 to 864 ps, more than a level of the tree apart.
+fn gated_area(gate_stages: bool) -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
+    let lim = BuildLimits {
+        gate_stages,
+        ..far_limits()
+    };
+    let mut sinks = group(0, 0, 96, 2.0);
+    for k in 0..48 {
+        let mut g = sink(500 + 2_000 * (k % 8), 500 + 2_000 * (k / 8), 2.0);
+        g.offset_ps = 300.0 + 12.0 * f64::from(k);
+        g.direct = true;
+        sinks.push(g);
+    }
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root: Point { x: 0, y: 100_000 },
+                sinks: &sinks,
+            },
+            &model_130(),
+            &lim,
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+    check_shape(&b);
+    (b, sinks, lim)
+}
+
+/// The skew and buffers of [`gated_area`] under the model, with every sink reached once.
+fn gated_figures(gate_stages: bool) -> (f64, u32) {
+    let m = model_130();
+    let (b, sinks, lim) = gated_area(gate_stages);
+    let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(ev.reached.iter().all(|&r| r == 1));
+    (ev.skew_ps(), ev.buffers)
+}
+
+/// With gate stages a gate joins the first level that reaches its offset and gets that level's
+/// delay stages before the level is clustered, so the tree ends within about a stage of the
+/// latest sink. Without them the gates of one level are up to a whole level apart inside their
+/// clusters, and no merge above makes that up.
+#[test]
+fn gates_between_two_levels_get_delay_stages_before_they_are_clustered() {
+    let m = model_130();
+    let stage = m.delay(0, m.cells[0].in_cap_ff);
+    let (off, b_off) = gated_figures(false);
+    let (on, b_on) = gated_figures(true);
+    assert!(
+        off > 2.0 * stage,
+        "without gate stages: skew {off:.1} ps, stage {stage:.1} ps"
+    );
+    assert!(
+        on < 1.2 * stage,
+        "with gate stages: skew {on:.1} ps, stage {stage:.1} ps"
+    );
+    // The stages are the gates' own: at most a few per gate.
+    assert!(
+        b_on > b_off && b_on <= b_off + 3 * 48,
+        "buffers {b_off} and {b_on}"
+    );
+}
+
+/// The gate stages are planned in parallel and appended in node order: the tree is the same at
+/// any thread count.
+#[test]
+fn gate_stages_are_the_same_at_any_thread_count() {
+    let key = sc_kernel::determinism_check(|| {
+        gated_area(true)
+            .0
+            .nodes
+            .iter()
+            .map(|n| (n.kind, n.parent, n.at, n.wire_dbu, n.detour_dbu))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        key.iter().any(|n| matches!(n.0, NodeKind::Buffer(_))),
+        "no buffer"
+    );
 }

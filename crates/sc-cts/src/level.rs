@@ -29,8 +29,12 @@
 //!   level); the way to the root pin gets repeaters the same way. The repeaters of a level take
 //!   the ways (cell, and a delay stage at the node or not) that equalise their arrivals.
 //! - **Gates.** A gate input (a sink with the latency of the tree below it as offset) joins the
-//!   level whose latest delay is the closest to its offset. While a single node is left and a
-//!   gate still waits for a later level, that node gets a delay buffer (the weakest cell).
+//!   level whose latest delay is the closest to its offset. With
+//!   [`BuildLimits::gate_stages`] it joins the first level whose latest delay reaches its
+//!   offset and gets the delay stages of that level before the level is clustered: a cluster
+//!   holds the inputs it gets, and no merge above it can make up a stage between them. While a
+//!   single node is left and a gate still waits for a later level, that node gets a delay
+//!   buffer (the weakest cell).
 //! - **Fan-out top.** When the last gather leaves its repeaters at one point and the whole level
 //!   is one cluster of them, the cluster gets no buffer: the stage above drives their inputs.
 //! - **Lone input.** A bare input that is the whole tree (a gate input at the top of a gated
@@ -495,16 +499,17 @@ fn gather_targets(
     Ok(Some(targets))
 }
 
-/// Delay buffers of the weakest cell on the nodes of a level that are behind the latest of the
-/// level by at least three quarters of the delay of such a stage, so the spread of a level stays
-/// below that whatever the wire of its clusters. The share is measured on the design page; half
-/// a stage overshoots, because the weaker input also changes the merge above. The chain sits at
-/// the point of the node. The first cell that keeps the limits drives each stage (the weakest in
-/// practice: the load is one buffer input). The chains are planned in parallel, one task per
-/// node, and appended in node order.
+/// Delay buffers of the weakest cell on the nodes of a level from index `from` on that are
+/// behind the latest of the whole level by at least three quarters of the delay of such a
+/// stage, so the spread of a level stays below that whatever the wire of its clusters. The
+/// share is measured on the design page; half a stage overshoots, because the weaker input also
+/// changes the merge above. The chain sits at the point of the node. The first cell that keeps
+/// the limits drives each stage (the weakest in practice: the load is one buffer input). The
+/// chains are planned in parallel, one task per node, and appended in node order.
 fn balance_level(
     nodes: &mut Vec<Node>,
     items: &mut [Item],
+    from: usize,
     model: &dyn DelayModel,
     lim: &BuildLimits,
     over: &mut u32,
@@ -514,6 +519,8 @@ fn balance_level(
         .map(|x| x.sink.offset_ps)
         .fold(f64::NEG_INFINITY, f64::max);
     let arena: &[Node] = nodes;
+    let start = from.min(items.len());
+    let items = &mut items[start..];
     // The chain of each node, planned in parallel: each stage drives the one below it.
     let planned = sc_kernel::try_map(items, |_, it| {
         let mut chain: Vec<Node> = Vec::new();
@@ -606,14 +613,19 @@ impl TreeBuilder for LevelCluster {
         let mut fan_out_top = false;
         loop {
             job.check()?;
-            // The gates whose offset is closer to this level than to the next.
+            // The gates whose offset this level reaches (with gate stages) or is closest to.
             let t = items
                 .iter()
                 .map(|x| x.sink.offset_ps)
                 .fold(f64::NEG_INFINITY, f64::max);
+            let joined = items.len();
             while let Some(&g) = gates.front() {
                 let o = nodes[g as usize].below.tmax;
-                if items.is_empty() || o <= t + step / 2.0 {
+                // With gate stages a gate waits for the first level that reaches its offset:
+                // joined earlier, it would be the latest of the level and leave the other
+                // nodes behind it.
+                let reach = if lim.gate_stages { t } else { t + step / 2.0 };
+                if items.is_empty() || o <= reach {
                     let v = nodes[g as usize];
                     items.push(Item {
                         node: g,
@@ -628,6 +640,19 @@ impl TreeBuilder for LevelCluster {
                 } else {
                     break;
                 }
+            }
+            // The gates that joined behind the level get its delay stages before it is
+            // clustered: a cluster holds what it gets, and no merge above can make up a stage
+            // between two of its inputs.
+            if lim.gate_stages && joined > 0 && joined < items.len() {
+                balance_level(
+                    &mut nodes,
+                    &mut items,
+                    joined,
+                    model,
+                    lim,
+                    &mut out.over_limit,
+                )?;
             }
             if items.len() == 1 {
                 let only = items[0];
@@ -719,7 +744,7 @@ impl TreeBuilder for LevelCluster {
                 items =
                     repeaters_toward(&mut nodes, &items, &targets, reach, model, lim, &mut over)?;
                 out.over_limit += over;
-                balance_level(&mut nodes, &mut items, model, lim, &mut out.over_limit)?;
+                balance_level(&mut nodes, &mut items, 0, model, lim, &mut out.over_limit)?;
                 let t2 = items
                     .iter()
                     .map(|x| x.sink.offset_ps)
@@ -822,7 +847,7 @@ impl TreeBuilder for LevelCluster {
                 next.push(fix(&mut nodes, root, at, model));
             }
             items = next;
-            balance_level(&mut nodes, &mut items, model, lim, &mut out.over_limit)?;
+            balance_level(&mut nodes, &mut items, 0, model, lim, &mut out.over_limit)?;
             let t2 = items
                 .iter()
                 .map(|x| x.sink.offset_ps)
@@ -916,6 +941,7 @@ mod tests {
             cluster_diameter_dbu: 1,
             max_detour_dbu: 0,
             useful_cells: true,
+            gate_stages: false,
         };
         (m, lim)
     }

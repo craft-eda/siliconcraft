@@ -626,6 +626,7 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
         cluster_diameter_dbu: um(ck.diameter_um),
         max_detour_dbu: um(k.max_detour_um),
         useful_cells: k.useful_cells,
+        gate_stages: k.gate_stages,
     };
     Ok(Setup {
         findings,

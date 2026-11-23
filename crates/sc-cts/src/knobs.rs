@@ -40,6 +40,11 @@ sc_api::knobs! {
         /// `free_sites` puts them on the nearest free sites and no other cell moves; `window`
         /// legalises them with the cells around them, which may move to make room.
         legalize: String = "free_sites", one_of("free_sites", "window"), proposed, experimental, semantic;
+        /// Whether the input of a clock gate joins the first level of the tree above whose
+        /// latest delay reaches its offset (the latency of the tree below it) and gets delay
+        /// stages there before the level is clustered. Off: it joins the level whose latest
+        /// delay is closest to its offset.
+        gate_stages: bool = false, any, proposed, experimental, semantic;
     }
 }
 
@@ -103,7 +108,8 @@ mod tests {
                 "cts.builder",
                 "cts.stage_model",
                 "cts.useful_cells",
-                "cts.legalize"
+                "cts.legalize",
+                "cts.gate_stages"
             ]
         );
         let names: Vec<String> = CtsClusterKnobs::defs()
