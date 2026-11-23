@@ -15,6 +15,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
 use sc_core::geom::{Dbu, Point};
 use sc_db::Snapshot;
 use sc_kernel::{Job, round_dbu};
@@ -470,6 +471,155 @@ impl TimerWeigher {
         Ok(())
     }
 }
+
+/// The timing weights of a legalisation or detailed placement: one timer on the committed
+/// positions of the model, one full update.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StepWeights {
+    /// The weight of every net in units of `sc_place::WEIGHT_ONE`: `1 + c`, `c` the worst
+    /// slack of the pins of the net over the worst slack (0 for slack 0 or more).
+    pub net: Vec<u32>,
+    /// The weight of every object in units of `sc_place::WEIGHT_ONE`: `1 + c`, `c` the worst
+    /// slack of the pins of the object over the worst slack.
+    pub obj: Vec<i64>,
+    /// The worst setup slack the timer saw, in ps.
+    pub wns_ps: f64,
+    /// The nets with a weight above 1.
+    pub weighted_nets: u64,
+    /// The objects with a weight above 1.
+    pub weighted_objs: u64,
+}
+
+/// `1 + c` in fixed point, `c` the criticality of `slack` against `wns` (`sc_place::criticality`;
+/// 0 for a slack that is not finite or not negative). The transform is the first update of
+/// [`MomentumWeights`] (`exp(ln(1 + c))`): at most 2.
+fn fixed_weight(slack: f64, wns: f64) -> u32 {
+    let c = criticality(&[slack], wns)[0].min(1.0);
+    let one = f64::from(sc_place::WEIGHT_ONE);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a value from WEIGHT_ONE to 2 WEIGHT_ONE"
+    )]
+    let w = (one * (1.0 + c)).round() as u32;
+    w.clamp(sc_place::WEIGHT_ONE, 2 * sc_place::WEIGHT_ONE)
+}
+
+/// Builds the timer of a placement step (`knob` is the name of its switch, for the messages;
+/// the `timing` and `wire` knobs are read from `knobs` only when the timer is built)
+/// and gives the net and object weights at the committed positions of `m`. `model_notes` are
+/// the notes of `PlaceModel::build`. Returns `None` with the note or warning that says why
+/// (`PLC0809` no constraints, `PLC0810` ports without a placed I/O pin, `PLC0811` no
+/// constrained endpoint or no negative slack); the notes of the timer build come too. The
+/// timer uses the Steiner wire model whatever `timing.wire` says, as in `place.global`.
+///
+/// # Errors
+/// The errors of the timer build and update.
+pub(crate) fn step_weights(
+    snap: &Snapshot,
+    m: &PlaceModel,
+    model_notes: &[Diagnostic],
+    knobs: &sc_api::knob::KnobValues,
+    knob: &str,
+    job: &Job,
+) -> Result<(Option<StepWeights>, Vec<Diagnostic>), Diagnostic> {
+    use sc_place::codes::{
+        STEP_TIMING_NO_NEGATIVE_SLACK, STEP_TIMING_PORTS_UNPLACED, STEP_TIMING_UNCONSTRAINED,
+    };
+    if sc_db::scenarios::timed_constraints(&snap.design)
+        .cmds
+        .is_empty()
+    {
+        let d = Diagnostic::new(
+            STEP_TIMING_UNCONSTRAINED,
+            format!(
+                "`{knob}` is on and the design has no constraints: the step runs without timing weights; read an SDC file with io.read_sdc first, or set {knob} to false"
+            ),
+        );
+        return Ok((None, vec![d]));
+    }
+    if let Some(n) = model_notes.iter().find(|n| n.code().as_str() == "PLC0006") {
+        let d = Diagnostic::new(
+            STEP_TIMING_PORTS_UNPLACED,
+            format!(
+                "`{knob}` is on and {}: the step runs without timing weights; place the I/O pins first, or set {knob} to false",
+                n.message
+            ),
+        );
+        return Ok((None, vec![d]));
+    }
+    let timing = TimingKnobs::from_values(knobs)?;
+    let wire = WireKnobs::from_values(knobs)?;
+    let mut w = TimerWeigher::new(snap, m, &PlaceTimingKnobs::default(), &timing, &wire, job)?;
+    // The Steiner model is the step's documented choice; the global placement note does not
+    // apply.
+    let mut notes: Vec<Diagnostic> = w
+        .take_notes()
+        .into_iter()
+        .filter(|n| n.code() != TIMING_WIRE_OVERRIDDEN)
+        .collect();
+    w.timer.update_full(job)?;
+    notes.extend(w.timer.notes()?.iter().cloned());
+    let (wns, _) = w.timer.wns_tns(Scenario::WORST, El::Late)?;
+    let wns = match wns {
+        Some(v) if v < 0.0 => v,
+        other => {
+            let why = match other {
+                None => format!(
+                    "no constrained endpoint among {} endpoints",
+                    w.timer.endpoints().len()
+                ),
+                Some(v) => format!("the worst slack is {v} ps"),
+            };
+            notes.push(Diagnostic::new(
+                STEP_TIMING_NO_NEGATIVE_SLACK,
+                format!("`{knob}` is on and {why}: every timing weight is 1"),
+            ));
+            return Ok((None, notes));
+        }
+    };
+    let pin_slack = w.timer.pin_slack_all(Scenario::WORST, El::Late)?;
+    let slack_of = |v: u32| pin_slack[v as usize];
+    let mut net = vec![sc_place::WEIGHT_ONE; m.net_count()];
+    sc_kernel::for_chunks_mut(&mut net, WEIGHT_GRAIN, |start, chunk| {
+        for (k, out) in chunk.iter_mut().enumerate() {
+            let n = start + k;
+            let s = w.net_vertex[w.net_off[n]..w.net_off[n + 1]]
+                .iter()
+                .fold(f64::INFINITY, |a, &v| a.min(slack_of(v)));
+            *out = fixed_weight(s, wns);
+        }
+    });
+    let graph = w.timer.graph();
+    let mut obj = vec![i64::from(sc_place::WEIGHT_ONE); m.objs.len()];
+    sc_kernel::for_chunks_mut(&mut obj, WEIGHT_GRAIN, |start, chunk| {
+        for (k, out) in chunk.iter_mut().enumerate() {
+            let s = m
+                .obj_pins
+                .row(start + k)
+                .iter()
+                .filter_map(|&slot| graph.vertex(SrcPin(w.slot_pin[slot as usize])))
+                .fold(f64::INFINITY, |a, v| a.min(slack_of(v)));
+            *out = i64::from(fixed_weight(s, wns));
+        }
+    });
+    let one = sc_place::WEIGHT_ONE;
+    let weighted_nets = net.iter().filter(|&&v| v > one).count() as u64;
+    let weighted_objs = obj.iter().filter(|&&v| v > i64::from(one)).count() as u64;
+    Ok((
+        Some(StepWeights {
+            net,
+            obj,
+            wns_ps: wns,
+            weighted_nets,
+            weighted_objs,
+        }),
+        notes,
+    ))
+}
+
+/// Nets or objects per task of the weights of a placement step.
+const WEIGHT_GRAIN: usize = 4096;
 
 /// The state of a [`TimerWeigher`] that decides its later updates. The update statistics are
 /// the record of what ran and stay.

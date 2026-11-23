@@ -23,7 +23,7 @@ use sc_timing::source::{SrcPin, TimingSource as _};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
-use super::{TimerWeigher, UpdateStat, unconstrained};
+use super::{StepWeights, TimerWeigher, UpdateStat, step_weights, unconstrained};
 use crate::{BuildId, Registry};
 
 #[path = "../../../tests/it/common/generated.rs"]
@@ -42,6 +42,8 @@ fn new_ctx() -> Ctx {
         .chain(PlaceMlgKnobs::defs())
         .chain(sc_place::knobs::PlaceRoutabilityKnobs::defs())
         .chain(PlaceTimingKnobs::defs())
+        .chain(sc_place::knobs::DpKnobs::defs())
+        .chain(sc_place::knobs::LgKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
@@ -1257,4 +1259,218 @@ fn full_update_equals_the_incremental_update() {
     assert!(full.0 == incr.0, "the weights differ");
     assert_eq!(full.1, incr.1, "the updates differ");
     assert!(full.2 == incr.2, "the positions differ");
+}
+
+/// The weights of a placement step at the committed positions of `ctx`, with its notes.
+fn weights_now(ctx: &Ctx) -> (Option<StepWeights>, Vec<Diagnostic>) {
+    let snap = ctx.db.snapshot();
+    let job = Job::new(None);
+    let (m, notes) = PlaceModel::build(&snap, &job).unwrap();
+    step_weights(&snap, &m, &notes, &ctx.env.knobs, "place.dp.timing", &job).unwrap()
+}
+
+/// The names of the nets of the model, in net order.
+fn net_names(ctx: &Ctx) -> Vec<String> {
+    let snap = ctx.db.snapshot();
+    let (m, _) = PlaceModel::build(&snap, &Job::new(None)).unwrap();
+    let d = &snap.design;
+    (0..m.net_count())
+        .map(|n| {
+            d.names
+                .get(d.nets.name.get(u32::try_from(n).unwrap()).raw())
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn step_weights_are_one_plus_the_slack_ratio() {
+    // `small.sdc` with 600 ps on y: the worst path (-164.3797 ps) through y, m1 and q1 gives
+    // those nets 2; the path of c at -132.7712 ps gives c, x1 and x2 1 + 0.8077, in units of
+    // 1024 rounded: 1851. Every other net is 1 (1024). The same numbers as the first update of
+    // global placement (`weights_follow_the_slack_ratio`).
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&sdc(600)));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (w, notes) = weights_now(&ctx);
+    let w = w.unwrap();
+    assert!(notes.iter().all(|n| n.code().as_str() != "PLC0804"), "{notes:?}");
+    assert!(close(w.wns_ps, -164.379_728_305_888_53), "{}", w.wns_ps);
+    let names = net_names(&ctx);
+    let of = |n: &str| w.net[names.iter().position(|m| m == n).unwrap()];
+    let ratio = 132.771_222_697_049_1 / 164.379_728_305_888_53;
+    assert_eq!(of("c"), (1024.0_f64 * (1.0 + ratio)).round() as u32);
+    assert_eq!(of("c"), 1851);
+    for n in ["x1", "x2"] {
+        assert_eq!(of(n), 1851, "{n}");
+    }
+    for n in ["y", "m1", "q1"] {
+        assert_eq!(of(n), 2048, "{n}");
+    }
+    for n in ["na", "nb", "nab", "q3", "m2", "z", "a", "b", "clk"] {
+        assert_eq!(of(n), 1024, "{n}");
+    }
+    // Seven nets above 1, as the first update of global placement counts them.
+    assert_eq!(w.weighted_nets, 7);
+    // A cell takes the worst slack of its own pins: every cell on a violating path is above 1,
+    // and none above 2.
+    assert!(w.weighted_objs > 0);
+    assert!(w.obj.iter().all(|&e| (1024..=2048).contains(&e)));
+    assert!(w.obj.contains(&2048));
+}
+
+#[test]
+fn step_weights_without_constraints_ports_or_violations_say_why() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    // No constraints: PLC0809, no timer.
+    let mut none = session(&reg, dir.path(), None);
+    run(&reg, "place.global", &mut none, json!({"init": "center"})).unwrap();
+    let (w, notes) = weights_now(&none);
+    assert!(w.is_none());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].code().as_str(), "PLC0809");
+    assert!(
+        notes[0]
+            .message
+            .starts_with("`place.dp.timing` is on and the design has no constraints"),
+        "{}",
+        notes[0].message
+    );
+    // No violation: PLC0811 with the worst slack.
+    let mut loose = session(&reg, dir.path(), Some(&loose_sdc()));
+    run(&reg, "place.global", &mut loose, json!({"init": "center"})).unwrap();
+    let (w, notes) = weights_now(&loose);
+    assert!(w.is_none());
+    let warn: Vec<_> = notes
+        .iter()
+        .filter(|n| n.code().as_str() == "PLC0811")
+        .collect();
+    assert_eq!(warn.len(), 1, "{notes:?}");
+    assert!(
+        warn[0].message.contains("the worst slack is ")
+            && warn[0].message.ends_with("every timing weight is 1"),
+        "{}",
+        warn[0].message
+    );
+    // No endpoint: PLC0811 naming the count.
+    let mut open = session(
+        &reg,
+        dir.path(),
+        Some("set_units -time ps -capacitance fF\nset_load 12 [get_ports {y z}]\n"),
+    );
+    run(&reg, "place.global", &mut open, json!({"init": "center"})).unwrap();
+    let (w, notes) = weights_now(&open);
+    assert!(w.is_none());
+    assert!(
+        notes.iter().any(|n| n.code().as_str() == "PLC0811"
+            && n.message.contains("no constrained endpoint among 5 endpoints")),
+        "{notes:?}"
+    );
+    // Ports without an I/O pin: PLC0810.
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut bare = session(&reg, dir.path(), Some(&text));
+    run(&reg, "place.global", &mut bare, json!({"init": "center"})).unwrap();
+    run(
+        &reg,
+        "floorplan.remove_pins",
+        &mut bare,
+        json!({"status": "all"}),
+    )
+    .unwrap();
+    let (w, notes) = weights_now(&bare);
+    assert!(w.is_none());
+    assert!(
+        notes.iter().any(|n| n.code().as_str() == "PLC0810"
+            && n.message.contains("connected ports have no placed I/O pin")),
+        "{notes:?}"
+    );
+}
+
+/// `small.sdc` placed, legalised and detailed with the two step knobs at `on`; the outputs of
+/// the two steps, the diagnostics and the positions.
+fn place_steps(sdc_text: &str, on: bool) -> (Value, Value, Vec<Diagnostic>, Vec<(i32, i32)>) {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(sdc_text));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let _ = events(&mut ctx);
+    knob(&mut ctx, "place.lg.timing", KnobValue::Bool(on));
+    knob(&mut ctx, "place.dp.timing", KnobValue::Bool(on));
+    let lg = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+    let dp = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
+    let (d, _) = events(&mut ctx);
+    (lg, dp, d, positions(&ctx))
+}
+
+#[test]
+fn timing_weights_of_the_steps_keep_the_critical_nets_short() {
+    // The violating paths of `sdc(600)` run through 7 nets of 16. The steps report what their
+    // timer saw, detailed placement never ends with a longer weighted length than it started
+    // with, and the result is the same at 1 and 8 threads.
+    let text = sdc(600);
+    let (lg_off, dp_off, _, _) = place_steps(&text, false);
+    let (lg_on, dp_on, diags, pos_on) = place_steps(&text, true);
+    assert!(lg_off["timing"].is_null() && dp_off["timing"].is_null());
+    assert!(dp_on["weighted_gain_dbu"].as_f64().unwrap() >= 0.0, "{dp_on}");
+    assert_eq!(
+        dp_off["weighted_gain_dbu"].as_f64(),
+        dp_off["gain_dbu"].as_f64(),
+        "without weights the two gains are one"
+    );
+    assert!(lg_on["timing"]["wns_ps"].as_f64().unwrap() < 0.0, "{lg_on}");
+    assert_eq!(lg_on["timing"]["weighted_nets"].as_u64(), Some(7));
+    assert!(dp_on["timing"]["weighted_cells"].as_u64().unwrap() > 0);
+    assert!(
+        diags.iter().all(|d| !d.code().as_str().starts_with("PLC08")),
+        "{diags:?}"
+    );
+    let (_, _, _, again) = run_at(8, || place_steps(&text, true)).unwrap();
+    assert_eq!(again, pos_on);
+    let (_, _, _, one) = run_at(1, || place_steps(&text, true)).unwrap();
+    assert_eq!(one, pos_on);
+}
+
+#[test]
+fn the_step_knobs_without_a_violation_change_nothing_and_say_so() {
+    let (lg_off, dp_off, _, pos_off) = place_steps(&loose_sdc(), false);
+    let (lg_on, dp_on, diags, pos_on) = place_steps(&loose_sdc(), true);
+    assert_eq!(pos_on, pos_off);
+    assert_eq!(lg_on["hpwl_dbu"], lg_off["hpwl_dbu"]);
+    assert_eq!(dp_on["hpwl_dbu"], dp_off["hpwl_dbu"]);
+    let warn: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0811")
+        .collect();
+    assert_eq!(warn.len(), 2, "{diags:?}");
+    assert!(warn[0].message.starts_with("`place.lg.timing` is on and the worst slack is "));
+    assert!(warn[1].message.starts_with("`place.dp.timing` is on and the worst slack is "));
+}
+
+#[test]
+fn legalisation_with_another_scope_does_not_read_the_knob() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let _ = events(&mut ctx);
+    let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "illegal"})).unwrap();
+    assert!(out["timing"].is_null());
+    let (diags, _) = events(&mut ctx);
+    let notes: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0812")
+        .collect();
+    assert_eq!(notes.len(), 1, "{diags:?}");
+    assert_eq!(
+        notes[0].message,
+        "`place.lg.timing` is on and the scope is not `all`: the cells are not weighted by timing"
+    );
+    // With the knob off there is no note.
+    knob(&mut ctx, "place.lg.timing", KnobValue::Bool(false));
+    run(&reg, "place.legalize", &mut ctx, json!({"scope": "illegal"})).unwrap();
+    let (diags, _) = events(&mut ctx);
+    assert!(diags.iter().all(|d| d.code().as_str() != "PLC0812"));
 }

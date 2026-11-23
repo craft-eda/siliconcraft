@@ -289,8 +289,11 @@ const HOLD_AFTER: &str = "timing_cts";
 const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
-/// check of their result see the same wires.
-const TIMED_STEPS: [&str; 19] = [
+/// check of their result see the same wires, and so do the timing weights of legalisation and
+/// detailed placement (`place.lg.timing`, `place.dp.timing`).
+const TIMED_STEPS: [&str; 21] = [
+    "legalize",
+    "detailed",
     "timing_gp",
     "timing_legal",
     "timing_cts",
@@ -4266,6 +4269,29 @@ mod tests {
         assert_eq!(wire("cts_check"), None);
         assert_eq!(wire("cts"), None);
         assert_eq!(wire("buffer"), None);
+    }
+
+    #[test]
+    fn legalisation_and_detailed_placement_time_with_the_knobs_of_the_repairs() {
+        let steps = flow_steps(Some(&cts_data()), None);
+        let by = |p: &str| {
+            steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap()
+        };
+        for p in ["legalize", "detailed"] {
+            let k = &by(p)["knobs"];
+            assert_eq!(k["timing.wire"].as_str(), Some("steiner"), "{p}");
+            assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"), "{p}");
+            assert_eq!(
+                k["wire.signal_r_kohm_per_um"].as_float(),
+                by("repair")["knobs"]["wire.signal_r_kohm_per_um"].as_float(),
+                "{p}"
+            );
+        }
+        // The legalisation that only places what is not legal reads no weights.
+        assert!(by("legalize_new").get("knobs").is_none());
     }
 
     #[test]

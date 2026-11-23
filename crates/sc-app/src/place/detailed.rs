@@ -7,7 +7,7 @@ use sc_api::knob::Knobs as _;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
 use sc_place::knobs::DpKnobs;
-use sc_place::{ObjSrc, PlaceModel, detailed, hpwl};
+use sc_place::{ObjSrc, PlaceModel, detailed_weighted, hpwl};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,23 @@ pub struct PlaceDetailedOut {
     pub mean_disp_dbu: f64,
     /// The largest such distance, in database units.
     pub max_disp_dbu: f64,
+    /// With `place.dp.timing`: the gain of the weighted length in database units (each net
+    /// times its weight); `gain_dbu` may then be negative.
+    pub weighted_gain_dbu: f64,
+    /// With `place.dp.timing`: what the timer of the step saw, absent when the run had no
+    /// weights.
+    pub timing: Option<StepTimingOut>,
+}
+
+/// What the timer of `place.legalize` or `place.detailed` saw before the step.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StepTimingOut {
+    /// The worst setup slack in ps, at the positions the step starts from.
+    pub wns_ps: f64,
+    /// The nets with a weight above 1.
+    pub weighted_nets: u64,
+    /// The objects with a weight above 1.
+    pub weighted_cells: u64,
 }
 
 struct PlaceDetailedCmd;
@@ -55,13 +72,14 @@ impl Command<Ctx> for PlaceDetailedCmd {
             "Improve the wirelength of a legal placement",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["place.dp"],
+            &["place.dp", "timing", "wire", "kernel.backend.sta"],
             &[],
         )
         .with_description(
             "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets. Local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment.\n\n\
             Each pass proposes moves in parallel against the placement at its start and commits those that do not conflict, best gain first. Two committed moves never share a net, so every gain is exact and the result does not depend on the number of threads. The run stops after `place.dp.rounds` passes or when a pass gains less than `place.dp.min_gain` of the wirelength.\n\n\
             Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`); run `place.legalize` first. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.\n\n\
+            With `place.dp.timing` (on by default) a timer on the legal placement (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every net the weight `1 + c`, `c` the worst slack of its pins over the worst slack (0 for a slack of 0 or more), and a move gains the weighted change of the length; the optimal region of global swap is the weighted median, and a pass that makes the weighted length longer is rolled back. The wirelength may then grow (`gain_dbu` below 0) while the critical nets get shorter. Without constraints the run is unweighted with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811` and every weight 1.\n\n\
             Moved cells are committed with status `Placed` and the orientation of their row; a run that finds nothing to move commits nothing. The note `PLC0752` is raised once, with a count, when matching left sets unmatched. The metrics are `place.dp.gain.dbu`, `place.hpwl.dbu` and, for each pass, `place.dp.round.hpwl` tagged with the pass number.",
         )
         .with_examples(const { &[
@@ -99,9 +117,9 @@ command = "place.detailed"
             ),
         ]})
         .with_see_also(&["place.legalize", "place.check"])
-        .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "PLC0809", "PLC0810", "PLC0811", "KRN0002", "KRN0003"])
         .with_phases(&["model", "detailed"])
-        .with_optional_phases(&["commit"])
+        .with_optional_phases(&["timer", "commit"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_summary(&["place.dp.gain.dbu", "place.hpwl.dbu"])
@@ -119,12 +137,35 @@ command = "place.detailed"
             let _p = ctx.env.live.phase("model");
             PlaceModel::build(&snap, &ctx.env.job)?
         };
+        let weights = if knobs.timing {
+            let _p = ctx.env.live.phase("timer");
+            let (w, timer_notes) = super::timing_weights::step_weights(
+                &snap,
+                &model,
+                &notes,
+                &ctx.env.knobs,
+                "place.dp.timing",
+                &ctx.env.job,
+            )?;
+            for n in timer_notes {
+                ctx.env.emit(n);
+            }
+            w
+        } else {
+            None
+        };
         for n in notes {
             ctx.env.emit(n);
         }
         let (pos, orient, stats) = {
             let _p = ctx.env.live.phase("detailed");
-            detailed(&model, &model.objs.at, &knobs, &ctx.env.job)?
+            detailed_weighted(
+                &model,
+                &model.objs.at,
+                &knobs,
+                weights.as_ref().map(|w| w.net.as_slice()),
+                &ctx.env.job,
+            )?
         };
         if let Some(n) = sc_place::dp::skipped_note(stats.sets_skipped) {
             ctx.env.emit(n);
@@ -192,6 +233,12 @@ command = "place.detailed"
             cells_moved,
             mean_disp_dbu,
             max_disp_dbu: max_disp,
+            weighted_gain_dbu: stats.weighted_gain_dbu,
+            timing: weights.map(|w| StepTimingOut {
+                wns_ps: w.wns_ps,
+                weighted_nets: w.weighted_nets,
+                weighted_cells: w.weighted_objs,
+            }),
         })
     }
 }
