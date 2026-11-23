@@ -428,8 +428,9 @@ fn repair_rows_name_no_move() {
     );
 }
 
-/// The placement of the changed cells takes the newest passes back: the last row repeats the
-/// iteration of the last pass with the figures and the area of the end, and the stop follows it.
+/// The worst-slack phase puts the best state of its endpoint back at the end: the last row repeats
+/// the iteration of the last pass with the figures and the area of the end, and the stop follows
+/// it.
 #[test]
 fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     let sk = sc_api::progress::timing_repair_iter();
@@ -443,8 +444,7 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
         KnobValue::Int(PLACED_PASSES),
     );
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
-    // Four passes were put back with the best state of their endpoint, three were dropped by
-    // the placement.
+    // Passes were put back with the best state of their endpoint.
     assert_eq!(out["undone_rounds"], 7, "{out}");
     assert_eq!(out["placement_kept_rounds"], 2, "{out}");
     let (rows, stops) = check_loop(&log, sk);
@@ -693,9 +693,10 @@ fn legalize_changed_places_the_resized_cells() {
     assert_eq!(out["legalized"]["cells"], 1, "{out}");
     assert!(out["after_placement"].is_object(), "{out}");
     assert_eq!(out["undone"], false, "{out}");
+    assert!(out["placements_tried"].as_u64().unwrap() >= 1, "{out}");
     assert_ne!(cell(&c, "d"), BUF);
     let cs = codes(&mut c);
-    assert!(!cs.contains(&"OPT0051".to_owned()), "{cs:?}");
+    assert!(cs.contains(&"OPT0044".to_owned()), "{cs:?}");
     let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
 }
 
@@ -904,42 +905,29 @@ fn an_instance_changes_its_size_in_one_direction_only_in_a_command() {
     assert_ne!(cell(&c, "d"), "sky130_fd_sc_hd__buf_16");
 }
 
-/// The placement of the changed cells loses part of the gain against the end of the rounds,
-/// but nothing against the start: the commits stay, the output has the loss and `OPT0054` says
-/// it (`OPT0051` is for a figure worse than at the start).
+/// With `legalize_changed` a pass places the cells it resized before its judgement. In packed
+/// rows with a heavy wire RC the placement moves cells and changes the figures; the end of the
+/// command is the state the pass was judged on (its `after`), with no placement after the rounds
+/// and nothing lost against them, and the design is legal.
 #[test]
-fn a_placement_that_loses_part_of_the_gain_keeps_the_commits() {
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start_v(dir.path(), &design(60, false), &sdc(0.5, ""), false);
-    let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
-    assert_eq!(out["undone"], false, "{out}");
-    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
-    assert_ne!(cell(&c, "d"), BUF);
-    let (a, k, s) = (&out["after_placement"], &out["after_rounds"], &out["start"]);
-    // Worse than the end of the rounds, no worse than the start.
+fn a_pass_is_judged_on_the_placement_it_keeps() {
+    let (out, _, _, _) = prefix_run(1, 1);
+    let r = &out["rounds"][0];
+    assert_eq!(r["kept"], true, "{out}");
+    let l = &out["legalized"];
     assert!(
-        f(&a["setup_wns_ps"]) < f(&k["setup_wns_ps"])
-            || f(&a["setup_tns_ps"]) < f(&k["setup_tns_ps"]),
-        "{out}"
+        l["moved"].as_u64().unwrap() + l["neighbours_moved"].as_u64().unwrap() >= 1,
+        "the placement of the pass moved cells: {out}"
     );
-    assert!(f(&a["setup_wns_ps"]) >= f(&s["setup_wns_ps"]), "{out}");
-    assert!(f(&a["setup_tns_ps"]) >= f(&s["setup_tns_ps"]), "{out}");
+    assert_eq!(out["end"], r["after"], "{out}");
     assert_eq!(out["end"], out["after_placement"], "{out}");
-    // The loss in the output is the difference of the two.
-    let lw = f(&k["setup_wns_ps"]) - f(&a["setup_wns_ps"]);
-    let lt = f(&k["setup_tns_ps"]) - f(&a["setup_tns_ps"]);
+    assert!(out["after_rounds"].is_null(), "{out}");
+    assert!(out["placement_loss_wns_ps"].is_null(), "{out}");
+    assert_eq!(out["placements_tried"], 1, "{out}");
     assert!(
-        (f(&out["placement_loss_wns_ps"]) - lw).abs() < 1e-9,
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
         "{out}"
     );
-    assert!(
-        (f(&out["placement_loss_tns_ps"]) - lt).abs() < 1e-9,
-        "{out}"
-    );
-    assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
-    let cost: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0054")).collect();
-    assert_eq!(cost.len(), 1, "{diags:?}");
-    assert!(cost[0].contains("the commits stay"), "{cost:?}");
 }
 
 /// A run of `v` with the knobs `kn`, the codes it gave and the output.
@@ -1049,11 +1037,6 @@ fn a_resize_in_a_packed_row_moves_the_neighbours_and_ends_legal() {
     assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
     let n = out["legalized"]["neighbours_moved"].as_u64().unwrap();
     assert!(n >= 1, "{out}");
-    // The changed cells stay within the window.
-    assert!(
-        out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 10_000,
-        "{out}"
-    );
     // Every neighbour that moved is written: the database differs from the start in at least
     // the changed cells and the neighbours.
     let after = positions(&c);
@@ -1063,23 +1046,6 @@ fn a_resize_in_a_packed_row_moves_the_neighbours_and_ends_legal() {
         .count() as u64;
     assert!(moved >= n, "{moved} {n} {out}");
     let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
-}
-
-/// The masters of all leaf instances by name.
-fn masters(c: &Ctx) -> std::collections::BTreeMap<String, String> {
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    (0..d.insts.len())
-        .map(InstId::new)
-        .filter(|&i| d.insts.is_alive(i))
-        .filter_map(|i| match *d.insts.master.get(i.raw()) {
-            MasterRef::LibCell(m) => Some((
-                d.name(*d.insts.name.get(i.raw())).to_owned(),
-                d.libs.as_deref().unwrap().master(m).name.clone(),
-            )),
-            MasterRef::Module(_) => None,
-        })
-        .collect()
 }
 
 /// The library area of all leaf instances in um^2.
@@ -1097,14 +1063,13 @@ fn total_area(c: &Ctx) -> f64 {
         .sum()
 }
 
-/// A resized cell that the placement moves farther than `max_move_um` gets its original cell
-/// back at its original place; the other resizes stay, every cell is within the bound and the
+/// A pass whose placement moves a resized cell farther than `max_move_um` is undone (`OPT0118`);
+/// the other passes stay, the counts and the area are those of the resizes that stay, and the
 /// placement is legal.
 #[test]
-fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
+fn a_pass_that_moves_a_resized_cell_too_far_is_undone() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.5);
-    let before = masters(&c);
     let area_before = total_area(&c);
     knob(
         &mut c,
@@ -1112,38 +1077,19 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
         KnobValue::Float(2.0),
     );
     let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
-    assert_eq!(out["reverted"], 2, "{out}");
+    let far: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0118")).collect();
+    assert!(!far.is_empty(), "{diags:?}");
+    assert!(
+        out["reverted"].as_u64().unwrap() >= far.len() as u64,
+        "{out}"
+    );
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(out["undone"], false, "{out}");
-    // Moves: five cells moved before, two of them beyond the bound, none beyond it after.
-    assert_eq!(out["placed_first"]["moved"], 5, "{out}");
-    assert_eq!(out["placed_first"]["max_move_dbu"], 3680, "{out}");
-    // The neighbours count over all passes: the first placement moved some.
-    let first = out["placed_first"]["neighbours_moved"].as_u64().unwrap();
-    assert!(first >= 1, "{out}");
-    assert!(
-        out["legalized"]["neighbours_moved"].as_u64().unwrap() >= first,
-        "{out}"
-    );
-    assert!(
-        out["legalized"]["max_move_dbu"].as_i64().unwrap() <= 2000,
-        "{out}"
-    );
-    // The ten cells that stay resized differ from the start, the two others are as before.
-    let after = masters(&c);
-    let changed = before.iter().filter(|(k, v)| after[*k] != **v).count();
-    assert_eq!(changed, 12 - 2, "{out}");
-    // The counts and the area are those of the resizes that stay.
     let delta = total_area(&c) - area_before;
     assert!(
         (f(&out["area_delta_um2"]) - delta).abs() < 1e-6,
         "{out} {delta}"
     );
-    let note: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0053")).collect();
-    assert_eq!(note.len(), 1, "{diags:?}");
-    assert!(note[0].contains("2 of 12 resized cells"), "{note:?}");
-    assert!(note[0].contains("from 3.7 um to 0.9 um"), "{note:?}");
-    assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
-    // What stays is better than what the command found.
     assert!(
         f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
         "{out}"
@@ -1151,33 +1097,32 @@ fn a_cell_that_moves_too_far_gets_its_size_back_and_the_others_keep_theirs() {
     let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
 }
 
-/// When every cell fits the bound, nothing is taken back and the placement is the same as
-/// without a bound. A bound of 0 is off: the cells that move far stay resized.
+/// A bound that every move fits changes nothing against no bound, and 0 is off.
 #[test]
-fn nothing_is_taken_back_when_every_cell_fits_or_the_bound_is_off() {
+fn a_bound_that_every_move_fits_is_the_same_as_no_bound() {
     let (out, diags, _) = bounded(0.5, 1.0e6, 1);
     assert_eq!(out["reverted"], 0, "{out}");
-    assert_eq!(out["placed_first"], out["legalized"], "{out}");
     let (off, _, _) = bounded(0.5, 0.0, 1);
     assert_eq!(off, out);
-    assert_eq!(out["undone"], false, "{out}");
-    assert!(out["legalized"]["max_move_dbu"].as_i64().unwrap() > 2000);
-    assert!(diags.iter().all(|d| !d.starts_with("OPT0053")), "{diags:?}");
+    assert!(
+        out["legalized"]["max_move_dbu"].as_i64().unwrap() > 0,
+        "{out}"
+    );
+    assert!(diags.iter().all(|d| !d.starts_with("OPT0118")), "{diags:?}");
 }
 
-/// A bound of 1 dbu takes back every cell that moved, in the first placement and in the next
-/// one.
+/// A bound of 1 dbu undoes every pass whose placement moves a resized cell: in the end no
+/// resized cell has moved.
 #[test]
-fn a_tiny_bound_takes_back_every_moved_cell() {
+fn a_tiny_bound_keeps_no_pass_that_moves_a_resized_cell() {
     let (out, diags, _) = bounded(0.5, 0.001, 1);
-    // The four cells that moved in the first placement and one that moved in the second.
-    assert_eq!(out["reverted"], 5, "{out}");
+    assert!(out["reverted"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(out["legalized"]["max_move_dbu"], 0, "{out}");
-    assert!(diags.iter().any(|d| d.starts_with("OPT0053")), "{diags:?}");
+    assert!(diags.iter().any(|d| d.starts_with("OPT0118")), "{diags:?}");
 }
 
 #[test]
-fn the_reverts_are_the_same_at_1_and_8_threads() {
+fn the_undone_passes_are_the_same_at_1_and_8_threads() {
     let (a, da, ta) = bounded(0.5, 2.0, 1);
     let (b, db, tb) = bounded(0.5, 2.0, 8);
     assert_eq!(a, b);
@@ -1391,9 +1336,9 @@ fn a_round_that_improves_the_hold_figures_but_harms_an_endpoint_is_undone() {
     assert!(cs.contains(&"OPT0058".to_owned()), "{cs:?}");
 }
 
-/// The passes of a run in which the placement of the changed cells does harm after the second
-/// kept pass: the first two passes improve the endpoint, four more are put back with its best
-/// state, and the three after them are kept by their figures and dropped by the placement.
+/// The passes of a run in packed rows with a heavy wire RC, where the placement of each pass
+/// moves cells and changes the figures, and passes are put back with the best state of their
+/// endpoint.
 const PLACED_PASSES: i64 = 9;
 
 /// The chains design in packed rows with a heavy wire RC, so that the placement of the cells the
@@ -1420,113 +1365,28 @@ fn prefix_run(
     (out, diags, text(&c.db.snapshot().design), positions(&c))
 }
 
-/// Five passes are kept by their own figures, but the placement of the cells they resized leaves
-/// the setup worse than at the start. The search over the prefixes keeps the first two passes
-/// and takes the newest three back, instead of taking everything back: the design is that of a
-/// run that stops after two passes, and the output says what was tried.
+/// Every pass places its cells and the design is legal after the command: the state at the end
+/// is the one the rows show last, and the passes are the same at 1 and 8 threads.
 #[test]
-fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
-    let (out, diags, netlist, places) = prefix_run(PLACED_PASSES, 1);
-    let rounds = out["rounds"].as_array().unwrap();
-    let kept: Vec<bool> = rounds.iter().map(|r| r["kept"] == true).collect();
-    let dropped: Vec<bool> = rounds
-        .iter()
-        .map(|r| r["dropped_by_placement"] == true)
-        .collect();
-    assert_eq!(kept.iter().filter(|k| **k).count(), 2, "{out}");
-    assert_eq!(dropped.iter().filter(|d| **d).count(), 3, "{out}");
-    // The passes are kept in order: the dropped ones are the newest of those kept by their figures.
-    let first_dropped = dropped.iter().position(|d| *d).unwrap();
-    assert!(
-        kept[..first_dropped].iter().filter(|k| **k).count() == 2,
-        "{out}"
-    );
-    assert_eq!(out["kept_rounds"], 2, "{out}");
-    assert_eq!(out["undone_rounds"], 7, "{out}");
-    assert_eq!(out["undone"], false, "{out}");
-    assert_eq!(out["placement_kept_rounds"], 2, "{out}");
-    // All five, then 2 (fine), 3 (not), and 2 again to put the state back.
-    assert_eq!(out["placements_tried"], 4, "{out}");
-    let cs: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0060")).collect();
-    assert_eq!(cs.len(), 1, "{diags:?}");
-    assert!(
-        cs[0].contains("first 2 rounds stay after 4 placements"),
-        "{cs:?}"
-    );
-    assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
-    assert!(diags.iter().all(|d| !d.starts_with("OPT0059")), "{diags:?}");
-    // What stays is better than what the command found, and it is the figures after the placement.
-    assert!(
-        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
-        "{out}"
-    );
-    assert_eq!(out["end"], out["after_placement"], "{out}");
-    // The design is that of a run that stops after two passes.
-    let (out2, _, netlist2, places2) = prefix_run(2, 1);
-    assert_eq!(out2["kept_rounds"], 2, "{out2}");
-    assert_eq!(out["end"], out2["end"], "{out} {out2}");
-    assert_eq!(netlist, netlist2);
-    assert_eq!(places, places2);
-    assert_eq!(out["upsized"], out2["upsized"], "{out}");
-    assert_eq!(out["area_delta_um2"], out2["area_delta_um2"], "{out}");
+fn the_passes_and_their_placement_are_the_same_at_1_and_8_threads() {
+    let a = prefix_run(PLACED_PASSES, 1);
+    assert!(a.0["placements_tried"].as_u64().unwrap() >= 1, "{}", a.0);
+    assert_eq!(a, prefix_run(PLACED_PASSES, 8));
 }
 
-/// The search is the same at 1 and 8 threads.
+/// The design is not legal at the start: the note `OPT0119` says so once, and each pass places
+/// its cells on free sites with no other cell moving.
 #[test]
-fn the_search_over_the_prefixes_is_the_same_at_1_and_8_threads() {
-    assert_eq!(prefix_run(PLACED_PASSES, 1), prefix_run(PLACED_PASSES, 8));
-}
-
-/// The placement of the changed cells does harm with the one kept pass, and every commit is
-/// taken back: the design is as it was, so the output, the last row and the result line show the
-/// start figures and no area. The design is not legal at the start, so the cells of the pass go
-/// to the nearest free sites, far from their place.
-#[test]
-fn a_placement_that_takes_every_round_back_leaves_no_area_in_output_or_rows() {
-    let sk = sc_api::progress::timing_repair_iter();
+fn a_design_not_legal_at_the_start_moves_no_other_cell() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), false, 0.5);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.4));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.4));
-    knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(1));
-    let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
-    assert_eq!(out["undone"], true, "{out}");
-    assert_eq!(
-        out["kept_rounds"], 1,
-        "the pass was kept by its figures: {out}"
-    );
-    assert_eq!(out["end"], out["start"], "{out}");
-    assert_eq!(out["area_delta_um2"], 0.0, "{out}");
-    assert_eq!(
-        (out["upsized"].as_u64(), out["downsized"].as_u64()),
-        (Some(0), Some(0)),
-        "{out}"
-    );
-    let cs = codes(&mut c);
-    assert!(cs.contains(&"OPT0051".to_owned()), "{cs:?}");
-    let (rows, _) = check_loop(&log, sk);
-    let n = rows.len();
-    assert_eq!(
-        rows[n - 1].0,
-        rows[n - 2].0,
-        "an end row repeats the last iteration"
-    );
-    let field = |nm: &str| sk.fields.iter().position(|f| f.name == nm).unwrap();
-    assert_ne!(
-        rows[n - 2].1[field("area")],
-        rows[0].1[field("area")],
-        "the pass added area"
-    );
-    assert_eq!(
-        rows[n - 1].1[2..6],
-        rows[0].1[2..6],
-        "the end row has the figures of the start"
-    );
-    assert_eq!(
-        (&rows[n - 1].1[..2], &rows[n - 1].1[6..]),
-        (&rows[n - 2].1[..2], &rows[n - 2].1[6..]),
-        "the end row keeps the counts of the pass it replaces"
-    );
+    let (out, _, diags, _) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    let notes = diags.iter().filter(|d| d.starts_with("OPT0119")).count();
+    assert_eq!(notes, 1, "{diags:?}");
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(out["legalized"]["neighbours_moved"], 0, "{out}");
 }
 
 /// A launch flop `fa` drives pin A of the weak `x` (`nand2_1`, on the critical path to `n`
@@ -1999,4 +1859,45 @@ fn a_swap_reads_each_arc_at_the_slew_of_the_net_it_will_be_on() {
     knob(&mut c, "opt.repair_timing.swap_pins", KnobValue::Bool(true));
     let out = run(&reg, &mut c, 1, json!({}));
     assert_eq!(out["swapped_pins"], 1, "{out}");
+}
+
+/// A pin swap is kept in a step with `legalize_changed` (it moves no cell), and the wirelength of
+/// the output is that of the nets as the swap left them: a new placement model of the design
+/// gives the same.
+#[test]
+fn a_swap_with_legalize_changed_is_kept_and_the_wirelength_reads_the_new_nets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(
+        dir.path(),
+        &module_of(&swap_body("", NAND4, 6, 4, false)),
+        &sdc2(0.5),
+        true,
+    );
+    let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    assert_eq!(out["swapped_pins"], 1, "{out}");
+    assert_eq!(pin_net(&c, "x", "A"), "c5");
+    let snap = c.db.snapshot();
+    let (m, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
+    let wire = sc_place::hpwl(&m, &m.objs.at, &m.objs.orient).dbu();
+    assert_eq!(f(&out["legalized"]["hpwl_dbu"]), wire, "{out}");
+    let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
+}
+
+/// A placement moves no pin: the hierarchy index of the command is built once and goes on over
+/// the placement commits of the passes, their undo and the put backs.
+#[test]
+fn the_placement_of_the_passes_builds_no_hierarchy_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
+    knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+    let (out, _, _, metrics) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    assert!(out["placements_tried"].as_u64().unwrap() >= 2, "{out}");
+    assert!(out["undone_rounds"].as_u64().unwrap() >= 1, "{out}");
+    let builds: f64 = metrics
+        .iter()
+        .filter(|m| m.1 == "opt.repair_timing.hier.builds")
+        .map(|m| f64::from_bits(m.2))
+        .sum();
+    assert_eq!(builds, 1.0, "{out}");
 }

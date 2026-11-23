@@ -53,9 +53,8 @@ use sc_core::id::{Epoch, InstId, LibCellId};
 use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{CommitKey, Ctx, commit_round, map_range, try_map};
 use sc_opt::codes::{
-    BATCH_UNDONE, ENDPOINT_GIVEN_UP, PASS_LIMIT, PLACEMENT_COST, PLACEMENT_HOLD_ENDPOINTS,
-    PLACEMENT_LOST, PLACEMENT_PREFIX, RESIZES_REVERTED, ROUND_HOLD_ENDPOINTS, TIMING_UNDO,
-    TOTAL_NO_MOVE, TOTAL_PATIENCE, WNS_PHASE_END,
+    BATCH_UNDONE, ENDPOINT_GIVEN_UP, PASS_LIMIT, PASS_MOVE_TOO_FAR, RESIZES_REVERTED,
+    ROUND_HOLD_ENDPOINTS, TIMING_UNDO, TOTAL_NO_MOVE, TOTAL_PATIENCE, WNS_PHASE_END,
 };
 use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
 use sc_opt::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
@@ -78,7 +77,7 @@ pub use hold::HoldOut;
 use super::buffer::undo_commits;
 use super::drc_view::{TimerCfg, Timers};
 use super::place_changed::{
-    ChangedPlaced, emit_moves, manhattan, place_cells, require_legal, stats,
+    ChangedPlaced, Moved, PassPlacer, emit_moves, manhattan, place_cells, require_legal, stats,
 };
 use super::repair::HierState;
 use super::timing_stage::{Read, Reader, StageCells, edges, pins};
@@ -95,20 +94,16 @@ pub(super) fn add(reg: &mut Registry) {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepairTimingParams {
-    /// Put the cells the command resized on the nearest free sites at the end; the cells around
-    /// them may move to make room, the repeaters and gates of a live clock tree are held (notes
-    /// `OPT0044`, `OPT0056`). With `opt.repair_timing.max_move_um` above 0 (default 0, off), a
-    /// cell that moves farther than that gets its original cell back at its original place
-    /// (note `OPT0053`). If the setup
-    /// figures after this placement are worse than at the start of the command, or a hold
-    /// endpoint is below zero and below its slack at the start, the command takes back the
-    /// newest half of its kept rounds and places again, halving what is left, until the largest
-    /// prefix of the kept rounds whose placement does no harm stays (`OPT0060`), and all its
-    /// commits only when no prefix does (`OPT0051` for setup, `OPT0059` for hold); otherwise
-    /// they stay and the loss against the end of the rounds is in the output and a note
-    /// (`OPT0054`). Cells taken back return to
-    /// their start, so that placement must be legal. Not given or false: resized cells stay
-    /// where they are, for a later `place.legalize`.
+    /// Place the cells each pass resized before the pass is judged. The setup mode puts them on
+    /// the nearest free sites with the window scope (the cells around them may move to make
+    /// room, the repeaters and gates of a live clock tree are held; `OPT0119` once when the
+    /// design is not legal at the start, and then no other cell moves), in a second commit of the
+    /// pass, and the timer judges the pass on that placement, so a pass is kept or undone with
+    /// its placement. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose
+    /// placement moves a resized cell farther than that is undone (`OPT0118`). After the last
+    /// pass the whole placement is checked once (`OPT0117`). The hold mode places its buffers and
+    /// sized cells at the end of its rounds instead (`OPT0053`, `OPT0057`, `OPT0065`, `OPT0066`).
+    /// Not given or false: resized cells stay where they are, for a later `place.legalize`.
     #[serde(default)]
     pub legalize_changed: bool,
     /// `setup` (the default) repairs setup violations by resizing; `hold` repairs hold
@@ -242,17 +237,6 @@ fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> HoldHa
     h
 }
 
-/// Whether the figures after the placement of the changed cells are worse than at the start:
-/// the setup worst slack or total, or a hold endpoint.
-fn placement_worse(after: &Fp, start: &Fp, hold: &HoldHarm) -> bool {
-    setup_worse(after, start) || hold.endpoints > 0
-}
-
-/// Whether the setup worst slack or total is worse than at the start.
-fn setup_worse(after: &Fp, start: &Fp) -> bool {
-    after.wns.unwrap_or(i64::MAX) < start.wns.unwrap_or(i64::MAX) || after.tns < start.tns
-}
-
 /// What one round did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RoundOut {
@@ -281,8 +265,9 @@ pub struct RoundOut {
     pub setup_endpoints: u64,
     /// The lowest setup slack of those endpoints in ps.
     pub setup_worst_ps: Option<f64>,
-    /// Whether the round was kept by its own figures but taken back because the placement of the
-    /// changed cells harmed the design with it (`OPT0060`).
+    /// The hold mode: whether the round was kept by its own figures but taken back because the
+    /// placement of the changed cells harmed the design with it (`OPT0066`); always false in the
+    /// setup mode, whose passes are judged after their placement.
     pub dropped_by_placement: bool,
     /// The figures at the start of the round.
     pub before: Figures,
@@ -324,7 +309,9 @@ pub struct RepairTimingOut {
     pub start: Figures,
     /// The figures at the end (after the placement of the changed cells, if asked for).
     pub end: Figures,
-    /// The figures after the placement of the changed cells.
+    /// With `legalize_changed`, the figures after the placement of the changed cells: in the
+    /// setup mode the end (each pass is judged after its placement), in the hold mode after the
+    /// placement at the end of the rounds. `null` without it.
     pub after_placement: Option<Figures>,
     /// The rounds.
     pub rounds: Vec<RoundOut>,
@@ -346,34 +333,39 @@ pub struct RepairTimingOut {
     pub stop: Stop,
     /// The stages left out, over the rounds.
     pub left_out: LeftOut,
-    /// Whether the commits were taken back after the placement of the changed cells.
+    /// The hold mode: whether the commits were taken back after the placement of the changed
+    /// cells. Always false in the setup mode.
     pub undone: bool,
-    /// The placement of the changed cells at the end, measured from their places before the
-    /// first placement (a cell taken back counts with 0).
+    /// The placement of the changed cells, measured from their places before their first move
+    /// (setup mode: over the kept passes; hold mode: a cell taken back counts with 0).
     pub legalized: Option<ChangedPlaced>,
-    /// The first placement of the changed cells, before any resize was taken back.
+    /// The hold mode: the first placement of the changed cells, before any resize was taken
+    /// back. `null` in the setup mode.
     pub placed_first: Option<ChangedPlaced>,
-    /// The figures after the last kept round, before the placement of the changed cells.
+    /// The hold mode: the figures after the last kept round, before the placement of the
+    /// changed cells. `null` in the setup mode, which has no placement after its rounds.
     pub after_rounds: Option<Figures>,
-    /// The worst setup slack the placement (and the reverts) lost against the end of the
-    /// rounds in ps; negative when it gained.
+    /// The hold mode: the worst setup slack the placement (and the reverts) lost against the end
+    /// of the rounds in ps; negative when it gained. `null` in the setup mode.
     pub placement_loss_wns_ps: Option<f64>,
-    /// The total setup slack lost the same way in ps.
+    /// The hold mode: the total setup slack lost the same way in ps; 0 in the setup mode.
     pub placement_loss_tns_ps: f64,
-    /// The cells whose resize was taken back because the placement moved them farther than
-    /// `opt.repair_timing.max_move_um` (they have their original cell at their original place).
+    /// The setup mode: the resized cells that a placement moved farther than
+    /// `opt.repair_timing.max_move_um`, counted once per pass that was undone for it (`OPT0118`;
+    /// a part of a batch of the total phase judged again counts again); 0 in the hold mode.
     /// `upsized`, `downsized` and `area_delta_um2` count the resizes that stay.
     pub reverted: u64,
-    /// The hold endpoints that made the placement take back all commits (0 when it did not):
-    /// slack below zero and below the slack at the start.
+    /// The hold mode: the hold endpoints that made the placement take back all commits (0 when
+    /// it did not): slack below zero and below the slack at the start.
     pub placement_hold_endpoints: u64,
     /// The lowest hold slack of those endpoints in ps.
     pub placement_hold_worst_ps: Option<f64>,
-    /// The kept rounds that stay after the placement of the changed cells: all of them, or the
-    /// largest prefix whose placement does no harm (`OPT0060`); 0 when none does. `null`
-    /// without `legalize_changed`.
+    /// The kept rounds that stay with their placement: in the setup mode all of them, in the
+    /// hold mode all of them or the largest prefix whose placement does no harm (`OPT0066`); 0
+    /// when none does. `null` without `legalize_changed`.
     pub placement_kept_rounds: Option<u64>,
-    /// The placements of the changed cells made, the first one included.
+    /// The placements of the changed cells made: one per pass that resized a cell in the setup
+    /// mode, the first one included in the hold mode.
     pub placements_tried: u64,
     /// The hold mode: the buffers, sizes and removals. `null` in the setup mode.
     pub hold: Option<HoldOut>,
@@ -407,8 +399,8 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A pass is one commit and its judgement. The worst-slack phase takes the endpoint with the worst setup slack below `opt.repair_timing.setup_margin` (0 is no margin) that is not given up and repairs it pass after pass; the total phase takes all violating endpoints. For an endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path (the delay of the edges of the path, counting the change of the stage in front of it from the new input capacitance), and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate by gain per added area is the move of the pass, one per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the pass. In the worst-slack phase a pass is kept unless a hold endpoint is harmed (an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does; the pass is undone, `OPT0058`); a pass that improves the slack of the endpoint, with the worst slack not lower, is its best state. After `opt.repair_timing.endpoint_patience` passes in a row without an improvement, or when no stage has a move, the endpoint is given up (`OPT0115`) and its best state is put back. The phase ends (`OPT0113`) when every endpoint is fixed or given up or its budget of `opt.repair_timing.stage_budget` passes per stage of the first path is spent. The total phase keeps a batch only when the total negative slack is strictly better and the worst slack is not lower, and no hold endpoint is harmed; otherwise the batch is undone (`OPT0111`) and tried again in halves, at most `2 * ceil(log2(n)) + 1` judgements for a batch of n moves. It ends after `opt.repair_timing.total_patience` kept batches without a gain (`OPT0114`), when no stage has a move (`OPT0112`) or when a batch and its parts make nothing better. The command ends at `opt.repair_timing.passes` (`OPT0110`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites; the cells around them may move to make room (the output `neighbours_moved`), the repeaters and gates of a live clock tree are held, and when the design is not legal apart from the changed cells the note `OPT0056` says the changed cells were placed with no other cell moving. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays; after a take-back the whole placement is checked and an illegal one fails the command, `OPT0057`). The design is timed again, and if its setup worst slack or total negative slack is worse than at the start of the command (`OPT0051`), or a hold endpoint is harmed as above, the newest half of the kept rounds is taken back and the cells are placed again, halving what is left (bisection, at most about log2 of the kept rounds extra placements) until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0060`); all commits are taken back (`OPT0051` for setup, `OPT0059` for hold) only when no prefix does; otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
-            With `mode = \"hold\"` the command repairs hold violations by minimum padding instead. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells as in the setup mode, with the same bisection over the kept rounds (`OPT0065`, `OPT0066`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` each pass places the cells it resized before its judgement, on one placement model of the design that the passes keep up to date: the cells go to the nearest free sites in a window, the cells around them may move to make room, the repeaters and gates of a live clock tree are held, and the placement is a second commit of the pass, so the timer judges the pass on it and an undone pass takes both back; when the design is not legal at the start the note `OPT0119` says so once and the cells of each pass are placed with no other cell moving, and a pass whose window placement fails is placed that way too (`OPT0056`). Pin swaps run in such a step too (they move no cell); a split does not. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose placement moves a resized cell farther than that is undone (`OPT0118`). After the last pass the whole placement is checked once (`OPT0117`), and the note `OPT0044` and the output `legalized` give the moves of the kept passes (`neighbours_moved` for the cells around them). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
+            With `mode = \"hold\"` the command repairs hold violations by minimum padding instead. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells at the end of the rounds with the window scope, and when that harms a hold or setup endpoint takes the newest half of the kept rounds back and places again, halving what is left, until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0066`), or takes all back when none does (`OPT0065`); with `opt.repair_timing.max_move_um` above 0 a cell that moves farther gets its original cell back at its original place (`OPT0053`, `OPT0057`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -453,7 +445,7 @@ params = {}
             "APP1426",
             "OPT0003", "OPT0004", "OPT0044", "OPT0058", "OPT0110", "OPT0111", "OPT0112", "OPT0113",
             "OPT0114", "OPT0115",
-            "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "OPT0060", "OPT0061", "OPT0062",
+            "OPT0052", "OPT0053", "OPT0061", "OPT0062", "OPT0117", "OPT0118", "OPT0119",
             "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0069", "OPT0070", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
@@ -1391,20 +1383,17 @@ fn slack_of(below: &[(usize, f64)], e: usize) -> f64 {
 
 /// What the kept rounds changed: the state a command derives from them.
 struct Tally {
-    origin: BTreeMap<InstId, LibCellId>,
     changed: BTreeSet<InstId>,
     dirs: Dirs,
 }
 
 fn tally_of(kept: &[Kept]) -> Tally {
     let mut t = Tally {
-        origin: BTreeMap::new(),
         changed: BTreeSet::new(),
         dirs: Dirs::new(),
     };
     for k in kept {
         for (plan, dir, _) in &k.moves {
-            t.origin.entry(plan.inst).or_insert(plan.from);
             t.dirs.record(plan.inst, *dir);
             t.changed.insert(plan.inst);
         }
@@ -1415,6 +1404,10 @@ fn tally_of(kept: &[Kept]) -> Tally {
 /// Puts the design back to its first `to` kept rounds (the commits after `base` are the kept
 /// rounds): the later rounds are taken back, newest first, and their rows say so. The counters
 /// of the output follow the rounds that stay.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of the passes it puts back"
+)]
 fn put_back_to(
     ctx: &mut Ctx,
     hs: &mut HierState,
@@ -1423,13 +1416,26 @@ fn put_back_to(
     kept: &mut Vec<Kept>,
     out: &mut RepairTimingOut,
     to: usize,
+    placer: Option<&mut PassPlacer>,
 ) -> Result<Tally, Diagnostic> {
     roll_to(
         ctx,
         hs,
         commits,
-        base.saturating_add(u32::try_from(to).unwrap_or(u32::MAX)),
+        base.saturating_add(commits_of(&kept[..to])),
     )?;
+    if let Some(pl) = placer {
+        let back: Vec<InstId> = kept[to..]
+            .iter()
+            .flat_map(|k| {
+                k.moves
+                    .iter()
+                    .map(|m| m.0.inst)
+                    .chain(k.placed.iter().map(|c| c.inst))
+            })
+            .collect();
+        pl.refresh(ctx, &back)?;
+    }
     for k in &kept[to..] {
         out.rounds[k.row].kept = false;
         out.rounds[k.row].restored = true;
@@ -1464,9 +1470,6 @@ struct Bounded {
     first: ChangedPlaced,
     /// The last, measured from the places before the first.
     last: ChangedPlaced,
-    /// The cells taken back, with the cell they had before.
-    reverted: u64,
-    reverted_from: Vec<InstId>,
 }
 
 /// The most passes that take cells back.
@@ -1553,12 +1556,7 @@ fn place_bounded(
             }
             let first = first.unwrap_or_else(|| now.clone());
             ctx.env.events.metric(None, "place.hpwl.dbu", pl.hpwl_dbu);
-            return Ok(Bounded {
-                first,
-                last: now,
-                reverted: reverted_from.len() as u64,
-                reverted_from,
-            });
+            return Ok(Bounded { first, last: now });
         }
         // Take the far cells back: the original cell and the original place.
         let snap = ctx.db.snapshot();
@@ -1624,8 +1622,6 @@ fn place_bounded(
             return Ok(Bounded {
                 first: first.unwrap_or_else(|| now.clone()),
                 last: now,
-                reverted: reverted_from.len() as u64,
-                reverted_from,
             });
         }
     }
@@ -1636,8 +1632,6 @@ fn place_bounded(
 struct Kept {
     /// The moves, in plan order.
     moves: Vec<(ResizePlan, Dir, f64)>,
-    /// The figures after the round.
-    after: Fp,
     /// Its row in `RepairTimingOut::rounds`.
     row: usize,
     /// The area of the buffers of its splits in um^2.
@@ -1648,6 +1642,12 @@ struct Kept {
     swaps: u64,
     /// The instances whose pins it swapped: an instance is swapped once while the pass is kept.
     swap_insts: Vec<InstId>,
+    /// Its commits: the edit, and the placement of its cells when the pass placed them and one
+    /// moved.
+    commits: u32,
+    /// The cells its placement moved (the resized cells and their neighbours), from where to
+    /// where; empty when the pass placed nothing.
+    placed: Vec<Moved>,
 }
 
 /// The result of [`bisect_prefix`].
@@ -1697,21 +1697,9 @@ fn bisect_prefix<E>(k: usize, mut ok: impl FnMut(usize) -> Result<bool, E>) -> R
     })
 }
 
-/// The cells changed by the first rounds of `kept`, and per cell the moves up and down and the
-/// area they changed.
-fn prefix_tally(kept: &[Kept]) -> BTreeMap<InstId, (u64, u64, f64)> {
-    let mut tally: BTreeMap<InstId, (u64, u64, f64)> = BTreeMap::new();
-    for k in kept {
-        for (plan, dir, area) in &k.moves {
-            let t = tally.entry(plan.inst).or_insert((0, 0, 0.0));
-            match dir {
-                Dir::Up => t.0 += 1,
-                Dir::Down => t.1 += 1,
-            }
-            t.2 += area;
-        }
-    }
-    tally
+/// The commits of the kept rounds `kept`.
+fn commits_of(kept: &[Kept]) -> u32 {
+    kept.iter().map(|k| k.commits).sum()
 }
 
 /// Takes the last commits back until `commits` is `target`.
@@ -1727,114 +1715,6 @@ fn roll_to(
         *commits -= 1;
     }
     Ok(())
-}
-
-/// The placement of the changed cells of one prefix of the kept rounds and its judgement.
-struct Judged {
-    prefix: usize,
-    fin: Bounded,
-    figures: Fp,
-    hold: HoldHarm,
-    setup_worse: bool,
-}
-
-/// The placements of the prefixes of the kept rounds: the state of the design is the first
-/// `cur` rounds and the placements on top of them. The cost is one placement per judgement,
-/// at most `ceil(log2 k) + 2` for `k` kept rounds, each through the same `place_bounded`;
-/// putting rounds back and taking them back costs their commits and, per judgement, one build of
-/// the hierarchy index (the placement commits do not patch it). Serial: a placement is one
-/// transaction of the design, and the number of judgements follows the rounds, not the design.
-struct PlaceRun<'a, 'c> {
-    kept: &'a [Kept],
-    origin: &'a BTreeMap<InstId, LibCellId>,
-    cfg: &'a TimerCfg<'c>,
-    margin: f64,
-    bound_um: f64,
-    round: u32,
-    start: Fp,
-    hold0: &'a [(usize, f64)],
-    ripple: f64,
-    cur: usize,
-    /// The commits of the command before its first kept round.
-    base: u32,
-    tried: u64,
-    /// The last prefix that did no harm.
-    good: Option<Judged>,
-    /// The smallest prefix that did harm.
-    rejected: Option<Judged>,
-}
-
-impl PlaceRun<'_, '_> {
-    /// Puts the first `n` kept rounds in the design, places their changed cells and judges the
-    /// figures against the start of the command: true when no setup figure is worse and no hold
-    /// endpoint is harmed.
-    fn judge(
-        &mut self,
-        ctx: &mut Ctx,
-        hs: &mut HierState,
-        timers: &mut Timers,
-        commits: &mut u32,
-        n: usize,
-    ) -> Result<bool, Diagnostic> {
-        let at = |n: usize| {
-            self.base
-                .saturating_add(u32::try_from(n).unwrap_or(u32::MAX))
-        };
-        roll_to(ctx, hs, commits, at(self.cur))?;
-        if n < self.cur {
-            roll_to(ctx, hs, commits, at(n))?;
-        }
-        self.cur = self.cur.min(n);
-        while self.cur < n {
-            let plans: Vec<ResizePlan> = self.kept[self.cur].moves.iter().map(|m| m.0).collect();
-            let snap = ctx.db.snapshot();
-            edit(ctx, hs, &snap, &plans, &[], &[], self.round)?;
-            *commits += 1;
-            self.cur += 1;
-        }
-        let changed: BTreeSet<InstId> = self.kept[..n]
-            .iter()
-            .flat_map(|k| k.moves.iter().map(|m| m.0.inst))
-            .collect();
-        self.tried += 1;
-        let fin = place_bounded(
-            ctx,
-            hs,
-            &changed,
-            self.origin,
-            self.bound_um,
-            self.round,
-            commits,
-        )?;
-        let snap = ctx.db.snapshot();
-        let committed = DesignPlacement::of(ctx.db.id(), &snap);
-        let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
-        let guard = tm.timing_ready(sc_timing::Scenario(0))?;
-        let tr = guard.ready();
-        let (figures, _) = read_figures(tr, self.margin)?;
-        let hold = hold_harm(
-            self.hold0,
-            &keyed(tr, &tr.violating_endpoints(El::Early)),
-            self.ripple,
-        );
-        let setup_bad = setup_worse(&figures, &self.start);
-        let bad = placement_worse(&figures, &self.start, &hold);
-        let j = Judged {
-            prefix: n,
-            fin,
-            figures,
-            hold,
-            setup_worse: setup_bad,
-        };
-        if bad {
-            if self.rejected.as_ref().is_none_or(|r| n < r.prefix) {
-                self.rejected = Some(j);
-            }
-        } else {
-            self.good = Some(j);
-        }
-        Ok(!bad)
-    }
 }
 
 #[allow(
@@ -1899,7 +1779,7 @@ fn body(
         site_um2: site,
         fallback,
         buffers: &split_ids,
-        swap: rk.swap_pins && !p.legalize_changed,
+        swap: rk.swap_pins,
         sequential: rk.size_sequential,
     };
     let passes = u32::try_from(rk.passes).unwrap_or(u32::MAX);
@@ -1912,8 +1792,6 @@ fn body(
     let mut changed: BTreeSet<InstId> = BTreeSet::new();
     // The rounds kept by their own figures, in order.
     let mut kept: Vec<Kept> = Vec::new();
-    // The cell each changed instance had at the start of the command.
-    let mut origin: BTreeMap<InstId, LibCellId> = BTreeMap::new();
     let mut out = RepairTimingOut {
         start: Figures {
             setup_wns_ps: None,
@@ -1964,6 +1842,14 @@ fn body(
     let mut first = true;
     // The commits before the first pass: the kept rounds are the commits after them.
     let base = *commits;
+    // With `legalize_changed` each pass places the cells it resized on one model of the design,
+    // so the pass is judged on the placement it keeps.
+    let mut placer = if p.legalize_changed {
+        Some(PassPlacer::new(ctx)?)
+    } else {
+        None
+    };
+    let mut placements = 0_u64;
     // The worst-slack phase: one endpoint at a time, worst first, in passes of a few moves each.
     // The passes are a chain (each reads the design the one before made), so they are serial,
     // like the passes of the published method; the work inside a pass (paths, stages, candidates)
@@ -2079,9 +1965,17 @@ fn body(
                                 ),
                             ));
                         }
-                        let t =
-                            put_back_to(ctx, &mut hs, commits, base, &mut kept, &mut out, plen)?;
-                        (origin, changed, dirs) = (t.origin, t.changed, t.dirs);
+                        let t = put_back_to(
+                            ctx,
+                            &mut hs,
+                            commits,
+                            base,
+                            &mut kept,
+                            &mut out,
+                            plen,
+                            placer.as_mut(),
+                        )?;
+                        (changed, dirs) = (t.changed, t.dirs);
                         drop(live);
                         // Not a pass: the iteration count stays that of the passes made.
                         round -= 1;
@@ -2116,8 +2010,17 @@ fn body(
                     ),
                 ));
                 if let Some(to) = put_back {
-                    let t = put_back_to(ctx, &mut hs, commits, base, &mut kept, &mut out, to)?;
-                    (origin, changed, dirs) = (t.origin, t.changed, t.dirs);
+                    let t = put_back_to(
+                        ctx,
+                        &mut hs,
+                        commits,
+                        base,
+                        &mut kept,
+                        &mut out,
+                        to,
+                        placer.as_mut(),
+                    )?;
+                    (changed, dirs) = (t.changed, t.dirs);
                     drop(live);
                     // Not a pass: the iteration count stays that of the passes made.
                     round -= 1;
@@ -2187,8 +2090,17 @@ fn body(
             }
             let to = best.as_ref().map_or(kept.len(), |b| b.kept_len);
             if kept.len() > to {
-                let t = put_back_to(ctx, &mut hs, commits, base, &mut kept, &mut out, to)?;
-                (origin, changed, dirs) = (t.origin, t.changed, t.dirs);
+                let t = put_back_to(
+                    ctx,
+                    &mut hs,
+                    commits,
+                    base,
+                    &mut kept,
+                    &mut out,
+                    to,
+                    placer.as_mut(),
+                )?;
+                (changed, dirs) = (t.changed, t.dirs);
             }
             drop(live);
             round -= 1;
@@ -2269,6 +2181,29 @@ fn body(
         )?;
         *commits += 1;
         drop(edit_phase);
+        // The placement of the cells of the pass, before its judgement.
+        let mut pass_commits = 1_u32;
+        let mut pass_moves: Vec<Moved> = Vec::new();
+        let mut far = 0_u64;
+        if let Some(pl) = placer.as_mut() {
+            let _lg = ctx.env.live.phase("legalize");
+            let cells: Vec<InstId> = plans.iter().map(|m| m.inst).collect();
+            let before = ctx.db.snapshot().epoch;
+            let r = pl.place(ctx, &cells, "opt.repair_timing place the cells of a pass")?;
+            placements += u64::from(!cells.is_empty());
+            if r.did {
+                *commits += 1;
+                pass_commits += 1;
+                // A placement moves no pin: the hierarchy index goes on to its epoch.
+                hs.advance(before, ctx.db.snapshot().epoch);
+            }
+            if rk.max_move_um > 0.0 {
+                #[allow(clippy::cast_possible_truncation, reason = "a bound in database units")]
+                let b = (rk.max_move_um * f64::from(pl.dbu_per_um())).round() as i64;
+                far = r.cells.iter().filter(|c| c.dist() > b).count() as u64;
+            }
+            pass_moves = r.touched_moves();
+        }
         let sync = ctx.env.live.phase("sync");
         let snap1 = ctx.db.snapshot();
         let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
@@ -2297,6 +2232,8 @@ fn body(
             .and_then(|k| bk1.iter().position(|x| *x == k))
             .map_or(f64::INFINITY, |p| below1[p].1);
         let (keep, improved) = match phase {
+            // A pass whose placement moves a resized cell farther than the bound is undone.
+            _ if far > 0 => (false, false),
             Phase::Wns => {
                 let better_ep = best.as_ref().is_none_or(|b| {
                     w(&f1) >= w(&b.fp)
@@ -2317,18 +2254,18 @@ fn body(
             out.kept_rounds += 1;
             kept.push(Kept {
                 moves: prop.moves.clone(),
-                after: f1,
                 row: out.rounds.len(),
                 extra_area: prop.splits.iter().map(|s| s.1).sum(),
                 splits: prop.splits.len() as u64,
                 swaps: prop.swaps.len() as u64,
                 swap_insts: prop.swaps.iter().map(|s| s.inst).collect(),
+                commits: pass_commits,
+                placed: pass_moves,
             });
             out.split_loads += prop.splits.len() as u64;
             out.swapped_pins += prop.swaps.len() as u64;
             out.area_delta_um2 += prop.splits.iter().map(|s| s.1).sum::<f64>();
             for (plan, dir, area) in &prop.moves {
-                origin.entry(plan.inst).or_insert(plan.from);
                 dirs.record(plan.inst, *dir);
                 changed.insert(plan.inst);
                 match dir {
@@ -2356,11 +2293,32 @@ fn body(
             );
         } else {
             let undo = ctx.env.live.phase("undo");
-            undo_round(ctx, &mut hs, at)?;
-            *commits -= 1;
+            if pass_commits == 1 {
+                undo_round(ctx, &mut hs, at)?;
+                *commits -= 1;
+            } else {
+                roll_to(ctx, &mut hs, commits, *commits - pass_commits)?;
+            }
+            if let Some(pl) = placer.as_mut() {
+                let back: Vec<InstId> = plans
+                    .iter()
+                    .map(|m| m.inst)
+                    .chain(pass_moves.iter().map(|c| c.inst))
+                    .collect();
+                pl.refresh(ctx, &back)?;
+            }
             drop(undo);
             out.undone_rounds += 1;
-            let (code, why) = if harm.endpoints > 0 {
+            let (code, why) = if far > 0 {
+                out.reverted += far;
+                (
+                    PASS_MOVE_TOO_FAR,
+                    format!(
+                        "{far} resized cells moved farther than `opt.repair_timing.max_move_um` = {} um",
+                        rk.max_move_um
+                    ),
+                )
+            } else if harm.endpoints > 0 {
                 ro.hold_endpoints = harm.endpoints;
                 ro.hold_worst_ps = harm.worst_ps;
                 (
@@ -2437,8 +2395,17 @@ fn body(
                     }
                     let to = best.as_ref().map_or(kept.len(), |b| b.kept_len);
                     if kept.len() > to {
-                        let t = put_back_to(ctx, &mut hs, commits, base, &mut kept, &mut out, to)?;
-                        (origin, changed, dirs) = (t.origin, t.changed, t.dirs);
+                        let t = put_back_to(
+                            ctx,
+                            &mut hs,
+                            commits,
+                            base,
+                            &mut kept,
+                            &mut out,
+                            to,
+                            placer.as_mut(),
+                        )?;
+                        (changed, dirs) = (t.changed, t.dirs);
                     }
                 }
             }
@@ -2481,8 +2448,17 @@ fn body(
         && let Some(b) = best.take()
         && kept.len() > b.kept_len
     {
-        let t = put_back_to(ctx, &mut hs, commits, base, &mut kept, &mut out, b.kept_len)?;
-        (origin, changed) = (t.origin, t.changed);
+        let t = put_back_to(
+            ctx,
+            &mut hs,
+            commits,
+            base,
+            &mut kept,
+            &mut out,
+            b.kept_len,
+            placer.as_mut(),
+        )?;
+        changed = t.changed;
         out.end = b.fp.out();
     }
     if pass_limit {
@@ -2499,192 +2475,58 @@ fn body(
     }
     let end = ctx.db.snapshot();
     hs.emit_blocked(ctx, "opt.repair_timing", &end.design);
-    let Some(start) = start else {
+    if start.is_none() {
         // No baseline row was sent, so there is no loop to stop.
         return Ok(out);
-    };
-    if p.legalize_changed && !changed.is_empty() {
+    }
+    if let Some(pl) = placer.as_ref() {
         let _p = ctx.env.live.phase("legalize");
-        let k = kept.len();
-        let mut run = PlaceRun {
-            kept: &kept,
-            origin: &origin,
-            cfg: &cfg,
-            margin: inp.margin,
-            bound_um: rk.max_move_um,
-            round,
-            start,
-            hold0: &hold0,
-            ripple,
-            cur: k,
-            base,
-            tried: 0,
-            good: None,
-            rejected: None,
-        };
-        // All the kept rounds first; when that does harm, the largest prefix of them whose
-        // placement does none.
-        let mut stays = k;
-        let mut ok = run.judge(ctx, &mut hs, &mut timers, commits, k)?;
-        if !ok {
-            let found = bisect_prefix(k, |n| run.judge(ctx, &mut hs, &mut timers, commits, n))?;
-            stays = if found.settled { found.kept } else { 0 };
-            ok = stays > 0;
+        let wire = pl.finish(ctx)?;
+        out.after_placement = Some(out.end);
+        out.placement_kept_rounds = Some(kept.len() as u64);
+        out.placements_tried = placements;
+        // The moves of the kept passes: each cell from its place before its first move to its
+        // place now.
+        let mut moves: BTreeMap<InstId, Moved> = BTreeMap::new();
+        for c in kept.iter().flat_map(|k| &k.placed) {
+            moves
+                .entry(c.inst)
+                .and_modify(|m| {
+                    m.to = c.to;
+                    m.to_orient = c.to_orient;
+                })
+                .or_insert_with(|| c.clone());
         }
-        let tried = run.tried;
-        let (good, rejected) = (run.good.take(), run.rejected.take());
-        out.placements_tried = tried;
-        out.placement_kept_rounds = Some(stays as u64);
-        // The endpoints that decided: those of the smallest prefix that did harm.
-        if let Some(r) = rejected.as_ref().filter(|r| r.hold.endpoints > 0) {
-            out.placement_hold_endpoints = r.hold.endpoints;
-            out.placement_hold_worst_ps = r.hold.worst_ps;
-        }
-        let (shown, rejected) = if ok {
-            (good, rejected)
-        } else {
-            (rejected, None)
-        };
-        let Some(j) = shown else {
-            return Err(Diagnostic::new(
-                sc_timing::codes::INVARIANT,
-                "the placement of the changed cells was not judged",
-            ));
-        };
-        out.reverted = j.fin.reverted;
-        out.placed_first = Some(j.fin.first.clone());
-        out.legalized = Some(j.fin.last.clone());
-        out.after_placement = Some(j.figures.out());
-        out.end = j.figures.out();
-        if ok {
-            if stays < k {
-                // The rounds after the prefix are taken back, newest first, by the search; their
-                // rows say so.
-                for kr in &kept[stays..] {
-                    out.rounds[kr.row].kept = false;
-                    out.rounds[kr.row].dropped_by_placement = true;
-                }
-                out.kept_rounds = stays as u64;
-                out.undone_rounds += (k - stays) as u64;
-                let why = rejected.as_ref().map_or_else(String::new, |r| {
-                    format!(
-                        "; the next round made {}, {} hold endpoints below zero and below \
-                         their slack at the start, the worst at {:?} ps",
-                        if r.setup_worse {
-                            "a setup figure worse"
-                        } else {
-                            "no setup figure worse"
-                        },
-                        r.hold.endpoints,
-                        r.hold.worst_ps
-                    )
-                });
-                ctx.env.emit(Diagnostic::new(
-                    PLACEMENT_PREFIX,
-                    format!(
-                        "the placement of the changed cells of all {k} kept rounds was worse \
-                         than the start of the command; the first {stays} rounds stay after \
-                         {tried} placements{why}"
-                    ),
-                ));
-            }
-            let mut tally = prefix_tally(&kept[..stays]);
-            for inst in &j.fin.reverted_from {
-                tally.remove(inst);
-            }
-            out.upsized = tally.values().map(|t| t.0).sum();
-            out.downsized = tally.values().map(|t| t.1).sum();
-            out.area_delta_um2 = tally.values().map(|t| t.2).sum();
-            // The loss of the placement (and of the reverts) against the end of the rounds.
-            let rounds_end = if stays == 0 {
-                start
-            } else {
-                kept[stays - 1].after
-            };
-            let f = j.figures;
-            out.after_rounds = Some(rounds_end.out());
-            if let (Some(a), Some(b)) = (rounds_end.wns, f.wns) {
-                let (lw, lt) = (
-                    TNS_SCALE.to_f64(a) - TNS_SCALE.to_f64(b),
-                    TNS_SCALE.to_f64(rounds_end.tns) - TNS_SCALE.to_f64(f.tns),
-                );
-                out.placement_loss_wns_ps = Some(lw);
-                out.placement_loss_tns_ps = lt;
-            }
-            if out.placement_loss_tns_ps > 0.0 || out.placement_loss_wns_ps.is_some_and(|w| w > 0.0)
-            {
-                ctx.env.emit(Diagnostic::new(
-                    PLACEMENT_COST,
-                    format!(
-                        "the placement of the changed cells{} cost {:.1} ps of worst slack and \
-                         {:.1} ps of total slack against the end of the rounds ({:?} ps and {} \
-                         ps to {:?} ps and {} ps); the commits stay, the figures are no worse \
-                         than at the start ({:?} ps and {} ps)",
-                        if out.reverted > 0 {
-                            " and the resizes taken back"
-                        } else {
-                            ""
-                        },
-                        out.placement_loss_wns_ps.unwrap_or(0.0),
-                        out.placement_loss_tns_ps,
-                        rounds_end.out().setup_wns_ps,
-                        rounds_end.out().setup_tns_ps,
-                        f.out().setup_wns_ps,
-                        f.out().setup_tns_ps,
-                        start.out().setup_wns_ps,
-                        start.out().setup_tns_ps
-                    ),
-                ));
-            }
-        } else {
-            // No prefix of the rounds survives the placement: take all commits back.
-            let f = j.figures;
-            let (code, what, now, then) = if j.setup_worse {
-                (
-                    PLACEMENT_LOST,
-                    "setup worst slack",
-                    (f.out().setup_wns_ps, f.out().setup_tns_ps),
-                    (start.out().setup_wns_ps, start.out().setup_tns_ps),
-                )
-            } else {
-                (
-                    PLACEMENT_HOLD_ENDPOINTS,
-                    "hold worst slack (the endpoints judged are named below)",
-                    (f.out().hold_wns_ps, f.out().hold_tns_ps),
-                    (start.out().hold_wns_ps, start.out().hold_tns_ps),
-                )
-            };
-            ctx.env.emit(Diagnostic::new(
-                code,
-                format!(
-                    "after the placement of the changed cells of the first round the {what} is \
-                     {:?} ps and the total {} ps, against {:?} ps and {} ps at the start of the \
-                     command{}: no prefix of the {k} kept rounds survives the placement ({} \
-                     placements), all commits are taken back",
-                    now.0,
-                    now.1,
-                    then.0,
-                    then.1,
-                    if j.hold.endpoints > 0 && !j.setup_worse {
-                        format!(
-                            "; {} hold endpoints are below zero and below their slack at the \
-                             start, the worst at {:?} ps",
-                            j.hold.endpoints, j.hold.worst_ps
-                        )
-                    } else {
-                        String::new()
-                    },
-                    tried
-                ),
-            ));
-            roll_to(ctx, &mut hs, commits, 0)?;
-            out.undone = true;
-            out.end = start.out();
-            // The design is as it was: nothing was resized and no area was added.
-            out.upsized = 0;
-            out.downsized = 0;
-            out.area_delta_um2 = 0.0;
-        }
+        let neighbours = moves.keys().filter(|i| !changed.contains(i)).count() as u64;
+        let snap = ctx.db.snapshot();
+        let cells: Vec<Moved> = changed
+            .iter()
+            .map(|&i| {
+                moves.get(&i).cloned().unwrap_or_else(|| {
+                    let at = sc_core::geom::Point {
+                        x: *snap.design.insts.x.get(i.raw()),
+                        y: *snap.design.insts.y.get(i.raw()),
+                    };
+                    let o = *snap.design.insts.orient.get(i.raw());
+                    Moved {
+                        inst: i,
+                        name: snap
+                            .design
+                            .names
+                            .get(snap.design.insts.name.get(i.raw()).raw())
+                            .to_string(),
+                        from: at,
+                        from_orient: o,
+                        to: at,
+                        to_orient: o,
+                    }
+                })
+            })
+            .collect();
+        let dists: Vec<i64> = cells.iter().map(Moved::dist).collect();
+        emit_moves(ctx, &cells, pl.dbu_per_um());
+        ctx.env.events.metric(None, "place.hpwl.dbu", wire);
+        out.legalized = Some(stats(&dists, neighbours, wire));
     }
     let g = out.end;
     rows.finish(
@@ -2864,23 +2706,6 @@ mod tests {
         assert_eq!(max_judged(4), 5);
         assert_eq!(max_judged(1000), 21);
         assert_eq!(max_judged(0), 1);
-    }
-
-    #[test]
-    fn the_placement_is_judged_against_the_start_on_setup_and_hold() {
-        let start = fp(-5, -10, 3, -4);
-        let none = HoldHarm::default();
-        let one = HoldHarm {
-            endpoints: 1,
-            worst_ps: Some(-1.0),
-        };
-        // As good as the start, and better: kept.
-        assert!(!placement_worse(&start, &start, &none));
-        assert!(!placement_worse(&fp(-4, -9, 3, -4), &start, &none));
-        // Each figure alone.
-        assert!(placement_worse(&fp(-6, -9, 3, -4), &start, &none));
-        assert!(placement_worse(&fp(-4, -11, 3, -4), &start, &none));
-        assert!(placement_worse(&start, &start, &one));
     }
 
     #[test]

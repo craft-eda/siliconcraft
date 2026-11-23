@@ -673,3 +673,34 @@ fn nested_uniquified_hierarchy_carries_the_path() {
     assert!(on_net.contains(&leaf));
     assert_eq!(m.objs.len(), 3);
 }
+
+/// `refresh` reads a resized and moved cell again from the design: the model equals a new build
+/// of it, the size, the place, the orientation and the pin positions of the new master included,
+/// and `obj_of` finds the object of an instance.
+#[test]
+fn refresh_after_a_resize_and_a_move_equals_a_new_build() {
+    let mut db = design(&one_cell());
+    let (mut m, _) = model(&db);
+    let (a, b) = (inst(&db, "a"), inst(&db, "b"));
+    assert_eq!(m.obj_of(a), Some(obj(&m, "a")));
+    assert_eq!(m.obj_of(b), Some(obj(&m, "b")));
+    let wide = *db.snapshot().design.insts.master.get(a.raw());
+    let mut t = db.begin();
+    t.set_master(b, wide).unwrap();
+    t.place(b, Point { x: 24, y: 0 }, Orient::FN, PlaceStatus::Placed)
+        .unwrap();
+    let _ = t.commit("resize and move");
+    m.refresh(&db.snapshot(), &[b]).unwrap();
+    let (fresh, _) = model(&db);
+    assert_eq!(m.objs.w, fresh.objs.w);
+    assert_eq!(m.objs.h, fresh.objs.h);
+    assert_eq!(m.objs.at, fresh.objs.at);
+    assert_eq!(m.objs.orient, fresh.objs.orient);
+    assert_eq!(m.objs.multi_row, fresh.objs.multi_row);
+    assert_eq!(m.objs.signal_pins, fresh.objs.signal_pins);
+    assert_eq!(m.pin_c2, fresh.pin_c2);
+    // The cell is the 10 wide one now, with the pin of that master.
+    let i = obj(&m, "b");
+    assert_eq!(m.objs.size(i, Orient::N), (10, 4));
+    assert_eq!(m.pin_c2[m.obj_pins.row(i)[0] as usize], [6, 2]);
+}

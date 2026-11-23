@@ -20,8 +20,11 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::InstId;
 use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
-use sc_opt::codes::{CHANGED_MOVES, TAKE_BACK_ILLEGAL, WINDOW_RESULT_ILLEGAL};
+use sc_kernel::{Ctx, map_range};
+use sc_opt::codes::{
+    CHANGED_MOVES, PASS_PLACEMENT_ILLEGAL, PASS_START_ILLEGAL, TAKE_BACK_ILLEGAL,
+    WINDOW_RESULT_ILLEGAL,
+};
 use sc_place::{ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -268,6 +271,259 @@ pub(crate) fn place_cells(
         dbu_per_um: model.dbu_per_um,
         hpwl_dbu: wire.dbu(),
     })
+}
+
+/// The placement of the cells of each pass of `opt.repair_timing`: one model of the design for
+/// the command, kept up to date with the cells the passes resize and move (`PlaceModel::refresh`,
+/// which costs the pins of those cells), so a pass places its own cells on the design it is
+/// judged on, and what the pass sees is what is kept. The flagged cells and their neighbours
+/// go through the window scope of `place.legalize` (Abacus in a window, the changed cells with
+/// the larger weight, the cells of a live clock tree held), as the placement at the end of
+/// `opt.repair_design` does, only per pass. When the design is not legal at the start (checked
+/// once, linear in the design) the window precondition fails, the note `OPT0119` says so once,
+/// and the cells of a pass go to free sites with no other cell moving (`Scope::Only`); a window
+/// placement of a pass that fails falls back the same way for that pass (`OPT0056`).
+///
+/// Cost of a pass: the flags of the pass (one per object, set for its cells), the window
+/// placement, which scans the object arrays in parallel to find the cells of its windows and
+/// copies the positions, and the scan for the neighbours that moved, in parallel chunks: memory
+/// bound and linear in the objects, no net or pin is read. The window work is sized by the
+/// window cells, and each window task checks its own result (`PLC0604`); the refresh costs the
+/// pins of the moved cells. The model and the clock tree flags are built once per command, and
+/// the whole placement is checked once at the end (`finish`).
+pub(crate) struct PassPlacer {
+    model: PlaceModel,
+    held: Vec<bool>,
+    window: bool,
+}
+
+/// The objects one task of the scan for the neighbours of a pass takes.
+const SCAN_CHUNK: usize = 4096;
+
+/// What the placement of one pass did.
+pub(crate) struct PassPlaced {
+    /// The flagged cells, with their moves.
+    pub cells: Vec<Moved>,
+    /// The other cells that moved.
+    pub neighbours: Vec<Moved>,
+    /// Whether a transaction was committed.
+    pub did: bool,
+}
+
+impl PassPlaced {
+    /// The moves of every cell whose place the pass changed, the flagged cells first.
+    pub fn touched_moves(self) -> Vec<Moved> {
+        self.cells
+            .into_iter()
+            .chain(self.neighbours)
+            .filter(|c| c.to != c.from || c.to_orient != c.from_orient)
+            .collect()
+    }
+}
+
+impl PassPlacer {
+    /// The model of the committed design and the check of its legality, once per command.
+    pub fn new(ctx: &mut Ctx) -> Result<Self, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let tree = sc_ctree::tree_cells(&snap.design);
+        let held: Vec<bool> = model
+            .objs
+            .src
+            .iter()
+            .map(|src| matches!(src, ObjSrc::Inst(i) if tree.binary_search(i).is_ok()))
+            .collect();
+        let report = check(&model, &model.objs.at, &model.objs.orient);
+        let window = report.is_legal();
+        if !window {
+            ctx.env.emit(Diagnostic::new(
+                PASS_START_ILLEGAL,
+                format!(
+                    "the design is not legal at the start, the cells of each pass are placed with no other cell moving: {}",
+                    report.summary()
+                ),
+            ));
+        }
+        Ok(Self {
+            model,
+            held,
+            window,
+        })
+    }
+
+    /// Database units per micron of the model.
+    pub fn dbu_per_um(&self) -> u32 {
+        self.model.dbu_per_um
+    }
+
+    /// Reads the cells `insts` again from the committed design (after a resize or an undo).
+    pub fn refresh(&mut self, ctx: &Ctx, insts: &[InstId]) -> Result<(), Diagnostic> {
+        let snap = ctx.db.snapshot();
+        self.model.refresh(&snap, insts)
+    }
+
+    /// Places the cells `cells` (resized by the commit just made, which the model reads first)
+    /// in one transaction when one moved, and keeps the model at the new places.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the placement of a pass, its moves and its commit in order"
+    )]
+    pub fn place(
+        &mut self,
+        ctx: &mut Ctx,
+        cells: &[InstId],
+        label: &str,
+    ) -> Result<PassPlaced, Diagnostic> {
+        if cells.is_empty() {
+            return Ok(PassPlaced {
+                cells: Vec::new(),
+                neighbours: Vec::new(),
+                did: false,
+            });
+        }
+        self.refresh(ctx, cells)?;
+        let m = &self.model;
+        let mut flags = vec![false; m.objs.len()];
+        for &c in cells {
+            if let Some(o) = m.obj_of(c).filter(|&o| m.objs.movable[o]) {
+                flags[o] = true;
+            }
+        }
+        let (pos, orient) = if self.window {
+            let scope = Scope::Window {
+                changed: &flags,
+                held: &self.held,
+                window: Window::proposed(m.dbu_per_um.max(1)),
+            };
+            match legalize(m, &m.objs.at, scope, &ctx.env.job) {
+                Ok((pos, orient, stats)) => {
+                    for n in stats.notes() {
+                        ctx.env.emit(n);
+                    }
+                    (pos, orient)
+                }
+                Err(e) if is_job_error(&e) => return Err(e),
+                Err(e) => {
+                    ctx.env.emit(Diagnostic::new(
+                        WINDOW_RESULT_ILLEGAL,
+                        format!(
+                            "window result not legal, placed with only the changed cells: {}: {}",
+                            e.code().as_str(),
+                            e.message
+                        ),
+                    ));
+                    let (pos, orient, _) =
+                        legalize(m, &m.objs.at, Scope::Only(&flags), &ctx.env.job)?;
+                    (pos, orient)
+                }
+            }
+        } else {
+            let (pos, orient, _) = legalize(m, &m.objs.at, Scope::Only(&flags), &ctx.env.job)?;
+            (pos, orient)
+        };
+        let mk = |i: usize, inst: InstId| Moved {
+            inst,
+            name: m.objs.name[i].to_string(),
+            from: m.objs.at[i],
+            from_orient: m.objs.orient[i],
+            to: pos[i],
+            to_orient: orient[i],
+        };
+        let mut placed: Vec<Moved> = Vec::new();
+        for &c in cells {
+            if let Some(o) = m.obj_of(c).filter(|&o| flags[o]) {
+                placed.push(mk(o, c));
+            }
+        }
+        // The neighbours: the movable unflagged cells whose place changed, found in parallel
+        // chunks of the object arrays and kept in object order.
+        let n = m.objs.len();
+        let chunks = n.div_ceil(SCAN_CHUNK);
+        let found = map_range(chunks, |k| {
+            let lo = k * SCAN_CHUNK;
+            (lo..n.min(lo + SCAN_CHUNK))
+                .filter(|&i| {
+                    matches!(m.objs.src[i], ObjSrc::Inst(_))
+                        && !flags[i]
+                        && m.objs.movable[i]
+                        && (pos[i] != m.objs.at[i] || orient[i] != m.objs.orient[i])
+                })
+                .collect::<Vec<usize>>()
+        });
+        let neighbours: Vec<Moved> = found
+            .into_iter()
+            .flatten()
+            .filter_map(|i| match m.objs.src[i] {
+                ObjSrc::Inst(inst) => Some(mk(i, inst)),
+                ObjSrc::Port(_) => None,
+            })
+            .collect();
+        let moved = |c: &&Moved| c.to != c.from || c.to_orient != c.from_orient;
+        let did = placed.iter().chain(&neighbours).any(|c| moved(&c));
+        if did {
+            let mut t = ctx.db.begin();
+            for c in placed.iter().chain(&neighbours).filter(moved) {
+                if let Err(e) = t.place(c.inst, c.to, c.to_orient, PlaceStatus::Placed) {
+                    drop(t);
+                    return Err(Diagnostic::from(e));
+                }
+            }
+            let _ = t.commit(label);
+            for c in placed.iter().chain(&neighbours).filter(moved) {
+                if let Some(o) = self.model.obj_of(c.inst) {
+                    self.model.objs.at[o] = c.to;
+                    self.model.objs.orient[o] = c.to_orient;
+                }
+            }
+        }
+        Ok(PassPlaced {
+            cells: placed,
+            neighbours,
+            did,
+        })
+    }
+
+    /// The self-check after the passes, once per command (linear, the cost of one model build,
+    /// one check and one wirelength): a new model of the committed design must agree with the
+    /// kept one in the size, place and orientation of every object, and its placement must be
+    /// legal when the design was legal at the start (`OPT0117` otherwise). Returns the
+    /// half-perimeter wirelength of the new model in database units, which reads the nets as
+    /// they are after the swaps of the passes.
+    pub fn finish(&self, ctx: &Ctx) -> Result<f64, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let (fresh, _) = PlaceModel::build(&snap, &ctx.env.job)?;
+        let (k, f) = (&self.model.objs, &fresh.objs);
+        let apart = (0..k.len().min(f.len())).find(|&i| {
+            k.src[i] != f.src[i]
+                || k.w[i] != f.w[i]
+                || k.h[i] != f.h[i]
+                || k.at[i] != f.at[i]
+                || k.orient[i] != f.orient[i]
+        });
+        if let Some(i) = apart.or_else(|| (k.len() != f.len()).then_some(k.len().min(f.len()))) {
+            let name = f.name.get(i).or_else(|| k.name.get(i)).map_or("", |n| &**n);
+            return Err(Diagnostic::new(
+                PASS_PLACEMENT_ILLEGAL,
+                format!(
+                    "the placement model of the passes differs from the committed design at `{name}`"
+                ),
+            ));
+        }
+        let report = check(&fresh, &fresh.objs.at, &fresh.objs.orient);
+        if report.is_legal() || !self.window {
+            return Ok(hpwl(&fresh, &fresh.objs.at, &fresh.objs.orient).dbu());
+        }
+        Err(Diagnostic::new(
+            PASS_PLACEMENT_ILLEGAL,
+            format!(
+                "the placement after the passes is not legal: {}",
+                report.summary()
+            ),
+        ))
+    }
 }
 
 /// Places the live cells of `changed` on free sites in one transaction and emits the note of the

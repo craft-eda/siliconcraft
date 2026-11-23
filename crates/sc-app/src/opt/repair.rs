@@ -263,6 +263,17 @@ impl HierState {
         };
     }
 
+    /// Moves the index on over a commit that changes no pin, port or net (a placement): the
+    /// index of the design at `from` describes the design at `to`. Any other state is left.
+    pub(super) fn advance(&mut self, from: Epoch, to: Epoch) {
+        if self.commit.is_none()
+            && let Some((at, _)) = self.slot.as_mut()
+            && *at == from
+        {
+            *at = to;
+        }
+    }
+
     /// Records the work of the index since the last record as the metrics
     /// `<prefix>.hier.*` of `round`: builds and patches, the pins and ports the
     /// patches looked at and the rows they changed.

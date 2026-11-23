@@ -103,14 +103,14 @@ pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
 // retired and never reused: the passes of the one-endpoint loop have `OPT0110` to `OPT0115`.
 // `OPT0048` (a round undone because the hold figures got worse) is retired and never reused:
 // hold is judged per endpoint now, `OPT0058`.
-/// The placement of the changed cells lost more than the moves had gained.
-pub const PLACEMENT_LOST: Code = Code::warning("OPT0051");
+// `OPT0051` (the placement of the changed cells at the end of the setup repair made a setup
+// figure worse than at the start), `OPT0054` (its cost against the end of the rounds), `OPT0059`
+// (it harmed hold endpoints) and `OPT0060` (a prefix of the kept rounds stayed) are retired and
+// never reused: each pass of the setup repair places its own cells and is judged on them.
 /// `opt.repair_timing` could not undo a round.
 pub const TIMING_UNDO: Code = Code::error("OPT0052");
 /// Resizes of `opt.repair_timing` taken back because the cell had to move too far.
 pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
-/// The placement of the changed cells cost slack against the end of the rounds; the commits stay.
-pub const PLACEMENT_COST: Code = Code::note("OPT0054");
 // `OPT0055` (the placement made the hold figures worse than at the start) is retired and
 // never reused: hold is judged per endpoint now, `OPT0059`.
 /// The window placement of the changed cells was not legal; they were placed with only the
@@ -118,12 +118,15 @@ pub const PLACEMENT_COST: Code = Code::note("OPT0054");
 pub const WINDOW_RESULT_ILLEGAL: Code = Code::note("OPT0056");
 /// The placement after the resizes were taken back is not legal.
 pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
+/// The placement after the passes of `opt.repair_timing` that placed their cells is not legal.
+pub const PASS_PLACEMENT_ILLEGAL: Code = Code::error("OPT0117");
+/// A pass of `opt.repair_timing` was undone: its placement moved a resized cell too far.
+pub const PASS_MOVE_TOO_FAR: Code = Code::note("OPT0118");
+/// The design is not legal at the start of `opt.repair_timing`: the passes place their cells
+/// with no other cell moving.
+pub const PASS_START_ILLEGAL: Code = Code::note("OPT0119");
 /// A round of `opt.repair_timing` was undone: hold endpoints got worse than at the start.
 pub const ROUND_HOLD_ENDPOINTS: Code = Code::note("OPT0058");
-/// The placement of the changed cells harmed hold endpoints; all commits are undone.
-pub const PLACEMENT_HOLD_ENDPOINTS: Code = Code::warning("OPT0059");
-/// The placement of the changed cells did harm with all kept rounds; a prefix of them stays.
-pub const PLACEMENT_PREFIX: Code = Code::note("OPT0060");
 /// A round of the hold repair was undone: setup endpoints got worse than at the start.
 pub const HOLD_ROUND_SETUP: Code = Code::note("OPT0061");
 /// A round of the hold repair was undone: the hold figures did not improve strictly.
@@ -592,24 +595,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The worst-slack phase of `opt.repair_timing` gave up an endpoint: `opt.repair_timing.endpoint_patience` passes in a row did not improve it, or no stage of its worst path has a move left. The best state of the endpoint is put back. The message gives the reason, the passes and the slack. Severity: note.",
     },
     CodeInfo {
-        code: PLACEMENT_LOST,
-        summary: "placement of the changed cells lost the timing gain",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites (and took back the resizes of cells that moved too far, `OPT0053`), a setup figure (the worst slack or the total negative slack) was worse than at the start of the command, and no prefix of the kept rounds placed without that (`OPT0060`), so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
-    },
-    CodeInfo {
         code: ROUND_HOLD_ENDPOINTS,
         summary: "timing repair round undone: hold endpoints got worse",
         explanation: "A round of `opt.repair_timing` improved setup but was taken back, with no other round, because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation, or a violation made worse; a violation that is not worse and a positive slack that stays at or above zero never count, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The phase ends. Severity: note.",
-    },
-    CodeInfo {
-        code: PLACEMENT_HOLD_ENDPOINTS,
-        summary: "no prefix of the kept rounds survives the placement: hold endpoints harmed",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, at least one hold endpoint had a slack below zero and below its slack at the start of the command, and no prefix of the kept rounds placed without that (the search over the prefixes, `OPT0060`, ended with none), so the command took back all its commits. The message gives the figures after the placement of the first round, the count of the harmed endpoints and the worst slack among them, and the placements made; the output has the count and the slack. Severity: warning.",
-    },
-    CodeInfo {
-        code: PLACEMENT_PREFIX,
-        summary: "placement of the changed cells did harm: a prefix of the kept rounds stays",
-        explanation: "After `opt.repair_timing` placed the cells of all its kept rounds, a setup figure was worse than at the start of the command or a hold endpoint was below zero and below its slack at the start. The command took back the newest rounds by bisection over the prefixes of the kept rounds and placed again, at most about log2 of the kept rounds extra times, and kept the largest prefix whose placement does none of that. The message gives the number of rounds kept of the total, the placements made and the figures or the count and worst slack of the hold endpoints of the first prefix that failed; the rows of the dropped rounds say `dropped_by_placement` and the output has `placement_kept_rounds` and `placements_tried`. Severity: note.",
     },
     CodeInfo {
         code: HOLD_ROUND_SETUP,
@@ -712,11 +700,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The parameter `max_rounds` of `opt.repair_timing` is 0. Give a value of 1 or more, or leave it out for `opt.repair_timing.hold_rounds`. Severity: error.",
     },
     CodeInfo {
-        code: PLACEMENT_COST,
-        summary: "placement of the changed cells cost slack, commits kept",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the setup worst slack or total negative slack was worse than at the end of the rounds, but no setup or hold figure was worse than at the start of the command, so the commits stay. The message gives the loss in worst slack and total slack and the figures at the end of the rounds and after the placement. Severity: note.",
-    },
-    CodeInfo {
         code: RESIZES_REVERTED,
         summary: "resizes taken back because the cell had to move too far",
         explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the cells that moved farther than `opt.repair_timing.max_move_um` got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. Severity: note.",
@@ -730,6 +713,21 @@ pub const CODES: &[CodeInfo] = &[
         code: TAKE_BACK_ILLEGAL,
         summary: "placement after the resizes were taken back is not legal",
         explanation: "After `opt.repair_timing` took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_MOVE_TOO_FAR,
+        summary: "a pass undone: its placement moved a resized cell too far",
+        explanation: "With `legalize_changed` and `opt.repair_timing.max_move_um` above 0, a pass of the setup mode of `opt.repair_timing` placed the cells it resized, and at least one of them moved farther than that bound (rectilinear). The pass is undone, its resizes and its placement, and the next pass goes on from the state before it. The message gives the round, the count of such cells and the bound; the output counts them in `reverted`. Severity: note.",
+    },
+    CodeInfo {
+        code: PASS_START_ILLEGAL,
+        summary: "design not legal at the start, passes place with no other cell moving",
+        explanation: "With `legalize_changed`, the setup mode of `opt.repair_timing` checks the placement once at its start. The window placement of a pass needs every cell it does not flag to be legal, so when the design is not legal the cells of each pass go to the nearest free sites with no other cell moving. The message gives the summary of the check. It is raised once per command. Severity: note.",
+    },
+    CodeInfo {
+        code: PASS_PLACEMENT_ILLEGAL,
+        summary: "placement after the passes that placed their cells is not legal",
+        explanation: "With `legalize_changed`, each pass of the setup mode of `opt.repair_timing` places the cells it resized with the window scope on a design that was legal at the start. After the last pass the command builds the placement model of the committed design once and checks it: this error says it differs from the model the passes kept (the message names the first object that differs) or that the placement is not legal (the message gives the summary of the check); only a fault of the placement of the passes can cause either. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
         code: DONT_TOUCH_BLOCKED,
@@ -793,6 +791,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 102);
+        assert_eq!(CODES.len(), 101);
     }
 }

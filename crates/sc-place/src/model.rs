@@ -828,6 +828,92 @@ impl PlaceModel {
         cut_rows(&self.rows.rows, self.rows.height, &blockers)
     }
 
+    /// The object of instance `inst`, `None` when the model has none (a module instance, a dead
+    /// one, or one outside the top). Instances come first in the object table, in ID order, so
+    /// this is a binary search.
+    #[must_use]
+    pub fn obj_of(&self, inst: InstId) -> Option<usize> {
+        let n = self
+            .objs
+            .src
+            .partition_point(|s| matches!(s, ObjSrc::Inst(_)));
+        self.objs.src[..n]
+            .binary_search_by(|s| match *s {
+                ObjSrc::Inst(i) => i.cmp(&inst),
+                ObjSrc::Port(_) => std::cmp::Ordering::Greater,
+            })
+            .ok()
+    }
+
+    /// Reads the objects of `insts` again from `snap`: the master size, the pin positions, the
+    /// place and the orientation, for a caller that keeps one model of the design (made by
+    /// [`PlaceModel::build`], not on an overlay) while it resizes and moves cells. The netlist
+    /// must be the one of the build: the same instances, pins and nets (a resize to a master
+    /// with the same pin names, a move); an instance the model does not have is skipped. Costs
+    /// the pins of those objects, never the design.
+    ///
+    /// # Errors
+    /// `PLC0012` when a pin of the new master has no shape that fits 32 bits, or the master has
+    /// no pin of that name.
+    pub fn refresh(&mut self, snap: &Snapshot, insts: &[InstId]) -> Result<(), Diagnostic> {
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_ref() else {
+            return Ok(());
+        };
+        for &inst in insts {
+            let Some(obj) = self.obj_of(inst) else {
+                continue;
+            };
+            if !design.insts.is_alive(inst) {
+                continue;
+            }
+            let MasterRef::LibCell(cell) = *design.insts.master.get(inst.raw()) else {
+                continue;
+            };
+            let master = libs.master(cell);
+            let orient = *design.insts.orient.get(inst.raw());
+            let (w, h) = (master.size.x, master.size.y);
+            let height = if sideways(orient) { w } else { h };
+            self.objs.w[obj] = w;
+            self.objs.h[obj] = h;
+            self.objs.multi_row[obj] = self.objs.movable[obj] && height > self.rows.height;
+            self.objs.signal_pins[obj] = to_u32(
+                master
+                    .pins
+                    .iter()
+                    .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
+                    .count(),
+            );
+            self.objs.at[obj] = Point {
+                x: *design.insts.x.get(inst.raw()),
+                y: *design.insts.y.get(inst.raw()),
+            };
+            self.objs.orient[obj] = orient;
+            for &slot in self.obj_pins.row(obj) {
+                let PinOrigin::Inst(pin) = self.pin_origin[slot as usize] else {
+                    continue;
+                };
+                let port = design.names.get(design.pins.port.get(pin.raw()).raw());
+                let c2 = master
+                    .pins
+                    .iter()
+                    .find(|mp| mp.name.as_str() == &**port)
+                    .and_then(|mp| centre2(mp.shapes.iter().map(|s| s.rect)));
+                let Some(c2) = c2 else {
+                    return Err(Diagnostic::new(
+                        PIN_POSITION,
+                        format!(
+                            "pin `{port}` of instance `{}`: the master has no such pin with a shape that fits 32 bits",
+                            self.objs.name[obj]
+                        ),
+                    ));
+                };
+                self.pin_c2[slot as usize] = c2;
+            }
+        }
+        Ok(())
+    }
+
     /// The number of nets (rows of [`PlaceModel::nets`]), dead ones included.
     #[must_use]
     pub fn net_count(&self) -> usize {

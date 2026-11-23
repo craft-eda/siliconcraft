@@ -90,9 +90,9 @@ sc_api::knobs! {
         /// not in a step with `legalize_changed`.
         split_load: bool = true, any, measured("leave-one-out on ibex.minimal and cvfpu.fp32_fma at their reference periods, see the design page"), experimental, semantic;
         /// Whether a pass may trade the nets of two input pins of the same function of a driver
-        /// so that the signal of the path takes the faster pin; not in a step with
-        /// `legalize_changed`.
-        swap_pins: bool = true, any, measured("on against off on ibex.minimal and cvfpu.fp32_fma at their reference periods, the full arm: a shorter period on both, see the design page"), experimental, semantic;
+        /// so that the signal of the path takes the faster pin (also in a step with
+        /// `legalize_changed`: a swap moves no cell).
+        swap_pins: bool = true, any, measured("on against off on ibex.minimal and cvfpu.fp32_fma at their reference periods, the full arm: a shorter period on both; in the step after detailed placement on ibex.minimal 8000 ps, see the design page"), experimental, semantic;
         /// Whether the driver of a stage may be a sequential cell (the output of a flop on the
         /// path); its clock pin is not part of the stage. Off: on against off it gave a longer period
         /// on ibex.minimal and the same on cvfpu.fp32_fma (see the design page).
@@ -118,8 +118,9 @@ sc_api::knobs! {
         /// of the owner, not a published value. A negative value is `OPT0070`.
         ripple_ps: f64 = 0.5, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
         /// With `legalize_changed`, a resized cell that the placement moves farther than this
-        /// many um (rectilinear) gets its original cell back at its original place. 0 is off:
-        /// no resize is taken back.
+        /// many um (rectilinear) does not stay: in the setup mode its pass is undone, in the hold
+        /// mode it gets its original cell back at its original place. 0 is off: no resize is
+        /// taken back.
         max_move_um: f64 = 0.0, range(0.0, 1.0e9), measured("ibex.minimal sky130: taking a resize back loses more timing than the move, see the design page"), experimental, semantic;
     }
 }
