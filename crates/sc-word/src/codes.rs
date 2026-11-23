@@ -74,6 +74,8 @@ pub const WRD0128: Code = Code::error("WRD0128");
 pub const WRD0129: Code = Code::error("WRD0129");
 /// A flat wire has more than one driver pin.
 pub const WRD0130: Code = Code::error("WRD0130");
+/// A `word.onehot_mux` has an attribute other than the array-read mark.
+pub const WRD0131: Code = Code::error("WRD0131");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -180,8 +182,7 @@ pub const CODES: &[CodeInfo] = &[
                       operand, a replicate count of zero, reset flags that name an \
                       asynchronous reset without a reset or set a bit above bit 3, or an \
                       asynchronous reset value that is not the result of a `word.const` op, or the \
-                      vector mark on a port that is not one bit wide, or an attribute of a \
-                      `word.onehot_mux` other than 0 and the array-read mark 1. Severity: error.",
+                      vector mark on a port that is not one bit wide. Severity: error.",
     },
     CodeInfo {
         code: WRD0110,
@@ -261,6 +262,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WRD0130,
         summary: "a flat wire has several drivers",
         explanation: "The wires of a module that nothing instantiates, merged through the `inout` ports of the modules below it, have a wire with more than one driver: output pins of cells, or of instances, in different modules that a parent joins. An entry of one module has at most one driver (`WRD0124`), but two entries that a parent joins make one flat wire with two. The message names the drivers by their path from the top. Remove all but one of the drivers. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0131,
+        summary: "attribute of a onehot_mux is not the array-read mark",
+        explanation: "A `word.onehot_mux` carries one attribute, the array-read mark: its first attribute word is 0 (no mark) or 1 (the op is the decoded read of an array) and its second is 0. Any other value is not a mark the format knows. The message names the two words. Severity: error.",
     },
     CodeInfo {
         code: WRD0122,
@@ -389,6 +395,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 44);
+        assert_eq!(seen.len(), 45);
     }
 }

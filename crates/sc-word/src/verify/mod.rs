@@ -12,7 +12,7 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121,
+    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{PORT_VECTOR, Role, WordIr, check_reg_flags};
@@ -820,7 +820,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
             ctx.fault(
                 sink,
                 o,
-                WRD0109,
+                WRD0131,
                 format!(
                     "word.onehot_mux: the attribute words are {} and {}, not 0 or 1 and 0",
                     attr[0], attr[1]
