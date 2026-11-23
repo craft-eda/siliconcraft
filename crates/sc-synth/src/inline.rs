@@ -129,11 +129,10 @@ pub fn plan_flat<'a>(
 /// it is.
 #[must_use]
 pub fn shared_parents(ir: &BitIr, top: BModuleId, stop: &[BModuleId]) -> Vec<BModuleId> {
+    let stops: BTreeSet<u32> = stop.iter().map(|s| s.raw()).collect();
     let mut parents: BTreeSet<u32> = below(ir, top)
         .into_iter()
-        .filter(|&m| {
-            stop.iter().any(|s| s.raw() == m) && !ir.insts_of(BModuleId::new(m)).is_empty()
-        })
+        .filter(|&m| stops.contains(&m) && !ir.insts_of(BModuleId::new(m)).is_empty())
         .collect();
     parents.insert(top.raw());
     parents.into_iter().map(BModuleId::new).collect()

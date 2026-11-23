@@ -473,7 +473,7 @@ command = "synth.lower"
                 .collect();
             let report = sc_bit::merge::merge_equal(&mut lowered.bit, &KernelPar, &regions, &class);
             retired.clone_from(&report.retired_regions);
-            let counts = occurrences_below(&lowered.bit, &roots);
+            let counts = occurrences_below(&lowered.bit);
             let blocks = blocks_in(&lowered.bit, design);
             let kept = shared_boundaries(&lowered.bit, &blocks, &counts, min_gates);
             check_merged_are_boundaries(&lowered.bit, &kept, &report.members)

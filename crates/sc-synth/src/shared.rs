@@ -19,40 +19,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_bit::merge::MergeReport;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
-use sc_db::occurrence::occurrence_counts;
 
 use crate::codes::{SYN0134, SYN0135, SYN0136};
 
 /// The most definitions or bits a note names; the rest is counted.
 const NAMED: usize = 8;
 
-/// The roots of the instance trees: the `tops`, and every module that nothing instantiates.
-/// Ascending.
+/// The modules that keep a class of their own in the merge: the `tops` and the roots of the
+/// instance trees (`BitIr::roots`, every module that nothing instantiates). Ascending.
 #[must_use]
 pub fn roots_of(ir: &BitIr, tops: &[BModuleId]) -> Vec<BModuleId> {
-    let mut used = BTreeSet::new();
-    for m in ir.modules() {
-        for i in ir.insts_of(m) {
-            used.insert(ir.inst_callee(i));
-        }
-    }
     let mut roots: BTreeSet<BModuleId> = tops.iter().copied().collect();
-    roots.extend(ir.modules().into_iter().filter(|m| !used.contains(m)));
+    roots.extend(ir.roots());
     roots.into_iter().collect()
 }
 
-/// The occurrences of every live module of `ir` below `roots` (see [`roots_of`]), summed over
-/// the trees.
+/// The occurrences of every live module of `ir` below the roots of its instance trees
+/// (`BitIr::occurrence_counts`, one count on the definition graph): the counts that
+/// `sc_bit::merge::MergeReport::occurrences` sums, so the boundaries and the report agree.
 #[must_use]
-pub fn occurrences_below(ir: &BitIr, roots: &[BModuleId]) -> BTreeMap<BModuleId, u64> {
-    let mut all: BTreeMap<BModuleId, u64> = BTreeMap::new();
-    for &r in roots {
-        for (m, n) in occurrence_counts(&ir.hier(r)) {
-            let e = all.entry(m).or_default();
-            *e = e.saturating_add(n);
-        }
-    }
-    all
+pub fn occurrences_below(ir: &BitIr) -> BTreeMap<BModuleId, u64> {
+    ir.occurrence_counts()
 }
 
 /// The class of each module for `sc_bit::merge::merge_equal`, indexed by module ID:

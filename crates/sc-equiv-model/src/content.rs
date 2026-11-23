@@ -96,13 +96,16 @@ pub struct ContentGroups {
     pub groups: Vec<Group>,
 }
 
+/// `EQV0305` for `what` (in module `module`, or in no module for `usize::MAX`) naming the module
+/// id `id` of a model with `of` modules.
 fn bad_id(m: &Model, module: usize, what: &str, id: u32, of: usize) -> Refusal {
+    let place = m
+        .modules
+        .get(module)
+        .map_or_else(String::new, |x| format!("module {}: ", x.name));
     Diagnostic::new(
         EQV0305,
-        format!(
-            "module {}: {what} names id {id}, but the model has {of} modules",
-            m.modules.get(module).map_or("?", |x| x.name.as_str())
-        ),
+        format!("{place}{what} names id {id}, but the model has {of} modules"),
     )
 }
 

@@ -941,7 +941,9 @@ impl<'a> FlatPlan<'a> {
         stop: &[BModuleId],
     ) -> Result<FlatPlan<'a>, FlatError> {
         let comb = libs.map(|l| comb_inputs(src, l)).unwrap_or_default();
-        let is_stop = |m: BModuleId| m != top && stop.contains(&m);
+        let mut stops: Vec<BModuleId> = stop.to_vec();
+        stops.sort_unstable();
+        let is_stop = |m: BModuleId| m != top && stops.binary_search(&m).is_ok();
         // The modules below the top, with the top, by id: the walk does not go below a stop
         // module, which is listed for its ports only.
         let mut seen: BTreeSet<u32> = BTreeSet::new();

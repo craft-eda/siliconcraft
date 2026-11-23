@@ -31,10 +31,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_core::id::DpRegionId;
-use sc_db::occurrence::{by_depth, occurrence_counts};
+use sc_db::occurrence::by_depth;
 use sc_db::tables::DpRegionTable;
 
-use crate::digest::{ModuleDigests, RealTops, Stream, definition_name, groups, scope_index};
+use crate::digest::{ModuleDigests, Stream, definition_name, groups, scope_index};
 use crate::flat::{Par, Serial};
 use crate::ids::BModuleId;
 use crate::ir::BitIr;
@@ -334,7 +334,7 @@ fn report(
     retired_regions: Vec<DpRegionId>,
     members: Vec<(BModuleId, BModuleId)>,
 ) -> MergeReport {
-    let counts = occurrence_counts(&RealTops(ir));
+    let counts = ir.occurrence_counts();
     let mut by: BTreeMap<String, (u32, u64)> = BTreeMap::new();
     let (mut contents, mut occurrences) = (0u32, 0u64);
     for m in ir.modules() {

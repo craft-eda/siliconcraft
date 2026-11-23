@@ -1276,7 +1276,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0910,
         summary: "registers whose reset enters through a kept boundary",
-        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary (`design.block`) in some instance. No reset fact crosses the ports of a kept module, so these registers are not claimed. The message names the module and the count. Severity: note.",
+        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary in some instance: a block (`design.block`) or, with `hier.mode = shared`, a shared content that `synth.lower` kept as a boundary. No reset fact crosses the ports of a boundary, so these registers are not claimed. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
         code: SYN0911,
@@ -1481,7 +1481,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
-        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check; keeping modules is not supported at present), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check. Severity: error.",
+        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check. Severity: error.",
     },
     CodeInfo {
         code: SYN1118,

@@ -296,6 +296,10 @@ fn ids_that_name_nothing_are_refused() {
     w.wires.insert(4, Vec::new());
     let err = group_by_content(&w, &w, 1).unwrap_err();
     assert_eq!(err.code().as_str(), "EQV0305", "{err:?}");
+    assert_eq!(
+        err.message,
+        "a wire entry names id 4, but the model has 1 modules"
+    );
     // A side condition of a module that is not there.
     let mut s = model(vec![leaf("l", "a", 1)], 0);
     s.side_conditions.push(SideCondition {
@@ -305,6 +309,10 @@ fn ids_that_name_nothing_are_refused() {
     });
     let err = group_by_content(&s, &s, 1).unwrap_err();
     assert_eq!(err.code().as_str(), "EQV0305", "{err:?}");
+    assert_eq!(
+        err.message,
+        "a side condition names id 3, but the model has 1 modules"
+    );
 }
 
 /// Side conditions are part of the content: equal rows with another condition are another

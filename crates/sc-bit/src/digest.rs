@@ -641,6 +641,23 @@ pub(crate) fn all_modules(ir: &BitIr) -> impl HierSource<Module = BModuleId> + '
 /// The modules that no live instance instantiates, as tops of the occurrence counts.
 pub(crate) struct RealTops<'a>(pub(crate) &'a BitIr);
 
+impl BitIr {
+    /// The roots of the instance trees: the live modules that no live instance names, in ID
+    /// order. The one rule of the roots: the occurrence counts of [`crate::merge::MergeReport`]
+    /// and of the shared boundaries of `sc-synth` both read it.
+    #[must_use]
+    pub fn roots(&self) -> Vec<BModuleId> {
+        RealTops(self).tops()
+    }
+
+    /// The occurrences of every live module below the roots ([`BitIr::roots`]), from the
+    /// definition graph (`sc_db::occurrence::occurrence_counts`, no walk of the occurrences).
+    #[must_use]
+    pub fn occurrence_counts(&self) -> BTreeMap<BModuleId, u64> {
+        sc_db::occurrence::occurrence_counts(&RealTops(self))
+    }
+}
+
 impl HierSource for RealTops<'_> {
     type Module = BModuleId;
 
@@ -802,8 +819,8 @@ impl BitIr {
     }
 }
 
-/// The definition name of a module name: the name without a `__<digits>` parameter-set suffix
-/// (the rule of `sc_synth::tops::is_module_of`).
+/// The definition name of a module name: the name without a `__<digits>` parameter-set suffix.
+/// The one rule of the suffix: `sc_synth::tops::is_module_of` calls it.
 #[must_use]
 pub fn definition_name(name: &str) -> &str {
     match name.rsplit_once("__") {

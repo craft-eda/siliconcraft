@@ -174,14 +174,11 @@ impl Extension for Tops {
 }
 
 /// True when the module `name` of the Word IR or the Bit IR is elaborated from the definition
-/// `def`: it is named `def`, or `def__<k>` for a later parameter set (`<k>` is a number).
+/// `def`: it is named `def`, or `def__<k>` for a later parameter set (`<k>` is a number). The
+/// rule of the suffix is the one of `sc_bit::digest::definition_name`.
 #[must_use]
 pub fn is_module_of(name: &str, def: &str) -> bool {
-    name == def
-        || name
-            .strip_prefix(def)
-            .and_then(|r| r.strip_prefix("__"))
-            .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+    name == def || sc_bit::digest::definition_name(name) == def
 }
 
 /// The modules of `bit` that are blocks: every module elaborated from a definition of
@@ -214,11 +211,12 @@ pub fn applied_in(
     let Some(tops) = tops else {
         return Vec::new();
     };
-    let wanted = tops.applied();
+    let mut wanted = tops.applied();
+    wanted.sort_unstable();
     let names: std::collections::BTreeSet<&str> = word
         .modules()
         .into_iter()
-        .filter(|m| wanted.contains(&m.raw()))
+        .filter(|m| wanted.binary_search(&m.raw()).is_ok())
         .map(|m| word.module_name(m))
         .collect();
     bit.modules()
@@ -241,4 +239,27 @@ pub fn word_ids_of(
         .filter(|&m| names.contains(word.module_name(m)))
         .map(sc_word::WModuleId::raw)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_module_of;
+
+    #[test]
+    fn a_module_is_of_its_definition_and_of_no_other() {
+        for (name, def, want) in [
+            ("leaf", "leaf", true),
+            ("leaf__3", "leaf", true),
+            ("leaf__12", "leaf", true),
+            ("leaf__", "leaf", false),
+            ("leaf__x", "leaf", false),
+            ("leaf_3", "leaf", false),
+            ("leafy__3", "leaf", false),
+            ("a__1__2", "a__1", true),
+            ("a__1__2", "a", false),
+            ("__3", "", false),
+        ] {
+            assert_eq!(is_module_of(name, def), want, "{name} of {def}");
+        }
+    }
 }

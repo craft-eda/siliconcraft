@@ -445,7 +445,7 @@ pub struct GoldBase {
 /// modules (not of cells), made once per golden side and only when the record names a register.
 fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
     let mut out: BTreeMap<BModuleId, Vec<String>> = BTreeMap::new();
-    for root in crate::shared::roots_of(ir, &[]) {
+    for root in ir.roots() {
         let occ = sc_db::occurrence::occurrences(&ir.hier(root));
         for (o, &m) in (0u32..).zip(occ.modules()) {
             out.entry(m).or_default().push(occ.joined(o, "/"));

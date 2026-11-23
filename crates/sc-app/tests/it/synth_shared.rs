@@ -1071,20 +1071,28 @@ fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
 #[test]
 fn the_shared_flow_is_the_same_at_one_and_eight_threads() {
     let reg = registry();
-    let run = |threads: usize, d: fn() -> (WordIr, WModuleId), set: &[(&str, KnobValue)]| {
+    // The design, the block it declares (if any) and the knobs.
+    type Case<'a> = (
+        fn() -> (WordIr, WModuleId),
+        Option<&'a str>,
+        &'a [(&'a str, KnobValue)],
+    );
+    let run = |threads: usize, (d, block, set): Case<'_>| {
         sc_kernel::run_at(threads, || {
             let mut c = ctx_of(&reg, set, d());
-            call(&reg, &mut c, "design.block", json!({"module": "blk"})).ok();
+            if let Some(b) = block {
+                call(&reg, &mut c, "design.block", json!({ "module": b })).unwrap();
+            }
             steps(&reg, &mut c, &["synth.lower", "synth.inline", "synth.map"]);
             verilog(&reg, &mut c)
         })
         .unwrap()
     };
-    assert_eq!(run(1, deep_like, &shared(0)), run(8, deep_like, &shared(0)));
-    assert_eq!(
-        run(1, two_parents, &shared(8)),
-        run(8, two_parents, &shared(8))
-    );
+    let (zero, eight) = (shared(0), shared(8));
+    let deep: Case<'_> = (deep_like, None, &zero);
+    assert_eq!(run(1, deep), run(8, deep));
+    let two: Case<'_> = (two_parents, Some("blk"), &eight);
+    assert_eq!(run(1, two), run(8, two));
 }
 
 fn deep_like() -> (WordIr, WModuleId) {

@@ -149,53 +149,25 @@ fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
         }
     }
     // The modules the occurrences are counted from: the top, else every module no one uses.
-    let roots: Vec<usize> = match d.top {
-        Some(t) => vec![t.index()],
+    let roots: Vec<u32> = match d.top {
+        Some(t) => vec![t.raw()],
         None => (0..n)
             .filter(|&m| *d.modules.alive.get(idx(m)) && !has_parent[m])
+            .map(idx)
             .collect(),
     };
-    let mut reached = vec![false; n];
-    let mut work = roots.clone();
-    for &r in &roots {
-        reached[r] = true;
-    }
-    let mut indegree = vec![0_u32; n];
-    while let Some(m) = work.pop() {
-        for &c in &children[m] {
-            let c = c as usize;
-            indegree[c] += 1;
-            if !reached[c] {
-                reached[c] = true;
-                work.push(c);
-            }
-        }
-    }
-    let mut occ = vec![0_u8; n];
-    let mut ready: Vec<usize> = Vec::new();
-    for &r in &roots {
-        occ[r] = 1;
-        if indegree[r] == 0 {
-            ready.push(r);
-        }
-    }
-    // A module in a cycle never gets ready; `DB0023` names cycles, and the count stays low.
-    while let Some(m) = ready.pop() {
-        for &c in &children[m] {
-            let c = c as usize;
-            occ[c] = occ[c].saturating_add(occ[m]).min(2);
-            indegree[c] -= 1;
-            if indegree[c] == 0 {
-                ready.push(c);
-            }
-        }
-    }
+    // The counts of the one walk (`occurrence::occurrence_counts`, on the definition graph),
+    // stopped at 2.
+    let counts = crate::occurrence::occurrence_counts(&Children {
+        children: &children,
+        roots,
+    });
     let name = |m: usize| d.name(*d.modules.name.get(idx(m))).to_owned();
     let mut per_def: HashMap<String, u8> = HashMap::new();
-    for m in (0..n).filter(|&m| occ[m] > 0 && reached[m]) {
-        let def = rec.definition(&name(m)).to_owned();
+    for (&m, &c) in counts.iter().filter(|&(_, &c)| c > 0) {
+        let def = rec.definition(&name(m as usize)).to_owned();
         let e = per_def.entry(def).or_insert(0);
-        *e = e.saturating_add(occ[m]).min(2);
+        *e = e.saturating_add(u8::try_from(c.min(2)).unwrap_or(2)).min(2);
     }
     let multiple: HashSet<&str> = blocks(rec)
         .filter(|b| per_def.get(*b).is_some_and(|&c| c > 1))
@@ -221,6 +193,27 @@ fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = seen.into_iter().map(|(m, def)| (name(m), def)).collect();
     out.sort();
     out
+}
+
+/// The module instances of a design as `children` lists, from `roots`, for the occurrence counts
+/// of [`guarded_set`].
+struct Children<'a> {
+    children: &'a [Vec<u32>],
+    roots: Vec<u32>,
+}
+
+impl crate::occurrence::HierSource for Children<'_> {
+    type Module = u32;
+
+    fn tops(&self) -> Vec<u32> {
+        self.roots.clone()
+    }
+
+    fn instances(&self, m: u32) -> Vec<(&str, Option<u32>)> {
+        self.children
+            .get(m as usize)
+            .map_or_else(Vec::new, |c| c.iter().map(|&k| ("", Some(k))).collect())
+    }
 }
 
 /// `rec` with the guarded set of the design `d` computed again, or `None` when it is the same.
