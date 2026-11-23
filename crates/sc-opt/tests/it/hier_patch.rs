@@ -9,7 +9,7 @@
 
 use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
 use sc_db::{Db, MasterRef, PortDir};
-use sc_opt::{Hier, HierDelta, HierIndex};
+use sc_opt::{Hier, HierDelta, NetSegments};
 
 use crate::common::{World, cell, inst, sub};
 
@@ -235,7 +235,7 @@ fn a_patched_index_equals_a_fresh_one_after_random_commits() {
     for seed in [1_u64, 7, 0xdead_beef] {
         let mut ds = design(60, 40, 4);
         let libs = ds.w.libs.clone();
-        let mut idx = HierIndex::build(&ds.w.db.snapshot().design).unwrap();
+        let mut idx = NetSegments::build(&ds.w.db.snapshot().design).unwrap();
         let mut rng = Rng(seed);
         let sh = ds.shape();
         let mut patched = 0;
@@ -245,7 +245,7 @@ fn a_patched_index_equals_a_fresh_one_after_random_commits() {
             assert!(idx.apply(&delta));
             patched += 1;
             let d = ds.w.db.snapshot().design;
-            let fresh = HierIndex::build(&d).unwrap();
+            let fresh = NetSegments::build(&d).unwrap();
             assert!(
                 idx.same_as(&fresh, d.nets.len()),
                 "seed {seed} round {round}"
@@ -260,7 +260,7 @@ fn a_patched_index_equals_a_fresh_one_after_random_commits() {
 fn the_rows_of_a_patched_hier_are_what_segments_reads() {
     let mut ds = design(30, 20, 3);
     let libs = ds.w.libs.clone();
-    let mut idx = HierIndex::build(&ds.w.db.snapshot().design).unwrap();
+    let mut idx = NetSegments::build(&ds.w.db.snapshot().design).unwrap();
     let mut rng = Rng(99);
     let sh = ds.shape();
     for round in 0..40 {
@@ -283,7 +283,7 @@ fn the_rows_of_a_patched_hier_are_what_segments_reads() {
 fn a_commit_that_changes_module_instances_asks_for_a_new_build() {
     let mut ds = design(10, 8, 2);
     let snap = ds.w.db.snapshot();
-    let mut idx = HierIndex::build(&snap.design).unwrap();
+    let mut idx = NetSegments::build(&snap.design).unwrap();
     let before = idx.work();
     let mut t = ds.w.db.begin();
     let top_net = nets_of_module(t.design(), ds.top)[0];
@@ -313,7 +313,7 @@ fn the_work_of_a_patch_follows_the_edits_not_the_design() {
         let mut ds = design(leaves, nets, 2);
         let libs = ds.w.libs.clone();
         let snap = ds.w.db.snapshot();
-        let mut idx = HierIndex::build(&snap.design).unwrap();
+        let mut idx = NetSegments::build(&snap.design).unwrap();
         // Three pins move and two cells are added: five pins change nets (three moves are two
         // rows each, the cells one row each, and a fresh net).
         let mut t = ds.w.db.begin();
@@ -345,7 +345,7 @@ fn the_work_of_a_patch_follows_the_edits_not_the_design() {
         let _ = t.commit("edit");
         assert!(idx.apply(&delta));
         let d = ds.w.db.snapshot().design;
-        assert!(idx.same_as(&HierIndex::build(&d).unwrap(), d.nets.len()));
+        assert!(idx.same_as(&NetSegments::build(&d).unwrap(), d.nets.len()));
         seen.push(idx.work());
     }
     // The same edits cost the same work in a design a hundred times as large.

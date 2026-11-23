@@ -1,0 +1,198 @@
+//! The one occurrence walk of `sc-db` against the readers that kept their own walk or their own
+//! order: the checker's flat wires (`sc-equiv-model`) for the Word IR, and the module prefixes
+//! (plain and checked) for the design. The fixtures are small deep trees (the corpus designs are
+//! too heavy for a test): three levels, sharing at two levels, a dead instance row.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::collections::BTreeMap;
+
+use sc_db::hier::{PrefixError, SharedModule, module_prefixes, module_prefixes_checked};
+use sc_db::occurrence::{occurrence_counts, occurrences, occurrences_once};
+use sc_db::{Db, Design, MasterRef};
+use sc_equiv::model::wires::{Leaf, flat_wires};
+use sc_equiv::word::{read_text, to_model};
+
+fn text_of(l: &Leaf) -> String {
+    let at = if l.path.is_root() {
+        String::new()
+    } else {
+        format!("{}.", l.path.display())
+    };
+    format!("{at}{}[{}]", l.pin, l.bit)
+}
+
+/// Three levels with two instances of a module at each of the two upper levels: four pads
+/// below the top, so a walk that drops an instance drops a wire.
+const DEEP: &str = "sc.word 1
+library \"PAD\" {
+  %0 = input \"oe\" : i1
+  %1 = output \"q\" %0 : i1
+  inout \"pad\" : i4
+}
+module \"ring\" {
+  %0 = input \"oe\" : i1
+  %1 = inst \"PAD\" \"u_pad\" (%0) : i1
+  output \"q\" %1
+  inout \"io\" : i4
+  attach \"io\" port \"io\" 0..4, pin \"u_pad\" \"pad\" 0..4
+}
+module \"mid\" {
+  %0 = input \"oe\" : i1
+  %1 = inst \"ring\" \"r0\" (%0) : i1
+  %2 = inst \"ring\" \"r1\" (%0) : i1
+  output \"q\" %1
+  inout \"m\" : i4
+  attach \"m\" port \"m\" 0..4, pin \"r0\" \"io\" 0..4, pin \"r1\" \"io\" 0..4
+}
+module \"top\" {
+  %0 = input \"oe\" : i1
+  %1 = inst \"mid\" \"m0\" (%0) : i1
+  %2 = inst \"mid\" \"m1\" (%0) : i1
+  output \"q\" %1
+  inout \"p\" : i4
+  attach \"p\" port \"p\" 0..4, pin \"m0\" \"m\" 0..4, pin \"m1\" \"m\" 0..4
+}
+";
+
+/// `WordIr::flat_wires` (on the walk of `sc-db`) is the flat wires of the checker's own walk.
+#[test]
+fn the_word_walk_gives_the_wires_of_the_checkers_walk() {
+    let ir = read_text(DEEP, "t.wir").unwrap().0;
+    let flat = flat_wires(to_model(&ir, "top").unwrap().model()).unwrap();
+    let mut ours: Vec<Vec<String>> = flat
+        .iter()
+        .map(|w| {
+            let mut s: Vec<String> = w.iter().map(text_of).collect();
+            s.sort();
+            s
+        })
+        .collect();
+    ours.sort();
+    let top = ir
+        .modules()
+        .into_iter()
+        .find(|m| ir.module_name(*m) == "top")
+        .unwrap();
+    let mut reference: Vec<Vec<String>> = ir
+        .flat_wires(top)
+        .into_iter()
+        .map(|mut w| {
+            w.sort();
+            w
+        })
+        .collect();
+    reference.sort();
+    assert_eq!(ours, reference);
+    // One wire for each bit, with the top port and the four pads below it.
+    assert_eq!(flat.len(), 4);
+    assert!(flat.iter().all(|w| w.len() == 5), "{flat:?}");
+    // The walk itself: top, two mids, four rings.
+    let walk = occurrences(&ir.hier(top));
+    assert_eq!(walk.len(), 7);
+}
+
+/// Modules `top`, `b`, `a`, `c` and the instances `(name, parent, master)` in ID order, one of
+/// them deleted.
+fn design(insts: &[(&str, &str, &str)], dead: &str) -> Design {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let mut ids = BTreeMap::new();
+    for n in ["top", "b", "a", "c", "b2", "a2", "c2"] {
+        ids.insert(n, t.add_module(n));
+    }
+    t.set_top(Some(ids["top"])).unwrap();
+    for &(name, parent, master) in insts {
+        let i = t
+            .add_inst(name, ids[parent], MasterRef::Module(ids[master]))
+            .unwrap();
+        if name == dead {
+            t.delete_inst(i).unwrap();
+        }
+    }
+    let _ = t.commit("t");
+    db.snapshot().design
+}
+
+/// A tree: no module is instantiated twice.
+fn tree() -> Design {
+    design(
+        &[
+            ("u1", "top", "b"),
+            ("u2", "top", "b2"),
+            ("gone", "top", "c"),
+            ("x", "b", "a"),
+            ("y", "b2", "a2"),
+            ("z", "a", "c"),
+            ("w", "a2", "c2"),
+        ],
+        "gone",
+    )
+}
+
+/// Sharing at two levels: `a` is under `u2` and under `u1/x`, `c` under `u1/y` and `a`.
+fn shared() -> Design {
+    design(
+        &[
+            ("u1", "top", "b"),
+            ("u2", "top", "a"),
+            ("gone", "top", "c"),
+            ("x", "b", "a"),
+            ("y", "b", "c"),
+            ("z", "a", "c"),
+        ],
+        "gone",
+    )
+}
+
+#[test]
+fn prefixes_are_the_paths_of_the_occurrence_table() {
+    let d = tree();
+    let prefix = module_prefixes(&d).unwrap();
+    assert_eq!(
+        module_prefixes_checked(&d, || Ok::<(), u32>(())).unwrap(),
+        prefix
+    );
+    let walk = occurrences(&d.hier());
+    assert!(walk.cuts().is_empty());
+    // top, u1, u1/x, u1/x/z, u2, u2/y, u2/y/w: the dead instance has no occurrence.
+    assert_eq!(walk.len(), 7);
+    for (o, m) in walk.modules().iter().enumerate() {
+        let want = match walk.joined(o as u32, "/") {
+            p if p.is_empty() => String::new(),
+            p => p,
+        };
+        assert_eq!(prefix[m.index()].as_deref(), Some(want.as_str()), "{o}");
+    }
+    let counts = occurrence_counts(&d.hier());
+    assert!(counts.values().all(|&n| n == 1));
+    assert_eq!(counts.len(), 7);
+}
+
+#[test]
+fn shared_modules_are_reported_alike_by_the_table_and_both_variants() {
+    let d = shared();
+    let plain = module_prefixes(&d).unwrap_err();
+    assert_eq!(
+        module_prefixes_checked(&d, || Ok::<(), u32>(())),
+        Err(PrefixError::Shared(plain.clone()))
+    );
+    // The first instance the once-walk leaves out, as the table names it.
+    let tree = d.hier();
+    let once = occurrences_once(&tree);
+    let first = &once.cuts()[0];
+    assert_eq!(
+        plain,
+        SharedModule {
+            inst: once.path_of_cut(first).unwrap().as_flat().to_owned(),
+            module: "c".to_owned(),
+            count: once.cuts().len() as u32,
+        }
+    );
+    assert_eq!(plain.inst, "u1/y");
+    // The counts of the definition graph are those of the full table.
+    let mut from_table: BTreeMap<_, u64> = BTreeMap::new();
+    for &m in occurrences(&tree).modules() {
+        *from_table.entry(m).or_default() += 1;
+    }
+    assert_eq!(occurrence_counts(&tree), from_table);
+}

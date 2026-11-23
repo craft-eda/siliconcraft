@@ -99,6 +99,37 @@ fn parent_of_name(name: &str) -> &str {
     name.rsplit_once('/').map_or("", |x| x.0)
 }
 
+/// The plan lists the occurrences as the one walk of `sc-db` does: the same modules, parents and
+/// paths, in the same order (the walk is the reference of the table).
+#[test]
+fn the_plan_lists_the_occurrences_of_the_one_walk() {
+    // A tree with a dead instance row: neither side lists it.
+    let (mut dead, dtop) = wide(3, false);
+    let mid = dead
+        .modules()
+        .into_iter()
+        .find(|&m| dead.module_name(m) == "mid")
+        .unwrap();
+    let ins: Vec<_> = ["k", "p", "q"]
+        .iter()
+        .map(|n| dead.add_input(dtop, n, 0).unwrap())
+        .collect();
+    let (gone, _) = dead.inst(dtop, mid, "gone", &ins).unwrap();
+    dead.kill_inst(gone).unwrap();
+    for (ir, top) in [hand_design(false), wide(5, false), (dead, dtop)] {
+        let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+        let walk = sc_db::occurrence::occurrences(&ir.hier(top));
+        assert!(walk.cuts().is_empty());
+        assert!((0..walk.len() as u32).all(|o| walk.name(o) != "gone"));
+        assert_eq!(plan.occurrences(), walk.len() as u64);
+        assert_eq!(plan.origin_parents(), walk.parents());
+        for o in 0..walk.len() as u32 {
+            assert_eq!(plan.module(o), walk.modules()[o as usize], "{o}");
+            assert_eq!(plan.path(o), walk.path(o).unwrap().as_flat(), "{o}");
+        }
+    }
+}
+
 #[test]
 fn every_row_carries_the_occurrence_it_came_from() {
     let (ir, top) = hand_design(false);

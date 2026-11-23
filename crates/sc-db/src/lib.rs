@@ -26,6 +26,7 @@ pub mod journal;
 pub mod library;
 pub mod libset;
 pub mod names;
+pub mod occurrence;
 pub mod overlay;
 pub mod parasitics;
 pub mod pin_point;

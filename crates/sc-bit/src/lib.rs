@@ -64,4 +64,4 @@ pub use lit::Lit;
 pub use names::{name_key, name_key_in};
 pub use origin::{FlatScopes, ModuleScopes, ParentRows, ScopeTree, lca, pick_origin};
 pub use verify::{ReadsAll, Report, verify, verify_with};
-pub use wires::{Wire, WireMember};
+pub use wires::{BitHier, Wire, WireMember};

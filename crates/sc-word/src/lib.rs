@@ -22,7 +22,7 @@ pub mod seqname;
 pub mod text;
 pub mod verify;
 
-pub use attach::{Attach, InoutPort, Member, MemberOf};
+pub use attach::{Attach, InoutPort, Member, MemberOf, WordHier};
 pub use bits::Bits;
 pub use codes::CODES;
 pub use eval::{

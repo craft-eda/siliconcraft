@@ -122,7 +122,7 @@ pub struct ProviderOpts {
 }
 
 /// Rows `(key, value)` sorted by key, read by key range, with an overlay: the rows of the keys
-/// a commit changed replace the built rows of those keys (the pattern of `HierIndex::apply`).
+/// a commit changed replace the built rows of those keys (the pattern of `NetSegments::apply`).
 #[derive(Debug, Default)]
 struct Index {
     rows: Vec<(u32, u32)>,

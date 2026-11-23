@@ -1,0 +1,434 @@
+//! One walk over an instance tree, for every form of the design.
+//!
+//! A form (the design, the Bit IR, the Word IR) says its tops and the instances of a module
+//! ([`HierSource`]). Three functions read the tree from that:
+//!
+//! - [`occurrences`] lists every occurrence of every module, depth first, instances in their
+//!   order. The table grows with the number of occurrences.
+//! - [`occurrence_counts`] counts the occurrences of each module on the definition graph, with
+//!   no table of occurrences.
+//! - [`by_depth`] groups the modules by height on the definition graph, leaves first.
+//!
+//! On a hierarchy with a loop (a verifier error) the walk cuts an instance per path and the two
+//! graph functions cut the edges that close a loop in their own depth-first order, so
+//! [`occurrence_counts`] and the walk may differ; on a tree they agree.
+//!
+//! An instance of a module that is on its own path would make the tree infinite. The walk and
+//! the two graph functions leave such an instance out; [`occurrences`] records each one
+//! ([`Occurrences::cuts`]), so nothing is dropped without a trace.
+//!
+//! Parallelism: the walk is inherently ordered (depth first, ids in visit order), and its cost
+//! is one call of [`HierSource::instances`] and a few vector pushes per occurrence, small next
+//! to the work any caller does for an occurrence. The two graph functions cost one call per
+//! module. Peak memory of the walk is the table plus the depth times the largest instance list.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::vec::IntoIter;
+
+use sc_core::hier_name::{self, HierPath, SegError};
+use sc_core::id::{InstId, ModuleId};
+
+use crate::design::Design;
+use crate::tables::MasterRef;
+
+/// The parent of a top occurrence in [`Occurrences::parents`].
+pub const NO_PARENT: u32 = u32::MAX;
+
+/// A form of the design that has an instance tree.
+pub trait HierSource {
+    /// A module of the form. Small and ordered, so maps over modules are deterministic.
+    type Module: Copy + Ord;
+
+    /// The top modules, in order. Each is the root of one tree.
+    fn tops(&self) -> Vec<Self::Module>;
+
+    /// The instances of module `m`, in instance order: the name and the module it
+    /// instantiates, `None` for a leaf cell (a library cell), which has no occurrence.
+    fn instances(&self, m: Self::Module) -> Vec<(&str, Option<Self::Module>)>;
+}
+
+/// The text of a name in [`Occurrences`]: a range of its shared text, no allocation per name.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NameRef {
+    start: usize,
+    len: usize,
+}
+
+/// Why the walk left an instance out.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CutKind {
+    /// Its module is on its own path: the tree would be infinite.
+    OnPath,
+    /// Its module is already in the table ([`occurrences_once`] only).
+    Repeat,
+}
+
+/// An instance the walk left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cut<M> {
+    /// Why it was left out.
+    pub kind: CutKind,
+    /// The module the instance instantiates.
+    pub module: M,
+    /// The occurrence that holds the instance; [`NO_PARENT`] for a top that is listed twice
+    /// ([`occurrences_once`] only), with an empty name.
+    pub parent: u32,
+    /// The instance name.
+    pub name: NameRef,
+    /// The number of occurrences made before this instance was met: where it stands in the
+    /// order of the walk.
+    pub at: u32,
+}
+
+/// Every occurrence of every module below the tops, depth first, instances in their order. The
+/// vectors are indexed by occurrence; occurrence ids are the visit order.
+#[derive(Clone, Debug)]
+pub struct Occurrences<M> {
+    module: Vec<M>,
+    parent: Vec<u32>,
+    name: Vec<NameRef>,
+    text: String,
+    cuts: Vec<Cut<M>>,
+}
+
+impl<M: Copy> Occurrences<M> {
+    /// The number of occurrences, the tops included.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.module.len()
+    }
+
+    /// No occurrence (no top).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.module.is_empty()
+    }
+
+    /// The module of each occurrence.
+    #[must_use]
+    pub fn modules(&self) -> &[M] {
+        &self.module
+    }
+
+    /// The parent occurrence of each occurrence, [`NO_PARENT`] for a top.
+    #[must_use]
+    pub fn parents(&self) -> &[u32] {
+        &self.parent
+    }
+
+    /// The name of occurrence `o`: the instance name, empty for a top.
+    ///
+    /// # Panics
+    /// Panics when `o` is not an occurrence.
+    #[must_use]
+    pub fn name(&self, o: u32) -> &str {
+        self.text_of(self.name[o as usize])
+    }
+
+    /// The text of a name of this table.
+    #[must_use]
+    pub fn text_of(&self, n: NameRef) -> &str {
+        &self.text[n.start..n.start + n.len]
+    }
+
+    /// The instances left out because their module is on their own path, in walk order.
+    #[must_use]
+    pub fn cuts(&self) -> &[Cut<M>] {
+        &self.cuts
+    }
+
+    /// The instance path of occurrence `o`, empty for a top.
+    ///
+    /// # Errors
+    /// [`SegError`] when an instance name on the path is empty or has a `/`.
+    ///
+    /// # Panics
+    /// Panics when `o` is not an occurrence.
+    pub fn path(&self, o: u32) -> Result<HierPath, SegError> {
+        self.path_to(o, None)
+    }
+
+    /// The path of the instance `leaf` held by occurrence `o`.
+    ///
+    /// # Errors
+    /// As [`Occurrences::path`].
+    pub fn path_of_cut(&self, c: &Cut<M>) -> Result<HierPath, SegError> {
+        if c.parent == NO_PARENT {
+            return Ok(HierPath::root());
+        }
+        self.path_to(c.parent, Some(self.text_of(c.name)))
+    }
+
+    /// The instance names from the top to occurrence `o`, each followed by `sep`: `a.b.` for the
+    /// occurrence `b` in `a` with `sep` `.`. Empty for a top. Unchecked text.
+    ///
+    /// # Panics
+    /// Panics when `o` is not an occurrence.
+    #[must_use]
+    pub fn joined(&self, mut o: u32, sep: &str) -> String {
+        let mut names = Vec::new();
+        while self.parent[o as usize] != NO_PARENT {
+            names.push(self.name(o));
+            o = self.parent[o as usize];
+        }
+        let mut out = String::new();
+        for n in names.into_iter().rev() {
+            out.push_str(n);
+            out.push_str(sep);
+        }
+        out
+    }
+
+    fn path_to(&self, mut o: u32, leaf: Option<&str>) -> Result<HierPath, SegError> {
+        let mut parts: Vec<&str> = leaf.into_iter().collect();
+        while self.parent[o as usize] != NO_PARENT {
+            parts.push(self.name(o));
+            o = self.parent[o as usize];
+        }
+        parts.reverse();
+        parts.into_iter().try_fold(HierPath::root(), |p, n| {
+            hier_name::seg(n).map(|s| p.join(s))
+        })
+    }
+}
+
+/// The occurrences below the tops of `s`: a depth-first walk, a top first and then its
+/// instances in order, each followed by everything below it. A leaf cell has no occurrence. An
+/// instance of a module on its own path is left out and recorded in [`Occurrences::cuts`].
+#[must_use]
+pub fn occurrences<S: HierSource>(s: &S) -> Occurrences<S::Module> {
+    walk(s, false)
+}
+
+/// Like [`occurrences`], but each module is expanded once: an instance of a module that is
+/// already in the table is left out and recorded as [`CutKind::Repeat`]. The table has at most
+/// one occurrence per module, so its size is the size of the definition graph, whatever the
+/// sharing. For a hierarchy that is a tree it is the same table as [`occurrences`].
+#[must_use]
+pub fn occurrences_once<S: HierSource>(s: &S) -> Occurrences<S::Module> {
+    walk(s, true)
+}
+
+fn walk<S: HierSource>(s: &S, once: bool) -> Occurrences<S::Module> {
+    let mut seen: BTreeSet<S::Module> = BTreeSet::new();
+    let mut out = Occurrences {
+        module: Vec::new(),
+        parent: Vec::new(),
+        name: Vec::new(),
+        text: String::new(),
+        cuts: Vec::new(),
+    };
+    for top in s.tops() {
+        let mut on_path: BTreeSet<S::Module> = BTreeSet::new();
+        if once && !seen.insert(top) {
+            let at = out.module.len() as u32;
+            let name = intern(&mut out.text, "");
+            out.cuts.push(Cut {
+                kind: CutKind::Repeat,
+                module: top,
+                parent: NO_PARENT,
+                name,
+                at,
+            });
+            continue;
+        }
+        let root = push(&mut out, top, NO_PARENT, "");
+        on_path.insert(top);
+        let mut stack: Vec<(u32, S::Module, IntoIter<(&str, Option<S::Module>)>)> =
+            vec![(root, top, s.instances(top).into_iter())];
+        while let Some((o, m, it)) = stack.last_mut() {
+            let (o, m) = (*o, *m);
+            let Some((name, child)) = it.next() else {
+                on_path.remove(&m);
+                stack.pop();
+                continue;
+            };
+            let Some(c) = child else { continue };
+            let kind = if on_path.contains(&c) {
+                Some(CutKind::OnPath)
+            } else if once && !seen.insert(c) {
+                Some(CutKind::Repeat)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let at = out.module.len() as u32;
+                let name = intern(&mut out.text, name);
+                out.cuts.push(Cut {
+                    kind,
+                    module: c,
+                    parent: o,
+                    name,
+                    at,
+                });
+                continue;
+            }
+            let id = push(&mut out, c, o, name);
+            on_path.insert(c);
+            stack.push((id, c, s.instances(c).into_iter()));
+        }
+    }
+    out
+}
+
+fn intern(text: &mut String, name: &str) -> NameRef {
+    let start = text.len();
+    text.push_str(name);
+    NameRef {
+        start,
+        len: name.len(),
+    }
+}
+
+fn push<M: Copy>(out: &mut Occurrences<M>, m: M, parent: u32, name: &str) -> u32 {
+    let n = intern(&mut out.text, name);
+    out.module.push(m);
+    out.parent.push(parent);
+    out.name.push(n);
+    (out.module.len() - 1) as u32
+}
+
+/// The definition graph below the tops: the modules in post order (a module after every module
+/// it instantiates) and the module instances of each, one entry per instance, an instance that
+/// closes a loop left out.
+fn graph<S: HierSource>(s: &S) -> (Vec<S::Module>, BTreeMap<S::Module, Vec<S::Module>>) {
+    let mut edges: BTreeMap<S::Module, Vec<S::Module>> = BTreeMap::new();
+    let mut post = Vec::new();
+    let mut open: BTreeSet<S::Module> = BTreeSet::new();
+    for top in s.tops() {
+        if edges.contains_key(&top) {
+            continue;
+        }
+        edges.insert(top, Vec::new());
+        open.insert(top);
+        let mut stack = vec![(top, kids(s, top).into_iter())];
+        while let Some((m, it)) = stack.last_mut() {
+            let m = *m;
+            let Some(c) = it.next() else {
+                open.remove(&m);
+                post.push(m);
+                stack.pop();
+                continue;
+            };
+            if open.contains(&c) {
+                continue;
+            }
+            if let Some(list) = edges.get_mut(&m) {
+                list.push(c);
+            }
+            if !edges.contains_key(&c) {
+                edges.insert(c, Vec::new());
+                open.insert(c);
+                stack.push((c, kids(s, c).into_iter()));
+            }
+        }
+    }
+    (post, edges)
+}
+
+fn kids<S: HierSource>(s: &S, m: S::Module) -> Vec<S::Module> {
+    s.instances(m).into_iter().filter_map(|(_, c)| c).collect()
+}
+
+/// The number of occurrences of each module below the tops, from the definition graph: parents
+/// before children, no table of occurrences. A top counts once. A module the tops do not reach
+/// has no entry. Counts saturate at `u64::MAX`.
+#[must_use]
+pub fn occurrence_counts<S: HierSource>(s: &S) -> BTreeMap<S::Module, u64> {
+    let (post, edges) = graph(s);
+    let mut count: BTreeMap<S::Module, u64> = post.iter().map(|&m| (m, 0)).collect();
+    for top in s.tops() {
+        if let Some(c) = count.get_mut(&top) {
+            *c += 1;
+        }
+    }
+    for m in post.iter().rev() {
+        let n = count.get(m).copied().unwrap_or(0);
+        for c in edges.get(m).into_iter().flatten() {
+            if let Some(slot) = count.get_mut(c) {
+                *slot = slot.saturating_add(n);
+            }
+        }
+    }
+    count
+}
+
+/// The modules below the tops by height on the definition graph: level 0 has the modules with
+/// no module instance, level `k` the modules whose tallest child is at level `k - 1`. Modules
+/// of a level are in ascending order. Every module comes after all it instantiates.
+#[must_use]
+pub fn by_depth<S: HierSource>(s: &S) -> Vec<Vec<S::Module>> {
+    let (post, edges) = graph(s);
+    let mut level: BTreeMap<S::Module, usize> = BTreeMap::new();
+    let mut levels: Vec<Vec<S::Module>> = Vec::new();
+    for &m in &post {
+        let h = edges
+            .get(&m)
+            .into_iter()
+            .flatten()
+            .map(|c| level.get(c).map_or(0, |l| l + 1))
+            .max()
+            .unwrap_or(0);
+        level.insert(m, h);
+        if levels.len() <= h {
+            levels.resize(h + 1, Vec::new());
+        }
+        levels[h].push(m);
+    }
+    for l in &mut levels {
+        l.sort_unstable();
+    }
+    levels
+}
+
+/// The instance tree of a [`Design`]: the instances of each module, grouped once, so one call
+/// of [`HierSource::instances`] costs the instances of that module. Built in one pass over the
+/// instance table. Only the top the design names is a top; dead instances are not in the tree.
+pub struct DesignHier<'a> {
+    d: &'a Design,
+    by_module: Vec<Vec<u32>>,
+}
+
+impl<'a> DesignHier<'a> {
+    /// Groups the live instances of `d` by module.
+    #[must_use]
+    pub fn new(d: &'a Design) -> Self {
+        let mut by_module: Vec<Vec<u32>> = vec![Vec::new(); d.modules.len() as usize];
+        for i in 0..d.insts.len() {
+            if d.insts.is_alive(InstId::new(i)) {
+                by_module[d.insts.parent.get(i).index()].push(i);
+            }
+        }
+        Self { d, by_module }
+    }
+}
+
+impl HierSource for DesignHier<'_> {
+    type Module = ModuleId;
+
+    fn tops(&self) -> Vec<ModuleId> {
+        self.d.top.into_iter().collect()
+    }
+
+    fn instances(&self, m: ModuleId) -> Vec<(&str, Option<ModuleId>)> {
+        self.by_module[m.index()]
+            .iter()
+            .map(|&i| {
+                let name = &**self.d.names.get(self.d.insts.name.get(i).raw());
+                let child = match *self.d.insts.master.get(i) {
+                    MasterRef::Module(c) => Some(c),
+                    MasterRef::LibCell(_) => None,
+                };
+                (name, child)
+            })
+            .collect()
+    }
+}
+
+impl Design {
+    /// The instance tree of this design as a [`HierSource`].
+    #[must_use]
+    pub fn hier(&self) -> DesignHier<'_> {
+        DesignHier::new(self)
+    }
+}

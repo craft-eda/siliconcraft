@@ -181,7 +181,7 @@ pub enum SegError {
     UnknownPin(PinId),
 }
 
-/// The work counters of a [`HierIndex`]: what the builds and the patches cost.
+/// The work counters of a [`NetSegments`]: what the builds and the patches cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HierWork {
     /// Full builds.
@@ -407,13 +407,13 @@ impl HierDelta {
 /// The owned part of a hierarchy index: where each module is instantiated, how the ports of a
 /// module meet the pins of its instance, and the pins and ports of every net. It holds no
 /// reference to a design, so one index lives through the commits of a command and is patched by
-/// each ([`HierIndex::apply`]); [`Hier::from_index`] binds it to the design it describes.
+/// each ([`NetSegments::apply`]); [`Hier::from_index`] binds it to the design it describes.
 ///
 /// The rows of the nets are the build's rows with the rows that patches changed laid over them,
 /// so a patch costs the commit's edits and one pass over each row it changes, never the
 /// design.
 #[derive(Debug)]
-pub struct HierIndex {
+pub struct NetSegments {
     /// Per module: its one instance, `None` for the top and for a module nobody instantiates.
     parent_inst: Vec<Option<InstId>>,
     /// The port of a module by its name and bit (`i32::MIN` for none).
@@ -485,13 +485,13 @@ fn bit_key(bit: Option<i32>) -> i32 {
     bit.unwrap_or(i32::MIN)
 }
 
-impl HierIndex {
+impl NetSegments {
     /// Indexes `design`.
     ///
     /// # Errors
     /// `OPT0003` when a module has more than one instance. It names the module with the lowest
     /// ID that has, and two of its instances.
-    pub fn build(design: &Design) -> Result<HierIndex, Diagnostic> {
+    pub fn build(design: &Design) -> Result<NetSegments, Diagnostic> {
         let d = design;
         let mut parent_inst: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
         let mut second: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
@@ -575,7 +575,7 @@ impl HierIndex {
                     .map(|n| (n.index(), id))
             })
         });
-        Ok(HierIndex {
+        Ok(NetSegments {
             parent_inst,
             port_of,
             pin_of,
@@ -671,7 +671,7 @@ impl HierIndex {
     /// `0..nets`: the module instances, the lookup tables and every row. For tests and
     /// self-checks; it costs the design.
     #[must_use]
-    pub fn same_as(&self, fresh: &HierIndex, nets: u32) -> bool {
+    pub fn same_as(&self, fresh: &NetSegments, nets: u32) -> bool {
         self.parent_inst == fresh.parent_inst
             && self.port_of == fresh.port_of
             && self.pin_of == fresh.pin_of
@@ -682,7 +682,7 @@ impl HierIndex {
     }
 }
 
-/// The index of a hierarchy, built once and then patched: a [`HierIndex`] bound to the design
+/// The index of a hierarchy, built once and then patched: a [`NetSegments`] bound to the design
 /// and library set it describes.
 #[derive(Debug)]
 pub struct Hier<'a> {
@@ -690,7 +690,7 @@ pub struct Hier<'a> {
     pub design: &'a Design,
     /// The library set.
     pub libs: &'a LibSet,
-    idx: HierIndex,
+    idx: NetSegments,
 }
 
 impl<'a> Hier<'a> {
@@ -703,26 +703,26 @@ impl<'a> Hier<'a> {
         Ok(Hier {
             design,
             libs,
-            idx: HierIndex::build(design)?,
+            idx: NetSegments::build(design)?,
         })
     }
 
     /// Binds `idx` to `design`, which it must describe (the caller patched it by every commit
     /// since its build).
     #[must_use]
-    pub fn from_index(design: &'a Design, libs: &'a LibSet, idx: HierIndex) -> Hier<'a> {
+    pub fn from_index(design: &'a Design, libs: &'a LibSet, idx: NetSegments) -> Hier<'a> {
         Hier { design, libs, idx }
     }
 
     /// The index without the design, to patch it and bind it again.
     #[must_use]
-    pub fn into_index(self) -> HierIndex {
+    pub fn into_index(self) -> NetSegments {
         self.idx
     }
 
     /// The index.
     #[must_use]
-    pub fn index(&self) -> &HierIndex {
+    pub fn index(&self) -> &NetSegments {
         &self.idx
     }
 

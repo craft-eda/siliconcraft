@@ -13,6 +13,7 @@
 //! the rows of the module.
 
 use sc_db::Column;
+use sc_db::occurrence::{HierSource, occurrences};
 
 use crate::ids::{BInstId, BPortId, CellId, NodeId};
 
@@ -152,31 +153,13 @@ impl BitIr {
         pin_name: &dyn Fn(LibCellId, u16) -> String,
     ) -> Vec<Vec<String>> {
         let mut uf = FlatNodes::default();
-        // The occurrences, one at a time, in the order of their first visit: the module, the
-        // path from the top and the occurrence that holds it. There is no limit on the depth;
-        // an instance of a module on its own path adds nothing (the verifier reports it).
-        let mut frames: Vec<(BModuleId, String, Option<usize>)> = vec![(top, String::new(), None)];
-        let mut i = 0;
-        while i < frames.len() {
-            let (m, path) = (frames[i].0, frames[i].1.clone());
-            self.flatten_wires(m, &path, pin_name, &mut uf);
-            for inst in self.insts_of(m) {
-                let callee = self.inst_callee(inst);
-                let mut up = Some(i);
-                let mut cyclic = false;
-                while let Some(k) = up {
-                    if frames[k].0 == callee {
-                        cyclic = true;
-                        break;
-                    }
-                    up = frames[k].2;
-                }
-                if !cyclic {
-                    let n = self.str(self.inst_name(inst));
-                    frames.push((callee, format!("{path}{n}."), Some(i)));
-                }
-            }
-            i += 1;
+        // The occurrences of the one walk, each flattened at its path from the top. There is no
+        // limit on the depth; an instance of a module on its own path adds nothing (the
+        // verifier reports it).
+        let occ = occurrences(&self.hier(top));
+        for o in 0..occ.len() as u32 {
+            let path = occ.joined(o, ".");
+            self.flatten_wires(occ.modules()[o as usize], &path, pin_name, &mut uf);
         }
         uf.groups()
     }
@@ -309,5 +292,41 @@ impl FlatNodes {
         }
         out.sort();
         out
+    }
+}
+
+/// The instance tree of a [`BitIr`] below one top, as a [`HierSource`]. Every instance is of a
+/// module of the value; there are no leaf cells in this tree (cells are not instances).
+pub struct BitHier<'a> {
+    ir: &'a BitIr,
+    top: BModuleId,
+}
+
+impl BitIr {
+    /// The instance tree below `top`.
+    #[must_use]
+    pub fn hier(&self, top: BModuleId) -> BitHier<'_> {
+        BitHier { ir: self, top }
+    }
+}
+
+impl HierSource for BitHier<'_> {
+    type Module = BModuleId;
+
+    fn tops(&self) -> Vec<BModuleId> {
+        vec![self.top]
+    }
+
+    fn instances(&self, m: BModuleId) -> Vec<(&str, Option<BModuleId>)> {
+        self.ir
+            .insts_of(m)
+            .into_iter()
+            .map(|i| {
+                (
+                    self.ir.str(self.ir.inst_name(i)),
+                    Some(self.ir.inst_callee(i)),
+                )
+            })
+            .collect()
     }
 }

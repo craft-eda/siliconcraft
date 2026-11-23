@@ -10,7 +10,9 @@ use sc_core::hier_name;
 use sc_core::id::{InstId, ModuleId, PinId, PortId};
 
 use crate::design::Design;
+use crate::occurrence::{HierSource, NO_PARENT, Occurrences, occurrences_once};
 use crate::tables::MasterRef;
+use std::collections::BTreeSet;
 
 /// Storage hooks for the existing hierarchy walk. A caller may pre-admit these
 /// named requests without adding a budget dependency to the database.
@@ -93,22 +95,73 @@ pub enum PrefixError<E> {
 /// module of instance `u1`, `None` for a module the top does not reach. The vector is indexed by
 /// module.
 ///
-/// Modules are visited in a depth-first walk with a stack; the instances of one module in ID
-/// order. Without a top module no module is reached.
+/// Modules are visited in a depth-first walk (the one of [`crate::occurrence`]); the instances of
+/// one module in ID order. Without a top module no module is reached.
 ///
 /// # Errors
-/// [`SharedModule`] when a module is reached twice. It names the first instance in the walk that
-/// reaches an already reached module, and counts all of them.
+/// [`SharedModule`] when a module is reached twice. It names the first instance of the depth-first
+/// walk that reaches an already reached module, and counts all of them. The checked variants
+/// walk in the same order and name the same instance.
 pub fn module_prefixes(d: &Design) -> Result<Vec<Option<String>>, SharedModule> {
-    match module_prefixes_checked(d, || Ok::<(), std::convert::Infallible>(())) {
-        Ok(prefix) => Ok(prefix),
-        Err(PrefixError::Shared(shared)) => Err(shared),
-        Err(PrefixError::Check(never)) => match never {},
+    let mut prefix: Vec<Option<String>> = vec![None; d.modules.len() as usize];
+    let tree = d.hier();
+    // Each module once, so the table is as big as the definition graph: the first instance that
+    // is left out is the first that reaches a module for the second time.
+    let occ = occurrences_once(&tree);
+    if let Some(c) = occ.cuts().first() {
+        let leaf = occ.text_of(c.name);
+        let module = Some(c.module);
+        let base = if c.parent == NO_PARENT {
+            String::new()
+        } else {
+            scope_text(&occ, c.parent)
+        };
+        // Every instance that reaches a module that the walk had reached: all instances of the
+        // modules that the tops reach, less one for each module reached the first time.
+        let reached: BTreeSet<ModuleId> = occ.modules().iter().copied().collect();
+        let edges: usize = reached
+            .iter()
+            .map(|&m| {
+                tree.instances(m)
+                    .iter()
+                    .filter(|(_, c)| c.is_some())
+                    .count()
+            })
+            .sum();
+        let count = edges + 1 - reached.len();
+        return Err(SharedModule {
+            inst: format!("{base}{leaf}"),
+            module: module.map_or_else(String::new, |m| {
+                d.names.get(d.modules.name.get(m.raw()).raw()).to_string()
+            }),
+            count: count as u32,
+        });
     }
+    for (o, m) in occ.modules().iter().enumerate() {
+        prefix[m.index()] = Some(scope_text(&occ, o as u32));
+    }
+    Ok(prefix)
+}
+
+/// The prefix text of occurrence `o`: `""` for a top, `u1/` for the instance `u1` of a top. A
+/// name with a `/` is not checked here (see [`module_prefixes_with_storage`]).
+fn scope_text(occ: &Occurrences<ModuleId>, o: u32) -> String {
+    let mut names = Vec::new();
+    let mut at = o;
+    while occ.parents()[at as usize] != NO_PARENT {
+        names.push(occ.name(at));
+        at = occ.parents()[at as usize];
+    }
+    let mut out = String::new();
+    for n in names.into_iter().rev() {
+        out.extend(hier_name::scope_prefix_parts("", n)[1..].iter().copied());
+    }
+    out
 }
 
 /// Reads module prefixes, checking before allocations and at each row and hierarchy edge.
-/// String copies and allocation are checked at their boundaries.
+/// String copies and allocation are checked at their boundaries. The walk is depth first, as in
+/// [`module_prefixes`], so a shared module is reported the same way.
 ///
 /// # Errors
 /// [`PrefixError::Shared`] for a shared module, or [`PrefixError::Check`] carrying the
@@ -218,8 +271,14 @@ pub fn module_prefixes_with_storage<E>(
         }
     }
     prefix[top.index()] = Some(String::new());
-    let mut stack = storage
+    // A depth-first walk: a module is entered when its first instance is met, and its own
+    // instances come before the next instance of its parent. A frame is the module, the next
+    // instance to read and the prefix text of the module.
+    let mut stack: Vec<(ModuleId, usize, String)> = storage
         .vector(modules, "hierarchy.stack")
+        .map_err(PrefixError::Check)?;
+    let base = storage
+        .text(&[""], "hierarchy.base")
         .map_err(PrefixError::Check)?;
     storage
         .room(
@@ -229,63 +288,61 @@ pub fn module_prefixes_with_storage<E>(
             "hierarchy.stack",
         )
         .map_err(PrefixError::Check)?;
-    stack.push(top);
+    stack.push((top, 0, base));
     let mut shared: Option<SharedModule> = None;
-    while let Some(m) = stack.pop() {
+    while let Some((m, next, base)) = stack.last_mut() {
         check()?;
-        let base = storage
-            .text(
-                &[prefix[m.index()].as_deref().unwrap_or_default()],
-                "hierarchy.base",
-            )
-            .map_err(PrefixError::Check)?;
-        for &i in &by_module[m.index()] {
-            check()?;
-            let MasterRef::Module(sub) = *d.insts.master.get(i) else {
-                continue;
-            };
-            let name = d.names.get(d.insts.name.get(i).raw());
-            if prefix[sub.index()].is_some() {
-                match &mut shared {
-                    None => {
-                        shared = Some(SharedModule {
-                            inst: storage
-                                .text(&[&base, name], "hierarchy.shared_instance")
-                                .map_err(PrefixError::Check)?,
-                            module: storage
-                                .text(
-                                    &[d.names.get(d.modules.name.get(sub.raw()).raw())],
-                                    "hierarchy.shared_module",
-                                )
-                                .map_err(PrefixError::Check)?,
-                            count: 1,
-                        });
-                    }
-                    Some(s) => s.count += 1,
+        let Some(&i) = by_module[m.index()].get(*next) else {
+            stack.pop();
+            continue;
+        };
+        *next += 1;
+        let MasterRef::Module(sub) = *d.insts.master.get(i) else {
+            continue;
+        };
+        let name = d.names.get(d.insts.name.get(i).raw());
+        if prefix[sub.index()].is_some() {
+            match &mut shared {
+                None => {
+                    shared = Some(SharedModule {
+                        inst: storage
+                            .text(&[base, name], "hierarchy.shared_instance")
+                            .map_err(PrefixError::Check)?,
+                        module: storage
+                            .text(
+                                &[d.names.get(d.modules.name.get(sub.raw()).raw())],
+                                "hierarchy.shared_module",
+                            )
+                            .map_err(PrefixError::Check)?,
+                        count: 1,
+                    });
                 }
-            } else {
-                // The text is the flat name of the scope, for readers of a design that may not be
-                // flattened yet. A name with a `/` is not checked here: it reads as a deeper
-                // prefix, which is the flat name the objects of the scope would have, and
-                // `flatten` refuses such a name (`DB0024`) before it records a hierarchy.
-                prefix[sub.index()] = Some(
-                    storage
-                        .text(
-                            &hier_name::scope_prefix_parts(&base, name),
-                            "hierarchy.prefix_text",
-                        )
-                        .map_err(PrefixError::Check)?,
-                );
-                storage
-                    .room(
-                        stack.len(),
-                        1,
-                        modules.min(stack.capacity()),
-                        "hierarchy.stack",
-                    )
-                    .map_err(PrefixError::Check)?;
-                stack.push(sub);
+                Some(s) => s.count += 1,
             }
+        } else {
+            // The text is the flat name of the scope, for readers of a design that may not be
+            // flattened yet. A name with a `/` is not checked here: it reads as a deeper
+            // prefix, which is the flat name the objects of the scope would have, and
+            // `flatten` refuses such a name (`DB0024`) before it records a hierarchy.
+            let text = storage
+                .text(
+                    &hier_name::scope_prefix_parts(base, name),
+                    "hierarchy.prefix_text",
+                )
+                .map_err(PrefixError::Check)?;
+            let frame_text = storage
+                .text(&[&text], "hierarchy.base")
+                .map_err(PrefixError::Check)?;
+            prefix[sub.index()] = Some(text);
+            storage
+                .room(
+                    stack.len(),
+                    1,
+                    modules.min(stack.capacity()),
+                    "hierarchy.stack",
+                )
+                .map_err(PrefixError::Check)?;
+            stack.push((sub, 0, frame_text));
         }
     }
     check()?;
@@ -491,6 +548,45 @@ mod tests {
         }
         let _ = t.commit("t");
         db
+    }
+
+    /// `top` has `u1` of `b` and `u2` of `a` and a deleted instance of `c`; `b` has `x` of `a` and
+    /// `y` of `c`; `a` has `z` of `c`. The depth-first walk meets `c` a second time at `u1/y`.
+    fn deep_shared() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let [top, b, a, c] = ["top", "b", "a", "c"].map(|n| t.add_module(n));
+        t.set_top(Some(top)).unwrap();
+        for (name, parent, master) in [
+            ("u1", top, b),
+            ("u2", top, a),
+            ("gone", top, c),
+            ("x", b, a),
+            ("y", b, c),
+            ("z", a, c),
+        ] {
+            let i = t.add_inst(name, parent, MasterRef::Module(master)).unwrap();
+            if name == "gone" {
+                t.delete_inst(i).unwrap();
+            }
+        }
+        let _ = t.commit("t");
+        db
+    }
+
+    #[test]
+    fn nested_sharing_names_the_same_instance_in_every_variant() {
+        let d = deep_shared().snapshot().design;
+        let want = SharedModule {
+            inst: "u1/y".to_owned(),
+            module: "c".to_owned(),
+            count: 2,
+        };
+        assert_eq!(module_prefixes(&d), Err(want.clone()));
+        assert_eq!(
+            module_prefixes_checked(&d, || Ok::<(), u32>(())),
+            Err(PrefixError::Shared(want))
+        );
     }
 
     #[test]

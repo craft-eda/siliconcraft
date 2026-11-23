@@ -47,7 +47,7 @@ pub use port::port_buffer;
 pub use run::{build_net, stage_over};
 pub use sc_buffer::cluster::Over;
 pub use segment::{
-    Entry, Hier, HierDelta, HierIndex, HierWork, Link, PinEdge, PortEdge, SegError, Segment,
+    Entry, Hier, HierDelta, HierWork, Link, NetSegments, PinEdge, PortEdge, SegError, Segment,
     Segments,
 };
 pub use swap::commutative;

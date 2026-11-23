@@ -109,6 +109,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | NPN class | The set of Boolean functions that negating inputs, permuting inputs and negating the output turn into one another (Burch and Long, 1992). Its canonical form is the smallest truth table of the set. | `sc_synth::matchlib::npn::canonical` |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
+| Occurrence | One instance of a module reached from a top by a path of instances. A module instantiated twice has two occurrences. | `sc_db::occurrence::Occurrences` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
 | Overflow list | The vertices of one level of the timing graph whose ID lies outside the range of that level: added by a topology edit without a spare slot, or moved to that level by one. A pass runs them after the range. | `sc_timing::Graph::overflow` |
 | Packed library | The timing data of a library set in flat arrays: all table axes and values in one `f64` array, and the cells, pins and arcs as plain records in `LibCellId` and `.sclib` arc order. | `sc_timing::delay::PackedLib` |

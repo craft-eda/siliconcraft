@@ -34,7 +34,7 @@ use sc_opt::codes::{
     PORT_BUFFER, ROUND_LIMIT,
 };
 use sc_opt::{
-    BufferPlan, Entry, Hier, HierDelta, HierIndex, HierWork, Names, ResizePlan, apply, build_net,
+    BufferPlan, Entry, Hier, HierDelta, HierWork, Names, NetSegments, ResizePlan, apply, build_net,
     port_buffer, verify,
 };
 use sc_synth::DontUse;
@@ -175,7 +175,7 @@ pub(super) struct HierState {
     /// Build a new index at every use, the reference of the tests (`run_timer_per_round`).
     pub fresh: bool,
     /// The index with the epoch of the design it describes.
-    slot: Option<(Epoch, HierIndex)>,
+    slot: Option<(Epoch, NetSegments)>,
     /// The work of the index at the last record, for the metrics of a round.
     seen: HierWork,
     /// The commit that the index has not been patched by yet.

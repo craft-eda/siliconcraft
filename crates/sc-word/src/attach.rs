@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_db::Column;
+use sc_db::occurrence::{HierSource, occurrences};
 
 use crate::codes::{WRD0101, WRD0102, WRD0103, WRD0105, WRD0109, WRD0118};
 use crate::ids::{MAX_WIDTH, OpId, StrId, WModuleId};
@@ -468,35 +469,11 @@ impl WordIr {
     /// first visit. There is no limit on the depth. An instance of a module that is on its own
     /// path adds nothing (the verifier reports it as `WRD0114`).
     fn flatten_all(&self, top: WModuleId, uf: &mut FlatNodes) {
-        // The occurrences: the module, the path from the top and the occurrence that holds it.
-        let mut frames: Vec<(WModuleId, String, Option<usize>)> = vec![(top, String::new(), None)];
-        let mut i = 0;
-        while i < frames.len() {
-            let (m, path) = (frames[i].0, frames[i].1.clone());
-            self.flatten_into(m, &path, uf);
-            for op in self.ops_of(m) {
-                if self.op_kind(op) != OpKind::Inst {
-                    continue;
-                }
-                let callee = WModuleId::new(self.op_attr(op)[0]);
-                if callee.raw() >= self.modules_alive.len() || self.is_library(callee) {
-                    continue;
-                }
-                let mut up = Some(i);
-                let mut cyclic = false;
-                while let Some(k) = up {
-                    if frames[k].0 == callee {
-                        cyclic = true;
-                        break;
-                    }
-                    up = frames[k].2;
-                }
-                if !cyclic {
-                    let inst_name = self.str(StrId::new(self.op_attr(op)[1]));
-                    frames.push((callee, format!("{path}{inst_name}."), Some(i)));
-                }
-            }
-            i += 1;
+        // The occurrences of the one walk, each flattened at its path from the top.
+        let occ = occurrences(&self.hier(top));
+        for o in 0..occ.len() as u32 {
+            let path = occ.joined(o, ".");
+            self.flatten_into(occ.modules()[o as usize], &path, uf);
         }
     }
 
@@ -634,5 +611,42 @@ impl FlatNodes {
         }
         out.sort();
         out
+    }
+}
+
+/// The instance tree of a [`WordIr`] below one top, as a [`HierSource`]. An instance of a
+/// library module, or of a module that does not exist, is a leaf.
+pub struct WordHier<'a> {
+    ir: &'a WordIr,
+    top: WModuleId,
+}
+
+impl WordIr {
+    /// The instance tree below `top`.
+    #[must_use]
+    pub fn hier(&self, top: WModuleId) -> WordHier<'_> {
+        WordHier { ir: self, top }
+    }
+}
+
+impl HierSource for WordHier<'_> {
+    type Module = WModuleId;
+
+    fn tops(&self) -> Vec<WModuleId> {
+        vec![self.top]
+    }
+
+    fn instances(&self, m: WModuleId) -> Vec<(&str, Option<WModuleId>)> {
+        let ir = self.ir;
+        ir.ops_of(m)
+            .into_iter()
+            .filter(|&op| ir.op_kind(op) == OpKind::Inst)
+            .map(|op| {
+                let attr = ir.op_attr(op);
+                let callee = WModuleId::new(attr[0]);
+                let leaf = callee.raw() >= ir.modules_alive.len() || ir.is_library(callee);
+                (ir.str(StrId::new(attr[1])), (!leaf).then_some(callee))
+            })
+            .collect()
     }
 }
