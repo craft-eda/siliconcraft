@@ -1092,7 +1092,7 @@ pub(crate) fn target(kit: Kit) -> &'static str {
     }
 }
 
-pub(crate) use front_run::summary as front_summary;
+pub(crate) use front_run::{GradeArgs, summary as front_summary};
 
 /// Runs the sweep of the flow of `o`: ours through [`run`].
 pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {

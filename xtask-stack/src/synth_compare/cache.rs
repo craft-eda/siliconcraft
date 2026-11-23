@@ -387,6 +387,8 @@ mod tests {
             opensta_warnings: vec!["w".into()],
             notes: vec!["n".into()],
             failed: vec!["f".into()],
+            // Set after the cache, from the netlist of the entry: never stored in an entry.
+            classes: std::collections::BTreeMap::new(),
         };
         let entry = Entry {
             key: "k".into(),

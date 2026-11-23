@@ -12,6 +12,7 @@ pub(crate) mod buffering;
 pub(crate) mod endpoints;
 pub(crate) mod filelist;
 pub(crate) mod front;
+pub(crate) mod grade;
 pub(crate) mod kit;
 pub(crate) mod macros;
 pub(crate) mod manifest;
@@ -318,13 +319,14 @@ pub enum Action {
         front: bool,
         /// Judged runs at chosen targets: each variant once per period in ps (comma separated),
         /// to the measuring point, judged like `--front`, in the folder `front-at-<ps>`. Needs
-        /// no minimum period. sky130 only. Refused with `--record`, `--front`, `--min-search`,
-        /// `--front-summary` and `--period-ps`; never part of a stored front.
+        /// no minimum period. sky130 only. Refused with `--front`, `--min-search` and
+        /// `--period-ps`; never part of a stored front. With `--front-summary` it runs no flow:
+        /// it grades the points of these targets from the newest sweep (see `--control`).
         #[arg(
             long,
             value_delimiter = ',',
             value_name = "PS[,PS...]",
-            conflicts_with_all = ["front", "min_search", "front_summary", "period_ps", "record"]
+            conflicts_with_all = ["front", "min_search", "period_ps"]
         )]
         front_at: Vec<u64>,
         /// The all-out point of `--front-at`: repair every timing step to a setup margin of 4.5
@@ -346,6 +348,21 @@ pub enum Action {
         /// `bench/results/corpus/pulp/front-<kit>/`. Runs no flow.
         #[arg(long)]
         front_summary: bool,
+        /// With `--front-summary` and `--front-at` (or `--change`): the grade to compare with,
+        /// a stored grade file or a commit prefix of the stored grades (default: the newest
+        /// stored grade of another commit). Prints the points the front gained (outward) and
+        /// lost (inward) and the verdict.
+        #[arg(long, value_name = "FILE|COMMIT", requires = "front_summary")]
+        control: Option<String>,
+        /// With `--front-summary`: use a stored grade (a file or a commit prefix) as the change
+        /// instead of the newest `--front-at` sweep.
+        #[arg(
+            long,
+            value_name = "FILE|COMMIT",
+            requires = "front_summary",
+            conflicts_with = "record"
+        )]
+        change: Option<String>,
         /// Replay the RTL trace of `ibex.minimal` (sky130 only) on our netlist, in the same run:
         /// at the end of the flow, per program (`loop_mem`, `muldiv`), a `power.replay` and a
         /// `power.report` on the routed design (`replay_route_<program>`, `power_route_<program>`,
@@ -629,6 +646,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             all_out,
             min_search,
             front_summary,
+            control,
+            change,
             rtl_trace,
         } => {
             let mut options = pnr::Options {
@@ -687,7 +706,14 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             pnr::check_rtl_trace(&options)?;
             pnr::load_rtl_traces(&mut options, root)?;
             if *front_summary {
-                pnr::front_summary(root, &options)
+                pnr::front_summary(
+                    root,
+                    &options,
+                    &pnr::GradeArgs {
+                        control: control.clone(),
+                        change: change.clone(),
+                    },
+                )
             } else {
                 pnr::run_flow(root, &options).map(|_| ())
             }

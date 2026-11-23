@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 
 use super::super::front::{self, FrontPoint};
+use super::super::grade;
 use super::super::manifest::{FrontTarget, Period, Variant, front_targets_complete};
 use super::{Env, FrontMode, KEPT_FRONT_DEF, KEPT_SDC, Options, Row, Status, read, work_dir};
 use crate::pulp::kit::Kit;
@@ -119,9 +120,6 @@ fn check_front_at(o: &Options) -> Result<()> {
     }
     if o.front != FrontMode::FrontAt {
         bail!("--front-at is refused with --front and --min-search");
-    }
-    if o.record {
-        bail!("--front-at is refused with --record: its runs are measurements, not a front");
     }
     if o.period_ps.is_some() {
         bail!("--front-at is refused with --period-ps: the periods are the list of --front-at");
@@ -857,7 +855,13 @@ fn newest_stored(dir: &std::path::Path, design: &str) -> Option<front::StoredFro
     clippy::disallowed_methods,
     reason = "the stamp of a result file names when it ran; no result reads it"
 )]
-pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
+pub(crate) fn summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<()> {
+    if o.front == FrontMode::FrontAt || args.change.is_some() {
+        return grade_summary(root, o, args);
+    }
+    if args.control.is_some() {
+        bail!("--control compares a grade: it needs --front-at or --change");
+    }
     let kit = o.kit.id();
     let front_mode = FrontMode::Front;
     let ours_pts = newest_points(
@@ -944,6 +948,316 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options) -> Result<()> {
         bail!("{}", failed.join("\n"));
     }
     Ok(())
+}
+
+/// What `--front-summary` takes for the grade of a front besides the options: the control the
+/// grade is compared with and a stored grade to use as the change.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GradeArgs {
+    pub control: Option<String>,
+    pub change: Option<String>,
+}
+
+/// The stored grades of `design` in `dirs`, newest first by file name.
+fn stored_grades(dirs: &[PathBuf], design: &str) -> Vec<(PathBuf, grade::FrontGrade)> {
+    let suffix = format!("-{design}.json");
+    let mut files: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&suffix))
+        })
+        .collect();
+    files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files
+        .into_iter()
+        .filter_map(|p| {
+            let g = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+            Some((p, g))
+        })
+        .collect()
+}
+
+/// The designs that have a stored grade in `dirs`.
+fn stored_designs(dirs: &[PathBuf]) -> BTreeSet<String> {
+    dirs.iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter_map(|p| {
+            let n = p.file_name()?.to_str()?.strip_suffix(".json")?.to_owned();
+            n.get(17..).map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The grades a spec names: a file, or a commit prefix (the newest grade of each design, among
+/// `designs` when that list is not empty, whose commit starts with it).
+///
+/// # Errors
+/// A file that does not read as a grade, or a prefix that matches nothing.
+fn grades_of(spec: &str, dirs: &[PathBuf], designs: &[String]) -> Result<Vec<grade::FrontGrade>> {
+    let path = std::path::Path::new(spec);
+    if path.is_file() {
+        let g = serde_json::from_str(&read(path)?)
+            .with_context(|| format!("{spec} is not a stored grade"))?;
+        return Ok(vec![g]);
+    }
+    let mut out = Vec::new();
+    for d in stored_designs(dirs) {
+        if !designs.is_empty() && !designs.contains(&d) {
+            continue;
+        }
+        if let Some((_, g)) = stored_grades(dirs, &d)
+            .into_iter()
+            .find(|(_, g)| g.commit.starts_with(spec))
+        {
+            out.push(g);
+        }
+    }
+    if out.is_empty() {
+        bail!("no stored grade of a commit starting with {spec} (and no file of that name)");
+    }
+    Ok(out)
+}
+
+/// The result files of `target` below any of `dirs`, newest first by the stamp the file name
+/// starts with.
+fn files_newest_first(dirs: &[PathBuf], target: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d.join(target)).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files
+}
+
+/// The points of `design` in the rows of `sweep` at the listed targets (all the points of the
+/// design when `targets` is empty); `None` when a listed target has no point with a result.
+fn design_points(sweep: &super::Sweep, design: &str, targets: &[u64]) -> Option<Vec<FrontPoint>> {
+    let pts: Vec<FrontPoint> = sweep
+        .rows
+        .iter()
+        .filter(|r| r.front_index.is_none() && r.design_id.trim_start_matches("pulp/") == design)
+        .filter_map(point_of)
+        .filter(|p| targets.is_empty() || targets.contains(&p.period_ps))
+        .collect();
+    let complete = targets
+        .iter()
+        .all(|t| pts.iter().any(|p| p.period_ps == *t));
+    (complete && !pts.is_empty()).then_some(pts)
+}
+
+/// The grades of our flow from its `--front-at` sweeps: per design the points of the listed
+/// targets from the newest sweep that has all of them. A design without a fixed reference point
+/// gets one from those points, written to `bench/corpus/pulp-grade.toml`. Gives the grades and
+/// whether any sweep they come from ran on a dirty tree.
+///
+/// # Errors
+/// No sweep, or a requested design that no sweep has at the listed targets.
+fn grades_from_sweep(
+    root: &std::path::Path,
+    o: &Options,
+    stamp: &str,
+) -> Result<(Vec<grade::FrontGrade>, bool)> {
+    let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
+    let dirs = [
+        root.join(o.corpus.results_dir()),
+        root.join(o.corpus.scratch_dir()),
+    ];
+    let files = files_newest_first(&dirs, target);
+    if files.is_empty() {
+        bail!("no result file of {target}: run `bench corpus pnr --front-at` first");
+    }
+    // Per design: the points and the commit and dirty flag of the sweep they come from.
+    let mut found: std::collections::BTreeMap<String, (Vec<FrontPoint>, String, bool)> =
+        std::collections::BTreeMap::new();
+    for file in &files {
+        let Ok(sweep) = read(file).and_then(|t| super::Sweep::parse(&t)) else {
+            continue;
+        };
+        let designs: BTreeSet<String> = sweep
+            .rows
+            .iter()
+            .map(|r| r.design_id.trim_start_matches("pulp/").to_owned())
+            .collect();
+        for d in designs {
+            if found.contains_key(&d) || (!o.variants.is_empty() && !o.variants.contains(&d)) {
+                continue;
+            }
+            if let Some(pts) = design_points(&sweep, &d, &o.front_at) {
+                println!(
+                    "{d}: {} (commit {})",
+                    file.display(),
+                    sweep.siliconcraft_commit
+                );
+                found.insert(
+                    d,
+                    (
+                        pts,
+                        sweep.siliconcraft_commit.clone(),
+                        sweep.siliconcraft_dirty,
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(v) = o.variants.iter().find(|v| !found.contains_key(*v)) {
+        bail!(
+            "{v}: no sweep of {target} has a point at each of {:?} ps",
+            o.front_at
+        );
+    }
+    if found.is_empty() {
+        bail!(
+            "no sweep of {target} has a point at each of {:?} ps",
+            o.front_at
+        );
+    }
+    let mut table = read(&root.join(grade::REFERENCES))?;
+    let mut references = grade::References::parse(&table)?;
+    let mut wrote = false;
+    let mut out = Vec::new();
+    let mut dirty = false;
+    for (design, (pts, commit, d)) in found {
+        dirty |= d;
+        let (rp, ra) = if let Some(r) = references.get(&design) {
+            (r.period_ps, r.area_um2)
+        } else {
+            let (rp, ra) = grade::new_reference(&pts).context("no point")?;
+            let targets: Vec<String> = pts.iter().map(|p| p.period_ps.to_string()).collect();
+            let r = grade::Reference {
+                variant: design.clone(),
+                period_ps: rp,
+                area_um2: ra,
+                source: format!(
+                    "{stamp}, {commit}: 1.1 times the largest target or achieved period and the largest area of the points at {} ps, rounded up",
+                    targets.join(" ")
+                ),
+            };
+            table = grade::add_reference(&table, &r)?;
+            references = grade::References::parse(&table)?;
+            wrote = true;
+            println!(
+                "{design}: new reference point {rp} ps, {ra} um2 written to {}",
+                grade::REFERENCES
+            );
+            (rp, ra)
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+        let reference = (rp as f64, ra);
+        out.push(grade::FrontGrade::new(
+            &design,
+            o.kit.id(),
+            &commit,
+            reference,
+            pts,
+        )?);
+    }
+    if wrote {
+        std::fs::write(root.join(grade::REFERENCES), table)?;
+    }
+    Ok((out, dirty))
+}
+
+/// `--front-summary` over `--front-at` runs (or a stored grade with `--change`): the grade of
+/// the front of our flow per design (hypervolume against the fixed reference point, best met and
+/// best achieved period, non-monotone counts) and, against a control, the points that moved
+/// outward and inward and the verdict. The grades are stored in the scratch folder, or with
+/// `--record` in `bench/results/corpus/pulp/grade-<kit>/` (a clean tree and a clean sweep).
+///
+/// # Errors
+/// See [`grades_from_sweep`]; a control that does not compare with the change.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the stamp of a result file names when it ran; no result reads it"
+)]
+pub(crate) fn grade_summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<()> {
+    print!("{}", grade_text(root, o, args)?);
+    Ok(())
+}
+
+/// The text of [`grade_summary`]; the grades are stored as a side effect.
+///
+/// # Errors
+/// See [`grade_summary`].
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the stamp of a result file names when it ran; no result reads it"
+)]
+fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    let kit = o.kit.id();
+    let store = |base: String| {
+        root.join(base)
+            .join(format!("{}{kit}", grade::STORE_PREFIX))
+    };
+    let (results, scratch) = (store(o.corpus.results_dir()), store(o.corpus.scratch_dir()));
+    let both = [results.clone(), scratch.clone()];
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let stamp = super::utc_stamp(secs);
+    if o.record && args.change.is_some() {
+        bail!("--record stores the grade of a sweep: it is refused with --change");
+    }
+    let (changes, dirty) = if let Some(spec) = &args.change {
+        (grades_of(spec, &both, &o.variants)?, false)
+    } else {
+        let (g, dirty) = grades_from_sweep(root, o, &stamp)?;
+        (g, dirty)
+    };
+    if o.record {
+        if dirty {
+            bail!("a grade is stored only from a sweep of a clean tree");
+        }
+        crate::benchmarks::require_recordable(root)?;
+    }
+    let mut failed = Vec::new();
+    for g in &changes {
+        let _ = writeln!(text, "{}", g.score_line());
+        let control = match &args.control {
+            Some(spec) => {
+                grades_of(spec, &both, std::slice::from_ref(&g.design)).map(|mut v| v.pop())
+            }
+            None => Ok(stored_grades(std::slice::from_ref(&results), &g.design)
+                .into_iter()
+                .map(|x| x.1)
+                .find(|c| c.commit != g.commit)),
+        };
+        match control {
+            Ok(Some(c)) => match grade::compare(&c, g) {
+                Ok(cmp) => text.push_str(&cmp.report()),
+                Err(e) => failed.push(format!("{e:#}")),
+            },
+            Ok(None) => text.push_str("  no stored grade to compare with\n"),
+            Err(e) => failed.push(format!("{}: {e:#}", g.design)),
+        }
+        if args.change.is_none() {
+            let dir = if o.record { &results } else { &scratch };
+            std::fs::create_dir_all(dir)?;
+            let path = dir.join(g.file_name(&stamp));
+            if path.exists() {
+                bail!("{} exists: a grade is never rewritten", path.display());
+            }
+            std::fs::write(&path, serde_json::to_string_pretty(g)? + "\n")?;
+            let _ = writeln!(
+                text,
+                "wrote {}",
+                path.strip_prefix(root).unwrap_or(&path).display()
+            );
+        }
+    }
+    if !failed.is_empty() {
+        print!("{text}");
+        bail!("{}", failed.join("\n"));
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -1113,13 +1427,10 @@ pub(super) mod tests {
     #[test]
     fn front_at_conflicts_are_refused() {
         let msg = |o: &Options| check_options(o).unwrap_err().to_string();
+        // A recorded run of chosen targets is allowed: its rows are the input of the grade.
         let mut o = at_options(&[5000]);
         o.record = true;
-        assert!(
-            msg(&o).contains("--front-at is refused with --record"),
-            "{}",
-            msg(&o)
-        );
+        assert!(check_options(&o).is_ok());
         let mut o = at_options(&[5000]);
         o.period_ps = Some(9000);
         assert!(
@@ -1627,5 +1938,196 @@ pub(super) mod tests {
         let t = search_source("abc", "2026-11-17", 13000, &s, "ours");
         assert!(t.contains("13000+ 11700-"), "{t}");
         assert!(!t.contains('"'));
+    }
+
+    fn stored(dir: &std::path::Path, stamp: &str, commit: &str, achieved: f64) {
+        let g = grade::FrontGrade::new(
+            "d.v",
+            "sky130",
+            commit,
+            (1000.0, 500.0),
+            vec![FrontPoint {
+                period_ps: 600,
+                achieved_ps: Some(achieved),
+                area_um2: 400.0,
+                overflow: None,
+            }],
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join(g.file_name(stamp)),
+            serde_json::to_string(&g).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_grade_is_found_by_commit_prefix_and_the_newest_of_a_design_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        stored(&a, "20261101T000000Z", "abc1234", 640.0);
+        stored(&a, "20261102T000000Z", "abc1234", 630.0);
+        stored(&b, "20261103T000000Z", "def5678", 620.0);
+        let dirs = [a, b];
+        // The newest grade of the prefix, whichever folder holds it.
+        let g = grades_of("abc", &dirs, &[]).unwrap();
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].best_achieved_ps, Some(630.0));
+        let g = grades_of("def", &dirs, &["d.v".to_owned()]).unwrap();
+        assert_eq!(g[0].commit, "def5678");
+        // A design that is not asked for is left out, and an unknown prefix is an error.
+        assert!(grades_of("def", &dirs, &["other".to_owned()]).is_err());
+        let e = grades_of("zzz", &dirs, &[]).unwrap_err().to_string();
+        assert!(
+            e.contains("no stored grade of a commit starting with zzz"),
+            "{e}"
+        );
+        // The newest of all, as the default control reads it.
+        let all = stored_grades(&dirs, "d.v");
+        assert_eq!(all[0].1.commit, "def5678");
+        assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn a_control_without_a_front_option_is_refused() {
+        let root = std::path::Path::new("/nonexistent");
+        let o = options(FrontMode::Off);
+        let e = summary(
+            root,
+            &o,
+            &GradeArgs {
+                control: Some("abc".into()),
+                change: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("--control compares a grade"), "{e}");
+    }
+
+    fn at_row(ps: u64, achieved: f64, area: f64) -> Row {
+        let mut r = crate::pulp::pnr::tests::empty_row();
+        r.outputs.insert(
+            "front".into(),
+            serde_json::json!({"period_ps": ps, "area_um2": area, "achieved_ps": achieved}),
+        );
+        r
+    }
+
+    fn write_at_sweep(root: &std::path::Path, stamp: &str, commit: &str, rows: Vec<Row>) {
+        let mut s = crate::pulp::pnr::tests::sweep();
+        s.target_id = "sc-frontat-sky130".into();
+        s.id = format!("{stamp}-sc-frontat-sky130");
+        s.siliconcraft_commit = commit.into();
+        s.rows = rows;
+        let dir = root.join("target/bench/corpus/pulp/sc-frontat-sky130");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.json", s.id)), s.text().unwrap()).unwrap();
+    }
+
+    fn grade_root() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
+        std::fs::write(tmp.path().join(grade::REFERENCES), "# test\n").unwrap();
+        tmp
+    }
+
+    #[test]
+    fn the_grade_of_a_sweep_fixes_its_reference_and_a_second_sweep_compares_with_the_first() {
+        let tmp = grade_root();
+        let mut o = options(FrontMode::FrontAt);
+        o.front_at = vec![600, 800];
+        o.variants = vec!["ibex.minimal".into()];
+        write_at_sweep(
+            tmp.path(),
+            "20261101T000000Z",
+            "abc",
+            vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
+        );
+        let args = GradeArgs::default();
+        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        assert!(t.contains("ibex.minimal: hypervolume"), "{t}");
+        assert!(t.contains("no stored grade to compare with"), "{t}");
+        // The reference point is written once, from this sweep.
+        let table = std::fs::read_to_string(tmp.path().join(grade::REFERENCES)).unwrap();
+        let r = grade::References::parse(&table).unwrap();
+        let r = r.get("ibex.minimal").unwrap().clone();
+        assert!(r.period_ps >= 880 && r.area_um2 >= 440.0, "{r:?}");
+        // A faster tight end in a later sweep, compared with the first by its commit.
+        write_at_sweep(
+            tmp.path(),
+            "20261102T000000Z",
+            "def",
+            vec![at_row(600, 620.0, 400.0), at_row(800, 790.0, 300.0)],
+        );
+        // The stamp of a grade is the second it was made in.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let args = GradeArgs {
+            control: Some("abc".into()),
+            change: None,
+        };
+        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        assert!(t.contains("control abc against change def"), "{t}");
+        assert!(t.contains("verdict: lands"), "{t}");
+        // The reference did not move.
+        let again = std::fs::read_to_string(tmp.path().join(grade::REFERENCES)).unwrap();
+        assert_eq!(again, table);
+        // Two stored grades compare without a sweep.
+        let args = GradeArgs {
+            control: Some("abc".into()),
+            change: Some("def".into()),
+        };
+        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        assert!(t.contains("hypervolume"), "{t}");
+        assert!(t.contains("verdict: lands"), "{t}");
+        // The other way round the same front moved inward.
+        let args = GradeArgs {
+            control: Some("def".into()),
+            change: Some("abc".into()),
+        };
+        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        assert!(t.contains("verdict: does not land"), "{t}");
+    }
+
+    #[test]
+    fn the_points_of_a_design_come_from_the_newest_sweep_that_has_every_target() {
+        let tmp = grade_root();
+        let mut o = options(FrontMode::FrontAt);
+        o.variants = vec!["ibex.minimal".into()];
+        write_at_sweep(
+            tmp.path(),
+            "20261101T000000Z",
+            "abc",
+            vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
+        );
+        // The newer sweep has only one of the two targets: it does not count.
+        write_at_sweep(
+            tmp.path(),
+            "20261102T000000Z",
+            "def",
+            vec![at_row(600, 620.0, 400.0)],
+        );
+        o.front_at = vec![600, 800];
+        let (g, _) = grades_from_sweep(tmp.path(), &o, "s").unwrap();
+        assert_eq!(g[0].commit, "abc");
+        // A design that no sweep has is refused by name.
+        o.variants = vec!["other.x".into()];
+        let e = grades_from_sweep(tmp.path(), &o, "s")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("other.x: no sweep"), "{e}");
+        // A point without a result does not complete a sweep.
+        let mut bad = at_row(800, 1.0, 1.0);
+        bad.outputs.clear();
+        write_at_sweep(
+            tmp.path(),
+            "20261103T000000Z",
+            "ghi",
+            vec![at_row(600, 600.0, 400.0), bad],
+        );
+        o.variants = vec!["ibex.minimal".into()];
+        let (g, _) = grades_from_sweep(tmp.path(), &o, "s").unwrap();
+        assert_eq!(g[0].commit, "abc");
     }
 }

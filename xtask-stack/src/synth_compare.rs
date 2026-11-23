@@ -20,6 +20,7 @@
 //! side with its reason, never a zero; the other side and the other designs go on. Needs
 //! `nix develop .#ref`. Not part of CI; the tests are.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -33,7 +34,7 @@ use crate::pulp::results::{Machine, utc_stamp, write_new};
 use crate::pulp::synth::{self, Buffering, EquivRow, Row as OursRow, STEPS};
 use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config, SCRIPT};
-use crate::synth_area::{LibCells, design_totals, liberty_files_cells};
+use crate::synth_area::{self, LibCells, design_totals, liberty_files_cells};
 
 pub(crate) mod cache;
 pub(crate) mod sweep;
@@ -192,6 +193,11 @@ pub(crate) struct Side {
     pub cells: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flops: Option<u64>,
+    /// Count and Liberty area per class of cell (G5), by the Liberty function of the cell:
+    /// `flop`, `latch`, `clock gate`, the combinational classes of `cell_class`, and
+    /// `unclassified` for cells the kit library does not describe (a macro view).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub classes: BTreeMap<String, ClassArea>,
     /// The mapped netlist before buffering and sizing: the same script with its `abc` call cut
     /// after the mapping (reference side only; ours is `area_um2`, `cells` and `flops` of the
     /// `map` step in the corpus record). Absent when it was not measured.
@@ -220,6 +226,54 @@ pub(crate) struct Side {
     /// Why a number is missing: one entry per failed step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
+}
+
+/// The cells of one class and their Liberty area.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClassArea {
+    pub cells: u64,
+    pub area_um2: f64,
+}
+
+/// Puts the class areas of the netlist file into `side`. Done after the cache of the reference
+/// side, which stores no classes, so a cached entry gets them from its netlist.
+fn add_classes(judge: &Judge, side: &mut Side, netlist: &Path) {
+    match read(netlist).and_then(|t| design_totals(&t, &judge.areas)) {
+        Ok(t) => side.classes = class_areas(&t),
+        Err(e) => side.notes.push(format!("class areas: {e:#}")),
+    }
+}
+
+/// The classes of a netlist from its totals; the area the classes do not cover is
+/// `unclassified`.
+fn class_areas(t: &synth_area::Totals) -> BTreeMap<String, ClassArea> {
+    let mut out: BTreeMap<String, ClassArea> = t
+        .classes
+        .iter()
+        .map(|(k, (c, a))| {
+            (
+                (*k).to_owned(),
+                ClassArea {
+                    cells: *c,
+                    area_um2: *a,
+                },
+            )
+        })
+        .collect();
+    let (cells, area) = out
+        .values()
+        .fold((0, 0.0), |(c, a), x| (c + x.cells, a + x.area_um2));
+    if t.cells > cells {
+        out.insert(
+            "unclassified".to_owned(),
+            ClassArea {
+                cells: t.cells - cells,
+                area_um2: (t.area - area).max(0.0),
+            },
+        );
+    }
+    out
 }
 
 /// Ours over the reference; absent when either number is.
@@ -559,6 +613,8 @@ struct Env<'a> {
     opensta: PathBuf,
     hd: PathBuf,
     kit_libertys: Vec<PathBuf>,
+    /// The compiled library of the kit, which gives the class of each cell.
+    kit_sclibs: Vec<PathBuf>,
     buffering: crate::pulp::kit::BufferingKit,
     /// The resolved pinned flow scripts of `--reference orfs`.
     orfs: Option<String>,
@@ -1269,7 +1325,15 @@ fn judge_of<'a>(
         }
         libertys.extend(views.files.values().map(|f| f.1.clone()));
     }
-    let areas = liberty_files_cells(&libertys)?;
+    let mut areas = liberty_files_cells(&libertys)?;
+    let paths: Vec<String> = env
+        .kit_sclibs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let libset = sc_db::LibSet::load("tt", &paths)
+        .map_err(|d| anyhow::anyhow!("loading the kit library for the cell classes: {d}"))?;
+    synth_area::assign_classes(&mut areas, &libset);
     let sdc_text = judge_sdc_text(&env.pkg, v, &lib.driving_cell, lib.load_ff)?;
     let sdc = dir.join("eval.sdc");
     std::fs::write(&sdc, sdc_text)?;
@@ -1327,7 +1391,10 @@ fn point_sides(
     if ours_netlist.is_file() {
         let d = dir.join("ours");
         match std::fs::create_dir_all(&d) {
-            Ok(()) => judge.measure(&mut ours, &ours_netlist, &d),
+            Ok(()) => {
+                judge.measure(&mut ours, &ours_netlist, &d);
+                add_classes(judge, &mut ours, &ours_netlist);
+            }
             Err(e) => ours.failed.push(format!("timing: {}: {e}", d.display())),
         }
     }
@@ -1345,6 +1412,9 @@ fn point_sides(
     match got {
         Ok(side) => reference = side,
         Err(e) => reference.failed.push(format!("synthesis: {e:#}")),
+    }
+    if reference.failed.is_empty() {
+        add_classes(judge, &mut reference, &rdir.join("netlist.v"));
     }
     (ours, ours_row, reference)
 }
@@ -1414,6 +1484,10 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
             override_ps,
             *ps,
         );
+        let remap = ours_row
+            .outputs
+            .get("remap")
+            .and_then(sweep::RemapOutcome::from_output);
         if *ps == period.ps {
             at_design = Some((ours.clone(), ours_row, reference.clone()));
         }
@@ -1422,6 +1496,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
             period_ps: *ps,
             ours,
             reference,
+            remap,
         });
     }
     let (ours, ours_row, reference) = at_design.context("the sweep has no design period run")?;
@@ -1547,6 +1622,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         opensta: opensta.clone(),
         hd,
         kit_libertys: kit.libertys.clone(),
+        kit_sclibs: kit.sclibs.clone(),
         buffering: kit.buffering,
         orfs: orfs.clone(),
         pkg: crate::pulp::package()?,
@@ -2335,12 +2411,14 @@ SC_PATHS_END\n";
                     period_ps: 6500,
                     ours: slow,
                     reference: side(100.0, 6.0, 200, 1.0),
+                    remap: None,
                 },
                 sweep::Point {
                     factor: 1.0,
                     period_ps: 13_000,
                     ours: row().ours,
                     reference: row().reference,
+                    remap: None,
                 },
             ],
             13_000,
@@ -2357,5 +2435,25 @@ SC_PATHS_END\n";
             t.contains("FAILED pulp/x.y (target 6500 ps) ours: equiv"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn class_areas_name_the_area_that_no_class_covers() {
+        let mut t = synth_area::Totals {
+            cells: 5,
+            area: 100.0,
+            ..synth_area::Totals::default()
+        };
+        t.classes.insert("flop", (2, 60.0));
+        t.classes.insert("inverter", (1, 10.0));
+        let c = class_areas(&t);
+        assert_eq!(c["flop"].cells, 2);
+        // Two cells of 30 um2 are in no class (a macro view the kit library does not describe).
+        assert_eq!(c["unclassified"].cells, 2);
+        assert!((c["unclassified"].area_um2 - 30.0).abs() < 1e-9);
+        // Nothing left over, nothing named.
+        t.cells = 3;
+        t.area = 70.0;
+        assert!(!class_areas(&t).contains_key("unclassified"));
     }
 }

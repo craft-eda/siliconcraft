@@ -1,0 +1,23 @@
+# The fixed reference points of the front grade (`bench corpus pnr --front-summary`, see
+# `xtask-stack/src/pulp/grade.rs`). One entry per variant, written once from the first graded
+# sweep of the variant and never changed, so the hypervolumes of different commits compare: the
+# period is 1.1 times the largest target or achieved period and the area 1.1 times the largest
+# area of that sweep, each rounded up. A point at or beyond it counts 0.
+
+[[reference]]
+variant = "ibex.minimal"
+period_ps = 10367
+area_um2 = 142086
+source = "20261123T053304Z, e266a895dee4de0a6af56285dd454795274e0a69: 1.1 times the largest target or achieved period and the largest area of the points at 8000 8337 8700 9062 9424 ps, rounded up"
+
+[[reference]]
+variant = "cvfpu.fp32_fma"
+period_ps = 25512
+area_um2 = 47680
+source = "20261123T053319Z, 88e55f4c135dc4ac4829945823ecea8c2b991afa: 1.1 times the largest target or achieved period and the largest area of the points at 20000 20516 21408 22300 23192 ps, rounded up"
+
+[[reference]]
+variant = "serial_link.default"
+period_ps = 4485
+area_um2 = 115197
+source = "20261123T053325Z, 88e55f4c135dc4ac4829945823ecea8c2b991afa: 1.1 times the largest target or achieved period and the largest area of the points at 3500 3606 3763 3920 4077 ps, rounded up"

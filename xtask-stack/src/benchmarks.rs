@@ -1075,9 +1075,17 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
     }
     let value: serde_json::Value = serde_json::from_str(text).context("not JSON")?;
     // The pnr sweeps have their own type, chosen by the target: they carry `cpu_limit_s` too.
-    let is_pnr = ["sc-pnr-", "orfs-pnr-", "sc-front-", "orfs-front-"]
-        .iter()
-        .any(|p| target.starts_with(p));
+    let is_pnr = [
+        "sc-pnr-",
+        "orfs-pnr-",
+        "sc-front-",
+        "orfs-front-",
+        "sc-frontat-",
+        "orfs-frontat-",
+        "sc-allout-",
+    ]
+    .iter()
+    .any(|p| target.starts_with(p));
     let (kind, h, rows) = if is_pnr {
         let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
         let h = Header {
@@ -1200,6 +1208,28 @@ fn read_dir(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
 // ---------------------------------------------------------------------------------------
 // Building
 
+/// Checks a result file that no page draws: a stored front or grade below `corpus/pulp`, or a
+/// record of `bench synth-compare`. False for any other file.
+fn check_stored(rel: &Path, text: &str) -> Result<bool> {
+    let context = || format!("{RESULTS_ROOT}/{}", rel.display());
+    if let Ok(inside) = rel.strip_prefix("corpus/pulp") {
+        let folder = inside.iter().next().and_then(|c| c.to_str()).unwrap_or("");
+        if folder.starts_with(crate::pulp::front::STORE_PREFIX) {
+            crate::pulp::front::validate(inside, text).with_context(context)?;
+            return Ok(true);
+        }
+        if folder.starts_with(crate::pulp::grade::STORE_PREFIX) {
+            crate::pulp::grade::validate(inside, text).with_context(context)?;
+            return Ok(true);
+        }
+    }
+    if let Ok(inside) = rel.strip_prefix(synth_compare::SUITE) {
+        synth_compare::validate(inside, text).with_context(context)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// The runs as the output. `on_main` says for a commit whether it is reachable from main
 /// (`None`: `git` cannot say); `git_note` explains why when it cannot.
 pub(crate) fn build(
@@ -1210,23 +1240,9 @@ pub(crate) fn build(
 ) -> Result<Output> {
     let mut parsed = Vec::new();
     for (rel, text) in files {
-        // The stored fronts of `bench corpus pnr --front-summary` are checked here; no page draws
-        // them.
-        if let Ok(inside) = rel.strip_prefix("corpus/pulp")
-            && inside
-                .iter()
-                .next()
-                .and_then(|c| c.to_str())
-                .is_some_and(|c| c.starts_with(crate::pulp::front::STORE_PREFIX))
-        {
-            crate::pulp::front::validate(inside, text)
-                .with_context(|| format!("{RESULTS_ROOT}/{}", rel.display()))?;
-            continue;
-        }
-        // The records of `bench synth-compare` are read and checked here; no page draws them.
-        if let Ok(inside) = rel.strip_prefix(synth_compare::SUITE) {
-            synth_compare::validate(inside, text)
-                .with_context(|| format!("{RESULTS_ROOT}/{}", rel.display()))?;
+        // The stored fronts and grades of `bench corpus pnr --front-summary` and the records of
+        // `bench synth-compare` are read and checked here; no page draws them.
+        if check_stored(rel, text)? {
             continue;
         }
         parsed.push(

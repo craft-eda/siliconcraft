@@ -95,6 +95,18 @@ Where the entries come from:
 - **No mapped netlist before buffering.** That second run cuts the default ABC script, so the side has no `map_netlist`.
 - **Judge.** The same timer, constraint text and Liberty area as the other references.
 
+### Grading a sweep
+
+`bench synth-compare --sweep` puts a grade of the two fronts in the `sweep` member of each row. Periods are the achieved period of the one timer (ns), areas are Liberty areas (um2).
+
+- **Margins.** For every non-dominated point of the reference front: our area at its period over its area, and our period at its area over its period (`grade::margins`, linear interpolation between our non-dominated points). A period slower than all of ours is served by our slowest point, an area above all of ours by our fastest point. A period faster than our fastest, or an area below our smallest, is a loss and prints `n/a`; the grade of the design is the worst ratio, or `n/a` with the number of points not reached when there is a loss. Below 1 is a win.
+- **Hypervolume.** Of each front against one reference point: 1.1 times the largest target or achieved period and 1.1 times the largest area of both sides of the sweep. The numbers compare ours with the reference inside one record; across records the margins are the comparable grade, because the reference point moves with our areas.
+- **Non-monotone points.** Per side, the pairs of targets in which the tighter target gave the larger achieved period (`inversions`) and the pairs in which a met target lies below a missed one.
+- **Remap and over-delivery.** Per point, the stop reason, kept and undone rounds and the start and end worst slack of `opt.remap_timing`, and the target less our achieved period (positive: the flow gave a faster netlist than asked).
+- **Area by class.** Per side, the count and area per class of cell at every point, by the Liberty function of the cell (`flop`, `latch`, `clock gate`, the combinational classes of `cell_class.rs`; cells the kit library does not describe, such as a macro view, are `unclassified`). The table shows the design period.
+
+The reference side is cached without its classes; they are computed from the cached netlist.
+
 ### The ORFS reference
 
 `bench synth-compare --reference orfs` replaces the Yosys script by the synthesis stage of the pinned OpenROAD-flow-scripts (`SC_ORFS`, read unmodified): the stage `1_synth` of the same run that `bench corpus pnr --flow orfs` makes, stopped after that stage, from the same RTL, Slang options and constraint text. Our flow and this reference are judged by the same OpenSTA run (no wires, one constraint text, the design period, Liberty area), so the numbers compare like with like.
