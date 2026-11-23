@@ -417,6 +417,34 @@ The swap shortens the period on both designs (193 ps and 680 ps) at 0.6 % less a
 
 *The design-rule checks.* On `ibex.minimal` at 13 ns on sky130, with the checks of a resize on the net in front of every input pin and the summed rises of resizes that share a net, the pass loop leaves 0 pins above their transition limit and 0 nets above their capacitance limit after `timing_gp`; with the checks left out (the path pin alone, rises not summed) it leaves 463 pins and 11 nets (the same code otherwise, `timing.drc` on the checkpoint of the step). The first version of the checks, measured on the whole-round loop, took 183 pins to 7.
 
+#### Placement in each pass
+
+`ibex.minimal` at 8000 ps, sky130, the corpus flow with kept checkpoints, `timing_legal` run again from the checkpoint of `repair_legal` with 8 threads (load average 50 to 120, so only CPU is comparable). Two starts: the flow as it is, and the flow with the timing weights of legalisation and detailed placement on (`place.lg.timing`, `place.dp.timing`). Our timer with Steiner wires and the kit RC; WNS in ps, TNS in ns.
+
+| Step | Start: flow | Start: timing weights |
+| --- | --- | --- |
+| `legalize` | -828.9 / -394.8 | -819.8 / -390.6 |
+| `detailed` | -1047.6 / -580.7 | -853.6 / -437.4 |
+| `repair_legal` | -1047.8 / -583.1 | -855.2 / -449.5 |
+| `timing_legal`, placement after the rounds: end of the rounds | -703.2 / -301.1 | -679.1 / -201.6 |
+| the same, after the placement | -742.7 / -314.5 | -751.6 / -224.9 |
+| `timing_legal`, placement in each pass | -694.6 / -327.9 | -694.1 / -276.5 |
+| the same without pin swaps | -707.1 / -308.7 | -680.8 / -285.8 |
+
+With the placement after the rounds both starts ended near -745 ps: the rounds gained less from the better start than the placement after them lost (39.5 ps of 309 changed cells, 142 moved; 72.5 ps of 426 changed cells, 229 moved). Placed in each pass, a resize whose placement loses slack is judged with that loss, the end is what the passes saw, and the area added is 486.7 instead of 1362.6 um² and 942.2 instead of 1921.8 um². The CPU time of the step grows from 36 to 75 s and from 34 to 65 s, mostly the timer sync of the moved cells (21.7 to 49.7 s); the placements of 891 passes take 0.8 s of CPU. `legalize_new` after the step moves no cell. The total negative slack ends lower with the placement in each pass (13 and 52 ns): the worst-slack phase keeps every pass of its endpoint, and the placement of a pass shifts the cells around it.
+
+What limits the rounds in both starts: the worst-slack phase gives up its endpoints for want of a move (60 and 239 endpoints, none by `opt.repair_timing.endpoint_patience`), and ends at its budget of `opt.repair_timing.stage_budget` passes per stage (840 passes) while it works on endpoints it puts back. On the 41819 and 46279 stages read in the passes, 34070 and 39998 have no candidate: on 17824 and 19130 every resize has a negative estimated gain, on 8189 and 9808 only a resize in the direction `Dirs` forbids is left. The worst path is 60 stages of logic with small wire delays; sizing has reached its optimum by the stage estimate, so what is left is the logic of the path. Taking `Dirs` away (the same run, the flow start, placement in each pass) gives -869.3 ps: the sizes flip and 15 endpoints are given up by patience. The total phase keeps no batch (4 of 4 undone, each lowers the worst slack by 40 to 60 ps).
+
+Front grade against `46ca43d275` (`bench corpus pnr --front-summary`), placement in each pass with pin swaps, on its own and with `place.dp.timing` on:
+
+| Design | Placement in each pass | With `place.dp.timing` | `place.dp.timing` alone |
+| --- | --- | --- | --- |
+| `ibex.minimal` 8000 to 9424 ps | +2.94 % | +2.66 % | +2.37 % |
+| `cvfpu.fp32_fma` 20000 to 23192 ps | -0.22 % | -0.03 % | -0.16 % |
+| `serial_link.default` 3500 to 4077 ps | +0.23 % | +0.26 % | -0.66 % |
+
+On `ibex.minimal` the points at 8000, 8337 and 8700 ps reach 47, 62 and 24 ps shorter periods with 876, 113 and 54 um² less area; the point at 9062 ps ends 13.5 ps slower with 64 um² less, which no point of the front reaches. On `cvfpu.fp32_fma` the two tight points end 25 and 31 ps slower: `timing_legal` meets its target there in both arms (end slack +1 and +27 ps, 5 and 9 changed cells), so the difference comes from the steps after it. The landing rule (no front moves inward) is met by neither arm.
+
 #### Repair on the placement
 
 Inputs: `ibex.full` (63,628 clock sinks, default knobs, 8 threads), one flow file with one change at a time from the same floorplan. `opt.repair_design` and `timing.drc` use `timing.delay_calc = correlate`, `timing.wire = steiner` and the kit wire RC. HPWL in 1e9 DBU after each step; the violations are `timing.drc` after the clock trees, transition pins / capacitance nets; the skew is the larger over the edges of the largest minus the smallest latency over all trees. Timing weights of the placer are off in all of them.
@@ -643,6 +671,8 @@ Trial placement, repair column. The model counts the buffers of a whole net, the
 
 ## Revisit when
 
+- The scan of the object arrays in the placement of each pass of `opt.repair_timing` shows in its run time on a design of millions of cells: a spatial index of the rows kept across passes makes the window placement and the scan for the neighbours the size of the windows. Dense rows that move the cells of a pass far: diffusion-based migration [@ren07] in place of the window.
+- The worst-slack phase reaches the optimum of sizing by the stage estimate on its endpoints (no candidate with a positive gain): a split of the load in a step with `legalize_changed` (its buffer as a new object of the placement model of the passes) is the next move to try there.
 - The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. A faster merge of the solution sets is needed if the work of a large `dp_sinks` is too high.
 - Port punching and the pull leave the fixed loads of `OPT0024` nets over their limit on a design where the ports lead to segments that cannot move (cycles, ports that leave the design, input or far buffers on the way): a second grouping rule or a pin-level rebinding is needed.
 - Stages whose estimate changes by hundreds of picoseconds when a pin moves by a micrometre (a Steiner tree near a change of shape) are left above their limit after legalization or a later move: the stage check needs a margin against small moves of its pins, or a tree whose shape does not depend on them.
