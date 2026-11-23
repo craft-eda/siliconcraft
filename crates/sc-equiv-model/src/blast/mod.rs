@@ -315,6 +315,10 @@ pub fn comb_with_z(
 
 /// As [`comb_with_z`], and records for each node the AIG variables its blast added: `spans[i]`
 /// is the half-open range `(first, end)` of node `i` (see [`crate::profile`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state that the one caller, the encoder, chooses"
+)]
 pub(crate) fn comb_with_z_spans(
     m: &Module,
     enc: Encoding,
