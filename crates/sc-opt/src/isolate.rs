@@ -195,3 +195,6 @@ pub(crate) fn expand(sol: &Solution, iso: &Isolation) -> Solution {
         ..sol.clone()
     }
 }
+
+#[cfg(test)]
+mod tests;

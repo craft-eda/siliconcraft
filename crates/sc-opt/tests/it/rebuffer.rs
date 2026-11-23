@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::tree::{Load, RootStage, StageTree, TreeEval, TreeSink};
+use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeEval, TreeSink};
 use sc_buffer::vg::{Extra, Shape, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageDetail, StageModel, StageSink, Term};
 use sc_core::geom::Point;
@@ -447,4 +447,178 @@ fn the_recovery_margin_reduces_the_relaxation_and_keeps_required_time() {
     );
     assert!(rb.area_sites <= rh.area_sites && rh.area_sites <= ra.area_sites);
     assert!(rb.area_sites < ra.area_sites, "{rb:?} {ra:?}");
+}
+
+/// The keep rule never takes a tree more than the relaxation below the best tree it knows: when
+/// the old tree is faster than the timing tree of the program (which happens when the program
+/// solves a reduced problem, the isolation of a net above `dp_sinks`), the floor is the old
+/// tree's, so a narrower but slower timing tree does not replace it.
+#[test]
+fn the_floor_is_below_the_faster_of_the_old_and_the_timing_tree() {
+    // old q 100 on 20 sites, best q 80 on 10 sites, relax 5: best is 20 ps slower.
+    let (old, best) = (ev(100.0, 20), ev(80.0, 10));
+    assert_eq!(choose(&old, &best, None, 5.0), Pick::Old);
+    // A recovery tree within the relaxation of the old tree and narrower than it wins.
+    assert_eq!(choose(&old, &best, Some(&ev(96.0, 12)), 5.0), Pick::Rec);
+    assert_eq!(choose(&old, &best, Some(&ev(94.0, 12)), 5.0), Pick::Old);
+    // When best is the faster one nothing changes: its floor, the least width.
+    assert_eq!(choose(&ev(95.0, 4), &ev(100.0, 30), None, 10.0), Pick::Old);
+}
+
+/// The old tree of `s` as a good buffered tree: leaf 0 on the driver net, the other leaves in
+/// groups of `per` behind a buffer of cell 2 each, those buffers behind one more buffer of cell 2.
+fn buffered_old(s: &Setup, per: usize) -> StageTree {
+    let at = Point { x: 0, y: 0 };
+    let groups: Vec<Vec<usize>> = (1..s.terms.len())
+        .collect::<Vec<_>>()
+        .chunks(per)
+        .map(<[usize]>::to_vec)
+        .collect();
+    let leaf = |i: usize| TreeSink {
+        at: s.terms[i].at,
+        cap_ff: s.terms[i].cap_ff,
+        load: Load::Leaf {
+            q_ps: s.terms[i].q_ps,
+        },
+    };
+    let input = |j: u32| TreeSink {
+        at,
+        cap_ff: 1.0,
+        load: Load::Buf(j),
+    };
+    let mut bufs = vec![BufStage {
+        cell: LibCellId::new(2),
+        out_at: at,
+        sites: 4,
+        sinks: (0..groups.len()).map(|g| input(g as u32 + 1)).collect(),
+    }];
+    for g in &groups {
+        bufs.push(BufStage {
+            cell: LibCellId::new(2),
+            out_at: at,
+            sites: 4,
+            sinks: g.iter().map(|&i| leaf(i)).collect(),
+        });
+    }
+    StageTree {
+        root: RootStage {
+            cell: LibCellId::new(0),
+            out_pin: 0,
+            driver: 0,
+            port: None,
+            at,
+            sinks: vec![leaf(0), input(0)],
+        },
+        bufs,
+    }
+}
+
+/// The plan of the net of `setup(100)` (above `dp_sinks`, so isolated) with the good buffered
+/// old tree of `buffered_old`, at the slack `slack_old`, `skip_work` as in [`plan_net_with`] and
+/// the switch of the isolation.
+fn plan_good_old(slack_old: f64, skip_work: u64, iso: bool) -> sc_opt::rebuffer::NetPlan {
+    let s = setup(100);
+    let f = flat();
+    let snap = f.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &f.w.libs).unwrap();
+    let routed: BTreeSet<_> = routed_nets(&snap.design);
+    let guard = Guard::default();
+    let m = Lin;
+    let mut c = case(&s, &m, slack_old);
+    c.old = buffered_old(&s, 10);
+    c.isolate = iso;
+    plan_net_with(
+        &c,
+        &Strip {
+            hier: &hier,
+            routed: &routed,
+            guard: &guard,
+        },
+        skip_work,
+    )
+    .unwrap()
+}
+
+/// The required time of the timing tree of the program on the reduced problem of `setup(100)`:
+/// from the plan with the unbuffered old tree, which the timing tree beats, so its floor is that
+/// required time less the relaxation.
+fn timing_q_reduced(slack_old: f64) -> f64 {
+    let p = plan(&setup(100), slack_old);
+    assert!(p.best.unwrap().q_root > p.old.q_root, "{p:?}");
+    p.dp_floor.unwrap() + p.relax
+}
+
+/// The plan of a net above `dp_sinks` whose old tree is already good: whatever the isolation
+/// builds, the tree kept has a required time at the driver no more than the relaxation below
+/// the old one, under the same model.
+#[test]
+fn a_net_above_dp_sinks_never_loses_more_than_the_relaxation_against_its_old_tree() {
+    let p = plan_good_old(0.0, RECOVER_SKIP_WORK, true);
+    // The case of the test: the timing tree of the reduced problem is slower than the old tree
+    // by more than the relaxation, and narrower.
+    let best = p.best.unwrap();
+    assert!(best.q_root < p.old.q_root - p.relax, "{best:?} {:?}", p.old);
+    assert!(best.area_sites < p.old.area_sites, "{best:?} {:?}", p.old);
+    let kept = match p.pick {
+        Pick::Old => p.old,
+        Pick::Best => best,
+        Pick::Rec => p.rec.unwrap(),
+    };
+    assert!(
+        kept.q_root >= p.old.q_root - p.relax,
+        "kept {kept:?} against old {:?}, relax {}, pick {:?}, best {best:?}",
+        p.old,
+        p.relax,
+        p.pick,
+    );
+}
+
+/// When the old tree is faster than the timing tree by more than the relaxation, the floor of the
+/// recovery pass lies above the timing tree of the program: the pass cannot find a tree and does
+/// not run, and that is no cap.
+#[test]
+fn the_recovery_does_not_run_when_its_floor_is_above_the_timing_tree() {
+    let p = plan_good_old(0.0, RECOVER_SKIP_WORK, true);
+    let no_rec = plan_good_old(0.0, 0, true);
+    assert!(p.old.q_root - p.best.unwrap().q_root > p.relax, "{p:?}");
+    assert!(p.rec.is_none() && !p.capped, "{p:?}");
+    // The work is that of the timing pass alone: a plan whose recovery is skipped by the work.
+    assert_eq!(p.work, no_rec.work, "{p:?}");
+}
+
+/// When the old tree is faster than the timing tree by less than the relaxation, the floor of the
+/// recovery pass is raised by that difference, and the recovery tree meets the floor of the keep
+/// rule.
+#[test]
+fn the_floor_of_the_recovery_pass_is_raised_to_the_old_tree() {
+    // A slack of 2000 ps gives a relaxation of about 500 ps, above what the old tree has over the
+    // timing tree.
+    let p = plan_good_old(2000.0, RECOVER_SKIP_WORK, true);
+    let (best, old) = (p.best.unwrap(), p.old);
+    let gap = old.q_root - best.q_root;
+    assert!(gap > 0.0 && gap < p.relax, "gap {gap} relax {}", p.relax);
+    // The program's own timing tree, on the reduced problem of the plan.
+    let sol_q = timing_q_reduced(2000.0);
+    assert!(
+        (p.dp_floor.unwrap() - (sol_q + gap - p.relax)).abs() < 1e-9,
+        "floor {:?}, program {sol_q}, gap {gap}, relax {}",
+        p.dp_floor,
+        p.relax
+    );
+    let rec = p.rec.unwrap();
+    assert!(
+        rec.q_root >= old.q_root - p.relax,
+        "{rec:?} {old:?} {}",
+        p.relax
+    );
+}
+
+/// With the isolation off, a net above `dp_sinks` has no reduced problem and keeps its old tree
+/// without running the program, whose work grows with the terminals.
+#[test]
+fn a_net_above_dp_sinks_without_the_isolation_keeps_its_tree_without_the_program() {
+    let p = plan_good_old(0.0, RECOVER_SKIP_WORK, false);
+    assert_eq!(p.pick, Pick::Old, "{p:?}");
+    assert!(p.best.is_none() && p.rec.is_none(), "{p:?}");
+    assert_eq!(p.work, 0, "{p:?}");
 }

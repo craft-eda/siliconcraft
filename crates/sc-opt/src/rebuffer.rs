@@ -13,15 +13,22 @@
 //!    the required time of `best` less that of the old tree (`slack_best`), the slack moved by
 //!    the model's difference between the two trees; the offset of the driver cancels.
 //! 3. The relaxation, the rule of the `OpenROAD` resizer \[@openroad-rsz-source\] (public source, not a
-//!    paper): `relax = max(0, slack_best) / 4 + 0.01 (d_drv + crit(best))`, with `d_drv` the
-//!    delay of the stage of the driver in `best` and `crit` the delay from its output to the most
-//!    critical leaf ([`TreeEval::crit_ps`]).
+//!    paper): `relax = max(0, slack_top) / 4 + 0.01 (d_drv + crit(top))`, with `top` the faster
+//!    of `best` and the old tree ([`reference`]), `slack_top` its slack in the slack frame,
+//!    `d_drv` the delay of the stage of the driver in `top` and `crit` the delay from its output
+//!    to the most critical leaf ([`TreeEval::crit_ps`]). Measuring from the old tree when it is
+//!    the faster one is ours: the timing tree can be the slower one when the program solved the
+//!    reduced problem of a net above `dp_sinks` (`crate::isolate`) or its model and the
+//!    evaluation disagree, and a floor below the old tree would then let a narrower, slower tree
+//!    replace it.
 //! 4. The recovery pass (ours: one pass, the competitor runs five): [`Vg::solve_recover`] with
-//!    the floor `sol_best.q - relax` in the model of the dynamic program, then evaluated: `rec`.
+//!    the floor `sol_best.q + (top.q_root - best.q_root) - relax` in the model of the dynamic
+//!    program, then evaluated: `rec`. A floor above `sol_best.q` has no solution and the pass
+//!    does not run.
 //! 5. The keep rule ([`choose`]): over old, best and rec by their evaluated numbers, exact
-//!    comparisons, those at or above the evaluated floor `best.q_root - relax` compete, the least
+//!    comparisons, those at or above the evaluated floor `top.q_root - relax` compete, the least
 //!    width in sites wins, ties go to the larger required time and then to the order old, best,
-//!    rec. `best` always competes.
+//!    rec. `top` always competes.
 //!
 //! The strip of the old buffers is planned by the removal planner on exactly the tree buffers
 //! ([`remove::group_with`] under [`Scope::All`]); a tree it keeps is an error (`OPT0100`), since
@@ -214,7 +221,7 @@ pub struct Case<'a> {
     /// buffer list (`sc_buffer::choose::target_slew`).
     pub in_slew_ps: Option<f64>,
     /// The required time in ps the recovery pass does not give back
-    /// (`opt.buffer.rebuffer_margin_ps`): the relaxation is reduced by it, not below 0.
+    /// (`opt.rebuffer.margin_ps`): the relaxation is reduced by it, not below 0.
     pub recover_margin_ps: f64,
     /// Whether a root above `dp_sinks` leaves is planned by the isolation of its critical sinks
     /// (`opt.rebuffer.isolate`).
@@ -265,8 +272,8 @@ pub struct NetPlan {
     pub slack_best: f64,
     /// The relaxation in ps.
     pub relax: f64,
-    /// The floor in the model of the dynamic program passed to the recovery pass, `None` when it
-    /// did not run.
+    /// The floor in the model of the dynamic program computed for the recovery pass, `None` when
+    /// the timing pass gave no tree.
     pub dp_floor: Option<f64>,
     /// The work units of the dynamic programs.
     pub work: u64,
@@ -282,16 +289,27 @@ pub struct NetPlan {
 /// The relaxation: a quarter of a positive slack plus 1 % of the delay of the driver stage and
 /// of the path to the most critical leaf, after the `OpenROAD` resizer. Never negative.
 #[must_use]
-pub fn relax(slack_best: f64, d_drv_ps: f64, crit_ps: f64) -> f64 {
-    slack_best.max(0.0) / 4.0 + 0.01 * (d_drv_ps + crit_ps)
+pub fn relax(slack: f64, d_drv_ps: f64, crit_ps: f64) -> f64 {
+    slack.max(0.0) / 4.0 + 0.01 * (d_drv_ps + crit_ps)
+}
+
+/// The faster of the old tree and the timing tree: the tree the relaxation and the floor of the
+/// keep rule are measured from. The timing tree is the faster one unless the program solved a
+/// reduced problem (`crate::isolate`) or its model and the evaluation disagree; then the floor
+/// is the old tree's, so no tree that is slower than the old one by more than the relaxation is
+/// kept for its width.
+#[must_use]
+pub fn reference<'a>(old: &'a TreeEval, best: &'a TreeEval) -> &'a TreeEval {
+    if old.q_root > best.q_root { old } else { best }
 }
 
 /// The keep rule: among old, best and rec (when it exists) those with a required time at or
-/// above `best.q_root - relax` compete; the least width in sites wins, ties go to the larger
-/// required time, then to the order old, best, rec. All comparisons are exact.
+/// above the floor `reference(old, best).q_root - relax` compete; the least width in sites wins,
+/// ties go to the larger required time, then to the order old, best, rec. All comparisons are
+/// exact.
 #[must_use]
 pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f64) -> Pick {
-    let floor = best.q_root - relax;
+    let floor = reference(old, best).q_root - relax;
     let mut all = vec![(Pick::Old, old), (Pick::Best, best)];
     if let Some(r) = rec {
         all.push((Pick::Rec, r));
@@ -311,6 +329,7 @@ pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f6
             win = Some((p, e));
         }
     }
+    // The reference meets the floor, so a winner exists.
     win.map_or(Pick::Best, |(p, _)| p)
 }
 
@@ -485,7 +504,11 @@ fn driver_delay_min(case: &Case<'_>) -> Result<f64, Diagnostic> {
 /// the search for what cannot win.
 #[must_use]
 pub fn recover_bound(timing_sites: u64, old: &TreeEval, best: &TreeEval, relax: f64) -> u64 {
-    if old.q_root.total_cmp(&(best.q_root - relax)).is_ge() {
+    if old
+        .q_root
+        .total_cmp(&(reference(old, best).q_root - relax))
+        .is_ge()
+    {
         timing_sites.min(old.area_sites)
     } else {
         timing_sites
@@ -532,6 +555,11 @@ pub fn plan_net_with(
     // A net above `dp_sinks` leaves: the critical sinks and clusters of the others are the
     // terminals of the dynamic programs.
     let iso = if case.isolate { isolate(case)? } else { None };
+    // The program does not take more than `dp_sinks` terminals (its work and memory grow with
+    // them): a net above the limit without a reduced problem keeps its old tree.
+    if iso.is_none() && case.leaves.len() > case.knobs.dp_sinks {
+        return Ok(plan);
+    }
     let terms: &[Term] = iso.as_ref().map_or(&case.leaves[..], |i| &i.terms[..]);
     let widen = |s: &Solution| -> Solution {
         iso.as_ref()
@@ -555,11 +583,18 @@ pub fn plan_net_with(
     let (best_plan, best_tree) = lower(&widen(&sol_best), case);
     let best = evaluate(case.model, &best_tree)?;
     plan.slack_best = case.slack_old + best.q_root - old.q_root;
-    plan.relax =
-        (relax(plan.slack_best, best.d_drv_ps, best.crit_ps) - case.recover_margin_ps).max(0.0);
+    // The relaxation and the floor are measured from the faster of the old and the timing tree.
+    let top = *reference(&old, &best);
+    plan.relax = (relax(
+        case.slack_old + top.q_root - old.q_root,
+        top.d_drv_ps,
+        top.crit_ps,
+    ) - case.recover_margin_ps)
+        .max(0.0);
     plan.best = Some(best);
-    // The floor is in the model of the dynamic program, from its own timing pass.
-    let floor = sol_best.q - plan.relax;
+    // The floor is in the model of the dynamic program, from its own timing pass, raised by
+    // what the old tree has over the timing tree in the evaluation.
+    let floor = sol_best.q + (top.q_root - best.q_root) - plan.relax;
     plan.dp_floor = Some(floor);
     let rec_in = Recover {
         floor,
@@ -585,7 +620,9 @@ pub fn plan_net_with(
         c_res_ff: plan.relax * RECOVER_RES_SHARE * RECOVER_C_PER_PS,
     };
     let skipped = timing.work >= skip_work;
-    let recovered = if skipped {
+    // A floor above the timing tree of the program has no solution: the recovery cannot win.
+    let futile = floor > sol_best.q;
+    let recovered = if skipped || futile {
         Out::default()
     } else {
         vg.solve_recover(case.source, &shape, terms, &extra, &rec_in)?
