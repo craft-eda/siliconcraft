@@ -65,6 +65,9 @@
         # SystemVerilog frontend built in and its own copy of ABC.
         yosys = pkgs.yosys;
         kepler-formal = pkgs.callPackage ./nix/kepler-formal.nix { };
+        # ABC of berkeley-abc at a fixed commit: the ABC of `cargo xtask oracle logic`. The reference
+        # flow and the `abc` worker keep the ABC of the Yosys pin.
+        abc = pkgs.callPackage ./nix/abc.nix { };
         # rIC3, the model checker that decides the sign-off equivalence (`cargo xtask bench sec`),
         # and the PDK functional model of the clock gate cell that the hand-written model is
         # checked against. Only the `ref` shell uses them.
@@ -180,6 +183,8 @@
           SC_OPENSTA = self.packages.${pkgs.stdenv.hostPlatform.system}.opensta;
           SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
+          # The ABC of berkeley-abc, for `cargo xtask oracle logic`.
+          SC_ABC = self.packages.${pkgs.stdenv.hostPlatform.system}.abc;
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
           SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_MOCKTURTLE = self.packages.${pkgs.stdenv.hostPlatform.system}.mockturtle-driver;

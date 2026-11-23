@@ -20,7 +20,7 @@
 //! inputs are AIG files; the critical regions of a flow run are not inputs yet (#1437). The
 //! passes `choices`, `delay-map`, `adders` and `mig-depth` are refused.
 //!
-//! Every tool is a process (never linked): `yosys-abc` of the Yosys pin (`SC_YOSYS`) and the
+//! Every tool is a process (never linked): `abc` of `nix/abc.nix` (`SC_ABC`, berkeley-abc) and the
 //! driver built from the pinned mockturtle (`SC_MOCKTURTLE`, `nix/mockturtle-driver`). Seeds and
 //! options are fixed, so the same commit gives the same rows. The tests use a fake backend.
 
@@ -735,14 +735,13 @@ pub fn run(root: &Path, pass: &str, wanted: &[String]) -> Result<()> {
         .iter()
         .filter(|i| wanted.is_empty() || wanted.contains(&i.name))
         .collect();
-    let yosys =
-        env_path("SC_YOSYS").context("SC_YOSYS is not set (run inside `nix develop .#ref`)")?;
+    let abc = env_path("SC_ABC").context("SC_ABC is not set (run inside `nix develop .#ref`)")?;
     let mockturtle = env_path("SC_MOCKTURTLE")
         .context("SC_MOCKTURTLE is not set (run inside `nix develop .#ref`)")?
         .join("bin/mockturtle-driver");
     let lib = env_path("SC_SKY130_HD").map(|d| d.join("sky130_fd_sc_hd__tt_025C_1v80.lib"));
     let be = Real {
-        abc: yosys.join("bin/yosys-abc"),
+        abc: abc.join("bin/abc"),
         mockturtle,
         lib,
     };
@@ -1166,12 +1165,12 @@ mod tests {
 
     /// The stages of the first pass on the committed probe AIG, with the real tools.
     #[test]
-    #[ignore = "needs `nix develop .#ref` (SC_YOSYS, SC_MOCKTURTLE)"]
+    #[ignore = "needs `nix develop .#ref` (SC_ABC, SC_MOCKTURTLE)"]
     fn the_probe_table_is_reproduced() {
         let root = repo_root();
-        let yosys = env_path("SC_YOSYS").unwrap();
+        let abc = env_path("SC_ABC").unwrap();
         let be = Real {
-            abc: yosys.join("bin/yosys-abc"),
+            abc: abc.join("bin/abc"),
             mockturtle: env_path("SC_MOCKTURTLE")
                 .unwrap()
                 .join("bin/mockturtle-driver"),

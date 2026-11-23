@@ -2129,10 +2129,10 @@ fn two_multipliers(bits: u32) -> sc_bit::aiger::Aig {
     }
 }
 
-/// The number of ANDs that the real `yosys-abc` of `$SC_YOSYS` leaves after `script`.
+/// The number of ANDs that the real `abc` of `$SC_ABC` leaves after `script`.
 fn real_abc_ands(aig: &sc_bit::aiger::Aig, script: &str) -> usize {
-    let Ok(root) = std::env::var("SC_YOSYS") else {
-        panic!("SC_YOSYS is not set (`nix develop .#ref`)");
+    let Ok(root) = std::env::var("SC_ABC") else {
+        panic!("SC_ABC is not set (`nix develop .#ref`)");
     };
     let dir = tempfile::tempdir().unwrap();
     let bytes = sc_bit::aiger::write(aig, sc_bit::aiger::Format::Binary).unwrap();
@@ -2141,7 +2141,7 @@ fn real_abc_ands(aig: &sc_bit::aiger::Aig, script: &str) -> usize {
         script: script.to_owned(),
         writes_first: false,
     };
-    let out = std::process::Command::new(Path::new(&root).join("bin/yosys-abc"))
+    let out = std::process::Command::new(Path::new(&root).join("bin/abc"))
         .current_dir(dir.path())
         .args(["-q", &ex.command()])
         .output()
@@ -2154,7 +2154,7 @@ fn real_abc_ands(aig: &sc_bit::aiger::Aig, script: &str) -> usize {
 }
 
 #[test]
-#[ignore = "runs the real yosys-abc: needs SC_YOSYS (`nix develop .#ref`)"]
+#[ignore = "runs the real abc: needs SC_ABC (`nix develop .#ref`)"]
 fn recipe_two_is_smaller_than_recipe_one_with_the_real_abc() {
     let aig = two_multipliers(5);
     let one = real_abc_ands(&aig, &script_of(1, 3000).unwrap());
