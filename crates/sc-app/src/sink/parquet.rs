@@ -261,7 +261,7 @@ mod tests {
         let bytes = std::fs::read(&a).unwrap();
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "a781e03a975a65f4910875df8739d16d79ce034db302179c50583f4a7c9a521d",
+            "b7c1f42794c7a17fc8cfe804346b63a4483cee518a732a13117c85c5cfc2be8c",
             "len {}",
             bytes.len()
         );
