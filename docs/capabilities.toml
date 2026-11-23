@@ -532,6 +532,16 @@ own = true
 note = "A read of an unpacked array of three or more elements becomes a decode of the position when that is smaller than the `mux` tree."
 
 [[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Array read marks"
+need = "Mark the read of a memory so that logic optimisation keeps the same row grouping for every data bit"
+reference = "none"
+status = "in-progress"
+issues = [1524]
+own = true
+note = "With `datapath.array_marks` on, the one-hot AND-OR read of a memory is a region with the row selects and data bits as boundary signals, and logic optimisation does not run its job. Off by default."
+
+[[capability]]
 guide = "synthesis/mapping#registers"
 name = "Sequential mapping onto library flops"
 need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"
