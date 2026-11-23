@@ -1985,6 +1985,41 @@ mod tests {
     }
 
     #[test]
+    fn an_array_region_and_its_roles_round_trip() {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let sel = t.add_net("sel", top).unwrap();
+        let q = t.add_net("q", top).unwrap();
+        let rec = ArithRecord {
+            kind: ArithKind::ArrayRead,
+            width: 78,
+            parent: None,
+        };
+        let r = t.add_dp_region_with("mem.array0", rec);
+        t.set_dp_ports(
+            r,
+            vec![
+                (Role::RData(77), Some(q), false),
+                (Role::Row(0, 255), Some(sel), true),
+            ],
+        )
+        .unwrap();
+        let _ = t.commit("array");
+        let snap = db.snapshot();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let d = &loaded.snapshot().design;
+        assert!(snap.design.content_eq(d));
+        let id = sc_core::id::DpRegionId::new(0);
+        assert_eq!(d.dp_regions.record(id).unwrap().kind, ArithKind::ArrayRead);
+        let roles: Vec<Role> = d.dp_regions.ports(id).iter().map(|p| p.0).collect();
+        assert_eq!(roles, vec![Role::Row(0, 255), Role::RData(77)]);
+    }
+
+    #[test]
     fn crafted_arith_sections_rejected() {
         let db = arith_db();
         let snap = db.snapshot();
