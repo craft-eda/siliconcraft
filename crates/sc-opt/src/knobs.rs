@@ -134,7 +134,7 @@ sc_api::knobs! {
         /// The most rounds: a cost cap, not a target. A round that does not improve the worst
         /// slack is undone and ends the loop earlier (`OPT0080`); `OPT0082` says the cap ended
         /// rounds that still gained.
-        rounds: i64 = 4, range(1, 64), proposed, experimental, semantic;
+        rounds: i64 = 4, range(1, 64), measured("ibex.minimal, cv32e40p.default, serial_link.default sky130: rounds 5 and later end with OPT0080 or leave the judged period as it is, see the design page"), experimental, semantic;
         /// Whether one area remap of the cells the kept rounds made follows the rounds, under
         /// the required times of the worst slack the rounds reached.
         area_remap: bool = true, any, proposed, experimental, semantic;

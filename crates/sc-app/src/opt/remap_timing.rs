@@ -153,8 +153,21 @@ pub struct RemapRound {
     pub recovered_area_um2: f64,
     /// The regions whose cover is their cells.
     pub unchanged: u32,
-    /// The regions left as they are because they touch a constant net.
+    /// The regions left as they are because their cover drives an output from a constant or
+    /// reads one.
     pub constant_left: u32,
+    /// Of those, the regions whose cover drives an output from a constant or reads one (the
+    /// others read a constant net of the timer).
+    pub constant_cover: u32,
+    /// The regions the round grew from the critical gates.
+    pub found: u32,
+    /// The regions that could not be read (`SYN0432`, `SYN0433`).
+    pub unreadable: u32,
+    /// The regions left as they are because their cover needs a buffer and the libraries have
+    /// none.
+    pub no_buffer: u32,
+    /// The regions left as they are because their cover is not smaller than their cells.
+    pub skipped_larger: u32,
     /// The cells with two outputs taken out, net of those made.
     pub multi_output_replaced: u32,
     /// Whether the round was kept.
@@ -165,6 +178,30 @@ pub struct RemapRound {
     pub after_remap: RemapFigures,
     /// The figures after the round (before it is taken back).
     pub after: RemapFigures,
+}
+
+/// The round that made no edit, with what the scope found: the figures are those of the start of
+/// the round.
+fn no_edit_round(rep: &ScopeReport, cur: RemapFigures) -> RemapRound {
+    RemapRound {
+        regions: rep.regions,
+        replaced: 0,
+        created: 0,
+        resized: 0,
+        recovered: 0,
+        recovered_area_um2: 0.0,
+        unchanged: rep.unchanged,
+        constant_left: rep.constant_left,
+        constant_cover: rep.constant_cover,
+        found: rep.found,
+        unreadable: rep.unreadable,
+        no_buffer: rep.no_buffer,
+        skipped_larger: rep.skipped_larger,
+        multi_output_replaced: 0,
+        kept: false,
+        after_remap: cur,
+        after: cur,
+    }
 }
 
 /// The area remap.
@@ -191,6 +228,8 @@ pub struct AreaRemapOut {
 pub struct RemapTimingOut {
     /// Whether the command remapped (`opt.remap_timing.enabled`).
     pub enabled: bool,
+    /// The gates left out of every round because they touch a constant net of the timer.
+    pub constant_gates: u32,
     /// The step model the timer and the covers read.
     pub model: String,
     /// The figures before the first round.
@@ -240,8 +279,8 @@ impl Command<Ctx> for RemapTimingCmd {
         )
         .with_description(
             "Step 2 of the synthesis flow. It needs a mapped netlist that has no design-rule buffers yet, a library and constraints. The timer is the step model `m1` of the synthesis step: the fitted delay of each arc at its actual gain, a net above `timing.gain_target` times the input capacitance of the largest cell of its driver's family priced as an ideal buffer tree (a net below that is unbuffered at its real gain), no wire. Without `opt.remap_timing.enabled` the command changes nothing.\n\n\
-            A round takes the gates within the epsilon of `map.critical = wns_range` of the worst slack, grows the region by `map.scope_halo` levels of fan-in gates and covers each region (at most `map.region_cost` each, in parallel) for delay and then for area under the required times. The cover chooses per node between a half or full adder and the single-output cells, whichever is faster for the critical output (`map.multi_output`). A region whose cover is its own cells, and a region that touches a constant net, is left as it is. Each region is read again after the splice and compared with the one before it by simulation (`SYN0429` fails the command). Then the cells the round made are sized: each takes the smallest member of its family whose gain on its net is at most `timing.gain_target`, deepest cells first with the loads updated, and the drivers of the nets the regions read may only grow.\n\n\
-            A round is two commits: the remap, then the sizing of the cells it touched. The timer syncs after each, so the round reports the figures after the remap alone (`after_remap`) and after the sizing (`after`), and the round is kept only when the worst setup slack after the sizing is strictly better (fixed point). Otherwise the round is taken back and the rounds end (`OPT0080`). A kept round is followed by the area recovery (phase `recover`, `recovered` and `recovered_area_um2` of the round): each cell the round made or sized, in topological order, takes the next smaller drive of its family when the cone of that move keeps every endpoint it reaches met, or no worse than it is, its net is not in the tree regime of the step model (a load above `timing.gain_target` times the input capacitance of the largest cell of its family, priced as an ideal tree with no area), and a cell that only grew does not go below the master it had before the round. The moves of a pass are one transaction and one sync, and the pass is kept only when the worst slack (at or above the smaller of its value and zero), the total negative slack and the number of violating endpoints are all no worse; else it is taken back (`OPT0087` when that fails) and the recovery ends. The figures of the round are those after the recovery. A met worst slack at the start changes nothing (`OPT0081`). The rounds stop at `opt.remap_timing.rounds` (`OPT0082` when they still gained), when a round makes no edit (`OPT0085`: no gate in its scope, no region that could be read or every region touches a constant net, or every region unchanged and nothing to size) or when the design has no worst slack (`OPT0086`). With `opt.remap_timing.area_remap` one area remap of the cells the kept rounds made follows, for the cells outside the epsilon of `map.critical` of the worst slack after the rounds, covered under the required times of the timer after the last kept round, with the cells that have two outputs as candidates beside single-output cells (`map.multi_output`); a region whose cover is not smaller than its cells is left as it is, and the remap is kept only when the figures are no worse by the rule of the recovery and the area is smaller (`OPT0083`; `OPT0084` and `OPT0087` when an undo fails). Hold is not read. The output has the figures at the start and the end, the rounds, the area remap and the work of the timer. A failed run leaves the design as it was. The result is the same at any thread count.",
+            A round takes the gates within the epsilon of `map.critical = wns_range` of the worst slack, grows the region by `map.scope_halo` levels of fan-in gates and covers each region (at most `map.region_cost` each, in parallel) for delay and then for area under the required times. The cover chooses per node between a half or full adder and the single-output cells, whichever is faster for the critical output (`map.multi_output`). A region whose cover is its own cells, and a region whose cover drives an output from a constant or reads one, is left as it is. A gate that touches a constant net of the timer (a tie, a case analysis, a value propagated from them) is out of every round (`constant_gates` of the output): the net is never folded, and an edit on it would build the timer again; the regions grow from the other gates. Each region is read again after the splice and compared with the one before it by simulation (`SYN0429` fails the command). Then the cells the round made are sized: each takes the smallest member of its family whose gain on its net is at most `timing.gain_target`, deepest cells first with the loads updated, and the drivers of the nets the regions read may only grow.\n\n\
+            A round is two commits: the remap, then the sizing of the cells it touched. The timer syncs after each, so the round reports the figures after the remap alone (`after_remap`) and after the sizing (`after`), and the round is kept only when the worst setup slack after the sizing is strictly better (fixed point). Otherwise the round is taken back and the rounds end (`OPT0080`). A kept round is followed by the area recovery (phase `recover`, `recovered` and `recovered_area_um2` of the round): each cell the round made or sized, in topological order, takes the next smaller drive of its family when the cone of that move keeps every endpoint it reaches met, or no worse than it is, its net is not in the tree regime of the step model (a load above `timing.gain_target` times the input capacitance of the largest cell of its family, priced as an ideal tree with no area), and a cell that only grew does not go below the master it had before the round. The moves of a pass are one transaction and one sync, and the pass is kept only when the worst slack (at or above the smaller of its value and zero), the total negative slack and the number of violating endpoints are all no worse; else it is taken back (`OPT0087` when that fails) and the recovery ends. The figures of the round are those after the recovery. A met worst slack at the start changes nothing (`OPT0081`). The rounds stop at `opt.remap_timing.rounds` (`OPT0082` when they still gained), when a round makes no edit (`OPT0085`: no gate in its scope, no region that could be read and kept (the note counts the regions found, unreadable, without a buffer and with a constant cover), or every region unchanged and nothing to size) or when the design has no worst slack (`OPT0086`). With `opt.remap_timing.area_remap` one area remap of the cells the kept rounds made follows, for the cells outside the epsilon of `map.critical` of the worst slack after the rounds, covered under the required times of the timer after the last kept round, with the cells that have two outputs as candidates beside single-output cells (`map.multi_output`); a region whose cover is not smaller than its cells is left as it is, and the remap is kept only when the figures are no worse by the rule of the recovery and the area is smaller (`OPT0083`; `OPT0084` and `OPT0087` when an undo fails). Hold is not read. The output has the figures at the start and the end, the rounds, the area remap and the work of the timer. A failed run leaves the design as it was. The result is the same at any thread count.",
         )
         .with_examples(const { &[Example::flow(
             "Remap the critical region of a small mapped netlist",
@@ -441,6 +480,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         start: zero,
         end: zero,
         rounds: Vec::new(),
+        constant_gates: 0,
         kept_rounds: 0,
         undone_rounds: 0,
         area_remap: None,
@@ -546,7 +586,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         clippy::cast_possible_truncation,
         reason = "the knob registry keeps map.scope_halo in 0..=8 and map.region_cost above 0"
     )]
-    let (halo, bound) = (map.scope_halo as u32, map.region_cost as u64);
+    let (halo, mut bound) = (map.scope_halo as u32, map.region_cost as u64);
     let opts = MapOpts {
         cut_size: u8::try_from(map.cut_size).unwrap_or(4),
         priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
@@ -569,6 +609,11 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = prov.dont_touch();
     let mut blocked = st.exclude_marked(&snap0.design, &marks);
+    // The gates that touch a constant net of the timer (a tie, a case analysis, a value
+    // propagated from them) stay as they are: the net is never folded and no edit makes the
+    // timer build again. The regions grow from the other gates, so the constants of a design do
+    // not stop the remap.
+    out.constant_gates = st.exclude_constants(&snap0.design, |n| prov.net_is_constant(n));
     let mut noted_epsilon = false;
     let mut made: BTreeSet<InstId> = BTreeSet::new();
     let mut round = 0u32;
@@ -610,13 +655,28 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             Planned::Noop(why, rep) => {
                 drop(t);
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
+                // A region whose cover reads a constant is left as it is. When that stops the
+                // round, the regions are cut four times smaller and the round is planned again
+                // (no commit), so only the parts that read a constant are left: at most
+                // log4 of `map.region_cost` retries, and the smaller bound stays for the rest.
+                if matches!(why, NoopWhy::NoRegion) && rep.constant_left > 0 && bound > 1 {
+                    bound = (bound / 4).max(1);
+                    round -= 1;
+                    continue;
+                }
                 let what = match why {
                     NoopWhy::NoGate(n) => format!("no gate is in the scope ({n} gates)"),
-                    NoopWhy::NoRegion => {
-                        "no region could be read or every region touches a constant net".to_owned()
-                    }
+                    NoopWhy::NoRegion => format!(
+                        "none of {} regions was remapped: {} could not be read, {} need a buffer the libraries lack, {} read a constant net of the timer or have a cover that reads a constant ({} of them the cover)",
+                        rep.found,
+                        rep.unreadable,
+                        rep.no_buffer,
+                        rep.constant_left,
+                        rep.constant_cover
+                    ),
                     NoopWhy::Unchanged => String::new(),
                 };
+                out.rounds.push(no_edit_round(&rep, cur));
                 ctx.env.emit(Diagnostic::new(
                     REMAP_NO_GATE,
                     format!("round {round} of the remap made no edit: {what}; the rounds end"),
@@ -709,6 +769,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             f0
         } else {
             drop(t);
+            out.rounds.push(no_edit_round(&rep, cur));
             ctx.env.emit(Diagnostic::new(
                 REMAP_NO_GATE,
                 format!(
@@ -782,6 +843,11 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             recovered_area_um2: recovery.area_delta_um2,
             unchanged: rep.unchanged,
             constant_left: rep.constant_left,
+            constant_cover: rep.constant_cover,
+            found: rep.found,
+            unreadable: rep.unreadable,
+            no_buffer: rep.no_buffer,
+            skipped_larger: rep.skipped_larger,
             multi_output_replaced: rep.multi_output_replaced(),
             kept,
             after_remap,

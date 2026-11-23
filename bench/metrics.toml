@@ -12672,6 +12672,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "remap.constant_gates"
+stage = "synth"
+label = "remap: gates left out of every round because they touch a constant net of the timer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "remap.kept_rounds"
 stage = "synth"
 label = "remap: rounds kept"

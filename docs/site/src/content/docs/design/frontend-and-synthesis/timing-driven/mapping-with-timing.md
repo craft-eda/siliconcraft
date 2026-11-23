@@ -122,7 +122,7 @@ One selector picks the critical gates for the scope and for the slack classes of
 | `wns_range` (default) | Gates whose slack is at most `WNS + epsilon`; none when the worst slack is zero or more |
 | `percent_cells` | The `map.critical_percent` percent of gates with the worst slack (rounded up), ties by instance ID |
 
-The epsilon of `wns_range` is `map.critical_range` times the magnitude of the worst slack. The method takes the measured error of the timer of the step's model [@singh88]: a mapped gate whose slack is within that error of the worst may be the worst. No error is measured yet, so the knob always sets the epsilon: the note is `SYN0461` when it is given and `SYN0465` when the registered 0.1 applies. The slack of a gate is the provider's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
+The epsilon of `wns_range` is `map.critical_range` times the magnitude of the worst slack. The method takes the measured error of the timer of the step's model [@singh88]: a mapped gate whose slack is within that error of the worst may be the worst. The knob sets the epsilon (see "Epsilon of the critical band" for the measured error of the step model, which is not used): the note is `SYN0461` when it is given and `SYN0465` when the registered 0.1 applies. The slack of a gate is the provider's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
 
 ### Scope and splice
 
@@ -134,7 +134,7 @@ The epsilon of `wns_range` is `map.critical_range` times the magnitude of the wo
 - **Balanced regions.** A component above `map.region_cost` (the cost of a gate is one plus its pins) is cut by logic level into parts of about that cost. A net between two parts is a leaf of one and an output of the other, with times from the provider. Many small parts keep the threads busy. The default is 20000, not measured (first runs are below).
 - **Region read.** One scratch Bit IR per region: an input per leaf net (a tie cell output is a leaf, a constant net is a constant), the logic of each gate from its Liberty function, tagged with the datapath region of the instance, and an output per root net that a pin outside the region or a port reads. The region has its own literal table, sized by the region. Two nets that compute one function (duplicate logic) each get a node of their own, so they stay apart and the cover may merge them; the splice keeps both output nets. A gate that is a constant is cut out of its region and stays as it is; a cell with several outputs is cut only when all of them are constant, because a splice deletes the whole cell; a region of constant gates only is left as it is, with the warning `SYN0432`, and so is a region with a cell of mixed outputs, with `SYN0433`.
 - **Region cover.** The scratch Bit IR is covered for delay and then for area under the arrival at the leaves and the required time at the outputs from the provider. With `critical` and `map.multi_output` on, the cover also has the groups found on the region (half and full adders): per node it chooses between a cell with two outputs and single-output cells, taking the group for a root only where it arrives no later than the best single cell and does not make the other root later, and under the required times by area. Both outcomes are checked by the region check (simulation of the region before and after the splice).
-- **Unchanged and constant regions.** A region whose cover is the cells it has (cells of one sizing family, the same function and pins in any drive, on the same nets) is not spliced and is counted as unchanged, so a region that the sizing made larger is not made again in the next round. A region that reads a net the timer holds constant (tied, or driven by a tie cell), or whose cover would drive an output from a constant, is left as it is and counted: an edit there makes the timer build again, and the constant is the work of logic optimisation.
+- **Unchanged and constant regions.** A region whose cover is the cells it has (cells of one sizing family, the same function and pins in any drive, on the same nets) is not spliced and is counted as unchanged, so a region that the sizing made larger is not made again in the next round. A gate that touches a net the timer holds constant (tied, driven by a tie cell, a case analysis or a value propagated from them) is out of every round of the remap (`constant_gates` of the output): the net is never folded, and an edit on it makes the timer build again; the regions grow from the other gates. A region whose cover would drive an output from a constant or reads one is left as it is and counted (`constant_left`). When that leaves a round with no region, the regions are cut four times smaller (`map.region_cost` divided by four, down to 1) and the round is planned again without a commit, so only the parts that read a constant stay as they are; the smaller bound stays for the rest of the command. The constant is the work of logic optimisation.
 - **Splice.** One transaction: the region's instances are deleted, the new gates written with the master pins of the writer and the datapath region of the gate they replace, output nets keep their IDs, the nets of the other replaced roots carry new internal signals before new nets are made, new gates and nets continue the module's names `g<k>` and `n<k>`. Every other instance keeps its ID and name.
 - **No-op.** A scope without gates changes nothing, keeps the database epoch and says so in the note `SYN0414`.
 
@@ -157,7 +157,7 @@ The moves of a pass are one transaction and one sync. The pass is kept only when
 
 The recovery is serial. `Timer::evaluate` takes `&mut Timer`, because it writes the cone into the timer and puts it back, so one timer judges one move at a time (a timer per thread would be a copy of the whole timer state), and the acceptance of a move depends on the slack that the moves accepted before it used. A pass costs the candidates times the cone of a move (at most 100000 vertices) and one sync of its edit; the passes are at most the number of drives of a family. The work scales with the cells a round touches, never with the design.
 
-After the rounds one area remap of the cells the kept rounds made follows [@chen04]. It covers the cells outside the critical band of the slack after the rounds, under the required times of the timer after the last kept round, with the same groups as the critical remap (`map.multi_output`): cells that have two outputs are seeds, and the seed gates that read the same two nets are one region (only among the seeds), so a half or full adder that a delay remap split where the slack is now spare can be put back (its two roots read the same leaves but are no gate to gate pair, and a cover takes a cell with two outputs only when both roots are in its region). A region whose cover is not smaller than its cells is left as it is (the row of the area remap counts `regions_kept` and `regions_skipped`), so a region never grows. The remap is kept when the figures are no worse by the rule of the recovery (the worst slack at or above the smaller of its value and zero, the total negative slack and the number of violating endpoints no worse, so a met design has slack to spend but no met endpoint goes negative) and the cell area is smaller. The rounds are bounded by `opt.remap_timing.rounds`, a cost cap. Delay-optimal covering of each region follows [@kukimoto98].
+After the rounds one area remap of the cells the kept rounds made follows [@chen04]. It covers the cells outside the critical band of the slack after the rounds, under the required times of the timer after the last kept round, with the same groups as the critical remap (`map.multi_output`): cells that have two outputs are seeds, and the seed gates that read the same two nets are one region (only among the seeds), so a half or full adder that a delay remap split where the slack is now spare can be put back (its two roots read the same leaves but are no gate to gate pair, and a cover takes a cell with two outputs only when both roots are in its region). A region whose cover is not smaller than its cells is left as it is (the row of the area remap counts `regions_kept` and `regions_skipped`), so a region never grows. The remap is kept when the figures are no worse by the rule of the recovery (the worst slack at or above the smaller of its value and zero, the total negative slack and the number of violating endpoints no worse, so a met design has slack to spend but no met endpoint goes negative) and the cell area is smaller. The rounds are bounded by `opt.remap_timing.rounds`, a cost cap that the measurements below leave at 4. A round that makes no edit is stored in the output (`kept` false) with what the scope found: the regions grown, those that could not be read, those that need a buffer the libraries lack, those left for a constant and those whose cover is not smaller (`OPT0085` gives the same counts). Delay-optimal covering of each region follows [@kukimoto98].
 
 The timer syncs twice per round (after the remap and after the sizing) from the change log of the database; the pin tables are an overlay of the rows of the changed instances and nets, and of the port rows of the nets a port was connected, taken off or deleted on. The sorted gate lists of the loop are patched in place from the instances a round deleted and made, with one undo record (the deleted gates, the made instances and the name counters) that a kept round drops, and the net view takes one layer per round that an undone round drops. So a round costs its edit and the parallel slack read, and the output reports zero rebuilds of the tables and the timer in a loop of rounds. Hold is not read before the clock tree. The gain mode of the timer times the first corner only (`TIM0805`), so a loop of rounds runs on designs whose scenarios are in the first corner.
 
@@ -185,6 +185,42 @@ The read-back runs on every module whose netlist or Bit IR changed since its las
 
 One task per module, results in module order. Pass D, the backward pass and recovery are serial inside a module. Per node the mapper adds about 60 bytes at K = 1: node arrival, load and wire delay while the cuts are enumerated (24), arrival and required time per phase in the cover (32), the root `C_in` (4). The cut arrival sits in the padding of the 48-byte cut.
 
+### Epsilon of the critical band
+
+At 0.5 to 0.6 times the design period the remap used to stop at once (`OPT0085`) and hand back the area map: the critical band, `map.critical_range` times the worst slack, is then wide, the regions of the band join into one (505 gates on `ibex.minimal` at 6.5 ns), and the cover of such a region tied a pin of a cell to a constant (an `o2bb2ai` with one pin at 0, an `a21o` with one pin at 1; found by printing the cover of the 505-gate region), which the splice leaves to the tie insertion, so the whole region was left. The remap now takes the gates that touch a constant net of the timer out of the plan and cuts the regions smaller when a cover reads a constant (see "Unchanged and constant regions"). Measured with `bench synth-compare --sweep --no-equiv` (sky130, OpenSTA with no wire as the judge, achieved period in ns and area in um2; load average 50 to 200 on a shared box, so no time is compared; the control is the tree before the change):
+
+| Design | Target ns | Control | Now |
+|---|---|---|---|
+| `ibex.minimal` | 6.5 | 11.642 at 111242 | 10.036 at 118604 |
+| | 8.45 | 8.890 at 115825 | 8.890 at 115825 |
+| | 10.4 | 9.654 at 112314 | 9.654 at 112314 |
+| `cv32e40p.default` | 7.0 | 11.368 at 160350 | 8.600 at 172355 |
+| | 8.4 | 11.368 at 160350 | 8.124 at 169595 |
+| | 11.2 | 9.981 at 161008 | 9.783 at 161004 |
+| `serial_link.default` | 2.88, 3.84, 4.8 | 3.217, 3.559, 4.419 | the same |
+| `cvfpu.fp32_fma` | 16.8 | 25.942 at 33161 | 18.235 at 54732 |
+| | 21.0 | 19.941 at 39736 | 19.700 at 39782 |
+
+The error of the model M1 against the judge, as the longest path after the buffer trees and sizing minus the longest path of M1 at the end of the rounds (target minus worst slack), is 0.23 ns optimistic on `ibex.minimal` at 8.45 ns and 0.24 to 1.07 ns pessimistic at the other points (shares of the M1 path: +2.6 % to -8.4 %). The error is a bias that follows the length of the path, not one distance. The epsilon of the method is the error of the timer [@singh88], so a band of the largest error (1070 ps, tried as `StepModel::measured_error`) was measured against `map.critical_range` 0.1:
+
+| Design | Target ns | 0.1 times the worst slack | 1070 ps |
+|---|---|---|---|
+| `ibex.minimal` | 6.5 | 10.036 at 118604 | 7.995 at 130594 |
+| | 8.45 | 8.890 at 115825 | 8.076 at 125819 |
+| | 10.4 | 9.654 at 112314 | 9.714 at 115762 |
+| `cv32e40p.default` | 8.4 | 8.124 at 169595 | 8.232 at 187814 |
+| | 11.2 | 9.783 at 161004 | 10.367 at 164799 |
+| `serial_link.default` | 2.88 | 3.217 at 102765 | 3.277 at 103320 |
+| | 3.84 | 3.559 at 102178 | 3.812 at 103238 |
+| `cvfpu.fp32_fma` | 16.8 | 18.235 at 54732 | 21.829 at 45773 |
+| | 21.0 | 19.700 at 39782 | 18.273 at 58416 |
+
+The fixed band takes a design of a short period into one region (it is a fifth of the design period of `serial_link.default`), covers more than the slack asks for and loses period and area on `cv32e40p.default` and `serial_link.default` at every point; it wins period on `ibex.minimal` at the cost of 10 to 12 thousand um2. It is not used; the epsilon stays `map.critical_range` times the worst slack, with the note `SYN0465`, until a relative error (a share of the path) can be given to the selector.
+
+### Rounds
+
+The cap `opt.remap_timing.rounds` of 4 stops rounds that M1 still counts as gains (`ibex.minimal` at 8.45 ns ends at -214 ps, `serial_link.default` at 2.88 ns at -582 ps). With the cap at 16 (and `map.critical_range` 0.1): `ibex.minimal` at 6.5 and 8.45 ns keeps 4 rounds and round 5 is worse (-3393 and -300 ps against -3122 and -214 ps) and undone (`OPT0080`), the judged period and area are the same as with the cap at 4; `cv32e40p.default` at 8.4 ns keeps 4 and round 5 is undone, the same result; `serial_link.default` at 2.88 ns keeps 5 rounds (M1 -429 ps) and the judged period is worse, 3.262 against 3.217 ns, at 103024 against 102765 um2. A rule that stops when a round gains little of the slack it leaves (tried as `min_gain`) would stop none of these: the rounds that end the loop do so by not gaining at all. The cap stays a work bound and no share is added.
+
 ### Knobs
 
 | Knob | Default | Source |
@@ -195,7 +231,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.scope` | `all` | |
 | `map.critical` | `wns_range` | [@singh88]; measured |
 | `map.critical_slack` | 0 ps | owner decision; X5 measures |
-| `map.critical_range` | 0.1 | proposed; the epsilon factor, as no timer error is measured |
+| `map.critical_range` | 0.1 | proposed; the epsilon factor; a band of the measured error of M1 loses (see "Epsilon of the critical band") |
 | `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |
 | `map.region_cost` | 20000 | proposed; first runs in "Scope and splice" |

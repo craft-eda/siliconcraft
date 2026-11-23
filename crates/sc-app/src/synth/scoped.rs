@@ -46,8 +46,18 @@ pub(crate) struct ScopeReport {
     pub relaxed: u32,
     /// The regions whose cover equals their cells: not spliced.
     pub unchanged: u32,
-    /// The regions left as they are because they touch a constant.
+    /// The regions left as they are because their cover drives an output from a constant or
+    /// reads one (a leaf net that is only a constant of the timer is an ordinary input).
     pub constant_left: u32,
+    /// Of those, the regions whose cover drives an output from a constant or reads one.
+    pub constant_cover: u32,
+    /// The regions the round grew from the critical gates.
+    pub found: u32,
+    /// The regions that could not be read (`SYN0432`, `SYN0433`).
+    pub unreadable: u32,
+    /// The regions left as they are because their cover needs a buffer and the libraries have
+    /// none.
+    pub no_buffer: u32,
     /// Cells with two outputs in the regions before the splices.
     pub multi_before: u32,
     /// Cells with two outputs the splices made.
@@ -84,7 +94,8 @@ impl ScopeReport {
 pub(crate) enum NoopWhy {
     /// No gate is in the scope (of this many gates).
     NoGate(usize),
-    /// No region could be read, or every region touches a constant.
+    /// No region could be read and kept (none was grown, or each is unreadable, needs a missing
+    /// buffer or has a cover that reads a constant).
     NoRegion,
     /// Every region has the cells its cover gives.
     Unchanged,
@@ -360,6 +371,47 @@ impl RoundState {
         blocked
     }
 
+    /// Takes the gates `ids` (any order) out of the gate lists, and returns how many.
+    pub(crate) fn exclude_gates(&mut self, d: &sc_db::Design, ids: &[InstId]) -> u32 {
+        let hit: BTreeSet<InstId> = ids.iter().copied().filter(|&i| self.is_gate(i)).collect();
+        let count = u32::try_from(hit.len()).unwrap_or(u32::MAX);
+        let mut by_module: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for i in hit {
+            by_module
+                .entry(d.insts.parent.get(i.raw()).raw())
+                .or_default()
+                .push(i.raw());
+        }
+        for (m, ids) in by_module {
+            if let Some(list) = self.list(ModuleId::new(m)) {
+                take_out(list, &ids);
+            }
+        }
+        self.gates.retain(|(_, g)| !g.is_empty());
+        count
+    }
+
+    /// Takes the gates that touch a net `is_constant` out of the gate lists, and returns how many.
+    /// A constant of the timer (a tie, a case analysis, a value propagated from them) is no
+    /// logic to restructure: the region that reads it keeps it as a net, but an edit on the
+    /// net makes the timer build again, so the gates around it stay as they are and the
+    /// regions grow from the rest. The net is never folded.
+    pub(crate) fn exclude_constants(
+        &mut self,
+        d: &sc_db::Design,
+        is_constant: impl Fn(NetId) -> bool,
+    ) -> u32 {
+        let mut hit: Vec<InstId> = Vec::new();
+        for p in 0..d.pins.len() {
+            if let Some(n) = *d.pins.net.get(p)
+                && is_constant(n)
+            {
+                hit.push(*d.pins.inst.get(p));
+            }
+        }
+        self.exclude_gates(d, &hit)
+    }
+
     /// The net view after the rounds so far.
     pub(crate) fn view(&self) -> &NetView {
         &self.view
@@ -519,7 +571,8 @@ struct Prepared {
     module: ModuleId,
     region: NetRegion,
     times: ModuleTimes,
-    /// Whether a leaf of the region is a constant net of the timer.
+    /// Whether a leaf of the region is a constant net of the timer (the gates around such nets
+    /// are out of the plan, so this is a guard).
     const_leaf: bool,
 }
 
@@ -579,7 +632,7 @@ fn two_output_cells(d: &sc_db::Design, insts: impl Iterator<Item = InstId>) -> u
 }
 
 /// Covers, splices and checks the regions of `wave` (in this order of regions) into `t`. A region
-/// whose cover is the cells it has, or that touches a constant, is left as it is and counted.
+/// whose cover is the cells it has, or reads a constant, is left as it is and counted.
 fn run_wave(
     t: &mut sc_db::Txn<'_>,
     w: &Wave<'_>,
@@ -604,6 +657,7 @@ fn run_wave(
                 .name(*t.design().modules.name.get(p.module.raw()))
                 .to_owned();
             report.notes.push(no_buffer(&name, c.feeds.len()));
+            report.no_buffer += 1;
             continue;
         }
         // A cover that drives an output from a constant or reads one, and a region that reads
@@ -613,9 +667,11 @@ fn run_wave(
             .gates
             .iter()
             .any(|g| g.inputs.iter().any(|l| l.node().raw() == 0))
-            || c.feeds.iter().any(|(_, s)| s.node().raw() == 0);
+            || c.feeds.iter().any(|(_, s)| s.node().raw() == 0)
+            || super::scoped_hook::constant_cover(p.region.region.gates.len());
         if p.const_leaf || const_cover {
             report.constant_left += 1;
+            report.constant_cover += u32::from(const_cover);
             continue;
         }
         report.regions += 1;
@@ -761,6 +817,7 @@ pub(crate) fn rewrite_round(
         notes: selector_notes,
         ..ScopeReport::default()
     };
+    report.found = u32::try_from(regions.len()).unwrap_or(u32::MAX);
     if regions.is_empty() {
         return Ok(Planned::Noop(NoopWhy::NoGate(slack.len()), report));
     }
@@ -793,6 +850,7 @@ pub(crate) fn rewrite_round(
                         || d.code().as_str() == sc_synth::codes::SYN0433.as_str() =>
                 {
                     report.notes.push(d);
+                    report.unreadable += 1;
                     continue;
                 }
                 Err(d) => return Err(one(d)),

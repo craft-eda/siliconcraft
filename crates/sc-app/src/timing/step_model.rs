@@ -128,8 +128,11 @@ impl StepModel {
         out
     }
 
-    /// The measured error of the timer of this model, the epsilon of `wns_range`: `None` until
-    /// the measurement of issue #1312 exists. Then `critical_epsilon` notes `SYN0465`.
+    /// The error of the timer of this model as one distance in ps: `None`. The error of M1
+    /// against the judge is a bias that grows with the path (the design page gives the
+    /// measurements); a fixed band of its largest value takes whole designs into one region and
+    /// loses area and period, so the epsilon of `wns_range` stays `map.critical_range` times the
+    /// worst slack (`SYN0465`).
     #[must_use]
     pub fn measured_error(self) -> Option<TimerError> {
         match self {

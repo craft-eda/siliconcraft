@@ -76,6 +76,88 @@ fn a_round_that_improves_the_worst_slack_is_kept() {
     );
 }
 
+/// The 16-bit ripple adder under `period` with its carry-in held at 0 by case analysis: the
+/// timer has the net of `ci` as a constant, and the first stage reads it.
+fn mapped_with_constant(period: u32) -> Ctx {
+    let reg = registry();
+    let sdc = format!("{}set_case_analysis 0 [get_ports ci]\n", ripple_sdc(period));
+    let mut c = sdc_ctx(&reg, ripple_design(), &sdc);
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
+    c
+}
+
+/// The cells that read the net `net` of `c` on an input pin, with their masters, by instance.
+fn readers_of(c: &Ctx, net: &str) -> Vec<(InstId, String)> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let mut out = Vec::new();
+    for i in 0..d.insts.len() {
+        let id = InstId::new(i);
+        if !d.insts.is_alive(id) {
+            continue;
+        }
+        let reads = d.pins_of(id).into_iter().any(|p| {
+            c.db.name(*d.pins.port.get(p.raw())) != "Y"
+                && d.pins
+                    .net
+                    .get(p.raw())
+                    .is_some_and(|n| c.db.name(*d.nets.name.get(n.raw())) == net)
+        });
+        if let (true, MasterRef::LibCell(m)) = (reads, *d.insts.master.get(i)) {
+            out.push((id, libs.master(m).name.clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_gates_around_a_constant_net_stay_and_the_rest_is_remapped_without_a_rebuild() {
+    // `ci` is held at 0 by case analysis. The net is never folded and an edit on it would build
+    // the timer again, so the gates that read it are out of every round; the regions grow from
+    // the other gates, and the remap is not stopped (it was, at once, with `OPT0085`).
+    let mut c = mapped_with_constant(300);
+    let before = readers_of(&c, "ci");
+    assert_ne!(before.len(), 0);
+    let out = remap(&mut c);
+    assert!(out["constant_gates"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert_ne!(out["stop"], "no_gate", "{out}");
+    assert!(
+        wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
+        "{out}"
+    );
+    // The timer was never built again.
+    assert_eq!(out["timer_rebuilds"], json!({}), "{out}");
+    // The readers of the case-analysis net are the cells they were (the net is a free leaf,
+    // no logic is folded by it); they may only have grown.
+    let after = readers_of(&c, "ci");
+    let ids = |v: &[(InstId, String)]| v.iter().map(|x| x.0).collect::<Vec<_>>();
+    assert_eq!(ids(&before), ids(&after), "{out}");
+    // The region checks of the rounds passed (`SYN0429` fails the command).
+}
+
+#[test]
+fn a_region_whose_cover_reads_a_constant_is_cut_smaller_and_the_round_goes_on() {
+    // The cover of a large region of `ibex.minimal` at a tight target ties a pin of a cell (an
+    // `o2bb2ai` with a constant pin, an `a21o` with a pin at 1), which the splice leaves to the
+    // tie insertion: the region is left as it is. Here the hook makes every region of more than
+    // 8 gates read a constant: the one region of the adder is left, the round has no region, the
+    // regions are cut smaller and the round goes on with the small ones.
+    sc_app::scoped_hook::constant_cover_above(Some(8));
+    let mut c = mapped(300);
+    let out = remap(&mut c);
+    sc_app::scoped_hook::constant_cover_above(None);
+    assert_ne!(out["stop"], "no_gate", "{out}");
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
+        "{out}"
+    );
+    assert!(out["rounds"][0]["found"].as_u64().unwrap() > 1, "{out}");
+}
+
 #[test]
 fn a_round_that_does_not_improve_is_undone_with_opt0080() {
     let mut c = mapped(300);
@@ -456,7 +538,13 @@ fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
     // The second round finds the cells it would make already there: no splice, nothing to
     // size, and the rounds end with `OPT0085` instead of making and undoing a copy.
     assert_eq!(many["stop"], "no_gate", "{many}");
-    assert_eq!(many["rounds"].as_array().unwrap().len(), 1, "{many}");
+    // The round that made no edit is stored, not kept, with what the scope found.
+    let rounds = many["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), 2, "{many}");
+    assert_eq!(rounds[1]["kept"], false, "{many}");
+    assert_eq!(rounds[1]["found"], 1, "{many}");
+    assert_eq!(rounds[1]["unchanged"], 1, "{many}");
+    assert_eq!(rounds[1]["created"], 0, "{many}");
     assert_eq!(many["undone_rounds"], 0, "{many}");
     assert_eq!(insts_many, insts_one);
 }
@@ -470,6 +558,8 @@ fn a_region_left_as_it_is_only_grows() {
     let out = remap(&mut c);
     assert_eq!(out["stop"], "no_gate", "{out}");
     assert_eq!(out["kept_rounds"], 0, "{out}");
+    assert_eq!(out["rounds"][0]["kept"], false, "{out}");
+    assert_eq!(out["rounds"][0]["found"], 1, "{out}");
     assert_eq!(master_of_g0(&c), "sky130_fd_sc_hd__nand2_4", "{out}");
     // The note says the round made no edit.
     let notes = emitted(&mut c);

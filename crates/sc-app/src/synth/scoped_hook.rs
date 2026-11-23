@@ -53,3 +53,21 @@ pub(crate) fn armed() -> bool {
     CORRUPT.load(Ordering::Relaxed)
         && ROUND.load(Ordering::Relaxed) >= FROM_ROUND.load(Ordering::Relaxed)
 }
+
+/// Regions of more than this many gates have a cover that reads a constant (a cover that ties
+/// a pin of a cell does, as the cover of a large region of `ibex.minimal` at a tight target
+/// does); -1 none.
+static CONST_ABOVE: AtomicI64 = AtomicI64::new(-1);
+
+/// Makes the cover of every region of more than `gates` gates read a constant, or clears the
+/// hook with `None` (process-wide).
+pub fn constant_cover_above(gates: Option<usize>) {
+    let v = gates.map_or(-1, |g| i64::try_from(g).unwrap_or(i64::MAX));
+    CONST_ABOVE.store(v, Ordering::Relaxed);
+}
+
+/// Whether the hook makes the cover of a region of `gates` gates read a constant.
+pub(crate) fn constant_cover(gates: usize) -> bool {
+    let v = CONST_ABOVE.load(Ordering::Relaxed);
+    v >= 0 && i64::try_from(gates).unwrap_or(i64::MAX) > v
+}
