@@ -2345,6 +2345,8 @@ fn without_region_cuts_an_array_region_has_its_own_note() {
     let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
     assert!(codes.contains(&"SYN0922"), "{codes:?}");
     assert!(!codes.contains(&"SYN0919"), "{codes:?}");
+    // The array jobs run here, so the note that they keep their logic would be false.
+    assert!(!codes.contains(&"SYN0920"), "{codes:?}");
     let msg = r
         .diags
         .iter()
