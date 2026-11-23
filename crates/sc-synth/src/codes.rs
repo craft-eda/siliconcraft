@@ -311,10 +311,9 @@ pub const SYN0708: Code = Code::error("SYN0708");
 /// A tap cell knob of the trial holds more than one name.
 pub const SYN0709: Code = Code::error("SYN0709");
 
-/// The design has no Word IR to name a module of a keep boundary in.
-pub const SYN0801: Code = Code::error("SYN0801");
-/// The Word IR has no module of the name a keep boundary asks for.
-pub const SYN0802: Code = Code::error("SYN0802");
+// `SYN0801` (the design has no Word IR to name a module of a keep boundary in) and `SYN0802`
+// (the Word IR has no module of the name a keep boundary asks for) are retired and never
+// reused: `design.block` names a definition and works with or without a Word IR.
 
 /// Registers that hold in some instances of a shared module and not in all.
 pub const SYN0902: Code = Code::note("SYN0902");
@@ -1207,16 +1206,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The knob `synth.wire.tap_master` or `synth.wire.tap_endcap_master` is a list of at most one name, because a knob cannot hold free text: the one tap cell, or end cap cell, of the trial floorplan. The message names the knob and the number of names. Severity: error.",
     },
     CodeInfo {
-        code: SYN0801,
-        summary: "the design has no Word IR to name a keep boundary in",
-        explanation: "`synth.keep_boundary` names the module in the Word IR of the design, and the design holds none. Run `synth.elaborate` first. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0802,
-        summary: "the Word IR has no module of the name of a keep boundary",
-        explanation: "`synth.keep_boundary` was given a module name, and no module of the Word IR of the design has it. The message names the module. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0902,
         summary: "registers that hold in some instances of a shared module and not in all",
         explanation: "Per module with several instances, the register bits that hold their reset value when the module is run on the pins of one instance, but not in the meet over all its instances. The fixpoint gives a shared module one value per input bit (no cloning), so these are not claimed. The message names the module and the count. Severity: note.",
@@ -1264,7 +1253,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0910,
         summary: "registers whose reset enters through a kept boundary",
-        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary (`synth.keep_boundary`, `design.keep`) in some instance. No reset fact crosses the ports of a kept module, so these registers are not claimed. The message names the module and the count. Severity: note.",
+        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary (`design.block`) in some instance. No reset fact crosses the ports of a kept module, so these registers are not claimed. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
         code: SYN0911,
@@ -1344,7 +1333,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1003,
         summary: "a kept module is instantiated below the top",
-        explanation: "`synth.inline` does not cross a keep boundary (`synth.keep_boundary`, `design.keep`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or keep `hier.mode = keep`. The design is as it was. Severity: error.",
+        explanation: "`synth.inline` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or keep `hier.mode = keep`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1004,

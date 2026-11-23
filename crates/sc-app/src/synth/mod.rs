@@ -7,7 +7,6 @@ mod clock_gate;
 pub(crate) mod elaborate;
 mod golden_side;
 mod inline;
-mod keep_boundary;
 mod logic_opt;
 mod lower;
 mod map;
@@ -28,7 +27,6 @@ pub(crate) fn add_all(reg: &mut Registry) {
     rtl::add(reg);
     elaborate::add(reg);
     check::add(reg);
-    keep_boundary::add(reg);
     lower::add(reg);
     remove_unread::add(reg);
     inline::add(reg);

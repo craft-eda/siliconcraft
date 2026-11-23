@@ -1,6 +1,5 @@
 //! The recorded hierarchy of a design: the instance tree that [`flatten`](crate::flatten())
-//! took out of the netlist, the definition each instance is a copy of, and the markers of kept
-//! definitions.
+//! took out of the netlist, the definition each instance is a copy of, and the blocks.
 //!
 //! A [`HierRecord`] is the extension `hier` of the design. It holds no row IDs of the
 //! netlist: objects are named by their flat name (the path of instance names joined with `/`,
@@ -8,10 +7,10 @@
 //! the scope whose path is the longest prefix of its name that ends in `/`
 //! ([`HierRecord::scope_of`]).
 //!
-//! The record has two parts. The markers (`kept`, the copy links `origins` and the modules
-//! `guarded` by a multiply instantiated block) exist before any flatten: `design.keep` sets a
-//! marker, `design.uniquify` records the module each copy was made from. The tree (`insts` and
-//! the rows that hang on them) is written by flatten. The tree is shared (`Arc`) between
+//! The record has two parts. The markers (the `blocks`, the copy links `origins` and the modules
+//! `guarded` by a block with more than one occurrence) exist before any flatten:
+//! `design.block` sets a marker, `design.uniquify` records the module each copy was made from.
+//! The tree (`insts` and the rows that hang on them) is written by flatten. The tree is shared (`Arc`) between
 //! records, so changing a marker copies only the markers.
 
 use std::collections::HashMap;
@@ -23,37 +22,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use crate::column::Column;
-use crate::ext::{ExtReader, Extension, ExtensionDef};
+use crate::ext::{Absorbed, CommitCx, ExtReader, Extension, ExtensionDef};
+use crate::journal::Op;
+use crate::tables::MasterRef;
 
-/// What a kept definition is. A kept definition is not flattened.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Keep {
-    /// A hard macro or a partition: one unit of the physical hierarchy.
-    Block,
-    /// A multiply instantiated block: its copies stay identical, are implemented once and
-    /// stamped. A logical edit inside one copy is refused.
-    Mib,
-}
-
-impl Keep {
-    /// The code stored in the checkpoint: `Block` 0, `Mib` 1. Codes are never renumbered.
-    #[must_use]
-    pub fn code(self) -> u8 {
-        match self {
-            Keep::Block => 0,
-            Keep::Mib => 1,
-        }
-    }
-
-    /// The marker of a stored code.
-    #[must_use]
-    pub fn from_code(c: u8) -> Option<Keep> {
-        match c {
-            0 => Some(Keep::Block),
-            1 => Some(Keep::Mib),
-            _ => None,
-        }
-    }
+/// The definitions that are blocks, sorted by name. The one reader of the markers: every pass
+/// that needs the blocks reads them here.
+pub fn blocks(d: &HierRecord) -> impl Iterator<Item = &str> {
+    d.markers.blocks.iter().map(|&n| d.markers.text(n))
 }
 
 /// Marks "no parent" and "no representative" in the stored rows.
@@ -156,13 +132,13 @@ pub struct HBus {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Markers {
     strings: Vec<String>,
-    /// (definition name, `Keep` code), sorted by name.
-    kept: Vec<(u32, u8)>,
+    /// The definitions that are blocks, by name, sorted.
+    blocks: Vec<u32>,
     /// (copy, origin), sorted by copy name.
     origins: Vec<(u32, u32)>,
-    /// (module, definition of the multiply instantiated block that reaches it): every module
-    /// a block reaches, itself and its copies included, sorted by module name. A logical edit
-    /// in one is refused.
+    /// (module, definition of the block that reaches it): every module a block with more than
+    /// one occurrence reaches, itself and its copies included, sorted by module name. A
+    /// logical edit in one is refused.
     guarded: Vec<(u32, u32)>,
 }
 
@@ -209,11 +185,11 @@ impl PartialEq for HierRecord {
 /// The extension definition: one section with the canonical bytes of the record.
 pub static HIER: ExtensionDef = ExtensionDef {
     name: "hier",
-    about: "The recorded hierarchy: instance tree, copy links and kept-definition markers.",
+    about: "The recorded hierarchy: instance tree, copy links and block markers.",
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (kept definitions, copy links, guarded modules) and of the instance tree with the ports, pins, nets and buses that hang on it. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net and direction or marker code is valid, and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree with the ports, pins, nets and buses that hang on it. The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net and direction is valid, and that the markers are sorted by name.",
     }],
     load,
 };
@@ -321,12 +297,12 @@ impl Markers {
 
     /// The markers rebuilt from texts, with a fresh pool.
     fn build(
-        kept: &[(String, u8)],
+        blocks: &[String],
         origins: &[(String, String)],
         guarded: &[(String, String)],
     ) -> Markers {
         let mut pool = Pool::default();
-        let mut kept: Vec<(u32, u8)> = kept.iter().map(|(n, k)| (pool.id(n), *k)).collect();
+        let mut blocks: Vec<u32> = blocks.iter().map(|n| pool.id(n)).collect();
         let mut origins: Vec<(u32, u32)> = origins
             .iter()
             .map(|(c, o)| (pool.id(c), pool.id(o)))
@@ -336,24 +312,24 @@ impl Markers {
             .map(|(m, d)| (pool.id(m), pool.id(d)))
             .collect();
         let strings = pool.strings;
-        kept.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
-        kept.dedup_by(|a, b| a.0 == b.0);
+        blocks.sort_by(|a, b| strings[*a as usize].cmp(&strings[*b as usize]));
+        blocks.dedup();
         origins.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
         origins.dedup_by(|a, b| a.0 == b.0);
         guarded.sort_by(|a, b| strings[a.0 as usize].cmp(&strings[b.0 as usize]));
         guarded.dedup_by(|a, b| a.0 == b.0);
         Markers {
             strings,
-            kept,
+            blocks,
             origins,
             guarded,
         }
     }
 
-    fn kept_texts(&self) -> Vec<(String, u8)> {
-        self.kept
+    fn block_texts(&self) -> Vec<String> {
+        self.blocks
             .iter()
-            .map(|&(n, k)| (self.text(n).to_owned(), k))
+            .map(|&n| self.text(n).to_owned())
             .collect()
     }
 
@@ -469,16 +445,6 @@ impl HierRecord {
         (hier_name::object_parts(path, local).concat(), r.bit)
     }
 
-    /// The kept definitions with their markers, sorted by name.
-    #[must_use]
-    pub fn kept(&self) -> Vec<(&str, Keep)> {
-        self.markers
-            .kept
-            .iter()
-            .filter_map(|&(n, k)| Some((self.markers.text(n), Keep::from_code(k)?)))
-            .collect()
-    }
-
     /// The copy links (copy, origin), sorted by copy name.
     #[must_use]
     pub fn origins(&self) -> Vec<(&str, &str)> {
@@ -505,21 +471,20 @@ impl HierRecord {
         cur
     }
 
-    /// The marker of the definition of `module`, if it has one.
+    /// True when the definition of `module` is a block.
     #[must_use]
-    pub fn keep_of(&self, module: &str) -> Option<Keep> {
+    pub fn is_block(&self, module: &str) -> bool {
         let m = &self.markers;
-        if m.kept.is_empty() {
-            return None;
+        if m.blocks.is_empty() {
+            return false;
         }
         let def = self.definition(module);
-        let i = m.kept.binary_search_by(|&(n, _)| m.text(n).cmp(def)).ok()?;
-        Keep::from_code(m.kept[i].1)
+        m.blocks.binary_search_by(|&n| m.text(n).cmp(def)).is_ok()
     }
 
-    /// The definition of the multiply instantiated block that reaches `module`, when a
-    /// logical edit in `module` is refused. The set was computed when the marker or a copy
-    /// link was last set.
+    /// The definition of the block that reaches `module`, when a logical edit in `module` is
+    /// refused (a block with more than one occurrence reaches it). The set was computed when
+    /// a marker, a copy link or an instance of a module last changed.
     #[must_use]
     pub fn guard_of(&self, module: &str) -> Option<&str> {
         let m = &self.markers;
@@ -543,18 +508,28 @@ impl HierRecord {
             .collect()
     }
 
-    /// The record with the marker of `def` set, or cleared with `None`. The guarded set is
-    /// not changed; see [`HierRecord::with_guarded`].
+    /// The record with the definition `def` a block. The guarded set is not changed; see
+    /// [`HierRecord::with_guarded`].
     #[must_use]
-    pub fn with_keep(&self, def: &str, keep: Option<Keep>) -> HierRecord {
-        let mut kept = self.markers.kept_texts();
-        kept.retain(|(n, _)| n != def);
-        if let Some(k) = keep {
-            kept.push((def.to_owned(), k.code()));
-        }
+    pub fn with_block(&self, def: &str) -> HierRecord {
+        let mut blocks = self.markers.block_texts();
+        blocks.push(def.to_owned());
         HierRecord {
             markers: Markers::build(
-                &kept,
+                &blocks,
+                &self.markers.origin_texts(),
+                &self.markers.guarded_texts(),
+            ),
+            tree: Arc::clone(&self.tree),
+        }
+    }
+
+    /// The record with no block. The guarded set is not changed.
+    #[must_use]
+    pub fn without_blocks(&self) -> HierRecord {
+        HierRecord {
+            markers: Markers::build(
+                &[],
                 &self.markers.origin_texts(),
                 &self.markers.guarded_texts(),
             ),
@@ -573,7 +548,7 @@ impl HierRecord {
         }
         HierRecord {
             markers: Markers::build(
-                &self.markers.kept_texts(),
+                &self.markers.block_texts(),
                 &origins,
                 &self.markers.guarded_texts(),
             ),
@@ -586,7 +561,7 @@ impl HierRecord {
     pub fn with_guarded(&self, names: &[(String, String)]) -> HierRecord {
         HierRecord {
             markers: Markers::build(
-                &self.markers.kept_texts(),
+                &self.markers.block_texts(),
                 &self.markers.origin_texts(),
                 names,
             ),
@@ -637,12 +612,8 @@ impl HierRecord {
     pub fn validate(&self) -> Result<(), String> {
         let m = &self.markers;
         let mk_ok = |s: u32| (s as usize) < m.strings.len();
-        if !m
-            .kept
-            .iter()
-            .all(|&(n, k)| mk_ok(n) && Keep::from_code(k).is_some())
-        {
-            return Err("a kept definition has an unknown string or marker".to_owned());
+        if !m.blocks.iter().all(|&n| mk_ok(n)) {
+            return Err("a block has an unknown string".to_owned());
         }
         if !m.origins.iter().all(|&(c, o)| mk_ok(c) && mk_ok(o))
             || !m.guarded.iter().all(|&(g, d)| mk_ok(g) && mk_ok(d))
@@ -658,8 +629,8 @@ impl HierRecord {
             }
             ok
         };
-        if !sorted(&mut m.kept.iter().map(|&(n, _)| m.text(n))) {
-            return Err("the kept definitions are not sorted and unique".to_owned());
+        if !sorted(&mut m.blocks.iter().map(|&n| m.text(n))) {
+            return Err("the blocks are not sorted and unique".to_owned());
         }
         if !sorted(&mut m.origins.iter().map(|&(c, _)| m.text(c))) {
             return Err("the copy links are not sorted and unique".to_owned());
@@ -836,5 +807,37 @@ impl Extension for HierRecord {
 
     fn dp_region_tag_end(&self) -> u32 {
         0
+    }
+
+    fn wants_absorb(&self) -> bool {
+        !self.markers.blocks.is_empty()
+    }
+
+    /// An instance of a module that is added, deleted or given another master can change how
+    /// many times a block occurs, so the guarded set is computed again. A commit with no such
+    /// operation and a record with no block do no work. A bulk commit (no operation list: every
+    /// object may have changed) computes it again; it is design-sized anyway.
+    fn absorb(&self, cx: &CommitCx<'_>) -> Absorbed {
+        let module = |d: &crate::Design, i: sc_core::id::InstId| {
+            matches!(d.insts.master.get(i.raw()), MasterRef::Module(_))
+        };
+        let moves_a_module = cx.ops.is_none_or(|ops| {
+            ops.iter().any(|op| match op {
+                Op::AddInst { master, .. } => matches!(master, MasterRef::Module(_)),
+                Op::DeleteInst { inst, .. } => module(cx.after, *inst),
+                Op::SetMaster { master, prev, .. } => {
+                    matches!(master, MasterRef::Module(_)) || matches!(prev, MasterRef::Module(_))
+                }
+                Op::DeleteModules { .. } | Op::SetTop { .. } => true,
+                _ => false,
+            })
+        });
+        if !moves_a_module {
+            return Absorbed::Keep;
+        }
+        match crate::flatten::guard_update(cx.after, self) {
+            Some(new) => Absorbed::Replace(Arc::new(new), Vec::new()),
+            None => Absorbed::Keep,
+        }
     }
 }

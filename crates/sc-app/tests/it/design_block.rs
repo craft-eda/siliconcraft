@@ -1,0 +1,366 @@
+//! `design.block`: the marker, the name check, the guard of a block with several occurrences
+//! and what the passes then read.
+#![allow(clippy::unwrap_used, clippy::assert_is_empty, reason = "test code")]
+
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_api::knob::KnobValues;
+use sc_app::{BuildId, Registry};
+use sc_core::id::ModuleId;
+use sc_core::names::NameLookup;
+use sc_db::{Db, HIER, HierRecord, MasterRef, blocks};
+use sc_kernel::Ctx;
+use sc_synth::{Tops, applied_in, blocks_in, propagate_port_constants, word_ids_of};
+use sc_word::WordIr;
+use serde_json::{Value, json};
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+/// The Word IR modules of a design: `leaf`, `top`.
+fn word_ir() -> WordIr {
+    let mut w = WordIr::new();
+    w.add_module("leaf").unwrap();
+    w.add_module("top").unwrap();
+    w
+}
+
+fn knobs(reg: &Registry) -> KnobValues {
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs
+}
+
+/// A design with the modules `leaf` and `top` in the database (`top` has `uses` instances of
+/// `leaf`) and, with `word`, in the Word IR.
+fn ctx_with(reg: &Registry, word: bool, db_modules: bool, uses: usize) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    c.env.knobs = knobs(reg);
+    let mut t = c.db.begin();
+    if db_modules {
+        let leaf = t.add_module("leaf");
+        let top = t.add_module("top");
+        for k in 0..uses {
+            t.add_inst(&format!("u{k}"), top, MasterRef::Module(leaf))
+                .unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+    }
+    if word {
+        t.set_extension(Arc::new(word_ir())).unwrap();
+    }
+    let _ = t.commit("setup");
+    c
+}
+
+fn ctx(reg: &Registry, word: bool) -> Ctx {
+    ctx_with(reg, word, true, 1)
+}
+
+fn names(c: &Ctx) -> Vec<String> {
+    let snap = c.db.snapshot();
+    snap.design
+        .ext::<HierRecord>(&HIER)
+        .map(|h| blocks(h).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// The modules of a Bit IR with the names `leaf`, `leaf__1` (another parameter set of `leaf`),
+/// `leaf__x`, `leafy` (other definitions) and `top` that the design has as blocks.
+fn block_modules(c: &Ctx) -> Vec<String> {
+    let snap = c.db.snapshot();
+    let mut ir = sc_bit::BitIr::new();
+    ir.add_module("leaf");
+    ir.add_module("leaf__1");
+    ir.add_module("leaf__x");
+    ir.add_module("leafy");
+    ir.add_module("top");
+    blocks_in(&ir, &snap.design)
+        .into_iter()
+        .map(|m| ir.module_name(m).to_owned())
+        .collect()
+}
+
+fn block(reg: &Registry, c: &mut Ctx, params: Value) -> Result<Value, Diagnostic> {
+    reg.command("design.block").unwrap().run_json(c, params)
+}
+
+fn leaf_id(c: &Ctx) -> ModuleId {
+    let d = c.db.snapshot().design;
+    (0..d.modules.len())
+        .find(|&m| d.name(*d.modules.name.get(m)) == "leaf")
+        .map(ModuleId::new)
+        .unwrap()
+}
+
+/// An edit inside `leaf`, which a guard refuses with `DB0021`.
+fn edit_leaf(c: &mut Ctx) -> Result<(), sc_db::DbError> {
+    let leaf = leaf_id(c);
+    let mut t = c.db.begin();
+    t.add_net("w", leaf)?;
+    let _ = t.commit("edit");
+    Ok(())
+}
+
+#[test]
+fn contract() {
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "design.block")
+        .unwrap();
+    assert_eq!(row.requires, <[Fact; 0]>::default());
+    assert_eq!(row.invalidates, [Fact::Bit]);
+    let reg = registry();
+    let m = reg.command("design.block").unwrap().meta();
+    assert_eq!(m.invalidates, row.invalidates);
+    assert!(m.undoable);
+}
+
+#[test]
+fn nothing_is_a_block_unless_asked() {
+    let reg = registry();
+    let c = ctx(&reg, true);
+    assert!(names(&c).is_empty());
+    assert!(block_modules(&c).is_empty());
+}
+
+#[test]
+fn the_command_marks_the_definition() {
+    let reg = registry();
+    let mut c = ctx(&reg, true);
+    let out = block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    assert_eq!(out["definition"], "leaf");
+    assert_eq!(names(&c), ["leaf"]);
+    assert_eq!(block_modules(&c), ["leaf", "leaf__1"]);
+}
+
+#[test]
+fn block_marks_every_parameter_set() {
+    // `leaf` elaborated with two parameter sets: `leaf` and `leaf__1`. Both are boundaries in
+    // what `synth.lower` applies, and `leafy` and `leaf__x` are other definitions.
+    let reg = registry();
+    let mut c = ctx(&reg, false);
+    let mut w = WordIr::new();
+    let leaf = w.add_module("leaf").unwrap();
+    let leaf1 = w.add_module("leaf__1").unwrap();
+    w.add_module("top").unwrap();
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(w.clone())).unwrap();
+    let _ = t.commit("word");
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    assert_eq!(block_modules(&c), ["leaf", "leaf__1"]);
+    let snap = c.db.snapshot();
+    let mut ir = sc_bit::BitIr::new();
+    ir.add_module("leaf");
+    ir.add_module("leaf__1");
+    ir.add_module("top");
+    let kept = blocks_in(&ir, &snap.design);
+    let tops = Tops::new(&[]).with_applied(&word_ids_of(&ir, &w, &kept));
+    let applied: Vec<&str> = applied_in(&ir, &w, Some(&tops))
+        .into_iter()
+        .map(|m| ir.module_name(m))
+        .collect();
+    assert_eq!(applied, ["leaf", "leaf__1"]);
+    assert_eq!(tops.applied(), [leaf.raw(), leaf1.raw()]);
+}
+
+#[test]
+fn a_copy_of_a_block_is_a_block() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, false, true, 2);
+    let mut t = c.db.begin();
+    sc_db::uniquify(&mut t).unwrap();
+    let _ = t.commit("uniquify");
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    let snap = c.db.snapshot();
+    let h = snap.design.ext::<HierRecord>(&HIER).unwrap();
+    assert!(
+        h.is_block("leaf") && h.is_block("leaf_1"),
+        "{:?}",
+        h.origins()
+    );
+    assert!(!h.is_block("top"));
+}
+
+#[test]
+fn an_unknown_definition_is_its_new_code() {
+    let reg = registry();
+    let mut c = ctx(&reg, true);
+    let epoch = c.db.snapshot().epoch;
+    let e = block(&reg, &mut c, json!({ "module": "nope" })).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1446");
+    assert_eq!(
+        e.message,
+        "no module of the Word IR or of the design comes from the definition nope"
+    );
+    assert_eq!(c.db.snapshot().epoch, epoch);
+    assert!(names(&c).is_empty());
+    // A design with no Word IR and no module names none either.
+    let mut c = ctx_with(&reg, false, false, 0);
+    let e = block(&reg, &mut c, json!({ "module": "leaf" })).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1446");
+    // `leafy` is no parameter set of `leaf`.
+    let mut c = ctx_with(&reg, false, false, 0);
+    let mut w = WordIr::new();
+    w.add_module("leafy").unwrap();
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(w)).unwrap();
+    let _ = t.commit("word");
+    let e = block(&reg, &mut c, json!({ "module": "leaf" })).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1446");
+}
+
+#[test]
+fn block_works_before_the_design_has_modules() {
+    // The RTL flow: a Word IR and no database module.
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, false, 0);
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    assert_eq!(names(&c), ["leaf"]);
+    assert_eq!(block_modules(&c), ["leaf", "leaf__1"]);
+}
+
+#[test]
+fn a_block_with_two_occurrences_guards_edits() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, true, 2);
+    edit_leaf(&mut c).unwrap();
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    let e = edit_leaf(&mut c).unwrap_err();
+    assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
+    // The module above is not reached.
+    let top = c.db.snapshot().design.top.unwrap();
+    let mut t = c.db.begin();
+    t.add_net("free", top).unwrap();
+}
+
+#[test]
+fn a_block_with_one_occurrence_can_be_edited() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, true, 1);
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    edit_leaf(&mut c).unwrap();
+}
+
+#[test]
+fn adding_a_second_instance_guards_the_block() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, true, 1);
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    edit_leaf(&mut c).unwrap();
+    let top = c.db.snapshot().design.top.unwrap();
+    let leaf = leaf_id(&c);
+    let mut t = c.db.begin();
+    let second = t.add_inst("u1", top, MasterRef::Module(leaf)).unwrap();
+    let _ = t.commit("second");
+    let e = edit_leaf(&mut c).unwrap_err();
+    assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
+    // Deleting it lifts the guard again.
+    let mut t = c.db.begin();
+    t.delete_inst(second).unwrap();
+    let _ = t.commit("delete");
+    edit_leaf(&mut c).unwrap();
+}
+
+#[test]
+fn undo_removes_the_block() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, true, 2);
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    assert_eq!(names(&c), ["leaf"]);
+    assert!(edit_leaf(&mut c).is_err());
+    c.db.undo().unwrap();
+    assert!(names(&c).is_empty());
+    edit_leaf(&mut c).unwrap();
+}
+
+#[test]
+fn a_constant_on_a_block_input_stays_a_port() {
+    // `child(a, de)`: `o1 = a & de`; `top` ties both inputs of two instances to 0.
+    let reg = registry();
+    for marked in [false, true] {
+        let mut c = ctx_with(&reg, false, false, 0);
+        let mut w = WordIr::new();
+        w.add_module("child").unwrap();
+        w.add_module("top").unwrap();
+        let mut t = c.db.begin();
+        t.set_extension(Arc::new(w)).unwrap();
+        let _ = t.commit("word");
+        if marked {
+            block(&reg, &mut c, json!({ "module": "child" })).unwrap();
+        }
+        let mut ir = sc_bit::BitIr::new();
+        let child = ir.add_module("child");
+        let a = ir.add_input(child, "a", 0).unwrap();
+        let de = ir.add_input(child, "de", 0).unwrap();
+        let o1 = ir.and(child, a, de, None).unwrap();
+        ir.add_output(child, "o1", 0, o1).unwrap();
+        let top = ir.add_module("top");
+        for k in 0..2 {
+            let (_, outs) = ir
+                .inst(
+                    top,
+                    child,
+                    &format!("u{k}"),
+                    &[sc_bit::Lit::FALSE, sc_bit::Lit::FALSE],
+                )
+                .unwrap();
+            ir.add_output(top, &format!("r{k}"), 0, outs[0]).unwrap();
+        }
+        let kept = blocks_in(&ir, &c.db.snapshot().design);
+        assert_eq!(kept.len(), usize::from(marked));
+        let gates = ir.nodes_of(child).len();
+        let got = propagate_port_constants(&mut ir, &[], &kept).unwrap();
+        // Without the block the constants fold the gate inside; with it the gate and the
+        // ports stay.
+        assert_eq!(got.ports(), if marked { 0 } else { 2 }, "marked {marked}");
+        if marked {
+            assert_eq!(ir.nodes_of(child).len(), gates);
+        }
+        assert_eq!(driver(&ir, child, "o1") == sc_bit::Lit::FALSE, !marked);
+    }
+}
+
+fn driver(ir: &sc_bit::BitIr, m: sc_bit::BModuleId, name: &str) -> sc_bit::Lit {
+    ir.ports_of(m)
+        .into_iter()
+        .map(|p| ir.port_info(p))
+        .find(|p| p.dir == sc_bit::BitPortDir::Out && ir.str(p.name) == name)
+        .map(|p| sc_bit::Lit::from_raw(p.driver))
+        .unwrap()
+}
+
+#[test]
+fn a_block_declared_before_a_netlist_read_guards_it() {
+    // The RTL flow declares the block, then a netlist with two instances of it is read (a bulk
+    // commit): the guard is computed when the netlist is in.
+    let reg = registry();
+    let mut c = ctx_with(&reg, true, false, 0);
+    let mut t = c.db.begin();
+    t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
+    let _ = t.commit("libs");
+    block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let v = dir.path().join("n.v");
+    std::fs::write(
+        &v,
+        "module leaf(input a, output y); wire t; endmodule\n\
+         module top(input a, output y1, output y2);\n\
+         leaf u0(.a(a), .y(y1));\n\
+         leaf u1(.a(a), .y(y2));\n\
+         endmodule\n",
+    )
+    .unwrap();
+    reg.command("io.read_verilog")
+        .unwrap()
+        .run_json(&mut c, json!({ "files": [v] }))
+        .unwrap();
+    let e = edit_leaf(&mut c).unwrap_err();
+    assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
+}

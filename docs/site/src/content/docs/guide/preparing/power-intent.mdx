@@ -174,7 +174,7 @@ While the design has a record with more than one power domain, a step that inser
 With a multi-domain record the flow can still read, check, report and write the intent. These steps run:
 
 - loading libraries and reading constraints (SDC), parasitics, switching activity, waveforms and route guides,
-- `design.uniquify`, `design.flatten` and `design.keep`, which keep the names of the record valid,
+- `design.uniquify`, `design.flatten` and `design.block`, which keep the names of the record valid,
 - `floorplan.pdn`, `floorplan.tracks` and `floorplan.pin_rules`,
 - `route.extract`, `power.replay` and the timing steps that only set scenarios or I/O latency,
 - every query and report, and `io.write_upf`.

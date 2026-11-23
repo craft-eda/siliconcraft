@@ -309,6 +309,8 @@ pub const DEF_SUPPLY_PINS_UNCONNECTED: Code = Code::note("APP1444");
 /// `io.write_sdf` is not told which mode to write and the scenarios of the design are in more
 /// than one.
 pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
+/// `design.block` names a definition that no module of the Word IR or of the design comes from.
+pub const BLOCK_UNKNOWN: Code = Code::error("APP1446");
 
 // `APP1301` (a flow script has an extension whose front end the build does not have) is retired
 // and never reused: every build has the Tcl front end.
@@ -1146,6 +1148,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SDF_WRITE_MODES,
         summary: "io.write_sdf needs a mode",
         explanation: "The scenarios of the design are in more than one mode and `io.write_sdf` was not given a `mode`. One SDF file holds the delays and checks of one mode (the timer times one mode at a time), in the corners that `min_corner`, `typ_corner` and `max_corner` name. The message lists the modes of the scenarios. Name one with `mode` and write one file for each. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_UNKNOWN,
+        summary: "design.block names no definition",
+        explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or `<definition>__<k>` for another parameter set in the Word IR, or when `design.uniquify` made it as a copy of it. The message names the module. Check the spelling: the name is the RTL name of the module, as `rtl.read` and `synth.elaborate` have it. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SPEF_WRITE_UNUSABLE,

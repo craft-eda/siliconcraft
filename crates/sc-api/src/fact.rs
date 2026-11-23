@@ -129,10 +129,10 @@ pub const SYNTH_CONTRACTS: [SynthContract; 14] = [
         invalidates: &[],
     },
     SynthContract {
-        command: "synth.keep_boundary",
-        requires: &[Fact::Word],
+        command: "design.block",
+        requires: &[],
         provides: &[],
-        invalidates: &[Fact::Bit, Fact::Netlist],
+        invalidates: &[Fact::Bit],
     },
     SynthContract {
         command: "synth.word_opt",
@@ -400,7 +400,7 @@ mod tests {
         let rows: [Row; 14] = [
             ("rtl.read", &[], &[Rtl], &[]),
             ("synth.elaborate", &[Rtl], &[Word], &[]),
-            ("synth.keep_boundary", &[Word], &[], &[Bit, Netlist]),
+            ("design.block", &[], &[], &[Bit]),
             ("synth.word_opt", &[Word], &[], &[Datapath, Bit, Netlist]),
             (
                 "synth.datapath",

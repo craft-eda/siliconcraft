@@ -11,7 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, ModuleId, NetId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::{Design, Keep, PortDir, set_keep};
+use sc_db::{Design, PortDir, set_block};
 use sc_opt::{
     BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, Punch, Verified, apply, build_net, verify,
 };
@@ -305,14 +305,17 @@ fn a_pin_that_no_port_stands_for_is_refused() {
     expect(&e, "a", &["no new port of its module stands for"]);
 }
 
-/// A module that a multiply instantiated block reaches is guarded: the database refuses the
+/// A module that a block with two occurrences reaches is guarded: the database refuses the
 /// port (`DB0021`) before the self-check is asked.
 #[test]
 fn a_guarded_module_refuses_the_port() {
     let mut u = two_ports(5);
     let mut t = u.w.db.begin();
-    set_keep(&mut t, "m1", Some(Keep::Mib)).unwrap();
-    let _ = t.commit("keep");
+    // A block that occurs twice is guarded: `m1` has the instance `c1` and now a second one.
+    t.add_inst("c2", u.top, sc_db::MasterRef::Module(u.m1))
+        .unwrap();
+    set_block(&mut t, "m1").unwrap();
+    let _ = t.commit("block");
     let libs = u.w.libs.clone();
     let before = u.w.db.snapshot().design;
     let plan = BufferPlan {

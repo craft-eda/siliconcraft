@@ -769,23 +769,23 @@ fn module_instance_is_flp0006() {
 }
 
 #[test]
-fn kept_module_instance_is_flp0018_and_not_flp0006() {
+fn a_block_instance_is_flp0018_and_not_flp0006() {
     let mut db = design(unit(), "c4", 4, 0);
     let mut t = db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
     t.add_inst("h", top, MasterRef::Module(sub)).unwrap();
-    sc_db::set_keep(&mut t, "sub", Some(sc_db::Keep::Mib)).unwrap();
+    sc_db::set_block(&mut t, "sub").unwrap();
     let _ = t.commit("sub");
     let (c, m) = code(plan(&db, &params()));
     assert_eq!(c, "FLP0018");
     assert_eq!(
         m,
-        "instance h (module sub, kept as Mib) is of a kept definition and has no block master; 1 such instances; clear the marker with design.keep and flatten again"
+        "instance h (module sub, a block) is of a block definition and has no block master; 1 such instances; give the module a library block master"
     );
-    // The advice works: clear the marker, flatten, and the plan is made.
+    // Without the marker the module is expanded, and the plan is made.
     let mut t = db.begin();
-    sc_db::set_keep(&mut t, "sub", None).unwrap();
+    sc_db::clear_blocks(&mut t).unwrap();
     let _ = t.commit("clear");
     let mut t = db.begin();
     let flat = sc_db::flatten(&mut t).unwrap();

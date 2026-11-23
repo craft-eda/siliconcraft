@@ -107,5 +107,5 @@ pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
-pub use tops::{TOPS, Tops, applied_in, kept_in, word_ids_of};
+pub use tops::{TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
 pub use word::{WordRefinement, WordSubject};

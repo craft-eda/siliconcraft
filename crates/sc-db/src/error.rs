@@ -61,8 +61,8 @@ pub const DB0024: Code = Code::error("DB0024");
 pub const DB0025: Code = Code::error("DB0025");
 /// Code `DB0026`: a cell is on a net its scope does not name.
 pub const DB0026: Code = Code::error("DB0026");
-/// Code `DB0027`: no module of that name.
-pub const DB0027: Code = Code::error("DB0027");
+// `DB0027` (no module of that name) is retired and never reused: `design.block` names a
+// definition, and `APP1446` is its unknown-name code.
 /// Code `DB0028`: the hierarchy record does not encode.
 pub const DB0028: Code = Code::error("DB0028");
 /// Code `DB0029`: the hierarchy is larger than the row numbers allow.
@@ -450,9 +450,6 @@ pub enum DbError {
         /// The flat name of the net tied to 1.
         one: String,
     },
-    /// No live module has the name.
-    #[error("no module named `{0}`")]
-    NoSuchModule(String),
     /// A net cannot be deleted while a live pin or port is on it.
     #[error("{net} is still connected to {obj}")]
     NetInUse {
@@ -558,7 +555,6 @@ impl DbError {
             DbError::HierInvariant(_) => DB0030,
             DbError::MissingModule { .. } => DB0031,
             DbError::ConstantConflict { .. } => DB0032,
-            DbError::NoSuchModule(_) => DB0027,
             DbError::NetInUse { .. } => DB0039,
             DbError::NetRouted { .. } => DB0040,
         }
@@ -725,7 +721,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0021,
         summary: "edit inside a multiply instantiated block",
-        explanation: "A database call added, deleted or reconnected an object inside a module whose definition is marked as a multiply instantiated block. The copies of such a block stay identical: they are implemented once and stamped, so one copy cannot change alone. The message names the module and the marked definition. The call had no effect. Change the definition for all copies, or clear the marker first. Severity: error.",
+        explanation: "A database call added, deleted or reconnected an object inside a module that a block whose definition occurs more than once reaches. The copies of such a block stay identical: they are implemented once and stamped, so one copy cannot change alone. The message names the module and the definition of the block. The call had no effect. Change the definition for all copies. Severity: error.",
     },
     CodeInfo {
         code: DB0022,
@@ -753,11 +749,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Writing the hierarchy back needs each cell to be on a net that the scope of the cell names: a net of the same level, or a net that one of its ports reaches. A cell is on a net of another level that no port of its level carries, for example a net added to the top module after the flatten and connected to a cell inside a block. The message names the cell, the net and the scope. The call had no effect. Connect the cell to a net of its own level, or add a port. Severity: error.",
     },
     CodeInfo {
-        code: DB0027,
-        summary: "no module of that name",
-        explanation: "A call named a module that the design does not have. The message gives the name. The call had no effect. Check the spelling against the netlist. Severity: error.",
-    },
-    CodeInfo {
         code: DB0028,
         summary: "the hierarchy record does not encode",
         explanation: "Encoding the recorded hierarchy for a checkpoint or a size check failed in the encoder. The message gives the encoder error. This does not happen for the types the record uses. The call had no effect. Report it with the design. Severity: error.",
@@ -765,7 +756,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0029,
         summary: "the hierarchy is larger than the row numbers allow",
-        explanation: "The expanded hierarchy has more nets, or more instances, than a 32-bit row number counts. The message names the kind. The call had no effect. Keep the largest blocks with `design.keep` so that they are not expanded. Severity: error.",
+        explanation: "The expanded hierarchy has more nets, or more instances, than a 32-bit row number counts. The message names the kind. The call had no effect. Keep the largest blocks with `design.block` so that they are not expanded. Severity: error.",
     },
     CodeInfo {
         code: DB0030,
@@ -1151,7 +1142,6 @@ mod tests {
                 zero: "z".into(),
                 one: "o".into(),
             },
-            DbError::NoSuchModule("m".into()),
             DbError::UnknownScenarioCorner {
                 scenario: "s".into(),
                 corner: "c".into(),

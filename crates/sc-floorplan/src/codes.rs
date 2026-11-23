@@ -529,7 +529,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: KEPT,
         summary: "the top module has an instance of a kept definition",
-        explanation: "An instance in the top module is of a module whose definition is marked as kept (a block, partition or multiply instantiated block). Flatten leaves such an instance as one unit, and a floorplan needs a block master with a size for it, which a module does not have. The message names the instance and the marker. Clear the marker with `design.keep` and flatten again, or give the module a library block master. Severity: error.",
+        explanation: "An instance in the top module is of a module whose definition is a block (`design.block`). Flatten leaves such an instance as one unit, and a floorplan needs a block master with a size for it, which a module does not have. The message names the instance and the module. Give the module a library block master. Severity: error.",
     },
     CodeInfo {
         code: SUPPLY_DECL,

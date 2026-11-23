@@ -1,20 +1,20 @@
-//! `design.flatten` and `design.keep`: the flat view of a hierarchical netlist and the markers
-//! of kept definitions.
+//! `design.flatten` and `design.block`: the flat view of a hierarchical netlist and the blocks.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::Keep;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_core::names::NameLookup;
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::codes::BLOCK_UNKNOWN;
 use crate::registry::Registry;
 
 /// Adds the hierarchy commands to `reg`.
 pub(crate) fn add(reg: &mut Registry) {
     reg.add(Box::new(FlattenCmd));
-    reg.add(Box::new(KeepCmd));
+    reg.add(Box::new(BlockCmd));
 }
 
 /// The parameters of `design.flatten`: none.
@@ -31,7 +31,7 @@ pub struct DesignFlattened {
     pub cells: u32,
     /// Nets added to the top module.
     pub nets: u32,
-    /// Instances of kept definitions that stay as one unit.
+    /// Instances of blocks that stay as one unit.
     pub kept: u32,
     /// Modules deleted.
     pub modules: u32,
@@ -60,8 +60,8 @@ impl Command<Ctx> for FlattenCmd {
         .with_description(
             "Moves every cell of every module instance into the top module. A cell or net is named by the path of instance names joined with `/` and its local name. Nets on the two sides of a module boundary are one net; it keeps the name of the shallowest level that names it. The expanded instances and the modules nothing else uses are deleted.\n\n\
             The logical hierarchy stays in the database: the tree of instances with the module of each, the definition it is a copy of (`design.uniquify` records its copies), the ports, pins and nets of each level, and the order of the netlist. A hierarchical netlist can be rebuilt from the flat design and this record.\n\n\
-            An instance of a definition marked with `design.keep` is not expanded. It stays one cell of the flat view, with the module as its master. A module shared by several instances is expanded once for each; run `design.uniquify` first when the copies are to change apart.\n\n\
-            A design with nothing to expand is not changed. A design that was flattened already is flattened again where an instance of a definition that is no longer kept is left as a cell. A boundary that joins two nets of the top module leaves one without pins, and the note `DB0033` names it. The command can be undone and invalidates `placed`, `legal` and `parasitics`.",
+            An instance of a block (`design.block`) is not expanded. It stays one cell of the flat view, with the module as its master. A module shared by several instances is expanded once for each; run `design.uniquify` first when the copies are to change apart.\n\n\
+            A design with nothing to expand is not changed. A design that was flattened already is flattened again where an instance of a definition that is no longer a block is left as a cell. A boundary that joins two nets of the top module leaves one without pins, and the note `DB0033` names it. The command can be undone and invalidates `placed`, `legal` and `parasitics`.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -82,7 +82,7 @@ command = "design.flatten"
 "#,
             ),
         ]})
-        .with_see_also(&["design.uniquify", "design.keep", "floorplan.init"])
+        .with_see_also(&["design.uniquify", "design.block", "floorplan.init"])
         .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "PWI0004", "PWI0005", "PWI0006", "PWI0008", "PWI0009", "PWI0013"])
         .with_undoable(true)
         .with_facts(
@@ -120,48 +120,56 @@ command = "design.flatten"
     }
 }
 
-/// What a kept definition is.
-#[derive(Copy, Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum KeepKind {
-    /// A hard macro or a partition: one unit of the physical hierarchy.
-    Block,
-    /// A multiply instantiated block: its copies stay identical, and an edit inside one copy
-    /// is refused.
-    Mib,
-    /// Clears the marker.
-    None,
-}
-
-/// The parameters of `design.keep`.
+/// The parameters of `design.block`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DesignKeepParams {
-    /// The module whose definition is marked. A copy made by `design.uniquify` marks the
-    /// definition it was made from.
+pub struct DesignBlockParams {
+    /// The RTL name of the definition. Every module elaborated from it (each parameter set)
+    /// and every module of the design with that name, or copied from it by `design.uniquify`,
+    /// is a block.
     pub module: String,
-    /// The marker.
-    pub kind: KeepKind,
 }
 
-/// The output of `design.keep`.
+/// The output of `design.block`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DesignKept {
-    /// The definition that is marked.
+pub struct DesignBlocked {
+    /// The definition that is a block.
     pub definition: String,
 }
 
-struct KeepCmd;
+struct BlockCmd;
 
-impl Command<Ctx> for KeepCmd {
-    type Params = DesignKeepParams;
-    type Output = DesignKept;
+/// The row of `design.block` in the contracts: it names a definition, so it needs no fact.
+fn block_contract() -> &'static sc_api::fact::SynthContract {
+    #[allow(clippy::expect_used, reason = "the table has a row for design.block")]
+    SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "design.block")
+        .expect("SYNTH_CONTRACTS has a row for design.block")
+}
+
+/// True when some module of the Word IR is elaborated from `module`, or a live module of the
+/// design has the name.
+fn names_a_module(d: &sc_db::Design, module: &str) -> bool {
+    let in_word = d.ext::<sc_word::WordIr>(&sc_word::WORD).is_some_and(|w| {
+        w.modules()
+            .into_iter()
+            .any(|m| sc_synth::is_module_of(w.module_name(m), module))
+    });
+    in_word
+        || (0..d.modules.len())
+            .any(|m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == module)
+}
+
+impl Command<Ctx> for BlockCmd {
+    type Params = DesignBlockParams;
+    type Output = DesignBlocked;
 
     /// Keeps the power intent: it only sets a marker on a definition; no cell or net changes.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
-            "design.keep",
-            "Mark a definition as kept: a block or a multiply instantiated block",
+            "design.block",
+            "Make a definition a block",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
@@ -169,12 +177,13 @@ impl Command<Ctx> for KeepCmd {
         )
         .with_keeps_power_intent()
         .with_description(
-            "Marks the definition of `module` as a block or a multiply instantiated block (`mib`), or clears the marker (`none`). `design.flatten` does not expand an instance of a kept definition.\n\n\
-            The copies of a multiply instantiated block stay identical: a database call that adds, deletes or reconnects an object inside one of them is `DB0021`. Moving a copy is not an edit. The marker is part of the design and of its checkpoints. The command can be undone.",
+            "Makes the definition `module` a block, by its RTL name. Every module of the Word IR elaborated from it (each parameter set) and every module of the design with that name, or copied from it by `design.uniquify`, is a block. The command works before the design has modules: the marker is a name, and a name that no module of the Word IR or the design comes from is `APP1446`.\n\n\
+            A block is not crossed. `design.flatten` does not expand an instance of it, and no constant, equality, unread or register fact passes its ports in either direction in `synth.lower`, `synth.remove_unread` and `synth.check`. The logic optimisation works inside it as in any module, and its ports and their names stay. A `synth.lower` that ran before the command did not apply it: run `synth.lower` again.\n\n\
+            A block whose definition occurs more than once (counted on the definition graph, copies of `design.uniquify` included) is a multiply instantiated block: its copies stay identical, and a database call that adds, deletes or reconnects an object inside one of them is `DB0021`. A block that occurs once can be edited. Adding or deleting an instance of a module can change the count, and the set of guarded modules follows. Moving a copy is not an edit. The marker is part of the design and of its checkpoints. The command can be undone; there is no command that removes a block.",
         )
         .with_examples(const { &[
             Example::flow(
-                "Keep a module out of the flat view",
+                "Make a module a block",
                 r#"[[step]]
 path = "load"
 command = "lib.load"
@@ -186,33 +195,43 @@ command = "io.read_verilog"
 params = { files = ["crates/sc-app/help/data/hier.v"] }
 
 [[step]]
-path = "keep"
-command = "design.keep"
-params = { module = "stage", kind = "mib" }
+path = "block"
+command = "design.block"
+params = { module = "stage" }
 "#,
             ),
         ]})
-        .with_see_also(&["design.flatten", "design.uniquify"])
-        .with_diagnostics(&["DB0027"])
+        .with_see_also(&["design.flatten", "design.uniquify", "synth.lower"])
+        .with_diagnostics(&["APP1446"])
         .with_undoable(true)
         .with_plain_strings(&["module"])
-        .with_facts(&[Fact::Netlist], &[], &[])
+        .with_facts(
+            block_contract().requires,
+            block_contract().provides,
+            block_contract().invalidates,
+        )
     }
 
-    fn run(&self, ctx: &mut Ctx, p: DesignKeepParams) -> Result<DesignKept, Diagnostic> {
-        let keep = match p.kind {
-            KeepKind::Block => Some(Keep::Block),
-            KeepKind::Mib => Some(Keep::Mib),
-            KeepKind::None => None,
-        };
+    fn run(&self, ctx: &mut Ctx, p: DesignBlockParams) -> Result<DesignBlocked, Diagnostic> {
+        ctx.env.job.check()?;
+        let snap = ctx.db.snapshot();
+        if !names_a_module(&snap.design, &p.module) {
+            return Err(Diagnostic::new(
+                BLOCK_UNKNOWN,
+                format!(
+                    "no module of the Word IR or of the design comes from the definition {}",
+                    p.module
+                ),
+            ));
+        }
         let mut t = ctx.db.begin();
-        sc_db::set_keep(&mut t, &p.module, keep).map_err(Diagnostic::from)?;
+        sc_db::set_block(&mut t, &p.module).map_err(Diagnostic::from)?;
         let definition = t
             .design()
             .ext::<sc_db::HierRecord>(&sc_db::HIER)
             .map_or(p.module.as_str(), |r| r.definition(&p.module))
             .to_owned();
-        let _ = t.commit("design.keep");
-        Ok(DesignKept { definition })
+        let _ = t.commit("design.block");
+        Ok(DesignBlocked { definition })
     }
 }

@@ -22,7 +22,7 @@
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId};
 use sc_core::names::NameLookup as _;
-use sc_db::{Db, Design, HierRecord, MasterRef, PlaceStatus, PlacementOverlay};
+use sc_db::{Db, Design, MasterRef, PlaceStatus, PlacementOverlay};
 use sc_io::def::{SpecialViaForm, Version};
 use sc_opt::codes::{TRIAL_DEF_PLACED, TRIAL_DEF_UNPLACED};
 
@@ -117,15 +117,7 @@ pub(super) fn write_trial_def(
         }
     }
     // Every module instance is expanded: OpenROAD's `link_design` flattens them all too.
-    let kept: Vec<String> = d
-        .extensions
-        .get(sc_db::HIER.name)
-        .and_then(|e| e.downcast_ref::<HierRecord>())
-        .map(|r| r.kept().into_iter().map(|(m, _)| m.to_owned()).collect())
-        .unwrap_or_default();
-    for m in &kept {
-        sc_db::set_keep(&mut t, m, None)?;
-    }
+    sc_db::clear_blocks(&mut t)?;
     sc_db::flatten(&mut t)?;
     let f = t.design();
     let top = f.top.map(ModuleId::raw);
@@ -222,12 +214,7 @@ endmodule
         std::fs::write(&v, HIER_V).unwrap();
         run(reg, &mut c, "io.read_verilog", json!({"files": [v]}));
         run(reg, &mut c, "design.uniquify", json!({}));
-        run(
-            reg,
-            &mut c,
-            "design.keep",
-            json!({"module": "leaf_1", "kind": "block"}),
-        );
+        run(reg, &mut c, "design.block", json!({"module": "leaf_1"}));
         let _ = c.env.events.take_sorted();
         c
     }

@@ -7,7 +7,7 @@
     reason = "a test fixture"
 )]
 use sc_alloc_probe::Live;
-use sc_db::{Db, Keep, MasterRef, PortDir, flatten, set_keep};
+use sc_db::{Db, MasterRef, PortDir, flatten, set_block};
 
 #[global_allocator]
 static ALLOC: Live = Live::new();
@@ -26,7 +26,7 @@ fn design(n: usize, pad: usize) -> Db {
         let p = t.add_port(gcell, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
-    set_keep(&mut t, "gcell", Some(Keep::Block)).unwrap();
+    set_block(&mut t, "gcell").unwrap();
     let leaf = t.add_module("leaf");
     let a = t.add_net("a", leaf).unwrap();
     let y = t.add_net("y", leaf).unwrap();

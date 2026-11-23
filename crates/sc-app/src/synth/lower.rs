@@ -16,9 +16,9 @@ use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check_live;
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops,
-    check_propagation, enables_kept_for_gating, kept_in, lower_live, propagate_port_constants,
-    tops_in, word_ids_of,
+    ClockGateKnobs, DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, blocks_in,
+    check_propagation, enables_kept_for_gating, lower_live, propagate_port_constants, tops_in,
+    word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -151,7 +151,7 @@ fn propagate_constants(
     opts: Option<&CheckOpts>,
 ) -> Result<Tops, Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
-    let kept = kept_in(bit, design);
+    let kept = blocks_in(bit, design);
     let before = bit.clone();
     let tied = propagate_port_constants(bit, &tops, &kept)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;

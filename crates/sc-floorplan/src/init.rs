@@ -882,9 +882,10 @@ fn cell_area(
             MasterRef::Module(_) if scope == Scope::Flat => {}
             MasterRef::Module(m) => {
                 let module = d.name(*d.modules.name.get(m.raw()));
-                match record.and_then(|r| r.keep_of(module)) {
-                    Some(k) => kept.push(format!("{name} (module {module}, kept as {k:?})")),
-                    None => modules.push(name.to_owned()),
+                if record.is_some_and(|r| r.is_block(module)) {
+                    kept.push(format!("{name} (module {module}, a block)"));
+                } else {
+                    modules.push(name.to_owned());
                 }
             }
             MasterRef::LibCell(c) => {
@@ -925,7 +926,7 @@ fn cell_area(
         return Err(Diagnostic::new(
             codes::KEPT,
             format!(
-                "instance {first} is of a kept definition and has no block master; {} such instances; clear the marker with design.keep and flatten again",
+                "instance {first} is of a block definition and has no block master; {} such instances; give the module a library block master",
                 kept.len()
             ),
         ));

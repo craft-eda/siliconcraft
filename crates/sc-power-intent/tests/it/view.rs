@@ -404,7 +404,7 @@ fn nets_of(v: &DesignViewOf, scope: &str) -> Vec<String> {
 fn flat_world() -> sc_db::Db {
     let mut db = world();
     let mut t = db.begin();
-    sc_db::set_keep(&mut t, "blk", Some(sc_db::Keep::Block)).unwrap();
+    sc_db::set_block(&mut t, "blk").unwrap();
     sc_db::flatten(&mut t).unwrap();
     let _ = t.commit("design.flatten");
     db

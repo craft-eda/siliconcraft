@@ -248,13 +248,7 @@ fn a_kept_block_is_written_as_it_is_and_the_scopes_around_it_come_back() {
     std::fs::write(&src, HIER_V).unwrap();
     let reg = registry();
     let kept = |c: &mut Ctx| {
-        call(
-            &reg,
-            c,
-            "design.keep",
-            json!({"module": "stage", "kind": "block"}),
-        )
-        .unwrap();
+        call(&reg, c, "design.block", json!({"module": "stage"})).unwrap();
     };
     let mut c = ctx(&reg);
     call(&reg, &mut c, "io.read_verilog", json!({"files": [src]})).unwrap();

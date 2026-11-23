@@ -91,7 +91,7 @@ need = "Hierarchical design with module-level views"
 reference = "odb dbModule (hierarchical netlist)"
 status = "done"
 issues = []
-note = "`design.uniquify`, `design.flatten` and `design.keep` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
+note = "`design.uniquify`, `design.flatten` and `design.block` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
 
 [[capability]]
 guide = "floorplanning/blockages-and-halos#blockages-in-the-database"
@@ -574,7 +574,7 @@ need = "Hierarchy flattening and boundary optimisation; decide which hierarchy t
 reference = "Yosys flatten, hierarchy"
 status = "in-progress"
 issues = [104]
-note = "`design.flatten`, `synth.keep_boundary` and `synth.inline` flatten or keep modules; the rule that decides which hierarchy to ungroup is not done."
+note = "`design.flatten`, `design.block` and `synth.inline` flatten or keep modules; the rule that decides which hierarchy to ungroup is not done."
 
 [[capability]]
 guide = "synthesis/clock-gating#inferring-clock-gates"

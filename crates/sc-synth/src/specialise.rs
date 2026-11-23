@@ -1067,7 +1067,7 @@ pub fn tops_in(
 
 /// Propagates constants across the module boundaries of `ir` (see the module documentation).
 /// `tops` are the modules that get no constants on their inputs. `kept` are keep boundaries
-/// (`kept_in`): no constant or equality crosses their ports in either direction.
+/// (`blocks_in`): no constant or equality crosses their ports in either direction.
 ///
 /// # Errors
 /// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.

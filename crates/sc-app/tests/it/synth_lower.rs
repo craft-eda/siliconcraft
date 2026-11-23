@@ -32,7 +32,7 @@ fn file(path: &std::path::Path) -> SourceFile {
     }
 }
 
-fn sky130() -> &'static LibSet {
+pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
         let dir = sc_testdata::sky130_hd();
@@ -428,4 +428,29 @@ fn lower_and_self_check_name_the_module_they_work_on() {
             of("self_check", "top"),
         ]
     );
+}
+
+/// `design.block` on a definition with two parameter sets (`leaf` and `leaf__1`): one
+/// `synth.lower` applies both, and `tops.applied` lists them.
+#[test]
+fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
+    let reg = registry();
+    let mut ir = WordIr::new();
+    let mut ids = Vec::new();
+    for name in ["leaf", "leaf__1", "other"] {
+        let m = ir.add_module(name).unwrap();
+        let a = input(&mut ir, m, "a", 2);
+        let n = nary(&mut ir, m, OpKind::Not, &[a]);
+        output(&mut ir, m, "n", n);
+        ids.push(m.raw());
+    }
+    let mut c = ctx(&reg, true, Some(ir));
+    reg.command("design.block")
+        .unwrap()
+        .run_json(&mut c, json!({"module": "leaf"}))
+        .unwrap();
+    call(&reg, &mut c, json!({})).unwrap();
+    let snap = c.db.snapshot();
+    let tops = snap.design.ext::<sc_synth::Tops>(&sc_synth::TOPS).unwrap();
+    assert_eq!(tops.applied(), [ids[0], ids[1]]);
 }

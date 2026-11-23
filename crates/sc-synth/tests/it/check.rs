@@ -1994,10 +1994,10 @@ fn a_netlist_that_dropped_a_register_the_top_reads_is_still_syn0530() {
     assert!(errs.iter().all(|e| *e.code() == SYN0530), "{errs:?}");
 }
 
-/// The design of `db` with the definition `module` marked as a block (`design.keep`).
-fn keep_block(db: &mut Db, module: &str) {
+/// The design of `db` with the definition `module` marked as a block (`design.block`).
+fn block(db: &mut Db, module: &str) {
     let mut t = db.begin();
-    sc_db::set_keep(&mut t, module, Some(sc_db::Keep::Block)).unwrap();
+    sc_db::set_block(&mut t, module).unwrap();
     let _ = t.commit("keep");
 }
 
@@ -2018,7 +2018,7 @@ fn apply_kept(db: &mut Db, ir: &WordIr, names: &[&str]) {
 }
 
 #[test]
-fn the_check_reads_the_keep_boundary_the_pass_applied() {
+fn the_check_reads_the_block_boundary_the_pass_applied() {
     // Without the boundary the pass drops both registers of the loop (see above). With `leaf`
     // kept, the pass keeps them, and the check, which reads what the lowering applied,
     // expects them.
@@ -2042,11 +2042,11 @@ fn a_netlist_that_dropped_registers_behind_an_applied_boundary_is_syn0530() {
 
 #[test]
 fn a_keep_set_after_the_netlist_does_not_change_the_check() {
-    // `design.keep` after `synth.map`: the netlist was made without the boundary, and the
+    // `design.block` after `synth.map`: the netlist was made without the boundary, and the
     // check reads the boundaries the lowering applied, so it still passes.
     let ir = tree_ir(true, Use::Dangling);
     let mut db = mapped_after_removal(&ir);
-    keep_block(&mut db, "leaf");
+    block(&mut db, "leaf");
     let snap = db.snapshot();
     let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!((c.registers, c.unread), (0, 2));

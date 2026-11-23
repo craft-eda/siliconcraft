@@ -7,7 +7,7 @@ use sc_api::diag::Severity;
 use sc_core::hier_name::{Form, HierPath};
 use sc_core::id::InstId;
 use sc_core::names::NameLookup;
-use sc_db::{Db, Keep};
+use sc_db::Db;
 use sc_power_intent::{DesignViewOf, FolderFiles, PowerIntent, read_upf};
 use sc_upf::intent::AttrTarget;
 use sc_upf::{DesignView, Intent, ObjectKind, ReadOpts};
@@ -130,7 +130,7 @@ fn domain_elements_resolve_after_flatten() {
     let before = record(&db);
     let mut t = db.begin();
     // `blk` stays a cell of the flat view: the instance below a kept instance.
-    sc_db::set_keep(&mut t, "blk", Some(Keep::Block)).unwrap();
+    sc_db::set_block(&mut t, "blk").unwrap();
     let flat = sc_db::flatten(&mut t).unwrap();
     assert!(flat.scopes >= 3, "{flat:?}");
     assert_eq!(flat.kept, 1);

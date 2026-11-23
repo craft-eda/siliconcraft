@@ -14,6 +14,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 |---|---|---|
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Bit IR | The bit-level generic representation: an XAG with complemented edges plus `bit.dff`, `bit.latch`, `bit.clock_gate`, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state. | `sc_bit::BitIr` |
+| Block | A definition marked with `design.block`, by its RTL name. Synthesis does not cross its ports and flatten does not expand its instances. | `db::blocks` |
 | Blockage | A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing). | `db::BlockageTable` |
 | Buffer tree | The buffers inserted between the driver of a net and its sinks, in the module segments of the net: each buffer drives one cluster of sinks or the inputs of buffers below it. | `sc_opt::BufferPlan` |
 | Buffered net | A net the buffered-net model times as if an optimal buffering had buffered it (`timing.buffered`), without building the buffers. |
@@ -88,7 +89,6 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
-| Kept definition | A module marked as a block or a multiply instantiated block. Flatten does not expand its instances. | `db::Keep` |
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
@@ -105,7 +105,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Module segment | One module-local net of a flat net, joined to the next segments at the ports of its module and at the pins of its child instances. The segments of a flat net form a tree rooted at the segment of the driver. Ports never move, so a buffer tree is built per segment. | `sc_opt::Segment` |
 | Module variant | One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named `<def>__<k>`. Not a copy per instance: that is uniquify. | `sc_frontend::lower` |
 | Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
-| Multiply instantiated block (MIB) | A kept definition whose copies stay identical. A logical edit inside one copy is refused. | `db::Keep::Mib` |
+| Multiply instantiated block (MIB) | A block used more than once, counted on the definition graph. Its copies stay identical: a logical edit inside one copy is refused. | `db::blocks` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
 | NPN class | The set of Boolean functions that negating inputs, permuting inputs and negating the output turn into one another (Burch and Long, 1992). Its canonical form is the smallest truth table of the set. | `sc_synth::matchlib::npn::canonical` |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |

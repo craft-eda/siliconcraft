@@ -6,7 +6,7 @@
 //!
 //! The walk starts at the top module and visits the instances of each module in ID order,
 //! depth first. An instance of a module is expanded unless the definition of the module is
-//! kept ([`Keep`]); a kept instance becomes a cell of the flat view with the module as its
+//! a block ([`set_block`]); a block instance becomes a cell of the flat view with the module as its
 //! master, and the module with its inside stays in the design. Each expanded instance is a
 //! scope. A shared module is expanded once per instance, so no uniquify is needed first; a
 //! module that [`uniquify`](crate::uniquify()) copied keeps the link to its definition.
@@ -51,7 +51,7 @@ use sc_core::names::NameLookup;
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::{DB0033, DbError};
-use crate::hierarchy::{HBus, HInst, HNet, HPin, HPort, HierRecord, Keep, NONE, TreeBuilder};
+use crate::hierarchy::{HBus, HInst, HNet, HPin, HPort, HierRecord, NONE, TreeBuilder, blocks};
 use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
 use crate::txn::Txn;
 use crate::uniquify::Index;
@@ -125,36 +125,97 @@ pub fn merged_note(names: &[String]) -> Diagnostic {
     )
 }
 
-/// The modules a multiply instantiated block reaches, with the definition of the block, sorted
-/// by module name. A scan of the instances happens only when a block is marked.
+/// The modules a block with more than one occurrence reaches, with the definition of the block,
+/// sorted by module name. Occurrences are counted on the definition graph: the top is one, and
+/// a module occurs as often as the instances of it in each module above, times the occurrences
+/// of that module; the occurrences of a definition are the sum over its copies. A count stops at
+/// 2, which is all the rule needs. A pass over the instances and the modules happens only when a
+/// block is marked.
 fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
-    if !rec.kept().iter().any(|&(_, k)| k == Keep::Mib) {
+    if blocks(rec).next().is_none() {
         return Vec::new();
     }
-    let ix = Index::new(d);
-    let name = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
-    let none: Vec<InstId> = Vec::new();
-    let mut seen: HashMap<ModuleId, String> = HashMap::new();
-    for m in rows(d.modules.len()).map(ModuleId::new) {
-        if !d.modules.is_alive(m) {
+    let n = d.modules.len() as usize;
+    // One entry per instance of a module: parent to child.
+    let mut children: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut has_parent = vec![false; n];
+    for i in rows(d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
+        if let MasterRef::Module(c) = *d.insts.master.get(i) {
+            let p = d.insts.parent.get(i).index();
+            if p < n && c.index() < n && *d.modules.alive.get(idx(p)) {
+                children[p].push(c.raw());
+                has_parent[c.index()] = true;
+            }
+        }
+    }
+    // The modules the occurrences are counted from: the top, else every module no one uses.
+    let roots: Vec<usize> = match d.top {
+        Some(t) => vec![t.index()],
+        None => (0..n)
+            .filter(|&m| *d.modules.alive.get(idx(m)) && !has_parent[m])
+            .collect(),
+    };
+    let mut reached = vec![false; n];
+    let mut work = roots.clone();
+    for &r in &roots {
+        reached[r] = true;
+    }
+    let mut indegree = vec![0_u32; n];
+    while let Some(m) = work.pop() {
+        for &c in &children[m] {
+            let c = c as usize;
+            indegree[c] += 1;
+            if !reached[c] {
+                reached[c] = true;
+                work.push(c);
+            }
+        }
+    }
+    let mut occ = vec![0_u8; n];
+    let mut ready: Vec<usize> = Vec::new();
+    for &r in &roots {
+        occ[r] = 1;
+        if indegree[r] == 0 {
+            ready.push(r);
+        }
+    }
+    // A module in a cycle never gets ready; `DB0023` names cycles, and the count stays low.
+    while let Some(m) = ready.pop() {
+        for &c in &children[m] {
+            let c = c as usize;
+            occ[c] = occ[c].saturating_add(occ[m]).min(2);
+            indegree[c] -= 1;
+            if indegree[c] == 0 {
+                ready.push(c);
+            }
+        }
+    }
+    let name = |m: usize| d.name(*d.modules.name.get(idx(m))).to_owned();
+    let mut per_def: HashMap<String, u8> = HashMap::new();
+    for m in (0..n).filter(|&m| occ[m] > 0 && reached[m]) {
+        let def = rec.definition(&name(m)).to_owned();
+        let e = per_def.entry(def).or_insert(0);
+        *e = e.saturating_add(occ[m]).min(2);
+    }
+    let multiple: HashSet<&str> = blocks(rec)
+        .filter(|b| per_def.get(*b).is_some_and(|&c| c > 1))
+        .collect();
+    if multiple.is_empty() {
+        return Vec::new();
+    }
+    let mut seen: HashMap<usize, String> = HashMap::new();
+    for m in (0..n).filter(|&m| *d.modules.alive.get(idx(m))) {
+        let def = rec.definition(&name(m)).to_owned();
+        if !multiple.contains(def.as_str()) {
             continue;
         }
-        let n = name(m);
-        if rec.keep_of(&n) != Some(Keep::Mib) {
-            continue;
-        }
-        let def = rec.definition(&n).to_owned();
         let mut work = vec![m];
         while let Some(x) = work.pop() {
             if seen.contains_key(&x) {
                 continue;
             }
             seen.insert(x, def.clone());
-            for &i in ix.insts.get(&x).unwrap_or(&none) {
-                if let MasterRef::Module(c) = *d.insts.master.get(i.raw()) {
-                    work.push(c);
-                }
-            }
+            work.extend(children[x].iter().map(|&c| c as usize));
         }
     }
     let mut out: Vec<(String, String)> = seen.into_iter().map(|(m, def)| (name(m), def)).collect();
@@ -162,36 +223,57 @@ fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
     out
 }
 
-/// `rec` with the guarded modules of the design `d` set.
-pub(crate) fn refresh_guard(d: &Design, rec: HierRecord) -> HierRecord {
-    let g = guarded_set(d, &rec);
+/// `rec` with the guarded set of the design `d` computed again, or `None` when it is the same.
+pub(crate) fn guard_update(d: &Design, rec: &HierRecord) -> Option<HierRecord> {
+    let g = guarded_set(d, rec);
     let same = rec.guarded().len() == g.len()
         && rec
             .guarded()
             .iter()
             .zip(&g)
             .all(|(a, b)| a.0 == b.0 && a.1 == b.1);
-    if same { rec } else { rec.with_guarded(&g) }
+    (!same).then(|| rec.with_guarded(&g))
 }
 
-/// Sets, or clears with `None`, the marker of the definition `module` is a copy of, and
-/// recomputes the modules a multiply instantiated block guards.
+/// `rec` with the guarded modules of the design `d` set.
+pub(crate) fn refresh_guard(d: &Design, rec: HierRecord) -> HierRecord {
+    guard_update(d, &rec).unwrap_or(rec)
+}
+
+/// Makes the definition `module` is a copy of a block, and computes the modules a block with
+/// more than one occurrence guards.
+///
+/// The name is not checked here: in the RTL flow the design has no module yet, and the
+/// definition is named by its RTL name. The command checks the name against the IRs.
 ///
 /// # Errors
-/// [`DbError::NoSuchModule`] when no live module has the name.
-pub fn set_keep(txn: &mut Txn, module: &str, keep: Option<Keep>) -> Result<(), DbError> {
+/// [`DbError`] when the record does not set.
+pub fn set_block(txn: &mut Txn, module: &str) -> Result<(), DbError> {
     let d = txn.design();
-    let live = rows(d.modules.len())
-        .any(|m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == module);
-    if !live {
-        return Err(DbError::NoSuchModule(module.to_owned()));
-    }
     let old = record_of(d).cloned().unwrap_or_default();
     let def = old.definition(module).to_owned();
-    let new = refresh_guard(d, old.with_keep(&def, keep));
+    let new = refresh_guard(d, old.with_block(&def));
     if new != old {
         txn.set_extension(Arc::new(new))?;
     }
+    Ok(())
+}
+
+/// Removes every block marker and computes the guarded set again. For a trial that expands
+/// the whole hierarchy; `design.block` has no remove.
+///
+/// # Errors
+/// [`DbError`] when the record does not set.
+pub fn clear_blocks(txn: &mut Txn) -> Result<(), DbError> {
+    let d = txn.design();
+    let Some(old) = record_of(d) else {
+        return Ok(());
+    };
+    if blocks(old).next().is_none() {
+        return Ok(());
+    }
+    let new = refresh_guard(d, old.without_blocks());
+    txn.set_extension(Arc::new(new))?;
     Ok(())
 }
 
@@ -340,7 +422,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     let mut is_kept = |m: ModuleId| {
         *kept_cache
             .entry(m)
-            .or_insert_with(|| old.keep_of(&mod_name(m)).is_some())
+            .or_insert_with(|| old.is_block(&mod_name(m)))
     };
     let expands =
         |is_kept: &mut dyn FnMut(ModuleId) -> bool, i: InstId| match *d.insts.master.get(i.raw()) {
@@ -1644,7 +1726,7 @@ mod tests {
 
     use super::{SCANNED, *};
     use crate::checkpoint::{CheckpointHash, read_owned, write};
-    use crate::error::{DB0022, DB0023, DB0024, DB0027};
+    use crate::error::{DB0022, DB0023, DB0024};
     use crate::ext::{Extension, SectionRegistry};
     use crate::hierarchy::{HIER, HInst, HNet, HPort, HierRecord, TreeBuilder};
 
@@ -2178,24 +2260,30 @@ mod tests {
         assert!(msg.contains("`a/b` in `m0/l0`"), "{msg}");
     }
 
-    fn keep(db: &mut Db, module: &str, k: Option<Keep>) -> Result<(), DbError> {
+    fn clear(db: &mut Db) {
         let mut t = db.begin();
-        set_keep(&mut t, module, k)?;
-        let _ = t.commit("keep");
+        clear_blocks(&mut t).unwrap();
+        let _ = t.commit("clear");
+    }
+
+    fn block(db: &mut Db, module: &str) -> Result<(), DbError> {
+        let mut t = db.begin();
+        set_block(&mut t, module)?;
+        let _ = t.commit("block");
         Ok(())
     }
 
     #[test]
     fn a_kept_definition_is_not_flattened() {
         let mut db = build();
-        keep(&mut db, "mid", Some(Keep::Block)).unwrap();
+        block(&mut db, "mid").unwrap();
         let r = flatten_db(&mut db).unwrap();
         // Only the two kept instances remain as cells; nothing below the top is expanded.
         assert_eq!(r, Flattened::default());
         // With `leaf` inside `mid` also kept off, a design that expands `top` into `mid`
         // keeps `mid` itself: mark `leaf` instead and `mid` is expanded.
         let mut db = build();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         let r = flatten_db(&mut db).unwrap();
         assert_eq!(
             r,
@@ -2226,13 +2314,13 @@ mod tests {
             .map(|h| rec(&d).str(h.path))
             .collect();
         assert_eq!(paths, ["", "m0", "m1"]);
-        assert_eq!(rec(&d).kept(), [("leaf", Keep::Block)]);
+        assert_eq!(blocks(rec(&d)).collect::<Vec<_>>(), ["leaf"]);
     }
 
     #[test]
     fn an_edit_in_a_mib_copy_is_refused() {
         let mut db = build();
-        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        block(&mut db, "mid").unwrap();
         let mut t = db.begin();
         let copies = crate::uniquify(&mut t).unwrap();
         let _ = t.commit("uniquify");
@@ -2241,7 +2329,7 @@ mod tests {
         // Each copy knows its definition.
         assert_eq!(rec(&d).origins(), [("leaf_1", "leaf"), ("mid_1", "mid")]);
         assert_eq!(rec(&d).definition("mid_1"), "mid");
-        assert_eq!(rec(&d).keep_of("mid_1"), Some(Keep::Mib));
+        assert!(rec(&d).is_block("mid_1"));
         let module = |n: &str| {
             (0..d.modules.len())
                 .find(|&m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == n)
@@ -2310,7 +2398,7 @@ mod tests {
         }
         assert_eq!(db.snapshot().epoch, epoch);
         // Clearing the marker lifts the refusal.
-        keep(&mut db, "mid_1", None).unwrap();
+        clear(&mut db);
         let mut t = db.begin();
         t.add_net("w", copy).unwrap();
     }
@@ -2344,17 +2432,23 @@ mod tests {
     }
 
     #[test]
-    fn keep_names_a_module() {
+    fn block_marks_a_definition_whether_or_not_the_design_has_the_module() {
         let mut db = build();
-        let e = keep(&mut db, "nope", Some(Keep::Mib)).unwrap_err();
-        assert_eq!(e, DbError::NoSuchModule("nope".to_owned()));
-        assert_eq!(Diagnostic::from(e).code().as_str(), DB0027.as_str());
-        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        // The name is checked by the command, which sees the Word IR too.
+        block(&mut db, "nope").unwrap();
+        block(&mut db, "mid").unwrap();
+        block(&mut db, "leaf").unwrap();
         let d = db.snapshot().design;
-        assert_eq!(rec(&d).kept(), [("leaf", Keep::Block), ("mid", Keep::Mib)]);
-        keep(&mut db, "mid", None).unwrap();
-        assert_eq!(rec(&db.snapshot().design).kept(), [("leaf", Keep::Block)]);
+        assert_eq!(blocks(rec(&d)).collect::<Vec<_>>(), ["leaf", "mid", "nope"]);
+        clear(&mut db);
+        assert_eq!(blocks(rec(&db.snapshot().design)).count(), 0);
+        // A design with no module takes the marker.
+        let mut empty = Db::new();
+        block(&mut empty, "rtl_only").unwrap();
+        assert_eq!(
+            blocks(rec(&empty.snapshot().design)).collect::<Vec<_>>(),
+            ["rtl_only"]
+        );
     }
 
     #[test]
@@ -2405,7 +2499,7 @@ mod tests {
     #[test]
     fn unflatten_keeps_kept_modules() {
         let mut db = build();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         let original = db.snapshot().design;
         flatten_db(&mut db).unwrap();
         let back = unflatten(&db.snapshot().design).unwrap();
@@ -2544,7 +2638,7 @@ mod tests {
     #[test]
     fn a_flattened_design_can_be_flattened_again_after_a_marker_is_cleared() {
         let mut db = build();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         let first = flatten_db(&mut db).unwrap();
         assert_eq!(first.scopes, 2);
         let mid_way = db.snapshot().design;
@@ -2553,7 +2647,7 @@ mod tests {
         let mut t = db.begin();
         assert_eq!(flatten(&mut t).unwrap(), Flattened::default());
         drop(t);
-        keep(&mut db, "leaf", None).unwrap();
+        clear(&mut db);
         let second = flatten_db(&mut db).unwrap();
         assert_eq!(
             second,
@@ -2593,7 +2687,7 @@ mod tests {
         let original = build().snapshot().design;
         assert_eq!(dump(&unflatten(&d).unwrap()), dump(&original));
         // The markers were cleared.
-        assert_eq!(r.kept(), []);
+        assert_eq!(blocks(&r).count(), 0);
     }
 
     #[test]
@@ -2602,7 +2696,7 @@ mod tests {
         let mut t = db.begin();
         crate::uniquify(&mut t).unwrap();
         let _ = t.commit("uniquify");
-        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        block(&mut db, "mid").unwrap();
         let d = db.snapshot().design;
         assert_eq!(
             rec(&d).guarded(),
@@ -2651,7 +2745,7 @@ mod tests {
         t.add_net("free", top).unwrap();
         drop(t);
         // Clearing the marker lifts the refusal everywhere.
-        keep(&mut db, "mid", None).unwrap();
+        clear(&mut db);
         assert_eq!(
             rec(&db.snapshot().design).guarded(),
             Vec::<(&str, &str)>::new()
@@ -2663,7 +2757,7 @@ mod tests {
     #[test]
     fn a_mib_with_a_nested_shared_module_can_be_uniquified() {
         let mut db = build();
-        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        block(&mut db, "mid").unwrap();
         let mut t = db.begin();
         // `leaf` is shared by `mid` and its copy: the copy is made inside the block.
         assert_eq!(crate::uniquify(&mut t).unwrap(), 2);
@@ -2822,7 +2916,7 @@ mod tests {
     #[test]
     fn an_expanded_scope_is_written_beside_a_kept_module_that_uses_its_module() {
         let mut db = kept_with_shared_leaf();
-        keep(&mut db, "kept", Some(Keep::Block)).unwrap();
+        block(&mut db, "kept").unwrap();
         let original = db.snapshot().design;
         let r = flatten_db(&mut db).unwrap();
         assert_eq!(r.scopes, 1);
@@ -2855,7 +2949,7 @@ mod tests {
             lines["top"],
             ["net s", "inst u1 kept ka=s", "inst u2 leaf_1 a=s"]
         );
-        keep(&mut back, "kept", Some(Keep::Block)).unwrap();
+        block(&mut back, "kept").unwrap();
         flatten_db(&mut back).unwrap();
         assert_eq!(sorted(&back.snapshot().design), sorted(&edited));
     }
@@ -3313,13 +3407,13 @@ mod tests {
     #[test]
     fn markers_change_without_copying_the_tree() {
         let mut db = build();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         flatten_db(&mut db).unwrap();
         let before = rec(&db.snapshot().design).clone();
-        keep(&mut db, "leaf", Some(Keep::Mib)).unwrap();
+        block(&mut db, "mid").unwrap();
         let after = rec(&db.snapshot().design).clone();
         assert!(after.shares_tree_with(&before));
-        assert_eq!(after.kept(), [("leaf", Keep::Mib)]);
+        assert_eq!(blocks(&after).collect::<Vec<_>>(), ["leaf", "mid"]);
         // No flat net name is stored: only instance paths and local names are strings.
         let strings = before.strings();
         assert!(
@@ -3415,13 +3509,13 @@ mod tests {
     /// module; the second flatten expands `inner`, whose names then meet it.
     fn clash(add: impl FnOnce(&mut Txn, ModuleId)) -> Result<Flattened, DbError> {
         let mut db = nested();
-        keep(&mut db, "inner", Some(Keep::Block)).unwrap();
+        block(&mut db, "inner").unwrap();
         flatten_db(&mut db).unwrap();
         let mut t = db.begin();
         let top = t.design().top.unwrap();
         add(&mut t, top);
         let _ = t.commit("add");
-        keep(&mut db, "inner", None).unwrap();
+        clear(&mut db);
         let epoch = db.snapshot().epoch;
         let r = flatten_db(&mut db);
         if r.is_err() {
@@ -3511,7 +3605,7 @@ mod tests {
     fn flatten_and_unflatten_scan_each_table_once_whatever_the_number_of_kept_modules() {
         let mut db = many_kept(300);
         for k in 0..300 {
-            keep(&mut db, &format!("k{k}"), Some(Keep::Block)).unwrap();
+            block(&mut db, &format!("k{k}")).unwrap();
         }
         let total = table_rows(&db.snapshot().design);
         SCANNED.with(|c| c.set(0));
@@ -3561,9 +3655,9 @@ mod tests {
         flatten_db(&mut db).unwrap();
         assert_flat_keys_name_real_nets(&db.snapshot().design);
         let mut db = build();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         flatten_db(&mut db).unwrap();
-        keep(&mut db, "leaf", None).unwrap();
+        clear(&mut db);
         flatten_db(&mut db).unwrap();
         assert_flat_keys_name_real_nets(&db.snapshot().design);
         let mut db = tied_leaf(None);
@@ -3642,11 +3736,11 @@ mod tests {
     #[test]
     fn a_second_flatten_does_not_put_a_cell_on_a_net_the_scope_has_by_the_same_name() {
         let mut db = inner_n5();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         flatten_db(&mut db).unwrap();
         // The top net `n5` is not the net `n5` inside `u1` (flat name `u1/n5`).
         move_k_onto(&mut db, "n5", false);
-        keep(&mut db, "leaf", None).unwrap();
+        clear(&mut db);
         let epoch = db.snapshot().epoch;
         let e = flatten_db(&mut db).unwrap_err();
         assert_eq!(
@@ -3667,10 +3761,10 @@ mod tests {
     #[test]
     fn a_net_added_to_a_scope_gets_its_local_name_in_a_second_flatten() {
         let mut db = inner_n5();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         flatten_db(&mut db).unwrap();
         move_k_onto(&mut db, "u1/w", true);
-        keep(&mut db, "leaf", None).unwrap();
+        clear(&mut db);
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let r = rec(&d);
@@ -3766,9 +3860,9 @@ mod tests {
     fn a_second_flatten_keeps_the_order_of_a_kept_cell_and_the_instances_after_it() {
         let original = ordered().snapshot().design;
         let mut db = ordered();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         flatten_db(&mut db).unwrap();
-        keep(&mut db, "leaf", None).unwrap();
+        clear(&mut db);
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         assert_eq!(dump(&unflatten(&d).unwrap()), dump(&original));
@@ -3778,7 +3872,7 @@ mod tests {
     #[test]
     fn a_second_flatten_after_an_edit_between_the_two_keeps_the_order() {
         let mut db = ordered();
-        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        block(&mut db, "leaf").unwrap();
         flatten_db(&mut db).unwrap();
         // A buffer and its net inside `u`, then the kept cell is expanded.
         let mut t = db.begin();
@@ -3795,7 +3889,7 @@ mod tests {
             t.connect(pin, Some(net)).unwrap();
         }
         let _ = t.commit("edit");
-        keep(&mut db, "leaf", None).unwrap();
+        clear(&mut db);
         flatten_db(&mut db).unwrap();
         let d = db.snapshot().design;
         let lines = dump(&unflatten(&d).unwrap());
