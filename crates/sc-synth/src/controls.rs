@@ -39,6 +39,10 @@
 //! equivalence model carry the controls. The runner checks the result against the Word IR of
 //! the frontend with [`crate::WordRefinement`], which compares every register by its next state.
 //!
+//! Before the controls, `arms` makes a hold arm that is the register through `slice` and
+//! `concat` (a memory row that holds through the `concat` of all rows) the register output, so
+//! that each row hold is the enable of its register.
+//!
 //! After the controls, [`holds`] removes a hold that the data of a register already makes
 //! (a hold multiplexer on top of the data, or the enable), proved exactly per register.
 //!
@@ -55,6 +59,7 @@ use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr
 
 use crate::codes::{SYN0114, SYN0115, SYN0116};
 
+mod arms;
 pub mod holds;
 use crate::runner::Pass;
 use crate::word::WordSubject;
@@ -79,6 +84,9 @@ pub struct ControlCounts {
     pub folded: u32,
     /// Registers that keep a hold because its proof did not finish (`SYN0118`).
     pub fold_unproven: u32,
+    /// Hold arms that were the register through `slice` and `concat` and became the register
+    /// itself (`arms`).
+    pub hold_arms: u32,
 }
 
 /// What one usable flop of the library has, as the mapping reads it.
@@ -404,6 +412,20 @@ pub fn take_controls_with(
     let mut ir = word.clone();
     let mut counts = ControlCounts::default();
     let mut notes = Vec::new();
+    // A hold arm that is the register through `slice` and `concat` becomes the register; the
+    // checks below compare against the Word IR after that exact rewrite.
+    for m in word.modules() {
+        if !word.is_library(m) {
+            counts.hold_arms += arms::normalise_module(&mut ir, m)?;
+        }
+    }
+    let base;
+    let word = if counts.hold_arms > 0 {
+        base = ir.clone();
+        &base
+    } else {
+        word
+    };
     for m in word.modules() {
         if word.is_library(m) {
             continue;

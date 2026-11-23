@@ -573,7 +573,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`synth.clock_gate` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT."
+note = "`synth.clock_gate` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `synth.elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"
