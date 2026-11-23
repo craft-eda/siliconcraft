@@ -79,7 +79,7 @@ impl Command<Ctx> for PlaceDetailedCmd {
             "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets. Local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment.\n\n\
             Each pass proposes moves in parallel against the placement at its start and commits those that do not conflict, best gain first. Two committed moves never share a net, so every gain is exact and the result does not depend on the number of threads. The run stops after `place.dp.rounds` passes or when a pass gains less than `place.dp.min_gain` of the wirelength.\n\n\
             Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`); run `place.legalize` first. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.\n\n\
-            With `place.dp.timing` (on by default) a timer on the legal placement (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every net the weight `1 + c`, `c` the worst slack of its pins over the worst slack (0 for a slack of 0 or more), and a move gains the weighted change of the length; the optimal region of global swap is the weighted median, and a pass that makes the weighted length longer is rolled back. The wirelength may then grow (`gain_dbu` below 0) while the critical nets get shorter. Without constraints the run is unweighted with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811` and every weight 1.\n\n\
+            With `place.dp.timing` (off by default) a timer on the legal placement (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every net the weight `1 + c`, `c` the worst slack of its pins over the worst slack (0 for a slack of 0 or more), and a move gains the weighted change of the length; the optimal region of global swap is the weighted median, and a pass that makes the weighted length longer is rolled back. The wirelength may then grow (`gain_dbu` below 0) while the critical nets get shorter. Without constraints the run is unweighted with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811`, one with no constrained endpoint `PLC0813`, and every weight 1.\n\n\
             Moved cells are committed with status `Placed` and the orientation of their row; a run that finds nothing to move commits nothing. The note `PLC0752` is raised once, with a count, when matching left sets unmatched. The metrics are `place.dp.gain.dbu`, `place.hpwl.dbu` and, for each pass, `place.dp.round.hpwl` tagged with the pass number.",
         )
         .with_examples(const { &[
@@ -117,7 +117,7 @@ command = "place.detailed"
             ),
         ]})
         .with_see_also(&["place.legalize", "place.check"])
-        .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "PLC0809", "PLC0810", "PLC0811", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "PLC0809", "PLC0810", "PLC0811", "PLC0813", "KRN0002", "KRN0003"])
         .with_phases(&["model", "detailed"])
         .with_optional_phases(&["timer", "commit"])
         .with_undoable(true)
@@ -138,19 +138,7 @@ command = "place.detailed"
             PlaceModel::build(&snap, &ctx.env.job)?
         };
         let weights = if knobs.timing {
-            let _p = ctx.env.live.phase("timer");
-            let (w, timer_notes) = super::timing_weights::step_weights(
-                &snap,
-                &model,
-                &notes,
-                &ctx.env.knobs,
-                "place.dp.timing",
-                &ctx.env.job,
-            )?;
-            for n in timer_notes {
-                ctx.env.emit(n);
-            }
-            w
+            super::timing_weights::step_weights_in(ctx, &snap, &model, &notes, "place.dp.timing")?
         } else {
             None
         };
@@ -270,6 +258,7 @@ mod tests {
             .into_iter()
             .chain(LibSyntheticKnobs::defs())
             .chain(DpKnobs::defs())
+            .chain(sc_place::knobs::LgKnobs::defs())
         {
             ctx.env.knobs.insert(d.name, d.default);
         }
@@ -391,7 +380,10 @@ mod tests {
         let m = cmd.meta();
         assert_eq!(m.kind, CommandKind::Mutation);
         assert!(m.undoable && m.cancellable);
-        assert_eq!(m.knobs, ["place.dp"]);
+        assert_eq!(
+            m.knobs,
+            ["place.dp", "timing", "wire", "kernel.backend.sta"]
+        );
         assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(
             m.requires,
@@ -421,7 +413,9 @@ mod tests {
             json!({
                 "rounds": 1, "moves": 2, "gain_dbu": 49.0, "hpwl_dbu": 121.0,
                 // a goes from 2 to 27 and b from 26 to 2; c stays.
-                "cells_moved": 2, "mean_disp_dbu": 24.5, "max_disp_dbu": 25.0
+                "cells_moved": 2, "mean_disp_dbu": 24.5, "max_disp_dbu": 25.0,
+                // No weights: the objective is the wirelength.
+                "weighted_gain_dbu": 49.0, "timing": null
             })
         );
         assert_eq!(

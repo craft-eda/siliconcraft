@@ -101,7 +101,7 @@ impl Command<Ctx> for PlaceLegalizeCmd {
         .with_description(
             "Moves every movable cell to a site of a row, in the orientation of the row, with no overlap. It uses Abacus (Spindler, Schlichtmann, Johannes, ISPD 2008): cells are taken in order of x and each goes to the row segment where its own squared movement is least. The scopes `all` and `illegal` are serial; `changed` runs in parallel strips; the result depends only on the input at any thread count.\n\n\
             `scope` is `all` (every movable cell that is not taller than a row), `changed` (the cells named in `cells`, none taller than a row, and the movable cells within a window around them, by Abacus with a larger weight for the named cells; every other cell stays, and the repeaters and gates of a live clock tree stay unless named; the cells not named must be legal, and the whole result is checked (`PLC0609`); `window_um`, `window_rows`, `weight` and `limit_um` size it, and a note gives the values that were not set) or `illegal` (only the cells that are not legal; the legal ones, and the repeaters and gates of a live clock tree, stay as obstacles, and a cell that overlaps one of those moves). A movable object taller than a row that is already legal stays and splits the segments. Any other such object is `PLC0602`. A cell that fits no segment is `PLC0601`.\n\n\
-            With `place.lg.timing` (on by default) and scope `all`, a timer at the global positions (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every cell the Abacus weight `1 + c`, `c` the worst slack of the pins of the cell over the worst slack (0 for a slack of 0 or more): inside a cluster a critical cell moves less and its neighbours more. Without constraints every weight is 1 with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811`. The other scopes do not read the knob (`PLC0812`).\n\n\
+            With `place.lg.timing` (off by default) and scope `all`, a timer at the global positions (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every cell the Abacus weight `1 + c`, `c` the worst slack of the pins of the cell over the worst slack (0 for a slack of 0 or more): inside a cluster a critical cell moves less and its neighbours more. Without constraints every weight is 1 with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811`, one with no constrained endpoint `PLC0813`. The other scopes do not read the knob (`PLC0812`).\n\n\
             Movable cells are committed with status `Placed`. The result is checked before it is committed (`PLC0604`). A failed run changes nothing.\n\n\
             The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
         )
@@ -136,7 +136,7 @@ params = { scope = "all" }
             ),
         ]})
         .with_see_also(&["place.global", "place.check", "place.detailed"])
-        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "PLC0605", "PLC0606", "PLC0607", "PLC0608", "PLC0609", "PLC0809", "PLC0810", "PLC0811", "PLC0812", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "PLC0605", "PLC0606", "PLC0607", "PLC0608", "PLC0609", "PLC0809", "PLC0810", "PLC0811", "PLC0813", "PLC0812", "KRN0002", "KRN0003"])
         .with_plain_strings(&["cells"])
         .with_phases(&["model", "legalize", "commit"])
         .with_optional_phases(&["timer", "check"])
@@ -150,6 +150,10 @@ params = { scope = "all" }
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one command in order: checks, model, timer, scope, legalisation, commit, metrics"
+    )]
     fn run(&self, ctx: &mut Ctx, p: PlaceLegalizeParams) -> Result<PlaceLegalized, Diagnostic> {
         if p.scope != LegalizeScope::Changed
             && (p.cells.is_some()
@@ -171,19 +175,7 @@ params = { scope = "all" }
             PlaceModel::build(&snap, &ctx.env.job)?
         };
         let weights = if knobs.timing && p.scope == LegalizeScope::All {
-            let _p = ctx.env.live.phase("timer");
-            let (w, timer_notes) = super::timing_weights::step_weights(
-                &snap,
-                &model,
-                &notes,
-                &ctx.env.knobs,
-                "place.lg.timing",
-                &ctx.env.job,
-            )?;
-            for n in timer_notes {
-                ctx.env.emit(n);
-            }
-            w
+            super::timing_weights::step_weights_in(ctx, &snap, &model, &notes, "place.lg.timing")?
         } else {
             if knobs.timing {
                 ctx.env.emit(Diagnostic::new(
@@ -441,6 +433,7 @@ mod tests {
         for d in LibFitKnobs::defs()
             .into_iter()
             .chain(LibSyntheticKnobs::defs())
+            .chain(sc_place::knobs::LgKnobs::defs())
         {
             ctx.env.knobs.insert(d.name, d.default);
         }
@@ -553,7 +546,11 @@ mod tests {
         let m = cmd.meta();
         assert_eq!(m.kind, CommandKind::Mutation);
         assert!(m.undoable && m.cancellable);
-        assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
+        assert_eq!(
+            m.knobs,
+            ["place.lg", "timing", "wire", "kernel.backend.sta"]
+        );
+        assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(
             m.requires,
             [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed]

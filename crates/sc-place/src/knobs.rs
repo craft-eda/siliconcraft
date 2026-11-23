@@ -827,10 +827,12 @@ sc_api::knobs! {
         /// legal placement gives each net `1 + c`, `c` its worst pin slack over the worst slack
         /// (0 for a net with slack 0 or more), and a move gains the weighted change of the
         /// length. Net weighting in detailed placement is named by ABCDPlace (Lin et al., TCAD
-        /// 2020, section VII); the transform is the first update of the momentum weights of
+        /// 2020, section V); the transform is the first update of the momentum weights of
         /// `place.global`. Needs constraints and placed I/O pins (`PLC0809`, `PLC0810`: the run
-        /// is unweighted); a timer that sees no negative slack is `PLC0811`.
-        timing: bool = true, any, proposed, experimental, semantic;
+        /// is unweighted); a timer that sees no negative slack is `PLC0811`, no constrained
+        /// endpoint `PLC0813`. Off: on the corpus
+        /// fronts it does not land (design page `detailed-placement`).
+        timing: bool = false, any, measured("PULP corpus fronts of ibex.minimal, cvfpu.fp32_fma and serial_link.default, detailed-placement"), experimental, semantic;
     }
 }
 
@@ -842,9 +844,11 @@ sc_api::knobs! {
         /// the number of pins"), `c` the worst slack of the pins of the cell over the worst
         /// slack of a timer at the global positions (0 for slack 0 or more): a critical cell
         /// moves less in its cluster. Needs constraints and placed I/O pins (`PLC0809`,
-        /// `PLC0810`: every weight 1); a timer that sees no negative slack is `PLC0811`;
-        /// another scope does not read it (`PLC0812`).
-        timing: bool = true, any, proposed, experimental, semantic;
+        /// `PLC0810`: every weight 1); a timer that sees no negative slack is `PLC0811`, none
+        /// with a constrained endpoint `PLC0813`;
+        /// another scope does not read it (`PLC0812`). Off: on the corpus fronts it does not
+        /// land (design page `legalisation`).
+        timing: bool = false, any, measured("PULP corpus fronts of ibex.minimal, cvfpu.fp32_fma and serial_link.default, legalisation"), experimental, semantic;
     }
 }
 

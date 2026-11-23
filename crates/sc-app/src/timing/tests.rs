@@ -66,6 +66,7 @@ pub(crate) fn ctx() -> Ctx {
     for d in LibFitKnobs::defs()
         .into_iter()
         .chain(LibSyntheticKnobs::defs())
+        .chain(sc_place::knobs::LgKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())

@@ -71,7 +71,7 @@ use sc_kernel::{CommitKey, Job, commit_round, try_map};
 
 use crate::check::check;
 use crate::codes::{DP_ILLEGAL_RESULT, DP_INPUT_NOT_LEGAL};
-use crate::hpwl::{hpwl, hpwl_per_net};
+use crate::hpwl::hpwl_per_net;
 use crate::knobs::DpKnobs;
 use crate::model::PlaceModel;
 
@@ -95,9 +95,9 @@ pub(crate) const NONE: u32 = u32::MAX;
 /// Gains stay integers, so the sums of the commit stay exact.
 pub const WEIGHT_ONE: u32 = 1 << 10;
 
-/// The most a net weight may be, in units of [`WEIGHT_ONE`]: the bound of the `i64` gains and
-/// of the matching limit (`ism.rs`). Timing weights are at most 2.
-pub const WEIGHT_MAX: u32 = 1 << 16;
+/// The most a net weight may be: 2, the most the timing weights give (`1 + c`, `c` at most
+/// 1). The limit of matching (`ism.rs`) is derived for it.
+pub const WEIGHT_MAX: u32 = 2 * WEIGHT_ONE;
 
 /// What a detailed placement did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -119,8 +119,6 @@ pub struct DpStats {
     /// `gain_dbu` without weights). With weights `gain_dbu` may be negative: a pass may make
     /// the wire longer to make critical nets shorter.
     pub weighted_gain_dbu: f64,
-    /// Whether the run had net weights.
-    pub weighted: bool,
     /// The pins of the nets left out by `net_degree_max` that were visited while proposing,
     /// summed over the passes: the box of each such net once per pass, and every pin of one
     /// when all the pins on a side of its box move. It measures the work that a large net
@@ -617,19 +615,19 @@ impl Sh<'_> {
     /// The length gain (doubled) of `moves` on net `n`.
     fn net_gain2(&self, n: u32, moves: &[Move]) -> i64 {
         match &self.boxes[n as usize] {
-                Some(b) => {
-                    let g = self.boxed_gain(n as usize, b, moves);
-                    // The box answers what a scan of the net would (checked in debug builds
-                    // on nets small enough not to make the tests quadratic).
-                    debug_assert!(
-                        self.m.nets.row(n as usize).len() > 3000
-                            || g == self.len2(n as usize, &[]) - self.len2(n as usize, moves),
-                        "the box of net {n} gives another gain than a scan"
-                    );
-                    g
-                }
-                None => self.len2(n as usize, &[]) - self.len2(n as usize, moves),
+            Some(b) => {
+                let g = self.boxed_gain(n as usize, b, moves);
+                // The box answers what a scan of the net would (checked in debug builds
+                // on nets small enough not to make the tests quadratic).
+                debug_assert!(
+                    self.m.nets.row(n as usize).len() > 3000
+                        || g == self.len2(n as usize, &[]) - self.len2(n as usize, moves),
+                    "the box of net {n} gives another gain than a scan"
+                );
+                g
             }
+            None => self.len2(n as usize, &[]) - self.len2(n as usize, moves),
+        }
     }
 
     /// What a proposal claims: the sites it leaves and takes, the objects it moves and the
@@ -675,7 +673,7 @@ impl Sh<'_> {
     /// paper's region.
     pub(crate) fn region(&self, i: usize) -> Option<[i64; 4]> {
         let nets = self.nets_of(std::iter::once(u32::try_from(i).unwrap_or(NONE)), false);
-        let (mut xs, mut ys): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+        let (mut xs, mut ys): (Ends, Ends) = (Vec::new(), Vec::new());
         for n in nets {
             let (mut x0, mut x1, mut y0, mut y1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
             let mut any = false;
@@ -715,6 +713,9 @@ impl Sh<'_> {
         }
     }
 }
+
+/// Box ends with the weight of their net.
+type Ends = Vec<(i64, i64)>;
 
 /// The median interval of values with integer weights: the smallest value at which the
 /// weight at or below it reaches half the total, and the smallest at which it passes half.
@@ -1048,31 +1049,30 @@ pub fn detailed_weighted(
         net_live: &net_live,
         weights,
     };
-    // The objective: twice the length, each net times its weight.
-    let objective = |pos: &[Point], orient: &[Orient]| -> i128 {
+    // The objective (twice the length, each net times its weight) and twice the wirelength,
+    // from one pass over the nets.
+    let measure = |pos: &[Point], orient: &[Orient]| -> (i128, i64) {
         let per = hpwl_per_net(m, pos, orient);
-        match weights {
-            None => per.iter().map(|&l| i128::from(l)).sum(),
+        let wire: i64 = per.iter().sum();
+        let obj = match weights {
+            None => i128::from(wire),
             Some(w) => per
                 .iter()
                 .zip(w)
                 .map(|(&l, &w)| i128::from(l) * i128::from(w))
                 .sum(),
-        }
+        };
+        (obj, wire)
     };
     let unit: f64 = if weights.is_some() {
         2.0 * f64::from(WEIGHT_ONE)
     } else {
         2.0
     };
-    let start_wire = hpwl(m, &pos, &orient).twice_dbu;
-    let start_len = objective(&pos, &orient);
+    let (start_len, start_wire) = measure(&pos, &orient);
     let mut len = start_len;
     let mut wire = start_wire;
-    let mut stats = DpStats {
-        weighted: weights.is_some(),
-        ..DpStats::default()
-    };
+    let mut stats = DpStats::default();
     'rounds: for _ in 0..knobs.rounds {
         job.check()?;
         // The stages of a pass, each from the placement the one before left: local
@@ -1116,7 +1116,7 @@ pub fn detailed_weighted(
         job.charge(evaluated)?;
         stats.rounds += 1;
         let before = len;
-        let after = objective(&pos, &orient);
+        let (after, after_wire) = measure(&pos, &orient);
         debug_assert!(
             left_out || after == before - gained,
             "every committed gain is exact"
@@ -1132,7 +1132,7 @@ pub fn detailed_weighted(
             break;
         }
         len = after;
-        wire = hpwl(m, &pos, &orient).twice_dbu;
+        wire = after_wire;
         stats.moves += undo.len() as u64;
         stats.committed_gain_dbu += gained as f64 / unit;
         stats.round_hpwl_dbu.push(wire as f64 / 2.0);

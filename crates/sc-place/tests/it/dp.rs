@@ -176,13 +176,18 @@ fn a_critical_net_pulls_its_cell_even_when_the_wire_grows() {
     let (pos, _, stats) = run(&m, &k);
     assert_eq!(at(&m, &pos, "a"), (27, 0), "unweighted, a stays");
     assert_eq!(stats.moves, 0);
-    let w = [2 * WEIGHT_ONE, 2 * WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE];
+    let w = [
+        2 * WEIGHT_ONE,
+        2 * WEIGHT_ONE,
+        WEIGHT_ONE,
+        WEIGHT_ONE,
+        WEIGHT_ONE,
+    ];
     let (pos, orient, stats) = run_weighted(&m, &k, &w);
     assert_eq!(at(&m, &pos, "a"), (14, 0));
     assert_eq!(stats.gain_dbu, -13.0);
     assert_eq!(stats.weighted_gain_dbu, 13.0);
     assert_eq!(stats.committed_gain_dbu, 13.0);
-    assert!(stats.weighted);
     assert_eq!(
         weighted(&m, &m.objs.at, &m.objs.orient, &w) - weighted(&m, &pos, &orient, &w),
         i128::from(2 * 13 * WEIGHT_ONE)
@@ -202,7 +207,13 @@ fn a_critical_net_keeps_its_cell_where_the_wire_would_pull_it_away() {
     let (pos, _, stats) = run(&m, &k);
     assert_eq!(at(&m, &pos, "a"), (27, 0), "unweighted, a follows the wire");
     assert_eq!(stats.gain_dbu, 13.0);
-    let w = [2 * WEIGHT_ONE, 2 * WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE];
+    let w = [
+        2 * WEIGHT_ONE,
+        2 * WEIGHT_ONE,
+        WEIGHT_ONE,
+        WEIGHT_ONE,
+        WEIGHT_ONE,
+    ];
     let (pos, _, stats) = run_weighted(&m, &k, &w);
     assert_eq!(at(&m, &pos, "a"), (14, 0), "weighted, a stays");
     assert_eq!(stats.moves, 0);

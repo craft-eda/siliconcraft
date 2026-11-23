@@ -1295,12 +1295,15 @@ fn step_weights_are_one_plus_the_slack_ratio() {
     run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     let (w, notes) = weights_now(&ctx);
     let w = w.unwrap();
-    assert!(notes.iter().all(|n| n.code().as_str() != "PLC0804"), "{notes:?}");
+    assert!(
+        notes.iter().all(|n| n.code().as_str() != "PLC0804"),
+        "{notes:?}"
+    );
     assert!(close(w.wns_ps, -164.379_728_305_888_53), "{}", w.wns_ps);
     let names = net_names(&ctx);
     let of = |n: &str| w.net[names.iter().position(|m| m == n).unwrap()];
     let ratio = 132.771_222_697_049_1 / 164.379_728_305_888_53;
-    assert_eq!(of("c"), (1024.0_f64 * (1.0 + ratio)).round() as u32);
+    assert_eq!(f64::from(of("c")), (1024.0_f64 * (1.0 + ratio)).round());
     assert_eq!(of("c"), 1851);
     for n in ["x1", "x2"] {
         assert_eq!(of(n), 1851, "{n}");
@@ -1354,7 +1357,7 @@ fn step_weights_without_constraints_ports_or_violations_say_why() {
         "{}",
         warn[0].message
     );
-    // No endpoint: PLC0811 naming the count.
+    // No endpoint: PLC0813 naming the count.
     let mut open = session(
         &reg,
         dir.path(),
@@ -1364,8 +1367,13 @@ fn step_weights_without_constraints_ports_or_violations_say_why() {
     let (w, notes) = weights_now(&open);
     assert!(w.is_none());
     assert!(
-        notes.iter().any(|n| n.code().as_str() == "PLC0811"
-            && n.message.contains("no constrained endpoint among 5 endpoints")),
+        notes.iter().any(|n| n.code().as_str() == "PLC0813"
+            && n.message
+                .contains("no constrained endpoint among 5 endpoints")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|n| n.code().as_str() != "PLC0811"),
         "{notes:?}"
     );
     // Ports without an I/O pin: PLC0810.
@@ -1405,15 +1413,19 @@ fn place_steps(sdc_text: &str, on: bool) -> (Value, Value, Vec<Diagnostic>, Vec<
 }
 
 #[test]
-fn timing_weights_of_the_steps_keep_the_critical_nets_short() {
-    // The violating paths of `sdc(600)` run through 7 nets of 16. The steps report what their
+fn timing_weights_of_the_steps_change_the_placement_and_report_their_timer() {
+    // The violating paths of `sdc(600)` run through 7 nets of 16. The weights reach the
+    // engines (the placement differs from the run without them), the steps report what their
     // timer saw, detailed placement never ends with a longer weighted length than it started
     // with, and the result is the same at 1 and 8 threads.
     let text = sdc(600);
-    let (lg_off, dp_off, _, _) = place_steps(&text, false);
+    let (lg_off, dp_off, _, pos_off) = place_steps(&text, false);
     let (lg_on, dp_on, diags, pos_on) = place_steps(&text, true);
     assert!(lg_off["timing"].is_null() && dp_off["timing"].is_null());
-    assert!(dp_on["weighted_gain_dbu"].as_f64().unwrap() >= 0.0, "{dp_on}");
+    assert!(
+        dp_on["weighted_gain_dbu"].as_f64().unwrap() >= 0.0,
+        "{dp_on}"
+    );
     assert_eq!(
         dp_off["weighted_gain_dbu"].as_f64(),
         dp_off["gain_dbu"].as_f64(),
@@ -1423,9 +1435,12 @@ fn timing_weights_of_the_steps_keep_the_critical_nets_short() {
     assert_eq!(lg_on["timing"]["weighted_nets"].as_u64(), Some(7));
     assert!(dp_on["timing"]["weighted_cells"].as_u64().unwrap() > 0);
     assert!(
-        diags.iter().all(|d| !d.code().as_str().starts_with("PLC08")),
+        diags
+            .iter()
+            .all(|d| !d.code().as_str().starts_with("PLC08")),
         "{diags:?}"
     );
+    assert_ne!(pos_on, pos_off, "the weights changed nothing");
     let (_, _, _, again) = run_at(8, || place_steps(&text, true)).unwrap();
     assert_eq!(again, pos_on);
     let (_, _, _, one) = run_at(1, || place_steps(&text, true)).unwrap();
@@ -1444,8 +1459,16 @@ fn the_step_knobs_without_a_violation_change_nothing_and_say_so() {
         .filter(|d| d.code().as_str() == "PLC0811")
         .collect();
     assert_eq!(warn.len(), 2, "{diags:?}");
-    assert!(warn[0].message.starts_with("`place.lg.timing` is on and the worst slack is "));
-    assert!(warn[1].message.starts_with("`place.dp.timing` is on and the worst slack is "));
+    assert!(
+        warn[0]
+            .message
+            .starts_with("`place.lg.timing` is on and the worst slack is ")
+    );
+    assert!(
+        warn[1]
+            .message
+            .starts_with("`place.dp.timing` is on and the worst slack is ")
+    );
 }
 
 #[test]
@@ -1456,7 +1479,14 @@ fn legalisation_with_another_scope_does_not_read_the_knob() {
     let mut ctx = session(&reg, dir.path(), Some(&text));
     run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     let _ = events(&mut ctx);
-    let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "illegal"})).unwrap();
+    knob(&mut ctx, "place.lg.timing", KnobValue::Bool(true));
+    let out = run(
+        &reg,
+        "place.legalize",
+        &mut ctx,
+        json!({"scope": "illegal"}),
+    )
+    .unwrap();
     assert!(out["timing"].is_null());
     let (diags, _) = events(&mut ctx);
     let notes: Vec<_> = diags
@@ -1470,7 +1500,13 @@ fn legalisation_with_another_scope_does_not_read_the_knob() {
     );
     // With the knob off there is no note.
     knob(&mut ctx, "place.lg.timing", KnobValue::Bool(false));
-    run(&reg, "place.legalize", &mut ctx, json!({"scope": "illegal"})).unwrap();
+    run(
+        &reg,
+        "place.legalize",
+        &mut ctx,
+        json!({"scope": "illegal"}),
+    )
+    .unwrap();
     let (diags, _) = events(&mut ctx);
     assert!(diags.iter().all(|d| d.code().as_str() != "PLC0812"));
 }

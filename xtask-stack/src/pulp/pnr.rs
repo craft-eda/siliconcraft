@@ -4272,29 +4272,6 @@ mod tests {
     }
 
     #[test]
-    fn legalisation_and_detailed_placement_time_with_the_knobs_of_the_repairs() {
-        let steps = flow_steps(Some(&cts_data()), None);
-        let by = |p: &str| {
-            steps
-                .iter()
-                .find(|s| s["path"].as_str() == Some(p))
-                .unwrap()
-        };
-        for p in ["legalize", "detailed"] {
-            let k = &by(p)["knobs"];
-            assert_eq!(k["timing.wire"].as_str(), Some("steiner"), "{p}");
-            assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"), "{p}");
-            assert_eq!(
-                k["wire.signal_r_kohm_per_um"].as_float(),
-                by("repair")["knobs"]["wire.signal_r_kohm_per_um"].as_float(),
-                "{p}"
-            );
-        }
-        // The legalisation that only places what is not legal reads no weights.
-        assert!(by("legalize_new").get("knobs").is_none());
-    }
-
-    #[test]
     fn the_clock_tree_steps_run_the_cts_commands_with_the_kit_knobs() {
         let steps = flow_steps(Some(&cts_data()), None);
         let by = |p: &str| {
@@ -5820,6 +5797,8 @@ mod tests {
                 ("global", "steiner"),
                 ("repair", "steiner"),
                 ("timing_gp", "steiner"),
+                ("legalize", "steiner"),
+                ("detailed", "steiner"),
                 ("repair_legal", "steiner"),
                 ("timing_legal", "steiner"),
                 ("repair_last", "steiner"),

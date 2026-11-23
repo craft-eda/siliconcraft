@@ -5315,6 +5315,110 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "detailed.weighted_gain_dbu"
+stage = "placement"
+label = "detailed: weighted gain"
+unit = "dbu"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.timing.wns_ps"
+stage = "placement"
+label = "detailed: timer WNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.timing.weighted_nets"
+stage = "placement"
+label = "detailed: weighted nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.timing.weighted_cells"
+stage = "placement"
+label = "detailed: weighted cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.timing.wns_ps"
+stage = "placement"
+label = "legalize: timer WNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.timing.weighted_nets"
+stage = "placement"
+label = "legalize: weighted nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.timing.weighted_cells"
+stage = "placement"
+label = "legalize: weighted cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.timing.wns_ps"
+stage = "placement"
+label = "legalize_halo: timer WNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.timing.weighted_nets"
+stage = "placement"
+label = "legalize_halo: weighted nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.timing.weighted_cells"
+stage = "placement"
+label = "legalize_halo: weighted cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.timing.wns_ps"
+stage = "placement"
+label = "legalize_new: timer WNS before"
+unit = "ps"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.timing.weighted_nets"
+stage = "placement"
+label = "legalize_new: weighted nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.timing.weighted_cells"
+stage = "placement"
+label = "legalize_new: weighted cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "repair_legal.nets_selected"
 stage = "placement"
 label = "repair_legal: nets selected"

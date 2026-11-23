@@ -492,9 +492,11 @@ pub(crate) struct StepWeights {
 
 /// `1 + c` in fixed point, `c` the criticality of `slack` against `wns` (`sc_place::criticality`;
 /// 0 for a slack that is not finite or not negative). The transform is the first update of
-/// [`MomentumWeights`] (`exp(ln(1 + c))`): at most 2.
+/// [`MomentumWeights`] (`exp(ln(1 + c))`). The slack of a pin is that of an endpoint it reaches,
+/// so it is never below the worst slack and `c` is at most 1; the clamp below only keeps the
+/// rounding inside `WEIGHT_ONE..=WEIGHT_MAX`.
 fn fixed_weight(slack: f64, wns: f64) -> u32 {
-    let c = criticality(&[slack], wns)[0].min(1.0);
+    let c = criticality(&[slack], wns)[0];
     let one = f64::from(sc_place::WEIGHT_ONE);
     #[allow(
         clippy::cast_possible_truncation,
@@ -502,15 +504,15 @@ fn fixed_weight(slack: f64, wns: f64) -> u32 {
         reason = "a value from WEIGHT_ONE to 2 WEIGHT_ONE"
     )]
     let w = (one * (1.0 + c)).round() as u32;
-    w.clamp(sc_place::WEIGHT_ONE, 2 * sc_place::WEIGHT_ONE)
+    w.clamp(sc_place::WEIGHT_ONE, sc_place::WEIGHT_MAX)
 }
 
 /// Builds the timer of a placement step (`knob` is the name of its switch, for the messages;
 /// the `timing` and `wire` knobs are read from `knobs` only when the timer is built)
 /// and gives the net and object weights at the committed positions of `m`. `model_notes` are
 /// the notes of `PlaceModel::build`. Returns `None` with the note or warning that says why
-/// (`PLC0809` no constraints, `PLC0810` ports without a placed I/O pin, `PLC0811` no
-/// constrained endpoint or no negative slack); the notes of the timer build come too. The
+/// (`PLC0809` no constraints, `PLC0810` ports without a placed I/O pin, `PLC0811` no negative
+/// slack, `PLC0813` no constrained endpoint); the notes of the timer build come too. The
 /// timer uses the Steiner wire model whatever `timing.wire` says, as in `place.global`.
 ///
 /// # Errors
@@ -524,7 +526,8 @@ pub(crate) fn step_weights(
     job: &Job,
 ) -> Result<(Option<StepWeights>, Vec<Diagnostic>), Diagnostic> {
     use sc_place::codes::{
-        STEP_TIMING_NO_NEGATIVE_SLACK, STEP_TIMING_PORTS_UNPLACED, STEP_TIMING_UNCONSTRAINED,
+        STEP_TIMING_NO_ENDPOINT, STEP_TIMING_NO_NEGATIVE_SLACK, STEP_TIMING_PORTS_UNPLACED,
+        STEP_TIMING_UNCONSTRAINED,
     };
     if sc_db::scenarios::timed_constraints(&snap.design)
         .cmds
@@ -563,17 +566,20 @@ pub(crate) fn step_weights(
     let (wns, _) = w.timer.wns_tns(Scenario::WORST, El::Late)?;
     let wns = match wns {
         Some(v) if v < 0.0 => v,
-        other => {
-            let why = match other {
-                None => format!(
-                    "no constrained endpoint among {} endpoints",
-                    w.timer.endpoints().len()
-                ),
-                Some(v) => format!("the worst slack is {v} ps"),
-            };
+        Some(v) => {
             notes.push(Diagnostic::new(
                 STEP_TIMING_NO_NEGATIVE_SLACK,
-                format!("`{knob}` is on and {why}: every timing weight is 1"),
+                format!("`{knob}` is on and the worst slack is {v} ps: every timing weight is 1"),
+            ));
+            return Ok((None, notes));
+        }
+        None => {
+            notes.push(Diagnostic::new(
+                STEP_TIMING_NO_ENDPOINT,
+                format!(
+                    "`{knob}` is on and there is no constrained endpoint among {} endpoints: every timing weight is 1",
+                    w.timer.endpoints().len()
+                ),
             ));
             return Ok((None, notes));
         }
@@ -616,6 +622,25 @@ pub(crate) fn step_weights(
         }),
         notes,
     ))
+}
+
+/// [`step_weights`] for a command: in the optional phase `timer`, with its notes emitted.
+///
+/// # Errors
+/// As [`step_weights`].
+pub(crate) fn step_weights_in(
+    ctx: &mut sc_kernel::Ctx,
+    snap: &Snapshot,
+    m: &PlaceModel,
+    model_notes: &[Diagnostic],
+    knob: &str,
+) -> Result<Option<StepWeights>, Diagnostic> {
+    let _p = ctx.env.live.phase("timer");
+    let (w, notes) = step_weights(snap, m, model_notes, &ctx.env.knobs, knob, &ctx.env.job)?;
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    Ok(w)
 }
 
 /// Nets or objects per task of the weights of a placement step.

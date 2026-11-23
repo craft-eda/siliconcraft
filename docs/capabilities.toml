@@ -942,8 +942,8 @@ name = "Legalisation (Abacus)"
 need = "Row and site legalisation"
 reference = "dpl"
 status = "done"
-issues = [187, 1188]
-note = "`place.legalize` legalises all cells, only the illegal ones, or the changed ones and their neighbours, by Abacus in parallel strips."
+issues = [187, 1188, 1537]
+note = "`place.legalize` legalises all cells, only the illegal ones, or the changed ones and their neighbours, by Abacus in parallel strips. With `place.lg.timing` (off by default) Abacus weights each cell by its timing criticality."
 
 [[capability]]
 guide = "placement/legalisation-and-detailed-placement#detailed-placement"
@@ -951,7 +951,8 @@ name = "Detailed placement (swap, reorder, independent-set matching)"
 need = "Local wirelength and displacement improvement"
 reference = "dpl improve_placement"
 status = "done"
-issues = [189, 191]
+issues = [189, 191, 1537]
+note = "`place.detailed`; with `place.dp.timing` (off by default) every net is weighted by its timing criticality."
 
 [[capability]]
 guide = "placement/global-placement#macros-regions-and-fences"

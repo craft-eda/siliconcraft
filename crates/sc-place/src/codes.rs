@@ -184,6 +184,9 @@ pub const STEP_TIMING_PORTS_UNPLACED: Code = Code::note("PLC0810");
 pub const STEP_TIMING_NO_NEGATIVE_SLACK: Code = Code::warning("PLC0811");
 /// `place.lg.timing` is on and the scope of legalisation is not `all`: it is not read.
 pub const LG_TIMING_SCOPE: Code = Code::note("PLC0812");
+/// The timer of legalisation or detailed placement found no constrained endpoint: every weight
+/// is 1.
+pub const STEP_TIMING_NO_ENDPOINT: Code = Code::warning("PLC0813");
 /// A net has a pin outside the tile grid.
 pub const PIN_OUTSIDE_TILES: Code = Code::error("PLC0904");
 /// The wire demand does not fit its fixed-point range.
@@ -659,17 +662,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STEP_TIMING_UNCONSTRAINED,
         summary: "timing weights of legalisation or detailed placement are on but the design has no constraints",
-        explanation: "`place.lg.timing` (for `place.legalize`) or `place.dp.timing` (for `place.detailed`) is on (the default) and the design has no timing constraints, so the timer has no slack to weight by. The step runs without weights, as with the knob off. Read an SDC file with `io.read_sdc` first, or switch the knob off to silence this. Severity: note.",
+        explanation: "`place.lg.timing` (for `place.legalize`) or `place.dp.timing` (for `place.detailed`) is on and the design has no timing constraints, so the timer has no slack to weight by. The step runs without weights, as with the knob off. Read an SDC file with `io.read_sdc` first, or switch the knob off to silence this. Severity: note.",
     },
     CodeInfo {
         code: STEP_TIMING_PORTS_UNPLACED,
         summary: "timing weights of legalisation or detailed placement are on but connected ports have no placed I/O pin",
-        explanation: "`place.lg.timing` (for `place.legalize`) or `place.dp.timing` (for `place.detailed`) is on (the default) and some connected ports have no placed I/O pin (`PLC0006`), so the timer has no place for them. The step runs without weights, as with the knob off. Place the I/O pins (`floorplan.place_pins`) first, or switch the knob off to silence this. Severity: note.",
+        explanation: "`place.lg.timing` (for `place.legalize`) or `place.dp.timing` (for `place.detailed`) is on and some connected ports have no placed I/O pin (`PLC0006`), so the timer has no place for them. The step runs without weights, as with the knob off. Place the I/O pins (`floorplan.place_pins`) first, or switch the knob off to silence this. Severity: note.",
     },
     CodeInfo {
         code: STEP_TIMING_NO_NEGATIVE_SLACK,
         summary: "the timer of legalisation or detailed placement saw no negative slack",
-        explanation: "`place.lg.timing` or `place.dp.timing` is on and the timer of the step found no constrained endpoint, or a worst slack of zero or more, so every weight is 1 and the step runs as with the knob off. The message says which. Severity: warning.",
+        explanation: "`place.lg.timing` or `place.dp.timing` is on and the worst setup slack the timer of the step found is zero or more, so every weight is 1 and the step runs as with the knob off. The message gives the slack. Severity: warning.",
+    },
+    CodeInfo {
+        code: STEP_TIMING_NO_ENDPOINT,
+        summary: "the timer of legalisation or detailed placement found no constrained endpoint",
+        explanation: "`place.lg.timing` or `place.dp.timing` is on and the constraints leave no endpoint with a check and a launch, so the timer of the step has no slack. Every weight is 1 and the step runs as with the knob off. The message gives the number of endpoints the timer found. Severity: warning.",
     },
     CodeInfo {
         code: LG_TIMING_SCOPE,
