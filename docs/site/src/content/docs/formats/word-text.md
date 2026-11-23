@@ -220,7 +220,7 @@ The shift amount is unsigned and has the width of the value. The ten predicates 
 | `op.onehot_mux` | `onehot_mux [array] %s, %d0, %d1, ...` | `s` has `N` bits, there are $N \ge 2$ data values of width `W`, `R = W`. | `d_i` if exactly one bit of `s` is set and it is bit `i`. If no bit or two or more bits are set, the result is a free value of `W` bits. | The bits of `d_i` if `s` is fully defined with one bit set; else none. |
 | `op.tristate` | `tristate %e, %d` | `e` has 1 bit, `d` and the result `W`. | `d` if `e` is 1. If `e` is 0 the result is a free value. | The bits of `d` if `e` is defined and 1; else none. |
 
-The mark `array` on a `onehot_mux` says that the op is the decoded read of an array with a computed index; it does not change the value, and synthesis may keep the read together as a region. Any other attribute of the op is `WRD0109`.
+The mark `array` on a `onehot_mux` says that the op is the decoded read of an array with a computed index; it does not change the value, and synthesis may keep the read together as a region. Any other attribute of the op is `WRD0131`.
 
 A value has one driver. `tristate` is the only op whose result can be free because of a control value. At an output port the same value is a high-impedance driver in the circuit; the text form has no `z`, and for a module the value is `e ? d : free`. A module that exports the enable of a tri-state output does so as an extra output port named `<port>#en` (an ordinary output with that string as its name), after the declared outputs.
 

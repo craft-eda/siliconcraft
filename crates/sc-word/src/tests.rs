@@ -2137,10 +2137,8 @@ fn the_array_read_mark_is_set_only_on_a_onehot_mux_and_is_checked() {
         &crate::VerifyOptions::structural(0),
     );
     assert!(
-        report
-            .diags
-            .iter()
-            .any(|d| d.code().as_str() == "WRD0109" && d.message.contains("not 0 or 1 and 0")),
+        report.diags.iter().any(|d| d.code().as_str() == "WRD0131"
+            && d.message == "word.onehot_mux: the attribute words are 2 and 0, not 0 or 1 and 0"),
         "{:#?}",
         report.diags
     );
