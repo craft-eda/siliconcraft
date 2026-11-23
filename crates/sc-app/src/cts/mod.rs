@@ -21,6 +21,7 @@ mod build;
 mod cmd;
 mod commit;
 mod cut;
+mod gates;
 mod network;
 mod refine;
 #[cfg(test)]

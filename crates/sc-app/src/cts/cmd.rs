@@ -357,7 +357,7 @@ impl Command<Ctx> for BuildCmd {
         .with_description(
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
             The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
-            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
+            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`. `buffer_levels` is the most repeaters and gates from a root to a leaf of any tree, as `cts.report` gives it.",
         )
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
@@ -366,7 +366,7 @@ impl Command<Ctx> for BuildCmd {
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
-            "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0101", "CTR0005", "CTR0009",
+            "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0101", "CTR0005", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -517,6 +517,8 @@ impl Command<Ctx> for BuildCmd {
                 max_move_um: k.max_buffer_move_um,
                 builder: k.builder.clone(),
                 skew: k.skew_target_ps,
+                timer: &timer,
+                lim,
             },
         );
         match edited {
@@ -560,11 +562,11 @@ fn build_metrics(ctx: &mut Ctx, out: &BuildOut) {
 }
 
 /// What the edit reads.
-struct Edit<'a> {
+pub(super) struct Edit<'a> {
     snap: &'a Snapshot,
-    a: &'a Adopted,
-    made: &'a [Made],
-    cells: &'a Cells,
+    pub(super) a: &'a Adopted,
+    pub(super) made: &'a [Made],
+    pub(super) cells: &'a Cells,
     sources: &'a [ClockSource],
     kept: &'a [PinId],
     user: Arc<UserData>,
@@ -573,8 +575,12 @@ struct Edit<'a> {
     max_move_um: f64,
     builder: String,
     skew: f64,
+    /// The timer of the checks: the stage estimates of the clock gates.
+    pub(super) timer: &'a sc_timing::Timer,
+    /// The limits of the build.
+    pub(super) lim: sc_cts::BuildLimits,
     /// The objects `set_dont_touch` marks.
-    marks: sc_db::dont_touch::DontTouch,
+    pub(super) marks: sc_db::dont_touch::DontTouch,
 }
 
 /// The leaves (sinks and gates) of each tree of a record by root, and its repeater count.
@@ -746,6 +752,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         check_buffer_moves(env, &moves, e.max_move_um, f64::from(libs.dbu_per_micron()))?;
         stats.max_disp
     };
+    super::gates::size(env, t, &libs, e, &bufs)?;
     // The self-check: the netlist traced again gives the built trees.
     let again = sc_ctree::adopt_stopping_at(t.design(), e.sources, e.user.clone(), e.kept)?;
     let want = {

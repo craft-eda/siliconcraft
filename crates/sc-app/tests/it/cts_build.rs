@@ -1121,3 +1121,128 @@ fn the_report_with_wires_equals_the_full_timer() {
         assert_eq!(latency[edge]["max_pin"], clock[edge]["max_pin"], "{edge}");
     }
 }
+
+/// A design with two clock gates on `clk`: `cga` drives `a` registers, `cgb` drives `b`, and
+/// `c` registers sit on the clock port.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the counts of the three groups"
+)]
+fn gated(a: usize, b: usize, c: usize) -> String {
+    use std::fmt::Write as _;
+    let n = a + b + c;
+    let mut v = format!(
+        "module top (clk, en, d, q);\n  input clk, en; input [{m}:0] d; output [{m}:0] q; wire ga, gb;\n  \
+         sky130_fd_sc_hd__dlclkp_1 cga (.CLK(clk), .GATE(en), .GCLK(ga));\n  \
+         sky130_fd_sc_hd__dlclkp_1 cgb (.CLK(clk), .GATE(en), .GCLK(gb));\n",
+        m = n - 1
+    );
+    for i in 0..n {
+        let ck = if i < a {
+            "ga"
+        } else if i < a + b {
+            "gb"
+        } else {
+            "clk"
+        };
+        let _ = writeln!(
+            v,
+            "  sky130_fd_sc_hd__dfxtp_1 f{i} (.D(d[{i}]), .CLK({ck}), .Q(q[{i}]));"
+        );
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+const GATED_SDC: &str = "set_units -time ns -capacitance pF
+create_clock -name clk -period 10 [get_ports clk]
+set_input_transition 0.1 [all_inputs]
+set_input_delay 0.2 -clock clk [get_ports {d[*] en}]
+set_output_delay 0.2 -clock clk [get_ports {q[*]}]
+set_load 0.01 [all_outputs]
+";
+
+/// The worst slew, by the timer on propagated clocks with Steiner wires, at the pins that the
+/// output of the gate `gate` drives.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of the session, timer, design and tree"
+)]
+fn slew_after_gate(s: &Session, gate: &str) -> f64 {
+    let snap = s.db().snapshot();
+    let mut tk = sc_timing::TimingKnobs::default();
+    "steiner".clone_into(&mut tk.wire);
+    "propagated".clone_into(&mut tk.clocks);
+    let wk = sc_timing::WireKnobs::default();
+    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let mut para = sc_timing::Estimator::new();
+    let job = sc_kernel::Job::new(None);
+    let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    let tree = rec
+        .trees()
+        .iter()
+        .find(|t| sc_ctree::netlist::obj_name(d, t.root()) == format!("{gate}/GCLK"))
+        .unwrap();
+    let verts: Vec<_> = (1..tree.len())
+        .filter(|&i| tree.parent(i) == Some(0))
+        .filter_map(|i| match tree.obj(i) {
+            Obj::Pin(p) => t.pin_vertex(p),
+            _ => None,
+        })
+        .collect();
+    assert_ne!(verts.len(), 0);
+    t.clock_pin_times(sc_timing::Scenario(0), &verts, &job)
+        .unwrap()
+        .iter()
+        .flatten()
+        .map(|x| x.slew[1][0].max(x.slew[1][1]))
+        .fold(0.0, f64::max)
+}
+
+/// A clock gate of the weakest size drives the buffer at the root of the tree below it. With a
+/// slew limit below what that gate gives at its output, each gate takes the smallest stronger
+/// cell that keeps the share of the limit (`CTS0022`), and the timer's slew at its loads is
+/// within the limit.
+#[test]
+fn a_gate_whose_output_breaks_the_slew_limit_takes_a_stronger_cell() {
+    let dir = tempfile::tempdir().unwrap();
+    let knobs = CELLS.replace("400.0", "80.0");
+    let (s, r, sink) = run_report(&flow_util(
+        dir.path(),
+        &gated(32, 2, 4),
+        GATED_SDC,
+        &knobs,
+        &check_build_report(),
+        0.25,
+    ));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let msgs: Vec<String> = {
+        let g = sink.0.lock().unwrap();
+        g.events
+            .iter()
+            .filter_map(|e| match &e.body {
+                EventBody::Diagnostic { diagnostic, .. }
+                    if diagnostic.code().as_str() == "CTS0022" =>
+                {
+                    Some(diagnostic.message.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(msgs.len(), 1, "{:?}", codes(&sink));
+    assert!(
+        msgs[0].starts_with(
+            "2 clock gates take a stronger cell so that their output stage keeps 72 ps of slew; first: `cga` from `sky130_fd_sc_hd__dlclkp_1` to `sky130_fd_sc_hd__dlclkp_2` ("
+        ),
+        "{}",
+        msgs[0]
+    );
+    assert!(!codes(&sink).contains(&"CTS0023".to_owned()));
+    for g in ["cga", "cgb"] {
+        let slew = slew_after_gate(&s, g);
+        assert!(slew <= 80.0, "{g}: {slew} ps");
+    }
+}

@@ -45,6 +45,10 @@ pub const KEPT_INVERTERS: Code = Code::note("CTS0019");
 pub const BUFFER_MOVES: Code = Code::note("CTS0020");
 /// A buffer landed farther from its planned point than the bound.
 pub const BUFFER_TOO_FAR: Code = Code::error("CTS0021");
+/// Clock gates that take a stronger cell for the slew of their output stage.
+pub const GATES_SIZED: Code = Code::note("CTS0022");
+/// Clock gates whose output stage breaks the slew limit with their strongest cell.
+pub const GATES_OVER_SLEW: Code = Code::warning("CTS0023");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -150,6 +154,16 @@ pub const CODES: &[CodeInfo] = &[
         code: BUFFER_TOO_FAR,
         summary: "a buffer landed too far from its planned point",
         explanation: "The nearest free site for a buffer is farther from its planned point than `cts.max_buffer_move_um`, so the stage of that buffer has much more wire than the build planned. The cells already placed do not move for a buffer. The message names the buffer, its planned point and the free place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: GATES_SIZED,
+        summary: "clock gates take a stronger cell for the slew of their output",
+        explanation: "After the new buffers of `cts.build` are on free sites, the stage of each clock gate (the gate driving the root of the tree below it, at the places of its loads) is estimated with the timer. A gate whose stage breaks the share `cts.limit_share` of the slew limit takes the smallest cell that can stand for it (the same pins, functions and sequential behaviour) and keeps the limit. The message gives the count and the first gates with their old and new cell and the slew of the stage. Severity: note.",
+    },
+    CodeInfo {
+        code: GATES_OVER_SLEW,
+        summary: "clock gates break the slew limit with their strongest cell",
+        explanation: "The output stage of these clock gates breaks the share `cts.limit_share` of the slew limit even with the strongest cell that can stand for the gate, or the gate is marked by `set_dont_touch`. The gate keeps that cell; the slew at the root of its tree stays above the limit. The message gives the count and the first gates with their cell and the slew of the stage. Leave room next to the gate for the buffer that drives the tree below it, or give the library a stronger clock gate. Severity: warning.",
     },
     CodeInfo {
         code: KEPT_INVERTERS,
