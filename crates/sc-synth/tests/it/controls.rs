@@ -1627,8 +1627,20 @@ fn a_hold_whose_proof_does_not_finish_stays() {
         note.message
     );
 }
-
 // ----- hold arms that are the register through slice and concat -----
+
+/// How the data of a row is written around the hold `mux(hit_k, wdata, row_k)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Style {
+    /// The hold alone.
+    Plain,
+    /// A second hold around it: `mux(en, mux(hit_k, wdata, row_k), row_k)`.
+    Nested,
+    /// Behind a synchronous reset to a constant: `mux(rst, 0, hold)`.
+    ResetHigh,
+    /// Behind an active-low synchronous reset: `mux(rst_n, hold, 0)`.
+    ResetLow,
+}
 
 /// A memory as the frontend makes it: one register `mem[k][7:0]` for each row, and every row
 /// holds through the `concat` of all rows: `mux(hit_k, wdata, slice(concat(rows), 8k, 8))`.
@@ -1639,13 +1651,16 @@ struct RowMem {
 }
 
 /// `arm(k)` is the row that row `k` reads as itself (`k` for a correct memory).
-fn row_registers(rows: u32, arm: impl Fn(u32) -> u32) -> RowMem {
+fn row_registers(rows: u32, style: Style, arm: impl Fn(u32) -> u32) -> RowMem {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
-    let addr = input(&mut ir, m, "addr", 4);
+    let bits = (rows - 1).bit_width().max(1);
+    let addr = input(&mut ir, m, "addr", bits);
     let wdata = input(&mut ir, m, "wdata", 8);
+    let (en, rst) = (input(&mut ir, m, "en", 1), input(&mut ir, m, "rst", 1));
     let seed = konst(&mut ir, m, 8, 0);
+    let zero = konst(&mut ir, m, 8, 0);
     let regs: Vec<OpId> = (0..rows)
         .map(|k| {
             ir.add_op(
@@ -1667,10 +1682,19 @@ fn row_registers(rows: u32, arm: impl Fn(u32) -> u32) -> RowMem {
     let all = nary(&mut ir, m, OpKind::Concat, &qs);
     let mut hits = Vec::new();
     for (k, r) in (0..rows).zip(&regs) {
-        let c = konst(&mut ir, m, 4, u64::from(k));
+        let c = konst(&mut ir, m, bits, u64::from(k));
         let hit = icmp_eq(&mut ir, m, addr, c);
         let held = slice(&mut ir, m, all, 8 * arm(k), 8);
-        let d = mux(&mut ir, m, hit, wdata, held);
+        let inner = mux(&mut ir, m, hit, wdata, held);
+        let d = match style {
+            Style::Plain => inner,
+            Style::Nested => {
+                let again = slice(&mut ir, m, all, 8 * arm(k), 8);
+                mux(&mut ir, m, en, inner, again)
+            }
+            Style::ResetHigh => mux(&mut ir, m, rst, zero, inner),
+            Style::ResetLow => mux(&mut ir, m, rst, inner, zero),
+        };
         ir.set_arg(*r, 1, d).unwrap();
         hits.push(hit);
     }
@@ -1696,7 +1720,7 @@ fn regs_of(ir: &WordIr, m: WModuleId) -> Vec<(String, Option<ValueId>)> {
 
 #[test]
 fn a_row_that_reads_itself_through_the_concat_of_all_rows_holds() {
-    let r = row_registers(16, |k| k);
+    let r = row_registers(16, Style::Plain, |k| k);
     let t = take_controls_with(&r.ir, ProofBudget::DEFAULT, &Job::default()).unwrap();
     assert_eq!((t.counts.hold_arms, t.counts.holds), (16, 16));
     let regs = regs_of(&t.ir, r.m);
@@ -1710,6 +1734,9 @@ fn a_row_that_reads_itself_through_the_concat_of_all_rows_holds() {
     // gives each flop the enable of its row.
     let (out, counts, l) = take(&r.ir);
     assert_eq!(counts.hold_arms, 16);
+    // The exact check of the controls, against the input, finds nothing wrong and leaves
+    // nothing open.
+    assert_eq!(exact(&r.ir, &out).unwrap(), []);
     let q = out
         .ops_of(r.m)
         .into_iter()
@@ -1733,11 +1760,56 @@ fn a_row_that_reads_itself_through_the_concat_of_all_rows_holds() {
 #[test]
 fn a_row_that_reads_another_row_through_the_concat_keeps_its_multiplexer() {
     // Row 3 holds the bits of row 4: not a hold of itself, so it gets no enable.
-    let r = row_registers(16, |k| if k == 3 { 4 } else { k });
+    let r = row_registers(16, Style::Plain, |k| if k == 3 { 4 } else { k });
     let (out, counts, _) = take(&r.ir);
     assert_eq!(counts.hold_arms, 15);
+    assert_eq!(exact(&r.ir, &out).unwrap(), []);
     let regs = regs_of(&out, r.m);
     let plain: Vec<_> = regs.iter().filter(|(_, e)| e.is_none()).collect();
     assert_eq!(plain.len(), 1);
     assert_eq!(plain[0].0, "mem[3][7:0]");
+}
+
+#[test]
+fn the_walk_goes_through_nested_holds_and_constant_branches() {
+    for (style, arms) in [
+        // Both holds of a row have the row as an arm.
+        (Style::Nested, 32),
+        (Style::ResetHigh, 16),
+        (Style::ResetLow, 16),
+    ] {
+        let r = row_registers(16, style, |k| k);
+        let (out, counts, _) = take(&r.ir);
+        assert_eq!(counts.hold_arms, arms, "{style:?}");
+        assert_eq!(exact(&r.ir, &out).unwrap(), [], "{style:?}");
+        for o in out.ops_of(r.m) {
+            if out.op_kind(o) != OpKind::Reg {
+                continue;
+            }
+            let s = shape(&out, value(&out, o));
+            assert!(s.en.is_some(), "{style:?} {}", reg_name(&out, o));
+            assert_eq!(
+                s.reset.is_some(),
+                matches!(style, Style::ResetHigh | Style::ResetLow),
+                "{style:?}"
+            );
+        }
+        // No slice of the memory is left: every arm was found.
+        let slices = out
+            .ops_of(r.m)
+            .into_iter()
+            .filter(|o| out.op_kind(*o) == OpKind::Slice)
+            .count();
+        assert_eq!(slices, 0, "{style:?}");
+    }
+}
+
+#[test]
+fn a_memory_of_sixteen_thousand_rows_is_rewritten() {
+    // Each row is found in the `concat` of all rows by an index, not by a scan.
+    let rows = 16 * 1024;
+    let r = row_registers(rows, Style::Plain, |k| k);
+    let t = take_controls_with(&r.ir, ProofBudget::DEFAULT, &Job::default()).unwrap();
+    assert_eq!(t.counts.hold_arms, rows);
+    assert_eq!(t.counts.holds, rows);
 }

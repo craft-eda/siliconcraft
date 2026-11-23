@@ -215,9 +215,33 @@ fn each_row_of_a_memory_gets_a_gate() {
         "{:#?}",
         after.notes
     );
-    let n = |code: &str| after.notes.iter().filter(|(c, _)| c == code).count();
-    assert_eq!(n("SYN1201"), 1, "{:#?}", after.notes);
-    assert_eq!(n("SYN1203"), 0, "{:#?}", after.notes);
+    let msgs = |o: &Outcome, code: &str| -> Vec<String> {
+        o.notes
+            .iter()
+            .filter(|(c, _)| c == code)
+            .map(|(_, m)| m.clone())
+            .collect()
+    };
+    let one = msgs(&after, "SYN1201");
+    assert_eq!(one.len(), 1, "{:#?}", after.notes);
+    assert!(
+        one[0].starts_with(
+            "module m2: 136 register bits share 17 new clock gates by their enable (mem[15][0], mem[15][1], "
+        ),
+        "{}",
+        one[0]
+    );
+    assert_eq!(msgs(&after, "SYN1203"), Vec::<String>::new());
+    // Before, the 128 flops of the rows have no enable and no gate stops their clock.
+    let none = msgs(&before, "SYN1203");
+    assert_eq!(none.len(), 1, "{:#?}", before.notes);
+    assert!(
+        none[0].starts_with(
+            "module m2: 128 register bits have no enable, so no gate stops their clock (mem[0][0], "
+        ),
+        "{}",
+        none[0]
+    );
     // The flops keep their names.
     assert_eq!(before.flops, after.flops);
     assert_eq!(after.flops.len(), 136);

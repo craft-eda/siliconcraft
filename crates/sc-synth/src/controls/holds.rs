@@ -62,8 +62,73 @@ pub(super) enum Res {
     Cut(Slot, u32),
 }
 
+/// A `concat` with fewer parts than this is scanned; more are found by binary search.
+const MIN_INDEXED: usize = 16;
+
+/// The parts of the large `concat` ops of a module, for [`resolve`]: for each op its parts from
+/// the low bits up, each as the bit where it starts and its value. A scan of a `concat` of `n`
+/// parts costs `n` for each bit range that is looked up in it, which is quadratic for a memory
+/// whose every row looks itself up in the `concat` of all rows; with the table a lookup is a
+/// binary search. The table is made once for a module (8 bytes for each part of a large
+/// `concat`) and only read after, so tasks share it.
+#[derive(Default)]
+pub(super) struct Concats {
+    parts: BTreeMap<OpId, Vec<(u32, ValueId)>>,
+}
+
+impl Concats {
+    /// The table of module `m`.
+    pub(super) fn of_module(ir: &WordIr, m: WModuleId) -> Concats {
+        let mut parts = BTreeMap::new();
+        for op in ir.ops_of(m) {
+            if ir.op_kind(op) != OpKind::Concat {
+                continue;
+            }
+            let args = ir.op_args(op);
+            if args.len() < MIN_INDEXED {
+                continue;
+            }
+            // The last operand holds the low bits.
+            let mut at = 0;
+            let table = args
+                .iter()
+                .rev()
+                .map(|p| {
+                    let start = at;
+                    at += ir.value_width(*p);
+                    (start, *p)
+                })
+                .collect();
+            parts.insert(op, table);
+        }
+        Concats { parts }
+    }
+}
+
+/// The part of the `concat` `op` that holds bit `lo`: its first bit, its value and its width.
+fn part_at(ir: &WordIr, idx: &Concats, op: OpId, lo: u32) -> Option<(u32, ValueId, u32)> {
+    if let Some(table) = idx.parts.get(&op) {
+        let j = table
+            .partition_point(|(start, _)| *start <= lo)
+            .checked_sub(1)?;
+        let (start, p) = table[j];
+        let w = ir.value_width(p);
+        return (lo < start + w).then_some((start, p, w));
+    }
+    // The last operand holds the low bits.
+    let mut off = 0;
+    for p in ir.op_args(op).iter().rev() {
+        let pw = ir.value_width(*p);
+        if lo < off + pw {
+            return Some((off, *p, pw));
+        }
+        off += pw;
+    }
+    None
+}
+
 /// Follows `s` through `slice` and `concat` to the op that makes its bits.
-pub(super) fn resolve(ir: &WordIr, mut s: Slot) -> Res {
+pub(super) fn resolve(ir: &WordIr, idx: &Concats, mut s: Slot) -> Res {
     loop {
         let op = ir.value_op(s.v);
         match ir.op_kind(op) {
@@ -72,28 +137,17 @@ pub(super) fn resolve(ir: &WordIr, mut s: Slot) -> Res {
                 s.v = ir.op_args(op)[0];
             }
             OpKind::Concat => {
-                // The last operand holds the low bits.
-                let mut off = 0;
-                let mut next = None;
-                for p in ir.op_args(op).iter().rev() {
-                    let pw = ir.value_width(*p);
-                    if s.lo < off + pw {
-                        if s.lo + s.w > off + pw {
-                            return Res::Cut(s, off + pw - s.lo);
-                        }
-                        next = Some(Slot {
-                            v: *p,
-                            lo: s.lo - off,
-                            w: s.w,
-                        });
-                        break;
-                    }
-                    off += pw;
+                let Some((off, p, pw)) = part_at(ir, idx, op, s.lo) else {
+                    return Res::At(s);
+                };
+                if s.lo + s.w > off + pw {
+                    return Res::Cut(s, off + pw - s.lo);
                 }
-                match next {
-                    Some(n) => s = n,
-                    None => return Res::At(s),
-                }
+                s = Slot {
+                    v: p,
+                    lo: s.lo - off,
+                    w: s.w,
+                };
             }
             _ => return Res::At(s),
         }
@@ -183,6 +237,7 @@ fn bit(
 #[derive(Clone, Copy)]
 struct Side<'a> {
     ir: &'a WordIr,
+    idx: &'a Concats,
     d: ValueId,
     en: Option<ValueId>,
     reset: Option<(ResetKind, ValueId, ValueId)>,
@@ -191,9 +246,15 @@ struct Side<'a> {
 
 impl<'a> Side<'a> {
     /// The data `d` alone, under `assume`.
-    fn data(ir: &'a WordIr, d: ValueId, assume: Option<(ValueId, bool)>) -> Side<'a> {
+    fn data(
+        ir: &'a WordIr,
+        idx: &'a Concats,
+        d: ValueId,
+        assume: Option<(ValueId, bool)>,
+    ) -> Side<'a> {
         Side {
             ir,
+            idx,
             d,
             en: None,
             reset: None,
@@ -204,12 +265,14 @@ impl<'a> Side<'a> {
     /// The next state of a register with these operands; an asynchronous reset is left out.
     fn next(
         ir: &'a WordIr,
+        idx: &'a Concats,
         d: ValueId,
         en: Option<ValueId>,
         reset: Option<(ResetKind, ValueId, ValueId)>,
     ) -> Side<'a> {
         Side {
             ir,
+            idx,
             d,
             en,
             reset: reset.filter(|r| r.0 != ResetKind::Async),
@@ -272,7 +335,7 @@ fn cuts(sides: &[Side<'_>], width: u32, count: &mut Count, out: &mut BTreeSet<u3
             if !count.add(1) {
                 return false;
             }
-            match resolve(s.ir, slot) {
+            match resolve(s.ir, s.idx, slot) {
                 Res::Cut(c, k) => {
                     out.insert(at + k);
                     stack.push((Slot { w: k, ..c }, at));
@@ -307,7 +370,7 @@ fn walk_side(
     vars: &mut BTreeSet<ValueId>,
     count: &mut Count,
 ) -> bool {
-    let at = |slot: Slot| match resolve(s.ir, slot) {
+    let at = |slot: Slot| match resolve(s.ir, s.idx, slot) {
         Res::At(r) => r,
         // The cuts are taken before the walk, so no run is split here; a split run would be
         // an opaque value, which is still exact.
@@ -633,7 +696,7 @@ fn compare(
 }
 
 /// `v` is the whole value `q`, through `slice` and `concat` only.
-fn is_whole(ir: &WordIr, v: ValueId, q: ValueId, limit: usize) -> bool {
+pub(super) fn is_whole(ir: &WordIr, idx: &Concats, v: ValueId, q: ValueId, limit: usize) -> bool {
     let mut stack = vec![(
         Slot {
             v,
@@ -648,7 +711,7 @@ fn is_whole(ir: &WordIr, v: ValueId, q: ValueId, limit: usize) -> bool {
         if n > limit {
             return false;
         }
-        match resolve(ir, s) {
+        match resolve(ir, idx, s) {
             Res::At(r) => {
                 if (r.v, r.lo) != (q, at) {
                     return false;
@@ -694,7 +757,13 @@ fn touches(ir: &WordIr, x: ValueId, q: ValueId, limit: usize) -> bool {
 }
 
 /// The hold on top of `d`, if any: (select, the select value that loads, the data it loads).
-fn top_hold(ir: &WordIr, d: ValueId, q: ValueId, limit: usize) -> Option<(ValueId, bool, ValueId)> {
+fn top_hold(
+    ir: &WordIr,
+    idx: &Concats,
+    d: ValueId,
+    q: ValueId,
+    limit: usize,
+) -> Option<(ValueId, bool, ValueId)> {
     let op = ir.value_op(d);
     if ir.op_kind(op) != OpKind::Mux {
         return None;
@@ -703,9 +772,9 @@ fn top_hold(ir: &WordIr, d: ValueId, q: ValueId, limit: usize) -> Option<(ValueI
     if a[1] == a[2] {
         return None;
     }
-    if is_whole(ir, a[2], q, limit) {
+    if is_whole(ir, idx, a[2], q, limit) {
         Some((a[0], true, a[1]))
-    } else if is_whole(ir, a[1], q, limit) {
+    } else if is_whole(ir, idx, a[1], q, limit) {
         Some((a[0], false, a[2]))
     } else {
         None
@@ -757,6 +826,7 @@ pub(super) struct Folded {
 /// confirm, `KRN0002` or `KRN0003` from `job`, a diagnostic of the Word IR builder.
 pub(super) fn fold(
     ir: &mut WordIr,
+    idx: &Concats,
     m: WModuleId,
     op: OpId,
     budget: ProofBudget,
@@ -777,12 +847,12 @@ pub(super) fn fold(
         if !touches(ir, x, q, budget.ops) {
             return Ok(Verdict::Differs(String::new()));
         }
-        let a = Side::data(ir, x, Some((c, want)));
-        let b = Side::data(ir, q, None);
+        let a = Side::data(ir, idx, x, Some((c, want)));
+        let b = Side::data(ir, idx, q, None);
         compare(&a, &b, q, &what, budget, job)
     };
     // The holds on top of the data, outermost first.
-    while let Some((s, loads, x)) = top_hold(ir, d, q, budget.ops) {
+    while let Some((s, loads, x)) = top_hold(ir, idx, d, q, budget.ops) {
         match holds(x, s, !loads, ir)? {
             Verdict::Same => {
                 out.removed.push(ir.value_op(d));
@@ -823,8 +893,8 @@ pub(super) fn fold(
         })
     };
     ir.set_reg_controls(op, d, en, reset_of(reset))?;
-    let before = Side::next(ir, d0, en0, reset);
-    let after = Side::next(ir, d, en, reset);
+    let before = Side::next(ir, idx, d0, en0, reset);
+    let after = Side::next(ir, idx, d, en, reset);
     match compare(&before, &after, q, &what, budget, job)? {
         Verdict::Same => Ok(out),
         Verdict::Differs(why) => Err(Diagnostic::new(
@@ -866,6 +936,7 @@ pub fn verify_holds(
         if before.is_library(m) {
             continue;
         }
+        let (bi, ai) = (Concats::of_module(before, m), Concats::of_module(after, m));
         for op in before.ops_of(m) {
             if before.op_kind(op) != OpKind::Reg
                 || (before.op_args(op) == after.op_args(op)
@@ -895,8 +966,8 @@ pub fn verify_holds(
                 return Err(fail("its clock or its asynchronous reset changed".into()));
             }
             let q = ValueId::new(before.op_results(op).start);
-            let a = Side::next(before, da, ea, ra);
-            let b = Side::next(after, db, eb, rb);
+            let a = Side::next(before, &bi, da, ea, ra);
+            let b = Side::next(after, &ai, db, eb, rb);
             let what = format!(
                 "module {}: register {:?}",
                 before.module_name(m),
@@ -910,4 +981,71 @@ pub fn verify_holds(
         }
     }
     Ok(unfinished)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_word::OpSpec;
+
+    /// A `concat` of 40 inputs of 1 to 3 bits, so that the table is used.
+    fn wide() -> (WordIr, WModuleId, ValueId) {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let parts: Vec<ValueId> = (0..40u32)
+            .map(|i| {
+                let op = ir
+                    .add_op(
+                        m,
+                        OpSpec::Input {
+                            name: &format!("i{i}"),
+                            width: 1 + i % 3,
+                        },
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                ValueId::new(ir.op_results(op).start)
+            })
+            .collect();
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &parts,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let v = ValueId::new(ir.op_results(op).start);
+        (ir, m, v)
+    }
+
+    fn same(a: &Res, b: &Res) -> bool {
+        match (a, b) {
+            (Res::At(x), Res::At(y)) => x == y,
+            (Res::Cut(x, i), Res::Cut(y, j)) => x == y && i == j,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_table_finds_what_the_scan_finds() {
+        let (ir, m, v) = wide();
+        let idx = Concats::of_module(&ir, m);
+        assert!(!idx.parts.is_empty(), "the concat is indexed");
+        let none = Concats::default();
+        let total = ir.value_width(v);
+        for lo in 0..total {
+            for w in 1..=total - lo {
+                let s = Slot { v, lo, w };
+                assert!(
+                    same(&resolve(&ir, &idx, s), &resolve(&ir, &none, s)),
+                    "lo {lo} w {w}"
+                );
+            }
+        }
+    }
 }
