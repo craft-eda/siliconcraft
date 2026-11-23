@@ -14,7 +14,7 @@
 //!    the model's difference between the two trees; the offset of the driver cancels.
 //! 3. The relaxation, the rule of the `OpenROAD` resizer \[@openroad-rsz-source\] (public source, not a
 //!    paper): `relax = max(0, slack_top) / 4 + 0.01 (d_drv + crit(top))`, with `top` the faster
-//!    of `best` and the old tree ([`reference`]), `slack_top` its slack in the slack frame,
+//!    of `best` and the old tree ([`reference()`]), `slack_top` its slack in the slack frame,
 //!    `d_drv` the delay of the stage of the driver in `top` and `crit` the delay from its output
 //!    to the most critical leaf ([`TreeEval::crit_ps`]). Measuring from the old tree when it is
 //!    the faster one is ours: the timing tree can be the slower one when the program solved the
