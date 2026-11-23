@@ -55,9 +55,10 @@ fn pin2(m: &PlaceModel, pos: &[Point], orient: &[Orient], p: PinRef) -> [i64; 2]
     ]
 }
 
-fn net_hpwl2(m: &PlaceModel, pos: &[Point], orient: &[Orient], pins: &[PinRef]) -> i64 {
+/// Twice the width and twice the height of the bounding box of a net: `[0, 0]` below two pins.
+fn net_extent2(m: &PlaceModel, pos: &[Point], orient: &[Orient], pins: &[PinRef]) -> [i64; 2] {
     if pins.len() < 2 {
-        return 0;
+        return [0, 0];
     }
     let (mut x0, mut x1, mut y0, mut y1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
     for p in pins {
@@ -67,7 +68,12 @@ fn net_hpwl2(m: &PlaceModel, pos: &[Point], orient: &[Orient], pins: &[PinRef]) 
         y0 = y0.min(py);
         y1 = y1.max(py);
     }
-    (x1 - x0) + (y1 - y0)
+    [x1 - x0, y1 - y0]
+}
+
+fn net_hpwl2(m: &PlaceModel, pos: &[Point], orient: &[Orient], pins: &[PinRef]) -> i64 {
+    let [w, h] = net_extent2(m, pos, orient, pins);
+    w + h
 }
 
 /// Twice the length of every net, in net order.
@@ -98,6 +104,63 @@ pub fn hpwl_per_net(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Vec<i64
 pub fn hpwl(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> HpwlSum {
     HpwlSum {
         twice_dbu: hpwl_per_net(m, pos, orient).iter().sum(),
+    }
+}
+
+/// The wirelength of a placement split by direction: the widths and the heights of the net boxes,
+/// each doubled. The two sum to [`hpwl`] of the same positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HpwlSplit {
+    /// Twice the sum of the widths in DBU (the horizontal wire).
+    pub x_twice_dbu: i64,
+    /// Twice the sum of the heights in DBU (the vertical wire).
+    pub y_twice_dbu: i64,
+}
+
+impl HpwlSplit {
+    /// The horizontal total in DBU.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+    pub fn x_dbu(self) -> f64 {
+        self.x_twice_dbu as f64 / 2.0
+    }
+
+    /// The vertical total in DBU.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+    pub fn y_dbu(self) -> f64 {
+        self.y_twice_dbu as f64 / 2.0
+    }
+
+    /// The total, equal to [`hpwl`].
+    #[must_use]
+    pub fn total(self) -> HpwlSum {
+        HpwlSum {
+            twice_dbu: self.x_twice_dbu + self.y_twice_dbu,
+        }
+    }
+}
+
+/// The exact HPWL of `pos` with the orientations `orient`, split by direction. One pass over the
+/// nets in parallel; [`hpwl`] is the total of it.
+///
+/// # Panics
+/// Panics when `pos` or `orient` has fewer entries than the model has objects.
+#[must_use]
+pub fn hpwl_split(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> HpwlSplit {
+    assert!(
+        pos.len() >= m.objs.len() && orient.len() >= m.objs.len(),
+        "one position and orientation per object"
+    );
+    let mut per = vec![[0_i64; 2]; m.net_count()];
+    for_chunks_mut(&mut per, GRAIN, |start, chunk| {
+        for (k, v) in chunk.iter_mut().enumerate() {
+            *v = net_extent2(m, pos, orient, m.nets.row(start + k));
+        }
+    });
+    HpwlSplit {
+        x_twice_dbu: per.iter().map(|v| v[0]).sum(),
+        y_twice_dbu: per.iter().map(|v| v[1]).sum(),
     }
 }
 

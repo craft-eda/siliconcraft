@@ -1059,3 +1059,46 @@ fn a_run_with_the_default_knobs_sends_no_rows_and_no_stop() {
     let (items, _) = rows_of_run_as(&m, &map, &rounds_knobs());
     assert!(items.is_empty(), "rows without the knob: {items:?}");
 }
+
+fn ratios_of(diags: &[Diagnostic]) -> (String, Vec<f64>) {
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PLC0416")
+        .unwrap();
+    assert_eq!(note.severity(), sc_api::diag::Severity::Note);
+    let (head, tail) = note.message.rsplit_once("by pass ").unwrap();
+    (
+        head.to_owned(),
+        tail.split(' ').map(|v| v.parse().unwrap()).collect(),
+    )
+}
+
+#[test]
+fn every_pass_has_a_wire_ratio_over_the_usable_capacity() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let (_, _, diags) = run_rounds(&m, &map, &k, 2);
+    let passes = passes_of(&diags);
+    let (head, values) = ratios_of(&diags);
+    // The capacity of the map in um: one value per pass after the text "by pass".
+    let usable_um = map.usable_dbu() / f64::from(m.dbu_per_um);
+    assert_eq!(
+        head,
+        format!("wire ratio (HPWL over usable capacity of {usable_um:.0} um) ")
+    );
+    assert_eq!(values.len(), passes);
+    assert!(
+        values.iter().all(|&v| v > 0.0 && v.is_finite()),
+        "{values:?}"
+    );
+    // A map with another usable capacity (the router's, with its reserve) divides by that one:
+    // a quarter of the capacity gives four times the ratio, to the digits printed.
+    let quarter = map.clone().with_usable_dbu(map.usable_dbu() / 4.0);
+    let (_, _, diags4) = run_rounds(&m, &quarter, &k, 2);
+    let (_, values4) = ratios_of(&diags4);
+    assert_eq!(values4.len(), values.len());
+    for (a, b) in values.iter().zip(&values4) {
+        assert!((4.0 * a - b).abs() < 4.0e-4, "{a} {b}");
+    }
+}

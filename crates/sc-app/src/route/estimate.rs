@@ -11,10 +11,12 @@ use sc_core::geom::{Orient, Point};
 use sc_core::names::NameLookup as _;
 use sc_db::library::model::LayerKind;
 use sc_format::IO0002;
-use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
+use sc_grid::capacity::{
+    CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, layer_use, overflow_stats,
+};
 use sc_grid::layers::{RoutingLayer, blockers, routing_layers};
 use sc_kernel::{Ctx, try_map};
-use sc_place::PlaceModel;
+use sc_place::{PlaceModel, hpwl};
 use sc_route::codes::PIN_LAYER;
 use sc_route::reserve::{Reserve, local_use, reserve_capacity, reserve_uniform};
 use sc_route::{
@@ -27,6 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::place::maps::{PeakTile, TopOut, die, die_grid, top_metrics, top_out};
+use crate::place::wire_ratio::{Capacities, ratio, show};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -78,6 +81,15 @@ pub struct EstimateLayer {
     pub overflow_um: f64,
     /// The grid cells whose demand on the layer is above their free track length.
     pub overflow_gcells: u64,
+    /// The track length of the layer inside the core in um, before blockers and reserve.
+    pub raw_capacity_um: f64,
+    /// The demand over the free track length of the layer; `null` without capacity.
+    pub demand_ratio: Option<f64>,
+    /// The 95th percentile of the use (demand over free track length) of the grid cells with
+    /// capacity on the layer.
+    pub p95_use: f64,
+    /// The largest use of a grid cell on the layer.
+    pub peak_use: f64,
 }
 
 /// The output of `route.estimate`.
@@ -131,6 +143,16 @@ pub struct RouteEstimated {
     /// Summed over the layers: the 0.5, 1, 2 and 5 percent of the grid cells with capacity with
     /// the highest utilisation, their mean demand over capacity (the shares of ACE).
     pub top: Vec<TopOut>,
+    /// The half-perimeter wirelength of the placement in um, as `place.check` measures it.
+    pub hpwl_um: f64,
+    /// The track length of all layers inside the core in um, before blockers and reserve.
+    pub raw_capacity_um: f64,
+    /// The HPWL over the usable capacity (`capacity_um`); `null` without capacity.
+    pub wire_ratio: Option<f64>,
+    /// The demand over the usable capacity; `null` without capacity.
+    pub demand_ratio: Option<f64>,
+    /// The demand over the HPWL; `null` without wire.
+    pub detour_factor: Option<f64>,
 }
 
 /// The placed nets of the placement model: each pin at the centre of its shapes, rounded down
@@ -275,7 +297,7 @@ fn nets_text(
 }
 
 #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
-fn um(dbu: i128, frac_bits: u32, dbu_per_um: u32) -> f64 {
+pub(crate) fn um(dbu: i128, frac_bits: u32, dbu_per_um: u32) -> f64 {
     dbu as f64 / f64::from(1_u32 << frac_bits) / f64::from(dbu_per_um)
 }
 
@@ -300,6 +322,7 @@ impl Command<Ctx> for RouteEstimateCmd {
             "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_gcells` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
             The first pass routes every net against the capacity alone. The nets that cross an edge between two GCells whose demand on a layer is then above its free track length (the smaller of the free tracks of its two GCells) are routed again, in order of their box size, against the demand of all the others, with Z shapes as well when `route.estimate.z` is on. Pins are taken on the lowest routing layer of the library (note `RTE0007`).\n\n\
             The output gives per layer the wire length, the demand, the capacity and the overflow, the via count, the nets routed again, and on the layers summed the overflow, the peak utilisation (demand over capacity) and the mean utilisation of the 0.5, 1, 2 and 5 percent of the GCells with the highest one. The metrics are `route.estimate.wirelength_um`, `route.estimate.grid_wirelength_um` (the length between GCell centres, a piece two tree edges of a net share counted once), `route.estimate.runs` (the straight runs on the grid, split where a via meets the layer), `route.estimate.run_wirelength_um` (the length between GCell centres plus one GCell side per run, the length a global router reports when it counts half a GCell at both ends of every run), `route.estimate.vias`, `route.estimate.ripped`, `route.estimate.overflow_um`, `route.estimate.overflow_gcells`, `route.estimate.peak_utilisation`, `route.estimate.top_0_5` to `route.estimate.top_5`, `route.estimate.demand_um` and `route.estimate.capacity_um`. Demand is one GCell length per crossed edge.\n\n\
+            The usable capacity (`capacity_um`) is the free track length of the layers as the router counts it: the edges between GCells, blockers taken out, merged by `route.estimate.coarsen`, the reserve of `route.estimate.reserve_*` applied. The raw capacity (`raw_capacity_um`) is the track length inside the core before blockers and reserve. The output and the note `RTE0045` give the wire ratio (the half-perimeter wirelength of the placement over the usable capacity, the one `place.check` measures), the demand ratio (demand over usable capacity) and the detour factor (demand over the half-perimeter wirelength), also as the metrics `route.estimate.hpwl_um`, `route.estimate.raw_capacity_um`, `route.estimate.wire_ratio`, `route.estimate.demand_ratio` and `route.estimate.detour_factor`. Each layer has its demand ratio, the 95th percentile and the peak of the use of its GCells (demand over free track length of the edge) and its raw capacity, one note `RTE0046` per layer.\n\n\
             `map_out` writes every GCell to a tab-separated file (capacity and demand are those of the edge from the previous GCell along each layer) and `nets_out` every net with its lengths, runs and vias. The result is the same at any thread count. It changes no design state.",
         )
         .with_examples(const { &[
@@ -327,7 +350,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             "GRD0001", "GRD0002", "GRD0003", "GRD0004", "GRD0005", "GRD0006", "GRD0011",
             "GRD0012", "GRD0013", "GRD0014", "GRD0015", "GRD0016", "GRD0017", "RTE0001",
             "RTE0002",
-            "RTE0003", "RTE0004", "RTE0005", "RTE0007", "PLC0001", "IO0002",
+            "RTE0003", "RTE0004", "RTE0005", "RTE0007", "RTE0045", "RTE0046", "PLC0001", "IO0002",
         ])
         .with_summary(&["route.estimate.wirelength_um", "route.estimate.overflow_um"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed], &[], &[])
@@ -373,17 +396,24 @@ pub(super) fn prepare(
     let knobs = RouteEstimateKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     let d = &snap.design;
-    let area = die(d)?;
+    let (model, notes) = PlaceModel::build(snap, &ctx.env.job)?;
+    let dbu = model.dbu_per_um;
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let Capacity { layers, cap } = usable_capacity(
+        ctx,
+        snap,
+        &model,
+        (p.tile_um, &p.min_layer, &p.max_layer),
+        true,
+    )?;
     let Some(libs) = d.libs.clone() else {
         return Err(Diagnostic::new(
             sc_grid::codes::NOT_A_ROUTING_LAYER,
-            format!(
-                "no library is loaded, so `{}` is not a routing layer",
-                p.min_layer
-            ),
+            "no library is loaded, so there are no routing layers",
         ));
     };
-    let (layers, layer_notes) = routing_layers(d, &libs, area, &p.min_layer, &p.max_layer)?;
     // The pins: on the lowest routing layer of the library, as an index into the layers
     // of the estimate (below 0 when it is under `min_layer`).
     let all = libs.layers();
@@ -393,43 +423,6 @@ pub(super) fn prepare(
     let first = layers[0].id.index();
     let below = routing.iter().take_while(|&&i| i < first).count();
     let pin_layer = -i32::try_from(below).unwrap_or(i32::MAX);
-    let (model, notes) = PlaceModel::build(snap, &ctx.env.job)?;
-    let dbu = model.dbu_per_um;
-    let fine = die_grid(d, p.tile_um, dbu)?;
-    for n in notes.into_iter().chain(layer_notes) {
-        ctx.env.emit(n);
-    }
-    ctx.env.emit(Diagnostic::new(
-        PIN_LAYER,
-        format!(
-            "pins are taken on `{}`, the lowest routing layer of the library",
-            all[routing[0]].name
-        ),
-    ));
-    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
-    for n in shape_notes {
-        ctx.env.emit(n);
-    }
-    ctx.env
-        .job
-        .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
-    let inputs: Vec<LayerInput<'_>> = layers
-        .iter()
-        .zip(&shapes)
-        .map(|(l, s)| LayerInput {
-            id: l.id,
-            tracks: &l.tracks,
-            shapes: s,
-        })
-        .collect();
-    let mut cap = CapacityMap::build(&fine, &inputs)?;
-    ctx.env.job.charge((fine.len() * layers.len()) as u64)?;
-    let factor = usize::try_from(knobs.coarsen).unwrap_or(1);
-    if factor > 1 {
-        cap = cap.coarsen(factor, factor);
-    }
-    apply_reserve(ctx, &knobs, &layers, &model, &mut cap)?;
     let grid = RouteGrid::new(&cap)?;
     let via_dbu = via_cost_dbu(knobs.via_gcells, p.tile_um, knobs.coarsen, dbu);
     let (extra, no_r) = layer_extra(all, &layers, knobs.layer_r_weight);
@@ -474,6 +467,83 @@ fn row_units(layers: &[RoutingLayer], dbu: u32) -> sc_route::RowUnits {
         dbu_per_um: dbu,
         layers: layers.iter().map(|l| l.name.clone()).collect(),
     }
+}
+
+/// The usable capacity: the routing layers of a step and the capacity map the global router
+/// works on.
+pub(crate) struct Capacity {
+    /// The routing layers from the lowest to the highest, with their tracks.
+    pub layers: Vec<RoutingLayer>,
+    /// The free tracks of the grid (blockers taken out, merged by `route.estimate.coarsen`, the
+    /// share that `route.estimate.reserve_*` keeps for pins and local wiring taken out).
+    pub cap: CapacityMap,
+}
+
+/// The capacity that `route.estimate`, `route.global` and the wire ratio of `place.check` read:
+/// the layers from `min` to `max`, the free tracks of a grid of `tile_um` GCells over the die
+/// without the blockers, coarsened and reserved by the knobs `route.estimate.*`. Emits the
+/// notes of the layers and the blockers, and the note `RTE0007` with `pin_note`.
+///
+/// # Errors
+/// The errors of the die, the grid, the layers and the capacity.
+pub(crate) fn usable_capacity(
+    ctx: &mut Ctx,
+    snap: &sc_db::Snapshot,
+    model: &PlaceModel,
+    (tile_um, min, max): (f64, &str, &str),
+    pin_note: bool,
+) -> Result<Capacity, Diagnostic> {
+    let knobs = RouteEstimateKnobs::from_values(&ctx.env.knobs)?;
+    let d = &snap.design;
+    let area = die(d)?;
+    let Some(libs) = d.libs.clone() else {
+        return Err(Diagnostic::new(
+            sc_grid::codes::NOT_A_ROUTING_LAYER,
+            format!("no library is loaded, so `{min}` is not a routing layer"),
+        ));
+    };
+    let (layers, layer_notes) = routing_layers(d, &libs, area, min, max)?;
+    let fine = die_grid(d, tile_um, model.dbu_per_um)?;
+    for n in layer_notes {
+        ctx.env.emit(n);
+    }
+    if pin_note {
+        let all = libs.layers();
+        if let Some(first) = all.iter().find(|l| l.kind == LayerKind::Routing) {
+            ctx.env.emit(Diagnostic::new(
+                PIN_LAYER,
+                format!(
+                    "pins are taken on `{}`, the lowest routing layer of the library",
+                    first.name
+                ),
+            ));
+        }
+    }
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+    let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
+    for n in shape_notes {
+        ctx.env.emit(n);
+    }
+    ctx.env
+        .job
+        .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
+    let inputs: Vec<LayerInput<'_>> = layers
+        .iter()
+        .zip(&shapes)
+        .map(|(l, s)| LayerInput {
+            id: l.id,
+            tracks: &l.tracks,
+            shapes: s,
+        })
+        .collect();
+    let mut cap = CapacityMap::build(&fine, &inputs)?;
+    ctx.env.job.charge((fine.len() * layers.len()) as u64)?;
+    let factor = usize::try_from(knobs.coarsen).unwrap_or(1);
+    if factor > 1 {
+        cap = cap.coarsen(factor, factor);
+    }
+    apply_reserve(ctx, &knobs, &layers, model, &mut cap)?;
+    Ok(Capacity { layers, cap })
 }
 
 /// Takes the capacity pins and local wiring will use out of `cap` (the soft capacity of
@@ -628,6 +698,7 @@ pub(super) fn summarize(
     let nl = grid.layers();
     let demand: Vec<Vec<u32>> = (0..nl).map(|l| router.demand().layer(l)).collect();
     let mut sum = vec![0_i64; g.len()];
+    let caps = Capacities::from_edges(layers, cap, model.region, dbu)?;
     let mut layers_out = Vec::with_capacity(nl);
     let (mut over_all, mut over_cnt, mut dem_all) = (0_i128, 0_u64, 0_i128);
     for (l, dl) in demand.iter().enumerate() {
@@ -646,7 +717,13 @@ pub(super) fn summarize(
         over_all += over;
         over_cnt += cnt;
         dem_all += dem;
+        let used = layer_use(cap, l, dl);
+        let usable_um = um(cap.free_total(l), TRACK_FRAC_BITS, dbu);
         layers_out.push(EstimateLayer {
+            raw_capacity_um: caps.raw_um(&caps.layers[l]),
+            demand_ratio: ratio(um(dem, 0, dbu), usable_um),
+            p95_use: used.p95,
+            peak_use: used.peak,
             name: layers[l].name.clone(),
             direction: if grid.horizontal(l) {
                 "horizontal"
@@ -717,7 +794,57 @@ pub(super) fn summarize(
     metric("runs", totals.runs as f64);
     metric("run_wirelength_um", run_wirelength_um);
     metric("capacity_um", s.capacity_um);
+    let hpwl_um = hpwl(model, &model.objs.at, &model.objs.orient).dbu() / f64::from(dbu);
+    let demand_total_um = um(dem_all, 0, dbu);
+    let raw_capacity_um = caps.raw_sum_um(None);
+    let wire_ratio = ratio(hpwl_um, s.capacity_um);
+    let demand_ratio = ratio(demand_total_um, s.capacity_um);
+    let detour_factor = ratio(demand_total_um, hpwl_um);
+    metric("hpwl_um", hpwl_um);
+    metric("raw_capacity_um", raw_capacity_um);
+    for (name, v) in [
+        ("wire_ratio", wire_ratio),
+        ("demand_ratio", demand_ratio),
+        ("detour_factor", detour_factor),
+    ] {
+        if let Some(v) = v {
+            ctx.env.events.metric(None, &format!("{prefix}.{name}"), v);
+        }
+    }
+    ctx.env.emit(Diagnostic::new(
+        sc_route::codes::DEMAND_SUMMARY,
+        format!(
+            "wire ratio {} (HPWL {hpwl_um:.0} um), demand ratio {} (demand {demand_total_um:.0} um), detour factor {}, over usable capacity {:.0} um (raw {raw_capacity_um:.0} um)",
+            show(wire_ratio),
+            show(demand_ratio),
+            show(detour_factor),
+            s.capacity_um,
+        ),
+    ));
+    for l in &layers_out {
+        ctx.env.emit(Diagnostic::new(
+            sc_route::codes::DEMAND_LAYER,
+            format!(
+                "{} ({}): demand {:.0} um over usable {:.0} um (raw {:.0}) is {}, GCell use p95 {:.3} peak {:.3}, overflow {:.1} um in {} GCells",
+                l.name,
+                &l.direction[..1],
+                l.demand_um,
+                l.capacity_um,
+                l.raw_capacity_um,
+                show(l.demand_ratio),
+                l.p95_use,
+                l.peak_use,
+                l.overflow_um,
+                l.overflow_gcells,
+            ),
+        ));
+    }
     Ok(RouteEstimated {
+        hpwl_um,
+        raw_capacity_um,
+        wire_ratio,
+        demand_ratio,
+        detour_factor,
         gcell_dbu: i64::from(side),
         columns: g.nx() as u64,
         rows: g.ny() as u64,

@@ -83,7 +83,7 @@ use sc_grid::rank::{rank_desc, top_shares};
 use sc_grid::tiles::TileGrid;
 use sc_kernel::{Env, GRAIN, for_chunks_mut, tree_reduce};
 
-use crate::codes::{ROUTABILITY_ROUNDS, RUDY_SCALE_NOTE};
+use crate::codes::{ROUTABILITY_ROUNDS, ROUTABILITY_WIRE_RATIO, RUDY_SCALE_NOTE};
 use crate::gp::density::Density;
 use crate::gp::nesterov::{Descent, Phase, Resume, Solver, descend_with};
 use crate::knobs::{GlobalKnobs, RoutabilityKnobs};
@@ -98,6 +98,7 @@ pub struct RouteMap {
     capacity: Vec<i64>,
     nominal: Vec<i64>,
     frac_bits: u32,
+    usable: Option<f64>,
 }
 
 /// A tile with a blockage at or above this share of its tracks is not scored and not inflated
@@ -126,7 +127,17 @@ impl RouteMap {
             capacity,
             nominal,
             frac_bits,
+            usable: None,
         }
+    }
+
+    /// The same map with the usable capacity of the wire ratio, in DBU, when the caller counts it
+    /// differently from the sum of the tile capacities (the global router's capacity model, with
+    /// its reserve).
+    #[must_use]
+    pub fn with_usable_dbu(mut self, usable: f64) -> Self {
+        self.usable = Some(usable);
+        self
     }
 
     /// The same map with the track length of each tile before any blockage, `nominal[t]`, in
@@ -157,6 +168,25 @@ impl RouteMap {
         #[allow(clippy::cast_precision_loss, reason = "a length below 2^53")]
         let b = 1.0 - c as f64 / n as f64;
         b.clamp(0.0, 1.0)
+    }
+
+    /// The free track length of all tiles over all routing layers, in DBU: the usable capacity
+    /// that a wire ratio divides by.
+    #[must_use]
+    pub fn usable_dbu(&self) -> f64 {
+        if let Some(u) = self.usable {
+            return u;
+        }
+        let total = tree_reduce(
+            &self.capacity,
+            GRAIN,
+            |c| c.iter().map(|&v| i128::from(v)).sum::<i128>(),
+            |a, b| a + b,
+        )
+        .unwrap_or(0);
+        #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+        let t = total as f64;
+        t / f64::from(1_u32 << self.frac_bits)
     }
 
     /// The tile grid.
@@ -506,6 +536,8 @@ struct Summary {
     stop: Stop,
     /// RC of each pass, the first first.
     rcs: Vec<f64>,
+    /// The HPWL in DBU of the positions each pass measured, the first first.
+    wires: Vec<f64>,
 }
 
 /// Runs global placement of a plain design with the inflation passes of `gpl`. See the module
@@ -572,6 +604,7 @@ pub(crate) fn run(
         target: s.density.target(),
         stop: Stop::MaxIters,
         rcs: Vec::new(),
+        wires: Vec::new(),
     };
     // The first descent saves the whole loop state at the snapshot overflow, the next goes on
     // from it to the check overflow.
@@ -625,6 +658,7 @@ pub(crate) fn run(
                 rc,
             );
             summary.rcs.push(rc);
+            summary.wires.push(s.hpwl());
             if pass == 1 {
                 summary.rc_first = rc;
             }
@@ -768,6 +802,25 @@ pub(crate) fn run(
                     .rcs
                     .iter()
                     .map(|v| format!("{v:.3}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        ));
+        let usable = map.usable_dbu();
+        let dbu = f64::from(m.dbu_per_um);
+        env.emit(Diagnostic::new(
+            ROUTABILITY_WIRE_RATIO,
+            format!(
+                "wire ratio (HPWL over usable capacity of {:.0} um) by pass {}",
+                usable / dbu,
+                summary
+                    .wires
+                    .iter()
+                    .map(|w| if usable > 0.0 {
+                        format!("{:.4}", w / usable)
+                    } else {
+                        "n/a".to_owned()
+                    })
                     .collect::<Vec<_>>()
                     .join(" ")
             ),

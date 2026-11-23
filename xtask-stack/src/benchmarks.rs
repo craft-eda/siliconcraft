@@ -792,6 +792,12 @@ struct PnrColumns {
     /// The wirelength of the final check, after the clock tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     hpwl_after_cts_dbu: Option<f64>,
+    /// The wirelength of the final check over the usable routing capacity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wire_ratio: Option<f64>,
+    /// The demand of the global route over the usable routing capacity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    demand_ratio: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cts_skew_ps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -851,6 +857,8 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
             hpwl_dbu: r.hpwl_dbu.map(norm),
             hpwl_after_repair_dbu: r.hpwl_after_repair_dbu.map(norm),
             hpwl_after_cts_dbu: r.hpwl_after_cts_dbu.map(norm),
+            wire_ratio: r.wire_ratio().map(norm),
+            demand_ratio: r.demand_ratio().map(norm),
             cts_skew_ps: c.and_then(|c| c.skew_ps).map(norm),
             cts_latency_min_ps: c.and_then(|c| c.latency_min_ps).map(norm),
             cts_latency_max_ps: c.and_then(|c| c.latency_max_ps).map(norm),

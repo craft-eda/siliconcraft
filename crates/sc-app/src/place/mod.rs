@@ -14,6 +14,7 @@ mod rudy;
 mod split_ties;
 mod timing_weights;
 pub mod trial;
+pub(crate) mod wire_ratio;
 
 /// Adds the placement commands to `reg`. The knob `kernel.backend.place` is registered here,
 /// once for every placement command that selects a backend, so no command registers it twice.

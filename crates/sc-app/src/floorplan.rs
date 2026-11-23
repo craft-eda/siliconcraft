@@ -203,6 +203,12 @@ pub struct Floorplan {
     /// Cell and block area over core area as built. The core is rounded up to whole sites and
     /// rows, so this is at most the requested utilisation.
     pub utilisation: f64,
+    /// The standard cell area over the core area without the block area. Equal to
+    /// `utilisation` without blocks.
+    pub cell_utilisation: f64,
+    /// The raw capacity of the routing layers with tracks: the tracks inside the core times
+    /// the core length along them.
+    pub raw_capacity: Vec<tracks::RawCapacity>,
 }
 
 struct InitCmd;
@@ -222,7 +228,7 @@ impl Command<Ctx> for InitCmd {
         )
         .with_description(
             "Makes the die, the placement rows, the routing tracks and the I/O pins of a netlist.\n\n\
-            The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom.\n\n\
+            The core area is the sum of the cell instance areas over `utilisation`, cut to `aspect_ratio` (height over width) and rounded up to whole sites and whole rows. The die adds `core_margin_um` on each side, rounded up to whole sites in x and whole rows in y. Rows alternate `N` and `FS` from the bottom. The note `FLP0159` and the metrics `floorplan.utilisation` and `floorplan.cell_utilisation` give the utilisation as built next to the utilisation of the standard cells over the core without the block area, and `FLP0160` the raw routing capacity of each layer (see `floorplan.tracks`).\n\n\
             With `pins = \"even\"` (or without `pins`, note `PIN0036`) there is one I/O pin per top port, on the die edge (or the core edge with `io_edge = \"core\"`). The left and right edges take the layers of `io_layers_horizontal`, each with a horizontal preferred direction, the bottom and top edges those of `io_layers_vertical`, each vertical. A pin slot is a track of one layer of the edge, at least `io_min_spacing_tracks` tracks from the next slot of that layer and `io_corner_keepout_um` from each corner; two layers may have a slot at one position; the pins take the slots evenly in port ID order, counter-clockwise from the lower-left corner (a proposed spread). Fixed I/O pins (placed by `floorplan.place_pin` or read from a DEF) stay: their ports get no new pin, and the slots of their layer closer than the spacing are not used; nor are the excluded intervals of the stored pin rules. The even spread does not follow the rules of single ports (groups, edge intervals, mirrored pairs, layer rules): with such rules in the design `pins = \"even\"` is `PIN0017`. With `pins = \"none\"` no pin is placed. Either way the pin geometry (the layer lists, the boundary, the spacing and the keep-out) is stored in the design for the pin steps. The site is the only `CORE` site of the library set, or `site`.\n\n\
             The routing tracks follow the rules of `tracks` as `floorplan.tracks` makes them, or, without `tracks`, the LEF pitch and offset of every routing layer in both directions (note `FLP0045`); the pin slots are on these tracks.\n\n\
             Instead of the area values, `die_um = [width, height]` and `core_um = [x0, y0, x1, y1]` give the die (from the origin) and the core as they are: the core must lie inside the die and its corner and size must be whole sites in x and whole rows in y, nothing is rounded; the rows cover the core. Giving them together with `utilisation`, `aspect_ratio` or `core_margin_um`, one without the other, or neither way complete is an error; the core must hold the cell and block area. Instances of pad masters are accepted: they add nothing to the core area, stay outside the core (a pad that is placed and overlaps the core, or is not inside the die, is an error), and a placed pad is fixed where it is; the note `FLP0077` counts them. A pad must be placed before placement, which never moves it and refuses an unplaced one. `pins = \"none\"` places no pin, as for a chip whose I/O are pads.\n\n\
@@ -249,7 +255,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog", "floorplan.tracks", "floorplan.place_pin", "floorplan.pin_rules"])
-        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0069", "FLP0070", "FLP0071", "FLP0072", "FLP0073", "FLP0074", "FLP0075", "FLP0076", "FLP0077", "FLP0079", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PIN0009", "PIN0013", "PIN0017", "PIN0036"])
+        .with_diagnostics(&["FLP0001", "FLP0002", "FLP0004", "FLP0005", "FLP0006", "FLP0009", "FLP0010", "FLP0018", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0069", "FLP0070", "FLP0071", "FLP0072", "FLP0073", "FLP0074", "FLP0075", "FLP0076", "FLP0077", "FLP0079", "FLP0159", "FLP0160", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PIN0009", "PIN0013", "PIN0017", "PIN0036"])
         .with_undoable(true)
         .with_plain_strings(&["site", "io_layers_horizontal", "io_layers_vertical", "tracks[].layer"])
         .with_facts(
@@ -374,7 +380,28 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             reason = "an f64 keeps 53 bits: a relative error of 2^-53 in an area"
         )]
         let die_dbu2 = plan.die.area() as f64;
+        let cell_utilisation = if core_dbu2 > macro_dbu2 {
+            cell_dbu2 / (core_dbu2 - macro_dbu2)
+        } else {
+            0.0
+        };
+        let utilisation = (cell_dbu2 + macro_dbu2) / core_dbu2;
+        let ev = &mut ctx.env.events;
+        ev.metric(None, "floorplan.utilisation", utilisation);
+        ev.metric(None, "floorplan.cell_utilisation", cell_utilisation);
+        ctx.env.emit(Diagnostic::new(
+            sc_floorplan::codes::CELL_UTILISATION,
+            format!(
+                "utilisation {utilisation:.4} with {} blocks of {:.1} um2, standard cell utilisation {cell_utilisation:.4} of the core without them",
+                plan.macro_count,
+                macro_dbu2 / per_um2,
+            ),
+        ));
+        let after = ctx.db.snapshot();
+        let raw_capacity = tracks::emit_raw_capacity(ctx, &after.design);
         Ok(Floorplan {
+            cell_utilisation,
+            raw_capacity,
             die: plan.die.into(),
             core: plan.core.into(),
             site: plan
@@ -397,7 +424,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             macros: plan.macro_count,
             macro_area_um2: macro_dbu2 / per_um2,
             estimated_macros: plan.estimated_masters,
-            utilisation: (cell_dbu2 + macro_dbu2) / core_dbu2,
+            utilisation,
         })
     }
 }

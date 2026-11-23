@@ -201,6 +201,8 @@ fn verilog_constants_reach_def() {
             },
             "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
             "flop_area_share": 0.0,
+            "flop_array_cells": 0, "flop_array_area_share": 0.0,
+            "high_fanout_nets": 0, "high_fanout_net_share": 0.0,
             },
         })
     );
@@ -334,6 +336,8 @@ fn second_run_changes_nothing() {
             },
             "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
             "flop_area_share": 0.0,
+            "flop_array_cells": 0, "flop_array_area_share": 0.0,
+            "high_fanout_nets": 0, "high_fanout_net_share": 0.0,
             },
         })
     );

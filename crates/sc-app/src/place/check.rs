@@ -7,15 +7,17 @@ use sc_core::units::DbuPerMicron;
 use sc_kernel::Ctx;
 use sc_place::check::OVERLAP_PAIR_CAP;
 use sc_place::codes::{
-    BAD_DBU, KINDS, NO_TAP_DISTANCE, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED, ROW_DOUBLE,
-    ROW_GAP, TAP_DISTANCE, TAP_FAR,
+    BAD_DBU, KINDS, NO_TAP_DISTANCE, NO_WIRE_RATIO, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED,
+    ROW_DOUBLE, ROW_GAP, TAP_DISTANCE, TAP_FAR, WIRE_RATIO, WIRE_SUMMARY,
 };
-use sc_place::{PlaceModel, Violation, check, hpwl};
+use sc_place::{PlaceModel, Violation, check, hpwl_split};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::rowfill::{Layout, check_cover, check_taps, has_taps};
+use super::wire_ratio::{Capacities, ratio, show};
 use crate::registry::Registry;
+use crate::route::estimate::usable_capacity;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(PlaceCheckCmd));
@@ -51,6 +53,38 @@ pub struct PlaceCheckParams {
     /// no tap check, and the note `PLC0112` when the design has tap cells.
     #[serde(default)]
     pub tap_distance_um: Option<f64>,
+    /// The side of a square grid cell in microns, for the usable routing capacity of the wire
+    /// ratio. With `min_layer` and `max_layer`; without all three, `place.check` gives no wire
+    /// ratio and says so (`PLC0115`).
+    #[serde(default)]
+    pub tile_um: Option<f64>,
+    /// The lowest routing layer that carries wires, by its library name.
+    #[serde(default)]
+    pub min_layer: Option<String>,
+    /// The highest routing layer that carries wires, by its library name.
+    #[serde(default)]
+    pub max_layer: Option<String>,
+}
+
+/// The wire against the usable routing capacity.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WireRatioOut {
+    /// The usable capacity in um: the free track length of the global router's capacity model.
+    pub usable_um: f64,
+    /// The raw capacity in um: the track length inside the core before blockers and reserve.
+    pub raw_um: f64,
+    /// The HPWL over the usable capacity; `null` without capacity.
+    pub wire_ratio: Option<f64>,
+    /// The horizontal HPWL (widths of the net boxes) over the usable capacity of the
+    /// horizontal layers.
+    pub wire_ratio_h: Option<f64>,
+    /// The vertical HPWL (heights of the net boxes) over the usable capacity of the vertical
+    /// layers.
+    pub wire_ratio_v: Option<f64>,
+    /// The usable capacity of the horizontal layers in um.
+    pub usable_h_um: f64,
+    /// The usable capacity of the vertical layers in um.
+    pub usable_v_um: f64,
 }
 
 /// One kind of violation, folded.
@@ -73,6 +107,17 @@ pub struct PlaceChecked {
     pub hpwl_dbu: f64,
     /// The half-perimeter wirelength in microns.
     pub hpwl_um: f64,
+    /// The half-perimeter wirelength in metres.
+    pub hpwl_m: f64,
+    /// The half-perimeter wirelength per core area in metres per square millimetre.
+    pub hpwl_m_per_mm2: f64,
+    /// The mean half-perimeter wirelength of the nets with two pins or more, in microns; 0
+    /// without such a net.
+    pub hpwl_mean_net_um: f64,
+    /// The area of every instance, taps and macros included, over the core area.
+    pub utilisation_with_taps: f64,
+    /// The wire ratio; `null` unless the step gives `tile_um`, `min_layer` and `max_layer`.
+    pub wire: Option<WireRatioOut>,
     /// The number of objects checked: instances and ports with a placed I/O pin.
     pub objects: u64,
     /// The number of nets, dead rows included.
@@ -189,6 +234,118 @@ fn row_checks(
     Ok(out)
 }
 
+/// The size of the wire and the fill of the core.
+struct WireShape {
+    hpwl_m: f64,
+    m_per_mm2: f64,
+    mean_net_um: f64,
+    utilisation: f64,
+}
+
+/// The nets per task of the shape counts. A data partition, not derived from the thread count.
+const SHAPE_GRAIN: usize = 4096;
+
+/// The shape of the wire of `model` with the HPWL `hpwl_um`: per area and per net, and the
+/// utilisation of the core with every instance. The counts are integer sums per chunk.
+fn wire_shape(model: &PlaceModel, hpwl_um: f64) -> WireShape {
+    let per_um = f64::from(model.dbu_per_um);
+    let nets = model.net_count();
+    let mut counts = vec![0_u64; nets.div_ceil(SHAPE_GRAIN)];
+    sc_kernel::for_chunks_mut(&mut counts, 1, |c, out| {
+        let (lo, hi) = (c * SHAPE_GRAIN, ((c + 1) * SHAPE_GRAIN).min(nets));
+        out[0] = (lo..hi).filter(|&n| model.nets.row(n).len() >= 2).count() as u64;
+    });
+    let two_pin: u64 = counts.iter().sum();
+    let objs = model.objs.len();
+    let mut areas = vec![0_i128; objs.div_ceil(SHAPE_GRAIN)];
+    sc_kernel::for_chunks_mut(&mut areas, 1, |c, out| {
+        let (lo, hi) = (c * SHAPE_GRAIN, ((c + 1) * SHAPE_GRAIN).min(objs));
+        out[0] = (lo..hi)
+            .map(|i| i128::from(model.objs.w[i]) * i128::from(model.objs.h[i]))
+            .sum();
+    });
+    let area: i128 = areas.iter().sum();
+    #[allow(clippy::cast_precision_loss, reason = "a ratio for reporting")]
+    let (area, core) = (
+        area as f64 / (per_um * per_um),
+        model.region.area() as f64 / (per_um * per_um),
+    );
+    WireShape {
+        hpwl_m: hpwl_um * 1e-6,
+        m_per_mm2: if core > 0.0 { hpwl_um / core } else { 0.0 },
+        mean_net_um: if two_pin > 0 {
+            hpwl_um / as_f64(two_pin)
+        } else {
+            0.0
+        },
+        utilisation: if core > 0.0 { area / core } else { 0.0 },
+    }
+}
+
+/// The wire ratio of the placement, `None` (with the note `PLC0115`) without the layer range.
+fn wire_ratio(
+    ctx: &mut Ctx,
+    snap: &sc_db::Snapshot,
+    model: &PlaceModel,
+    p: &PlaceCheckParams,
+    (x_dbu, y_dbu): (f64, f64),
+) -> Result<Option<WireRatioOut>, Diagnostic> {
+    let (Some(tile), Some(lo), Some(hi)) =
+        (p.tile_um, p.min_layer.as_deref(), p.max_layer.as_deref())
+    else {
+        ctx.env.emit(Diagnostic::new(
+            NO_WIRE_RATIO,
+            "`tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio",
+        ));
+        return Ok(None);
+    };
+    let capacity = usable_capacity(ctx, snap, model, (tile, lo, hi), false)?;
+    let caps = Capacities::of(&capacity, model.region, model.dbu_per_um)?;
+    let per_um = f64::from(model.dbu_per_um);
+    let (x_um, y_um) = (x_dbu / per_um, y_dbu / per_um);
+    let (usable, usable_h, usable_v) = (
+        caps.usable_sum_um(None),
+        caps.usable_sum_um(Some(true)),
+        caps.usable_sum_um(Some(false)),
+    );
+    let out = WireRatioOut {
+        usable_um: usable,
+        raw_um: caps.raw_sum_um(None),
+        wire_ratio: ratio(x_um + y_um, usable),
+        wire_ratio_h: ratio(x_um, usable_h),
+        wire_ratio_v: ratio(y_um, usable_v),
+        usable_h_um: usable_h,
+        usable_v_um: usable_v,
+    };
+    for (name, v) in [
+        ("place.wire_ratio", out.wire_ratio),
+        ("place.wire_ratio.h", out.wire_ratio_h),
+        ("place.wire_ratio.v", out.wire_ratio_v),
+    ] {
+        if let Some(v) = v {
+            ctx.env.events.metric(None, name, v);
+        }
+    }
+    ctx.env
+        .events
+        .metric(None, "place.capacity.usable_um", usable);
+    ctx.env
+        .events
+        .metric(None, "place.capacity.raw_um", out.raw_um);
+    ctx.env.emit(Diagnostic::new(
+        WIRE_RATIO,
+        format!(
+            "wire ratio {} (horizontal {}, vertical {}): HPWL {:.0} um over usable capacity {usable:.0} um (horizontal {usable_h:.0}, vertical {usable_v:.0}), raw {:.0} um",
+            show(out.wire_ratio),
+            show(out.wire_ratio_h),
+            show(out.wire_ratio_v),
+            x_um + y_um,
+            out.raw_um,
+        ),
+    ));
+    Ok(Some(out))
+}
+
 fn metric_row(name: &str, n: u64, ctx: &mut Ctx) {
     ctx.env.events.metric(None, name, as_f64(n));
 }
@@ -205,14 +362,16 @@ impl Command<Ctx> for PlaceCheckCmd {
             "Measure the wirelength and check legality",
             CommandKind::Query,
             Stability::Experimental,
-            &[],
+            &["route.estimate"],
             &[],
         )
+        .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
             "Measures the half-perimeter wirelength of the committed placement and checks its legality.\n\n\
             `require` is `legal` or `report`. With `legal`, each kind of violation is one error with its count and the first names, so an illegal placement fails the step: a fixed object that moved (`PLC0101`), a movable object outside the rows (`PLC0102`), not on a row or a site (`PLC0103`), an overlap (`PLC0104`) and a wrong orientation (`PLC0105`). With `report`, an illegal placement raises one note `PLC0107` with the count of each kind, and the step succeeds.\n\n\
             An overlap count cut short at the pair cap is a note (`PLC0106`) in both modes. The metrics are `place.hpwl.dbu`, `place.hpwl.um`, `place.violations.<kind>` for `fixed_moved`, `outside_rows`, `off_grid`, `overlap` and `orientation`, and `place.violations.truncated`.\n\n\
             With `require_filled`, every row site must be covered by exactly one placed instance: an uncovered site is `PLC0108` and a site covered twice `PLC0109`, each with the count and the first locations. Every standard cell must have a well tap cell in its row or an adjacent row at most the tap distance away horizontally between the cell centres, else `PLC0110`. The distance is the one `floorplan.tapcells` recorded in the design; `tap_distance_um` replaces it (for taps that came from a read DEF), and a distance that is not positive is `PLC0111`. With neither, no tap check is made, and the note `PLC0112` says so when the design has tap cells. The row check is an error in both modes; the tap check follows `require`: with `report` its count joins the note `PLC0107` and the step succeeds. Both add the metrics `place.row_gaps` and `place.row_double` (with `require_filled`) and `place.tap_far` (with a tap distance).\n\n\
+            The wire of the placement is also summarised: the note `PLC0113` and the metrics `place.hpwl.m`, `place.hpwl.m_per_mm2` (metres of wire per square millimetre of core), `place.hpwl.mean_net_um` (the mean over the nets with two pins or more) and `place.utilisation_with_taps` (the area of every instance over the core area). With `tile_um`, `min_layer` and `max_layer`, the wire ratio is the HPWL over the usable routing capacity, the free track length of the capacity that `route.global` works on (blockers taken out, the knobs `route.estimate.coarsen` and `route.estimate.reserve_*` applied): `place.wire_ratio` for all wire, `place.wire_ratio.h` for the widths of the net boxes over the horizontal layers and `place.wire_ratio.v` for the heights over the vertical layers, with `place.capacity.usable_um` and `place.capacity.raw_um` (the track length inside the core before blockers and reserve), in the note `PLC0114`. Without the three params the note `PLC0115` says there is no wire ratio.\n\n\
             It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
         )
         .with_examples(const { &[
@@ -279,7 +438,7 @@ params = { require = "legal" }
             ),
         ]})
         .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])
-        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0016", "PLC0018", "PLC0001"])
+        .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0108", "PLC0109", "PLC0110", "PLC0111", "PLC0112", "PLC0113", "PLC0114", "PLC0115", "PLC0016", "PLC0018", "PLC0001"])
         .with_summary(&["place.hpwl.dbu", "place.violations.truncated"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -291,7 +450,8 @@ params = { require = "legal" }
             ctx.env.emit(n);
         }
         let (pos, orient) = (&model.objs.at, &model.objs.orient);
-        let wire = hpwl(&model, pos, orient);
+        let split = hpwl_split(&model, pos, orient);
+        let wire = split.total();
         ctx.env.job.charge(model.net_count() as u64)?;
         let report = check(&model, pos, orient);
         ctx.env.job.charge(model.objs.len() as u64)?;
@@ -306,6 +466,19 @@ params = { require = "legal" }
         }
         let truncated = report.get(&OVERLAP).is_some_and(|v| v.truncated);
         metric("place.violations.truncated", f64::from(u8::from(truncated)));
+        let shape = wire_shape(&model, um);
+        metric("place.hpwl.m", shape.hpwl_m);
+        metric("place.hpwl.m_per_mm2", shape.m_per_mm2);
+        metric("place.hpwl.mean_net_um", shape.mean_net_um);
+        metric("place.utilisation_with_taps", shape.utilisation);
+        ctx.env.emit(Diagnostic::new(
+            WIRE_SUMMARY,
+            format!(
+                "HPWL {:.6} m, {:.4} m/mm2 of core, mean net {:.2} um, utilisation with taps {:.4}",
+                shape.hpwl_m, shape.m_per_mm2, shape.mean_net_um, shape.utilisation
+            ),
+        ));
+        let wire_out = wire_ratio(ctx, &snap, &model, &p, (split.x_dbu(), split.y_dbu()))?;
         let rc = row_checks(ctx, &snap, &p)?;
         match p.require {
             Require::Legal => {
@@ -364,6 +537,11 @@ params = { require = "legal" }
             tap_far: rc.far,
             hpwl_dbu: wire.dbu(),
             hpwl_um: um,
+            hpwl_m: shape.hpwl_m,
+            hpwl_m_per_mm2: shape.m_per_mm2,
+            hpwl_mean_net_um: shape.mean_net_um,
+            utilisation_with_taps: shape.utilisation,
+            wire: wire_out,
             objects: model.objs.len() as u64,
             nets: model.net_count() as u64,
             violations: report.violations.iter().map(out).collect(),

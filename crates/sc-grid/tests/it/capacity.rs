@@ -17,7 +17,8 @@ use sc_core::id::LayerId;
 use sc_grid::TileGrid;
 use sc_grid::capacity::{
     CapacityMap, Demand, LayerInput, MAX_TRACKS, RATIO_ONE, TRACK_FRAC_BITS, TrackLayer,
-    TrackPattern, coarsen_sum, layer_free, overflow_map, overflow_stats, track_positions,
+    TrackPattern, coarsen_sum, layer_free, layer_use, overflow_map, overflow_stats,
+    track_positions,
 };
 use sc_kernel::determinism_check;
 
@@ -521,4 +522,45 @@ fn an_edge_holds_the_smaller_free_tracks_of_its_two_tiles() {
     assert_eq!(e.layers()[0].track_count, c.layers()[0].track_count);
     // Thread invariance.
     determinism_check(|| c.edges());
+}
+
+#[test]
+fn layer_use_is_the_percentile_and_the_peak_over_the_tiles_with_capacity() {
+    // 20 tiles of 10 DBU with one track each; the first is blocked by a shape.
+    let g = grid(200, 10, 10);
+    let c = CapacityMap::build(
+        &g,
+        &[LayerInput {
+            id: LayerId::new(0),
+            tracks: &horizontal(vec![pat(5, 1, 0)], 0),
+            shapes: &[rect(0, 0, 10, 10)],
+        }],
+    )
+    .unwrap();
+    // Tile k carries k + 1 DBU of wire over 10 DBU of track: 0.1 to 2.0; the blocked tile 0
+    // (0.1) has no capacity and is left out.
+    let demand: Vec<u32> = (1..=20).collect();
+    let u = layer_use(&c, 0, &demand);
+    assert_eq!(u.tiles, 19);
+    assert_eq!(u.peak, 2.0);
+    // 19 values 0.2 to 2.0: at least 95 percent (19 of 19) lie at or below the largest.
+    assert_eq!(u.p95, 2.0);
+    // 100 tiles: the 95th percentile is the 95th smallest value.
+    let g = grid(1000, 10, 10);
+    let c = CapacityMap::build(
+        &g,
+        &[LayerInput {
+            id: LayerId::new(0),
+            tracks: &horizontal(vec![pat(5, 1, 0)], 0),
+            shapes: &[],
+        }],
+    )
+    .unwrap();
+    let demand: Vec<u32> = (1..=100).collect();
+    let u = layer_use(&c, 0, &demand);
+    assert_eq!((u.tiles, u.p95, u.peak), (100, 9.5, 10.0));
+    for threads in [1, 8] {
+        let t = sc_kernel::run_at(threads, || layer_use(&c, 0, &demand)).unwrap();
+        assert_eq!(t, u);
+    }
 }

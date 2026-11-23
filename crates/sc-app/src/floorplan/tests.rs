@@ -278,6 +278,113 @@ fn sky130_flat_netlist_gets_a_floorplan() {
 }
 
 #[test]
+#[allow(clippy::cast_precision_loss, reason = "lengths of a small test design")]
+fn init_reports_the_cell_utilisation_and_the_raw_capacity() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let out = run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
+    // No blocks: the two utilisations are one number.
+    let util = out["utilisation"].as_f64().unwrap();
+    assert_eq!(out["cell_utilisation"].as_f64().unwrap(), util);
+    // The core starts at (2300, 2720) with `sites_per_row` sites of 460 and `rows` rows of 2720.
+    // Met2 has vertical tracks every 460 from 230, one per site column; met3 horizontal tracks
+    // every 680 from 340, four per row. Raw capacity is tracks times the core length along them.
+    let (n, rows) = (
+        out["sites_per_row"].as_u64().unwrap() as f64,
+        out["rows"].as_u64().unwrap() as f64,
+    );
+    let (w, h) = (n * 0.46, rows * 2.72);
+    let raw = |name: &str| {
+        let l = out["raw_capacity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["layer"] == name)
+            .unwrap();
+        (
+            l["direction"].as_str().unwrap().to_owned(),
+            l["um"].as_f64().unwrap(),
+        )
+    };
+    let (d2, met2) = raw("met2");
+    let (d3, met3) = raw("met3");
+    assert_eq!((d2.as_str(), d3.as_str()), ("vertical", "horizontal"));
+    assert!((met2 - n * h).abs() < 1e-6, "{met2} {}", n * h);
+    assert!(
+        (met3 - rows * 4.0 * w).abs() < 1e-6,
+        "{met3} {}",
+        rows * 4.0 * w
+    );
+    let (diags, metrics) = ctx.env.events.take_sorted();
+    let note = |code: &str| {
+        diags
+            .iter()
+            .find(|d| d.2.code().as_str() == code)
+            .unwrap_or_else(|| panic!("no {code}"))
+            .2
+            .clone()
+    };
+    let u = note("FLP0159");
+    assert_eq!(u.severity(), sc_api::diag::Severity::Note);
+    assert!(
+        u.message.starts_with(&format!(
+            "utilisation {util:.4} with 0 blocks of 0.0 um2, standard cell utilisation {util:.4}"
+        )),
+        "{}",
+        u.message
+    );
+    let r = note("FLP0160");
+    assert!(
+        r.message.contains(&format!("met2 (v) {met2:.1} um")),
+        "{}",
+        r.message
+    );
+    assert!(
+        r.message.contains(&format!("met3 (h) {met3:.1} um")),
+        "{}",
+        r.message
+    );
+    let get = |name: &str| metrics.iter().find(|m| m.name == name).unwrap().value;
+    assert_eq!(get("floorplan.cell_utilisation"), util);
+    assert_eq!(get("floorplan.raw_capacity.met3_um"), met3);
+}
+
+#[test]
+fn tracks_report_the_raw_capacity_after_the_change() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = netlist(&reg, dir.path());
+    let before = run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
+    let _ = diags(&mut ctx);
+    // Twice the LEF pitch on met2: half the tracks, half the capacity.
+    let out = run(
+        &reg,
+        "floorplan.tracks",
+        &mut ctx,
+        json!({"tracks": [{"layer": "met2", "x_offset_um": 0.23, "x_pitch_um": 0.92, "y_offset_um": 0.23, "y_pitch_um": 0.92}]}),
+    )
+    .unwrap();
+    let um = |v: &serde_json::Value| {
+        v["raw_capacity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["layer"] == "met2")
+            .unwrap()["um"]
+            .as_f64()
+            .unwrap()
+    };
+    let (a, b) = (um(&before), um(&out));
+    assert!((b - a / 2.0).abs() <= a / 20.0, "{a} {b}");
+    assert!(
+        diags(&mut ctx)
+            .iter()
+            .any(|d| d.code().as_str() == "FLP0160")
+    );
+}
+
+#[test]
 fn two_core_sites_need_a_named_site() {
     // sky130 has the sites `unithd` and `unithddbl`, both CORE.
     let reg = standard();

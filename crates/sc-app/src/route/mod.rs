@@ -6,7 +6,7 @@ use crate::registry::Registry;
 mod antenna;
 mod check;
 mod detailed;
-mod estimate;
+pub(crate) mod estimate;
 mod extract;
 mod global;
 pub(crate) mod groute;

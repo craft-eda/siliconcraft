@@ -66,6 +66,12 @@ pub const TAP_FAR: Code = Code::error("PLC0110");
 pub const TAP_DISTANCE: Code = Code::error("PLC0111");
 /// `place.check` has no tap distance, so it makes no tap check.
 pub const NO_TAP_DISTANCE: Code = Code::note("PLC0112");
+/// The wirelength of the placement: length, length per area and per net, utilisation with taps.
+pub const WIRE_SUMMARY: Code = Code::note("PLC0113");
+/// The wire ratio of the placement: its wirelength over the usable routing capacity.
+pub const WIRE_RATIO: Code = Code::note("PLC0114");
+/// `place.check` has no routing layer range, so it gives no wire ratio.
+pub const NO_WIRE_RATIO: Code = Code::note("PLC0115");
 
 /// A filler or decap master cannot fill the rows.
 pub const FILL_MASTER: Code = Code::error("PLC1001");
@@ -142,6 +148,8 @@ pub const ROUTABILITY_NO_LIBRARY: Code = Code::error("PLC0413");
 pub const PIN_DENSITY_ADJUST: Code = Code::note("PLC0414");
 /// The pin density area adjustment was asked for and left out: the grown area is over capacity.
 pub const PIN_DENSITY_SKIPPED: Code = Code::note("PLC0415");
+/// The wire ratio of each routability pass.
+pub const ROUTABILITY_WIRE_RATIO: Code = Code::note("PLC0416");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -364,6 +372,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`place.check` has no tap distance for a design that has tap cells: `floorplan.tapcells` recorded none in the design (the taps were read from a DEF) and `tap_distance_um` is not given. The step makes no tap check. Give `tap_distance_um` to check taps that came from elsewhere. Severity: note.",
     },
     CodeInfo {
+        code: WIRE_SUMMARY,
+        summary: "wirelength of the placement",
+        explanation: "`place.check` measured the half-perimeter wirelength of the committed placement (the one HPWL that the step reports). The message gives it in metres and in metres per square millimetre of core, the mean length of the nets with two pins or more in microns, and the utilisation of the core with every instance counted, taps included. Severity: note.",
+    },
+    CodeInfo {
+        code: WIRE_RATIO,
+        summary: "wire ratio of the placement",
+        explanation: "`place.check` divided its half-perimeter wirelength by the usable routing capacity: the free track length of the routing layers of `min_layer` to `max_layer` on the grid of `tile_um` GCells, as the global router counts it (blockers taken out, `route.estimate.coarsen` and the reserve of `route.estimate.reserve_*` applied). The message gives the ratio for all wire, for the horizontal wire against the horizontal layers and for the vertical wire against the vertical layers, with the usable and the raw capacity (the track length of the core, before blockers and reserve). Severity: note.",
+    },
+    CodeInfo {
+        code: NO_WIRE_RATIO,
+        summary: "no routing layers for the wire ratio",
+        explanation: "`place.check` has no wire ratio because the step does not give all of `tile_um`, `min_layer` and `max_layer`. Give them to count the usable routing capacity. Severity: note.",
+    },
+    CodeInfo {
         code: FILL_MASTER,
         summary: "filler or decap master cannot fill the rows",
         explanation: "A master named in `finish.fillers` is not a cell of the library set, is not of class CORE SPACER, has no width that is a whole number of sites, is not a cell of the site of every row, or does not allow the orientation of a row. The message names the master and the reason. Severity: error.",
@@ -532,6 +555,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PIN_DENSITY_SKIPPED,
         summary: "pin density area adjustment left out",
         explanation: "`place.global.pin_density` is on and the movable area with the adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Lower the target density to fit it or turn the knob off. Severity: note.",
+    },
+    CodeInfo {
+        code: ROUTABILITY_WIRE_RATIO,
+        summary: "wire ratio of each routability pass",
+        explanation: "The wirelength of each inflation pass of routability-driven placement over the usable routing capacity of the map that the pass measured (the sum of the free track length of its tiles), one value per pass in pass order, and the one of the final placement. The wirelength is the exact HPWL of the positions of the pass. Severity: note.",
     },
     CodeInfo {
         code: NO_DBU_PER_UM,

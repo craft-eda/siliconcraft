@@ -17,7 +17,7 @@ use common::{Parts, design, inst, load_db, model, nets as nets_text, nodes, obj,
 use sc_core::geom::{Orient, Point, Rect};
 use sc_db::PlaceStatus;
 use sc_kernel::run_at;
-use sc_place::{hpwl, hpwl_f64, hpwl_per_net};
+use sc_place::{hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
 
 fn four_cells() -> Parts {
     Parts {
@@ -338,4 +338,19 @@ fn hpwl_bits_1_8_16() {
         assert_eq!(again, one, "{threads} threads");
     }
     assert_eq!(hpwl(&m, &pos, &orient).twice_dbu, one.0.iter().sum::<i64>());
+}
+
+#[test]
+fn hpwl_split_is_widths_and_heights() {
+    let db = design(&four_cells());
+    let (m, _) = model(&db);
+    let (pos, orient) = (m.objs.at.clone(), m.objs.orient.clone());
+    // Widths 10, 5, 4 and heights 8, 1, 6, as in `hpwl_hand_value`, doubled.
+    let s = hpwl_split(&m, &pos, &orient);
+    assert_eq!((s.x_twice_dbu, s.y_twice_dbu), (38, 30));
+    assert_eq!((s.x_dbu(), s.y_dbu()), (19.0, 15.0));
+    assert_eq!(s.total(), hpwl(&m, &pos, &orient));
+    for t in [1, 2, 8] {
+        run_at(t, || assert_eq!(hpwl_split(&m, &pos, &orient), s)).unwrap();
+    }
 }

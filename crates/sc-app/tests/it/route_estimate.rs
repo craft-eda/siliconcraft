@@ -385,3 +385,114 @@ fn a_reserve_minimum_above_the_maximum_is_an_error() {
         e.message
     );
 }
+
+#[test]
+fn the_estimate_reports_the_ratios_and_the_use_of_each_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let hp = run(
+        &standard(),
+        "place.check",
+        &mut ctx,
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    let map = dir.path().join("map.tsv");
+    let _ = ctx.env.events.take_sorted();
+    let out = estimate(
+        &mut ctx,
+        json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met2",
+               "map_out": map.display().to_string()}),
+    )
+    .unwrap();
+    let (diags, metrics) = ctx.env.events.take_sorted();
+    // The wire is the HPWL of `place.check`; the ratios are lengths over the usable capacity.
+    let hpwl = out["hpwl_um"].as_f64().unwrap();
+    assert_eq!(hpwl, hp["hpwl_um"].as_f64().unwrap());
+    let (cap, demand) = (
+        out["capacity_um"].as_f64().unwrap(),
+        out["demand_um"].as_f64().unwrap(),
+    );
+    assert_eq!(out["wire_ratio"].as_f64().unwrap(), hpwl / cap);
+    assert_eq!(out["demand_ratio"].as_f64().unwrap(), demand / cap);
+    assert_eq!(out["detour_factor"].as_f64().unwrap(), demand / hpwl);
+    // 32 met1 tracks over 29.9 um and 65 met2 tracks over 10.88 um (the TRACKS lines).
+    let raw = out["raw_capacity_um"].as_f64().unwrap();
+    assert!((raw - (32.0 * 29.9 + 65.0 * 10.88)).abs() < 1e-9, "{raw}");
+    // The per-layer use from the map file: demand over the free track length of each edge.
+    let text = std::fs::read_to_string(&map).unwrap();
+    let extent: Vec<i64> = text
+        .lines()
+        .find(|l| l.starts_with("# extent"))
+        .unwrap()
+        .split('\t')
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let side = out["gcell_dbu"].as_i64().unwrap();
+    let frac = f64::from(1_u32 << sc_grid::capacity::TRACK_FRAC_BITS);
+    let rows: Vec<Vec<i64>> = text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .skip(1)
+        .map(|l| l.split('\t').map(|v| v.parse().unwrap()).collect())
+        .collect();
+    for (l, horizontal) in [(0_usize, true), (1, false)] {
+        let mut uses: Vec<f64> = Vec::new();
+        for r in &rows {
+            let (x, y) = (r[2], r[3]);
+            let along = if horizontal {
+                side.min(extent[0] - x)
+            } else {
+                side.min(extent[1] - y)
+            };
+            let free = r[6 + l] as f64 / frac * along as f64;
+            if free > 0.0 {
+                uses.push(r[8 + l] as f64 / free);
+            }
+        }
+        uses.sort_by(f64::total_cmp);
+        let n = uses.len();
+        let layer = &out["layers"][l];
+        assert_eq!(layer["peak_use"].as_f64().unwrap(), uses[n - 1]);
+        // The smallest value that at least 95 percent of the GCells do not exceed.
+        let p95 = uses[(n * 95).div_ceil(100) - 1];
+        assert!(
+            (layer["p95_use"].as_f64().unwrap() - p95).abs() < 1e-12,
+            "layer {l}"
+        );
+        let (d, c) = (
+            layer["demand_um"].as_f64().unwrap(),
+            layer["capacity_um"].as_f64().unwrap(),
+        );
+        assert_eq!(layer["demand_ratio"].as_f64().unwrap(), d / c);
+    }
+    // One summary note and one note per layer, with the metric of each ratio.
+    let n: Vec<_> = diags
+        .iter()
+        .filter(|d| d.2.code().as_str() == "RTE0045")
+        .collect();
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].2.message.starts_with(&format!(
+            "wire ratio {:.4} (HPWL {hpwl:.0} um), demand ratio {:.4}",
+            hpwl / cap,
+            demand / cap
+        )),
+        "{}",
+        n[0].2.message
+    );
+    let layers: Vec<_> = diags
+        .iter()
+        .filter(|d| d.2.code().as_str() == "RTE0046")
+        .map(|d| d.2.message.clone())
+        .collect();
+    assert_eq!(layers.len(), 2);
+    assert!(layers[0].starts_with("met1 (h): demand "), "{}", layers[0]);
+    assert!(layers[1].starts_with("met2 (v): demand "), "{}", layers[1]);
+    let get = |name: &str| metrics.iter().find(|m| m.name == name).unwrap().value;
+    assert_eq!(get("route.estimate.wire_ratio"), hpwl / cap);
+    assert_eq!(get("route.estimate.demand_ratio"), demand / cap);
+}

@@ -125,6 +125,59 @@ pub struct NetlistShape {
     pub dead_area_um2: f64,
     /// The area of the flops divided by the area of all cells, 0 for a design without area.
     pub flop_area_share: f64,
+    /// The flops in arrays: flops of one module whose names are the same once the indices
+    /// (`[3]`, `_3_`) and the `_reg` suffix are taken off, in groups of [`FLOP_ARRAY_MIN`] or
+    /// more. A module that is instantiated `n` times counts `n` times.
+    pub flop_array_cells: u64,
+    /// The area of the flops of `flop_array_cells` divided by the area of all cells, 0 for a
+    /// design without area.
+    pub flop_array_area_share: f64,
+    /// The nets with more than [`HIGH_FANOUT`] loads, counted as `largest_fanout` counts loads.
+    pub high_fanout_nets: u64,
+    /// `high_fanout_nets` over `nets`, 0 for a design without nets.
+    pub high_fanout_net_share: f64,
+}
+
+/// The least number of flops with one name once the indices are taken off for them to be an
+/// array (a memory, a register file, a cache line store).
+pub const FLOP_ARRAY_MIN: u64 = 64;
+
+/// A net with more loads than this is a high-fanout net.
+pub const HIGH_FANOUT: u32 = 32;
+
+/// The name of a flop without its indices and its `_reg` suffix: the group an array of flops
+/// shares. The bracketed indices (`a[3][4]`), the trailing indices of a flattened name (`a_3_`,
+/// `a_3__4_`) and the suffix `_reg` are taken off.
+#[must_use]
+pub fn array_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut depth = 0_u32;
+    for c in name.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    // Trailing `_<digits>_` and `_<digits>` groups, then the suffix, then groups again.
+    loop {
+        let t = out.trim_end_matches('_');
+        let digits = t.trim_end_matches(|c: char| c.is_ascii_digit());
+        let before = out.len();
+        if digits.len() < t.len() && digits.ends_with('_') {
+            out.truncate(digits.len() - 1);
+        } else if t.len() < out.len() {
+            out.truncate(t.len());
+        }
+        if let Some(stem) = out.strip_suffix("_reg") {
+            out.truncate(stem.len());
+        }
+        if out.len() == before {
+            break;
+        }
+    }
+    out
 }
 
 /// The statistics of a netlist, with every module instance counted.
@@ -235,6 +288,11 @@ struct ModuleStats {
     buffers: u64,
     area: f64,
     flop_area: f64,
+    /// The flops of arrays and their area.
+    array_cells: u64,
+    array_area: f64,
+    /// The nets with more than [`HIGH_FANOUT`] loads.
+    high_nets: u64,
     pins: u64,
     nets: u64,
     depth: u32,
@@ -268,6 +326,7 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
     walk_dead(d, &mult, &mut per);
     let mut out = NetlistStats::default();
     let mut flop_area = 0.0_f64;
+    let mut array_area = 0.0_f64;
     let mut mix = CellMix::default();
     for (m, s) in per.iter().enumerate() {
         let n = mult[m];
@@ -313,6 +372,15 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
         let times = n as f64;
         out.area_um2 += s.area * times;
         flop_area += s.flop_area * times;
+        array_area += s.array_area * times;
+        out.shape.flop_array_cells = out
+            .shape
+            .flop_array_cells
+            .saturating_add(s.array_cells.saturating_mul(n));
+        out.shape.high_fanout_nets = out
+            .shape
+            .high_fanout_nets
+            .saturating_add(s.high_nets.saturating_mul(n));
     }
     mix.flops = out.flops;
     mix.other = out
@@ -326,6 +394,19 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
     } else {
         0.0
     };
+    out.shape.flop_array_area_share = if out.area_um2 > 0.0 {
+        array_area / out.area_um2
+    } else {
+        0.0
+    };
+    #[allow(clippy::cast_precision_loss, reason = "counts for a share")]
+    {
+        out.shape.high_fanout_net_share = if out.shape.nets > 0 {
+            out.shape.high_fanout_nets as f64 / out.shape.nets as f64
+        } else {
+            0.0
+        };
+    }
     out.shape.ports = d.top.map_or(0, |t| by.ports.row(t.index()).len() as u64);
     Some(out)
 }
@@ -469,6 +550,8 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
     }
     // The pins of instances that drive a net: `(callee, name, bit, local net)`.
     let mut driven: Vec<(u32, u32, i32, usize)> = Vec::new();
+    // The group key and the area of each flop, for the arrays.
+    let mut flop_names: Vec<(String, f64)> = Vec::new();
     for &i in by.insts.row(module) {
         let pins = d.pins_of(sc_core::id::InstId::new(i));
         match *d.insts.master.get(i) {
@@ -533,6 +616,7 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                     Kind::Flop => {
                         st.flops += 1;
                         st.flop_area += cell.area;
+                        flop_names.push((array_key(d.name(*d.insts.name.get(i))), cell.area));
                     }
                     Kind::Latch => st.latches += 1,
                     Kind::ClockGate => st.clock_gates += 1,
@@ -583,6 +667,16 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
         }
     }
     st.fanout = loads.iter().copied().max().unwrap_or(0);
+    st.high_nets = loads.iter().filter(|&&l| l > HIGH_FANOUT).count() as u64;
+    // The groups in key order, so the sum of the areas does not depend on the order of the
+    // instances.
+    flop_names.sort_by(|a, b| a.0.cmp(&b.0));
+    for group in flop_names.chunk_by(|a, b| a.0 == b.0) {
+        if group.len() as u64 >= FLOP_ARRAY_MIN {
+            st.array_cells += group.len() as u64;
+            st.array_area += group.iter().map(|g| g.1).sum::<f64>();
+        }
+    }
     let weight: Vec<u32> = comb_kinds
         .iter()
         .map(|k| u32::from(*k == Kind::Logic))
@@ -1073,6 +1167,62 @@ endmodule
         near(sh.flop_area_share, 2.0 * 20.0192 / s.area_um2);
     }
 
+    #[test]
+    fn array_keys_take_off_the_indices_and_the_suffix() {
+        for (name, want) in [
+            ("mem_reg[3]", "mem"),
+            ("ic.data_q_reg[3][17]", "ic.data_q"),
+            ("data_q_reg_3_", "data_q"),
+            ("data_q_reg_3__17_", "data_q"),
+            ("count_q[5]", "count_q"),
+            ("plain", "plain"),
+            ("a_1", "a"),
+            ("bus_reg", "bus"),
+        ] {
+            assert_eq!(array_key(name), want, "{name}");
+        }
+    }
+
+    /// 70 flops of one array, 5 of another, and two nets with more than 32 loads.
+    #[test]
+    fn flop_arrays_and_high_fanout_nets_are_counted() {
+        let mut v =
+            String::from("module top (clk, d, y);\n  input clk;\n  input d;\n  output y;\n");
+        for i in 0..74 {
+            v.push_str(&format!("  wire q{i};\n"));
+        }
+        for i in 0..70 {
+            v.push_str(&format!(
+                "  sky130_fd_sc_hd__dfxtp_1 \\mem_reg[{i}]  (.CLK(clk), .D(d), .Q(q{i}));\n"
+            ));
+        }
+        for i in 0..4 {
+            v.push_str(&format!(
+                "  sky130_fd_sc_hd__dfxtp_1 \\small_reg[{i}]  (.CLK(clk), .D(d), .Q(q{}));\n",
+                70 + i
+            ));
+        }
+        v.push_str(
+            "  sky130_fd_sc_hd__dfxtp_1 \\small_reg[4]  (.CLK(clk), .D(d), .Q(y));\nendmodule\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), &v);
+        let s = netlist_stats(&ctx.db).unwrap();
+        let sh = &s.shape;
+        assert_eq!(s.flops, 75);
+        // Only the group of 70 reaches 64.
+        assert_eq!(sh.flop_array_cells, 70);
+        near(sh.flop_array_area_share, 70.0 / 75.0);
+        // `clk` and `d` have 75 loads; every other net has at most one.
+        assert_eq!(sh.high_fanout_nets, 2);
+        assert_eq!(sh.nets, 3 + 74);
+        near(sh.high_fanout_net_share, 2.0 / 77.0);
+        // The same at one and eight threads.
+        let one = sc_kernel::run_at(1, || netlist_stats(&ctx.db)).unwrap();
+        let eight = sc_kernel::run_at(8, || netlist_stats(&ctx.db)).unwrap();
+        assert_eq!(one, eight);
+    }
+
     /// Two instances of a module.
     const HIER: &str = "module stage (a, y);
   input a;
@@ -1172,6 +1322,10 @@ endmodule
                     dead_cells: 0,
                     dead_area_um2: 0.0,
                     flop_area_share: 0.0,
+                    flop_array_cells: 0,
+                    flop_array_area_share: 0.0,
+                    high_fanout_nets: 0,
+                    high_fanout_net_share: 0.0,
                 },
             }
         );

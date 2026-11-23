@@ -45,7 +45,7 @@ pub use gp::{
     AfterMacros, Density, FillerPlan, GpResult, GpState, Init, RouteMap, global, global_routable,
     global_with, wa,
 };
-pub use hpwl::{HpwlSum, hpwl, hpwl_f64, hpwl_per_net};
+pub use hpwl::{HpwlSplit, HpwlSum, hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
 pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, Window, legalize};
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, RowModel, Segment};

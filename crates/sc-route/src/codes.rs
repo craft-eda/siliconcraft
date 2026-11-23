@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -91,6 +91,11 @@ pub const SAVED_ROWS: Code = Code::error("RTE0043");
 /// A wire of the guides has no track in its `GCell`.
 pub const NO_TRACK_IN_GCELL: Code = Code::warning("RTE0044");
 
+/// The wire and the demand of a routing run against its usable capacity.
+pub const DEMAND_SUMMARY: Code = Code::note("RTE0045");
+/// The demand and the use of one routing layer.
+pub const DEMAND_LAYER: Code = Code::note("RTE0046");
+
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -162,6 +167,16 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_TRACK_IN_GCELL,
         summary: "a wire of the guides has no track in its GCell",
         explanation: "Track assignment puts each wire of the guides on a track inside the GCell of its first cell, and on a one-direction layer inside the part of it where a via to a neighbouring layer stays in the die. The wire has no such track, so it stays unplaced; the reference stops here. The message gives the count and the first net, layer and GCell. Give the layer tracks (`floorplan.init` or `TRACKS` in the DEF) with a pitch below the GCell side. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEMAND_SUMMARY,
+        summary: "wire and demand against usable capacity",
+        explanation: "The wire of the placement and the demand of the routes over the usable capacity of the grid, which is the free track length of the layers as the router counts it (edges between GCells, blockers taken out, `route.estimate.coarsen` and the reserve applied). The message gives the wire ratio (the half-perimeter wirelength over the capacity), the demand ratio (the demand over the capacity), the detour factor (the demand over the half-perimeter wirelength) and the raw capacity, the track length inside the core before blockers and reserve. A ratio over no capacity or no wire is `n/a`. Severity: note.",
+    },
+    CodeInfo {
+        code: DEMAND_LAYER,
+        summary: "demand and use of a routing layer",
+        explanation: "One line for each routing layer of the run: its direction, the demand over the usable capacity, the raw capacity, the 95th percentile and the peak of the use of the GCells that have capacity on the layer (demand over free track length of the GCell edge), and the overflow in um and in GCells. Severity: note.",
     },
     CodeInfo {
         code: LAYER_NO_R,

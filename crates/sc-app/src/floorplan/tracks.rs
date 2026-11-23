@@ -52,6 +52,101 @@ pub(crate) fn to_rules(p: Option<&[TrackRuleParam]>) -> Option<Vec<TrackRuleUm>>
     })
 }
 
+/// The raw routing capacity of one layer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RawCapacity {
+    /// The layer name.
+    pub layer: String,
+    /// `horizontal` or `vertical`: the direction of its tracks.
+    pub direction: String,
+    /// The tracks inside the core times the core length along them, in um: the core area over
+    /// the track pitch.
+    pub um: f64,
+}
+
+/// The raw capacity of every routing layer of the design that has tracks, lowest first, and the
+/// note `FLP0160` with them and the metrics `floorplan.raw_capacity.<layer>_um` and
+/// `floorplan.raw_capacity_um`. A design without rows, library or routing layer gives none; a
+/// layer set that cannot be made (no tracks, no pitch) gives the note with the reason.
+pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &sc_db::Design) -> Vec<RawCapacity> {
+    let (Some(libs), Some(die)) = (d.libs.as_deref(), d.die) else {
+        return Vec::new();
+    };
+    let Some(core) = sc_floorplan::pdn::build::core(d, libs) else {
+        return Vec::new();
+    };
+    let names: Vec<&str> = libs
+        .layers()
+        .iter()
+        .filter(|l| l.kind == sc_db::library::LayerKind::Routing)
+        .map(|l| l.name.as_str())
+        .collect();
+    let (Some(first), Some(last)) = (names.first(), names.last()) else {
+        return Vec::new();
+    };
+    let layers = match sc_grid::layers::routing_layers(d, libs, die, first, last) {
+        Ok((layers, _)) => layers,
+        Err(e) => {
+            ctx.env.emit(Diagnostic::new(
+                sc_floorplan::codes::RAW_CAPACITY,
+                format!("raw routing capacity not counted: {}", e.message),
+            ));
+            return Vec::new();
+        }
+    };
+    let per_um = f64::from(libs.dbu_per_micron());
+    let mut out = Vec::with_capacity(layers.len());
+    for l in &layers {
+        let raw = match crate::place::wire_ratio::raw_dbu(core, &l.tracks) {
+            Ok(v) => v,
+            Err(e) => {
+                ctx.env.emit(Diagnostic::new(
+                    sc_floorplan::codes::RAW_CAPACITY,
+                    format!(
+                        "raw routing capacity of `{}` not counted: {}",
+                        l.name, e.message
+                    ),
+                ));
+                return Vec::new();
+            }
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+        out.push(RawCapacity {
+            layer: l.name.clone(),
+            direction: if l.tracks.horizontal {
+                "horizontal"
+            } else {
+                "vertical"
+            }
+            .to_owned(),
+            um: raw as f64 / per_um,
+        });
+    }
+    let total: f64 = out.iter().map(|c| c.um).sum();
+    for c in &out {
+        ctx.env.events.metric(
+            None,
+            &format!("floorplan.raw_capacity.{}_um", c.layer),
+            c.um,
+        );
+    }
+    ctx.env
+        .events
+        .metric(None, "floorplan.raw_capacity_um", total);
+    let list: Vec<String> = out
+        .iter()
+        .map(|c| format!("{} ({}) {:.1} um", c.layer, &c.direction[..1], c.um))
+        .collect();
+    ctx.env.emit(Diagnostic::new(
+        sc_floorplan::codes::RAW_CAPACITY,
+        format!(
+            "raw routing capacity {total:.1} um (tracks in the core times the core length): {}",
+            list.join(", ")
+        ),
+    ));
+    out
+}
+
 /// Adds the planned patterns to a transaction.
 pub(crate) fn add_tracks(
     t: &mut sc_db::Txn<'_>,
@@ -101,6 +196,8 @@ pub struct TracksOut {
     pub removed: u32,
     /// The patterns added, in table order.
     pub patterns: Vec<PatternOut>,
+    /// The raw capacity of the routing layers with tracks after the change.
+    pub raw_capacity: Vec<RawCapacity>,
 }
 
 /// The patterns of a plan for the output.
@@ -144,7 +241,7 @@ impl Command<Ctx> for TracksCmd {
         .with_description(
             "Makes the routing tracks of the layers that `tracks` names over the die, and removes the tracks those layers had. A rule gives a routing layer an offset and a pitch per axis in microns; several rules may name one layer and each adds its tracks. Without `tracks`, every routing layer takes its pitch and offset of the technology LEF (note `FLP0045`) and all tracks are replaced.\n\n\
             Per axis an offset of 0 is one pitch. The first track is the die's lower edge plus the offset, and there are (die side - offset) / pitch + 1 tracks; the first moves one pitch in when half the layer width reaches below the die, and the last is dropped when half the width reaches past it. An offset past the die side gives the layer no tracks (`FLP0048`). This is the rule of the reference floorplanner. A pattern equal to one already made for the layer and direction is made once.\n\n\
-            A name that is not a routing layer is `FLP0046`; an empty list, a negative offset, a pitch of 0 or less or a value that is not a whole number of DBU is `FLP0047`; a design without a die is `FLP0049`. A failed check changes nothing.",
+            A name that is not a routing layer is `FLP0046`; an empty list, a negative offset, a pitch of 0 or less or a value that is not a whole number of DBU is `FLP0047`; a design without a die is `FLP0049`. The note `FLP0160` and the metrics `floorplan.raw_capacity_um` and `floorplan.raw_capacity.<layer>_um` give the raw routing capacity of each routing layer with tracks: the tracks inside the core times the core length along them, the core area over the track pitch. It is the capacity before blockers and the reserve of the global router. A failed check changes nothing.",
         )
         .with_examples(const { &[Example::flow(
             "Replace the met2 tracks with a pitch of two LEF pitches",
@@ -170,7 +267,7 @@ params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_
 "#,
         )]})
         .with_see_also(&["floorplan.init", "place.congestion"])
-        .with_diagnostics(&["FLP0009", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0049"])
+        .with_diagnostics(&["FLP0009", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0049", "FLP0160"])
         .with_undoable(true)
         .with_plain_strings(&["tracks[].layer"])
         .with_facts(&[Fact::Library, Fact::Floorplan], &[], &[Fact::GlobalRouted])
@@ -196,7 +293,10 @@ params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_
             ctx.env.emit(n);
         }
         let libs = snap.design.libs.as_deref();
+        let after = ctx.db.snapshot();
+        let raw_capacity = emit_raw_capacity(ctx, &after.design);
         Ok(TracksOut {
+            raw_capacity,
             removed: u32::try_from(change.delete.len()).unwrap_or(u32::MAX),
             patterns: libs.map_or_else(Vec::new, |l| patterns_out(l, &change.add)),
         })

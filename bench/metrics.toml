@@ -2063,6 +2063,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "map.netlist.flop_array_cells"
+stage = "synth"
+label = "map netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.flop_array_area_share"
+stage = "synth"
+label = "map netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "map.netlist.high_fanout_nets"
+stage = "synth"
+label = "map netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.high_fanout_net_share"
+stage = "synth"
+label = "map netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "map.relaxed"
 stage = "synth"
 label = "map: relaxed"
@@ -2304,6 +2336,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "map_delay.netlist.flop_array_cells"
+stage = "synth"
+label = "map_delay netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.flop_array_area_share"
+stage = "synth"
+label = "map_delay netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.high_fanout_nets"
+stage = "synth"
+label = "map_delay netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.high_fanout_net_share"
+stage = "synth"
+label = "map_delay netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "map_delay.scope.copies"
 stage = "synth"
 label = "map_delay: scope copies"
@@ -2529,6 +2593,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "uniquify.netlist.flop_array_cells"
+stage = "synth"
+label = "uniquify netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.flop_array_area_share"
+stage = "synth"
+label = "uniquify netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.high_fanout_nets"
+stage = "synth"
+label = "uniquify netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.high_fanout_net_share"
+stage = "synth"
+label = "uniquify netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "ties.netlist.cells"
 stage = "synth"
 label = "ties netlist: cells"
@@ -2698,6 +2794,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "ties.netlist.flop_array_cells"
+stage = "synth"
+label = "ties netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.flop_array_area_share"
+stage = "synth"
+label = "ties netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "ties.netlist.high_fanout_nets"
+stage = "synth"
+label = "ties netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.high_fanout_net_share"
+stage = "synth"
+label = "ties netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "buffer.netlist.cells"
 stage = "synth"
 label = "buffer netlist: cells"
@@ -2862,6 +2990,38 @@ better = "none"
 key = "buffer.netlist.flop_area_share"
 stage = "synth"
 label = "buffer netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.flop_array_cells"
+stage = "synth"
+label = "buffer netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.flop_array_area_share"
+stage = "synth"
+label = "buffer netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.high_fanout_nets"
+stage = "synth"
+label = "buffer netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.high_fanout_net_share"
+stage = "synth"
+label = "buffer netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -3171,6 +3331,38 @@ better = "none"
 key = "verilog.netlist.flop_area_share"
 stage = "synth"
 label = "verilog netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.flop_array_cells"
+stage = "synth"
+label = "verilog netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.flop_array_area_share"
+stage = "synth"
+label = "verilog netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.high_fanout_nets"
+stage = "synth"
+label = "verilog netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.high_fanout_net_share"
+stage = "synth"
+label = "verilog netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -4217,6 +4409,38 @@ better = "none"
 key = "repair.netlist.flop_area_share"
 stage = "placement"
 label = "repair netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair.netlist.flop_array_cells"
+stage = "placement"
+label = "repair netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.flop_array_area_share"
+stage = "placement"
+label = "repair netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair.netlist.high_fanout_nets"
+stage = "placement"
+label = "repair netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.high_fanout_net_share"
+stage = "placement"
+label = "repair netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -5295,6 +5519,38 @@ better = "none"
 key = "repair_legal.netlist.flop_area_share"
 stage = "placement"
 label = "repair_legal netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.flop_array_cells"
+stage = "placement"
+label = "repair_legal netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.flop_array_area_share"
+stage = "placement"
+label = "repair_legal netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.high_fanout_nets"
+stage = "placement"
+label = "repair_legal netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.high_fanout_net_share"
+stage = "placement"
+label = "repair_legal netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -7662,6 +7918,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "repair_last.netlist.flop_array_cells"
+stage = "cts"
+label = "repair_last netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.flop_array_area_share"
+stage = "cts"
+label = "repair_last netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.high_fanout_nets"
+stage = "cts"
+label = "repair_last netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.high_fanout_net_share"
+stage = "cts"
+label = "repair_last netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "repair_last.netlist.flops"
 stage = "cts"
 label = "repair_last netlist: flops"
@@ -8193,6 +8481,38 @@ better = "none"
 key = "repair_again.netlist.flop_area_share"
 stage = "cts"
 label = "repair_again netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.flop_array_cells"
+stage = "cts"
+label = "repair_again netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.flop_array_area_share"
+stage = "cts"
+label = "repair_again netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.high_fanout_nets"
+stage = "cts"
+label = "repair_again netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.high_fanout_net_share"
+stage = "cts"
+label = "repair_again netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -8734,6 +9054,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "repair_third.netlist.flop_array_cells"
+stage = "cts"
+label = "repair_third netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.flop_array_area_share"
+stage = "cts"
+label = "repair_third netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.high_fanout_nets"
+stage = "cts"
+label = "repair_third netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.high_fanout_net_share"
+stage = "cts"
+label = "repair_third netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "repair_third.netlist.flops"
 stage = "cts"
 label = "repair_third netlist: flops"
@@ -9265,6 +9617,38 @@ better = "none"
 key = "repair_fourth.netlist.flop_area_share"
 stage = "cts"
 label = "repair_fourth netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.flop_array_cells"
+stage = "cts"
+label = "repair_fourth netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.flop_array_area_share"
+stage = "cts"
+label = "repair_fourth netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.high_fanout_nets"
+stage = "cts"
+label = "repair_fourth netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.high_fanout_net_share"
+stage = "cts"
+label = "repair_fourth netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -12276,6 +12660,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "trees_logical.netlist.flop_array_cells"
+stage = "synth"
+label = "buffer netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.flop_array_area_share"
+stage = "synth"
+label = "buffer netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.high_fanout_nets"
+stage = "synth"
+label = "buffer netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.netlist.high_fanout_net_share"
+stage = "synth"
+label = "buffer netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "trees_logical.netlist.flops"
 stage = "synth"
 label = "buffer netlist: flops"
@@ -12734,6 +13150,38 @@ better = "none"
 key = "trees_verilog.netlist.flop_area_share"
 stage = "placement"
 label = "trees_verilog netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.flop_array_cells"
+stage = "placement"
+label = "trees_verilog netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.flop_array_area_share"
+stage = "placement"
+label = "trees_verilog netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.high_fanout_nets"
+stage = "placement"
+label = "trees_verilog netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_verilog.netlist.high_fanout_net_share"
+stage = "placement"
+label = "trees_verilog netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -13206,6 +13654,38 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "drc_coarse.netlist.flop_array_cells"
+stage = "placement"
+label = "drc_coarse netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.flop_array_area_share"
+stage = "placement"
+label = "drc_coarse netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.high_fanout_nets"
+stage = "placement"
+label = "drc_coarse netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.netlist.high_fanout_net_share"
+stage = "placement"
+label = "drc_coarse netlist: share of nets with fanout above 32"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
 key = "drc_coarse.netlist.flops"
 stage = "placement"
 label = "drc_coarse netlist: flops"
@@ -13586,6 +14066,38 @@ change = { abs = 1 }
 key = "trees.netlist.flop_area_share"
 stage = "placement"
 label = "trees netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees.netlist.flop_array_cells"
+stage = "placement"
+label = "trees netlist: flops in arrays"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.flop_array_area_share"
+stage = "placement"
+label = "trees netlist: flop array area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "trees.netlist.high_fanout_nets"
+stage = "placement"
+label = "trees netlist: nets with fanout above 32"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.netlist.high_fanout_net_share"
+stage = "placement"
+label = "trees netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
 better = "none"
@@ -14964,3 +15476,339 @@ ignore = true
 [[metric]]
 key = "scan_check.unscanned.*.first"
 ignore = true
+
+[[metric]]
+key = "place_check.hpwl_m"
+stage = "cts"
+label = "place_check: hpwl"
+unit = "m"
+digits = 4
+better = "none"
+
+[[metric]]
+key = "place_check.hpwl_m_per_mm2"
+stage = "cts"
+label = "place_check: hpwl per core area"
+unit = "m/mm2"
+digits = 3
+better = "none"
+
+[[metric]]
+key = "place_check.hpwl_mean_net_um"
+stage = "cts"
+label = "place_check: mean net hpwl"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "place_check.utilisation_with_taps"
+stage = "cts"
+label = "place_check: utilisation with taps"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "place_check.wire.usable_um"
+stage = "cts"
+label = "place_check: usable routing capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_check.wire.raw_um"
+stage = "cts"
+label = "place_check: raw routing capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_check.wire.usable_h_um"
+stage = "cts"
+label = "place_check: usable horizontal capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_check.wire.usable_v_um"
+stage = "cts"
+label = "place_check: usable vertical capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_check.wire.wire_ratio"
+stage = "cts"
+label = "place_check: wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "place_check.wire.wire_ratio_h"
+stage = "cts"
+label = "place_check: horizontal wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "place_check.wire.wire_ratio_v"
+stage = "cts"
+label = "place_check: vertical wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "fill_check.hpwl_m"
+stage = "routing"
+label = "fill_check: hpwl"
+unit = "m"
+digits = 4
+better = "none"
+
+[[metric]]
+key = "fill_check.hpwl_m_per_mm2"
+stage = "routing"
+label = "fill_check: hpwl per core area"
+unit = "m/mm2"
+digits = 3
+better = "none"
+
+[[metric]]
+key = "fill_check.hpwl_mean_net_um"
+stage = "routing"
+label = "fill_check: mean net hpwl"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "fill_check.utilisation_with_taps"
+stage = "routing"
+label = "fill_check: utilisation with taps"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.usable_um"
+stage = "routing"
+label = "fill_check: usable routing capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.raw_um"
+stage = "routing"
+label = "fill_check: raw routing capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.usable_h_um"
+stage = "routing"
+label = "fill_check: usable horizontal capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.usable_v_um"
+stage = "routing"
+label = "fill_check: usable vertical capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.wire_ratio"
+stage = "routing"
+label = "fill_check: wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.wire_ratio_h"
+stage = "routing"
+label = "fill_check: horizontal wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "fill_check.wire.wire_ratio_v"
+stage = "routing"
+label = "fill_check: vertical wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "groute.hpwl_um"
+stage = "routing"
+label = "groute: hpwl"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.raw_capacity_um"
+stage = "routing"
+label = "groute: raw capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.wire_ratio"
+stage = "routing"
+label = "groute: wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "groute.demand_ratio"
+stage = "routing"
+label = "groute: demand ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "groute.detour_factor"
+stage = "routing"
+label = "groute: detour factor"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "groute.layers.*.raw_capacity_um"
+stage = "routing"
+label = "groute: layer raw capacity"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "groute.layers.*.demand_ratio"
+stage = "routing"
+label = "groute: layer demand ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "groute.layers.*.p95_use"
+stage = "routing"
+label = "groute: layer GCell use, 95th percentile"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "groute.layers.*.peak_use"
+stage = "routing"
+label = "groute: layer GCell use, peak"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "front_grt.hpwl_um"
+stage = "placement"
+label = "front_grt: hpwl"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.raw_capacity_um"
+stage = "placement"
+label = "front_grt: raw capacity"
+unit = "um"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "front_grt.wire_ratio"
+stage = "placement"
+label = "front_grt: wire ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "front_grt.demand_ratio"
+stage = "placement"
+label = "front_grt: demand ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "front_grt.detour_factor"
+stage = "placement"
+label = "front_grt: detour factor"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.raw_capacity_um"
+stage = "placement"
+label = "front_grt: layer raw capacity"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.demand_ratio"
+stage = "placement"
+label = "front_grt: layer demand ratio"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.p95_use"
+stage = "placement"
+label = "front_grt: layer GCell use, 95th percentile"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "front_grt.layers.*.peak_use"
+stage = "placement"
+label = "front_grt: layer GCell use, peak"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "floorplan.cell_utilisation"
+stage = "placement"
+label = "floorplan: standard cell utilisation"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "floorplan.raw_capacity.*.um"
+stage = "placement"
+label = "floorplan: layer raw capacity"
+unit = "um"
+digits = 1
+better = "none"

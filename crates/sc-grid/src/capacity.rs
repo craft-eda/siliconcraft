@@ -800,6 +800,60 @@ fn utilisation(demand: Demand<'_>, lengths: &[i64]) -> Vec<(f64, usize)> {
     util
 }
 
+/// The use of one layer: demand over free track length of the tiles that have capacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerUse {
+    /// The tiles with capacity on the layer.
+    pub tiles: usize,
+    /// The 95th percentile of the use over those tiles: the smallest value that at least 95
+    /// percent of them do not exceed. 0 without such a tile.
+    pub p95: f64,
+    /// The largest use. 0 without such a tile.
+    pub peak: f64,
+}
+
+/// The use of layer `layer` by `demand`, one value per tile in DBU of wire (an edge demand as the
+/// router keeps it). A tile without capacity is left out. Parallel per chunk of tiles, ranked
+/// with [`rank_desc`], so the result does not depend on the thread count.
+///
+/// # Panics
+/// Panics when `demand` has another length than the grid or `layer` is not a layer.
+#[must_use]
+pub fn layer_use(cap: &CapacityMap, layer: usize, demand: &[u32]) -> LayerUse {
+    assert_eq!(demand.len(), cap.grid().len(), "one demand per tile");
+    assert!(layer < cap.layers().len(), "a layer of the map");
+    let mut util: Vec<(f64, usize)> = vec![(f64::NEG_INFINITY, 0); demand.len()];
+    for_chunks_mut(&mut util, TILE_GRAIN, |start, chunk| {
+        for (k, v) in chunk.iter_mut().enumerate() {
+            let t = start + k;
+            #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+            let len = cap.length(layer, t as Tile);
+            #[allow(clippy::cast_precision_loss, reason = "a ratio for reporting")]
+            let u = if len > 0 {
+                ((i128::from(demand[t]) << TRACK_FRAC_BITS) as f64) / len as f64
+            } else {
+                f64::NEG_INFINITY
+            };
+            *v = (u, t);
+        }
+    });
+    rank_desc(&mut util);
+    // Descending, so the tiles without capacity are last.
+    let n = util.partition_point(|v| v.0.is_finite());
+    if n == 0 {
+        return LayerUse {
+            tiles: 0,
+            p95: 0.0,
+            peak: 0.0,
+        };
+    }
+    LayerUse {
+        tiles: n,
+        p95: util[n - (n * 95).div_ceil(100)].0,
+        peak: util[0].0,
+    }
+}
+
 /// The overflow statistics of `demand` over the capacity `cap` with `dbu_per_um` database units
 /// per micron.
 ///

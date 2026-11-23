@@ -315,6 +315,10 @@ pub const SUPPLY_PORT_NO_NET: Code = Code::error("FLP0156");
 pub const SUPPLY_RULE_ONE_FOR_ALL: Code = Code::error("FLP0157");
 /// A power domain whose primary supply has no supply net of the top scope: the grid rules are not compared for it.
 pub const DOMAIN_NO_TOP_SUPPLY: Code = Code::note("FLP0158");
+/// The utilisation of the standard cells without the macro area, next to the utilisation.
+pub const CELL_UTILISATION: Code = Code::note("FLP0159");
+/// The raw routing capacity of each layer: the track length inside the core.
+pub const RAW_CAPACITY: Code = Code::note("FLP0160");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1066,5 +1070,15 @@ pub const CODES: &[CodeInfo] = &[
         code: DOMAIN_NO_TOP_SUPPLY,
         summary: "a power domain has no supply net of the top scope for its primary supply",
         explanation: "The grid names nets of the top module, so only the nets of the top scope in the power and ground functions of the primary supply set of a domain count. The primary supply set of this domain gives none: it has no supply set, or its nets are in a lower scope. The check of the supply rules against the domains (`FLP0157`) leaves the domain out. The message names the domain. Severity: note.",
+    },
+    CodeInfo {
+        code: CELL_UTILISATION,
+        summary: "utilisation of the standard cells",
+        explanation: "`floorplan.init` planned a core. The message gives the utilisation as built (cell and block area over core area) and the utilisation of the standard cells: their area over the core area without the area of the blocks. Both are at most the requested utilisation, since the core is rounded up to whole sites and rows. Severity: note.",
+    },
+    CodeInfo {
+        code: RAW_CAPACITY,
+        summary: "raw routing capacity of the layers",
+        explanation: "`floorplan.tracks` made the tracks. The message gives, for each routing layer with tracks, its direction and its raw capacity in um: the tracks that lie inside the core times the core length along them, which is the core area over the track pitch. It is the capacity before blockers and the reserve of the global router; the usable capacity is counted by `place.check` and `route.global`. Severity: note.",
     },
 ];

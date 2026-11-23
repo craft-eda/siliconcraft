@@ -131,9 +131,41 @@ Keeping the placement routable.
 
 ### Demand and capacity
 
-<GuideSection id="demand-and-capacity">
+<GuideSection id="demand-and-capacity" written>
 Wire-demand map and routing capacity of a placement.
 </GuideSection>
+
+To see how much wire a placement needs against what the routing layers can
+carry, give `place.check` the grid and the layers of the router:
+
+```toml
+[[step]]
+path = "check"
+command = "place.check"
+params = { require = "legal", tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
+```
+
+The result has the HPWL in metres and in metres per square millimetre of
+core, the mean net length and the utilisation with taps. It also has the
+**wire ratio**: the HPWL over the usable capacity, the free track length that
+`route.global` works on. The horizontal and vertical ratios count the widths
+and the heights of the net boxes against the horizontal and the vertical
+layers. A ratio near 1 asks for more wire than the layers have, so the
+design will not route without detours.
+
+`route.global` prints the same capacity again with the **demand ratio**
+(the demand of the routes over the usable capacity), the **detour factor**
+(demand over HPWL) and for each layer the use of its GCells: the 95th
+percentile, the peak and the overflow. A demand ratio far above the wire
+ratio means long detours. `floorplan.init` and `floorplan.tracks` print the
+raw capacity of each layer, and `floorplan.init` the utilisation of the
+standard cells next to the utilisation with blocks. The netlist statistics
+of the synthesis steps give the area share of flop arrays and the share of
+nets with a fanout above 32, the two usual causes of long nets. The columns
+`wire_ratio` and `demand_ratio` of the corpus tables carry the two ratios of
+each design. The commands list the lines and the metrics:
+[`place.check`](/reference/commands/place-check/),
+[`route.global`](/reference/commands/route-global/).
 
 ### Cell inflation
 

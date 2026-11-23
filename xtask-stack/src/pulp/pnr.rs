@@ -1501,6 +1501,22 @@ fn route_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<Ro
 }
 
 impl Row {
+    /// The wire ratio of `place_check`: the half-perimeter wirelength over the usable routing
+    /// capacity. Absent when the step did not finish or the kit has no routing data.
+    pub(crate) fn wire_ratio(&self) -> Option<f64> {
+        self.outputs
+            .get("place_check")?
+            .get("wire")?
+            .get("wire_ratio")?
+            .as_f64()
+    }
+
+    /// The demand ratio of `groute`: the demand of the global route over the usable routing
+    /// capacity. Absent when the flow does not route or the step did not finish.
+    pub(crate) fn demand_ratio(&self) -> Option<f64> {
+        self.outputs.get("groute")?.get("demand_ratio")?.as_f64()
+    }
+
     /// A row of a run that has measured nothing yet: status `ok`, no step run.
     pub(crate) fn blank(design_id: &str, cells_estimate: u64) -> Row {
         Row {
@@ -1843,15 +1859,16 @@ impl Sweep {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\thpwl_after_repair_dbu\toverflow\thpwl_after_cts_dbu\tcts_skew_ps\tcts_buffers\twall_s\tcpu_s\tmax_rss_mib\tstages_cpu_s/budget\tfirst_error"
+            "variant\tstatus\tfailed_step\tcells\thpwl_dbu\thpwl_after_repair_dbu\toverflow\thpwl_after_cts_dbu\tcts_skew_ps\tcts_buffers\twall_s\tcpu_s\tmax_rss_mib\tstages_cpu_s/budget\twire_ratio\tdemand_ratio\tfirst_error"
         );
         let num = |v: Option<u64>| v.map_or("-".to_owned(), |v| v.to_string());
         let flt = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.0}"));
+        let ratio = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.3}"));
         for r in &self.rows {
             let last = r.runs.last();
             let _ = writeln!(
                 s,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}",
                 r.design_id,
                 r.status.as_str(),
                 r.failed_step.as_deref().unwrap_or("-"),
@@ -1869,6 +1886,8 @@ impl Sweep {
                 last.map_or(0.0, |x| x.cpu_s),
                 last.map_or(0, |x| x.max_rss_mib),
                 budget::cell(&r.stages),
+                ratio(r.wire_ratio()),
+                ratio(r.demand_ratio()),
                 r.first_error.as_deref().unwrap_or("-")
             );
         }
@@ -2233,10 +2252,19 @@ fn back_steps_with(
             "floorplan.macro_halos" => serde_json::json!({
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
             }),
-            "place.check" if path == "fill_check" => {
-                serde_json::json!({"require": "legal", "require_filled": true})
+            // The wire ratio of the check divides by the capacity of the routing layers of the kit.
+            "place.check" => {
+                let mut p = serde_json::json!({"require": "legal"});
+                if path == "fill_check" {
+                    p["require_filled"] = serde_json::json!(true);
+                }
+                if let Some(g) = route {
+                    p["tile_um"] = serde_json::json!(g.tile_um);
+                    p["min_layer"] = serde_json::json!(g.min_layer);
+                    p["max_layer"] = serde_json::json!(g.max_layer);
+                }
+                p
             }
-            "place.check" => serde_json::json!({"require": "legal"}),
             "io.write_def" => {
                 let out = if path == "routed_def" {
                     "out/routed.def"
@@ -3840,6 +3868,36 @@ mod tests {
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), cts, route).unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         t["step"].as_array().unwrap().clone()
+    }
+
+    /// The checks of the flow carry the routing layers of the kit, so the wire ratio is counted
+    /// against the capacity `route.global` works on; a kit without routing data has none.
+    #[test]
+    fn the_checks_of_the_flow_get_the_routing_layers_of_the_kit() {
+        let grid = RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met5".into(),
+            reserve: None,
+        };
+        let steps = flow_steps(None, Some(&grid));
+        for path in ["place_check", "fill_check"] {
+            let p = steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(path))
+                .unwrap_or_else(|| panic!("no step {path}"))["params"]
+                .clone();
+            assert_eq!(p["tile_um"].as_float(), Some(6.9), "{path}");
+            assert_eq!(p["min_layer"].as_str(), Some("met1"), "{path}");
+            assert_eq!(p["max_layer"].as_str(), Some("met5"), "{path}");
+        }
+        let plain = flow_steps(None, None);
+        let p = plain
+            .iter()
+            .find(|s| s["path"].as_str() == Some("place_check"))
+            .unwrap()["params"]
+            .clone();
+        assert!(p.get("tile_um").is_none());
     }
 
     /// The step `constraints` reads the files in the order given, with the variables, like the
@@ -6576,6 +6634,34 @@ mod tests {
             Sweep::parse(&old).unwrap_err().to_string(),
             "pnr sweep schema version 2 is not 1"
         );
+    }
+
+    #[test]
+    fn the_row_carries_the_wire_ratio_and_the_demand_ratio() {
+        let mut s = sweep();
+        let row = &mut s.rows[0];
+        assert_eq!((row.wire_ratio(), row.demand_ratio()), (None, None));
+        row.outputs.insert(
+            "place_check".into(),
+            step_output(
+                Status::Ok,
+                "{\n\"hpwl_um\": 1.0,\n\"wire\": {\"wire_ratio\": 0.4125}\n}\n",
+            )
+            .unwrap(),
+        );
+        row.outputs.insert(
+            "groute".into(),
+            step_output(Status::Ok, "{\n\"demand_ratio\": 0.5\n}\n").unwrap(),
+        );
+        assert_eq!(row.wire_ratio(), Some(0.4125));
+        assert_eq!(row.demand_ratio(), Some(0.5));
+        let text = s.summary();
+        let mut lines = text.lines();
+        let head: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        let cols: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        let at = |name: &str| head.iter().position(|c| *c == name).unwrap();
+        assert_eq!(cols[at("wire_ratio")], "0.413");
+        assert_eq!(cols[at("demand_ratio")], "0.500");
     }
 
     #[test]
