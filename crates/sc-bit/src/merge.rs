@@ -70,7 +70,7 @@ pub fn merge_equal(
     class: &[u32],
 ) -> MergeReport {
     let d = ir.module_digests(par, dp);
-    merge_with(ir, par, dp, class, &d)
+    merge_with(ir, par, dp, class, &d, true)
 }
 
 /// [`merge_equal`] with every digest equal: the test hook that shows the full compare decides.
@@ -84,7 +84,23 @@ pub fn merge_equal_with_equal_digests(
     let mut d = ir.module_digests(par, dp);
     d.body.fill([0; 32]);
     d.content.fill([0; 32]);
-    merge_with(ir, par, dp, class, &d)
+    merge_with(ir, par, dp, class, &d, true)
+}
+
+/// [`merge_equal`] with every digest equal and a compare that calls any two modules of one
+/// class and depth equal: the test hook of a wrong compare (`same_body` that says yes for two
+/// different modules), for the tests that show a check does not rest on the merge.
+#[cfg(any(test, feature = "testing"))]
+pub fn merge_equal_with_wrong_compare(
+    ir: &mut BitIr,
+    par: &impl Par,
+    dp: &DpRegionTable,
+    class: &[u32],
+) -> MergeReport {
+    let mut d = ir.module_digests(par, dp);
+    d.body.fill([0; 32]);
+    d.content.fill([0; 32]);
+    merge_with(ir, par, dp, class, &d, false)
 }
 
 /// A group of at most this many members is classified inside one task, with the other small
@@ -97,15 +113,19 @@ const SMALL_GROUP: usize = 8;
 /// representative; the others build their stream in a parallel map, compare it with the
 /// representatives and keep only the class they matched. The unmatched ones go to the next
 /// round, led by the lowest of them. One round in the common case. Memory: the streams of the
-/// representatives and one stream for each thread.
+/// representatives and one stream for each thread. With `exact` false (the test hook of a wrong
+/// compare) the group is one class.
 fn classify(
     ir: &BitIr,
     par: &impl Par,
     scopes: &[Vec<u32>],
     dp: &DpRegionTable,
-    class: &[u32],
+    (class, exact): (&[u32], bool),
     group: &[BModuleId],
 ) -> Vec<Vec<BModuleId>> {
+    if !exact {
+        return vec![group.to_vec()];
+    }
     let stream = |m: BModuleId| {
         let c = class.get(m.index()).copied().unwrap_or(0);
         ir.stream(scopes, dp, c, m)
@@ -175,6 +195,7 @@ fn merge_with(
     dp: &DpRegionTable,
     class: &[u32],
     d: &ModuleDigests,
+    exact: bool,
 ) -> MergeReport {
     let scopes = scope_index(ir);
     let mut by_callee: Vec<Vec<u32>> = vec![Vec::new(); ir.modules.alive.len() as usize];
@@ -200,7 +221,7 @@ fn merge_with(
                 .filter(|&g| gs[g].len() <= SMALL_GROUP)
                 .collect();
             let mut done = par.map(small.len(), |i| {
-                classify(view, &Serial, &scopes, dp, class, &gs[small[i]])
+                classify(view, &Serial, &scopes, dp, (class, exact), &gs[small[i]])
             });
             assert_eq!(
                 done.len(),
@@ -215,7 +236,7 @@ fn merge_with(
                         next_small.next();
                         small_done.next().unwrap_or_default()
                     } else {
-                        classify(view, par, &scopes, dp, class, &gs[g])
+                        classify(view, par, &scopes, dp, (class, exact), &gs[g])
                     }
                 })
                 .collect()

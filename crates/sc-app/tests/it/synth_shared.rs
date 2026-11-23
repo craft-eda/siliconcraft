@@ -753,10 +753,11 @@ fn check_claims_equal_distinct_contents() {
     let mut c = ctx(&reg, &shared(0));
     steps(&reg, &mut c, &["synth.lower", "synth.inline", "synth.map"]);
     let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
-    // `leaf` and `leaf__1` merged: two contents (`leaf`, `top`) for three occurrences.
+    // `leaf` and `leaf__1` merged: two contents (`leaf`, `top`) for three occurrences. The golden
+    // `leaf__1` is compared on its own with the netlist `leaf`: three modules compared.
     assert_eq!(out["contents"], 2, "{out}");
     assert_eq!(out["occurrences"], 3, "{out}");
-    assert_eq!(out["modules"], 2, "{out}");
+    assert_eq!(out["modules"], 3, "{out}");
     assert_eq!(out["outputs_different"], 0, "{out}");
     // A flat flow has one content and one occurrence.
     let mut f = ctx(&reg, &[]);
@@ -1270,4 +1271,188 @@ fn a_relation_inside_a_copied_module_is_checked_and_recorded() {
         "the relation by its flat golden names"
     );
     assert!(unrecorded.is_empty(), "{unrecorded:?}");
+}
+
+/// `mid` and `mid__1` (equal content: an instance `l` of `leaf` or `leaf__1` and `y = l ^ a`),
+/// `top` with one instance of each. At threshold 0 the leaves merge, and then the mids.
+fn nested_design() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let leaves = [leaf(&mut ir, "leaf"), leaf(&mut ir, "leaf__1")];
+    let mut mids = Vec::new();
+    for (name, callee) in ["mid", "mid__1"].into_iter().zip(leaves) {
+        let m = ir.add_module(name).unwrap();
+        let a = input(&mut ir, m, "a", 2);
+        let b = input(&mut ir, m, "b", 2);
+        let zero = constant(&mut ir, m, 1, 0);
+        let u = ir
+            .add_op(
+                m,
+                OpSpec::Inst {
+                    callee,
+                    name: "l",
+                    args: &[a, b, zero],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let x = ValueId::new(ir.op_results(u).start);
+        let y = nary(&mut ir, m, OpKind::Xor, &[x, a]);
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        mids.push(m);
+    }
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    for (k, callee) in mids.into_iter().enumerate() {
+        let name = format!("m{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("y{k}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// Two levels of merged members: `mid__1` and the `leaf__1` inside it have no module of their own
+/// in the netlist. Each golden member is compared on its own with the survivor its instance
+/// names there: `mid__1` with `mid` through the top, `leaf__1` with `leaf` through `mid`.
+#[test]
+fn a_nested_merge_passes_the_check_and_each_member_is_compared() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), nested_design());
+    steps(&reg, &mut c, &["synth.lower", "synth.inline", "synth.map"]);
+    assert_eq!(live_names(&bit(&c)), ["leaf", "mid", "top"]);
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    // Three contents in the netlist, five golden modules compared: one compare per member.
+    assert_eq!(out["contents"], 3, "{out}");
+    assert_eq!(out["modules"], 5, "{out}");
+}
+
+/// `pa` (`y = a & b`) and `pb` (`y = a | b`), each with two instances in `top`: two different
+/// boundaries.
+fn different_pair() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let mut leaves = Vec::new();
+    for (name, kind) in [("pa", OpKind::And), ("pb", OpKind::Or)] {
+        let m = ir.add_module(name).unwrap();
+        let a = input(&mut ir, m, "a", 2);
+        let b = input(&mut ir, m, "b", 2);
+        let y = nary(&mut ir, m, kind, &[a, b]);
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        leaves.push(m);
+    }
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 2);
+    let b = input(&mut ir, top, "b", 2);
+    for (k, callee) in [leaves[0], leaves[0], leaves[1], leaves[1]]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee,
+                    name: &name,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = ValueId::new(ir.op_results(u).start);
+        let out = format!("y{k}");
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &out,
+                value: y,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// A merge whose compare wrongly calls `pa` and `pb` equal (`same_body` says yes for two
+/// different modules): the netlist has `pa` in place of `pb`. `synth.check` does not trust the
+/// merge: the golden `pb` is compared on its own with the netlist `pa` and differs.
+#[test]
+fn a_wrong_merge_is_found_by_the_compare_of_the_member() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), different_pair());
+    steps(&reg, &mut c, &["synth.lower"]);
+    // Both stay apart in a correct merge.
+    assert_eq!(live_names(&bit(&c)), ["pa", "pb", "top"]);
+    let mut ir = bit(&c);
+    let mut class = vec![0u32; ir.modules().iter().map(|m| m.index() + 1).max().unwrap()];
+    let top = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == "top")
+        .unwrap();
+    class[top.index()] = 1;
+    let dp = c.db.snapshot().design.dp_regions.clone();
+    let report = sc_bit::merge::merge_equal_with_wrong_compare(
+        &mut ir,
+        &sc_synth::inline::KernelPar,
+        &dp,
+        &class,
+    );
+    assert_eq!(report.merged, 1, "{report:?}");
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(ir)).unwrap();
+    let _ = t.commit("wrong merge");
+    steps(&reg, &mut c, &["synth.inline", "synth.map"]);
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
+    assert!(
+        e.message.contains("module pa (the Word IR module pb)"),
+        "{}",
+        e.message
+    );
 }
