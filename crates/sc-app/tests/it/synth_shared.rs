@@ -1067,16 +1067,17 @@ fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
     assert_eq!(checked["outputs_different"], 0, "{checked}");
 }
 
+/// A design, the block it declares (if any) and the knobs.
+type Case<'a> = (
+    fn() -> (WordIr, WModuleId),
+    Option<&'a str>,
+    &'a [(&'a str, KnobValue)],
+);
+
 /// The shared flow gives the same netlist at 1 and 8 threads, with two plans.
 #[test]
 fn the_shared_flow_is_the_same_at_one_and_eight_threads() {
     let reg = registry();
-    // The design, the block it declares (if any) and the knobs.
-    type Case<'a> = (
-        fn() -> (WordIr, WModuleId),
-        Option<&'a str>,
-        &'a [(&'a str, KnobValue)],
-    );
     let run = |threads: usize, (d, block, set): Case<'_>| {
         sc_kernel::run_at(threads, || {
             let mut c = ctx_of(&reg, set, d());
