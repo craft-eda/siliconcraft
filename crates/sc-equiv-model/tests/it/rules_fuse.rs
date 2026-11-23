@@ -35,6 +35,11 @@ fn wiring_that_changes_nothing_is_looked_through() {
 }
 
 #[test]
+fn a_signal_read_outside_the_nodes_ends_a_tree() {
+    check_fused_sums_external_readers_end_a_tree(&Rules::exact()).unwrap();
+}
+
+#[test]
 fn every_input_to_8_bits_for_every_shape() {
     let rules = Rules::exact();
     let mut n = 0;

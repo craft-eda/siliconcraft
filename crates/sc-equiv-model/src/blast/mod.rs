@@ -291,6 +291,7 @@ pub fn comb(
         &BTreeMap::new(),
         design_has_z || m.has_z_source(),
         None,
+        None,
     )
     .map(|(b, _)| b)
 }
@@ -309,7 +310,7 @@ pub fn comb_with_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None)
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None)
 }
 
 /// As [`comb_with_z`], and records for each node the AIG variables its blast added: `spans[i]`
@@ -322,8 +323,40 @@ pub(crate) fn comb_with_z_spans(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
     spans: Option<&mut Vec<(u32, u32)>>,
+    fuse: Option<&[SigId]>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(m, enc, rules, aig, inputs, input_z, false, spans)
+    comb_inner(m, enc, rules, aig, inputs, input_z, false, spans, fuse)
+}
+
+/// As [`comb`], and builds the sums that `Rules::fuse_sums` says as counter trees (see
+/// [`fuse`]): the signals inside a tree get no value. `external` lists the signals that
+/// something outside the nodes of `m` reads (the caller's registers, ports, cell pins and so
+/// on): they are never inside a tree. The registers, latches, clock gates, instances and ports
+/// that `m` has itself count too.
+///
+/// # Errors
+///
+/// As [`comb`].
+pub fn comb_fused(
+    m: &Module,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    inputs: &BTreeMap<SigId, Vec<XLit>>,
+    external: &[SigId],
+) -> Result<Blasted, Refusal> {
+    comb_inner(
+        m,
+        enc,
+        *rules,
+        aig,
+        inputs,
+        &BTreeMap::new(),
+        m.has_z_source(),
+        None,
+        Some(external),
+    )
+    .map(|(b, _)| b)
 }
 
 /// The precise form of [`comb`]: `input_z` holds the bits of the inputs that may be z (bit 0
@@ -342,7 +375,7 @@ pub fn comb_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<Blasted, Refusal> {
-    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None).map(|(b, _)| b)
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None).map(|(b, _)| b)
 }
 
 #[allow(
@@ -359,6 +392,7 @@ fn comb_inner(
     input_z: &BTreeMap<SigId, Vec<bool>>,
     z_source: bool,
     mut spans: Option<&mut Vec<(u32, u32)>>,
+    fuse: Option<&[SigId]>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
     if let Some(s) = spans.as_deref_mut() {
         s.clear();
@@ -374,10 +408,9 @@ fn comb_inner(
             ));
         }
     }
-    let fuse_plan = if rules.fuse_sums() {
-        fuse::plan(m)
-    } else {
-        fuse::Plan::default()
+    let fuse_plan = match fuse {
+        Some(external) if rules.fuse_sums() => fuse::plan(m, external),
+        _ => fuse::Plan::default(),
     };
     let eff: BTreeMap<usize, crate::ir::Node> = fuse_plan
         .roots

@@ -1645,6 +1645,7 @@ fn encode(
     let mut live: Vec<usize> = (0..fm.nodes.len())
         .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
         .collect();
+    let external = external_reads(flat, fm, &live);
     {
         let mut sub = fm.clone();
         sub.nodes = live.iter().map(|i| fm.nodes[*i].clone()).collect();
@@ -1665,27 +1666,33 @@ fn encode(
             })?;
         let live = &live;
         let mut spans = prof.as_ref().map(|_| Vec::new());
-        let (b, zmap) =
-            blast::comb_with_z_spans(&sub, enc, *rules, aig, &values, &input_z, spans.as_mut())
-                .map_err(|e| {
-                    let at = match &e {
-                        Refusal::ZOperand { node, .. }
-                        | Refusal::LabelXz { node, .. }
-                        | Refusal::SelectTooWide { node, .. }
-                        | Refusal::PlainDriver { node, .. } => live.get(*node).copied(),
-                        Refusal::Internal { .. } => None,
-                    };
-                    let d = match &e {
-                        Refusal::Internal { stage: "comb", .. } => {
-                            loop_diag(flat, &sub, live, &values, &e)
-                        }
-                        _ => refusal_diag(&e),
-                    };
-                    one(match at {
-                        Some(i) => d.with_message(refusal_text(flat, i, &e)),
-                        None => d,
-                    })
-                })?;
+        let (b, zmap) = blast::comb_with_z_spans(
+            &sub,
+            enc,
+            *rules,
+            aig,
+            &values,
+            &input_z,
+            spans.as_mut(),
+            Some(&external),
+        )
+        .map_err(|e| {
+            let at = match &e {
+                Refusal::ZOperand { node, .. }
+                | Refusal::LabelXz { node, .. }
+                | Refusal::SelectTooWide { node, .. }
+                | Refusal::PlainDriver { node, .. } => live.get(*node).copied(),
+                Refusal::Internal { .. } => None,
+            };
+            let d = match &e {
+                Refusal::Internal { stage: "comb", .. } => loop_diag(flat, &sub, live, &values, &e),
+                _ => refusal_diag(&e),
+            };
+            one(match at {
+                Some(i) => d.with_message(refusal_text(flat, i, &e)),
+                None => d,
+            })
+        })?;
         if let (Some(p), Some(spans)) = (prof.as_deref_mut(), spans) {
             p.node_spans = live.iter().copied().zip(spans).collect();
             p.module = Some(sub.clone());
@@ -2285,6 +2292,52 @@ fn decide_by_constants(
         changed = true;
     }
     Ok(changed)
+}
+
+/// The signals that something other than the live nodes of the flat module reads after the
+/// blast: the registers, latches, clock gates, instances and ports, the nodes that the clock
+/// recognition took out of the live list, and the tables of `flat` (outputs, cell pins, reset
+/// values, side conditions, named nets). A signal in a fused sum tree gets no value, so none
+/// of these may be inside one (`blast::fuse`).
+fn external_reads(flat: &Flat, fm: &crate::ir::Module, live: &[usize]) -> Vec<SigId> {
+    let mut out: Vec<SigId> = Vec::new();
+    let in_live: HashSet<usize> = live.iter().copied().collect();
+    for (i, n) in fm.nodes.iter().enumerate() {
+        if !in_live.contains(&i) {
+            out.extend(n.args.iter().copied());
+            if let crate::ir::Op::Tristate { en, d } = n.op {
+                out.extend([en, d]);
+            }
+        }
+    }
+    for r in &fm.regs {
+        out.extend([r.clk, r.d]);
+        out.extend(r.en);
+        out.extend(r.sync_rst.as_ref().map(|x| x.0));
+        if let Some((a, _, v)) = &r.async_rst {
+            out.extend([*a, *v]);
+        }
+    }
+    for l in &fm.latches {
+        out.extend([l.en, l.d]);
+    }
+    for g in &fm.clock_gates {
+        out.extend([g.clk, g.en, g.te]);
+    }
+    for i in &fm.insts {
+        out.extend(i.conns.iter().map(|c| c.sig));
+    }
+    out.extend(fm.ports.iter().map(|p| p.sig));
+    out.extend(flat.inputs.iter().map(|x| x.1));
+    out.extend(flat.outputs.iter().map(|x| x.1));
+    out.extend(flat.cell_in.iter().map(|x| x.3));
+    out.extend(flat.cell_clock.iter().map(|x| x.3));
+    out.extend(flat.reg_mux.iter().flatten().map(|x| x.1));
+    out.extend(flat.side_sigs.iter().map(|x| x.2));
+    out.extend(flat.net_bits.iter().map(|x| x.0));
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Makes the dependencies of the slices on a word-level cycle exact. A cell that reads one bit

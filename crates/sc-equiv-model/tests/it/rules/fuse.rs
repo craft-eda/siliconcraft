@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use sc_equiv_model::aig::aig::Node as ANode;
 use sc_equiv_model::aig::{Aig, AigBuilder, Lit};
-use sc_equiv_model::blast::{Encoding, XLit, comb};
+use sc_equiv_model::blast::{Encoding, XLit, comb_fused};
 use sc_equiv_model::ir::{Bits4, Module, Node, Op, Sig, SigId};
 use sc_equiv_model::rules::Rules;
 
@@ -496,7 +496,7 @@ pub fn build(case: &Case, rules: &Rules, enc: Encoding, with_x: bool) -> Built {
         vs.push(v);
         xs.push(x);
     }
-    let r = comb(&case.m, enc, rules, &mut b, &inputs, false).unwrap();
+    let r = comb_fused(&case.m, enc, rules, &mut b, &inputs, &[]).unwrap();
     let out = r.sigs[&case.out].clone();
     Built {
         aig: b.finish().unwrap(),
@@ -711,7 +711,7 @@ pub fn check_fused_sums_two_valued_free_bits(rules: &Rules) -> Result<(), String
         );
         vs.push(bits);
     }
-    let r = comb(&case.m, Encoding::Two, rules, &mut b, &inputs, false).unwrap();
+    let r = comb_fused(&case.m, Encoding::Two, rules, &mut b, &inputs, &[]).unwrap();
     let out = r.sigs[&case.out].clone();
     let aig = b.finish().unwrap();
     let free: Vec<u32> = aig
@@ -860,5 +860,43 @@ pub fn check_fused_sums_look_through_wiring(rules: &Rules) -> Result<(), String>
             (s ^ s.wrapping_add(i[2])) & mask(w)
         }),
     );
+    values_of_case(&case, w, rules, false, 8)
+}
+
+/// A signal that the caller reads outside the nodes (a register, a cell pin) is never inside a
+/// tree: it keeps its value, and the sum that reads it is the chain through it.
+///
+/// # Errors
+///
+/// A missing value, or a value for a signal inside a tree.
+pub fn check_fused_sums_external_readers_end_a_tree(rules: &Rules) -> Result<(), String> {
+    let w = 8u32;
+    let mut x = B::new();
+    let (a, b, c) = (x.sig(w), x.sig(w), x.sig(w));
+    let inner = x.add(a, b, w);
+    let y = x.add(inner, c, w);
+    let case = x.finish(
+        "a+b read outside",
+        y,
+        &[a, b, c],
+        Box::new(move |i| i[0].wrapping_add(i[1]).wrapping_add(i[2]) & mask(w)),
+    );
+    let build_with = |external: &[SigId]| {
+        let mut bld = AigBuilder::new();
+        let mut inputs = BTreeMap::new();
+        for (k, s) in case.ins.iter().enumerate() {
+            let bits: Vec<XLit> = (0..w)
+                .map(|i| XLit::defined(bld.input(format!("v{k}_{i}"))))
+                .collect();
+            inputs.insert(*s, bits);
+        }
+        comb_fused(&case.m, Encoding::Two, rules, &mut bld, &inputs, external).unwrap()
+    };
+    if build_with(&[]).sigs.contains_key(&inner) {
+        return Err("a value read once inside the tree has a value".to_owned());
+    }
+    if !build_with(&[inner]).sigs.contains_key(&inner) {
+        return Err("a value read outside the nodes has no value".to_owned());
+    }
     values_of_case(&case, w, rules, false, 8)
 }

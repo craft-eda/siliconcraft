@@ -406,6 +406,10 @@ fn all_checks() -> Vec<Check> {
             "fuse::check_fused_sums_look_through_wiring",
             fuse::check_fused_sums_look_through_wiring,
         ),
+        (
+            "fuse::check_fused_sums_external_readers_end_a_tree",
+            fuse::check_fused_sums_external_readers_end_a_tree,
+        ),
     ];
     [logic, seq, arith, fuse].concat()
 }

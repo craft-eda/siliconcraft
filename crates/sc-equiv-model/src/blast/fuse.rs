@@ -260,7 +260,7 @@ impl Ctx<'_> {
 }
 
 /// Finds the trees of a module.
-pub(crate) fn plan(m: &Module) -> Plan {
+pub(crate) fn plan(m: &Module, external: &[SigId]) -> Plan {
     let mut cx = Ctx {
         m,
         def: BTreeMap::new(),
@@ -278,6 +278,9 @@ pub(crate) fn plan(m: &Module) -> Plan {
             cx.read(en, Some(i));
             cx.read(d, Some(i));
         }
+    }
+    for s in external {
+        cx.read(*s, None);
     }
     for p in &m.ports {
         cx.read(p.sig, None);
@@ -507,7 +510,7 @@ pub struct TreeShape {
 /// side's rules without the other shows.
 #[must_use]
 pub fn shapes(m: &Module) -> Vec<TreeShape> {
-    plan(m)
+    plan(m, &[])
         .roots
         .iter()
         .map(|(root, f)| TreeShape {
