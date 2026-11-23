@@ -497,7 +497,7 @@ Efficiency is CPU over wall times threads. One thread busy is the share of 10 ms
 
 **Large trees: isolation of the critical sinks.** The dynamic program of a net cannot take more than `opt.buffer.dp_sinks` leaves (its work grows with the terminals), so a net above the limit had no timing tree at its root. On `ibex.minimal` at 8000 ps `nor2_8` drove about 90 sinks directly, one stage of 1005 ps. The root of such a tree is planned on a reduced problem (`sc_opt::isolate`): the leaves with the least required time stay terminals of their own, the others are cut into clusters with the cut of `opt.buffer` (`Cx::order`, `Cx::cut`, the cluster rule of the C-tree [@alpert02]), each behind one buffer chosen by `choose::pick` at the centroid of its cluster, and the input of each of those buffers is one terminal of the program, with the required time the stage model gives it (the least over its leaves of the required time less the wire delay, less the delay of the buffer). The non-critical load leaves the driver and the critical sinks sit on a short branch: the critical-sink isolation of [@alpert07]. A solution of the reduced problem is expanded to the real leaves (each cluster is its buffer over a join of its leaves) and judged by the model of a tree like any other, so the tree wins only where it beats the old one by the keep rule; the old buffers of the root are stripped when it wins. The number of critical leaves is ours, a departure: the leaves whose required time is within the delay of one cluster buffer (a stage of the largest buffer at half its load) of the least one, at most half of the limit, halved until the critical leaves and the clusters fit the limit; no published value. A net whose clusters alone are above the limit has no reduced problem and keeps what it had. `opt.rebuffer.isolate` (default on, `proposed`) turns the isolation off: such a root then keeps its tree and only the small subtrees below it are rebuffered. The work is the order and the cut of the non-critical leaves and one stage estimate per cluster on one thread, in proportion to the leaves of the net, and the program runs on at most `opt.buffer.dp_sinks` terminals, so the peak is the largest net of a thread as before. The tests `a_net_above_dp_sinks_keeps_its_critical_sink_and_clusters_the_others_behind_buffers` (plan) and `a_large_net_isolates_its_critical_sink_and_clusters_the_others` (command) fail without it.
 
-**Recovery margin.** The recovery pass gives back the relaxation of the keep rule. `opt.rebuffer.margin_ps` (default 0, `proposed`) reduces the relaxation by that many ps, not below 0, so the pass keeps more of the required time of the timing tree for what the later steps take; a very large value gives back nothing. The test `the_recovery_margin_reduces_the_relaxation_and_keeps_required_time` pins it. The default is 0 (the fronts below).
+**Recovery margin.** The recovery pass gives back the relaxation of the keep rule. `opt.rebuffer.margin_ps` (default 0, `proposed`) reduces the relaxation by that many ps, not below 0, so the pass keeps more of the required time of the timing tree for what the later steps take; a very large value gives back nothing. The test `the_recovery_margin_reduces_the_relaxation_and_keeps_required_time` pins it. The default is 0 (below).
 
 **Evidence: one checkpoint, `rebuffer_final` replayed.** The fronts of the placed flow change with every upstream step, so the pure effect of a change is read by running `rebuffer_final` alone from one checkpoint (the run folder of the step `repair` of the base on `ibex.minimal` at 8700 ps), then the timer on the result (`timing.report`): worst setup slack, total negative slack and violating endpoints right after the step.
 
@@ -513,19 +513,29 @@ Efficiency is CPU over wall times threads. One thread busy is the share of 10 ms
 
 The isolation lowers the total negative slack by 11 %, and each step of the margin lowers it further, to 21 % below the base when nothing is given back; the recovery of the area was spending slack that the later steps need. The same checkpoint with a model of the tree that reads each root on its critical edge only (the rise and fall delays of an overloaded buffer differ by 400 ps, and the model sums the worse edge of every stage onto a path of one edge, so the model difference of an old tree reaches 474 ps) gives a total negative slack of -697 ns and 918 violators: the program then improves one edge and leaves the other worse. The model is not changed. A model of the tree with the required times of both edges (a pair of required times per leaf in the dynamic program) is what would change that.
 
-**Fronts with the isolation and the margin** (`bench corpus pnr --front-at`, period in ps and cell area in um2 as the front judge reports them, one run per point; the margin is 0, 2 % and 4 % of the target period):
+**Fronts with the isolation** (`bench corpus pnr --front-at`, five targets per design, period in ps and cell area in um2 as the front judge reports them, one run per point; base: the same flow with `opt.rebuffer.isolate` off; graded with `--front-summary` against the base):
 
-| Design | Target (ps) | Base | Isolation, margin 0 | 2 % | 4 % |
-|---|---|---|---|---|---|
-| ibex.minimal | 8000 | 8721, 129169 | 8817, 129812 | 8787, 132742 | 8635, 133672 |
-| ibex.minimal | 8700 | 8703, 122575 | 8694, 122867 | 8682, 124800 | 8680, 126235 |
-| ibex.minimal | 9062 | 9024, 120674 | 9041, 119984 | 9058, 122234 | 9029, 123721 |
-| cvfpu.fp32_fma | 20000 | 19878, 43345 | 19904, 43413 | 19893, 46864 | 19887, 47134 |
-| cvfpu.fp32_fma | 22300 | 21651, 39425 | 21568, 39410 | 20454, 42154 | 20496, 44722 |
-| serial_link.default | 3500 | 3506, 104724 | 3459, 103794 | 3485, 104534 | 3483, 105492 |
-| serial_link.default | 3920 | 3897, 103552 | 3898, 103182 | 3877, 103816 | 3896, 104139 |
+| Design | Target (ps) | Base | Isolation |
+|---|---|---|---|
+| ibex.minimal | 8000 | 8721, 129169 | 8803, 129783 |
+| ibex.minimal | 8337 | 8483, 126620 | 8496, 127006 |
+| ibex.minimal | 8700 | 8703, 122575 | 8699, 122964 |
+| ibex.minimal | 9062 | 9024, 120674 | 9033, 119959 |
+| ibex.minimal | 9424 | 9389, 120340 | 9384, 119979 |
+| cvfpu.fp32_fma | 20000 | 19878, 43345 | 19873, 43275 |
+| cvfpu.fp32_fma | 20516 | 20365, 42882 | 20372, 43240 |
+| cvfpu.fp32_fma | 21408 | 21253, 40904 | 21029, 40886 |
+| cvfpu.fp32_fma | 22300 | 21651, 39425 | 21604, 39447 |
+| cvfpu.fp32_fma | 23192 | 22577, 37873 | 22513, 37796 |
+| serial_link.default | 3500 | 3506, 104724 | 3459, 103795 |
+| serial_link.default | 3606 | 3595, 104007 | 3587, 103378 |
+| serial_link.default | 3763 | 3720, 103719 | 3743, 103205 |
+| serial_link.default | 3920 | 3897, 103552 | 3873, 103180 |
+| serial_link.default | 4077 | 4025, 102666 | 4041, 102512 |
 
-The isolation alone is within 1.3 % of the base on every point (slower by 1.1 % at 8000 ps on `ibex.minimal`, faster by 1.3 % on `serial_link.default` at 3500 ps and by 0.4 % on `cvfpu.fp32_fma` at 22300 ps). The margin buys period only where the placed design is far from its limit: 5.5 % on `cvfpu.fp32_fma` at 22300 ps for 7 % more area (2 %), about 1 % on `ibex.minimal` at 8000 ps for 3 % more area (4 %), and nothing at the other points, with 1 % to 13 % more area everywhere. It dominates the base at no point, so `opt.rebuffer.margin_ps` stays 0 by default: a knob for a run that spends area for period. The replay above shows the same effect on one checkpoint (the total negative slack falls with each step of the margin); the fronts show that the later steps and the area spent do not turn it into period at most points.
+The hypervolume of the front grows by 0.5 % on `ibex.minimal`, 1.4 % on `cvfpu.fp32_fma` and 7.7 % on `serial_link.default`, and each design has points of the base that no point with the isolation reaches, so the isolation does not dominate the base. On `ibex.minimal` at 8000 ps the isolation does what it is for: the worst path of the base runs through `nor2_8` driving 87 sinks (418 fF, a stage of 1024 ps in our timer, 1005 ps in the judge); with the isolation the gate drives one sink (12 fF, 144 ps) and the worst path through it gains about 670 ps. The period is then set by other paths into the same registers (`cm_state_q`, `cm_rlist_q`) that pass no isolated net (none of the 200 worst paths does), which the base had within 10 ps of its worst path and which end 80 to 110 ps worse after the different placement and sizing that follow the changed trees. The same point moves by 30 ps when the relaxation of the recovery changes by 1 ps without the isolation, so single points move by tens of ps with any change upstream of the second global placement.
+
+The recovery margin has no front measurement with the floor of the faster tree; `opt.rebuffer.margin_ps` stays 0 by default: a knob for a run that spends area for period.
 
 **Output.** The output counts roots, trees rebuffered and kept, buffers out and in by cell, the change of buffer area in um^2 and in sites, the work of the dynamic programs (sum and largest of a root), the model difference of the old tree against the timer's slack (worst and median, for the record), the skips, the roots with a latch leaf, the trees above `opt.buffer.dp_sinks` and how many of them got a new tree (`above_dp_sinks`, `above_rebuffered`), the roots whose old stage carries more than the capacitance limit of the driver (`over_cap_drivers`; the limit of the net, from the Liberty `max_capacitance` of the output pin or the constraints, so no constant of ours), a row per level, the ten largest gains in the slack frame and the ten worst trees above `opt.buffer.dp_sinks`. New buffers are marked `Repair` and placed where the program puts them, not on a site.
 
