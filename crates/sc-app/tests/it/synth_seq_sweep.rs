@@ -105,11 +105,8 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
     let on = run("seq_sweep_sync", false, &set);
     assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
     assert_eq!(count(&on.sweep, "no_async"), 4);
-    // Outside `hier.mode = flat` the four merges are not recorded for sign-off, and a note says so.
-    assert_eq!(
-        unrecorded(&on),
-        ["4 register facts are not recorded for sign-off: `hier.mode` is not `flat`"]
-    );
+    // Under `hier.mode = shared` the golden side names its registers too: every merge is recorded.
+    assert!(unrecorded(&on).is_empty(), "{:?}", unrecorded(&on));
     // The flop carries no synchronous control here (the library has no such flop, so the reset
     // is in the data), and a flop with no asynchronous reset is unpaired in the sign-off either way.
     assert_eq!(count(&on.sweep, "no_reset"), 4, "{}", on.sweep);

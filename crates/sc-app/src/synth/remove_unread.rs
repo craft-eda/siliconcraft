@@ -238,8 +238,10 @@ fn hold_step(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<HoldCounts, Diag
 
 /// The register facts of this run for sign-off (`equiv_record`): the proved hold claims and the
 /// applied relations, named by flat register name on the golden side and expanded over the
-/// occurrences of their module. Without the golden side, or outside the flat body, nothing is
-/// recorded: the record is a hint, so a missing entry costs only a proof.
+/// occurrences of their module in the whole design (under `hier.mode = shared` also those of a
+/// module that `synth.inline` copied into its parents). Without the golden side
+/// (`synth.seq_sweep` off) nothing is recorded: the record is a hint, so a missing entry costs
+/// only a proof.
 fn record_entries(
     bit: &BitIr,
     gold: Option<&sc_synth::GoldBase>,
@@ -435,15 +437,16 @@ command = "synth.remove_unread"
         let (seq, rows, gold) = seq_sweep(ctx, &mut subject, flat)?;
         let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
         let facts = held.proven.len() + rows.len();
-        if facts > 0 && !gold.as_deref().is_some_and(sc_synth::GoldBase::is_flat) {
-            let why = if gold.is_none() {
-                "`synth.seq_sweep` is off"
-            } else {
-                "`hier.mode` is not `flat`"
-            };
+        if facts > 0
+            && !gold
+                .as_deref()
+                .is_some_and(sc_synth::GoldBase::names_registers)
+        {
             ctx.env.emit(Diagnostic::new(
                 SYN0608,
-                format!("{facts} register facts are not recorded for sign-off: {why}"),
+                format!(
+                    "{facts} register facts are not recorded for sign-off: `synth.seq_sweep` is off"
+                ),
             ));
         }
         let mut pass = RemoveUnread::default();

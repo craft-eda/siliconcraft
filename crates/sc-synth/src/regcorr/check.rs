@@ -13,7 +13,8 @@
 //!    row names a module and a register of it; in flat mode a row of the flat body names a flat
 //!    register and a row of a module is expanded over every occurrence of the module (the
 //!    path of the occurrence and the register name, the representative in the same
-//!    occurrence). A name that is no live flop is `SYN1106`, a module that is a boundary,
+//!    occurrence). In shared mode a row of a module that the copy put into its parents is
+//!    expanded the same way over its occurrences in each parent (`Copies`). A name that is no live flop is `SYN1106`, a module that is a boundary,
 //!    missing or without an occurrence `SYN1113`, a flat body that is not one module `SYN1115`;
 //!    two rows for one register are `SYN1109`.
 //! 2. The key guard, on the golden side after the hold step, one task per module: an equal or
@@ -89,6 +90,34 @@ pub fn occurrences_of(plan: &sc_bit::flat::FlatPlan<'_>, ir: &BitIr) -> Occurren
         occ.entry(name).or_default().push(plan.path(o));
     }
     occ
+}
+
+/// The occurrences of the modules that the shared copy of `hier.mode = shared` copied into a
+/// parent content, by module name: for each occurrence, the parent (a module of the golden side
+/// after the copy) and the path of the occurrence inside it. The check expands a recorded row of
+/// such a module over them, as it expands a row over the occurrences of the flat body.
+pub type Copies = BTreeMap<String, Vec<(BModuleId, String)>>;
+
+/// Adds to `out` the occurrences that `plan` (the plan of one parent of the shared copy) puts into
+/// its parent, by the rule that builds the names of the copy (`FlatPlan::path`); the parent
+/// itself is not one of them.
+pub fn add_copies(plan: &sc_bit::flat::FlatPlan<'_>, ir: &BitIr, out: &mut Copies) {
+    for o in 1..u32::try_from(plan.occurrences()).unwrap_or(u32::MAX) {
+        let name = ir.module_name(plan.module(o)).to_owned();
+        out.entry(name)
+            .or_default()
+            .push((plan.top(), plan.path(o)));
+    }
+}
+
+/// Where the golden side holds the registers of the modules that the record names.
+#[derive(Clone, Debug)]
+pub enum Placement {
+    /// `hier.mode = flat`: one flat body, with the occurrences of every module in it.
+    Flat(Occurrences),
+    /// `hier.mode = shared`: the modules of the golden side, and the occurrences of each module
+    /// that the copy put into a parent (empty before `synth.inline`).
+    Shared(Copies),
 }
 
 /// What the step did.
@@ -633,7 +662,7 @@ mod tests {
         let flat = build_flat(&plan, None).unwrap();
         let occ = occurrences_of(&plan, &ir);
         let inputs = HoldInputs::default();
-        let base = GoldBase::new(flat.clone(), &inputs, &[], Some(occ)).unwrap();
+        let base = GoldBase::new(flat.clone(), &inputs, &[], Some(Placement::Flat(occ))).unwrap();
         let opts = CheckOpts {
             sim_words: 4,
             budget: Budget::conflicts(1000),

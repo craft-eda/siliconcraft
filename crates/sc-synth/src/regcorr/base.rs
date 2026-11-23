@@ -36,7 +36,7 @@ use sc_core::hier_name::{Form, HierPath};
 use sc_kernel::{Job, try_map, try_map_costed};
 use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
 
-use super::check::Occurrences;
+use super::check::Placement;
 use super::induct::{Rel, roots_of, tasks};
 use super::model::{Kind, Ll, Model};
 
@@ -430,9 +430,29 @@ pub struct GoldBase {
     modules: BTreeMap<String, BModuleId>,
     names: HashMap<u32, BTreeMap<String, NodeId>>,
     per: HashMap<u32, ModBase>,
-    occ: Option<Occurrences>,
+    occ: Option<Placement>,
     flat_module: Option<BModuleId>,
     kept: Vec<BModuleId>,
+    /// The flat path of each occurrence of each module of `ir`, each followed by `/`, made on
+    /// the first [`GoldBase::record_names`] that needs it.
+    prefixes: std::sync::OnceLock<BTreeMap<BModuleId, Vec<String>>>,
+}
+
+/// The flat path of every occurrence of every module of `ir`, each followed by `/` (empty for a
+/// root), by module: the walk of `sc_db::occurrence` from each root (a module that no live
+/// instance names). On the copy of `hier.mode = shared` an instance of a boundary is named by its
+/// path in the parent, so the joined names are the flat path. One table of the occurrences of
+/// modules (not of cells), made once per golden side and only when the record names a register.
+fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
+    let mut out: BTreeMap<BModuleId, Vec<String>> = BTreeMap::new();
+    for root in crate::shared::roots_of(ir, &[]) {
+        let occ = sc_db::occurrence::occurrences(&ir.hier(root));
+        for (o, &m) in occ.modules().iter().enumerate() {
+            let o = u32::try_from(o).expect("an occurrence id fits in u32");
+            out.entry(m).or_default().push(occ.joined(o, "/"));
+        }
+    }
+    out
 }
 
 impl std::fmt::Debug for GoldBase {
@@ -444,15 +464,19 @@ impl std::fmt::Debug for GoldBase {
 }
 
 impl GoldBase {
-    /// Whether the golden side is the flat body (`hier.mode = flat`), the only one whose
-    /// registers the record can name.
+    /// Whether the record can name the registers of this golden side: it is the flat body
+    /// (`hier.mode = flat`) or the modules of `hier.mode = shared`, whose occurrence paths are
+    /// known. A golden side of the modules as lowered and nothing more (`GoldMode::Held`) names
+    /// none.
     #[must_use]
-    pub fn is_flat(&self) -> bool {
+    pub fn names_registers(&self) -> bool {
         self.occ.is_some()
     }
 
-    /// The base of `ir`. `occ` are the occurrences of the modules in the flat body when `ir` is
-    /// one (`hier.mode = flat`), `kept` the keep boundaries (never swept).
+    /// The base of `ir`. `occ` says where the registers of a recorded module are: the
+    /// occurrences of the modules in the flat body when `ir` is one (`hier.mode = flat`), or
+    /// the occurrences that the shared copy put into each parent (`hier.mode = shared`); `kept`
+    /// are the keep boundaries (never swept).
     ///
     /// # Errors
     /// The errors of the job.
@@ -460,11 +484,12 @@ impl GoldBase {
         ir: BitIr,
         inputs: &crate::hold::HoldInputs,
         kept: &[BModuleId],
-        occ: Option<Occurrences>,
+        occ: Option<Placement>,
     ) -> Result<GoldBase, Diagnostic> {
         let facts = crate::hold::facts::Facts::compute(&ir, inputs, kept);
         let mods = ir.modules();
-        let flat_module = (occ.is_some() && mods.len() == 1).then(|| mods[0]);
+        let flat_module =
+            (matches!(occ, Some(Placement::Flat(_))) && mods.len() == 1).then(|| mods[0]);
         let built = try_map(&mods, |_, &m| {
             let mut names = BTreeMap::new();
             for n in ir.nodes_of(m) {
@@ -499,6 +524,7 @@ impl GoldBase {
             occ,
             flat_module,
             kept: kept.to_vec(),
+            prefixes: std::sync::OnceLock::new(),
         })
     }
 
@@ -523,9 +549,10 @@ impl GoldBase {
     }
 
     /// The flat names, on the golden side, of the register `reg` of module `module` and of
-    /// `rep` (empty for none), one pair for each occurrence ([`GoldBase::flat_names`] for two
-    /// registers); empty unless the golden side is the flat body, and for a name that is no live
-    /// flop (the record is untrusted).
+    /// `rep` (empty for none), one pair for each occurrence in the whole design
+    /// ([`GoldBase::flat_names`] for two registers); empty when the golden side cannot name its
+    /// registers ([`GoldBase::names_registers`]), and for a name that is no live flop (the
+    /// record is untrusted).
     #[must_use]
     pub fn record_names(
         &self,
@@ -540,8 +567,9 @@ impl GoldBase {
         self.name_pairs(module, flat_row, reg, rep)
     }
 
-    /// The labels of the flops that `reg` and `rep` stand for, one pair for each target
-    /// (the second is empty without `rep`).
+    /// The flat names of the flops that `reg` and `rep` stand for, one pair for each target and
+    /// each occurrence of the module of the target (the second is empty without `rep`): the
+    /// flat path of the occurrence (empty for a top) and the label of the flop in its module.
     fn name_pairs(
         &self,
         module: &str,
@@ -550,19 +578,30 @@ impl GoldBase {
         rep: &str,
     ) -> Vec<(String, String)> {
         let label = |n: NodeId| self.ir.leaf_label(n).map(|l| l.0.to_owned());
-        self.targets(module, flat_row, reg, rep)
-            .map(|ts| {
-                ts.into_iter()
-                    .filter_map(|(_, n, r)| {
-                        let b = match r {
-                            Some(r) => label(r)?,
-                            None => String::new(),
-                        };
-                        Some((label(n)?, b))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Ok(ts) = self.targets(module, flat_row, reg, rep) else {
+            return Vec::new();
+        };
+        let prefixes = self.prefixes.get_or_init(|| occurrence_prefixes(&self.ir));
+        let mut out = Vec::new();
+        for (m, n, r) in ts {
+            let (Some(a), b) = (label(n), r.map(label)) else {
+                continue;
+            };
+            let b = match b {
+                Some(Some(b)) => b,
+                Some(None) => continue,
+                None => String::new(),
+            };
+            for p in prefixes.get(&m).map_or(&[][..], Vec::as_slice) {
+                let rep = if b.is_empty() {
+                    String::new()
+                } else {
+                    format!("{p}{b}")
+                };
+                out.push((format!("{p}{a}"), rep));
+            }
+        }
+        out
     }
 
     /// The golden modules and registers that a recorded name stands for: one for a module of a
@@ -593,7 +632,7 @@ impl GoldBase {
                 .map_err(|e| (Miss::Place, format!("the occurrence path {p}: {e}")))
         };
         match &self.occ {
-            Some(occ) => {
+            Some(Placement::Flat(occ)) => {
                 let Some(m) = self.flat_module else {
                     return Err((
                         Miss::Flat,
@@ -618,17 +657,32 @@ impl GoldBase {
                     }
                 }
             }
-            None => match self.modules.get(module) {
-                Some(&m) if !self.kept.contains(&m) => {
+            occ => match (self.modules.get(module), occ) {
+                (Some(&m), _) if !self.kept.contains(&m) => {
                     spots.push((m, reg.to_owned(), rep.to_owned()));
                 }
-                Some(_) => {
+                (Some(_), _) => {
                     return Err((
                         Miss::Place,
                         format!("module {module} is a keep boundary, which the pass never sweeps"),
                     ));
                 }
-                None => {
+                // A module that the shared copy put into its parents: the register in each of
+                // its occurrences there.
+                (None, Some(Placement::Shared(copies))) if !flat_row => match copies.get(module) {
+                    Some(at) if !at.is_empty() => {
+                        for (parent, p) in at {
+                            spots.push((*parent, join(p, reg)?, join(p, rep)?));
+                        }
+                    }
+                    _ => {
+                        return Err((
+                            Miss::Place,
+                            format!("module {module} is not in the golden side"),
+                        ));
+                    }
+                },
+                (None, _) => {
                     return Err((
                         Miss::Place,
                         format!("module {module} is not in the golden side"),

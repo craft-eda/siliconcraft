@@ -57,9 +57,10 @@ pub struct HoldCheck<'a> {
     /// lacking registers. They pass the same base as the hint, and the prover decides them.
     #[doc(hidden)]
     pub extra: &'a [(String, String, bool)],
-    /// The occurrences of the modules in the flat body, with `hier.mode = flat`: the register
-    /// correspondence step expands the recorded rows of a module over them.
-    pub occurrences: Option<&'a crate::regcorr::check::Occurrences>,
+    /// Where the registers of each module are (the occurrences in the flat body with
+    /// `hier.mode = flat`, those of the shared copy with `shared`): the register correspondence
+    /// step expands the recorded rows of a module over them.
+    pub occurrences: Option<&'a crate::regcorr::check::Placement>,
 }
 
 /// What the hold step did.

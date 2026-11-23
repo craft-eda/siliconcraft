@@ -1170,3 +1170,104 @@ fn the_check_reads_the_record_of_the_copy() {
     steps(&reg, &mut c, &["synth.lower"]);
     assert_eq!(copied(&c), None);
 }
+
+/// `design()` plus `wrap`: two flops `q1` and `q2` on the same input (an equal pair), each read by
+/// an output, and one instance `w` of it in `top`. `wrap` has one occurrence, so it is no
+/// boundary and `synth.inline` copies it into `top`; `leaf` stays a boundary.
+fn pair_design() -> (WordIr, WModuleId) {
+    let (mut ir, top) = design();
+    let wrap = ir.add_module("wrap").unwrap();
+    let clk = input(&mut ir, wrap, "clk", 1);
+    let a = input(&mut ir, wrap, "a", 1);
+    for (name, out) in [("q1", "y1"), ("q2", "y2")] {
+        let op = ir
+            .add_op(
+                wrap,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d: a,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let q = ValueId::new(ir.op_results(op).start);
+        ir.add_op(
+            wrap,
+            OpSpec::Output {
+                name: out,
+                value: q,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let clk = input(&mut ir, top, "clk", 1);
+    let c = input(&mut ir, top, "c", 1);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: wrap,
+                name: "w",
+                args: &[clk, c],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    for (k, name) in ["z1", "z2"].into_iter().enumerate() {
+        let v = ValueId::new(ir.op_results(u).start + k as u32);
+        ir.add_op(top, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    (ir, top)
+}
+
+/// The whole shared flow with the register correspondence on (the default): the first
+/// `synth.remove_unread` merges the equal pair inside `wrap` before `synth.inline` copies `wrap`
+/// into `top`. `synth.check` finds the recorded relation at its occurrence in the copy, and the
+/// relation reaches the record for sign-off by its flat name.
+#[test]
+fn a_relation_inside_a_copied_module_is_checked_and_recorded() {
+    let reg = registry();
+    let mut set = shared(0).to_vec();
+    set.push((
+        "equiv.clock",
+        KnobValue::List(vec!["clk".to_owned(), "posedge".to_owned()]),
+    ));
+    let mut c = ctx_of(&reg, &set, pair_design());
+    steps(&reg, &mut c, &["synth.lower"]);
+    let first = call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
+    assert_eq!(first["seq"]["merged"], 1, "{first}");
+    let unrecorded = notes(&mut c, "SYN0608");
+    steps(&reg, &mut c, &["synth.inline"]);
+    call(
+        &reg,
+        &mut c,
+        "synth.remove_unread",
+        json!({"flat_only": true}),
+    )
+    .unwrap();
+    steps(&reg, &mut c, &["synth.map"]);
+    let out = call(&reg, &mut c, "synth.check", json!({}))
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    let snap = c.db.snapshot();
+    let rec = snap
+        .design
+        .ext::<sc_synth::EquivRecord>(&sc_synth::EQUIV_RECORD)
+        .map(sc_synth::EquivRecord::rows)
+        .unwrap_or_default();
+    let named: Vec<(String, String)> = rec.into_iter().map(|r| (r.a, r.b)).collect();
+    assert_eq!(
+        named,
+        [("w/q2".to_owned(), "w/q1".to_owned())],
+        "the relation by its flat golden names"
+    );
+    assert!(unrecorded.is_empty(), "{unrecorded:?}");
+}

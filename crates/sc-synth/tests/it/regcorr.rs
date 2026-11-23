@@ -118,7 +118,7 @@ fn run_steps(ir: BitIr, top: BModuleId, steps: u32) -> Run {
 /// The pass on `ir` with the base asked on `gold`: the circuit before the substitutions that
 /// `ir` has (the hold step, runs before). `flat` says that both are the flat body.
 fn run_on(gold: BitIr, ir: BitIr, top: BModuleId, steps: u32, flat: bool) -> Run {
-    let occ = flat.then(sc_synth::Occurrences::new);
+    let occ = flat.then(|| sc_synth::Placement::Flat(sc_synth::Occurrences::new()));
     let gold = std::sync::Arc::new(GoldBase::new(gold, &inputs(steps), &[], occ).unwrap());
     let mut s = BitSubject {
         ir,

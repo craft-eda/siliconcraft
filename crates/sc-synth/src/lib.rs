@@ -92,7 +92,7 @@ pub use matchlib::{
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use progress::{CheckProgress, LiveProgress};
 pub use regcorr::base::GoldBase;
-pub use regcorr::check::{Occurrences, occurrences_of};
+pub use regcorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use specialise::{

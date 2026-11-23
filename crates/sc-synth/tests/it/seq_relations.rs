@@ -115,7 +115,13 @@ fn the_names_of_the_flat_body_are_the_path_of_the_occurrence_and_the_name_in_its
     let occ = occurrences_of(&plan, &ir);
     let flat_names = names(&flat, flat_top(&flat));
     let inputs = sc_synth::HoldInputs::default();
-    let base = GoldBase::new(flat, &inputs, &[], Some(occ.clone())).unwrap();
+    let base = GoldBase::new(
+        flat,
+        &inputs,
+        &[],
+        Some(sc_synth::Placement::Flat(occ.clone())),
+    )
+    .unwrap();
     let mut seen = 0;
     for m in ir.modules() {
         let module = ir.module_name(m);

@@ -1181,7 +1181,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0608,
         summary: "register facts cannot be recorded for sign-off",
-        explanation: "`synth.remove_unread` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side in the flat body to name their registers on: `synth.seq_sweep` is off, or `hier.mode` is not `flat`. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
+        explanation: "`synth.remove_unread` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side to name their registers on, because `synth.seq_sweep` is off. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
     },
     CodeInfo {
         code: SYN0701,
