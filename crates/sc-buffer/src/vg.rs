@@ -27,7 +27,7 @@
 //! stage above gives it another one; the input of a buffer therefore carries, besides its
 //! required time at that slew, the secant of that required time between the input slew 0 and the
 //! fixed one (one more stage of the model per buffer solution), and the stage that closes it
-//! moves the required time along that secant to the slew it gives the pin ([`PinTime`]). That is
+//! moves the required time along that secant to the slew it gives the pin (`PinTime`). That is
 //! exact for a buffer whose delay is linear in its input slew and whose output slew does not
 //! depend on it, and first order otherwise. At every candidate the required time of the open
 //! part is set again from the wire delays and sink slews of the stage of the first buffer of the
