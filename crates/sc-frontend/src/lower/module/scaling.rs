@@ -18,6 +18,7 @@ use crate::exchange::model::{BinOp, Exchange};
 const OPTS: LowerOptions = LowerOptions {
     array_warn_bits: u64::MAX,
     unroll_limit: 1 << 20,
+    array_marks: false,
 };
 
 /// A top that instantiates `n` modules of different definitions, each with a combinational

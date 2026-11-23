@@ -804,11 +804,13 @@ fn peaks_record_the_largest_unroll() {
     // A limit of exactly the peak still lowers; one below it is RTL0209.
     let at = LowerOptions {
         unroll_limit: l.peaks.iterations.max(l.peaks.calls),
+        array_marks: false,
         ..LowerOptions::defaults()
     };
     assert!(lower(&recorded("loops"), &at, None).is_ok());
     let below = LowerOptions {
         unroll_limit: l.peaks.iterations - 1,
+        array_marks: false,
         ..LowerOptions::defaults()
     };
     let errs = lower(&recorded("loops"), &below, None).unwrap_err();

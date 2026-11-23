@@ -1084,6 +1084,7 @@ fn array_size_warning_rtl0212() {
     let opts = LowerOptions {
         array_warn_bits: 64,
         unroll_limit: 65536,
+        array_marks: false,
     };
     let module = |n: i32| {
         let mut b = ExBuilder::new();
@@ -2289,6 +2290,7 @@ fn constant_table_size_warning_rtl0250() {
     let opts = LowerOptions {
         array_warn_bits: 32,
         unroll_limit: 65536,
+        array_marks: false,
     };
     // 5 x 8 = 40 bits with a computed index.
     let ex = rom_read(&[1, 2, 3, 4, 5], (0, 4), false, Some((3, false)));
@@ -2305,6 +2307,7 @@ fn constant_table_size_warning_rtl0250() {
     let at = LowerOptions {
         array_warn_bits: 40,
         unroll_limit: 65536,
+        array_marks: false,
     };
     let l = lowered_with(&ex, &at);
     assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
@@ -2383,6 +2386,7 @@ fn constant_struct_table_with_an_array_member_warns() {
     let opts = LowerOptions {
         array_warn_bits: 16,
         unroll_limit: 65536,
+        array_marks: false,
     };
     let mut b = ExBuilder::new();
     let t8 = b.bits(8, false, false);
@@ -2840,6 +2844,38 @@ fn a_decoded_read_is_right_for_every_index_at_any_count() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// With `array_marks` the decoded read is one `onehot_mux` over the hits of its rows, with the
+/// same value for every index.
+#[test]
+fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
+    let opts = LowerOptions {
+        array_marks: true,
+        ..LowerOptions::defaults()
+    };
+    for n in [16i32, 24] {
+        let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
+        let iw = l + 1;
+        let ex = dynamic_read(false, (0, n - 1), (iw, false));
+        // The verifier notes that the select is assumed one-hot (`WRD0110`), so no `lowered_with`.
+        let low = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
+        let b = built(&low);
+        assert_eq!(b.count(OpKind::OnehotMux), 1, "n = {n}");
+        assert_eq!(b.count(OpKind::Or), 0, "n = {n}");
+        let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
+        for raw in 0..(1u128 << iw) {
+            let mut with_i = ins.clone();
+            with_i.push(inp("i", raw));
+            let y = run_dc(&low, &with_i, Dc::Zero)["y"];
+            let want = if raw < u128::try_from(n).unwrap() {
+                data(i32::try_from(raw).unwrap())
+            } else {
+                0
+            };
+            assert_eq!(y, want, "n = {n} index {raw}");
         }
     }
 }

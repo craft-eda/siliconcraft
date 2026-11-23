@@ -40,6 +40,7 @@ fn opts() -> LowerOptions {
     LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
+        array_marks: false,
     }
 }
 

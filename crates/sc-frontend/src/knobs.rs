@@ -14,6 +14,8 @@ sc_api::knobs! {
         /// unrolls. The loops of a procedure count together, nested loops included, and so do
         /// the loops of the subroutines that it calls.
         unroll_limit: i64 = 65536, range(1, i64::MAX), proposed, experimental, semantic;
+        /// Whether the decoded read of an unpacked array with a computed index is one `onehot_mux` over the hits of its rows, in place of an OR of ANDs. The value is the same: the hits are exclusive. `datapath.array_marks` then marks the read as a region. Off: the read is the OR of ANDs.
+        array_marks: bool = false, any, proposed, experimental, semantic;
     }
 }
 
@@ -52,6 +54,7 @@ impl LowerOptions {
         Ok(LowerOptions {
             array_warn_bits: nonneg("array_warn_bits", k.array_warn_bits)?,
             unroll_limit: nonneg("unroll_limit", k.unroll_limit)?,
+            array_marks: k.array_marks,
         })
     }
 }
@@ -65,7 +68,7 @@ mod tests {
     #[test]
     fn knob_defaults_match_spec() {
         let defs = FrontendKnobs::defs();
-        assert_eq!(defs.len(), 2);
+        assert_eq!(defs.len(), 3);
         assert_eq!(defs[0].name, "frontend.array_warn_bits");
         assert_eq!(defs[0].default, KnobValue::Int(4096));
         assert_eq!(defs[0].class, KnobClass::Semantic);
@@ -74,6 +77,8 @@ mod tests {
         assert_eq!(defs[1].class, KnobClass::Semantic);
         assert!(matches!(defs[0].provenance, Provenance::Measured(_)));
         assert_eq!(defs[1].provenance, Provenance::Proposed);
+        assert_eq!(defs[2].name, "frontend.array_marks");
+        assert_eq!(defs[2].default, KnobValue::Bool(false));
         let k = FrontendKnobs::default();
         assert_eq!((k.array_warn_bits, k.unroll_limit), (4096, 65536));
         let o = LowerOptions::defaults();
