@@ -206,6 +206,8 @@ pub struct MatchLib {
     delays: DelayEstimate,
     /// The pin of `Master::pins` that feeds each variable of the function of a usable cell.
     var_pins: BTreeMap<LibCellId, Vec<u16>>,
+    /// The truth table `(k, bits)` of each usable combinational cell, by `LibCellId`.
+    cell_tts: BTreeMap<LibCellId, (u8, u64)>,
     /// The cells of the classes that are not usable, by class.
     excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
     /// The signatures (`npn::signature`) of the classes, so a function of no class is known
@@ -430,6 +432,7 @@ struct Found {
     tristates: Vec<TriStateCell>,
     ties: Vec<TieCell>,
     var_pins: BTreeMap<LibCellId, Vec<u16>>,
+    cell_tts: BTreeMap<LibCellId, (u8, u64)>,
     excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
 }
 
@@ -612,6 +615,7 @@ impl Found {
         }
         if let Some(pins) = pins_of(m) {
             self.var_pins.insert(id, pins);
+            self.cell_tts.insert(id, (k, bits));
         }
         let (canon, to_canonical) = canonical(bits, k);
         self.classes.entry((k, canon)).or_default().push(Member {
@@ -855,6 +859,7 @@ impl MatchLib {
             },
             delays,
             var_pins: f.var_pins,
+            cell_tts: f.cell_tts,
             excluded: f.excluded,
         })
     }
@@ -936,6 +941,13 @@ impl MatchLib {
     #[must_use]
     pub fn var_pins(&self, cell: LibCellId) -> Option<&[u16]> {
         self.var_pins.get(&cell).map(Vec::as_slice)
+    }
+
+    /// The truth table `(k, bits)` of a usable combinational cell: variable `i` is the pin
+    /// `var_pins(cell)[i]`, row `r` has variable `i` at bit `i` of `r`. `None` for any other cell.
+    #[must_use]
+    pub fn cell_function(&self, cell: LibCellId) -> Option<(u8, u64)> {
+        self.cell_tts.get(&cell).copied()
     }
 
     /// The usable combinational cells of the classes, ascending by `LibCellId`.

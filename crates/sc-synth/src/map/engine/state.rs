@@ -145,7 +145,7 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
     };
     let cell_area = st.cell_area(&led, lib);
     let objective = st.objective(&led);
-    let cover = Cover {
+    let mut cover = Cover {
         gates,
         wires,
         flop_qn,
@@ -153,6 +153,8 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
         objective_passes: passes,
         timing: None,
     };
+    crate::map::fold::fold_constant_pins(&mut cover, lib);
+    let cell_area = cover.area;
     Ok(CoverResult {
         cover,
         cell_area,

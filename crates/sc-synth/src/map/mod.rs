@@ -18,6 +18,7 @@ pub mod cuts;
 pub mod delay;
 pub mod dump;
 pub mod engine;
+mod fold;
 pub mod gates;
 pub mod import;
 pub mod multi;

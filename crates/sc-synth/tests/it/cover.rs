@@ -551,11 +551,13 @@ fn exact_area_never_worse_than_area_flow() {
             flow.objective_passes[0], c.objective_passes[0],
             "the first pass is the same"
         );
-        assert_eq!(flow.area, c.objective_passes[0]);
+        // The constant pins of the cover are folded after the passes, which can only make the
+        // cells smaller than the objective the passes counted.
+        assert!(flow.area <= c.objective_passes[0] + 1e-6);
         for w in c.objective_passes.windows(2) {
             assert!(w[1] <= w[0] + 1e-6, "{:?}", c.objective_passes);
         }
-        assert_eq!(c.area, c.objective_passes[2]);
+        assert!(c.area <= c.objective_passes[2] + 1e-6);
         better += c.objective_passes[0] - c.area;
     }
     // The exact passes find savings that area flow misses.

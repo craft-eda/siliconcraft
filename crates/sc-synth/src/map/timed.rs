@@ -881,7 +881,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         .collect();
     let cell_area = st.cell_area(&led, lib);
     let objective = st.objective(&led);
-    let cover = Cover {
+    let mut cover = Cover {
         gates,
         wires,
         flop_qn,
@@ -895,6 +895,8 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
             worst,
         }),
     };
+    crate::map::fold::fold_constant_pins(&mut cover, lib);
+    let cell_area = cover.area;
     Ok(CoverResult {
         cover,
         cell_area,
