@@ -130,6 +130,11 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `FuseReversesTerms` | A fused sum places its addends in reverse order. | `check_fused_sums_structure_is_pinned` |
 | `FuseDropsProductRow` | A fused sum leaves out the first row of each product. | `check_fused_sums_values` |
 | `FuseSignBitPositive` | A fused sum weighs the sign bit of a sign extension positive. | `check_fused_sums_values` |
+| `FuseProductXDropped` | A fused sum leaves the x of the factors of a product out of its x rail. | `check_fused_sums_x_rails_match_the_chain` |
+| `FuseShiftedOutBitsMakeX` | A fused sum counts the x of a bit that a constant shift pushes out of the width. | `check_fused_sums_x_rails_match_the_chain` |
+| `FuseTwoSharesFree` | A fused sum in the two-valued encoding shares one free input among its result bits. | `check_fused_sums_two_valued_free_bits` |
+| `FuseNoLookThrough` | A fused sum does not look through wiring that changes nothing. | `check_fused_sums_look_through_wiring` |
+| `FuseIgnoresExternal` | A fused sum ignores the signals that the caller reads outside the nodes. | `check_fused_sums_external_readers_end_a_tree` |
 | `AsyncResetOnXIgnored` | An x reset is ignored by the stored value. | `check_async_reset_x_merges` |
 | `UnresetGoldStartsZero` | An unreset gold register starts at 0. | `check_unreset_gold_starts_free` |
 | `UnresetGoldStartsX` | An unreset gold register starts at x. | `check_unreset_gold_starts_free` |
