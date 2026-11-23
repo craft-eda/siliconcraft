@@ -12,7 +12,6 @@
 //! that no longer reaches back and a change of the whole placement mark every net; a failed
 //! sync leaves the estimator in "rebuild all": every entry dropped, every net marked, no cursor.
 
-use sc_core::digest::StableHasher;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -861,12 +860,14 @@ fn pin_nets(d: &Design, i: InstId, out: &mut Vec<NetId>) {
 /// A 128-bit fingerprint of everything of `spec` the model reads: the pins (location and ID,
 /// in order), the sink capacitances (bits), the unit class and what a buffered-net model reads of
 /// the driver. The name is for messages only.
-/// Two SipHash-1-3 runs with fixed keys and different prefixes; compared within one process
-/// only, never stored.
+/// Two runs of `std::hash::DefaultHasher::new()` with different prefixes. That hasher has fixed
+/// keys, so it gives the same value for the same input within one build; a fingerprint is
+/// compared within one process only and never stored, so the fast hasher is used on this
+/// per-net path rather than one that is stable across builds.
 #[must_use]
 pub fn fingerprint(spec: &NetSpec) -> Fingerprint {
     let run = |salt: u8| {
-        let mut h = StableHasher::new();
+        let mut h = std::hash::DefaultHasher::new();
         salt.hash(&mut h);
         spec.pins.len().hash(&mut h);
         for p in &spec.pins {

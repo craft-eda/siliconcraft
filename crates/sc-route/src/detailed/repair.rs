@@ -2150,11 +2150,15 @@ struct Probe {
 }
 
 /// What a window saw: its area, the shapes around it (the sum of their hashes, so the order does
-/// not matter) and the metal and terminals of its own nets.
+/// not matter) and the metal and terminals of its own nets. Hashed with
+/// `std::hash::DefaultHasher::new()`, which has fixed keys and gives the same value for the same
+/// input within one build: a signature is compared within one process only (its equality feeds
+/// `refused_same`) and never stored, so the fast hasher is used on this per-window path rather
+/// than one that is stable across builds.
 fn signature(w: &RWin, context: &[Shape], plans: &[RipPlan]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let one = |f: &dyn Fn(&mut sc_core::digest::StableHasher)| {
-        let mut h = sc_core::digest::StableHasher::new();
+    let one = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
+        let mut h = std::hash::DefaultHasher::new();
         f(&mut h);
         h.finish()
     };
