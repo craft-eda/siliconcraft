@@ -1143,20 +1143,30 @@ fn the_marks_change_no_gate_count_at_lowering() {
 
 // ---- the array mark ---------------------------------------------------------------------------
 
-/// A module `top` with a one-hot read of `rows` rows of 8 bits: `y = onehot_mux(sel, d0 ..)`.
-fn memory_read(rows: u32) -> WordIr {
+/// A module `top` with a one-hot read of `rows` rows of `width` bits,
+/// `y = onehot_mux(sel, d0 ..)`, marked as the read of an array when `array` (what the
+/// frontend does for a decoded read).
+fn read_of(rows: u32, width: u32, array: bool) -> WordIr {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let sel = input(&mut ir, m, "sel", rows);
     let d: Vec<ValueId> = (0..rows)
-        .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+        .map(|i| input(&mut ir, m, &format!("d{i}"), width))
         .collect();
     let op = ir
         .add_op(m, OpSpec::OnehotMux { sel, data: &d }, None, None)
         .unwrap();
+    if array {
+        ir.set_array_read(op).unwrap();
+    }
     let y = value(&ir, op);
     output(&mut ir, m, "y", y);
     ir
+}
+
+/// A flagged read of `rows` rows of 8 bits.
+fn memory_read(rows: u32) -> WordIr {
+    read_of(rows, 8, true)
 }
 
 fn lowered_array(ir: &WordIr, min_rows: Option<u32>, adders: bool) -> Lowered {
@@ -1271,4 +1281,111 @@ fn a_read_below_the_row_limit_or_with_the_marks_off_opens_no_region() {
     assert_eq!(lowered_array(&ir, None, true).regions.len(), 0);
     // The marks of the adders off: the array read still has its region.
     assert_eq!(lowered_array(&ir, Some(16), false).regions.len(), 1);
+}
+
+/// The ANDs that carry the tag of region `k` in the top module.
+fn tagged_with(l: &Lowered, k: u32) -> usize {
+    l.bit
+        .nodes_of(top(&l.bit))
+        .into_iter()
+        .filter(|n| l.bit.node_dp_region(*n) == Some(DpRegionId::new(k)))
+        .count()
+}
+
+#[test]
+fn a_onehot_mux_that_is_no_array_read_opens_no_region_whatever_its_size() {
+    // A unique `case` or a CSR read mux is a `onehot_mux` too; only the frontend's mark makes an
+    // array read. Both knobs are on (`array_min_rows` 16), the ops have 16 and 40 arms.
+    for rows in [16, 40] {
+        let l = lowered_array(&read_of(rows, 8, false), Some(16), true);
+        assert_eq!(l.regions.len(), 0, "{rows} arms");
+        assert_eq!(l.bit.arith_regions().count(), 0, "{rows} arms");
+    }
+}
+
+#[test]
+fn array_reads_of_17_and_24_rows_and_of_one_bit_are_regions_with_every_role() {
+    for (rows, width) in [(17u32, 8u32), (24, 8), (16, 1), (24, 1)] {
+        let l = lowered_array(&read_of(rows, width, true), Some(16), true);
+        assert_eq!(l.regions.len(), 1, "{rows} x {width}");
+        assert_eq!(l.regions[0].1.width, width);
+        let roles = roles_of(&l, 0, 0);
+        let row_roles = roles
+            .iter()
+            .filter(|(r, _)| matches!(r, sc_db::Role::Row(0, _)))
+            .count();
+        let bit_roles = roles
+            .iter()
+            .filter(|(r, _)| matches!(r, sc_db::Role::RData(_)))
+            .count();
+        assert_eq!(
+            (row_roles as u32, bit_roles as u32),
+            (rows, width),
+            "{rows} x {width}"
+        );
+        // One AND of each row and rows - 1 of the tree, for each bit.
+        assert_eq!(
+            tagged_with(&l, 0) as u32,
+            width * (2 * rows - 1),
+            "{rows} x {width}"
+        );
+    }
+}
+
+#[test]
+fn an_array_read_with_constant_rows_keeps_the_roles_of_all_its_bits() {
+    // Row 0 is the constant 0 (no gate) and row 1 the constant 15 (the select itself).
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let sel = input(&mut ir, m, "sel", 16);
+    let c0 = ir
+        .add_op(m, OpSpec::Const(&Bits::from_u64(4, 0).unwrap()), None, None)
+        .unwrap();
+    let c1 = ir
+        .add_op(
+            m,
+            OpSpec::Const(&Bits::from_u64(4, 15).unwrap()),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut d = vec![value(&ir, c0), value(&ir, c1)];
+    for i in 2..16 {
+        d.push(input(&mut ir, m, &format!("d{i}"), 4));
+    }
+    let op = ir
+        .add_op(m, OpSpec::OnehotMux { sel, data: &d }, None, None)
+        .unwrap();
+    ir.set_array_read(op).unwrap();
+    let y = value(&ir, op);
+    output(&mut ir, m, "y", y);
+    let l = lowered_array(&ir, Some(16), true);
+    assert_eq!(l.regions.len(), 1);
+    assert_eq!(roles_of(&l, 0, 0).len(), 16 + 4);
+    // 14 ANDs of the variable rows and the tree over the 15 terms that are not zero, a bit.
+    assert_eq!(tagged_with(&l, 0), 4 * (14 + 14));
+}
+
+#[test]
+fn a_second_read_that_overlaps_an_earlier_one_keeps_all_its_gates_tagged() {
+    // Two reads of the same select and data: the second must not reuse the gates of the first,
+    // or a gate of its tree would carry the tag of the other region.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let sel = input(&mut ir, m, "sel", 16);
+    let d: Vec<ValueId> = (0..16)
+        .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+        .collect();
+    for name in ["y0", "y1"] {
+        let op = ir
+            .add_op(m, OpSpec::OnehotMux { sel, data: &d }, None, None)
+            .unwrap();
+        ir.set_array_read(op).unwrap();
+        let y = value(&ir, op);
+        output(&mut ir, m, name, y);
+    }
+    let l = lowered_array(&ir, Some(16), true);
+    assert_eq!(l.regions.len(), 2);
+    assert_eq!(tagged_with(&l, 0), 8 * (16 + 15));
+    assert_eq!(tagged_with(&l, 1), 8 * (16 + 15));
 }

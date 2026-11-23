@@ -60,8 +60,10 @@ pub enum Role {
     FuseA(u32, u32),
     /// Bit `i` of the factor `b` of the product of addend `k`: `FuseB(k, i)`.
     FuseB(u32, u32),
-    /// The select of row `r` of the read port `p` of a memory: `Row(p, r)`. It is one-hot over
-    /// the rows of the port.
+    /// The select of row `r` of the read port `p` of a memory: `Row(p, r)`, the hit of the
+    /// position against row `r`. At most one select of the port is set: exactly one when the
+    /// position is in range, none when it is out of range. The port is 0 until the write side
+    /// has regions of its own.
     Row(u32, u32),
     /// Bit `b` of the data that a read of a memory returns.
     RData(u32),

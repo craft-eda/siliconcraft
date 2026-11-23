@@ -10,17 +10,24 @@ use sc_core::id::DpRegionId;
 use sc_db::Role;
 
 /// A region whose roles were pruned: module, region, the roles left, the number taken out.
-type Pruned = (sc_bit::BModuleId, DpRegionId, Vec<(Role, sc_bit::Lit)>, u32);
+type Pruned = (
+    sc_bit::BModuleId,
+    DpRegionId,
+    Vec<(Role, sc_bit::Lit)>,
+    u32,
+    bool,
+);
 
 fn is_output(role: Role) -> bool {
     matches!(role, Role::Sum(_) | Role::Cout | Role::RData(_))
 }
 
-/// Takes out the roles of the outputs of an arithmetic region (a sum bit or the carry-out)
-/// whose node a pass removed because nothing reads it: the adder is still an adder with fewer
-/// outputs. Returns, per region and in region order, the number of roles taken out; the caller
-/// notes it (`SYN0918`). One pass over the role literals.
-pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
+/// Takes out the roles of the outputs of an arithmetic region (a sum bit or the carry-out) or
+/// of an array region (a data bit) whose node a pass removed because nothing reads it: the
+/// adder is still an adder with fewer outputs. Returns, per region and in region order, the
+/// number of roles taken out and whether the region is an array region; the caller notes it
+/// (`SYN0918`, `SYN0921`). One pass over the role literals.
+pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
     let mut changes: Vec<Pruned> = Vec::new();
     for (m, r, ports) in ir.arith_regions() {
         let keep: Vec<(Role, sc_bit::Lit)> = ports
@@ -30,13 +37,14 @@ pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
             .collect();
         if keep.len() != ports.len() {
             let n = u32::try_from(ports.len() - keep.len()).unwrap_or(u32::MAX);
-            changes.push((m, r, keep, n));
+            let array = ports.iter().any(|(role, _)| matches!(role, Role::RData(_)));
+            changes.push((m, r, keep, n, array));
         }
     }
     let mut out = Vec::with_capacity(changes.len());
-    for (m, r, keep, n) in changes {
+    for (m, r, keep, n, array) in changes {
         ir.set_arith_ports(m, r, keep);
-        out.push((r, n));
+        out.push((r, n, array));
     }
     out
 }
@@ -124,7 +132,7 @@ mod tests {
         ir.set_arith_ports(m, DpRegionId::new(2), roles);
         ir.kill_node(extra.node()).unwrap();
         let pruned = super::prune_unread_outputs(&mut ir);
-        assert_eq!(pruned, vec![(DpRegionId::new(2), 1)]);
+        assert_eq!(pruned, vec![(DpRegionId::new(2), 1, false)]);
         let left: Vec<Role> = ir
             .arith_ports(m, DpRegionId::new(2))
             .iter()

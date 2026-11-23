@@ -180,7 +180,8 @@ pub const CODES: &[CodeInfo] = &[
                       operand, a replicate count of zero, reset flags that name an \
                       asynchronous reset without a reset or set a bit above bit 3, or an \
                       asynchronous reset value that is not the result of a `word.const` op, or the \
-                      vector mark on a port that is not one bit wide. Severity: error.",
+                      vector mark on a port that is not one bit wide, or an attribute of a \
+                      `word.onehot_mux` other than 0 and the array-read mark 1. Severity: error.",
     },
     CodeInfo {
         code: WRD0110,

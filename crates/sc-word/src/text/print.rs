@@ -107,6 +107,10 @@ impl Printer<'_> {
                     self.arg(&args, 1)
                 );
             }
+            OpKind::OnehotMux => {
+                let mark = if ir.is_array_read(op) { "array " } else { "" };
+                let _ = write!(out, " {mark}{}", self.list(&args));
+            }
             OpKind::Slice | OpKind::Replicate => {
                 let _ = write!(out, " {}, {}", self.arg(&args, 0), attr[0]);
             }

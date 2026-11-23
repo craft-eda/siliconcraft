@@ -2848,8 +2848,9 @@ fn a_decoded_read_is_right_for_every_index_at_any_count() {
     }
 }
 
-/// With `array_marks` the decoded read is one `onehot_mux` over the hits of its rows, with the
-/// same value for every index.
+/// With `array_marks` the decoded read is one `onehot_mux` over the hits of its rows, marked as
+/// the read of an array, with the same value for every index, in both state kinds and with
+/// both choices for the free bits.
 #[test]
 fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
     let opts = LowerOptions {
@@ -2859,25 +2860,75 @@ fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
     for n in [16i32, 24] {
         let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
         let iw = l + 1;
-        let ex = dynamic_read(false, (0, n - 1), (iw, false));
-        // The verifier notes that the select is assumed one-hot (`WRD0110`), so no `lowered_with`.
-        let low = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
-        let b = built(&low);
-        assert_eq!(b.count(OpKind::OnehotMux), 1, "n = {n}");
-        assert_eq!(b.count(OpKind::Or), 0, "n = {n}");
-        let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
-        for raw in 0..(1u128 << iw) {
-            let mut with_i = ins.clone();
-            with_i.push(inp("i", raw));
-            let y = run_dc(&low, &with_i, Dc::Zero)["y"];
-            let want = if raw < u128::try_from(n).unwrap() {
-                data(i32::try_from(raw).unwrap())
-            } else {
-                0
-            };
-            assert_eq!(y, want, "n = {n} index {raw}");
+        for four in [false, true] {
+            let ex = dynamic_read(four, (0, n - 1), (iw, false));
+            let low = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
+            let b = built(&low);
+            assert_eq!(b.count(OpKind::OnehotMux), 1, "n = {n}");
+            assert_eq!(b.count(OpKind::Or), 0, "n = {n}");
+            let op = low
+                .ir
+                .ops_of(low.tops[0])
+                .into_iter()
+                .find(|o| low.ir.op_kind(*o) == OpKind::OnehotMux)
+                .unwrap();
+            assert!(low.ir.is_array_read(op));
+            // The verifier assumes the select one-hot and says so, once.
+            let r = sc_word::verify(
+                &low.ir,
+                &Design::new().dp_regions,
+                &VerifyOptions::structural(0),
+            );
+            let notes: Vec<_> = r
+                .diags
+                .iter()
+                .filter(|d| d.code().as_str() == "WRD0110")
+                .collect();
+            assert_eq!(notes.len(), 1, "{:?}", r.diags);
+            assert!(
+                notes[0].message.starts_with("the select of wop#")
+                    && notes[0].message.ends_with(" is assumed one-hot"),
+                "{}",
+                notes[0].message
+            );
+            let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
+            for raw in 0..(1u128 << iw) {
+                let mut with_i = ins.clone();
+                with_i.push(inp("i", raw));
+                for dc in [Dc::Zero, Dc::Ones] {
+                    let y = run_dc(&low, &with_i, dc)["y"];
+                    let want = if raw < u128::try_from(n).unwrap() {
+                        data(i32::try_from(raw).unwrap())
+                    } else if four && dc == Dc::Ones {
+                        0xff
+                    } else {
+                        0
+                    };
+                    assert_eq!(y, want, "n = {n} four={four} {dc:?} index {raw}");
+                }
+            }
         }
     }
+}
+
+/// A read of a constant table is not the read of an array: no mark, the OR of ANDs.
+#[test]
+fn a_constant_table_is_not_marked_as_an_array_read() {
+    let opts = LowerOptions {
+        array_marks: true,
+        ..LowerOptions::defaults()
+    };
+    let vals: Vec<u8> = (0..20).map(|k| 0x10 + k).collect();
+    let ex = rom_read(&vals, (0, 19), false, Some((5, false)));
+    let low = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
+    let b = built(&low);
+    assert_eq!(
+        b.count(OpKind::OnehotMux),
+        0,
+        "{}",
+        sc_word::print(&low.ir, &Design::new())
+    );
+    assert!(b.count(OpKind::Or) >= 1);
 }
 
 #[test]

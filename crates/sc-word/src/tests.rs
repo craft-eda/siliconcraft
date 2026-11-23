@@ -2102,3 +2102,46 @@ fn set_port_vector_marks_one_bit_ports_only() {
     let got = snap.design.ext::<WordIr>(&WORD).unwrap();
     assert!(got.port_is_vector(a) && got.port_is_vector(o) && !got.port_is_vector(w));
 }
+
+#[test]
+fn the_array_read_mark_is_set_only_on_a_onehot_mux_and_is_checked() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("m").unwrap();
+    let port = |ir: &mut WordIr, name: &str, width: u32| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width }, None, None)
+            .unwrap();
+        val(ir, op)
+    };
+    let sel = port(&mut ir, "sel", 2);
+    let a = port(&mut ir, "a", 4);
+    let b = port(&mut ir, "b", 4);
+    let op = ir
+        .add_op(m, OpSpec::OnehotMux { sel, data: &[a, b] }, None, None)
+        .unwrap();
+    let input_op = ir.value_op(a);
+    assert!(!ir.is_array_read(op));
+    // Only a onehot_mux takes the mark.
+    let e = ir.set_array_read(input_op).unwrap_err();
+    assert_eq!(e.code().as_str(), "WRD0103");
+    assert!(!ir.is_array_read(input_op));
+    ir.set_array_read(op).unwrap();
+    assert!(ir.is_array_read(op));
+    assert_eq!(ir.op_attr(op), [1, 0]);
+    // Any other attribute of the op is refused by the verifier.
+    let mut bad = ir.clone();
+    bad.ops_attr.set(op.raw(), [2, 0]);
+    let report = crate::verify(
+        &bad,
+        &sc_db::DpRegionTable::default(),
+        &crate::VerifyOptions::structural(0),
+    );
+    assert!(
+        report
+            .diags
+            .iter()
+            .any(|d| d.code().as_str() == "WRD0109" && d.message.contains("not 0 or 1 and 0")),
+        "{:#?}",
+        report.diags
+    );
+}

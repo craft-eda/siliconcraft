@@ -3,7 +3,7 @@
 //! A vector form such as `assign c[8:1] = g | (p & c[7:0]);` reads bits of `c` that its own
 //! `or` writes, so the word-level graph has a cycle, although each bit of `c` depends on the
 //! bit below it only. [`split_cycles`] finds the strongly connected sets of the bitwise ops
-//! (`and`, `or`, `xor`, `not`, `mux`, `slice`, `concat`, `replicate`, `zext`, `sext`, and a shift
+//! (`and`, `or`, `xor`, `not`, `mux`, `onehot_mux` (per bit over its data operands, with every bit of its select), `slice`, `concat`, `replicate`, `zext`, `sext`, and a shift
 //! by a constant) of a module
 //! and rewrites each set bit by bit: a bit of a bitwise op is a one-bit op of the same bits of
 //! its operands, and a bit of a `slice`, `concat`, `replicate`, extension or shift by a constant is the
@@ -45,6 +45,7 @@ fn bitwise(ir: &WordIr, op: OpId) -> bool {
         | OpKind::Xor
         | OpKind::Not
         | OpKind::Mux
+        | OpKind::OnehotMux
         | OpKind::Slice
         | OpKind::Concat
         | OpKind::Replicate
@@ -393,6 +394,16 @@ impl BitOps {
                             steps.push(Step::Enter(args[1], j));
                             steps.push(Step::Enter(args[2], j));
                         }
+                        OpKind::OnehotMux => {
+                            // Bit `j` reads bit `j` of every data value and every bit of the
+                            // select, which is one value.
+                            for k in 0..wa(cx, 0) {
+                                steps.push(Step::Enter(args[0], k));
+                            }
+                            for a in &args[1..] {
+                                steps.push(Step::Enter(*a, j));
+                            }
+                        }
                         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
                             let w = wa(cx, 0);
                             if let Some(src) =
@@ -490,6 +501,36 @@ impl BitOps {
                             }
                         }
                         OpKind::Sext => at(self, args[0], j.min(cx.ir.value_width(args[0]) - 1)),
+                        OpKind::OnehotMux => {
+                            let w0 = cx.ir.value_width(args[0]);
+                            let sel_bits: Option<Vec<ValueId>> =
+                                (0..w0).map(|k| at(self, args[0], k)).collect();
+                            let data: Option<Vec<ValueId>> =
+                                args[1..].iter().map(|a| at(self, *a, j)).collect();
+                            match (sel_bits, data) {
+                                (Some(mut sel_bits), Some(data)) => {
+                                    // The first operand of a concat is its top bit.
+                                    sel_bits.reverse();
+                                    let sel = make(
+                                        cx,
+                                        OpSpec::Nary {
+                                            kind: OpKind::Concat,
+                                            args: &sel_bits,
+                                        },
+                                        &sp,
+                                    )?;
+                                    self.made(cx, sel);
+                                    let m = make(cx, OpSpec::OnehotMux { sel, data: &data }, &sp)?;
+                                    self.made(cx, m);
+                                    if cx.ir.is_array_read(op) {
+                                        let new_op = cx.ir.value_op(m);
+                                        cx.ir.set_array_read(new_op)?;
+                                    }
+                                    Some(m)
+                                }
+                                _ => None,
+                            }
+                        }
                         OpKind::Mux => {
                             let (t, f) = (at(self, args[1], j), at(self, args[2], j));
                             let sel = at(self, args[0], 0);

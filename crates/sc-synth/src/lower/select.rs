@@ -56,10 +56,11 @@ impl Lowerer<'_> {
             data.push(self.operand(md, *d)?);
         }
         let width = data[0].len();
-        // The read of a memory is a region of its own (the region of the op is its parent):
+        // The read of a memory (an op that the frontend marked, never a `case` merge or a table)
+        // is a region of its own (the region of the op is its parent):
         // the gates of all bits carry its tag, the row selects and the data bits are its roles.
         let open = match self.array_min {
-            Some(min) if data.len() >= min as usize => {
+            Some(min) if self.word.is_array_read(op) && data.len() >= min as usize => {
                 self.open_arith(ArithKind::ArrayRead, md.b, width, dp)
             }
             _ => None,

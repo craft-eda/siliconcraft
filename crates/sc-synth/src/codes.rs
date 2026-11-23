@@ -361,6 +361,10 @@ pub const SYN0918: Code = Code::note("SYN0918");
 pub const SYN0919: Code = Code::note("SYN0919");
 /// The jobs of the read of a memory are not run.
 pub const SYN0920: Code = Code::note("SYN0920");
+/// An array region lost the roles of data bits that nothing reads.
+pub const SYN0921: Code = Code::note("SYN0921");
+/// A module with array regions is optimised with no region cuts: the jobs regroup their rows.
+pub const SYN0922: Code = Code::note("SYN0922");
 
 /// The design has no Bit IR to inline.
 pub const SYN1001: Code = Code::error("SYN1001");
@@ -1315,7 +1319,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0920,
         summary: "the jobs of the regions of array reads keep their logic",
-        explanation: "`synth.logic_opt` does not run the job of an array region (the read of a memory marked by `datapath.array_marks`): the AND-OR tree of every data bit groups the rows the same way, and the worker would regroup them for each bit. The gates stay as lowered, with their tag and boundary signals. The message gives the number of jobs and the gates they hold. Severity: note.",
+        explanation: "`synth.logic_opt` does not run the job of an array region (the read of a memory marked by `datapath.array_marks`): the AND-OR tree of every data bit groups the rows the same way, and the worker would regroup them for each bit. The gates stay as lowered, with their tag and boundary signals. The message gives the number of array regions and the gates that carry their tag, once for the whole run. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0921,
+        summary: "an array region lost the roles of data bits that nothing reads",
+        explanation: "A pass removed the node of a data bit (`RData`) of an array region because nothing reads it. The region stays the read of a memory with fewer data bits and loses the roles of those bits. The message names the region and the number of roles. A region that loses a row select, or its last data bit, is dissolved instead (`DB0016`). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0922,
+        summary: "the jobs rebuild the gates of an array region with no region tag",
+        explanation: "`synth.logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. Leave `logic_opt.region_cuts` on to keep the array reads as lowered. Severity: note.",
     },
     CodeInfo {
         code: SYN1001,

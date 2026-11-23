@@ -376,6 +376,10 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         false,
     );
     add(ir, OpSpec::OnehotMux { sel, data: &[a, b] }, None, false);
+    // The read of an array, with the array mark.
+    let marked = add(ir, OpSpec::OnehotMux { sel, data: &[b, a] }, None, false);
+    let marked_op = ir.value_op(marked);
+    ir.set_array_read(marked_op).unwrap();
     add(ir, OpSpec::Tristate { en: t, data: a }, None, false);
     let _ = cat;
     // Registers: the seven forms, with the names of the register grammar.

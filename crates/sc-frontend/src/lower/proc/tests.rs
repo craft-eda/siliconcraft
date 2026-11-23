@@ -575,6 +575,25 @@ fn four_way(kind: CaseKind, check: Check, default: bool) -> Exchange {
 }
 
 #[test]
+fn a_unique_case_is_no_array_read_whatever_the_marks_say() {
+    // `frontend.array_marks` marks the decoded read of an array only: a unique case becomes
+    // the same `onehot_mux`, which lowering must not open an array region for.
+    let opts = crate::lower::LowerOptions {
+        array_marks: true,
+        ..crate::lower::eval::OPTS
+    };
+    let ex = four_way(CaseKind::Case, Check::Unique, false);
+    let l = crate::lower::lower(&ex, &opts, None).unwrap();
+    let ops: Vec<_> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::OnehotMux)
+            .collect();
+    assert_eq!(ops.len(), 1, "{}", text(&l));
+    assert!(!l.ir.is_array_read(ops[0]));
+}
+
+#[test]
 fn unique_case_is_onehot_mux() {
     // unique case over all four values: one `onehot_mux`, whose select the prover cannot decide,
     // so the verifier notes the assumption (WRD0110).
@@ -5769,7 +5788,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "964a5eb3f23f6f4e88123459b08a01c7c4fca0909ed8df8be2dd2bc243082592";
+const DIGEST: &str = "c9e0ddd04329d5a62ce3008bdb49973074488d81f04d3a6982aebf3d5604f269";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

@@ -5,18 +5,30 @@ use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_db::Txn;
 use sc_synth::arith::{lost_regions, prune_unread_outputs};
-use sc_synth::codes::SYN0918;
+use sc_synth::codes::{SYN0918, SYN0921};
 
-/// Takes the roles of unread outputs out of `bit` and returns one note `SYN0918` for each
-/// region that lost some. Call it before the Bit IR is set in the transaction.
+/// Takes the roles of unread outputs out of `bit` and returns one note for each region that
+/// lost some: `SYN0918` for an arithmetic region, `SYN0921` for an array region. Call it before the Bit IR is set in the transaction.
 pub(super) fn prune_notes(bit: &mut BitIr) -> Vec<Diagnostic> {
     prune_unread_outputs(bit)
         .into_iter()
-        .map(|(r, n)| {
-            Diagnostic::new(
-                SYN0918,
-                format!("arithmetic region {r} lost the roles of {n} outputs that nothing reads"),
-            )
+        .map(|(r, n, array)| {
+            if array {
+                Diagnostic::new(
+                    SYN0921,
+                    format!(
+                        "array region {r} lost the roles of {n} data {} that nothing reads",
+                        if n == 1 { "bit" } else { "bits" }
+                    ),
+                )
+            } else {
+                Diagnostic::new(
+                    SYN0918,
+                    format!(
+                        "arithmetic region {r} lost the roles of {n} outputs that nothing reads"
+                    ),
+                )
+            }
         })
         .collect()
 }
@@ -135,6 +147,99 @@ mod tests {
         let m = stored.modules()[0];
         assert_eq!(stored.arith_ports(m, DpRegionId::new(0)).len(), 2);
         assert_eq!(stored.arith_ports(m, DpRegionId::new(1)).len(), 0);
+    }
+
+    /// An array region over two data bits: the rows 0 and 1 (the second a gate that nothing
+    /// reads, so a test can remove it) and the data bits `o0` and `o1`. Returns the nodes
+    /// `(sel1, o1)`.
+    fn array_fixture() -> (Db, BitIr, sc_bit::Lit, sc_bit::Lit) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let s0 = ir.add_input(m, "s0", 0).unwrap();
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let d0 = ir.add_input(m, "d0", 0).unwrap();
+        let d1 = ir.add_input(m, "d1", 0).unwrap();
+        let r = DpRegionId::new(0);
+        let sel1 = ir.and(m, s0, x, None).unwrap();
+        let o0 = ir.and(m, s0, d0, Some(r)).unwrap();
+        let o1 = ir.and(m, s0, d1, Some(r)).unwrap();
+        ir.add_output(m, "o0", 0, o0).unwrap();
+        ir.set_arith_ports(
+            m,
+            r,
+            vec![
+                (Role::Row(0, 0), s0),
+                (Role::Row(0, 1), sel1),
+                (Role::RData(0), o0),
+                (Role::RData(1), o1),
+            ],
+        );
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let rec = ArithRecord {
+            kind: ArithKind::ArrayRead,
+            width: 2,
+            parent: None,
+        };
+        t.add_dp_region_with("mem", rec);
+        t.set_extension(Arc::new(ir.clone())).unwrap();
+        let _ = t.commit("setup");
+        (db, ir, sel1, o1)
+    }
+
+    #[test]
+    fn an_unread_data_bit_of_an_array_region_loses_its_role_with_its_own_note() {
+        let (mut db, mut ir, _, o1) = array_fixture();
+        ir.kill_node(o1.node()).unwrap();
+        let pruned = super::prune_notes(&mut ir);
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].code().as_str(), "SYN0921");
+        assert_eq!(
+            pruned[0].message,
+            format!(
+                "array region {} lost the roles of 1 data bit that nothing reads",
+                DpRegionId::new(0)
+            )
+        );
+        // The read is still a read with one data bit: nothing is dissolved.
+        let bit = Arc::new(ir);
+        let mut t = db.begin();
+        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+            .unwrap();
+        assert_eq!(dissolve_lost(&mut t, &bit).unwrap().len(), 0);
+        let _ = t.commit("step");
+        let d = db.snapshot().design;
+        assert!(d.dp_regions.is_alive(DpRegionId::new(0)));
+        let m = bit.modules()[0];
+        let roles: Vec<Role> = bit
+            .arith_ports(m, DpRegionId::new(0))
+            .iter()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(
+            roles,
+            vec![Role::Row(0, 0), Role::Row(0, 1), Role::RData(0)]
+        );
+    }
+
+    #[test]
+    fn an_array_region_that_lost_a_row_select_is_dissolved_with_db0016() {
+        let (mut db, mut ir, sel1, _) = array_fixture();
+        ir.kill_node(sel1.node()).unwrap();
+        // Rows are inputs of the read, not outputs: no role is pruned.
+        assert_eq!(super::prune_notes(&mut ir).len(), 0);
+        let bit = Arc::new(ir);
+        let mut t = db.begin();
+        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+            .unwrap();
+        let notes = dissolve_lost(&mut t, &bit).unwrap();
+        let _ = t.commit("step");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "DB0016");
+        assert!(notes[0].message.contains("mem"), "{}", notes[0].message);
+        let d = db.snapshot().design;
+        assert!(!d.dp_regions.is_alive(DpRegionId::new(0)));
+        assert!(d.dp_regions.record(DpRegionId::new(0)).is_none());
     }
 
     #[test]

@@ -69,6 +69,7 @@
 "sext"
 "mux"
 "onehot_mux"
+"array"
 "tristate"
 "reg"
 "latch"
