@@ -361,7 +361,7 @@ pub const SYN0918: Code = Code::note("SYN0918");
 pub const SYN0919: Code = Code::note("SYN0919");
 /// The jobs of the read of a memory are not run.
 pub const SYN0920: Code = Code::note("SYN0920");
-/// An array region lost the roles of data bits that nothing reads.
+/// An array region lost the roles of row selects or data bits that nothing reads.
 pub const SYN0921: Code = Code::note("SYN0921");
 /// A module with array regions is optimised with no region cuts: the jobs regroup their rows.
 pub const SYN0922: Code = Code::note("SYN0922");
@@ -1323,8 +1323,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0921,
-        summary: "an array region lost the roles of data bits that nothing reads",
-        explanation: "A pass removed the node of a data bit (`RData`) of an array region because nothing reads it. The region stays the read of a memory with fewer data bits and loses the roles of those bits. The message names the region and the number of roles. A region that loses a row select, or its last data bit, is dissolved instead (`DB0016`). Severity: note.",
+        summary: "an array region lost the roles of signals that nothing reads",
+        explanation: "A pass removed the node of a row select (`Row`) or of a data bit (`RData`) of an array region because nothing reads it: a row whose data is constant has no gate that reads its select, and an unused bit has no reader. The region stays the read of a memory with fewer rows or bits and loses those roles. The message names the region and the number of roles. A region that loses its last data bit is dissolved instead (`DB0016`). Severity: note.",
     },
     CodeInfo {
         code: SYN0922,

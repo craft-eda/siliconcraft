@@ -22,6 +22,13 @@ fn is_output(role: Role) -> bool {
     matches!(role, Role::Sum(_) | Role::Cout | Role::RData(_))
 }
 
+/// Whether the pass may take out the role of an unread node: the outputs of an adder, the data
+/// bits of an array read, and the row selects of an array read (a row whose data is constant
+/// has no gate that reads its select).
+fn prunable(role: Role, array: bool) -> bool {
+    is_output(role) || (array && matches!(role, Role::Row(..)))
+}
+
 /// Takes out the roles of the outputs of an arithmetic region (a sum bit or the carry-out) or
 /// of an array region (a data bit) whose node a pass removed because nothing reads it: the
 /// adder is still an adder with fewer outputs. Returns, per region and in region order, the
@@ -30,14 +37,14 @@ fn is_output(role: Role) -> bool {
 pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
     let mut changes: Vec<Pruned> = Vec::new();
     for (m, r, ports) in ir.arith_regions() {
+        let array = ports.iter().any(|(role, _)| matches!(role, Role::RData(_)));
         let keep: Vec<(Role, sc_bit::Lit)> = ports
             .iter()
             .copied()
-            .filter(|(role, l)| !is_output(*role) || ir.is_alive(l.node()))
+            .filter(|(role, l)| !prunable(*role, array) || ir.is_alive(l.node()))
             .collect();
         if keep.len() != ports.len() {
             let n = u32::try_from(ports.len() - keep.len()).unwrap_or(u32::MAX);
-            let array = ports.iter().any(|(role, _)| matches!(role, Role::RData(_)));
             changes.push((m, r, keep, n, array));
         }
     }
@@ -57,9 +64,10 @@ pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
 pub fn lost_regions(ir: &BitIr) -> Vec<DpRegionId> {
     let mut out: Vec<DpRegionId> = Vec::new();
     for (_, r, ports) in ir.arith_regions() {
+        let array = ports.iter().any(|(role, _)| matches!(role, Role::RData(_)));
         let input_gone = ports
             .iter()
-            .any(|(role, l)| !is_output(*role) && !ir.is_alive(l.node()));
+            .any(|(role, l)| !prunable(*role, array) && !ir.is_alive(l.node()));
         let no_output = !ports.iter().any(|(role, _)| is_output(*role));
         if input_gone || no_output {
             out.push(r);

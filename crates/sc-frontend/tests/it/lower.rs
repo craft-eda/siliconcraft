@@ -805,12 +805,14 @@ fn peaks_record_the_largest_unroll() {
     let at = LowerOptions {
         unroll_limit: l.peaks.iterations.max(l.peaks.calls),
         array_marks: false,
+        array_min_rows: 16,
         ..LowerOptions::defaults()
     };
     assert!(lower(&recorded("loops"), &at, None).is_ok());
     let below = LowerOptions {
         unroll_limit: l.peaks.iterations - 1,
         array_marks: false,
+        array_min_rows: 16,
         ..LowerOptions::defaults()
     };
     let errs = lower(&recorded("loops"), &below, None).unwrap_err();

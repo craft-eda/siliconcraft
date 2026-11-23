@@ -66,9 +66,9 @@ pub struct LowerOpts {
     /// Open the regions of adders and carry chains (with `arith_regions`). Off with the array
     /// marks on opens only the array regions.
     pub adders: bool,
-    /// Open a region for the read of a memory (an `onehot_mux` of at least this many data
-    /// operands; with `arith_regions`); `None` opens none.
-    pub array_min_rows: Option<u32>,
+    /// Open a region for each `onehot_mux` that the frontend marked as the read of an array
+    /// (with `arith_regions`).
+    pub arrays: bool,
     /// Which sums are lowered as one counter tree and one final adder (`lower/tree.rs`): `All`
     /// (the default, which the flow and the golden side of `synth.check` use) or
     /// `WithProducts`, which gives the chained adders for plain sums (tests use it as the
@@ -101,7 +101,7 @@ impl Default for LowerOpts {
             carriers: None,
             arith_regions: None,
             adders: true,
-            array_min_rows: None,
+            arrays: false,
             trees: Trees::All,
             tree_proof: None,
             chain_roots: BTreeSet::new(),
@@ -120,7 +120,7 @@ impl LowerOpts {
             carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
             arith_regions: None,
             adders: true,
-            array_min_rows: None,
+            arrays: false,
             trees: Trees::All,
             tree_proof: None,
             chain_roots: BTreeSet::new(),
@@ -286,8 +286,8 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) arith_base: Option<u32>,
     /// Whether adders and carry chains open regions.
     pub(crate) adders: bool,
-    /// The fewest rows of the read of a memory that opens a region.
-    pub(crate) array_min: Option<u32>,
+    /// Whether a marked array read opens a region.
+    pub(crate) arrays: bool,
     /// The addend trees of the module being lowered, by root, and the ops inside them (their
     /// values are never made).
     pub(crate) trees: BTreeMap<OpId, tree::Tree>,
@@ -378,7 +378,7 @@ pub fn lower_live(
         }
         l.arith_base = opts.arith_regions;
         l.adders = opts.adders;
-        l.array_min = opts.array_min_rows;
+        l.arrays = opts.arrays;
         l.trees_mode = opts.trees;
         l.log_trees = opts.tree_proof.is_some();
         l.chain_roots.clone_from(&opts.chain_roots);
@@ -445,7 +445,7 @@ impl<'a> Lowerer<'a> {
             failed: false,
             arith_base: None,
             adders: true,
-            array_min: None,
+            arrays: false,
             trees: BTreeMap::new(),
             trees_mode: Trees::All,
             tree_skip: BTreeSet::new(),

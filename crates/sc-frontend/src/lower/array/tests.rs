@@ -1085,6 +1085,7 @@ fn array_size_warning_rtl0212() {
         array_warn_bits: 64,
         unroll_limit: 65536,
         array_marks: false,
+        array_min_rows: 16,
     };
     let module = |n: i32| {
         let mut b = ExBuilder::new();
@@ -2291,6 +2292,7 @@ fn constant_table_size_warning_rtl0250() {
         array_warn_bits: 32,
         unroll_limit: 65536,
         array_marks: false,
+        array_min_rows: 16,
     };
     // 5 x 8 = 40 bits with a computed index.
     let ex = rom_read(&[1, 2, 3, 4, 5], (0, 4), false, Some((3, false)));
@@ -2308,6 +2310,7 @@ fn constant_table_size_warning_rtl0250() {
         array_warn_bits: 40,
         unroll_limit: 65536,
         array_marks: false,
+        array_min_rows: 16,
     };
     let l = lowered_with(&ex, &at);
     assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
@@ -2387,6 +2390,7 @@ fn constant_struct_table_with_an_array_member_warns() {
         array_warn_bits: 16,
         unroll_limit: 65536,
         array_marks: false,
+        array_min_rows: 16,
     };
     let mut b = ExBuilder::new();
     let t8 = b.bits(8, false, false);
@@ -2906,6 +2910,35 @@ fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
                     };
                     assert_eq!(y, want, "n = {n} four={four} {dc:?} index {raw}");
                 }
+            }
+        }
+    }
+}
+
+/// A read below `array_min_rows` keeps its old form exactly: the same Word IR as with the marks
+/// off, and no `onehot_mux`. At the threshold it is marked.
+#[test]
+fn a_read_below_the_row_threshold_is_not_marked_and_keeps_its_form() {
+    let on = |min: u64| LowerOptions {
+        array_marks: true,
+        array_min_rows: min,
+        ..LowerOptions::defaults()
+    };
+    let off = LowerOptions {
+        array_marks: false,
+        ..LowerOptions::defaults()
+    };
+    let text = |l: &Lowered| sc_word::print(&l.ir, &Design::new());
+    for n in [15i32, 16, 24] {
+        let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
+        let ex = dynamic_read(false, (0, n - 1), (l + 1, false));
+        let plain = lower(&ex, &off, None).unwrap_or_else(|d| panic!("{d:#?}"));
+        for (min, marked) in [(16u64, n >= 16), (24, n >= 24), (2, true)] {
+            let low = lower(&ex, &on(min), None).unwrap_or_else(|d| panic!("{d:#?}"));
+            let ones = built(&low).count(OpKind::OnehotMux);
+            assert_eq!(ones, usize::from(marked), "n = {n} min = {min}");
+            if !marked {
+                assert_eq!(text(&low), text(&plain), "n = {n} min = {min}");
             }
         }
     }

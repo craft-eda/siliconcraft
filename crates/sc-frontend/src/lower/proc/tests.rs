@@ -1501,6 +1501,7 @@ fn limit(n: u64) -> LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: n,
         array_marks: false,
+        array_min_rows: 16,
     }
 }
 

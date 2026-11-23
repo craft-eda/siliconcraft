@@ -75,6 +75,9 @@ pub struct LowerOptions {
     /// The decoded read of an array is an `onehot_mux` over its row hits instead of an OR of
     /// ANDs, so that synthesis can mark it (`frontend.array_marks`).
     pub array_marks: bool,
+    /// The fewest rows of an array read that `array_marks` marks (`frontend.array_min_rows`). A
+    /// read below it keeps its OR of ANDs. `synth.lower` marks every marked read as a region.
+    pub array_min_rows: u64,
 }
 
 /// A module definition of the RTL that stands for a library cell: each module of definition
@@ -458,6 +461,7 @@ mod tests {
         array_warn_bits: 4096,
         unroll_limit: 65536,
         array_marks: false,
+        array_min_rows: 16,
     };
 
     fn with_construct(context: &str, name: &str) -> Exchange {
