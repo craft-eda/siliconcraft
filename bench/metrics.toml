@@ -14963,6 +14963,7 @@ label = "rebuffer_coarse: roots whose timing tree the evaluation finds slower th
 unit = ""
 digits = 0
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_coarse.timing_slower_ps"
@@ -14971,6 +14972,7 @@ label = "rebuffer_coarse: required time those timing trees lose, summed"
 unit = "ps"
 digits = 1
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_coarse.dp_diff_worst_ps"
@@ -14979,6 +14981,7 @@ label = "rebuffer_coarse: dynamic program score against the evaluation, worst"
 unit = "ps"
 digits = 1
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_coarse.dp_diff_sum_ps"
@@ -14987,6 +14990,7 @@ label = "rebuffer_coarse: dynamic program score against the evaluation, summed"
 unit = "ps"
 digits = 1
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_coarse.latch_leaves"
@@ -15116,6 +15120,7 @@ label = "rebuffer_final: roots whose timing tree the evaluation finds slower tha
 unit = ""
 digits = 0
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_final.timing_slower_ps"
@@ -15124,6 +15129,7 @@ label = "rebuffer_final: required time those timing trees lose, summed"
 unit = "ps"
 digits = 1
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_final.dp_diff_worst_ps"
@@ -15132,6 +15138,7 @@ label = "rebuffer_final: dynamic program score against the evaluation, worst"
 unit = "ps"
 digits = 1
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_final.dp_diff_sum_ps"
@@ -15140,6 +15147,7 @@ label = "rebuffer_final: dynamic program score against the evaluation, summed"
 unit = "ps"
 digits = 1
 better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "rebuffer_final.latch_leaves"
