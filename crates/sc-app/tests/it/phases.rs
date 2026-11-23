@@ -549,10 +549,11 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
     );
     assert_eq!(paths(&legal), ["model", "legalize", "commit"], "{legal:?}");
 
+    // `place.dp.timing` is on by default: the timer of the weights is a phase.
     let detailed = s.phases("detailed", "place.detailed", serde_json::json!({}));
     assert_eq!(
         paths(&detailed),
-        ["model", "detailed", "commit"],
+        ["model", "timer", "detailed", "commit"],
         "{detailed:?}"
     );
 

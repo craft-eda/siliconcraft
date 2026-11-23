@@ -830,9 +830,10 @@ sc_api::knobs! {
         /// 2020, section V); the transform is the first update of the momentum weights of
         /// `place.global`. Needs constraints and placed I/O pins (`PLC0809`, `PLC0810`: the run
         /// is unweighted); a timer that sees no negative slack is `PLC0811`, no constrained
-        /// endpoint `PLC0813`. Off: on the corpus
-        /// fronts it does not land (design page `detailed-placement`).
-        timing: bool = false, any, measured("PULP corpus fronts of ibex.minimal, cvfpu.fp32_fma and serial_link.default, detailed-placement"), experimental, semantic;
+        /// endpoint `PLC0813`. On: with the placement of the cells of each pass of the setup
+        /// repair the corpus fronts grow on two designs and stay within 0.3 percent on the
+        /// third (design page `detailed-placement`).
+        timing: bool = true, any, measured("PULP corpus fronts of ibex.minimal, cvfpu.fp32_fma and serial_link.default, detailed-placement"), experimental, semantic;
     }
 }
 

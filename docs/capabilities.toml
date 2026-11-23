@@ -952,7 +952,7 @@ need = "Local wirelength and displacement improvement"
 reference = "dpl improve_placement"
 status = "done"
 issues = [189, 191, 1537]
-note = "`place.detailed`; with `place.dp.timing` (off by default) every net is weighted by its timing criticality."
+note = "`place.detailed` weights every net by its timing criticality (`place.dp.timing`, on by default)."
 
 [[capability]]
 guide = "placement/global-placement#macros-regions-and-fences"
