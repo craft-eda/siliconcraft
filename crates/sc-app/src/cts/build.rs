@@ -19,7 +19,7 @@ use sc_cts::codes::{
     DONT_USE, GENERATED, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS, NO_SINKS,
     NO_SLEW_LIMIT, NO_WIRE, NOT_A_BUFFER, NOTHING_TO_BUILD, REBUILT, UNCLOCKED, UNKNOWN_CELL,
 };
-use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, Linear, WireRc};
+use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, StageTable, Tabled, WireRc};
 use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind};
 use sc_db::{Design, LibSet, MasterRef};
 use sc_kernel::{Backend, Ctx};
@@ -29,10 +29,11 @@ use sc_timing::{Timer, TimingKnobs, WireKnobs};
 /// The cells of `cts.cells` as the library and the timer know them, weakest first.
 pub(super) struct Cells {
     pub ids: Vec<LibCellId>,
-    pub model: Linear,
+    pub model: Tabled,
     /// Where the input pin is from the origin of the cell (orientation N).
     pub in_off: Vec<Point>,
-    /// The input slew of a gate in ps: half the slew limit.
+    /// The input slew of a gate in ps, and with `cts.stage_model = built` of every buffer as
+    /// the builders see it: half the slew limit.
     pub char_slew_ps: f64,
 }
 
@@ -132,8 +133,54 @@ fn line(pts: &[(f64, f64)]) -> (f64, f64) {
 
 /// The points of the characterisation: the load from 1/8 to all of the capacitance limit.
 const FIT_POINTS: u32 = 8;
+/// The input slews of the tables, as shares of the slew limit.
+const TABLE_SLEWS: [f64; 8] = [0.0125, 0.0625, 0.125, 0.25, 0.5, 0.75, 1.0, 1.5];
+/// The smallest load of the tables in fF; the loads double from there to the capacitance
+/// limit, so a delay stage driving one buffer input is read near a point.
+const TABLE_LOAD_MIN_FF: f64 = 1.0;
 /// The rounds of the fixed point of the input slew of a characterisation point.
 const FIX_ROUNDS: u32 = 4;
+
+/// The table of cell `id` for `cts.stage_model = built`: the timer's delay and output slew of
+/// the cell driving a lumped load, at the slews of `TABLE_SLEWS` and the loads from
+/// `TABLE_LOAD_MIN_FF` doubling to the capacitance limit `cap`.
+fn built_table(
+    timer: &Timer,
+    id: LibCellId,
+    cap: f64,
+    max_slew: f64,
+) -> Result<StageTable, Diagnostic> {
+    let at = Point { x: 0, y: 0 };
+    let mut loads = Vec::new();
+    let mut c = TABLE_LOAD_MIN_FF;
+    while c < cap {
+        loads.push(c);
+        c *= 2.0;
+    }
+    loads.push(cap);
+    let slews: Vec<f64> = TABLE_SLEWS.iter().map(|f| f * max_slew).collect();
+    let mut table = StageTable {
+        delay: Vec::with_capacity(slews.len() * loads.len()),
+        slew: Vec::with_capacity(slews.len() * loads.len()),
+        slews,
+        loads,
+    };
+    for &s_in in &table.slews {
+        for &c in &table.loads {
+            let e = timer.stage_estimate(
+                sc_timing::Scenario(0),
+                id,
+                at,
+                &[sc_timing::stage::StageSink { at, cap_ff: c }],
+                s_in,
+                true,
+            )?;
+            table.delay.push(e.delay_ps);
+            table.slew.push(e.worst_slew_ps);
+        }
+    }
+    Ok(table)
+}
 
 /// The cells of `cts.cells` with their limits, and the slew limit.
 #[allow(clippy::too_many_lines, reason = "one check per finding, in order")]
@@ -142,6 +189,7 @@ fn cells(
     timer: &Timer,
     k: &CtsKnobs,
     wire: WireRc,
+    steiner: sc_steiner::SteinerKnobs,
     findings: &mut Vec<Diagnostic>,
 ) -> Result<Option<(Cells, f64)>, Diagnostic> {
     if k.cells.is_empty() {
@@ -261,6 +309,7 @@ fn cells(
         1.0
     };
     let at = Point { x: 0, y: 0 };
+    let built = k.stage_model == "built";
     let mut models = Vec::with_capacity(found.len());
     for &(id, input, _, cap, area) in &found {
         let in_cap = timer
@@ -295,6 +344,17 @@ fn cells(
         }
         let (d0, r) = line(&dl);
         let (s0, rs) = line(&sl);
+        let table = if built {
+            built_table(timer, id, cap, max_slew)?
+        } else {
+            // The straight lines as a table of two points per axis, the same at every slew.
+            StageTable {
+                slews: vec![0.0, 1.0],
+                loads: vec![0.0, 1.0],
+                delay: vec![d0, d0 + r, d0, d0 + r],
+                slew: vec![s0, s0 + rs, s0, s0 + rs],
+            }
+        };
         let m = libs.master(id);
         models.push((
             CellModel {
@@ -309,6 +369,7 @@ fn cells(
             },
             id,
             sc_timing::stage::pin_offset(m, usize::from(input)),
+            table,
         ));
     }
     // Weakest first: the steepest delay in the load, ties by name.
@@ -323,7 +384,7 @@ fn cells(
         wire.r * f64::from(libs.dbu_per_micron()),
         wire.c * f64::from(libs.dbu_per_micron())
     );
-    for (c, _, _) in &models {
+    for (c, _, _, _) in &models {
         let _ = write!(
             text,
             " `{}` in {:.3} fF, limit {:.1} fF, delay {:.2} + {:.3} C ps, slew {:.2} + {:.3} C ps;",
@@ -336,10 +397,13 @@ fn cells(
             ids: models.iter().map(|m| m.1).collect(),
             in_off: models.iter().map(|m| m.2).collect(),
             char_slew_ps: char_slew,
-            model: Linear {
+            model: Tabled {
                 wire,
+                tables: models.iter().map(|m| m.3.clone()).collect(),
                 cells: models.into_iter().map(|m| m.0).collect(),
                 slew_k,
+                in_slew_ps: if built { char_slew } else { 0.0 },
+                steiner: built.then_some(steiner),
             },
         },
         max_slew,
@@ -437,7 +501,10 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
         Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
     })?;
     let rc = clock_rc(&libs, &wire)?;
-    let cells = cells(&libs, &timer, &k, rc, &mut findings)?;
+    // The stages are measured on the Steiner trees of the timer; the tables of FLUTE load once.
+    sc_steiner::Lut::load()?;
+    let steiner = sc_timing::wire::steiner_knobs(&tk);
+    let cells = cells(&libs, &timer, &k, rc, steiner, &mut findings)?;
     let sources = super::sources_of(&snap, &timer);
     let user = super::record_of(ctx).user_arc();
     let mut existing = 0;

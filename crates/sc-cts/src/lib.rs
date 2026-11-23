@@ -33,4 +33,4 @@ pub use eval::{Evaluation, evaluate};
 pub use geom::Trr;
 pub use knobs::{CtsClusterKnobs, CtsKnobs, CtsRefineKnobs};
 pub use level::LevelCluster;
-pub use model::{BuildLimits, CellModel, DelayModel, Linear, WireRc};
+pub use model::{BuildLimits, CellModel, DelayModel, Linear, StageTable, Tabled, WireRc};

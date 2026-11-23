@@ -27,6 +27,11 @@ sc_api::knobs! {
         /// The tree builder: `greedy_dme` merges clusters pair by pair with buffers per merge,
         /// `level_cluster` clusters the buffers of each level again up to the root.
         builder: String = "level_cluster", one_of("greedy_dme", "level_cluster"), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
+        /// The delay model of a stage: `planned` loads it with its planned wire (topology and
+        /// detours) and reads straight lines in the load at the cell's own slew; `built` loads
+        /// it with the Steiner tree of its pins, the wire the timer and the router make, and
+        /// reads tables over the input slew and the load, with the slew passed down the tree.
+        stage_model: String = "planned", one_of("planned", "built"), proposed, experimental, semantic;
     }
 }
 
@@ -87,7 +92,8 @@ mod tests {
                 "cts.skew_target_ps",
                 "cts.max_detour_um",
                 "cts.max_buffer_move_um",
-                "cts.builder"
+                "cts.builder",
+                "cts.stage_model"
             ]
         );
         let names: Vec<String> = CtsClusterKnobs::defs()

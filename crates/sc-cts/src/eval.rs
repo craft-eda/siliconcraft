@@ -7,7 +7,9 @@
 //! A node's Elmore delay is its parent's plus `r l (c l / 2 + C)`, with `C` the capacitance
 //! below the node within its stage \[@elmore48\]. A buffer adds its delay at its load; the root
 //! pin adds none (its drive is not the builder's). The slew at a stage leaf is the driver slew
-//! plus the slew of the wire ([`DelayModel::wire_slew`]); the root stage has no driver slew.
+//! plus the slew of the wire ([`DelayModel::wire_slew`]); the root stage has the slew of the root
+//! pin ([`DelayModel::root_slew`]). A buffer's delay and output slew are read at the slew at its
+//! input ([`DelayModel::delay_at`]), so the slews pass down the tree stage by stage.
 
 use crate::build::{Built, NodeKind, Sink};
 use crate::dme::NONE;
@@ -81,6 +83,26 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
             load[v.parent as usize] += up[i] + w.cap(v.wire_dbu);
         }
     }
+    // A model that knows the built wire replaces the planned wire of each buffer stage by it:
+    // the pins of the stage leaves and the wire of their Steiner tree from the buffer.
+    let mut drv = vec![0usize; n];
+    let mut leaves: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 1..n {
+        let p = b.nodes[i].parent as usize;
+        drv[i] = if is_driver(b, p) { p } else { drv[p] };
+        if matches!(b.nodes[i].kind, NodeKind::Buffer(_) | NodeKind::Sink(_)) {
+            leaves[drv[i]].push(i);
+        }
+    }
+    for (d, ls) in leaves.iter().enumerate() {
+        if !matches!(b.nodes[d].kind, NodeKind::Buffer(_)) || ls.is_empty() {
+            continue;
+        }
+        let pts: Vec<_> = ls.iter().map(|&j| b.nodes[j].at).collect();
+        if let Some(len) = m.stage_wire(b.nodes[d].at, &pts) {
+            load[d] = ls.iter().map(|&j| up[j]).sum::<f64>() + w.cap(len);
+        }
+    }
     // Arrival at each node's input, the time its stage starts (driver output), the driver slew
     // and the wire Elmore delay since the stage start.
     let mut arr = vec![0.0; n];
@@ -96,10 +118,12 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
             wel[i] = if is_driver(b, p) { d } else { wel[p] + d };
             dslew[i] = dslew[p];
         }
+        // The slew at the input of a stage leaf: the driver slew plus that of the wire.
+        let in_slew = dslew[i] + m.wire_slew(wel[i]);
         match v.kind {
             NodeKind::Root => {
                 start[i] = 0.0;
-                dslew[i] = 0.0;
+                dslew[i] = m.root_slew();
             }
             NodeKind::Buffer(c) => {
                 let c = usize::from(c);
@@ -108,19 +132,18 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
                 if load[i] > m.cells()[c].max_cap_ff {
                     ev.cap_over += 1;
                 }
-                start[i] = arr[i] + m.delay(c, load[i]);
+                start[i] = arr[i] + m.delay_at(c, load[i], in_slew);
             }
             NodeKind::Steiner | NodeKind::Sink(_) => start[i] = arr[i],
         }
         if v.parent != NONE && matches!(v.kind, NodeKind::Buffer(_) | NodeKind::Sink(_)) {
-            let slew = dslew[i] + m.wire_slew(wel[i]);
-            ev.worst_slew_ps = ev.worst_slew_ps.max(slew);
-            if slew > max_slew_ps {
+            ev.worst_slew_ps = ev.worst_slew_ps.max(in_slew);
+            if in_slew > max_slew_ps {
                 ev.slew_over += 1;
             }
         }
         if let NodeKind::Buffer(c) = v.kind {
-            dslew[i] = m.slew(usize::from(c), load[i]);
+            dslew[i] = m.slew_at(usize::from(c), load[i], in_slew);
         }
         if let NodeKind::Sink(s) = v.kind
             && let Some(k) = sinks.get(s as usize)

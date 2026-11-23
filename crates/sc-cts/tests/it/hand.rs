@@ -149,3 +149,98 @@ fn the_level_builder_delays_the_registers_of_a_gate() {
     assert!(ev.skew_ps() < 80.0, "{ev:?}");
     assert!(ev.latency[8] >= 400.0);
 }
+
+/// The tabled model with delay `100 + 2 C + 0.5 s` (C the load in fF, s the input slew in ps)
+/// and output slew `20 + C`, on a wire of no resistance and 0.2 fF per DBU, read on the
+/// Steiner wire of each stage with `steiner`, else on the planned wire.
+fn tabled(steiner: bool) -> sc_cts::Tabled {
+    let slews = vec![0.0, 400.0];
+    let loads = vec![0.0, 200.0];
+    let mut delay = Vec::new();
+    let mut slew = Vec::new();
+    for &s in &slews {
+        for &c in &loads {
+            delay.push(100.0 + 2.0 * c + 0.5 * s);
+            slew.push(20.0 + c);
+        }
+    }
+    let cell = sc_cts::CellModel {
+        name: "b".to_owned(),
+        in_cap_ff: 1.0,
+        d0_ps: 0.0,
+        r_kohm: 0.0,
+        s0_ps: 0.0,
+        rs_kohm: 0.0,
+        max_cap_ff: 1000.0,
+        area_um2: 1.0,
+    };
+    sc_cts::Tabled {
+        wire: WireRc { r: 0.0, c: 0.2 },
+        cells: vec![cell],
+        tables: vec![sc_cts::StageTable {
+            slews,
+            loads,
+            delay,
+            slew,
+        }],
+        slew_k: 4.0_f64.ln(),
+        in_slew_ps: 100.0,
+        steiner: steiner.then(|| sc_steiner::SteinerKnobs::new(9, 0.3)),
+    }
+}
+
+fn node(kind: NodeKind, parent: u32, at: Point, wire: i64, detour: i64) -> sc_cts::BuiltNode {
+    sc_cts::BuiltNode {
+        kind,
+        parent,
+        at,
+        wire_dbu: wire,
+        detour_dbu: detour,
+    }
+}
+
+/// A buffer 100 DBU from its one sink of 5 fF, with a planned wire of 500 DBU (400 of it a
+/// detour). The timer and the router make the 100 DBU of the Steiner tree, so the stage is
+/// loaded with 5 + 0.2 * 100 = 25 fF and its delay is 100 + 2 * 25 + 0.5 * 100 = 200 ps at the
+/// slew of the root pin (100 ps, the wire adds none). The planned wire gives 105 fF and 360 ps:
+/// 160 ps more than the stage the timer times.
+#[test]
+fn a_stage_is_loaded_with_the_wire_that_is_built() {
+    let b = sc_cts::Built {
+        nodes: vec![
+            node(NodeKind::Root, sc_cts::dme::NONE, p(0, 0), 0, 0),
+            node(NodeKind::Buffer(0), 0, p(0, 0), 0, 0),
+            node(NodeKind::Sink(0), 1, p(100, 0), 500, 400),
+        ],
+        clusters: 1,
+        over_limit: 0,
+    };
+    let sinks = [sink(100, 0, 5.0)];
+    let built = evaluate(&b, &sinks, &tabled(true), 400.0);
+    assert_eq!(built.latency[0], 200.0, "{built:?}");
+    let planned = evaluate(&b, &sinks, &tabled(false), 400.0);
+    assert_eq!(planned.latency[0], 360.0, "{planned:?}");
+}
+
+/// The slew passes down: the second of two buffers reads its delay at the slew the first gives
+/// it. The first drives the second (1 fF) at no distance: delay 100 + 2 + 50 = 152 ps at the
+/// root slew of 100 ps, output slew 21 ps; the second drives the 5 fF sink at no distance:
+/// delay 100 + 10 + 0.5 * 21 = 120.5 ps. The latency is 272.5 ps; at the assumed slew of
+/// 100 ps for both it would be 312 ps.
+#[test]
+fn the_input_slew_of_a_buffer_comes_from_the_stage_above() {
+    let o = p(0, 0);
+    let b = sc_cts::Built {
+        nodes: vec![
+            node(NodeKind::Root, sc_cts::dme::NONE, o, 0, 0),
+            node(NodeKind::Buffer(0), 0, o, 0, 0),
+            node(NodeKind::Buffer(0), 1, o, 0, 0),
+            node(NodeKind::Sink(0), 2, o, 0, 0),
+        ],
+        clusters: 1,
+        over_limit: 0,
+    };
+    let sinks = [sink(0, 0, 5.0)];
+    let ev = evaluate(&b, &sinks, &tabled(true), 400.0);
+    assert_eq!(ev.latency[0], 272.5, "{ev:?}");
+}

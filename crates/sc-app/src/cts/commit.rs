@@ -13,7 +13,7 @@ use sc_core::geom::Point;
 use sc_core::id::{ModuleId, NetId, PinId, PortId};
 use sc_ctree::{Adopted, NodeData, Obj, Role, Tree};
 use sc_cts::{
-    BuildLimits, Built, Evaluation, GreedyDme, LevelCluster, Linear, NodeKind, Sink, TreeBuilder,
+    BuildLimits, Built, Evaluation, GreedyDme, LevelCluster, NodeKind, Sink, Tabled, TreeBuilder,
     TreeInput, evaluate,
 };
 use sc_db::{Design, MasterRef, Snapshot};
@@ -140,7 +140,7 @@ fn gate_delay(
 }
 
 /// The load a built tree puts on its root pin: the wire to its first node and that node.
-fn root_load(b: &Built, m: &Linear) -> f64 {
+fn root_load(b: &Built, m: &Tabled) -> f64 {
     b.nodes.get(1).map_or(0.0, |n| {
         let pin = match n.kind {
             NodeKind::Buffer(c) => m.cells[usize::from(c)].in_cap_ff,
