@@ -49,6 +49,12 @@ pub const BUFFER_TOO_FAR: Code = Code::error("CTS0021");
 pub const GATES_SIZED: Code = Code::note("CTS0022");
 /// Clock gates whose output stage breaks the slew limit with their strongest cell.
 pub const GATES_OVER_SLEW: Code = Code::warning("CTS0023");
+/// How far the buffers landed from their planned points, with the cells around them moved.
+pub const BUFFER_MOVES_WINDOW: Code = Code::note("CTS0024");
+/// The window placement of the buffers failed or was not legal; they went to free sites.
+pub const WINDOW_FELL_BACK: Code = Code::note("CTS0025");
+/// A buffer placed with the cells around it landed farther from its planned point than the bound.
+pub const BUFFER_TOO_FAR_WINDOW: Code = Code::error("CTS0026");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -164,6 +170,21 @@ pub const CODES: &[CodeInfo] = &[
         code: GATES_OVER_SLEW,
         summary: "clock gates break the slew limit with their strongest cell",
         explanation: "The output stage of these clock gates breaks the share `cts.limit_share` of the slew limit even with the strongest cell that can stand for the gate, or the gate is marked by `set_dont_touch`. The gate keeps that cell; the slew at the root of its tree stays above the limit. The message gives the count and the first gates with their cell and the slew of the stage. Leave room next to the gate for the buffer that drives the tree below it, or give the library a stronger clock gate. Severity: warning.",
+    },
+    CodeInfo {
+        code: BUFFER_MOVES_WINDOW,
+        summary: "how far the buffers landed, with the cells around them moved to make room",
+        explanation: "With `cts.legalize = window` the buffers of a build or a refinement are placed with the cells around them: inside a window around each buffer the cells already placed may move to make room, and the buffer, with the larger weight, stays near its planned point. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move, the buffer of the largest and how many other cells moved. `cts.max_buffer_move_um` sets a bound. Severity: note.",
+    },
+    CodeInfo {
+        code: WINDOW_FELL_BACK,
+        summary: "the buffers went to free sites without moving other cells",
+        explanation: "The placement of the buffers with the cells around them failed, or its result was not legal (the design was not legal before the build). The buffers went to the nearest free sites instead and no other cell moved; `CTS0020` gives the moves. The message gives the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: BUFFER_TOO_FAR_WINDOW,
+        summary: "a buffer placed with the cells around it landed too far from its planned point",
+        explanation: "A buffer placed with the cells around it (`CTS0024`) landed farther from its planned point than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The message names the buffer, its planned point and its place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: KEPT_INVERTERS,

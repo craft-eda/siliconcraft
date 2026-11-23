@@ -34,7 +34,7 @@ use sc_cts::{CtsKnobs, CtsRefineKnobs};
 use sc_db::{DesignPlacement, MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::Ctx;
 use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
-use sc_place::{ObjSrc, PlaceModel, Scope};
+use sc_place::{ObjSrc, PlaceModel};
 use sc_timing::incr::IncrStats;
 use sc_timing::stage::StageWire;
 use sc_timing::{Estimator, Timer, TimingKnobs, VertexId, WireKnobs};
@@ -419,6 +419,8 @@ struct Run {
     /// The objects `set_dont_touch` marks, and the fixes they stopped over the command.
     marks: sc_db::dont_touch::DontTouch,
     blocked: std::cell::RefCell<sc_opt::Blocked>,
+    /// `cts.legalize = window`: the cells of a pass go on sites with the cells around them.
+    window: bool,
 }
 
 /// The trees, their measurements and figures at the committed design. An undo restores the
@@ -571,7 +573,8 @@ fn propose(r: &Run, s: &State, p: Option<Pass>) -> Result<(Moves, Option<Figures
     Ok((Moves::Sets(sets), Some(figures(&pairs))))
 }
 
-/// Commits the moves in one transaction, the cells of the moves on free sites.
+/// Commits the moves in one transaction, the cells of the moves on sites with the cells around
+/// them (`place_clock_cells`).
 #[allow(clippy::too_many_lines, reason = "the edit in order")]
 fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagnostic> {
     let snap = ctx.db.snapshot();
@@ -682,7 +685,7 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
         };
         let (model, notes) = PlaceModel::build(&lsnap, &env.job)?;
         drop(notes);
-        // The cells of this pass go on free sites; every other cell stays where it is.
+        // The cells of this pass go on sites; the cells around them may move to make room.
         let touched: std::collections::BTreeSet<InstId> = applied
             .buffers
             .iter()
@@ -696,14 +699,13 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
             .iter()
             .map(|s| matches!(s, ObjSrc::Inst(i) if touched.contains(i)))
             .collect();
-        let (pos, orient, _) =
-            sc_place::legalize(&model, &model.objs.at, Scope::Only(&only), &env.job)?;
+        let p = super::cmd::place_clock_cells(env, &model, &only, r.window)?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
-                && only[oi]
-                && (pos[oi] != model.objs.at[oi] || orient[oi] != model.objs.orient[oi])
+                && model.objs.movable[oi]
+                && p.moved(&model, oi)
             {
-                t.place(*inst, pos[oi], orient[oi], PlaceStatus::Placed)?;
+                t.place(*inst, p.pos[oi], p.orient[oi], PlaceStatus::Placed)?;
             }
         }
         Ok(())
@@ -788,7 +790,7 @@ impl Command<Ctx> for RefineCmd {
         )
         .with_description(
             "Brings the sinks of the clock trees of the record to their common latency (lowers the tracking error: per clock root and edge, a sink's latency less the median of the sinks), with the timer in propagated mode on the Steiner wire model as the truth (whatever `timing.clocks` and `timing.wire` say; note `CTS0016` gives the figures and the bound). It runs the checks of `cts.check` first for the cells and the slew limit.\n\n\
-            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart, 0 by default: off) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction with the legalisation of the cells it moved or grew, followed by up to three passes of sizing for area, each kept when the timer finds it lowers the tracking error, or keeps it and lowers the area, within the slew limit; one that does not is undone and tried again with half the slack. The timer then decides on the group: it is kept when it lowers the tracking error (the worst, then the 95th percentile) with the slews within the limit. Refinement stops after `cts.refine.iterations` rounds, a round that keeps nothing or a round that takes less than `cts.refine.min_round_gain` of the worst error off (0: no lower at all), and returns the best state it reached (the passes after it are undone). With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
+            Each round runs four passes, in this order: sizing for latency (per net, the cell of one buffer at a time that lowers the latest latency below the net most), relocation (each buffer at the best of `cts.refine.relocate_points` places on the way to the centroid of its loads), repeaters (the van Ginneken dynamic program of the optimiser on each net, kept where it lowers the latency below the net; `cts.refine.repeater_step_um` apart, 0 by default: off) and sizing for area (the smallest cells that keep each net within its share of the slack to the latest latency). The moves come from a model of each net on the timer's tables and wire model, added to the latencies and slews the timer measured, decided net by net from the root down; sizing for latency and relocation leave no subtree earlier than the latency the model predicts for the pass less the skew bound. A pass the model sees no gain in is not committed. Every pass is one transaction with the legalisation of the cells it moved or grew, on free sites, or with `cts.legalize = window` with the cells around them (as `cts.build` places its buffers; `CTS0025` when that placement falls back to free sites), followed by up to three passes of sizing for area, each kept when the timer finds it lowers the tracking error, or keeps it and lowers the area, within the slew limit; one that does not is undone and tried again with half the slack. The timer then decides on the group: it is kept when it lowers the tracking error (the worst, then the 95th percentile) with the slews within the limit. Refinement stops after `cts.refine.iterations` rounds, a round that keeps nothing or a round that takes less than `cts.refine.min_round_gain` of the worst error off (0: no lower at all), and returns the best state it reached (the passes after it are undone). With `cts.refine.remove_detours` the planned detours of the record are cleared at the end when the skew is within the bound. The clock tree record follows every edit through its hook. The result is the same at any thread count.\n\n\
             The metrics are `cts.refine.latency_start_ps`, `cts.refine.skew_start_ps`, `cts.refine.skew_bound_ps`, `cts.refine.latency_max_ps`, `cts.refine.skew_ps`, `cts.refine.track_worst_start_ps`, `cts.refine.track_p95_start_ps`, `cts.refine.track_worst_ps`, `cts.refine.track_p95_ps`, `cts.refine.area_um2`, `cts.refine.buffers` and `cts.refine.passes_kept`.",
         )
         .with_examples(const { &[Example::flow("Build and refine the clock tree of a placed netlist", concat!(cts_flow!("cts", "cts.build"), "\n[[step]]\npath = \"refine\"\ncommand = \"cts.refine\"\nparams = {}\n"))] })
@@ -796,7 +798,8 @@ impl Command<Ctx> for RefineCmd {
         .with_diagnostics(&[
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
-            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTR0201", "OPT0090", "OPT0091",
+            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTS0025", "CTR0201", "OPT0090",
+            "OPT0091", "PLC0605", "PLC0608",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -888,6 +891,7 @@ impl Command<Ctx> for RefineCmd {
             split,
             marks: timer_marks,
             blocked: std::cell::RefCell::default(),
+            window: k.legalize == "window",
         };
         let mut st = measure(ctx, &mut r)?;
         let start = st.fig;

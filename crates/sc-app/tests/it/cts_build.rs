@@ -394,6 +394,75 @@ fn build_moves_no_placed_cell_and_reports_how_far_its_buffers_landed() {
     assert!(note.contains("largest"), "{note}");
 }
 
+/// With `cts.legalize = window` the buffers go on sites with the cells around them: the cells within the window of a buffer
+/// may move to make room, so a buffer lands near its planned point even where no free gap of its
+/// width is near; no cell moves farther than the window allows, the placement stays legal, and
+/// `CTS0024` gives the moves.
+#[test]
+fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (before, ok, sink) = run(&flow_text(dir.path(), CELLS, ""));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let before = places(&before);
+    let dir = tempfile::tempdir().unwrap();
+    let tail = step("cts", "cts.build", &serde_json::json!({}));
+    let knobs = format!("{CELLS}\"cts.legalize\" = \"window\"\n");
+    let (after, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let snap = after.db().snapshot();
+    let (m, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
+    assert!(sc_place::check(&m, &m.objs.at, &m.objs.orient).is_legal());
+    let after = places(&after);
+    assert!(after.len() > before.len());
+    let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert!(!codes(&sink).contains(&"CTS0025".to_owned()));
+    let g = sink.0.lock().unwrap();
+    let note = g
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0024" => {
+                Some(diagnostic.message.clone())
+            }
+            _ => None,
+        })
+        .expect("the note of the moves");
+    // The 21 buffers land a median 4.5 um and at most 12.7 um from their points; the note
+    // counts every placed cell that moved.
+    assert_eq!(
+        note,
+        format!(
+            "21 of 21 buffers landed away from their planned points, {moved} other cells moved to make room: median 4.5 um, largest 12.7 um (`g1363`)"
+        )
+    );
+    assert_eq!(moved, 263);
+}
+
+#[test]
+fn a_window_buffer_past_the_bound_is_its_own_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let knobs = format!("{CELLS}\"cts.legalize\" = \"window\"\n\"cts.max_buffer_move_um\" = 0.0\n");
+    let tail = step("cts", "cts.build", &serde_json::json!({}));
+    let (_, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
+    assert!(!ok);
+    let g = sink.0.lock().unwrap();
+    let e = g
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0026" => {
+                Some(diagnostic.message.clone())
+            }
+            _ => None,
+        })
+        .expect("the error of the bound");
+    assert!(
+        e.contains("placed with the cells around it lands at ("),
+        "{e}"
+    );
+    assert!(e.contains("above `cts.max_buffer_move_um` = 0"), "{e}");
+}
+
 #[test]
 fn a_buffer_past_the_bound_is_an_error_that_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();

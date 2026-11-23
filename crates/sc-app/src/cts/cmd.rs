@@ -14,7 +14,10 @@ use sc_api::knob::Knobs;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, NetId, PinId};
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
-use sc_cts::codes::{BUFFER_MOVES, BUFFER_TOO_FAR, INTERNAL, OVER_LIMIT, SELF_CHECK};
+use sc_cts::codes::{
+    BUFFER_MOVES, BUFFER_MOVES_WINDOW, BUFFER_TOO_FAR, BUFFER_TOO_FAR_WINDOW, INTERNAL, OVER_LIMIT,
+    SELF_CHECK, WINDOW_FELL_BACK,
+};
 use sc_cts::{CtsClusterKnobs, CtsKnobs, NodeKind};
 use sc_db::{PlaceStatus, Snapshot, Txn};
 use sc_kernel::Ctx;
@@ -244,10 +247,101 @@ fn buffer_moves(model: &PlaceModel, only: &[bool], pos: &[Point]) -> Vec<(Buffer
     v
 }
 
-/// The note of the moves of the buffers and, with a bound, the error of the farthest.
+/// The places of the cells of `only` and, with `neighbours > 0`, of the cells around them that
+/// moved to make room.
+pub(super) struct Placed {
+    pub pos: Vec<Point>,
+    pub orient: Vec<Orient>,
+    /// The other cells that moved; `None` when the cells went to free sites and no other cell
+    /// moved.
+    pub neighbours: Option<u64>,
+}
+
+impl Placed {
+    /// Whether object `i` is at another place or in another orientation than in `model`.
+    pub fn moved(&self, model: &PlaceModel, i: usize) -> bool {
+        self.pos[i] != model.objs.at[i] || self.orient[i] != model.objs.orient[i]
+    }
+}
+
+/// Places the new or changed clock cells of `only` on sites. Without `window` (the default of
+/// `cts.legalize`) on the nearest free sites, no other cell moving. With it the window scope of
+/// legalisation first, in which the cells around a flagged cell may move to make room and the flagged cell,
+/// with the larger weight, stays near its planned point (Chow et al., DAC 2016, section 3, with
+/// Abacus inside the window \[@chow16\]); a wide buffer then needs no free gap of its own width
+/// near its point, which a placed design has few of. When the window scope fails or its result
+/// is not legal, the note `CTS0025` and the nearest free sites (`Scope::Only`). A job error is
+/// not caught.
+pub(super) fn place_clock_cells(
+    env: &mut sc_kernel::Env,
+    model: &PlaceModel,
+    only: &[bool],
+    window: bool,
+) -> Result<Placed, Diagnostic> {
+    if !window {
+        let (pos, orient, _) =
+            sc_place::legalize(model, &model.objs.at, Scope::Only(only), &env.job)?;
+        return Ok(Placed {
+            pos,
+            orient,
+            neighbours: None,
+        });
+    }
+    let scope = Scope::Window {
+        changed: only,
+        held: &vec![false; only.len()],
+        window: sc_place::Window::proposed(model.dbu_per_um.max(1)),
+    };
+    let why = match sc_place::legalize(model, &model.objs.at, scope, &env.job) {
+        Ok((pos, orient, stats)) => {
+            for n in stats.notes() {
+                env.emit(n);
+            }
+            let report = sc_place::check(model, &pos, &orient);
+            if report.is_legal() {
+                let mut p = Placed {
+                    pos,
+                    orient,
+                    neighbours: None,
+                };
+                p.neighbours = Some(
+                    (0..only.len())
+                        .filter(|&i| !only[i] && model.objs.movable[i] && p.moved(model, i))
+                        .count() as u64,
+                );
+                return Ok(p);
+            }
+            report.summary()
+        }
+        Err(e) if is_job_error(&e) => return Err(e),
+        Err(e) => format!("{}: {}", e.code().as_str(), e.message),
+    };
+    env.emit(Diagnostic::new(
+        WINDOW_FELL_BACK,
+        format!(
+            "the window placement of the clock buffers is not legal, they go to free sites: {why}"
+        ),
+    ));
+    let (pos, orient, _) = sc_place::legalize(model, &model.objs.at, Scope::Only(only), &env.job)?;
+    Ok(Placed {
+        pos,
+        orient,
+        neighbours: None,
+    })
+}
+
+/// Whether `d` is the cancel or the budget of the job.
+fn is_job_error(d: &Diagnostic) -> bool {
+    let c = d.code().as_str();
+    c == sc_kernel::codes::CANCELLED.as_str() || c == sc_kernel::codes::BUDGET.as_str()
+}
+
+/// The note of the moves of the buffers and, with a bound, the error of the farthest; `window`
+/// gives the other cells that moved when the buffers were placed with the cells around them.
 fn check_buffer_moves(
     env: &mut sc_kernel::Env,
     moves: &[(BufferMove, Arc<str>)],
+    window: Option<u64>,
     max_um: f64,
     dbu_per_um: f64,
 ) -> Result<(), Diagnostic> {
@@ -258,20 +352,38 @@ fn check_buffer_moves(
     let um = |d: i64| d as f64 / dbu_per_um;
     let away = moves.iter().filter(|(m, _)| m.dist > 0).count();
     let median = moves[moves.len() / 2].0.dist;
-    env.emit(Diagnostic::new(
-        BUFFER_MOVES,
-        format!(
-            "{away} of {} buffers landed away from their planned points on the nearest free sites: median {:.1} um, largest {:.1} um (`{name}`)",
-            moves.len(),
-            um(median),
-            um(far.dist)
-        ),
-    ));
-    if max_um >= 0.0 && um(far.dist) > max_um {
-        return Err(Diagnostic::new(
-            BUFFER_TOO_FAR,
+    env.emit(match window {
+        None => Diagnostic::new(
+            BUFFER_MOVES,
             format!(
-                "buffer `{name}` planned at ({}, {}) has its nearest free site at ({}, {}), {:.1} um away, above `cts.max_buffer_move_um` = {max_um}; raise the bound, or leave more room near the sinks (`place.global.target_density`, the utilisation of the floorplan)",
+                "{away} of {} buffers landed away from their planned points on the nearest free sites: median {:.1} um, largest {:.1} um (`{name}`)",
+                moves.len(),
+                um(median),
+                um(far.dist)
+            ),
+        ),
+        Some(n) => Diagnostic::new(
+            BUFFER_MOVES_WINDOW,
+            format!(
+                "{away} of {} buffers landed away from their planned points, {n} other cells moved to make room: median {:.1} um, largest {:.1} um (`{name}`)",
+                moves.len(),
+                um(median),
+                um(far.dist)
+            ),
+        ),
+    });
+    if max_um >= 0.0 && um(far.dist) > max_um {
+        let (code, what) = match window {
+            None => (BUFFER_TOO_FAR, "has its nearest free site at"),
+            Some(_) => (
+                BUFFER_TOO_FAR_WINDOW,
+                "placed with the cells around it lands at",
+            ),
+        };
+        return Err(Diagnostic::new(
+            code,
+            format!(
+                "buffer `{name}` planned at ({}, {}) {what} ({}, {}), {:.1} um away, above `cts.max_buffer_move_um` = {max_um}; raise the bound, or leave more room near the sinks (`place.global.target_density`, the utilisation of the floorplan)",
                 far.from.x,
                 far.from.y,
                 far.to.x,
@@ -314,7 +426,7 @@ pub struct BuildOut {
     pub model_latency_min_ps: f64,
     /// The largest skew of a tree under the model in ps.
     pub model_skew_ps: f64,
-    /// The largest move of a buffer onto a free site in database units; no other cell moves.
+    /// The largest Euclidean move of a buffer from its planned point in database units.
     pub legal_max_disp_dbu: f64,
     /// The most repeaters and gates from a root to a leaf over all trees of the record (a gate counts as a level, as a buffer does).
     pub buffer_levels: u32,
@@ -357,7 +469,7 @@ impl Command<Ctx> for BuildCmd {
         .with_description(
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
             The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
-            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
+            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). With `cts.legalize = window` the buffers are legalised with the cells around them instead: inside a window around each buffer the placed cells may move to make room. `CTS0024` then reports the moves and the other cells that moved, and the bound is `CTS0026`; when that placement fails or is not legal (`CTS0025`), the buffers go to the nearest free sites as above. A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`. `buffer_levels` is the most repeaters and gates from a root to a leaf of any tree, as `cts.report` gives it.",
         )
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
@@ -366,7 +478,8 @@ impl Command<Ctx> for BuildCmd {
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
-            "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0101", "CTR0005", "CTR0009",
+            "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0024",
+            "CTS0025", "CTS0026", "CTS0101", "PLC0605", "PLC0608", "CTR0005", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -515,6 +628,7 @@ impl Command<Ctx> for BuildCmd {
                 existing,
                 marks,
                 max_move_um: k.max_buffer_move_um,
+                window: k.legalize == "window",
                 builder: k.builder.clone(),
                 skew: k.skew_target_ps,
                 timer: &timer,
@@ -573,6 +687,8 @@ pub(super) struct Edit<'a> {
     knobs: Vec<(String, String)>,
     existing: u64,
     max_move_um: f64,
+    /// `cts.legalize = window`: the buffers go on sites with the cells around them.
+    window: bool,
     builder: String,
     skew: f64,
     /// The timer of the checks: the stage estimates of the clock gates.
@@ -720,7 +836,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         };
         t.place(inst, origin, Orient::N, PlaceStatus::Placed)?;
     }
-    // The new buffers go on free sites; every other cell stays where it is and is an obstacle.
+    // The new buffers go on sites; the cells around them may move to make room.
     let disp = {
         let _p = env.live.phase("legalize");
         let lsnap = Snapshot {
@@ -738,19 +854,32 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
             .iter()
             .map(|s| matches!(s, ObjSrc::Inst(i) if new.contains(i)))
             .collect();
-        let (pos, orient, stats) =
-            sc_place::legalize(&model, &model.objs.at, Scope::Only(&only), &env.job)?;
+        let p = place_clock_cells(env, &model, &only, e.window)?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
-                && only[oi]
-                && (pos[oi] != model.objs.at[oi] || orient[oi] != model.objs.orient[oi])
+                && model.objs.movable[oi]
+                && p.moved(&model, oi)
             {
-                t.place(*inst, pos[oi], orient[oi], PlaceStatus::Placed)?;
+                t.place(*inst, p.pos[oi], p.orient[oi], PlaceStatus::Placed)?;
             }
         }
-        let moves = buffer_moves(&model, &only, &pos);
-        check_buffer_moves(env, &moves, e.max_move_um, f64::from(libs.dbu_per_micron()))?;
-        stats.max_disp
+        let moves = buffer_moves(&model, &only, &p.pos);
+        check_buffer_moves(
+            env,
+            &moves,
+            p.neighbours,
+            e.max_move_um,
+            f64::from(libs.dbu_per_micron()),
+        )?;
+        // The largest Euclidean move of a buffer, as legalisation reports it.
+        moves
+            .iter()
+            .map(|(m, _)| {
+                let dx = f64::from(m.to.x) - f64::from(m.from.x);
+                let dy = f64::from(m.to.y) - f64::from(m.from.y);
+                dx.hypot(dy)
+            })
+            .fold(0.0, f64::max)
     };
     super::gates::size(env, t, &libs, e, &bufs)?;
     // The self-check: the netlist traced again gives the built trees.
