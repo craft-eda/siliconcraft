@@ -66,6 +66,8 @@ note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the defaul
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.4579 with 0 blocks of 0.0 um2, standard cell utilisation 0.4579 of the core without them
+note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core length): li1 (v) 742.6 um, met1 (h) 1004.6 um, met2 (v) 742.6 um, met3 (h) 502.3 um, met4 (v) 380.8 um, met5 (h) 89.7 um
 {
   "die": {
     "x0": 0,
@@ -99,7 +101,40 @@ note[FLP0045]: tracks is not given: every routing layer takes tracks from its LE
   "macros": 0,
   "macro_area_um2": 0.0,
   "estimated_macros": [],
-  "utilisation": 0.45787545787545786
+  "utilisation": 0.45787545787545786,
+  "cell_utilisation": 0.45787545787545786,
+  "raw_capacity": [
+    {
+      "layer": "li1",
+      "direction": "vertical",
+      "um": 742.56
+    },
+    {
+      "layer": "met1",
+      "direction": "horizontal",
+      "um": 1004.64
+    },
+    {
+      "layer": "met2",
+      "direction": "vertical",
+      "um": 742.56
+    },
+    {
+      "layer": "met3",
+      "direction": "horizontal",
+      "um": 502.32
+    },
+    {
+      "layer": "met4",
+      "direction": "vertical",
+      "um": 380.8
+    },
+    {
+      "layer": "met5",
+      "direction": "horizontal",
+      "um": 89.7
+    }
+  ]
 }
 ```
 
@@ -183,7 +218,10 @@ note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the defaul
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.4579 with 0 blocks of 0.0 um2, standard cell utilisation 0.4579 of the core without them
+note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core length): li1 (v) 742.6 um, met1 (h) 1004.6 um, met2 (v) 742.6 um, met3 (h) 502.3 um, met4 (v) 380.8 um, met5 (h) 89.7 um
 ✓ tracks
+1 repeated diagnostic not shown; it is in the run record
 {
   "removed": 2,
   "patterns": [
@@ -200,6 +238,38 @@ note[FLP0045]: tracks is not given: every routing layer takes tracks from its LE
       "start": 230,
       "count": 27,
       "step": 920
+    }
+  ],
+  "raw_capacity": [
+    {
+      "layer": "li1",
+      "direction": "vertical",
+      "um": 742.56
+    },
+    {
+      "layer": "met1",
+      "direction": "horizontal",
+      "um": 1004.64
+    },
+    {
+      "layer": "met2",
+      "direction": "vertical",
+      "um": 361.76
+    },
+    {
+      "layer": "met3",
+      "direction": "horizontal",
+      "um": 502.32
+    },
+    {
+      "layer": "met4",
+      "direction": "vertical",
+      "um": 380.8
+    },
+    {
+      "layer": "met5",
+      "direction": "horizontal",
+      "um": 89.7
     }
   ]
 }
