@@ -285,6 +285,9 @@ pub struct BuildLimits {
     /// The most wire a merge may add beyond the distance of its two subtrees to balance
     /// them (a detour), in database units.
     pub max_detour_dbu: i64,
+    /// Whether a cell choice that aims at a delay takes only cells that are faster at the load
+    /// than every smaller cell (`cts.useful_cells`).
+    pub useful_cells: bool,
 }
 
 /// Whether cell `i` drives a stage of load `load_ff` whose wire has the largest Elmore delay

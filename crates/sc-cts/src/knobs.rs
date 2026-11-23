@@ -32,6 +32,14 @@ sc_api::knobs! {
         /// it with the Steiner tree of its pins, the wire the timer and the router make, and
         /// reads tables over the input slew and the load, with the slew passed down the tree.
         stage_model: String = "planned", one_of("planned", "built"), proposed, experimental, semantic;
+        /// Whether a cell choice that aims at a delay (the cell of a cluster, a delay stage, a
+        /// repeater) takes only cells that are faster at the load than every smaller cell, so a
+        /// wide cell never serves as a delay element. Off: every cell that keeps the limits.
+        useful_cells: bool = false, any, proposed, experimental, semantic;
+        /// How the buffers of `cts.build` and the cells of `cts.refine` go on sites:
+        /// `free_sites` puts them on the nearest free sites and no other cell moves; `window`
+        /// legalises them with the cells around them, which may move to make room.
+        legalize: String = "free_sites", one_of("free_sites", "window"), proposed, experimental, semantic;
     }
 }
 
@@ -93,7 +101,9 @@ mod tests {
                 "cts.max_detour_um",
                 "cts.max_buffer_move_um",
                 "cts.builder",
-                "cts.stage_model"
+                "cts.stage_model",
+                "cts.useful_cells",
+                "cts.legalize"
             ]
         );
         let names: Vec<String> = CtsClusterKnobs::defs()

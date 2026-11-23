@@ -625,6 +625,7 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
         cluster_size: usize::try_from(ck.size).unwrap_or(usize::MAX),
         cluster_diameter_dbu: um(ck.diameter_um),
         max_detour_dbu: um(k.max_detour_um),
+        useful_cells: k.useful_cells,
     };
     Ok(Setup {
         findings,

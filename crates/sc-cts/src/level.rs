@@ -73,9 +73,34 @@ fn id(n: usize) -> Result<u32, Diagnostic> {
     u32::try_from(n).map_err(|_| Diagnostic::new(INTERNAL, "a clock tree has more than 2^32 nodes"))
 }
 
+/// Whether cell `i` keeps the limits on a stage of `load_ff` fF behind `wire_ps` of wire delay
+/// and, with `useful_cells` of the limits, is faster there than every smaller cell that keeps
+/// them. A wide cell is taken for its
+/// drive, never for its delay: at a light load the widest cell is the slowest, and a stage that
+/// should arrive later gets delay stages of the smallest cell instead ([`balance_level`]). This
+/// is the pruning of inferior options of buffer insertion: an option with more area and no less
+/// delay than another is dropped \[@lillis96\]. A wide cell also needs a wide free gap in a row,
+/// which a placed design has few of.
+fn useful(m: &dyn DelayModel, lim: &BuildLimits, i: usize, load_ff: f64, wire_ps: f64) -> bool {
+    if !stage_fits(m, lim, i, load_ff, wire_ps) {
+        return false;
+    }
+    if !lim.useful_cells {
+        return true;
+    }
+    let cells = m.cells();
+    let d = m.delay(i, load_ff);
+    !(0..cells.len()).any(|j| {
+        j != i
+            && (cells[j].area_um2, j) < (cells[i].area_um2, i)
+            && m.delay(j, load_ff) <= d
+            && stage_fits(m, lim, j, load_ff, wire_ps)
+    })
+}
+
 /// The cells of the clusters of one level: per cluster the cell whose latest sink delay is
-/// closest to the latest that the slowest cluster reaches with its fastest cell; `false` where
-/// no cell keeps the limits (the strongest is taken).
+/// closest to the latest that the slowest cluster reaches with its fastest cell, among the cells
+/// that are [`useful`] for it; `false` where no cell keeps the limits (the strongest is taken).
 fn level_cells(cl: &[Cluster], m: &dyn DelayModel, lim: &BuildLimits) -> Vec<(u16, bool)> {
     let n = m.cells().len();
     let opts: Vec<Vec<(usize, f64)>> = cl
@@ -83,7 +108,7 @@ fn level_cells(cl: &[Cluster], m: &dyn DelayModel, lim: &BuildLimits) -> Vec<(u1
         .map(|c| {
             let r = c.nodes[c.root as usize];
             (0..n)
-                .filter(|&i| stage_fits(m, lim, i, r.below.cap, r.w))
+                .filter(|&i| useful(m, lim, i, r.below.cap, r.w))
                 .map(|i| (i, r.below.tmax + m.delay(i, r.below.cap)))
                 .collect()
         })
@@ -281,7 +306,7 @@ fn ways(v: &Node, d: i64, m: &dyn DelayModel, lim: &BuildLimits) -> Vec<Way> {
         let (dt, pin, w) = match delay {
             None => (0.0, s.cap, w0 + wire.elmore(d, s.cap)),
             Some(j) => {
-                if !stage_fits(m, lim, j, s.cap, w0) {
+                if !useful(m, lim, j, s.cap, w0) {
                     continue;
                 }
                 let pin = m.cells()[j].in_cap_ff;
@@ -291,7 +316,7 @@ fn ways(v: &Node, d: i64, m: &dyn DelayModel, lim: &BuildLimits) -> Vec<Way> {
         let load = pin + wire.cap(d);
         let base = s.tmax + dt + wire.elmore(d, pin);
         for cell in 0..n {
-            if stage_fits(m, lim, cell, load, w) {
+            if useful(m, lim, cell, load, w) {
                 out.push(Way {
                     arrival: base + m.delay(cell, load),
                     delay,
@@ -875,14 +900,12 @@ mod tests {
         }
     }
 
-    /// Cell 0 is `40 + 2 C`, cell 1 is `100 + 0.1 C`. The heavy cluster (100 fF) is fastest with
-    /// cell 1 (110 ps), the light one (5 fF) with cell 0 (50 ps). The target is 110 ps, so the
-    /// light cluster takes cell 1 (100.5 ps), not its fastest.
-    #[test]
-    fn the_cells_of_a_level_equalise_its_delays() {
+    fn two_cells() -> (Linear, BuildLimits) {
+        let mut wide = cell(100.0, 0.1);
+        wide.area_um2 = 4.0;
         let m = Linear {
             wire: WireRc { r: 0.0, c: 0.0 },
-            cells: vec![cell(40.0, 2.0), cell(100.0, 0.1)],
+            cells: vec![cell(40.0, 2.0), wide],
             slew_k: 1.0,
         };
         let lim = BuildLimits {
@@ -892,8 +915,37 @@ mod tests {
             cluster_size: 32,
             cluster_diameter_dbu: 1,
             max_detour_dbu: 0,
+            useful_cells: true,
         };
+        (m, lim)
+    }
+
+    /// Cell 0 is `40 + 2 C` (area 1), cell 1 is `100 + 0.1 C` (area 4). The heavy cluster
+    /// (100 fF) is fastest with cell 1 (110 ps against 240 ps), the light one (5 fF) with cell 0
+    /// (50 ps against 100.5 ps). The target is 110 ps; the light cluster is closer to it with
+    /// cell 1, but cell 1 is wider and slower there, so it keeps cell 0 and arrives at 50 ps.
+    #[test]
+    fn the_cells_of_a_level_equalise_its_delays_with_useful_cells_only() {
+        let (m, lim) = two_cells();
+        assert!(useful(&m, &lim, 1, 100.0, 0.0));
+        assert!(!useful(&m, &lim, 1, 5.0, 0.0));
+        assert!(useful(&m, &lim, 0, 5.0, 0.0));
         let cells = level_cells(&[cluster(100.0), cluster(5.0)], &m, &lim);
-        assert_eq!(cells, [(1, true), (1, true)]);
+        assert_eq!(cells, [(1, true), (0, true)]);
+        assert!((m.delay(0, 5.0) - 50.0).abs() < 1e-9);
+    }
+
+    /// The ways of a node of 1 fF to a repeater at its own point: the small cell drives 1 fF in
+    /// 42 ps and the wide one in 100.1 ps, so neither the delay stage nor the repeater takes the
+    /// wide cell; a later arrival comes from a delay stage of the small cell (84 ps).
+    #[test]
+    fn a_delay_stage_takes_the_small_cell() {
+        let (m, lim) = two_cells();
+        let v = Node::leaf(0, Trr::point(Point::default()), 1.0, 0.0);
+        let got: Vec<(Option<usize>, usize, f64)> = ways(&v, 0, &m, &lim)
+            .iter()
+            .map(|w| (w.delay, w.cell, w.arrival))
+            .collect();
+        assert_eq!(got, [(None, 0, 42.0), (Some(0), 0, 84.0)]);
     }
 }

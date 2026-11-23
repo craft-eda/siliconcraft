@@ -166,6 +166,7 @@ fn the_level_builder_balances_better_than_pairwise_merges() {
         cluster_size: 32,
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
+        useful_cells: false,
     };
     let sinks = random_sinks(2_000, 500_000, 3);
     let input = TreeInput {
@@ -215,6 +216,7 @@ fn far_limits() -> BuildLimits {
         cluster_size: 32,
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
+        useful_cells: false,
     }
 }
 
@@ -303,6 +305,7 @@ fn far_sinks_and_a_far_root_get_repeaters_within_the_limits() {
         cluster_size: 32,
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
+        useful_cells: false,
     };
     let mut sinks = Vec::new();
     for &(x, y) in &[
@@ -356,6 +359,7 @@ fn clusters_are_split_by_the_electrical_limits() {
         cluster_size: 100_000,
         cluster_diameter_dbu: i64::MAX,
         max_detour_dbu: 50_000,
+        useful_cells: false,
     };
     let sinks = random_sinks(400, 200_000, 9);
     let b = sc_cts::GreedyDme
