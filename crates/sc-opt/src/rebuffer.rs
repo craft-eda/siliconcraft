@@ -5,8 +5,11 @@
 //! The steps of [`plan_net`], all on plain data and the stage model, no timer and no database:
 //!
 //! 1. The old tree ([`Case::old`]) is evaluated by [`sc_buffer::tree::evaluate`], the model of a tree of
-//!    stages. Every tree, old or new, is judged by this one function; the Elmore numbers of the
-//!    dynamic program only choose candidates.
+//!    stages. Every tree, old or new, is judged by this one function. The dynamic program closes
+//!    its stages with the same model, so its score of a tree is that evaluation up to the
+//!    first-order slew rule of `sc_buffer::vg` and, above `dp_sinks`, the cluster terminals of
+//!    the isolation, which are timed at the fixed slew (`NetPlan::dp_q`); a port root is timed by
+//!    the stage of the port in both ([`Source::Port`]).
 //! 2. The timing pass: [`Vg::solve`] in mode `full` over the Steiner tree of the root and the
 //!    leaves, with the delay-pruned buffer list. Its solution `sol_best` is lowered to a
 //!    [`StageTree`] and evaluated: `best`. The slack frame: the timer's slack of the root plus
@@ -18,9 +21,9 @@
 //!    `d_drv` the delay of the stage of the driver in `top` and `crit` the delay from its output
 //!    to the most critical leaf ([`TreeEval::crit_ps`]). Measuring from the old tree when it is
 //!    the faster one is ours: the timing tree can be the slower one when the program solved the
-//!    reduced problem of a net above `dp_sinks` (`crate::isolate`) or its model and the
-//!    evaluation disagree, and a floor below the old tree would then let a narrower, slower tree
-//!    replace it.
+//!    reduced problem of a net above `dp_sinks` (`crate::isolate`) or its search does not reach
+//!    the old tree (its candidate positions, its buffer list, its prune), and a floor below the
+//!    old tree would then let a narrower, slower tree replace it.
 //! 4. The recovery pass (ours: one pass, the competitor runs five): [`Vg::solve_recover`] with
 //!    the floor `sol_best.q + (top.q_root - best.q_root) - relax` in the model of the dynamic
 //!    program, then evaluated: `rec`. A floor above `sol_best.q` has no solution and the pass
@@ -266,6 +269,10 @@ pub struct NetPlan {
     pub old: TreeEval,
     /// The tree of the timing pass, `None` when the dynamic program found no solution.
     pub best: Option<TreeEval>,
+    /// The required time at the driver input that the dynamic program gives the tree of the
+    /// timing pass (its score), `None` without one: [`NetPlan::best`] is the same tree judged by
+    /// `sc_buffer::tree::evaluate`.
+    pub dp_q: Option<f64>,
     /// The tree of the recovery pass, `None` when it found none.
     pub rec: Option<TreeEval>,
     /// The slack of the root with the tree of the timing pass, in the slack frame.
@@ -480,7 +487,8 @@ pub const RECOVER_RES_SHARE: f64 = 0.1;
 pub const RECOVER_C_PER_PS: f64 = 0.1;
 
 /// The least delay of the driver stage over any load a solution of `case` leaves on it: over the
-/// smallest pin of the leaves and the buffers (`Recover::drv_min_ps`). 0 without a driver cell.
+/// smallest pin of the leaves and the buffers (`Recover::drv_min_ps`). 0 without a driver cell,
+/// and 0 for a port, whose stage is the delay its driving cell adds for the load of the port.
 fn driver_delay_min(case: &Case<'_>) -> Result<f64, Diagnostic> {
     match case.source {
         Source::Driver(d) => Recover::drv_min_of(
@@ -493,7 +501,7 @@ fn driver_delay_min(case: &Case<'_>) -> Result<f64, Diagnostic> {
                 .chain(case.leaves.iter().map(|t| t.cap_ff))
                 .fold(f64::INFINITY, f64::min),
         ),
-        Source::Stage => Ok(0.0),
+        Source::Port(..) | Source::Stage => Ok(0.0),
     }
 }
 
@@ -535,6 +543,7 @@ impl NetPlan {
             build: BufferPlan::default(),
             old,
             best: None,
+            dp_q: None,
             rec: None,
             slack_best: case.slack_old,
             relax: 0.0,
@@ -589,6 +598,7 @@ pub fn plan_net_with(
     };
     let (best_plan, best_tree) = lower(&widen(&sol_best), case);
     let best = evaluate(case.model, &best_tree)?;
+    plan.dp_q = Some(sol_best.q);
     plan.slack_best = case.slack_old + best.q_root - old.q_root;
     // The relaxation and the floor are measured from the faster of the old and the timing tree.
     let top = *reference(&old, &best);
@@ -605,9 +615,10 @@ pub fn plan_net_with(
     plan.dp_floor = Some(floor);
     let rec_in = Recover {
         floor,
+        // A port stage has the slope of its drive, not of the driving cell: no bound.
         r_min: match case.source {
             Source::Driver(d) => Recover::r_min_of(case.model, d.cell, case.buffers),
-            Source::Stage => None,
+            Source::Port(..) | Source::Stage => None,
         },
         quadratic: false,
         work_cap: Some(RECOVER_WORK_CAP),

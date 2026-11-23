@@ -8,3 +8,4 @@ mod sizes;
 mod stage;
 mod tree;
 mod vg;
+mod vg_model;

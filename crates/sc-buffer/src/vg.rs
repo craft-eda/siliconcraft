@@ -6,8 +6,8 @@
 //! up the tree each position carries a set of solutions `(cap, required, cost)`: the open
 //! capacitance of the unbuffered part below, the required time there, and the buffer area used.
 //! A wire adds its capacitance and the Elmore delay of its resistance into the open
-//! capacitance; a join adds the capacitances and takes the smaller required time; a buffer of
-//! the library closes the open part into a stage. A solution is dropped when another one is no
+//! capacitance (an estimate until a stage closes, below); a join adds the capacitances and
+//! takes the smaller required time; a buffer of the library closes the open part into a stage. A solution is dropped when another one is no
 //! worse in the numbers that the objective needs (below). Several buffer sizes are tried at every candidate, as in
 //! \[@lillis96\].
 //!
@@ -15,11 +15,26 @@
 //! limits; the gain target applies only to the stage at the entry of a repeater chain) and are checked per stage with the same `StageModel`: a buffer is allowed at a
 //! candidate only when the stage it closes (the open sinks at the candidate) meets them, and a
 //! solution at the entry only when the stage of the driver (or of the largest buffer, for a
-//! repeater chain) does. The required time at a buffer input is the required time below minus
-//! the buffer delay at its load from the model. The model's wire delay and the open
-//! capacitance use the unit RC of the model; they are ours, not the paper's. The open
-//! capacitance in the dominance test is the pin capacitance plus the capacitance of the tree
-//! edges below, which is not the load the model computes by running its own tree on the stage.
+//! repeater chain) does.
+//!
+//! The required time of a closed stage is the one `tree::evaluate` gives the same stage, so the
+//! score of a solution is the required time the evaluation gives its tree (ours; the paper times
+//! every wire by Elmore). A solution keeps the required time of each open sink. A stage closed by
+//! a buffer or by the driver takes from the model its delay and, per sink, the wire delay and
+//! the slew ([`StageDetail::worst_sinks`], the worse edge): the required time at its input is the
+//! smallest required time of a sink less its wire delay, less the stage delay. A buffer is timed
+//! at a fixed input slew ([`Vg::in_slew_ps`]), as in the buffering of \[@alpert07\], but the
+//! stage above gives it another one; the input of a buffer therefore carries, besides its
+//! required time at that slew, the secant of that required time between the input slew 0 and the
+//! fixed one (one more stage of the model per buffer solution), and the stage that closes it
+//! moves the required time along that secant to the slew it gives the pin ([`PinTime`]). That is
+//! exact for a buffer whose delay is linear in its input slew and whose output slew does not
+//! depend on it, and first order otherwise. At every candidate the required time of the open
+//! part is set again from the wire delays and sink slews of the stage of the first buffer of the
+//! list there; between candidates the Elmore delay with the unit RC of the model carries it. The
+//! Elmore numbers and the open capacitance (the pins plus the capacitance of the tree edges
+//! below, not the load the model computes by running its own tree on the stage) only rank the
+//! solutions of the prune.
 //!
 //! The dominance test (ours) compares what a later stage reads (the open capacitance, the pin
 //! capacitance, the fanout and the smallest transition limit of the open sinks) and the number
@@ -61,8 +76,11 @@
 //! on it) a partial solution is also dropped when its required time less that delay is below the
 //! floor: the stage delay grows with its load and every wire and buffer above only adds delay, so
 //! the required time at the driver input cannot reach the floor; a buffer is not tried on a
-//! solution that its own least delay (over no load) takes under that floor. The cuts are exact:
-//! they drop only solutions that cannot be the answer. After the sweep a node
+//! solution that its own least delay (over no load) takes under that floor. These cuts, and the
+//! preslack prune, read an upper bound of the required time (`Sol::q_hi`): the required time of
+//! each open sink at the input slew 0 of a buffer input (a buffer that gets a faster slew than
+//! the fixed one raises it), without the wire delays of the open part, which the stage that
+//! closes it takes from the model. The cuts drop only solutions that cannot be the answer. After the sweep a node
 //! keeps, per class and cost value, one solution for each step of the capacitance staircase, a
 //! step being a distinct open capacitance: at most `C_max + 1` times the distinct capacitances
 //! per class, plus the solutions kept only because the staircase entry had a larger pin
@@ -81,15 +99,18 @@
 //! solution has one transition limit, the frontier merge (the solutions of both sets times the
 //! frontier of (capacitance, width) of the other side, not their product), else the product of
 //! the two child sets; the sweep adds O(n log n) per node with n the solutions before the prune.
-//! Memory: the solutions of one node and the decision arena of the net, by the candidates and
-//! solutions of the net only.
+//! In a timed run (mode `full` or recover mode) a buffer tried costs up to two stages of the
+//! model (its stage and the secant) and a solution one more at a candidate where its required
+//! time is set again; the count stays one unit per buffer tried. Memory: the solutions of one
+//! node and the decision arena of the net, by the candidates and solutions of the net only.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_steiner::{Lut, steiner};
 
-use crate::stage::{BufferCell, BuildKnobs, DriverIn, StageEst, StageModel, StageSink, Term};
+use crate::codes::BAD_DP_STAGE;
+use crate::stage::{BufferCell, BuildKnobs, DriverIn, StageDetail, StageModel, StageSink, Term};
 
 /// The most candidate points inside one edge.
 pub const MAX_PER_EDGE: i64 = 1000;
@@ -102,9 +123,25 @@ pub const NONE: u32 = u32::MAX;
 pub enum Source {
     /// The driver cell of the net, with its limits.
     Driver(DriverIn),
+    /// A top-level input port with the model's handle of the port: its stage is the one
+    /// [`StageModel::port_stage_detail`] gives (the drive the constraints give the port), with the
+    /// limits of its driving cell; the driver stage of that cell where the model has no port
+    /// stage.
+    Port(DriverIn, u32),
     /// One stage of the largest allowed buffer at the entry: a repeater chain whose top is
     /// checked again by the caller.
     Stage,
+}
+
+impl Source {
+    /// The limits of the driver, `None` for a repeater chain.
+    #[must_use]
+    pub fn driver(&self) -> Option<&DriverIn> {
+        match self {
+            Source::Driver(d) | Source::Port(d, _) => Some(d),
+            Source::Stage => None,
+        }
+    }
 }
 
 /// Loads that stay on the input net whatever the buffers do: the fixed port boundaries of a
@@ -346,6 +383,13 @@ struct Sol {
     c: f64,
     /// Required time in ps at this place.
     q: f64,
+    /// An upper bound of the required time the open part can reach: the smallest bound of its
+    /// open sinks over the input slews the buffers among them can get (each at least 0), without
+    /// the wire delays of the open part. The cuts of recover mode compare it with the floor: a
+    /// buffer that gets a faster slew than the program assumed makes the required time rise
+    /// ([`PinTime`]), and the wire delays the model gives the stage that closes the open part
+    /// can be smaller than the Elmore numbers of the program.
+    q_hi: f64,
     cost: f64,
     /// The width of the buffers in sites (recover mode).
     sites: u64,
@@ -354,6 +398,9 @@ struct Sol {
     fanout: f64,
     mt: f64,
     open: Vec<StageSink>,
+    /// The required time at each open sink, in the order of `open`: the stage that closes the
+    /// open part takes the wire delay to each sink from the model ([`stage_required`]).
+    open_q: Vec<PinTime>,
     trace: u32,
 }
 
@@ -374,6 +421,7 @@ pub enum Dominance {
 struct Key {
     c: f64,
     q: f64,
+    q_hi: f64,
     cost: f64,
     pins: f64,
     fanout: f64,
@@ -386,6 +434,7 @@ impl Key {
         Key {
             c: s.c,
             q: s.q,
+            q_hi: s.q_hi,
             cost: if sites { sites_f(s.sites) } else { s.cost },
             pins: s.pins,
             fanout: s.fanout,
@@ -573,6 +622,87 @@ pub fn critical_len(
     Ok(weakest)
 }
 
+/// The required time at an open sink. A leaf has its required time whatever its slew. The input
+/// of a buffer has the required time `q` at the input slew `s0` the program timed its stage at,
+/// and `dq_ds`, the change of that required time per ps of input slew: the secant between the
+/// slew 0 and `s0` of the required time of the buffer and its subtree. The stage that closes the
+/// sink gives its slew `s`, and the sink takes `q + dq_ds (s - s0)`, so the delay of the buffer,
+/// and through its output slew the delays below it, are those of the slew it gets.
+#[derive(Clone, Copy, Debug)]
+struct PinTime {
+    q: f64,
+    s0: f64,
+    dq_ds: f64,
+    /// The larger of `q` and the required time at the slew 0. It bounds the required time over
+    /// the slews from 0 up when the required time does not rise with the slew (the delays of a
+    /// buffer and of the stages below it do not fall as its input slew grows); a stage that
+    /// closes the sink takes the larger of it and the required time at the slew it gives, so the
+    /// bound of a solution is never below its required time.
+    hi: f64,
+}
+
+impl PinTime {
+    fn leaf(q: f64) -> Self {
+        PinTime {
+            q,
+            s0: 0.0,
+            dq_ds: 0.0,
+            hi: q,
+        }
+    }
+
+    /// The required time at the sink when its slew is `s`.
+    fn at_slew(&self, s: f64) -> f64 {
+        if self.dq_ds == 0.0 {
+            self.q
+        } else {
+            self.q + self.dq_ds * (s - self.s0)
+        }
+    }
+}
+
+/// The required time at the output of a stage that drives the open sinks of a solution: the
+/// smallest, over the sinks, of the required time of the sink less the wire delay the model
+/// gives it (the worse edge, [`StageDetail::worst_sinks`]). The rule of `tree::evaluate`, so the
+/// required time of a closed stage is the one the tree of the solution is judged by.
+///
+/// # Errors
+/// `BUF0002` when the model gives a number of wire results other than the number of sinks.
+fn stage_required(d: &StageDetail, open_q: &[PinTime]) -> Result<f64, Diagnostic> {
+    Ok(stage_required_both(d, open_q)?.0)
+}
+
+/// [`stage_required`] and the upper bound of the required time of the open part: the smallest
+/// bound of a sink ([`PinTime::hi`]) without the wire delays, which depend on where the stage
+/// that closes the open part starts and which the Elmore numbers of the program do not bound.
+///
+/// # Errors
+/// As [`stage_required`].
+fn stage_required_both(d: &StageDetail, open_q: &[PinTime]) -> Result<(f64, f64), Diagnostic> {
+    let mut wires = Vec::with_capacity(open_q.len());
+    d.worst_sinks(&mut wires);
+    if wires.len() != open_q.len() {
+        return Err(Diagnostic::new(
+            BAD_DP_STAGE,
+            format!(
+                "a stage of the dynamic program: the stage model gave {} per-sink wire results \
+                 for {} sinks",
+                wires.len(),
+                open_q.len()
+            ),
+        ));
+    }
+    Ok(wires
+        .iter()
+        .zip(open_q)
+        .fold((f64::INFINITY, f64::INFINITY), |(q, hi), (w, p)| {
+            (
+                q.min(p.at_slew(w.slew_ps) - w.delay_ps),
+                hi.min(p.hi.max(p.at_slew(w.slew_ps))),
+            )
+        }))
+}
+
 #[allow(clippy::cast_precision_loss, reason = "site counts are far below 2^53")]
 fn sites_f(n: u64) -> f64 {
     n as f64
@@ -711,6 +841,9 @@ struct Run {
     /// Recover mode: per buffer, the least delay its stage can have (over no load), made when
     /// first asked for ([`Vg::buffer_delay_min`]).
     buf_min: Vec<Option<f64>>,
+    /// The required times count (mode `full` or recover mode): a solution takes the required
+    /// time of the model at every candidate.
+    timed: bool,
 }
 
 /// Whether a recover run is past its work cap.
@@ -757,15 +890,17 @@ impl Vg<'_> {
         self.in_slew_ps.unwrap_or_else(|| Self::in_slew(b))
     }
 
-    /// The estimate of the stage of buffer `b` at `at` over the open part of `s`, `None` when
-    /// it breaks a limit.
+    /// The required time at the input of buffer `b` at `at` closing the open part of `s`, by the
+    /// model (the stage delay and the wire delay to each open sink), `None` when it breaks a
+    /// limit. `known` is the detail of that stage when the caller has it already.
     fn buffer_stage(
         &self,
         b: &BufferCell,
         at: Point,
         s: &Sol,
+        known: Option<StageDetail>,
         run: &mut Run,
-    ) -> Result<Option<StageEst>, Diagnostic> {
+    ) -> Result<Option<f64>, Diagnostic> {
         let k = self.knobs;
         if s.pins > k.share * b.out_max_cap
             || s.fanout > k.share * b.out_max_fanout.min(k.max_fanout)
@@ -773,17 +908,59 @@ impl Vg<'_> {
             return Ok(None);
         }
         run.work += 1;
-        let est = self
-            .model
-            .estimate(b.cell, b.out_at(at), &s.open, self.slew_of(b))?;
-        Ok((est.load_ff <= k.share * b.out_max_cap
-            && est.worst_slew_ps <= k.share * b.out_max_trans.min(s.mt))
-        .then_some(est))
+        let d = match known {
+            Some(d) => d,
+            None => self
+                .model
+                .stage_detail(b.cell, b.out_at(at), &s.open, self.slew_of(b))?,
+        };
+        let est = d.est();
+        if est.load_ff <= k.share * b.out_max_cap
+            && est.worst_slew_ps <= k.share * b.out_max_trans.min(s.mt)
+        {
+            Ok(Some(stage_required(&d, &s.open_q)? - est.delay_ps))
+        } else {
+            Ok(None)
+        }
     }
 
-    /// The least delay of the stage of buffer `bi` over any load, in ps: its delay over a pin of
-    /// no capacitance at its own output (the stage delay grows with its load). 0 when the model
-    /// gives no number.
+    /// The open sink that the input of buffer `b` at `at` closing `s` becomes, with the required
+    /// time `q` at its input slew `s0` ([`Vg::slew_of`]): [`PinTime`], with the secant of that
+    /// required time between the input slew 0 and `s0` (one more stage of the model). Without
+    /// required times (`timed` false) or at `s0 = 0` the slew does not count.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    fn pin_time(
+        &self,
+        b: &BufferCell,
+        at: Point,
+        s: &Sol,
+        q: f64,
+        timed: bool,
+    ) -> Result<PinTime, Diagnostic> {
+        let s0 = self.slew_of(b);
+        let usable = s0 > 0.0 && s0.is_finite();
+        if !timed || !usable {
+            return Ok(PinTime::leaf(q));
+        }
+        let d = self
+            .model
+            .stage_detail(b.cell, b.out_at(at), &s.open, 0.0)?;
+        let q0 = stage_required(&d, &s.open_q)? - d.est().delay_ps;
+        let dq_ds = (q - q0) / s0;
+        Ok(PinTime {
+            q,
+            s0,
+            dq_ds: if dq_ds.is_finite() { dq_ds } else { 0.0 },
+            hi: q.max(q0),
+        })
+    }
+
+    /// The least delay of the stage of buffer `bi` over any load and input slew, in ps: its delay
+    /// over a pin of no capacitance at its own output at the input slew 0 (the stage delay grows
+    /// with its load and its input slew; the slew 0 because the upper bound of the required
+    /// time, `Sol::q_hi`, is taken there too). 0 when the model gives no number.
     fn buffer_delay_min(&self, bi: usize, at: Point, run: &mut Run) -> Result<f64, Diagnostic> {
         if let Some(d) = run.buf_min[bi] {
             return Ok(d);
@@ -797,7 +974,7 @@ impl Vg<'_> {
                 at: out,
                 cap_ff: 0.0,
             }],
-            self.slew_of(b),
+            0.0,
         )?;
         let d = if est.delay_ps.is_finite() {
             est.delay_ps.max(0.0)
@@ -821,7 +998,26 @@ impl Vg<'_> {
         run.candidates += 1;
         let max_sites = run.rec.and_then(|r| r.max_sites);
         for i in 0..base {
+            // The required time of the solution here by the model: what a stage that starts
+            // here gives the open sinks, from the stage of the first buffer (whose closing
+            // reuses the detail). Every solution at a candidate is set so, whether or not a
+            // buffer is tried on it, so the prune compares like with like. The Elmore numbers of
+            // the edges below only carried the solution from the last candidate to this one.
+            let mut first: Option<StageDetail> = None;
+            if run.timed
+                && let Some(b0) = self.buffers.first()
+            {
+                let d = self.model.stage_detail(
+                    b0.cell,
+                    b0.out_at(at),
+                    &all[i].open,
+                    self.slew_of(b0),
+                )?;
+                (all[i].q, all[i].q_hi) = stage_required_both(&d, &all[i].open_q)?;
+                first = Some(d);
+            }
             for (bi, b) in self.buffers.iter().enumerate() {
+                let known = if bi == 0 { first.take() } else { None };
                 // A solution above the width bound is dropped by the prune whatever its other
                 // numbers are, so it is not made and its stage is not estimated.
                 if max_sites.is_some_and(|m| all[i].sites + u64::from(b.width_sites) > m) {
@@ -830,14 +1026,14 @@ impl Vg<'_> {
                 // The same for a solution that the delay of the buffer and of the driver take
                 // under the floor whatever the load: the delays only grow with it.
                 if let Some(r) = run.rec
-                    && all[i].q - self.buffer_delay_min(bi, at, run)? - r.drv_min_ps < r.floor
+                    && all[i].q_hi - self.buffer_delay_min(bi, at, run)? - r.drv_min_ps < r.floor
                 {
                     continue;
                 }
-                let Some(est) = self.buffer_stage(b, at, &all[i], run)? else {
+                let Some(q) = self.buffer_stage(b, at, &all[i], known, run)? else {
                     continue;
                 };
-                let q = all[i].q - est.delay_ps;
+                let pin = self.pin_time(b, at, &all[i], q, run.timed)?;
                 let child = all[i].trace;
                 run.arena.push(Node::Buf {
                     at,
@@ -851,6 +1047,7 @@ impl Vg<'_> {
                 all.push(Sol {
                     c: b.in_cap_ff,
                     q,
+                    q_hi: pin.hi,
                     cost,
                     sites,
                     pins: b.in_cap_ff,
@@ -860,6 +1057,7 @@ impl Vg<'_> {
                         at: b.in_at(at),
                         cap_ff: b.in_cap_ff,
                     }],
+                    open_q: vec![pin],
                     trace,
                 });
             }
@@ -895,11 +1093,11 @@ impl Vg<'_> {
             .filter(|&i| {
                 // Stage delays and wire delays are not negative, so the required time at the
                 // driver input is at most the required time here: below the floor is dead.
-                keys[i].q - rec.drv_min_ps >= rec.floor
+                keys[i].q_hi - rec.drv_min_ps >= rec.floor
                     && rec.max_sites.is_none_or(|m| keys[i].cost <= sites_f(m))
                     && rec
                         .r_min
-                        .is_none_or(|r| keys[i].q - r * keys[i].c >= rec.floor)
+                        .is_none_or(|r| keys[i].q_hi - r * keys[i].c >= rec.floor)
             })
             .collect();
         let sub: Vec<Key> = alive.iter().map(|&i| keys[i]).collect();
@@ -980,6 +1178,7 @@ impl Vg<'_> {
                 keys.push(Key {
                     c: x.c + y.c,
                     q: x.q,
+                    q_hi: x.q_hi.min(y.q_hi),
                     cost: sites_f(x.sites + y.sites),
                     pins: x.pins + y.pins,
                     fanout: x.fanout + y.fanout,
@@ -1021,6 +1220,7 @@ impl Vg<'_> {
                     keys.push(Key {
                         c: x.c + y.c,
                         q: x.q.min(y.q),
+                        q_hi: x.q_hi.min(y.q_hi),
                         cost: if run.rec.is_some() {
                             sites_f(x.sites + y.sites)
                         } else {
@@ -1042,15 +1242,19 @@ impl Vg<'_> {
                 run.arena.push(Node::Join(x.trace, y.trace));
                 let mut open = x.open.clone();
                 open.extend_from_slice(&y.open);
+                let mut open_q = x.open_q.clone();
+                open_q.extend_from_slice(&y.open_q);
                 Sol {
                     c: keys[k].c,
                     q: keys[k].q,
+                    q_hi: keys[k].q_hi,
                     cost: x.cost + y.cost,
                     sites: x.sites + y.sites,
                     pins: x.pins + y.pins,
                     fanout: x.fanout + y.fanout,
                     mt: x.mt.min(y.mt),
                     open,
+                    open_q,
                     trace: u32::try_from(run.arena.len() - 1).unwrap_or(NONE),
                 }
             })
@@ -1069,16 +1273,30 @@ impl Vg<'_> {
         let k = self.knobs;
         let mut open = s.open.clone();
         open.extend_from_slice(&extra.sinks);
+        // The fixed loads of `extra` have no required time here.
+        let mut open_q = s.open_q.clone();
+        open_q.resize(open.len(), PinTime::leaf(f64::INFINITY));
         let (fanout, mt) = (s.fanout + extra.fanout, s.mt.min(extra.mt));
         match source {
-            Source::Driver(d) => {
-                let est = self
-                    .model
-                    .estimate_driver(d.cell, d.out_pin, d.pin, entry, &open)?;
+            Source::Driver(d) | Source::Port(d, _) => {
+                let port = match source {
+                    Source::Port(_, p) => self.model.port_stage_detail(p, entry, &open)?,
+                    _ => None,
+                };
+                let det = match port {
+                    Some(det) => det,
+                    None => self
+                        .model
+                        .driver_stage_detail(d.cell, d.out_pin, d.pin, entry, &open)?,
+                };
+                let est = det.est();
                 let ok = est.load_ff <= k.share * d.max_cap
                     && fanout <= k.share * d.max_fanout.min(k.max_fanout)
                     && est.worst_slew_ps <= k.share * d.max_trans.min(mt);
-                Ok(ok.then_some(s.q - est.delay_ps))
+                if !ok {
+                    return Ok(None);
+                }
+                Ok(Some(stage_required(&det, &open_q)? - est.delay_ps))
             }
             Source::Stage => {
                 // The cluster builder's stage: the largest buffer, its load within the
@@ -1086,13 +1304,17 @@ impl Vg<'_> {
                 let Some(b) = crate::choose::largest_of(self.buffers) else {
                     return Ok(None);
                 };
-                let est = self
-                    .model
-                    .estimate(b.cell, b.out_at(entry), &open, self.slew_of(b))?;
+                let det =
+                    self.model
+                        .stage_detail(b.cell, b.out_at(entry), &open, self.slew_of(b))?;
+                let est = det.est();
                 let ok = est.load_ff <= (k.share * b.out_max_cap).min(b.in_cap_ff * k.gain)
                     && fanout <= k.share * b.out_max_fanout.min(k.max_fanout)
                     && est.worst_slew_ps <= k.share * b.out_max_trans.min(mt);
-                Ok(ok.then_some(s.q - est.delay_ps))
+                if !ok {
+                    return Ok(None);
+                }
+                Ok(Some(stage_required(&det, &open_q)? - est.delay_ps))
             }
         }
     }
@@ -1194,7 +1416,7 @@ impl Vg<'_> {
             .iter()
             .map(|b| k.share * b.out_max_fanout.min(k.max_fanout))
             .fold(0.0, f64::max);
-        if let Source::Driver(d) = source {
+        if let Some(d) = source.driver() {
             cap_bound = cap_bound.max(k.share * d.max_cap);
             fo_bound = fo_bound.max(k.share * d.max_fanout.min(k.max_fanout));
         }
@@ -1212,6 +1434,7 @@ impl Vg<'_> {
                 > cap_bound,
             track_fo: terms.iter().map(|t| t.fanout).sum::<f64>() + extra.fanout > fo_bound,
             buf_min: vec![None; self.buffers.len()],
+            timed: k.full || rec.is_some(),
         };
         let mut sets: Vec<Option<Vec<Sol>>> = vec![None; shape.nodes.len()];
         for &v in &shape.post {
@@ -1222,19 +1445,20 @@ impl Vg<'_> {
                 let t = &terms[vi - 1];
                 run.arena
                     .push(Node::Leaf(u32::try_from(vi - 1).unwrap_or(NONE)));
+                let q_leaf = if k.full || rec.is_some() { t.q_ps } else { 0.0 };
+                let mut open = Vec::with_capacity(t.pts.as_ref().map_or(1, |p| p.len()));
+                t.sinks_into(&mut open);
                 acc = Some(vec![Sol {
                     c: t.cap_ff,
-                    q: if k.full || rec.is_some() { t.q_ps } else { 0.0 },
+                    q: q_leaf,
+                    q_hi: q_leaf,
                     cost: 0.0,
                     sites: 0,
                     pins: t.cap_ff,
                     fanout: t.fanout,
                     mt: t.max_trans,
-                    open: {
-                        let mut o = Vec::with_capacity(t.pts.as_ref().map_or(1, |p| p.len()));
-                        t.sinks_into(&mut o);
-                        o
-                    },
+                    open_q: vec![PinTime::leaf(q_leaf); open.len()],
+                    open,
                     trace: u32::try_from(run.arena.len() - 1).unwrap_or(NONE),
                 }]);
                 // The wire inside a child segment, from the place of the terminal to its pins.

@@ -134,9 +134,12 @@ pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> 
                 };
                 let bi = pick(&cx, case.buffers, &by_size, bmax, &st)?;
                 let bc = &case.buffers[bi];
-                let det =
-                    case.model
-                        .stage_detail(bc.cell, bc.out_at(at), &sinks, cx.in_slew(bc))?;
+                // The input slew of the dynamic program, so the cluster terminal has the
+                // required time the program would give the same buffer.
+                let slew = case.in_slew_ps.unwrap_or_else(|| cx.in_slew(bc));
+                let det = case
+                    .model
+                    .stage_detail(bc.cell, bc.out_at(at), &sinks, slew)?;
                 let mut wires = Vec::new();
                 det.worst_sinks(&mut wires);
                 let mut qg = f64::INFINITY;

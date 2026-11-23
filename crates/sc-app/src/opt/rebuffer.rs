@@ -209,6 +209,16 @@ pub struct RebufferOut {
     pub model_diff_worst_ps: f64,
     /// The median model difference in ps.
     pub model_diff_median_ps: f64,
+    /// Roots whose tree of the timing pass the evaluation finds slower than the old tree (a lower
+    /// required time at the driver input): the dynamic program took it for the best tree.
+    pub timing_slower_roots: u64,
+    /// The required time those roots lose, summed, in ps.
+    pub timing_slower_ps: f64,
+    /// The largest difference in ps between the score the dynamic program gives the tree of its
+    /// timing pass and the evaluation of that tree.
+    pub dp_diff_worst_ps: f64,
+    /// That difference summed over the roots, in ps.
+    pub dp_diff_sum_ps: f64,
     /// Roots with a leaf that is a latch (read at its level).
     pub latch_leaves: u64,
     /// Roots (not ports) whose old stage carries more than the capacitance limit of the driver
@@ -1181,7 +1191,10 @@ fn body(
                         tree_insts: p.walk.insts(),
                         leaves,
                         entry: p.root.at,
-                        source: VgSource::Driver(p.root.driver),
+                        source: match p.root.port {
+                            Some(port) => VgSource::Port(p.root.driver, port),
+                            None => VgSource::Driver(p.root.driver),
+                        },
                         root: RootStage {
                             sinks: Vec::new(),
                             ..old.root.clone()
@@ -1246,6 +1259,16 @@ fn body(
             out.latch_leaves += u64::from(p.latch);
             out.over_cap_drivers += u64::from(p.over_cap);
             diffs.push((p.slack_old - (pl.old.q_root + pl.old.d_drv_ps)).abs());
+            if let (Some(b), Some(q)) = (pl.best, pl.dp_q) {
+                let lost = pl.old.q_root - b.q_root;
+                if lost > 0.0 {
+                    out.timing_slower_roots += 1;
+                    out.timing_slower_ps += lost;
+                }
+                let d = (q - b.q_root).abs();
+                out.dp_diff_worst_ps = out.dp_diff_worst_ps.max(d);
+                out.dp_diff_sum_ps += d;
+            }
             let chosen = match pl.pick {
                 Pick::Old => None,
                 Pick::Best => pl.best,
@@ -1656,7 +1679,7 @@ fn end_notes(
 
 #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
 fn record(ctx: &mut Ctx, o: &RebufferOut) {
-    let rows: [(&str, f64); 18] = [
+    let rows: [(&str, f64); 22] = [
         ("roots", o.roots as f64),
         ("rebuffered", o.rebuffered as f64),
         ("kept", o.kept as f64),
@@ -1673,6 +1696,10 @@ fn record(ctx: &mut Ctx, o: &RebufferOut) {
         ("recover_capped", o.recover_capped as f64),
         ("model_diff_worst_ps", o.model_diff_worst_ps),
         ("model_diff_median_ps", o.model_diff_median_ps),
+        ("timing_slower_roots", o.timing_slower_roots as f64),
+        ("timing_slower_ps", o.timing_slower_ps),
+        ("dp_diff_worst_ps", o.dp_diff_worst_ps),
+        ("dp_diff_sum_ps", o.dp_diff_sum_ps),
         ("latch_leaves", o.latch_leaves as f64),
         ("over_cap_drivers", o.over_cap_drivers as f64),
     ];

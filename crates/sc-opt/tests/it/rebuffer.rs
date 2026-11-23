@@ -329,7 +329,7 @@ fn the_recovery_does_not_run_past_the_work_of_the_timing_pass() {
 #[test]
 fn the_dp_floor_is_in_the_dp_model() {
     // The floor of the recovery pass is the required time of the timing pass in the model of the
-    // dynamic program, less the relaxation: not the required time of the evaluated tree.
+    // dynamic program, less the relaxation.
     let s = setup(6);
     let p = plan(&s, 0.0);
     let m = Lin;
@@ -348,10 +348,11 @@ fn the_dp_floor_is_in_the_dp_model() {
         .sol
         .unwrap();
     assert_eq!(p.dp_floor, Some(sol.q - p.relax), "{p:?}");
-    // The frame of the evaluated tree differs from that of the program here, so a floor taken
-    // from the evaluation would be another number.
+    // The program scores its tree as the evaluation does, although it times its buffers at the
+    // slew 5 and the evaluation at the slew their parent gives them: the two frames agree.
     let best = p.best.unwrap();
-    assert_ne!(best.q_root - p.relax, sol.q - p.relax, "{best:?} {}", sol.q);
+    assert!((best.q_root - sol.q).abs() < 1e-9, "{best:?} {}", sol.q);
+    assert_eq!(p.dp_q, Some(sol.q));
 }
 
 #[test]
