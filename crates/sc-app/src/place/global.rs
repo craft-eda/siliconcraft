@@ -559,6 +559,7 @@ mod tests {
                 "place.mlg",
                 "place.timing",
                 "place.routability",
+                "route.estimate",
                 "timing",
                 "wire",
                 "kernel.backend.place",

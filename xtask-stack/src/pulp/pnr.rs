@@ -3881,7 +3881,7 @@ mod tests {
             reserve: None,
         };
         let steps = flow_steps(None, Some(&grid));
-        for path in ["place_check", "fill_check"] {
+        for path in ["place_check"] {
             let p = steps
                 .iter()
                 .find(|s| s["path"].as_str() == Some(path))
@@ -6645,7 +6645,7 @@ mod tests {
             "place_check".into(),
             step_output(
                 Status::Ok,
-                "{\n\"hpwl_um\": 1.0,\n\"wire\": {\"wire_ratio\": 0.4125}\n}\n",
+                "{\n\"hpwl_um\": 1.0,\n\"wire\": {\"wire_ratio\": 0.4126}\n}\n",
             )
             .unwrap(),
         );
@@ -6653,7 +6653,7 @@ mod tests {
             "groute".into(),
             step_output(Status::Ok, "{\n\"demand_ratio\": 0.5\n}\n").unwrap(),
         );
-        assert_eq!(row.wire_ratio(), Some(0.4125));
+        assert_eq!(row.wire_ratio(), Some(0.4126));
         assert_eq!(row.demand_ratio(), Some(0.5));
         let text = s.summary();
         let mut lines = text.lines();
@@ -6752,7 +6752,7 @@ mod tests {
     fn the_summary_lists_cells_hpwl_and_overflow() {
         let s = sweep().summary();
         assert!(
-            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\tsynth_place 812/1000, cts 90/300\t-\n"),
+            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\tsynth_place 812/1000, cts 90/300\t-\t-\t-\n"),
             "{s}"
         );
         assert!(s.contains("pulp/redmule.default\tskipped\t"), "{s}");

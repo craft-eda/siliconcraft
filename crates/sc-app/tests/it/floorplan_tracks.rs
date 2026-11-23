@@ -104,7 +104,8 @@ fn the_default_tracks_on_the_serial_link_die_are_those_of_the_reference_flow() {
     );
     let (diags, _) = ctx.env.events.take_sorted();
     let codes: Vec<&str> = diags.iter().map(|d| d.2.code().as_str()).collect();
-    assert_eq!(codes, ["FLP0045"]);
+    // The note of the default rule, then the raw capacity of the layers.
+    assert_eq!(codes, ["FLP0045", "FLP0160"]);
     // The written DEF has the reference lines, and reading it back keeps them.
     let text = write_def(&mut ctx, &dir.path().join("out.def"));
     assert_eq!(track_lines(&text), REFERENCE);
@@ -148,7 +149,9 @@ fn the_platform_rules_give_the_same_tracks() {
     )
     .unwrap();
     let (diags, _) = ctx.env.events.take_sorted();
-    assert!(diags.is_empty(), "{diags:?}");
+    // Only the raw capacity of the layers is noted.
+    let codes: Vec<&str> = diags.iter().map(|d| d.2.code().as_str()).collect();
+    assert_eq!(codes, ["FLP0160"], "{diags:?}");
     let text = write_def(&mut ctx, &dir.path().join("out.def"));
     assert_eq!(track_lines(&text), REFERENCE);
 }

@@ -629,10 +629,16 @@ mod tests {
         let _ = t.commit("a5 north");
     }
 
+    /// The diagnostics and metrics of the step. The notes of the wire summary and of the missing
+    /// layer range (`PLC0113`, `PLC0115`) come with every run and have their own tests in
+    /// `tests/it/wire_ratio.rs`; they are left out so these tests see the checks.
     fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<(String, f64)>) {
         let (d, m) = ctx.env.events.take_sorted();
         (
-            d.into_iter().map(|(_, _, d)| d).collect(),
+            d.into_iter()
+                .map(|(_, _, d)| d)
+                .filter(|d| !matches!(d.code().as_str(), "PLC0113" | "PLC0115"))
+                .collect(),
             m.into_iter().map(|m| (m.name, m.value)).collect(),
         )
     }
@@ -679,7 +685,8 @@ mod tests {
                 "{kind}"
             );
         }
-        assert_eq!(m.len(), 8);
+        // The four of the wire summary come with the eight of the checks.
+        assert_eq!(m.len(), 12);
         // The violation is one folded error with its count.
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code().as_str(), "PLC0105");
@@ -801,7 +808,7 @@ mod tests {
         assert_eq!(diags[0].message, "placement not legal yet: orientation 1");
         assert_eq!(metric(&m, "place.hpwl.dbu"), 53.0);
         assert_eq!(metric(&m, "place.violations.orientation"), 1.0);
-        assert_eq!(m.len(), 8);
+        assert_eq!(m.len(), 12);
 
         // Legal mode on the same placement fails with the error and no summary note.
         let (mut ctx2, _dir2) = loaded(&reg);
@@ -969,14 +976,16 @@ mod tests {
         assert_eq!(m.kind, CommandKind::Query);
         assert!(!m.undoable && !m.cancellable);
         assert_eq!(m.stability, sc_api::command::Stability::Experimental);
-        assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
+        // The knobs of the capacity of the wire ratio.
+        assert_eq!(m.knobs, ["route.estimate"]);
+        assert!(m.inputs.is_empty() && m.outputs.is_empty());
         assert_eq!(m.requires, [Fact::Library, Fact::Netlist, Fact::Floorplan]);
         assert!(m.provides.is_empty() && m.invalidates.is_empty());
         // `require` is a closed enum with no default: it is required, and nothing else is a
         // string to classify.
         let schema = cmd.params_schema();
         assert_eq!(schema["required"], json!(["require"]));
-        assert_eq!(m.plain_strings, [] as [&str; 0]);
+        assert_eq!(m.plain_strings, ["min_layer", "max_layer"]);
         let (mut ctx, _dir) = loaded(&reg);
         for bad in [
             json!({}),

@@ -15812,3 +15812,7 @@ label = "floorplan: layer raw capacity"
 unit = "um"
 digits = 1
 better = "none"
+
+[[metric]]
+key = "floorplan.raw_capacity"
+ignore = true
