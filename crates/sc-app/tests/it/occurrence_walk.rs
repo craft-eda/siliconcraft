@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use sc_db::hier::{PrefixError, SharedModule, module_prefixes, module_prefixes_checked};
 use sc_db::occurrence::{occurrence_counts, occurrences, occurrences_once};
 use sc_db::{Db, Design, MasterRef};
+use sc_equiv::model::content::{group_by_content, occurrences_of};
+use sc_equiv::model::ir::{Inst, InstTarget, Model, Module, ModuleId, net_inst_name};
 use sc_equiv::model::wires::{Leaf, flat_wires};
 use sc_equiv::word::{read_text, to_model};
 
@@ -89,6 +91,103 @@ fn the_word_walk_gives_the_wires_of_the_checkers_walk() {
     // The walk itself: top, two mids, four rings.
     let walk = occurrences(&ir.hier(top));
     assert_eq!(walk.len(), 7);
+}
+
+/// The checker's own walk over its model lists the occurrences of the walk of `sc-db`: the same
+/// paths and the same modules, in the same order.
+#[test]
+fn the_walk_agrees_with_the_db_walk() {
+    let ir = read_text(DEEP, "t.wir").unwrap().0;
+    let mapped = to_model(&ir, "top").unwrap();
+    let ours = occurrences_of(mapped.model()).unwrap();
+    let top = ir
+        .modules()
+        .into_iter()
+        .find(|m| ir.module_name(*m) == "top")
+        .unwrap();
+    let walk = occurrences(&ir.hier(top));
+    assert_eq!(walk.len(), 7);
+    let theirs: Vec<(String, String)> = (0..walk.len() as u32)
+        .map(|o| {
+            (
+                walk.path(o).unwrap().display(),
+                ir.module_name(walk.modules()[o as usize]).to_owned(),
+            )
+        })
+        .collect();
+    let ours: Vec<(String, String)> = ours
+        .iter()
+        .map(|(p, m)| (p.display(), mapped.model().modules[m.index()].name.clone()))
+        .collect();
+    assert_eq!(ours, theirs);
+    assert_eq!(ours[0].0, "");
+    assert_eq!(ours[3].0, "m0.r1");
+}
+
+fn net_module(name: &str, insts: Vec<Inst>) -> Module {
+    Module {
+        name: name.to_owned(),
+        ports: Vec::new(),
+        sigs: Vec::new(),
+        nodes: Vec::new(),
+        regs: Vec::new(),
+        latches: Vec::new(),
+        clock_gates: Vec::new(),
+        insts,
+    }
+}
+
+fn net_inst(name: &str, m: u32) -> Inst {
+    Inst {
+        name: net_inst_name(name).unwrap(),
+        target: InstTarget::Module(ModuleId(m)),
+        conns: Vec::new(),
+    }
+}
+
+fn net_model(modules: Vec<Module>, top: u32) -> Model {
+    Model {
+        modules,
+        top: ModuleId(top),
+        side_conditions: Vec::new(),
+        wires: BTreeMap::new(),
+    }
+}
+
+/// A netlist names an instance by a path (`u/v`, a flattened level). Its occurrence has the
+/// path of the same leaf in the design of the tree `top / u / v`, and the Gold module is found
+/// at that path.
+#[test]
+fn a_netlist_instance_named_by_a_path_is_the_occurrence_of_the_db_walk() {
+    let d = design(&[("u", "top", "b"), ("v", "b", "a")], "");
+    let walk = occurrences(&d.hier());
+    // top, u, u/v.
+    assert_eq!(walk.len(), 3);
+    let leaf_path = walk.path(2).unwrap();
+    assert_eq!(leaf_path.as_flat(), "u/v");
+    // The netlist: the leaf under the top at `u/v`. Gold: the tree itself.
+    let imp = net_model(
+        vec![
+            net_module("a", Vec::new()),
+            net_module("top", vec![net_inst("u/v", 0)]),
+        ],
+        1,
+    );
+    let gold = net_model(
+        vec![
+            net_module("a", Vec::new()),
+            net_module("b", vec![net_inst("v", 0)]),
+            net_module("top", vec![net_inst("u", 1)]),
+        ],
+        2,
+    );
+    let ours = occurrences_of(&imp).unwrap();
+    assert_eq!(ours[1].0, leaf_path);
+    let groups = group_by_content(&imp, &gold, 1).unwrap();
+    assert_eq!(groups.groups.len(), 2);
+    assert_eq!(groups.groups[1].occurrences, vec![leaf_path]);
+    // Gold's module at that path is the leaf `a`.
+    assert_eq!(groups.groups[1].gold, ModuleId(0));
 }
 
 /// Modules `top`, `b`, `a`, `c` and the instances `(name, parent, master)` in ID order, one of

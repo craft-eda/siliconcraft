@@ -12,6 +12,8 @@ workspace = true
 [features]
 # Seeded rule mutations, used only by the mutation control tests.
 mutation-controls = []
+# Test hooks of the grouping by content, used by the tests of this crate.
+testing = []
 
 [dependencies]
 sc-api = { path = "../sc-api" }
@@ -22,7 +24,7 @@ sc-equiv-aig = { path = "../sc-equiv-aig" }
 
 [dev-dependencies]
 # Turns on the mutation controls for the tests of this crate (a dev-dependency edge).
-sc-equiv-model = { path = ".", features = ["mutation-controls"] }
+sc-equiv-model = { path = ".", features = ["mutation-controls", "testing"] }
 
 [[test]]
 name = "it"

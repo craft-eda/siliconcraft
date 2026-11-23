@@ -146,6 +146,13 @@ pub const EQV0359: Code = Code::error("EQV0359");
 /// An input of the implementation only is free and a compared output depends on it.
 pub const EQV0360: Code = Code::error("EQV0360");
 
+/// Two occurrences of one netlist content have Gold modules of different content.
+pub const EQV0361: Code = Code::error("EQV0361");
+/// An occurrence of a netlist module has no Gold module at its path.
+pub const EQV0362: Code = Code::error("EQV0362");
+// `EQV0363` (the module hierarchy of a model cannot be walked) is retired and never reused: a
+// module id that names nothing is `EQV0305` and a recursive hierarchy is `EQV0306`.
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -724,5 +731,15 @@ pub const CODES: &[CodeInfo] = &[
                       Manual R-2020.09, p. 91), or the bus names no `type` group the cell or \
                       its file defines. The check takes no default for the numbers. The \
                       message names the cell, the bus and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0361,
+        summary: "occurrences of one netlist content have Gold modules of different content",
+        explanation: "The checker groups the modules of the netlist by content and pairs each group with the Gold module at the path of its first occurrence. Another occurrence of the same netlist content has a Gold module there whose content is not equal to the first one, so one proof of the group would not hold for both. The message names the netlist module, the two paths and the two Gold modules. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0362,
+        summary: "netlist occurrence without a Gold module at its path",
+        explanation: "A module of the netlist is instantiated at a path where Gold has no module instance, so the group of the module has no Gold reference there. The message names the module and the path. Severity: error.",
     },
 ];
