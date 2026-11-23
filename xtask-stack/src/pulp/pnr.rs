@@ -3881,16 +3881,14 @@ mod tests {
             reserve: None,
         };
         let steps = flow_steps(None, Some(&grid));
-        for path in ["place_check"] {
-            let p = steps
-                .iter()
-                .find(|s| s["path"].as_str() == Some(path))
-                .unwrap_or_else(|| panic!("no step {path}"))["params"]
-                .clone();
-            assert_eq!(p["tile_um"].as_float(), Some(6.9), "{path}");
-            assert_eq!(p["min_layer"].as_str(), Some("met1"), "{path}");
-            assert_eq!(p["max_layer"].as_str(), Some("met5"), "{path}");
-        }
+        let p = steps
+            .iter()
+            .find(|s| s["path"].as_str() == Some("place_check"))
+            .expect("the flow has the step place_check")["params"]
+            .clone();
+        assert_eq!(p["tile_um"].as_float(), Some(6.9));
+        assert_eq!(p["min_layer"].as_str(), Some("met1"));
+        assert_eq!(p["max_layer"].as_str(), Some("met5"));
         let plain = flow_steps(None, None);
         let p = plain
             .iter()
