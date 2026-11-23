@@ -169,14 +169,22 @@ fn the_default_relax_spends_less_area_than_per_output_for_the_same_slack_goal() 
             knob(&mut c, "map.relax", KnobValue::Str(r.to_owned()));
         }
         let out = remap(&mut c);
-        (wns(&out["end"]["area_um2"]), wns(&out["end"]["wns_ps"]), out)
+        (
+            wns(&out["end"]["area_um2"]),
+            wns(&out["end"]["wns_ps"]),
+            out,
+        )
     };
     let (area_default, wns_default, out) = area_and_wns(None);
     let (area_worst, _, _) = area_and_wns(Some("worst"));
     let (area_per_output, _, _) = area_and_wns(Some("per_output"));
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert!(wns_default > wns(&out["start"]["wns_ps"]), "{out}");
-    assert_eq!(area_default.to_bits(), area_worst.to_bits(), "worst is the default");
+    assert_eq!(
+        area_default.to_bits(),
+        area_worst.to_bits(),
+        "worst is the default"
+    );
     assert!(
         area_default < area_per_output,
         "worst {area_default} per_output {area_per_output}"

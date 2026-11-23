@@ -53,7 +53,8 @@ pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
         for l in &mut g.inputs {
             *l = resolve(&subst, *l);
         }
-        let plain = g.partners.is_empty() && g.root_out == 0 && g.copy == 0 && g.input_copies.is_empty();
+        let plain =
+            g.partners.is_empty() && g.root_out == 0 && g.copy == 0 && g.input_copies.is_empty();
         if !plain || !g.inputs.iter().any(|l| constant(*l).is_some()) {
             out.push(g);
             continue;
@@ -156,7 +157,11 @@ fn fold_gate(g: &Gate, lib: &MatchLib) -> Fold {
             i += 1;
         }
     }
-    let mask = if n == 0 { 0b1 } else { (1u64 << (1usize << n)) - 1 };
+    let mask = if n == 0 {
+        0b1
+    } else {
+        (1u64 << (1usize << n)) - 1
+    };
     let tt = tt & mask;
     match n {
         0 => Fold::Wire(if tt & 1 == 1 { Lit::TRUE } else { Lit::FALSE }),
