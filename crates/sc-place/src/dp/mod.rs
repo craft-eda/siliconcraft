@@ -71,7 +71,7 @@ use sc_kernel::{CommitKey, Job, commit_round, try_map};
 
 use crate::check::check;
 use crate::codes::{DP_ILLEGAL_RESULT, DP_INPUT_NOT_LEGAL};
-use crate::hpwl::hpwl;
+use crate::hpwl::{hpwl, hpwl_per_net};
 use crate::knobs::DpKnobs;
 use crate::model::PlaceModel;
 
@@ -91,6 +91,14 @@ const SITE_RESOURCES_MAX: u64 = 1 << 30;
 
 pub(crate) const NONE: u32 = u32::MAX;
 
+/// The fixed-point one of a net weight: a weight `w` is given as `w * WEIGHT_ONE`, rounded.
+/// Gains stay integers, so the sums of the commit stay exact.
+pub const WEIGHT_ONE: u32 = 1 << 10;
+
+/// The most a net weight may be, in units of [`WEIGHT_ONE`]: the bound of the `i64` gains and
+/// of the matching limit (`ism.rs`). Timing weights are at most 2.
+pub const WEIGHT_MAX: u32 = 1 << 16;
+
 /// What a detailed placement did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DpStats {
@@ -102,9 +110,17 @@ pub struct DpStats {
     pub moves: u64,
     /// The exact wirelength in DBU after each pass.
     pub round_hpwl_dbu: Vec<f64>,
-    /// The sum of the gains of the committed proposals in DBU. It equals `gain_dbu` when no
-    /// net is left out by `net_degree_max`, because committed proposals share no net.
+    /// The sum of the gains of the committed proposals in DBU, each net weighted by its net
+    /// weight when weights are given (a weight of [`WEIGHT_ONE`] counts 1). It equals
+    /// `weighted_gain_dbu` when no net is left out by `net_degree_max`, because committed
+    /// proposals share no net.
     pub committed_gain_dbu: f64,
+    /// The gain of the objective in DBU: the weighted length before minus after (equal to
+    /// `gain_dbu` without weights). With weights `gain_dbu` may be negative: a pass may make
+    /// the wire longer to make critical nets shorter.
+    pub weighted_gain_dbu: f64,
+    /// Whether the run had net weights.
+    pub weighted: bool,
     /// The pins of the nets left out by `net_degree_max` that were visited while proposing,
     /// summed over the passes: the box of each such net once per pass, and every pin of one
     /// when all the pins on a side of its box move. It measures the work that a large net
@@ -412,6 +428,8 @@ pub(crate) struct Sh<'a> {
     pub net_live: &'a [bool],
     /// The bounding box of every net that is live but not `net_ok`, at the start of the pass.
     pub boxes: &'a [Option<NetBox>],
+    /// The weight of every net in units of [`WEIGHT_ONE`], or `None` for every weight 1.
+    pub weights: Option<&'a [u32]>,
     /// The number of pin visits of the pass, for the work-count test.
     pub visits: &'a AtomicU64,
 }
@@ -587,7 +605,18 @@ impl Sh<'_> {
     pub(crate) fn gain2(&self, moves: &[Move]) -> i64 {
         self.nets_of(moves.iter().map(|mv| mv.obj), true)
             .into_iter()
-            .map(|n| match &self.boxes[n as usize] {
+            .map(|n| self.weight(n as usize) * self.net_gain2(n, moves))
+            .sum()
+    }
+
+    /// The weight of net `n`: 1 without weights, else its fixed-point weight.
+    pub(crate) fn weight(&self, n: usize) -> i64 {
+        self.weights.map_or(1, |w| i64::from(w[n]))
+    }
+
+    /// The length gain (doubled) of `moves` on net `n`.
+    fn net_gain2(&self, n: u32, moves: &[Move]) -> i64 {
+        match &self.boxes[n as usize] {
                 Some(b) => {
                     let g = self.boxed_gain(n as usize, b, moves);
                     // The box answers what a scan of the net would (checked in debug builds
@@ -600,8 +629,7 @@ impl Sh<'_> {
                     g
                 }
                 None => self.len2(n as usize, &[]) - self.len2(n as usize, moves),
-            })
-            .sum()
+            }
     }
 
     /// What a proposal claims: the sites it leaves and takes, the objects it moves and the
@@ -640,9 +668,14 @@ impl Sh<'_> {
     /// The optimal region of cell `i` (p. 2): the medians of the x series and of the y series
     /// of the bounding boxes of its nets without it, as twice the pin coordinates
     /// `[x_lo, x_hi, y_lo, y_hi]`. `None` when no net of it counts or none has another pin.
+    ///
+    /// With net weights each box end counts as many times as the weight of its net (the
+    /// weighted median), which is where the weighted length of the nets of the cell is least,
+    /// by the argument of the paper for one weight (p. 2). With every weight equal it is the
+    /// paper's region.
     pub(crate) fn region(&self, i: usize) -> Option<[i64; 4]> {
         let nets = self.nets_of(std::iter::once(u32::try_from(i).unwrap_or(NONE)), false);
-        let (mut xs, mut ys): (Vec<i64>, Vec<i64>) = (Vec::new(), Vec::new());
+        let (mut xs, mut ys): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
         for n in nets {
             let (mut x0, mut x1, mut y0, mut y1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
             let mut any = false;
@@ -659,17 +692,17 @@ impl Sh<'_> {
                 any = true;
             }
             if any {
-                xs.extend([x0, x1]);
-                ys.extend([y0, y1]);
+                let w = self.weight(n as usize);
+                xs.extend([(x0, w), (x1, w)]);
+                ys.extend([(y0, w), (y1, w)]);
             }
         }
         if xs.is_empty() {
             return None;
         }
-        xs.sort_unstable();
-        ys.sort_unstable();
-        let k = xs.len() / 2;
-        Some([xs[k - 1], xs[k], ys[k - 1], ys[k]])
+        let (x_lo, x_hi) = weighted_median(&mut xs);
+        let (y_lo, y_hi) = weighted_median(&mut ys);
+        Some([x_lo, x_hi, y_lo, y_hi])
     }
 
     pub(crate) fn prop(&self, moves: Vec<Move>, gain2: i64, id: u64) -> Prop {
@@ -681,6 +714,28 @@ impl Sh<'_> {
             claims,
         }
     }
+}
+
+/// The median interval of values with integer weights: the smallest value at which the
+/// weight at or below it reaches half the total, and the smallest at which it passes half.
+/// With every weight 1 and `2k` values these are the `k`-th and the `k + 1`-th value.
+fn weighted_median(v: &mut [(i64, i64)]) -> (i64, i64) {
+    v.sort_unstable();
+    let total: i128 = v.iter().map(|&(_, w)| i128::from(w)).sum();
+    let (mut lo, mut hi) = (None, None);
+    let mut acc = 0_i128;
+    for &(x, w) in v.iter() {
+        acc += i128::from(w);
+        if lo.is_none() && 2 * acc >= total {
+            lo = Some(x);
+        }
+        if 2 * acc > total {
+            hi = Some(x);
+            break;
+        }
+    }
+    let last = v.last().map_or(0, |p| p.0);
+    (lo.unwrap_or(last), hi.unwrap_or(last))
 }
 
 fn ranges(n: usize, grain: usize) -> Vec<(usize, usize)> {
@@ -708,12 +763,13 @@ struct Flags<'a> {
     slot_net: &'a [u32],
     net_ok: &'a [bool],
     net_live: &'a [bool],
+    weights: Option<&'a [u32]>,
 }
 
 /// What a stage did.
 struct StageResult {
     evaluated: u64,
-    gained: i64,
+    gained: i128,
     /// Proposals that committed.
     won: usize,
     /// Proposals that were made.
@@ -762,6 +818,7 @@ fn run_stage(
             net_ok: flags.net_ok,
             net_live: flags.net_live,
             boxes: &[],
+            weights: flags.weights,
             visits: &visits,
         };
         (0..m.net_count())
@@ -778,6 +835,7 @@ fn run_stage(
         net_ok: flags.net_ok,
         net_live: flags.net_live,
         boxes: &boxes,
+        weights: flags.weights,
         visits: &visits,
     };
     let mut props: Vec<Prop> = Vec::new();
@@ -858,9 +916,9 @@ fn run_stage(
         })
         .collect();
     let round = commit_round(keyed, resources, |p| &p.claims)?;
-    let mut gained = 0_i64;
+    let mut gained = 0_i128;
     for p in &round.won {
-        gained += p.gain2;
+        gained += i128::from(p.gain2);
         for mv in &p.moves {
             let o = mv.obj as usize;
             undo.push((o, pos[o], orient[o]));
@@ -899,17 +957,47 @@ fn run_stage(
 ///
 /// # Panics
 /// Panics when `legal` does not have one entry per object.
-#[allow(
-    clippy::too_many_lines,
-    clippy::cast_precision_loss,
-    reason = "one loop over the passes, kept in order; counts and lengths for reporting"
-)]
 pub fn detailed(
     m: &PlaceModel,
     legal: &[Point],
     knobs: &DpKnobs,
     job: &Job,
 ) -> Result<(Vec<Point>, Vec<Orient>, DpStats), Diagnostic> {
+    detailed_weighted(m, legal, knobs, None, job)
+}
+
+/// [`detailed`] with net weights: the gain of a move is the weighted change of the length of
+/// its nets, `sum w(n) dL(n)`, with `weights[n]` in units of [`WEIGHT_ONE`] (one per net, from
+/// `WEIGHT_ONE` to [`WEIGHT_MAX`]), and the optimal region of global swap is the weighted
+/// median. The passes, the rollback of a pass that made the objective worse and the stop rule
+/// `min_gain` read the weighted length; `DpStats::round_hpwl_dbu` and `gain_dbu` stay the real
+/// wirelength. `None` is [`detailed`]; every weight equal gives the same placement.
+///
+/// # Errors
+/// As [`detailed`].
+///
+/// # Panics
+/// Panics when `legal` does not have one entry per object, or `weights` one entry per net or
+/// an entry outside `WEIGHT_ONE..=WEIGHT_MAX`.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "one loop over the passes, kept in order; counts and lengths for reporting"
+)]
+pub fn detailed_weighted(
+    m: &PlaceModel,
+    legal: &[Point],
+    knobs: &DpKnobs,
+    weights: Option<&[u32]>,
+    job: &Job,
+) -> Result<(Vec<Point>, Vec<Orient>, DpStats), Diagnostic> {
+    if let Some(w) = weights {
+        assert!(w.len() == m.net_count(), "one weight per net");
+        assert!(
+            w.iter().all(|&v| (WEIGHT_ONE..=WEIGHT_MAX).contains(&v)),
+            "net weights from WEIGHT_ONE to WEIGHT_MAX"
+        );
+    }
     let objs = &m.objs;
     assert!(legal.len() == objs.len(), "one position per object");
     knobs.check()?;
@@ -958,17 +1046,40 @@ pub fn detailed(
         slot_net: &slot_net,
         net_ok: &net_ok,
         net_live: &net_live,
+        weights,
     };
-    let start_len = hpwl(m, &pos, &orient).twice_dbu;
+    // The objective: twice the length, each net times its weight.
+    let objective = |pos: &[Point], orient: &[Orient]| -> i128 {
+        let per = hpwl_per_net(m, pos, orient);
+        match weights {
+            None => per.iter().map(|&l| i128::from(l)).sum(),
+            Some(w) => per
+                .iter()
+                .zip(w)
+                .map(|(&l, &w)| i128::from(l) * i128::from(w))
+                .sum(),
+        }
+    };
+    let unit: f64 = if weights.is_some() {
+        2.0 * f64::from(WEIGHT_ONE)
+    } else {
+        2.0
+    };
+    let start_wire = hpwl(m, &pos, &orient).twice_dbu;
+    let start_len = objective(&pos, &orient);
     let mut len = start_len;
-    let mut stats = DpStats::default();
+    let mut wire = start_wire;
+    let mut stats = DpStats {
+        weighted: weights.is_some(),
+        ..DpStats::default()
+    };
     'rounds: for _ in 0..knobs.rounds {
         job.check()?;
         // The stages of a pass, each from the placement the one before left: local
         // re-ordering, independent-set matching, global swap and local re-ordering, the order
         // of ABCDPlace (section VI-D, p. 9).
         let mut evaluated = 0_u64;
-        let mut gained = 0_i64;
+        let mut gained = 0_i128;
         let mut won = 0_usize;
         let mut undo: Vec<(usize, Point, Orient)> = Vec::new();
         for stage in STAGES {
@@ -1005,30 +1116,32 @@ pub fn detailed(
         job.charge(evaluated)?;
         stats.rounds += 1;
         let before = len;
-        let after = hpwl(m, &pos, &orient).twice_dbu;
+        let after = objective(&pos, &orient);
         debug_assert!(
             left_out || after == before - gained,
             "every committed gain is exact"
         );
         // Nets left out of the claims can make the sum of the gains differ from the real
-        // change; a pass that made the wirelength longer is rolled back and ends the run.
+        // change; a pass that made the objective worse is rolled back and ends the run.
         if after > before {
             for &(o, p, r) in undo.iter().rev() {
                 pos[o] = p;
                 orient[o] = r;
             }
-            stats.round_hpwl_dbu.push(before as f64 / 2.0);
+            stats.round_hpwl_dbu.push(wire as f64 / 2.0);
             break;
         }
         len = after;
+        wire = hpwl(m, &pos, &orient).twice_dbu;
         stats.moves += undo.len() as u64;
-        stats.committed_gain_dbu += gained as f64 / 2.0;
-        stats.round_hpwl_dbu.push(len as f64 / 2.0);
+        stats.committed_gain_dbu += gained as f64 / unit;
+        stats.round_hpwl_dbu.push(wire as f64 / 2.0);
         if ((before - len) as f64) < knobs.min_gain * before as f64 || won == 0 {
             break;
         }
     }
-    stats.gain_dbu = (start_len - len) as f64 / 2.0;
+    stats.gain_dbu = (start_wire - wire) as f64 / 2.0;
+    stats.weighted_gain_dbu = (start_len - len) as f64 / unit;
     verify(m, &pos, &orient)?;
     Ok((pos, orient, stats))
 }

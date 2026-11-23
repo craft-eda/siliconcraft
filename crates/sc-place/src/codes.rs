@@ -174,6 +174,16 @@ pub const TIMING_NO_NEGATIVE_SLACK: Code = Code::warning("PLC0806");
 pub const TIMING_UNCONSTRAINED: Code = Code::note("PLC0807");
 /// Timing-driven placement is on and connected ports have no placed I/O pin: placed without weights.
 pub const TIMING_PORTS_UNPLACED: Code = Code::note("PLC0808");
+/// Timing weights of legalisation or detailed placement are on and the design has no timing
+/// constraints: the step runs without weights.
+pub const STEP_TIMING_UNCONSTRAINED: Code = Code::note("PLC0809");
+/// Timing weights of legalisation or detailed placement are on and connected ports have no
+/// placed I/O pin: the step runs without weights.
+pub const STEP_TIMING_PORTS_UNPLACED: Code = Code::note("PLC0810");
+/// The timer of legalisation or detailed placement saw no negative slack: every weight is 1.
+pub const STEP_TIMING_NO_NEGATIVE_SLACK: Code = Code::warning("PLC0811");
+/// `place.lg.timing` is on and the scope of legalisation is not `all`: it is not read.
+pub const LG_TIMING_SCOPE: Code = Code::note("PLC0812");
 /// A net has a pin outside the tile grid.
 pub const PIN_OUTSIDE_TILES: Code = Code::error("PLC0904");
 /// The wire demand does not fit its fixed-point range.
@@ -645,6 +655,26 @@ pub const CODES: &[CodeInfo] = &[
         code: TIMING_PORTS_UNPLACED,
         summary: "timing-driven placement is on but connected ports have no placed I/O pin",
         explanation: "`place.timing.enabled` is on (the default) and some connected ports have no placed I/O pin (`PLC0006`), so the timer has no place for the pins of those ports and no slacks to weight nets by. `place.global` places without timing weights, as with the knob off. Place the I/O pins (`floorplan.place_pins`, or read a placed DEF) before `place.global` to weight the nets, or switch `place.timing.enabled` off to silence this. Severity: note.",
+    },
+    CodeInfo {
+        code: STEP_TIMING_UNCONSTRAINED,
+        summary: "timing weights of legalisation or detailed placement are on but the design has no constraints",
+        explanation: "`place.lg.timing` (for `place.legalize`) or `place.dp.timing` (for `place.detailed`) is on (the default) and the design has no timing constraints, so the timer has no slack to weight by. The step runs without weights, as with the knob off. Read an SDC file with `io.read_sdc` first, or switch the knob off to silence this. Severity: note.",
+    },
+    CodeInfo {
+        code: STEP_TIMING_PORTS_UNPLACED,
+        summary: "timing weights of legalisation or detailed placement are on but connected ports have no placed I/O pin",
+        explanation: "`place.lg.timing` (for `place.legalize`) or `place.dp.timing` (for `place.detailed`) is on (the default) and some connected ports have no placed I/O pin (`PLC0006`), so the timer has no place for them. The step runs without weights, as with the knob off. Place the I/O pins (`floorplan.place_pins`) first, or switch the knob off to silence this. Severity: note.",
+    },
+    CodeInfo {
+        code: STEP_TIMING_NO_NEGATIVE_SLACK,
+        summary: "the timer of legalisation or detailed placement saw no negative slack",
+        explanation: "`place.lg.timing` or `place.dp.timing` is on and the timer of the step found no constrained endpoint, or a worst slack of zero or more, so every weight is 1 and the step runs as with the knob off. The message says which. Severity: warning.",
+    },
+    CodeInfo {
+        code: LG_TIMING_SCOPE,
+        summary: "the timing weights of legalisation are not read with this scope",
+        explanation: "`place.lg.timing` is on and `place.legalize` runs with a scope other than `all`. Only `scope = all` weights the cells by timing; the other scopes run as with the knob off. Severity: note.",
     },
     CodeInfo {
         code: PIN_OUTSIDE_TILES,

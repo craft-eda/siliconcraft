@@ -459,17 +459,42 @@ fn abacus_place(
 /// # Panics
 /// Panics when `start` does not have one entry per object, or the flags of [`Scope::Only`] or
 /// [`Scope::Window`] do not have one entry per object.
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "one pass per step of Algorithm 1, kept in order; coordinates"
-)]
 pub fn legalize(
     m: &PlaceModel,
     start: &[Point],
     scope: Scope<'_>,
     job: &Job,
 ) -> Result<(Vec<Point>, Vec<Orient>, LgStats), Diagnostic> {
+    legalize_weighted(m, start, scope, None, job)
+}
+
+/// [`legalize`] with a weight `e(i)` per object for Abacus (p. 49, Eq. 1 and Table 1), at
+/// least 1: inside a cluster a heavier cell moves less from its global place. `None` gives
+/// every cell the weight 1, as [`legalize`]. The window scope keeps its own weights and does
+/// not read these.
+///
+/// # Errors
+/// As [`legalize`].
+///
+/// # Panics
+/// As [`legalize`], and when `weights` does not have one entry per object or has an entry
+/// below 1.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass per step of Algorithm 1, kept in order; coordinates"
+)]
+pub fn legalize_weighted(
+    m: &PlaceModel,
+    start: &[Point],
+    scope: Scope<'_>,
+    weights: Option<&[i64]>,
+    job: &Job,
+) -> Result<(Vec<Point>, Vec<Orient>, LgStats), Diagnostic> {
+    if let Some(w) = weights {
+        assert!(w.len() == m.objs.len(), "one weight per object");
+        assert!(w.iter().all(|&v| v >= 1), "weights of at least 1");
+    }
     let objs = &m.objs;
     assert!(start.len() == objs.len(), "one position per object");
     job.check()?;
@@ -558,8 +583,8 @@ pub fn legalize(
     // Algorithm 1 line 1: by x, then by object.
     todo.sort_unstable_by_key(|&i| (start[i].x, i));
 
-    let one = |_: usize| 1_i64;
-    let placed = match abacus_place(m, &layout, &todo, start, &one, row_h, Some(job), None) {
+    let weight = |i: usize| weights.map_or(1, |w| w[i]);
+    let placed = match abacus_place(m, &layout, &todo, start, &weight, row_h, Some(job), None) {
         Ok(p) => p,
         Err(PlaceErr::Job(d)) => return Err(*d),
         Err(PlaceErr::NoFit(i)) => {

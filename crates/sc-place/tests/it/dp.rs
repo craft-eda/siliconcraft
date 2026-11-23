@@ -21,7 +21,10 @@ use sc_core::geom::{Orient, Point};
 use sc_db::{Db, PlaceStatus};
 use sc_kernel::{Job, Rng, TaskKey, run_at};
 use sc_place::knobs::DpKnobs;
-use sc_place::{DpStats, ObjSrc, PlaceModel, Scope, check, detailed, hpwl, legalize};
+use sc_place::{
+    DpStats, ObjSrc, PlaceModel, Scope, WEIGHT_ONE, check, detailed, detailed_weighted, hpwl,
+    hpwl_per_net, legalize,
+};
 
 /// A movable cell: name, width, x, y. Height is 4.
 type Cell<'a> = (&'a str, i32, i32, i32);
@@ -70,6 +73,20 @@ fn wire(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> i64 {
     hpwl(m, pos, orient).twice_dbu
 }
 
+/// Twice the weighted length: every net times its weight in units of `WEIGHT_ONE`.
+fn weighted(m: &PlaceModel, pos: &[Point], orient: &[Orient], w: &[u32]) -> i128 {
+    hpwl_per_net(m, pos, orient)
+        .iter()
+        .zip(w)
+        .map(|(&l, &w)| i128::from(l) * i128::from(w))
+        .sum()
+}
+
+fn run_weighted(m: &PlaceModel, k: &DpKnobs, w: &[u32]) -> (Vec<Point>, Vec<Orient>, DpStats) {
+    detailed_weighted(m, &m.objs.at, k, Some(w), &Job::new(None))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
 fn assert_legal(m: &PlaceModel, pos: &[Point], orient: &[Orient]) {
     let r = check(m, pos, orient);
     assert!(r.is_legal(), "{r:?}");
@@ -116,6 +133,79 @@ fn swap_hand_case_improves() {
     assert_eq!(stats.rounds, 1);
     assert_eq!(stats.round_hpwl_dbu, [121.0]);
     assert_legal(&m, &pos, &orient);
+}
+
+/// One row of 40 sites; cell a (2 wide) on two nets to terminals over x 15 (`c1`, `c2`, listed
+/// first) and three nets to terminals over x 28 (`n1` to `n3`). The terminals sit in rows of
+/// their own above, so only x changes with a move of a. Pins are at the node centres.
+fn tug_parts(a_x: i32) -> Parts {
+    parts(
+        &[("a", 2, a_x, 0)],
+        &[
+            ("C1", 2, 4, 14, 40),
+            ("C2", 2, 4, 14, 50),
+            ("N1", 2, 4, 27, 40),
+            ("N2", 2, 4, 27, 50),
+            ("N3", 2, 4, 27, 60),
+        ],
+        &[
+            &["a", "C1"],
+            &["a", "C2"],
+            &["a", "N1"],
+            &["a", "N2"],
+            &["a", "N3"],
+        ],
+        &[(0, 40)],
+    )
+}
+
+#[test]
+fn a_critical_net_pulls_its_cell_even_when_the_wire_grows() {
+    // a at x 27 (centre 28). Unweighted the median of the box ends (15 four times, 28 six
+    // times) is 28: a stays, any move makes the wire longer. With c1 and c2 at weight 2 the
+    // weighted median is 15 (8 of 14 at 15): a moves to x 14 (centre 15), c1 and c2 get 13
+    // shorter each and n1 to n3 13 longer each, so the wire grows by 13 while the weighted
+    // length falls by 2 * 2 * 13 - 3 * 13 = 13. The pass is kept: the rollback reads the
+    // weighted length (with the plain length it would take the move back).
+    let (m, _) = model(&design(&tug_parts(27)));
+    let per = hpwl_per_net(&m, &m.objs.at, &m.objs.orient);
+    // The nets are in the order of the file: c1 and c2 are 26 + 40 (doubled 2 * (13 + 2 * 20)).
+    assert_eq!(per[0], 2 * (13 + 40));
+    assert_eq!(per[2], 2 * 40);
+    let k = knobs(|_| {});
+    let (pos, _, stats) = run(&m, &k);
+    assert_eq!(at(&m, &pos, "a"), (27, 0), "unweighted, a stays");
+    assert_eq!(stats.moves, 0);
+    let w = [2 * WEIGHT_ONE, 2 * WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE];
+    let (pos, orient, stats) = run_weighted(&m, &k, &w);
+    assert_eq!(at(&m, &pos, "a"), (14, 0));
+    assert_eq!(stats.gain_dbu, -13.0);
+    assert_eq!(stats.weighted_gain_dbu, 13.0);
+    assert_eq!(stats.committed_gain_dbu, 13.0);
+    assert!(stats.weighted);
+    assert_eq!(
+        weighted(&m, &m.objs.at, &m.objs.orient, &w) - weighted(&m, &pos, &orient, &w),
+        i128::from(2 * 13 * WEIGHT_ONE)
+    );
+    // 266 before (53 + 63 + 40 + 50 + 60), 279 after (40 + 50 + 53 + 63 + 73).
+    assert_eq!(*stats.round_hpwl_dbu.last().unwrap(), 279.0);
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
+fn a_critical_net_keeps_its_cell_where_the_wire_would_pull_it_away() {
+    // a at x 14 (centre 15). Unweighted the region is 28: a moves to x 27 and the wire gets 13
+    // shorter (c1, c2 13 longer, n1 to n3 13 shorter). With c1 and c2 at weight 2 every place
+    // between 15 and 28 has the weighted length of 15 or more, so a stays.
+    let (m, _) = model(&design(&tug_parts(14)));
+    let k = knobs(|_| {});
+    let (pos, _, stats) = run(&m, &k);
+    assert_eq!(at(&m, &pos, "a"), (27, 0), "unweighted, a follows the wire");
+    assert_eq!(stats.gain_dbu, 13.0);
+    let w = [2 * WEIGHT_ONE, 2 * WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE, WEIGHT_ONE];
+    let (pos, _, stats) = run_weighted(&m, &k, &w);
+    assert_eq!(at(&m, &pos, "a"), (14, 0), "weighted, a stays");
+    assert_eq!(stats.moves, 0);
 }
 
 #[test]
@@ -519,6 +609,7 @@ fn result_stays_legal() {
         TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
     let improved = std::cell::Cell::new(0_u32);
     let tall_seen = std::cell::Cell::new(0_u32);
+    let weighted_moved = std::cell::Cell::new(0_u32);
     runner
         .run(&random_spec(), |sp| {
             let mut db = build(&sp);
@@ -570,12 +661,36 @@ fn result_stays_legal() {
             prop_assert!(wire(&m, &p3, &o3) <= before);
             let again = detailed(&m, &m.objs.at, &k, &Job::new(None)).unwrap();
             prop_assert_eq!((&again.0, &again.1), (&p2, &o2));
+            // Every weight equal is the unweighted run, bit for bit.
+            let same = vec![2 * WEIGHT_ONE; m.net_count()];
+            let (p4, o4, _) = run_weighted(&m, &k, &same);
+            prop_assert_eq!((&p4, &o4), (&p2, &o2));
+            // Weights from 1 to 2: legal, the weighted length never grows, and the committed
+            // gains add up to its change (no net is left out).
+            let w: Vec<u32> = (0..m.net_count())
+                .map(|n| WEIGHT_ONE + ((n * 389 + sp.cells.len() * 7) % 1025) as u32)
+                .collect();
+            let (p5, o5, st5) = run_weighted(&m, &k, &w);
+            let r = check(&m, &p5, &o5);
+            prop_assert!(r.is_legal(), "{r:?}");
+            let wb = weighted(&m, &m.objs.at, &m.objs.orient, &w);
+            let wa = weighted(&m, &p5, &o5, &w);
+            prop_assert!(wa <= wb, "{wa} > {wb}");
+            let unit = 2.0 * f64::from(WEIGHT_ONE);
+            let wdiff = (wb - wa) as f64 / unit;
+            prop_assert!(st5.committed_gain_dbu.to_bits() == wdiff.to_bits());
+            prop_assert!(st5.weighted_gain_dbu.to_bits() == wdiff.to_bits());
+            let real = (before - wire(&m, &p5, &o5)) as f64 / 2.0;
+            prop_assert!(st5.gain_dbu.to_bits() == real.to_bits());
+            weighted_moved.set(weighted_moved.get() + u32::from(p5 != p2));
             Ok(())
         })
         .unwrap();
     // The cases must reach the moves and the tall object, or they prove little.
     assert!(improved.get() >= 10, "{}", improved.get());
     assert!(tall_seen.get() >= 5, "{}", tall_seen.get());
+    // The weights change the result in some cases, or the weighted checks prove little.
+    assert!(weighted_moved.get() >= 3, "{}", weighted_moved.get());
 }
 
 /// 50,000 cells of width 2 or 4 on 700 rows of 300 sites, placed row by row in a random order,
@@ -634,14 +749,20 @@ fn dp_bits_1_8_16() {
         k.rounds = 3;
         k.ism_window = 8;
     });
+    let w: Vec<u32> = (0..m.net_count())
+        .map(|n| WEIGHT_ONE + ((n * 7919) % 1025) as u32)
+        .collect();
     let go = || {
         let (pos, orient, stats) = detailed(&m, &m.objs.at, &k, &Job::new(None)).unwrap();
+        let weighted = detailed_weighted(&m, &m.objs.at, &k, Some(&w), &Job::new(None)).unwrap();
         (
             pos,
             orient,
             stats.moves,
             stats.gain_dbu.to_bits(),
             stats.sets_won,
+            weighted.0,
+            weighted.2.weighted_gain_dbu.to_bits(),
         )
     };
     let one = run_at(1, go).unwrap();
@@ -650,6 +771,7 @@ fn dp_bits_1_8_16() {
     assert!(one.4 > 100, "{} sets", one.4);
     assert_legal(&m, &one.0, &one.1);
     assert!(wire(&m, &one.0, &one.1) < wire(&m, &m.objs.at, &m.objs.orient));
+    assert!(one.5 != one.0, "the weights change the placement");
     for threads in [8, 16] {
         assert_eq!(run_at(threads, go).unwrap(), one, "{threads} threads");
     }

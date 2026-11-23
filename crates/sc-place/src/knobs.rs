@@ -823,6 +823,28 @@ sc_api::knobs! {
         /// The side of the window that gathers the cells of a set, in row heights. A set
         /// takes cells of the seed's window and the eight next to it.
         ism_window: i64 = 8, range(1, 1000), proposed, experimental, semantic;
+        /// Whether `place.detailed` weights each net by its timing criticality: a timer on the
+        /// legal placement gives each net `1 + c`, `c` its worst pin slack over the worst slack
+        /// (0 for a net with slack 0 or more), and a move gains the weighted change of the
+        /// length. Net weighting in detailed placement is named by ABCDPlace (Lin et al., TCAD
+        /// 2020, section VII); the transform is the first update of the momentum weights of
+        /// `place.global`. Needs constraints and placed I/O pins (`PLC0809`, `PLC0810`: the run
+        /// is unweighted); a timer that sees no negative slack is `PLC0811`.
+        timing: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of `place.legalize` (namespace `place.lg`).
+    pub struct LgKnobs in "place.lg" {
+        /// Whether `place.legalize` with `scope = all` gives each cell the weight `1 + c` of
+        /// Abacus (Spindler et al., ISPD 2008, Eq. 1, p. 49: "for example one, the area, or
+        /// the number of pins"), `c` the worst slack of the pins of the cell over the worst
+        /// slack of a timer at the global positions (0 for slack 0 or more): a critical cell
+        /// moves less in its cluster. Needs constraints and placed I/O pins (`PLC0809`,
+        /// `PLC0810`: every weight 1); a timer that sees no negative slack is `PLC0811`;
+        /// another scope does not read it (`PLC0812`).
+        timing: bool = true, any, proposed, experimental, semantic;
     }
 }
 

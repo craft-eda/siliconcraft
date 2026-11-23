@@ -40,13 +40,13 @@ pub use check::{
     CheckReport, Violation, check, check_capped, violating_objects, violating_objects_capped,
 };
 pub use codes::CODES;
-pub use dp::{DpStats, detailed};
+pub use dp::{DpStats, WEIGHT_MAX, WEIGHT_ONE, detailed, detailed_weighted};
 pub use gp::{
     AfterMacros, Density, FillerPlan, GpResult, GpState, Init, RouteMap, global, global_routable,
     global_with, wa,
 };
 pub use hpwl::{HpwlSplit, HpwlSum, hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
-pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, Window, legalize};
+pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legalize_weighted};
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, RowModel, Segment};
 pub use weights::{MomentumWeights, NetWeigher, criticality, incident_weight, momentum};

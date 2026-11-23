@@ -20,7 +20,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use sc_core::geom::{Orient, Point};
 use sc_db::Db;
 use sc_kernel::Job;
-use sc_place::{LG_CHARGE_BATCH, PlaceModel, Scope, check, legalize};
+use sc_place::{LG_CHARGE_BATCH, PlaceModel, Scope, check, legalize, legalize_weighted};
 
 /// A net through every node, so the design is a design.
 fn net_of(names: &[&str]) -> String {
@@ -63,6 +63,30 @@ fn at(m: &PlaceModel, pos: &[Point], name: &str) -> (i32, i32) {
 fn assert_legal(m: &PlaceModel, pos: &[Point], orient: &[Orient]) {
     let r = check(m, pos, orient);
     assert!(r.is_legal(), "{r:?}");
+}
+
+#[test]
+fn a_heavier_cell_moves_less_in_its_cluster() {
+    // One row of 40 sites. a and b are 8 wide at x' = 10 and 12; they overlap and form one
+    // cluster (Abacus08 Eqs. 3 to 5): q = e_a 10 + e_b (12 - 8), x = q / (e_a + e_b).
+    //   weights 1 and 1:  x = 14 / 2 = 7         a 7, b 15 (each moves 3)
+    //   weights 2 and 1:  x = 24 / 3 = 8         a 8, b 16 (a moves 2, b 4)
+    // The weights are in any unit: 2048 and 1024 give the same.
+    let p = parts(&[("a", 8, 10, 0), ("b", 8, 12, 0)], &[], &[(0, 40)]);
+    let (m, _) = common::model(&design(&p));
+    let (pos, _, _) = run(&m, Scope::All);
+    assert_eq!((at(&m, &pos, "a"), at(&m, &pos, "b")), ((7, 0), (15, 0)));
+    let mut w = vec![1024_i64; m.objs.len()];
+    w[obj(&m, "a")] = 2048;
+    let (pos, orient, _) =
+        legalize_weighted(&m, &m.objs.at, Scope::All, Some(&w), &Job::new(None)).unwrap();
+    assert_eq!((at(&m, &pos, "a"), at(&m, &pos, "b")), ((8, 0), (16, 0)));
+    assert_legal(&m, &pos, &orient);
+    // Every weight equal is the unweighted run.
+    let same = vec![3_i64; m.objs.len()];
+    let (pos, _, _) =
+        legalize_weighted(&m, &m.objs.at, Scope::All, Some(&same), &Job::new(None)).unwrap();
+    assert_eq!((at(&m, &pos, "a"), at(&m, &pos, "b")), ((7, 0), (15, 0)));
 }
 
 #[test]

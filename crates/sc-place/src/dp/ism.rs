@@ -50,9 +50,10 @@ use sc_core::geom::Point;
 use super::{Move, Prop, Sh};
 use crate::codes::ISM_SET_TOO_LARGE;
 
-/// The largest gain of one cell at one place that is taken (2^52, doubled DBU). The matrix has
-/// at most 1024 rows, so no sum reaches 2^63. A gain beyond it takes more than 2^18 nets
-/// on a cell at the largest die; the set is then not matched.
+/// The largest gain of one cell at one place that is taken (2^52, doubled DBU times the net
+/// weights). The matrix has at most 1024 rows, so no sum reaches 2^63. Without weights a gain
+/// beyond it takes more than 2^18 nets on a cell at the largest die; with timing weights (at
+/// most 2 times `WEIGHT_ONE`, 2^11) more than 2^7. The set is then not matched.
 const GAIN_MAX: i64 = 1 << 52;
 
 /// What a set gave.
