@@ -159,6 +159,31 @@ fn a_region_whose_cover_reads_a_constant_is_cut_smaller_and_the_round_goes_on() 
 }
 
 #[test]
+fn the_default_relax_spends_less_area_than_per_output_for_the_same_slack_goal() {
+    // `map.relax = worst` relaxes every output of a region with a miss to the worst best arrival of
+    // the region, so the outputs that the delay cover could do faster than the worst one give the
+    // area back; `per_output` delay-maps each of them to its own best arrival.
+    let area_and_wns = |relax: Option<&str>| {
+        let mut c = mapped(300);
+        if let Some(r) = relax {
+            knob(&mut c, "map.relax", KnobValue::Str(r.to_owned()));
+        }
+        let out = remap(&mut c);
+        (wns(&out["end"]["area_um2"]), wns(&out["end"]["wns_ps"]), out)
+    };
+    let (area_default, wns_default, out) = area_and_wns(None);
+    let (area_worst, _, _) = area_and_wns(Some("worst"));
+    let (area_per_output, _, _) = area_and_wns(Some("per_output"));
+    assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
+    assert!(wns_default > wns(&out["start"]["wns_ps"]), "{out}");
+    assert_eq!(area_default.to_bits(), area_worst.to_bits(), "worst is the default");
+    assert!(
+        area_default < area_per_output,
+        "worst {area_default} per_output {area_per_output}"
+    );
+}
+
+#[test]
 fn a_round_that_does_not_improve_is_undone_with_opt0080() {
     let mut c = mapped(300);
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
