@@ -584,13 +584,13 @@ fn a_unique_case_is_no_array_read_whatever_the_marks_say() {
     };
     let ex = four_way(CaseKind::Case, Check::Unique, false);
     let l = crate::lower::lower(&ex, &opts, None).unwrap();
-    let ops: Vec<_> =
+    let reads: Vec<_> =
         l.ir.ops_of(l.tops[0])
             .into_iter()
             .filter(|o| l.ir.op_kind(*o) == OpKind::OnehotMux)
             .collect();
-    assert_eq!(ops.len(), 1, "{}", text(&l));
-    assert!(!l.ir.is_array_read(ops[0]));
+    assert_eq!(reads.len(), 1, "{}", text(&l));
+    assert!(!l.ir.is_array_read(reads[0]));
 }
 
 #[test]
