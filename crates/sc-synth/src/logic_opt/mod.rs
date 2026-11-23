@@ -695,6 +695,8 @@ fn run_round(
     let mut list: Vec<(String, JobSpec, usize, Vec<NodeId>)> = Vec::new();
     let mut plan = PlanStats::default();
     let mut role_diags: Vec<Diagnostic> = Vec::new();
+    let mut held_jobs = 0_usize;
+    let mut held_gates = 0_usize;
     {
         let _s = tracing::info_span!("cut_jobs").entered();
         let cutter = windows.map_or(Cutter::Packed(JOB_TARGET), |(set, seams)| {
@@ -723,6 +725,13 @@ fn run_round(
             // The roles of the module by node, once: the check of a part probes its inner gates.
             let roles = jobs::RoleIndex::new(ir, m);
             for p in parts {
+                // The read of a memory keeps its gates: every bit has the same row grouping and
+                // the job would regroup them per bit.
+                if jobs::is_array(ir, &p.spec) {
+                    held_jobs += 1;
+                    held_gates += p.gates;
+                    continue;
+                }
                 // The cut makes every role an input or an output of its job; a job whose answer
                 // could drop the signal of a role is not run and keeps its logic. It runs in
                 // every build and only in a module with marks.
@@ -813,6 +822,12 @@ fn run_round(
         got_all.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     };
     let mut report = OptReport::default();
+    if held_jobs > 0 {
+        role_diags.push(Diagnostic::new(
+            crate::codes::SYN0920,
+            format!("{held_jobs} jobs of array regions ({held_gates} gates) keep their logic"),
+        ));
+    }
     report.diags.extend(role_diags);
     let splice_span = tracing::info_span!(
         "splice_all",

@@ -72,6 +72,13 @@ sc_api::knobs! {
         /// boundary roles, so that later passes keep their structure. Off: the arithmetic is
         /// ordinary logic, and the synthesis-only area is the lowest.
         arith_marks: bool = true, any, measured("leave-one-out of the placed flow, logic optimisation design page"), experimental, semantic;
+        /// Whether lowering marks the read of every memory (a one-hot AND-OR over the row
+        /// selects with `datapath.array_min_rows` rows or more) as an array region with the
+        /// row selects and the data bits as boundary roles, so that logic optimisation keeps
+        /// its row grouping. Off: the read is ordinary logic.
+        array_marks: bool = false, any, proposed, experimental, semantic;
+        /// The fewest rows a one-hot AND-OR must have to be marked as the read of a memory.
+        array_min_rows: i64 = 16, range(2, 1048576), proposed, experimental, semantic;
     }
 }
 

@@ -1,6 +1,7 @@
 //! Selects: `mux` and `onehot_mux`.
 
 use sc_bit::Lit;
+use sc_db::{ArithKind, Role};
 use sc_word::{OpId, ValueId};
 
 use super::logic::Gate;
@@ -55,14 +56,33 @@ impl Lowerer<'_> {
             data.push(self.operand(md, *d)?);
         }
         let width = data[0].len();
+        // The read of a memory is a region of its own (the region of the op is its parent):
+        // the gates of all bits carry its tag, the row selects and the data bits are its roles.
+        let open = match self.array_min {
+            Some(min) if data.len() >= min as usize => {
+                self.open_arith(ArithKind::ArrayRead, md.b, width, dp)
+            }
+            _ => None,
+        };
+        let tag = open.map_or(dp, |(id, _)| Some(id));
         let mut out = Vec::with_capacity(width);
         let mut terms = Vec::with_capacity(data.len());
         for k in 0..width {
             terms.clear();
             for (i, d) in data.iter().enumerate() {
-                terms.push(self.and(md.b, sel[i], d[k], dp)?);
+                terms.push(self.and(md.b, sel[i], d[k], tag)?);
             }
-            out.push(self.tree(Gate::Or, md.b, &terms, dp)?);
+            out.push(self.tree(Gate::Or, md.b, &terms, tag)?);
+        }
+        if open.is_some() {
+            let mut roles: Vec<(Role, Lit)> = Vec::with_capacity(sel.len() + width);
+            for (i, s) in sel.iter().enumerate() {
+                roles.push((Role::Row(0, u32::try_from(i).unwrap_or(u32::MAX)), *s));
+            }
+            for (b, o) in out.iter().enumerate() {
+                roles.push((Role::RData(u32::try_from(b).unwrap_or(u32::MAX)), *o));
+            }
+            self.close_arith(open, md.b, roles);
         }
         Ok(out)
     }

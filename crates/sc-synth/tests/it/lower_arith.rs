@@ -13,7 +13,7 @@
     reason = "tests; a, b, x are operands, shl, shru and shrs are the ops, and widths are small"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::{Diagnostic, Severity};
@@ -1005,6 +1005,7 @@ fn every_adder_call_opens_a_region_with_its_roles() {
                 assert_eq!(of(|r| matches!(r, sc_db::Role::Sum(_))), 0, "{name}");
                 assert_eq!(of(|r| matches!(r, sc_db::Role::Cout)), 1, "{name}");
             }
+            sc_db::ArithKind::ArrayRead => panic!("{name}: no array read in an adder module"),
         }
         // Sorted by role, and every literal names a live node of the module.
         assert!(roles.windows(2).all(|w| w[0].0 < w[1].0), "{name}");
@@ -1138,4 +1139,136 @@ fn the_marks_change_no_gate_count_at_lowering() {
     let plain = lowered_plain(&mul);
     let (marked, _) = lowered_marked(&mul, 4);
     assert_eq!(gate_count(&plain), gate_count(&marked));
+}
+
+// ---- the array mark ---------------------------------------------------------------------------
+
+/// A module `top` with a one-hot read of `rows` rows of 8 bits: `y = onehot_mux(sel, d0 ..)`.
+fn memory_read(rows: u32) -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let sel = input(&mut ir, m, "sel", rows);
+    let d: Vec<ValueId> = (0..rows)
+        .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+        .collect();
+    let op = ir
+        .add_op(m, OpSpec::OnehotMux { sel, data: &d }, None, None)
+        .unwrap();
+    let y = value(&ir, op);
+    output(&mut ir, m, "y", y);
+    ir
+}
+
+fn lowered_array(ir: &WordIr, min_rows: Option<u32>, adders: bool) -> Lowered {
+    let opts = LowerOpts {
+        arith_regions: Some(0),
+        adders,
+        array_min_rows: min_rows,
+        ..LowerOpts::default()
+    };
+    let l = lower(ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let table = regions(l.regions.len() as u32);
+    let report = sc_bit::verify(&l.bit, &table);
+    assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    let found = self_check(ir, &l, 8, 7).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+    l
+}
+
+#[test]
+fn the_read_of_a_memory_is_one_array_region_with_row_and_data_roles() {
+    let ir = memory_read(16);
+    let l = lowered_array(&ir, Some(16), true);
+    assert_eq!(l.regions.len(), 1);
+    let rec = l.regions[0].1;
+    assert_eq!(
+        (rec.kind, rec.width, rec.parent),
+        (sc_db::ArithKind::ArrayRead, 8, None)
+    );
+    assert_eq!(l.regions[0].0, "top.array0");
+    let roles = roles_of(&l, 0, 0);
+    let rows: Vec<u32> = roles
+        .iter()
+        .filter_map(|(r, _)| match r {
+            sc_db::Role::Row(0, i) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, (0..16).collect::<Vec<_>>());
+    let bits = roles
+        .iter()
+        .filter(|(r, _)| matches!(r, sc_db::Role::RData(_)))
+        .count();
+    assert_eq!(bits, 8);
+    // Every gate between the row selects and the data bits has the tag of the region: 16 term
+    // ANDs and 15 tree ANDs for each of the 8 bits.
+    let tagged = l
+        .bit
+        .nodes_of(top(&l.bit))
+        .into_iter()
+        .filter(|n| l.bit.node_dp_region(*n) == Some(DpRegionId::new(0)))
+        .count();
+    assert_eq!(tagged, 8 * (16 + 15));
+}
+
+#[test]
+fn every_bit_of_an_array_read_groups_the_rows_the_same_way() {
+    let ir = memory_read(16);
+    let l = lowered_array(&ir, Some(16), true);
+    let roles = roles_of(&l, 0, 0);
+    let sel_of: BTreeMap<u32, u32> = roles
+        .iter()
+        .filter_map(|(r, lit)| match r {
+            sc_db::Role::Row(0, i) => Some((lit.node().raw(), *i)),
+            _ => None,
+        })
+        .collect();
+    // The row of a term `sel[i] & d_i[b]`.
+    let term = |n: sc_bit::NodeId| -> Option<u32> {
+        if l.bit.node_kind(n) != NodeKind::And {
+            return None;
+        }
+        l.bit
+            .fanins(n)
+            .iter()
+            .find_map(|f| sel_of.get(&f.node().raw()).copied())
+    };
+    let pairs = |b: u32| -> BTreeSet<(u32, u32)> {
+        let root = roles
+            .iter()
+            .find(|(r, _)| *r == sc_db::Role::RData(b))
+            .unwrap()
+            .1
+            .node();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![root];
+        let mut out = BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n.raw()) || l.bit.node_kind(n) != NodeKind::And {
+                continue;
+            }
+            assert_eq!(l.bit.node_dp_region(n), Some(DpRegionId::new(0)));
+            let [a, c] = l.bit.fanins(n);
+            if let (Some(i), Some(j)) = (term(a.node()), term(c.node())) {
+                out.insert((i.min(j), i.max(j)));
+            }
+            stack.push(a.node());
+            stack.push(c.node());
+        }
+        out
+    };
+    let want: BTreeSet<(u32, u32)> = (0..8).map(|k| (2 * k, 2 * k + 1)).collect();
+    assert_eq!(pairs(0), want);
+    for b in 1..8 {
+        assert_eq!(pairs(b), want, "bit {b}");
+    }
+}
+
+#[test]
+fn a_read_below_the_row_limit_or_with_the_marks_off_opens_no_region() {
+    let ir = memory_read(16);
+    assert!(lowered_array(&ir, Some(17), true).regions.is_empty());
+    assert!(lowered_array(&ir, None, true).regions.is_empty());
+    // The marks of the adders off: the array read still has its region.
+    assert_eq!(lowered_array(&ir, Some(16), false).regions.len(), 1);
 }

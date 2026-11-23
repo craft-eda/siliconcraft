@@ -359,6 +359,8 @@ pub const SYN0546: Code = Code::error("SYN0546");
 pub const SYN0918: Code = Code::note("SYN0918");
 /// A module with arithmetic regions is optimised with no region cuts: its gates lose their tag.
 pub const SYN0919: Code = Code::note("SYN0919");
+/// The jobs of the read of a memory are not run.
+pub const SYN0920: Code = Code::note("SYN0920");
 
 /// The design has no Bit IR to inline.
 pub const SYN1001: Code = Code::error("SYN1001");
@@ -1309,6 +1311,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0919,
         summary: "the jobs rebuild the gates of an arithmetic region with no region tag",
         explanation: "`synth.logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. Leave `logic_opt.region_cuts` on to keep the tags. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0920,
+        summary: "the jobs of the regions of array reads keep their logic",
+        explanation: "`synth.logic_opt` does not run the job of an array region (the read of a memory marked by `datapath.array_marks`): the AND-OR tree of every data bit groups the rows the same way, and the worker would regroup them for each bit. The gates stay as lowered, with their tag and boundary signals. The message gives the number of jobs and the gates they hold. Severity: note.",
     },
     CodeInfo {
         code: SYN1001,

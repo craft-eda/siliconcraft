@@ -708,3 +708,14 @@ pub fn is_marked(ir: &BitIr, spec: &JobSpec) -> bool {
     spec.region
         .is_some_and(|r| !ir.arith_ports(spec.module, r).is_empty())
 }
+
+/// Whether the job is the job of the read of a memory: its region has a data bit of an array
+/// read among its boundary literals.
+#[must_use]
+pub fn is_array(ir: &BitIr, spec: &JobSpec) -> bool {
+    spec.region.is_some_and(|r| {
+        ir.arith_ports(spec.module, r)
+            .iter()
+            .any(|p| matches!(p.0, sc_db::Role::RData(_)))
+    })
+}
