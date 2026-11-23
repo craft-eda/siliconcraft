@@ -1,0 +1,31 @@
+//! The region-rewrite engine on the mapped netlist: the scoped round that `opt.remap_timing` and
+//! `synth.map` with `map.scope = critical | noncritical` run.
+//!
+//! This is the region path of the timing remap. It is not the interface of the plug-ins of
+//! the window engine (`resub`, `rematch`), which have their own: a window engine replaces this
+//! round for them and for the remap, and [`RegionGenerator`] is not to be grown for them.
+//!
+//! One round reads the regions from the netlist as it is now (`net_region`), covers them apart
+//! under the times of a [`RoundTiming`], splices the covers into one transaction in region order
+//! and checks each region by simulation before the transaction commits ([`rewrite_round`]).
+//!
+//! - [`EngineState`] carries the gates of each module, the net view and the next names across
+//!   the rounds of a loop, with one undo record;
+//! - [`RegionGenerator`] says where a round starts, how far its regions grow and how one is
+//!   covered; [`RemapGenerator`] is the timing remap (the critical region, the area recovery);
+//! - [`Hooks`] are the test faults a caller may arm (`sc-app` passes the faults of its test
+//!   hook, all off unless a test sets one);
+//! - the callers keep what needs the timer and the commands: the provider, `dont_touch` and
+//!   the sizing of the cells a round made.
+
+mod generator;
+mod hooks;
+mod report;
+mod round;
+mod state;
+
+pub use generator::{RegionGenerator, RemapGenerator, Selector};
+pub use hooks::Hooks;
+pub use report::{NoopWhy, Planned, ScopeReport};
+pub use round::{RoundTiming, rewrite_round};
+pub use state::{EngineState, fixed_names};

@@ -353,7 +353,7 @@ fn run_scoped(
 ) -> Result<Mapping, Diagnostic> {
     let mut t = ctx.db.begin();
     // The regions are checked one by one before the commit (`SYN0429`), not the whole netlist.
-    let fixed = scoped::fixed_names(bit);
+    let fixed = sc_synth::rewrite::fixed_names(bit);
     let planned = match scoped::plan(&mut ctx.env, snap, &mut t, bit, lib, map, opts, checks) {
         Ok(p) => p,
         Err(diags) => {
@@ -362,7 +362,7 @@ fn run_scoped(
         }
     };
     let report = match planned {
-        scoped::Planned::Noop(why, rep) => {
+        sc_synth::rewrite::Planned::Noop(why, rep) => {
             // No change: the transaction is dropped, so the epoch stays.
             drop(t);
             let none = |what: String| {
@@ -375,17 +375,17 @@ fn run_scoped(
                 )
             };
             match why {
-                scoped::NoopWhy::NoGate(gates) => ctx.env.emit(
+                sc_synth::rewrite::NoopWhy::NoGate(gates) => ctx.env.emit(
                     none(format!("no gate is in the scope ({gates} gates)")).with_payload(
                         serde_json::json!({
                             "scope": map.scope, "critical": map.critical, "gates": gates,
                         }),
                     ),
                 ),
-                scoped::NoopWhy::NoRegion => {
+                sc_synth::rewrite::NoopWhy::NoRegion => {
                     ctx.env.emit(none("no region could be read".to_owned()));
                 }
-                scoped::NoopWhy::Unchanged => {}
+                sc_synth::rewrite::NoopWhy::Unchanged => {}
             }
             for n in &rep.notes {
                 ctx.env.emit(n.clone());
@@ -406,7 +406,7 @@ fn run_scoped(
             record_scope(ctx, &rep, rep.worst_slack_before_ps);
             return Ok(out);
         }
-        scoped::Planned::Spliced(rep) => rep,
+        sc_synth::rewrite::Planned::Spliced(rep) => rep,
     };
     for note in &report.notes {
         ctx.env.emit(note.clone());
@@ -447,7 +447,7 @@ fn run_scoped(
 }
 
 /// Records the counts of a scoped map as metrics, the no-op included.
-fn record_scope(ctx: &mut Ctx, report: &scoped::ScopeReport, worst_after: Option<f64>) {
+fn record_scope(ctx: &mut Ctx, report: &sc_synth::rewrite::ScopeReport, worst_after: Option<f64>) {
     for (name, v) in [
         ("regions", f64::from(report.regions)),
         ("replaced", f64::from(report.replaced)),

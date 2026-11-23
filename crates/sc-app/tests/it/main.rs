@@ -76,6 +76,7 @@ mod route_read_guides;
 mod route_rows;
 mod rtl_library_cell;
 mod runner;
+mod scoped_round_digest;
 mod script;
 mod sink_rtl;
 mod stream;

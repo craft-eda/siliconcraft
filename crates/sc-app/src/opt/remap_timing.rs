@@ -2,7 +2,7 @@
 //! (Singh et al. 1988: remap the epsilon-critical region and judge the whole round).
 //!
 //! The timer is the provider of the step model M1 (`StepModel`): gain mode, no wire, no
-//! buffered-net model. A round is one `rewrite_round` with `CriticalRemap` (the gates within
+//! buffered-net model. A round is one `rewrite_round` with the critical `RemapGenerator` (the gates within
 //! epsilon of the worst slack, grown by `map.scope_halo`, covered for delay and then for area
 //! under the required times, with cells that have two outputs as candidates beside
 //! single-output cells), then the gain sizing of the cells the round created and of the cells
@@ -15,7 +15,7 @@
 //! sized take the next smaller drive while the cone of the move keeps the endpoints met, the
 //! net is not in the tree regime of M1 and a cell that only grew stays at or above the master
 //! it had). After the rounds, one area remap of the cells the kept rounds made that are outside
-//! the critical band (`AreaRemap`, Chen and Chu 2004; with groups and two-output seeds under
+//! the critical band (the area `RemapGenerator`, Chen and Chu 2004; with groups and two-output seeds under
 //! `map.multi_output`, so it can put back a half or full adder the delay remap split) takes a
 //! region only when its cover is smaller than its cells, and is kept only when the figures are
 //! no worse by the rule of the recovery (`no_worse`) and the cell area is smaller.
@@ -24,7 +24,7 @@
 //! (`net_slack_ready`), the covers and region checks run in parallel (waves of regions), the
 //! splices, the sizing and the sync are serial and as long as the edit. The number of rounds is
 //! `opt.remap_timing.rounds`. Peak memory is the wave size times the largest region
-//! (`map.region_cost`), plus the gate list and net view of `RoundState`. The output is the same
+//! (`map.region_cost`), plus the gate list and net view of `EngineState`. The output is the same
 //! at any thread count: every parallel step writes one slot per input, in input order.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,12 +57,13 @@ use super::timing_repair::design_area;
 use crate::builtin::fail;
 use crate::registry::Registry;
 use crate::synth::provider::{NetlistTiming, SlackBudget, StepFigures};
-use crate::synth::rewrite::{
-    AreaRemap, CriticalRemap, RoundView, Selector, drivers_of, in_tree_regime, size_by_gain,
-    topo_order,
-};
-use crate::synth::scoped::{NoopWhy, Planned, RoundState, ScopeReport, fixed_names, rewrite_round};
+use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
+use crate::synth::scoped::{ScopedHooks, exclude_marked};
 use crate::timing::step_model::StepModel;
+use sc_synth::rewrite::{
+    EngineState, NoopWhy, Planned, RemapGenerator, ScopeReport, Selector, fixed_names,
+    rewrite_round,
+};
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(RemapTimingCmd));
@@ -600,15 +601,11 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     let checks = synth
         .self_check
         .then(|| crate::synth::check_opts(ctx, &check, &sat));
-    let critical = CriticalRemap {
-        run: run(opts.multi_output),
-        select: select.clone(),
-        halo,
-    };
-    let mut st = RoundState::new(&snap0.design, fixed)?;
+    let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
+    let mut st = EngineState::new(&snap0.design, fixed)?;
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = prov.dont_touch();
-    let mut blocked = st.exclude_marked(&snap0.design, &marks);
+    let mut blocked = exclude_marked(&mut st, &snap0.design, &marks);
     // The gates that touch a constant net of the timer (a tie, a case analysis, a value
     // propagated from them) stay as they are: the net is never folded and no edit makes the
     // timer build again. The regions grow from the other gates, so the constants of a design do
@@ -631,7 +628,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         let snap = ctx.db.snapshot();
         let mut t = ctx.db.begin();
         let planned = rewrite_round(
-            &mut ctx.env,
+            &ctx.env,
             &mut prov,
             &mut st,
             &snap,
@@ -641,6 +638,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &opts,
             bound,
             checks.as_ref(),
+            &ScopedHooks,
         );
         let planned = match planned {
             Ok(p) => p,
@@ -746,7 +744,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 Err(e) => {
                     drop(t);
                     if spliced {
-                        st.undo_round();
+                        st.pop_commit();
                     }
                     return Err(e);
                 }
@@ -796,7 +794,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         let mut f_wns = f.wns_fixed;
         let mut recovery = Recovery::default();
         if kept {
-            st.keep_round();
+            st.keep();
             for n in round_notes {
                 ctx.env.emit(n);
             }
@@ -904,18 +902,18 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             .copied()
             .filter(|&i| now.design.insts.is_alive(i))
             .collect();
-        let area = AreaRemap {
-            run: run(opts.multi_output),
+        let area = RemapGenerator::area(
+            run(opts.multi_output),
             select,
-            only: Some(&alive),
-            two_outputs: opts.multi_output,
-            shrink_only: true,
-        };
+            Some(&alive),
+            opts.multi_output,
+            true,
+        );
         let _phase = ctx.env.live.phase("remap");
         let snap = ctx.db.snapshot();
         let mut t = ctx.db.begin();
         let planned = rewrite_round(
-            &mut ctx.env,
+            &ctx.env,
             &mut prov,
             &mut st,
             &snap,
@@ -925,6 +923,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &opts,
             bound,
             checks.as_ref(),
+            &ScopedHooks,
         );
         match planned {
             Err(diags) => {
@@ -982,7 +981,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 });
                 if kept {
                     cur = after;
-                    st.keep_round();
+                    st.keep();
                     for n in commit_notes {
                         ctx.env.emit(n);
                     }
@@ -1103,7 +1102,7 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 fn recover_area(
     ctx: &mut Ctx,
     prov: &mut NetlistTiming,
-    st: &RoundState,
+    st: &EngineState,
     cands: &[InstId],
     input: &RecoverIn<'_>,
     commits: &mut u32,
@@ -1215,7 +1214,7 @@ fn undo_commit(
 /// Takes the newest commit back: the database, the state of the rounds and the provider.
 fn undo_round(
     ctx: &mut Ctx,
-    st: &mut RoundState,
+    st: &mut EngineState,
     prov: &mut NetlistTiming,
     commits: &mut u32,
     spliced: bool,
@@ -1223,7 +1222,7 @@ fn undo_round(
 ) -> Result<(), Diagnostic> {
     undo_commit(ctx, prov, commits, n, &REMAP_UNDO_FAILED, "a remap round")?;
     if spliced {
-        st.undo_round();
+        st.pop_commit();
     }
     Ok(())
 }

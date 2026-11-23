@@ -33,6 +33,7 @@ pub mod matchlib;
 pub mod narrow;
 pub mod progress;
 pub mod regcorr;
+pub mod rewrite;
 pub mod runner;
 pub mod specialise;
 pub mod stored;
