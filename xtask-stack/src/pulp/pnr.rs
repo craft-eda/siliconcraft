@@ -2370,6 +2370,14 @@ fn back_steps_with(
                 && let Some(t) = knobs.as_table_mut()
             {
                 t.insert(ROUTABILITY_KNOB.to_owned(), toml::Value::Boolean(true));
+                // The wire ratio of the passes divides by the capacity of the global router.
+                if let Some(r) = route.and_then(|g| g.reserve.as_ref())
+                    && let toml::Value::Table(k) = toml::Value::try_from(r.knobs())?
+                {
+                    for (a, b) in k {
+                        t.insert(a, b);
+                    }
+                }
             }
             // The timer of `place.timing` reads the wire model and the delay mode of the step:
             // the same knobs as the steps that judge the placement, so its slacks are theirs.
@@ -2395,7 +2403,9 @@ fn back_steps_with(
             }
             let _ = writeln!(one, "knobs = {knobs}");
         }
-        if (path == "groute" || path == FRONT_GRT.0)
+        // The checks count the wire ratio against the capacity that `groute` works on, so they
+        // take the same reserve.
+        if (path == "groute" || path == FRONT_GRT.0 || path == "place_check" || path == "fill_check")
             && let Some(r) = route.and_then(|g| g.reserve.as_ref())
         {
             let knobs = toml::Value::try_from(r.knobs())?;
@@ -5468,6 +5478,18 @@ mod tests {
                 .and_then(|k| k.get("route.estimate.reserve_max"))
                 .is_none()
         );
+        // The checks and the second placement count against the same capacity.
+        for path in ["place_check", "global"] {
+            let step = steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(path))
+                .unwrap();
+            assert_eq!(
+                step["knobs"]["route.estimate.reserve_min"].as_float(),
+                Some(0.7),
+                "{path}"
+            );
+        }
     }
 
     /// The output of `route.detailed` on a routed design, as `--print-output` shows it.
