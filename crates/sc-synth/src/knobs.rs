@@ -78,7 +78,7 @@ sc_api::knobs! {
         /// its row grouping. Off: the read is ordinary logic.
         array_marks: bool = false, any, proposed, experimental, semantic;
         /// The fewest rows a one-hot AND-OR must have to be marked as the read of a memory.
-        array_min_rows: i64 = 16, range(2, 1048576), proposed, experimental, semantic;
+        array_min_rows: i64 = 16, range(2, 1_048_576), proposed, experimental, semantic;
     }
 }
 
