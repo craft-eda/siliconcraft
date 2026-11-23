@@ -63,6 +63,12 @@ pub struct LowerOpts {
     /// builds (the next free region of the design); `None` opens no regions. The regions are
     /// listed in [`Lowered::regions`] in ID order.
     pub arith_regions: Option<u32>,
+    /// Open the regions of adders and carry chains (with `arith_regions`). Off with the array
+    /// marks on opens only the array regions.
+    pub adders: bool,
+    /// Open a region for the read of a memory (an `onehot_mux` of at least this many data
+    /// operands; with `arith_regions`); `None` opens none.
+    pub array_min_rows: Option<u32>,
     /// Which sums are lowered as one counter tree and one final adder (`lower/tree.rs`): `All`
     /// (the default, which the flow and the golden side of `synth.check` use) or
     /// `WithProducts`, which gives the chained adders for plain sums (tests use it as the
@@ -94,6 +100,8 @@ impl Default for LowerOpts {
             datapath: DatapathKnobs::default(),
             carriers: None,
             arith_regions: None,
+            adders: true,
+            array_min_rows: None,
             trees: Trees::All,
             tree_proof: None,
             chain_roots: BTreeSet::new(),
@@ -111,6 +119,8 @@ impl LowerOpts {
             datapath,
             carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
             arith_regions: None,
+            adders: true,
+            array_min_rows: None,
             trees: Trees::All,
             tree_proof: None,
             chain_roots: BTreeSet::new(),
@@ -270,6 +280,10 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) failed: bool,
     /// The first region ID for the arithmetic regions, if they are opened.
     pub(crate) arith_base: Option<u32>,
+    /// Whether adders and carry chains open regions.
+    pub(crate) adders: bool,
+    /// The fewest rows of the read of a memory that opens a region.
+    pub(crate) array_min: Option<u32>,
     /// The addend trees of the module being lowered, by root, and the ops inside them (their
     /// values are never made).
     pub(crate) trees: BTreeMap<OpId, tree::Tree>,
@@ -359,6 +373,8 @@ pub fn lower_live(
             l.carriers = c.clone();
         }
         l.arith_base = opts.arith_regions;
+        l.adders = opts.adders;
+        l.array_min = opts.array_min_rows;
         l.trees_mode = opts.trees;
         l.log_trees = opts.tree_proof.is_some();
         l.chain_roots.clone_from(&opts.chain_roots);
@@ -424,6 +440,8 @@ impl<'a> Lowerer<'a> {
             diags: Vec::new(),
             failed: false,
             arith_base: None,
+            adders: true,
+            array_min: None,
             trees: BTreeMap::new(),
             trees_mode: Trees::All,
             tree_skip: BTreeSet::new(),

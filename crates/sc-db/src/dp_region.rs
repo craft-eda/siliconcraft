@@ -14,6 +14,9 @@ pub enum ArithKind {
     Add,
     /// Only the carry-out of `a + b + cin` (a comparator): no sum bits.
     CarryOut,
+    /// The read of a memory: a one-hot AND-OR tree per data bit over the row selects (roles
+    /// `Row` and `RData`). The width is the number of data bits.
+    ArrayRead,
 }
 
 impl ArithKind {
@@ -23,6 +26,7 @@ impl ArithKind {
         match self {
             ArithKind::Add => 1,
             ArithKind::CarryOut => 2,
+            ArithKind::ArrayRead => 3,
         }
     }
 
@@ -32,6 +36,7 @@ impl ArithKind {
         match c {
             1 => Some(ArithKind::Add),
             2 => Some(ArithKind::CarryOut),
+            3 => Some(ArithKind::ArrayRead),
             _ => None,
         }
     }
@@ -55,6 +60,11 @@ pub enum Role {
     FuseA(u32, u32),
     /// Bit `i` of the factor `b` of the product of addend `k`: `FuseB(k, i)`.
     FuseB(u32, u32),
+    /// The select of row `r` of the read port `p` of a memory: `Row(p, r)`. It is one-hot over
+    /// the rows of the port.
+    Row(u32, u32),
+    /// Bit `b` of the data that a read of a memory returns.
+    RData(u32),
 }
 
 impl Role {
@@ -75,6 +85,8 @@ impl Role {
             Role::Cout => (4, 0, 0),
             Role::FuseA(k, i) => (5, k, i),
             Role::FuseB(k, i) => (6, k, i),
+            Role::Row(p, r) => (7, p, r),
+            Role::RData(b) => (8, 0, b),
         }
     }
 
@@ -89,6 +101,8 @@ impl Role {
             (4, 0, 0) => Some(Role::Cout),
             (5, k, i) => Some(Role::FuseA(k, i)),
             (6, k, i) => Some(Role::FuseB(k, i)),
+            (7, p, r) => Some(Role::Row(p, r)),
+            (8, 0, b) => Some(Role::RData(b)),
             _ => None,
         }
     }
@@ -287,6 +301,21 @@ pub fn merged_note(
 mod tests {
     use super::*;
     use sc_api::diag::Severity;
+
+    #[test]
+    fn array_codes_round_trip() {
+        assert_eq!(ArithKind::from_code(3), Some(ArithKind::ArrayRead));
+        assert_eq!(ArithKind::ArrayRead.code(), 3);
+        for r in [Role::Row(1, 255), Role::RData(77)] {
+            let (t, k, i) = r.code();
+            assert_eq!(Role::from_code(t, k, i), Some(r));
+        }
+        assert_eq!(Role::Row(1, 2).code(), (7, 1, 2));
+        assert_eq!(Role::RData(9).code(), (8, 0, 9));
+        // `RData` has no second index.
+        assert_eq!(Role::from_code(8, 1, 9), None);
+        assert_eq!(ArithKind::from_code(4), None);
+    }
 
     #[test]
     fn dissolved_note_names_the_levels() {

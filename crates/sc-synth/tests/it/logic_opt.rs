@@ -2219,6 +2219,76 @@ fn logic_opt_keeps_role_literals_and_tags_the_answer() {
     assert!(equal(&ir0, &ir, m));
 }
 
+/// The gates of the region 0 of `ir` in module `m`.
+fn region_gates(ir: &BitIr, m: BModuleId) -> usize {
+    ir.nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_dp_region(n) == Some(DpRegionId::new(0)))
+        .count()
+}
+
+/// `marked_stage` with the region 0 marked as the read of a memory: the operand roles are the
+/// rows 0 and 1 and the sum roles the data bits 0 and 1.
+fn array_stage() -> (BitIr, BModuleId) {
+    let (mut ir, m, _) = marked_stage();
+    let r0 = DpRegionId::new(0);
+    let roles: Vec<(sc_db::Role, Lit)> = ir
+        .arith_ports(m, r0)
+        .iter()
+        .map(|(r, l)| {
+            let role = match r {
+                sc_db::Role::A(i) => sc_db::Role::Row(0, *i),
+                sc_db::Role::B(i) => sc_db::Role::Row(0, 1 + *i),
+                sc_db::Role::Sum(i) => sc_db::Role::RData(*i),
+                other => *other,
+            };
+            (role, *l)
+        })
+        .collect();
+    ir.set_arith_ports(m, r0, roles);
+    (ir, m)
+}
+
+#[test]
+fn the_job_of_an_array_region_is_not_run() {
+    // The same region with the roles of an adder: its equal copies are merged.
+    let (arith, m, _) = marked_stage();
+    let mut merged = arith.clone();
+    run("strash", &mut merged, &opts()).unwrap();
+    assert!(region_gates(&merged, m) < region_gates(&arith, m));
+    // As the read of a memory it keeps its four gates, and the note names them.
+    let (ir0, m) = array_stage();
+    assert_eq!(region_gates(&ir0, m), 4);
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert_eq!(region_gates(&ir, m), 4);
+    let notes: Vec<_> = r
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0920")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", r.diags);
+    assert_eq!(
+        notes[0].message,
+        "1 jobs of array regions (4 gates) keep their logic"
+    );
+    // The gates and their fanins are as they were: the region is identical in both Bit IRs.
+    let before: Vec<_> = ir0
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir0.node_dp_region(n) == Some(DpRegionId::new(0)))
+        .map(|n| (n.raw(), ir0.fanins(n)))
+        .collect();
+    let after: Vec<_> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_dp_region(n) == Some(DpRegionId::new(0)))
+        .map(|n| (n.raw(), ir.fanins(n)))
+        .collect();
+    assert_eq!(before, after);
+    assert!(equal(&ir0, &ir, m));
+}
+
 #[test]
 fn role_literals_are_job_boundaries_without_region_cuts() {
     // Without region cuts the whole module is one job. The sum nodes feed other gates of the

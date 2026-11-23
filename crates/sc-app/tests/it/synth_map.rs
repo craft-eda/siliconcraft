@@ -1641,6 +1641,16 @@ fn the_area_remap_leaves_cells_with_two_outputs() {
     reason = "a, b, c are inputs, t and o gates, m the module"
 )]
 fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
+    chain_in_region_as(marked, sc_db::ArithKind::Add)
+}
+
+/// `chain_in_region` with the region of the kind `kind`: an adder has the roles `A(0)` and
+/// `Sum(0)`, the read of a memory the roles `Row(0, 0)` and `RData(0)`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c are inputs, t and o gates, m the module"
+)]
+fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit) {
     let reg = registry();
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -1652,11 +1662,12 @@ fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
     let o = ir.and(m, t, c, Some(r0)).unwrap();
     ir.add_output(m, "o", 0, o).unwrap();
     if marked {
-        ir.set_arith_ports(
-            m,
-            r0,
-            vec![(sc_db::Role::A(0), a), (sc_db::Role::Sum(0), t)],
-        );
+        let roles = if kind == sc_db::ArithKind::ArrayRead {
+            vec![(sc_db::Role::Row(0, 0), a), (sc_db::Role::RData(0), t)]
+        } else {
+            vec![(sc_db::Role::A(0), a), (sc_db::Role::Sum(0), t)]
+        };
+        ir.set_arith_ports(m, r0, roles);
     }
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
@@ -1667,7 +1678,7 @@ fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
     let mut tx = c.db.begin();
     tx.set_libs(sky130().clone()).unwrap();
     let rec = sc_db::ArithRecord {
-        kind: sc_db::ArithKind::Add,
+        kind,
         width: 1,
         parent: None,
     };
@@ -1675,6 +1686,33 @@ fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
     tx.set_extension(Arc::new(ir)).unwrap();
     let _ = tx.commit("setup");
     (c, t)
+}
+
+#[test]
+fn the_data_net_of_an_array_read_survives_the_mapping_and_the_ports_name_it() {
+    let reg = registry();
+    // The mapping compares the netlist with the Bit IR, so a cover that keeps the role net
+    // is the circuit.
+    let (mut c, t) = chain_in_region_as(true, sc_db::ArithKind::ArrayRead);
+    call(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let table = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let net_t = table.modules[0].net(t).expect("the data bit has a net");
+    let r0 = sc_core::id::DpRegionId::new(0);
+    let ports = snap.design.dp_regions.ports(r0);
+    let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
+    assert_eq!(roles, vec![sc_db::Role::Row(0, 0), sc_db::Role::RData(0)]);
+    assert_eq!(ports[1].1, Some(net_t));
+    assert!(snap.design.nets.is_alive(net_t));
+    // The array is not left out of the mapping: its gates are cells of the region.
+    let tagged = (0..snap.design.insts.len())
+        .filter(|&i| snap.design.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(r0))
+        .count();
+    assert!(tagged >= 2, "{tagged}");
 }
 
 #[test]

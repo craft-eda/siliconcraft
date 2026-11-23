@@ -13,7 +13,7 @@ use sc_db::Role;
 type Pruned = (sc_bit::BModuleId, DpRegionId, Vec<(Role, sc_bit::Lit)>, u32);
 
 fn is_output(role: Role) -> bool {
-    matches!(role, Role::Sum(_) | Role::Cout)
+    matches!(role, Role::Sum(_) | Role::Cout | Role::RData(_))
 }
 
 /// Takes out the roles of the outputs of an arithmetic region (a sum bit or the carry-out)

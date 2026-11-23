@@ -162,7 +162,7 @@ impl Lowerer<'_> {
     /// Opens the region of an adder or a carry chain over `a`, `b` and `cin` when the lowering
     /// is asked to mark them: the id of the region, and the gate count to see afterwards
     /// whether it made any.
-    fn open_arith(
+    pub(crate) fn open_arith(
         &mut self,
         kind: ArithKind,
         m: BModuleId,
@@ -170,10 +170,14 @@ impl Lowerer<'_> {
         parent: Option<DpRegionId>,
     ) -> Option<(DpRegionId, u32)> {
         let base = self.arith_base?;
+        if !self.adders && kind != ArithKind::ArrayRead {
+            return None;
+        }
         let id = DpRegionId::new(base + u32::try_from(self.arith_new.len()).ok()?);
         let label = match kind {
             ArithKind::Add => "add",
             ArithKind::CarryOut => "carry",
+            ArithKind::ArrayRead => "array",
         };
         let count = self.arith_count.entry((m.raw(), kind)).or_insert(0);
         let name = format!("{}.{label}{count}", self.bit.module_name(m));
@@ -192,7 +196,7 @@ impl Lowerer<'_> {
 
     /// Closes the region opened by `open_arith`: sets its roles, or takes it back when the
     /// adder made no gate.
-    fn close_arith(
+    pub(crate) fn close_arith(
         &mut self,
         open: Option<(DpRegionId, u32)>,
         m: BModuleId,
