@@ -2405,7 +2405,10 @@ fn back_steps_with(
         }
         // The checks count the wire ratio against the capacity that `groute` works on, so they
         // take the same reserve.
-        if (path == "groute" || path == FRONT_GRT.0 || path == "place_check" || path == "fill_check")
+        if (path == "groute"
+            || path == FRONT_GRT.0
+            || path == "place_check"
+            || path == "fill_check")
             && let Some(r) = route.and_then(|g| g.reserve.as_ref())
         {
             let knobs = toml::Value::try_from(r.knobs())?;
