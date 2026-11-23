@@ -140,7 +140,7 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The flow has no `synth.inline`: it compares the hierarchy.
-    knobs.insert("hier.mode".into(), KnobValue::Str("keep".into()));
+    knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     let golden = ir.golden();
     let mut t = c.db.begin();

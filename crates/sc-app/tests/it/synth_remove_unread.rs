@@ -260,17 +260,19 @@ fn call_flat_only(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
         .run_json(c, json!({"flat_only": true}))
 }
 
+/// With `hier.mode = shared` the step after the inline runs on the shared modules; the
+/// removal is the one of the plain step, and with `flat` it still runs on the body.
 #[test]
-fn flat_only_does_nothing_under_keep() {
+fn flat_only_runs_under_shared_and_removes_what_nothing_reads() {
     let reg = registry();
     let mut c = ctx(&reg, Some(design()));
     c.env
         .knobs
-        .insert("hier.mode".into(), KnobValue::Str("keep".into()));
+        .insert("hier.mode".into(), KnobValue::Str("shared".into()));
     let before = c.db.snapshot().epoch;
     let out = call_flat_only(&reg, &mut c).unwrap();
-    assert_eq!(out["registers_removed"], 0, "{out}");
+    assert_eq!(out["registers_removed"], 3, "{out}");
     assert_eq!(out["registers_before"], 4);
-    assert_eq!(out["registers_after"], 4);
-    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(out["registers_after"], 1);
+    assert_ne!(c.db.snapshot().epoch, before);
 }

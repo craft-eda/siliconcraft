@@ -136,7 +136,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // These tests run the command on a hand-built module: per module, no inlined body.
-    knobs.insert("hier.mode".into(), KnobValue::Str("keep".into()));
+    knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     if let Some(r) = rig {
         c.env.workers = Some(Arc::new(r.workers.clone()));
@@ -450,7 +450,7 @@ fn logic_opt_running_jobs_are_named() {
 #[test]
 fn the_window_planner_follows_the_hierarchy_mode() {
     // `hier.mode` is `flat` by default: the planner runs although `logic_opt.windows` is off.
-    // With `keep` and the knob off it does not (no planner metrics).
+    // With `shared` and the knob off it does not (no planner metrics).
     let reg = registry();
     let planner_metrics = |mode: &str| {
         let r = rig("strash");
@@ -471,5 +471,5 @@ fn the_window_planner_follows_the_hierarchy_mode() {
             .any(|m| m.name == "synth.logic_opt.rounds")
     };
     assert!(planner_metrics("flat"));
-    assert!(!planner_metrics("keep"));
+    assert!(!planner_metrics("shared"));
 }

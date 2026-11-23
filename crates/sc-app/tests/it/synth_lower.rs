@@ -181,7 +181,7 @@ fn contract_and_knobs() {
     assert_eq!(m.invalidates, [Fact::Netlist]);
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
-    assert_eq!(m.knobs, ["synth", "datapath", "check", "sat"]);
+    assert_eq!(m.knobs, ["synth", "datapath", "check", "sat", "hier"]);
     // The knobs the command reads are registered, with the defaults of the spec.
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("check.sim_words"), KnobValue::Int(16));

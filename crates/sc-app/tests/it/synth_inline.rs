@@ -61,7 +61,7 @@ fn ctx(bit: Option<BitIr>, tops: &[&str], flat: bool, windows: bool) -> Ctx {
     // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
     // that `synth.elaborate` makes (`SYN1116`), and has its own tests.
     knobs.insert("synth.seq_sweep".into(), KnobValue::Bool(false));
-    let mode = if flat { "flat" } else { "keep" };
+    let mode = if flat { "flat" } else { "shared" };
     knobs.insert("hier.mode".into(), KnobValue::Str(mode.into()));
     knobs.insert("logic_opt.windows".into(), KnobValue::Bool(windows));
     c.env.knobs = knobs;
@@ -97,7 +97,7 @@ fn bit_of(c: &Ctx) -> BitIr {
 }
 
 #[test]
-fn keep_copies_nothing_and_says_so() {
+fn shared_copies_nothing_and_says_so() {
     let mut c = ctx(Some(two_level(false)), &["top"], false, false);
     let epoch = c.db.snapshot().epoch;
     let out = inline(&mut c).unwrap();
@@ -211,7 +211,7 @@ fn flow_check(top: &str, set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagn
 fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden() {
     let (keep_modules, keep, _) = flow_check(
         "hier_uniquify",
-        &[("hier.mode", KnobValue::Str("keep".into()))],
+        &[("hier.mode", KnobValue::Str("shared".into()))],
     );
     let keep = keep.unwrap();
     assert!(keep_modules > 1, "{keep_modules}");
@@ -226,12 +226,12 @@ fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden(
 
 #[test]
 fn the_check_against_the_hierarchy_does_not_accept_the_flat_netlist() {
-    // The flat netlist checked with `hier.mode = keep` lacks the modules of the hierarchy: the check
+    // The flat netlist checked with `hier.mode = shared` lacks the modules of the hierarchy: the check
     // really reads the knob, it does not pass on the flat copy by accident.
     let (_, _, mut c) = flow_check("hier_uniquify", &flat_knobs());
     c.env
         .knobs
-        .insert("hier.mode".into(), KnobValue::Str("keep".into()));
+        .insert("hier.mode".into(), KnobValue::Str("shared".into()));
     let reg = registry();
     let e = reg
         .command("synth.check")

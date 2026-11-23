@@ -277,7 +277,7 @@ fn scope_all_keeps_a_liberty_dont_touch_buffer() {
     )
     .unwrap();
     for (k, val) in [
-        ("hier.mode", KnobValue::Str("keep".into())),
+        ("hier.mode", KnobValue::Str("shared".into())),
         ("synth.wire.site", KnobValue::List(vec!["unithd".into()])),
     ] {
         knob(&mut c, k, val);

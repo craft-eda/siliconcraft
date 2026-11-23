@@ -2,7 +2,7 @@
 //! so that the later steps see one body.
 //!
 //! The command builds the copy on the snapshot and opens its transaction only at the end, so a
-//! refusal leaves the design as it was. Under `hier.mode = keep` it copies nothing.
+//! refusal leaves the design as it was. Under `hier.mode = shared` it copies nothing.
 
 use std::sync::Arc;
 
@@ -151,7 +151,7 @@ impl Command<Ctx> for InlineCmd {
             &[],
         )
         .with_description(
-            "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = keep` the command copies nothing and reports `inlined = false`.\n\n\
+            "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = shared` the command copies nothing and reports `inlined = false`.\n\n\
             The command refuses, each case with its own code, what the copy cannot do correctly: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name (`SYN1007`), a `/` inside the name of an instance, or of a register or fixed cell below the top (`SYN1013`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`; a fixed cell reads the inputs that have a combinational arc to the output in its library view, and every input when the view has no arc data, which `SYN1012` notes). Nothing is bound to the constant 0 silently. With `hier.mode = flat` the logic optimisation runs its window planner whatever `logic_opt.windows` says, because a flat body is one big job and a job that is refused would keep its logic with nothing to cut it into pieces. The copy goes through the verifier (`SYN0001`). The design is as it was after any error.\n\n\
             The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.",
         )

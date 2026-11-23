@@ -72,7 +72,7 @@ pub(super) fn setup_with(
     let set = |c: &mut Ctx, k: &str, v: KnobValue| {
         c.env.knobs.insert(k.to_owned(), v);
     };
-    set(&mut c, "hier.mode", KnobValue::Str("keep".into()));
+    set(&mut c, "hier.mode", KnobValue::Str("shared".into()));
     set(
         &mut c,
         "synth.wire.site",

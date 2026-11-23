@@ -2566,7 +2566,7 @@ reference = "syn (always flattens)"
 status = "in-progress"
 issues = [293]
 own = true
-note = "`hier.mode = flat` (the default) adds `synth.inline`, which copies every instance into the top so logic optimisation sees across module boundaries; `keep` is not supported."
+note = "`hier.mode = flat` (the default) adds `synth.inline`, which copies every instance into the top so logic optimisation sees across module boundaries; `shared` merges equal modules after the lowering and keeps the modules that stay shared as boundaries."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#checks-around-optimisation"

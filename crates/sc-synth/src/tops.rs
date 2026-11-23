@@ -20,7 +20,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "tops.applied",
             kind: ElemKind::U32,
-            doc: "The Word IR module of each block boundary that `synth.lower` applied; the later passes and `synth.check` read this set, not the markers; strictly ascending.",
+            doc: "The Word IR module of each boundary in effect that `synth.lower` applied (every member of a merged group in `shared` mode); the later passes and `synth.check` read this set, not the markers; strictly ascending.",
         },
         SectionDoc {
             name: "tops.module",
@@ -52,7 +52,7 @@ impl Tops {
         s
     }
 
-    /// `self` with the block boundaries that `synth.lower` applied (Word IR module IDs).
+    /// `self` with the boundaries in effect that `synth.lower` applied (Word IR module IDs).
     #[must_use]
     pub fn with_applied(&self, applied: &[u32]) -> Tops {
         let mut sorted = applied.to_vec();
@@ -66,7 +66,7 @@ impl Tops {
         s
     }
 
-    /// The Word IR modules of the block boundaries `synth.lower` applied, ascending.
+    /// The Word IR modules of the boundaries in effect that `synth.lower` applied, ascending.
     #[must_use]
     pub fn applied(&self) -> Vec<u32> {
         self.applied.iter().copied().collect()
@@ -156,7 +156,7 @@ pub fn blocks_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BMo
         .collect()
 }
 
-/// The modules of `bit` that are the block boundaries `synth.lower` applied: the Word IR modules
+/// The modules of `bit` that are the boundaries in effect that `synth.lower` applied: the Word IR modules
 /// of `tops.applied`, found by name in `word`. A later `design.block` is not in it until
 /// `synth.lower` runs again. Without a record there are none.
 #[must_use]

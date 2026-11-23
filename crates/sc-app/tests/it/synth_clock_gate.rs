@@ -313,7 +313,7 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
             ("synth.clock_gate.enable", KnobValue::Bool(true)),
             // `q` has 8 bits: below the width, so no gate takes it.
             ("synth.clock_gate.min_width", KnobValue::Int(9)),
-            ("hier.mode", KnobValue::Str("keep".into())),
+            ("hier.mode", KnobValue::Str("shared".into())),
         ],
         None,
     );
@@ -443,7 +443,7 @@ fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {
             ("synth.clock_gate.enable", KnobValue::Bool(true)),
             ("synth.clock_gate.min_width", KnobValue::Int(min_width)),
             ("synth.clock_gate.implication", KnobValue::Bool(true)),
-            ("hier.mode", KnobValue::Str("keep".into())),
+            ("hier.mode", KnobValue::Str("shared".into())),
         ],
         None,
     );

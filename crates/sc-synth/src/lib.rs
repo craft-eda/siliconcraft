@@ -35,6 +35,7 @@ pub mod progress;
 pub mod regcorr;
 pub mod rewrite;
 pub mod runner;
+pub mod shared;
 pub mod specialise;
 pub mod stored;
 pub mod sweep;

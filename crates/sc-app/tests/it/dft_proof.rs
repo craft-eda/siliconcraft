@@ -42,7 +42,7 @@ fn flow_dont_use(
             "synth.map",
         ],
         &[
-            ("hier.mode", KnobValue::Str("keep".into())),
+            ("hier.mode", KnobValue::Str("shared".into())),
             ("dft.scan", KnobValue::Bool(scan)),
             (
                 "synth.dont_use",

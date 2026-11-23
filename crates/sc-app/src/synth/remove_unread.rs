@@ -35,9 +35,9 @@ pub(super) fn add(reg: &mut Registry) {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveUnreadParams {
-    /// Run only under `hier.mode = flat`, on the body that `synth.inline` made, so that every
-    /// instance is specialised by its own context. Under `hier.mode = keep` the step then
-    /// changes nothing and reports zero counts.
+    /// Run after `synth.inline`: with `hier.mode = flat` on the body that it made, so that
+    /// every instance is specialised by its own context; with `hier.mode = shared` on the
+    /// shared modules, with the boundaries kept.
     #[serde(default)]
     pub flat_only: bool,
 }
@@ -192,26 +192,6 @@ fn seq_metrics(ctx: &mut Ctx, seq: &SeqSweep) {
     }
 }
 
-impl UnreadRemoval {
-    /// The output of a run that changed nothing, on a Bit IR with `registers` register bits.
-    fn unchanged(registers: u32) -> UnreadRemoval {
-        UnreadRemoval {
-            modules: 0,
-            registers_removed: 0,
-            registers_held: 0,
-            registers_unread: 0,
-            gates_folded: 0,
-            hold_reset_listed: 0,
-            hold_reset_none: 0,
-            hold_reset_other: 0,
-            gates_removed: 0,
-            seq: SeqSweep::default(),
-            registers_before: registers,
-            registers_after: registers,
-        }
-    }
-}
-
 /// What the hold step counted.
 #[derive(Default)]
 struct HoldCounts {
@@ -357,7 +337,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             A module is shared by its instances, so a node of a callee is read when any instance reads it. A module that loses a register this way also loses the gates the walk finds unread in it; an output port bit that no instance reads and whose driver is removed is driven by 0, and an instance input that reads a removed node is connected to 0. The ports and instances stay. A module that loses no register loses only what nothing in it reads. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
             The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.\n\n\
             With `synth.hold_constants` on, which is the default, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. Then the claims of the fixpoint across modules and the constants it finds at module ports are proved with SAT within `sat.inproc_conflicts` conflicts a query (each register's exact next state is its reset value, with every claim and port constant substituted; an item that is not decided is dropped with the note `SYN0913` and the fixpoint runs again without it, a refuted one is the error `SYN0912`), every proven register is replaced by its constant, the constants are propagated across the modules (checked as in `synth.lower`) and the result is compared with the input by proving the final claims again (`SYN0914`); the registers and cones that nothing reads then go with the removal below. The note `SYN0901` gives the register bits replaced and the gates folded for each module. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).\n\n\
-            The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. With `flat_only` the step runs only under `hier.mode = flat`, after `synth.inline`: the body is then one module, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; under `hier.mode = keep` it changes nothing.",
+            The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. With `flat_only` the step runs after `synth.inline`: with `hier.mode = flat` the body is then one module, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; with `hier.mode = shared` it runs on the shared modules with the boundaries kept, so no fact crosses a boundary.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -422,9 +402,9 @@ command = "synth.remove_unread"
                 "the design holds no Bit IR: run `synth.lower` first",
             ));
         };
-        if p.flat_only && HierKnobs::from_values(&ctx.env.knobs)?.mode != "flat" {
-            return Ok(UnreadRemoval::unchanged(registers(bit)));
-        }
+        // `flat_only` runs after `synth.inline`: with `hier.mode = flat` on the flat body, with
+        // `shared` on the shared modules with the boundaries (`applied_in`) kept.
+        let flat_mode = HierKnobs::from_values(&ctx.env.knobs)?.mode == "flat";
         let mut subject = BitSubject {
             ir: bit.clone(),
             regions: design.dp_regions.clone(),
@@ -443,7 +423,7 @@ command = "synth.remove_unread"
         } else {
             HoldCounts::default()
         };
-        let flat = p.flat_only;
+        let flat = p.flat_only && flat_mode;
         let (seq, rows, gold) = seq_sweep(ctx, &mut subject, flat)?;
         let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
         let facts = held.proven.len() + rows.len();

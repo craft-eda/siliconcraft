@@ -14,11 +14,16 @@ use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
+use sc_synth::inline::KernelPar;
 use sc_synth::lower::check::self_check_live;
+use sc_synth::shared::{
+    boundary_names, check_merged_are_boundaries, meet_notes, merge_classes, occurrences_below,
+    port_meet_bits, roots_of, shared_boundaries, shared_note,
+};
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, blocks_in,
-    check_propagation, enables_kept_for_gating, lower_live, propagate_port_constants, tops_in,
-    word_ids_of,
+    ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops,
+    blocks_in, check_propagation, enables_kept_for_gating, lower_live, propagate_port_constants,
+    tops_in, word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -65,6 +70,13 @@ pub struct Lowering {
     pub tree_addends_max: u32,
     /// The width in bits of the largest addend tree (the most addends, then the widest).
     pub tree_width_max: u32,
+    /// With `hier.mode = shared`: the distinct contents, the modules left after the merge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contents: Option<u32>,
+    /// With `hier.mode = shared`: the occurrences of all modules below the tops, what a flat
+    /// copy would hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrences: Option<u64>,
 }
 
 struct LowerCmd;
@@ -98,6 +110,8 @@ fn counts(bit: &BitIr) -> Lowering {
         fused_trees: 0,
         tree_addends_max: 0,
         tree_width_max: 0,
+        contents: None,
+        occurrences: None,
     };
     let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     for m in bit.modules() {
@@ -149,15 +163,16 @@ fn propagate_constants(
     regions: &sc_db::DpRegionTable,
     word: &WordIr,
     opts: Option<&CheckOpts>,
+    kept: &[sc_bit::BModuleId],
+    applied_names: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<Tops, Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
-    let kept = blocks_in(bit, design);
     let before = bit.clone();
-    let tied = propagate_port_constants(bit, &tops, &kept)
+    let tied = propagate_port_constants(bit, &tops, kept)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
     let report = sc_bit::verify_with(bit, regions, design.libs.as_deref());
     refuse(ctx, report.diags, SYN0001, "result")?;
-    tied.verify_premises(bit, &tops, &kept)
+    tied.verify_premises(bit, &tops, kept)
         .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
     if let Some(opts) = opts.filter(|_| !tied.modules.is_empty()) {
         let _check = ctx.env.live.phase("propagation_check");
@@ -183,11 +198,21 @@ fn propagate_constants(
         ctx.env.emit(d);
     }
     // The boundaries applied here are what `synth.remove_unread` and `synth.check` read.
+    let ids = match applied_names {
+        // With a merge: the Word IR modules of every member of each boundary.
+        Some(names) => word
+            .modules()
+            .into_iter()
+            .filter(|&m| names.contains(word.module_name(m)))
+            .map(sc_word::WModuleId::raw)
+            .collect(),
+        None => word_ids_of(bit, word, kept),
+    };
     Ok(design
         .ext::<Tops>(&TOPS)
         .cloned()
         .unwrap_or_default()
-        .with_applied(&word_ids_of(bit, word, &kept)))
+        .with_applied(&ids))
 }
 
 /// Commits the Bit IR and the record of the applied boundaries in one transaction.
@@ -198,7 +223,8 @@ fn commit(
     base: u32,
     regions: &[(String, sc_db::ArithRecord)],
     addends: &[Vec<sc_db::Addend>],
-) -> Result<(), Diagnostic> {
+    retired: &[sc_core::id::DpRegionId],
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let mut t = ctx.db.begin();
     // The regions of the adders come first: the tags of the Bit IR name them. The first one
     // takes the ID the lowering was given.
@@ -228,8 +254,23 @@ fn commit(
     // The relations of an earlier lowering name registers of the old Bit IR.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
+    // The regions that only merged modules used: no live row names them, so they end here, as
+    // a region that lost its signals does in `synth.remove_unread`.
+    let mut notes = Vec::new();
+    for &r in retired {
+        if r.raw() >= t.design().dp_regions.len() || !t.design().dp_regions.is_alive(r) {
+            continue;
+        }
+        match t.dissolve_dp_region(r) {
+            Ok(n) => notes.push(n),
+            Err(e) => {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+        }
+    }
     let _ = t.commit("synth.lower");
-    Ok(())
+    Ok(notes)
 }
 
 /// Records the counts as metrics.
@@ -264,13 +305,14 @@ impl Command<Ctx> for LowerCmd {
             "Lower the Word IR to the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "datapath", "check", "sat"],
+            &["synth", "datapath", "check", "sat", "hier"],
             &[],
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
             The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` is 0 (`SYN0102`, one note per module), except that a `mux` takes the other arm at a bit where one arm is don't care (`SYN0129`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. The enable and the synchronous reset of a register stay controls of its flops where a usable flop of the library can carry them, so `synth.map` chooses how to build them; a control that no flop can carry goes into the data, where the logic optimisation sees it. With `synth.clock_gate.enable` on, every enable stays on its flop, whether or not a flop of the library carries it, so `synth.clock_gate` reads it as a literal and `synth.map` builds the enable of a flop that no gate takes. An enable that no library flop carries is then built by `synth.map` as logic in front of the data pin, after the logic optimisation, which did not see it; the note `SYN0130` counts these register bits for each module and names the first. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
             After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`synth.elaborate` records them) gets no constants on its inputs. The pass checks itself: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and, with `synth.self_check`, each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
+            With `hier.mode = shared` the modules with equal content are merged first, after the comparison with the Word IR and before the propagation (phase `merge`): two modules have equal content when every field a pass reads is equal, a top never merges and a block only with a module of its own definition; `SYN0134` is the note (merged modules, contents and occurrences). The modules that stay shared are the boundaries: the blocks, each module that more than one place uses and that has `hier.share_min_gates` AND and XOR gates or more, and each module with a tri-state or `inout` port. They are recorded as the applied boundaries, and no constant or equality crosses their ports in either direction; `SYN0135` counts, for each of them, the input bits that every occurrence ties to the same constant and that the module therefore keeps as logic. The datapath regions that only merged modules used end with the merge. The output then has `contents` and `occurrences`.\n\n\
             With `synth.self_check` on, which is the default, the result (before that propagation) is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
         )
         .with_examples(const { &[
@@ -302,14 +344,14 @@ command = "synth.lower"
             "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
-            "SYN0129", "SYN0130",
+            "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136",
             "SYN0303", "SYN0304",
             "CHK0001",
         ])
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["verify_input", "lower", "verify_result", "commit"])
-        .with_optional_phases(&["self_check", "propagation_check"])
+        .with_optional_phases(&["self_check", "merge", "propagation_check"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -327,6 +369,7 @@ command = "synth.lower"
         let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
         let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
+        let hier = HierKnobs::from_values(&ctx.env.knobs)?;
         let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
             Ok(d) => d,
             Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
@@ -392,8 +435,6 @@ command = "synth.lower"
                 ctx.env.emit(d);
             }
         }
-        let mut out = counts(&lowered.bit);
-        trees(&mut out, &lowered);
         let ops: u64 = word
             .modules()
             .into_iter()
@@ -408,6 +449,55 @@ command = "synth.lower"
                 SYN0005,
                 "pass synth.lower was not compared with its input",
             ));
+        }
+        // With `hier.mode = shared` the modules of equal content become one (after the
+        // comparison above, which is per lowered module), and the modules that stay shared are
+        // the boundaries that no fact crosses.
+        let mut retired = Vec::new();
+        let mut shared = None;
+        let min_gates = u32::try_from(hier.share_min_gates).unwrap_or(u32::MAX);
+        let tops = tops_in(&lowered.bit, word, design.ext::<Tops>(&TOPS));
+        let (kept, applied) = if hier.mode == "shared" {
+            let _merge = ctx.env.live.phase("merge");
+            let roots = roots_of(&lowered.bit, &tops);
+            let class = merge_classes(&lowered.bit, design, &roots, min_gates);
+            let names: std::collections::BTreeMap<sc_bit::BModuleId, String> = lowered
+                .bit
+                .modules()
+                .into_iter()
+                .map(|m| (m, lowered.bit.module_name(m).to_owned()))
+                .collect();
+            let report = sc_bit::merge::merge_equal(&mut lowered.bit, &KernelPar, &regions, &class);
+            retired.clone_from(&report.retired_regions);
+            let counts = occurrences_below(&lowered.bit, &roots);
+            let blocks = blocks_in(&lowered.bit, design);
+            let kept = shared_boundaries(&lowered.bit, &blocks, &counts, min_gates);
+            check_merged_are_boundaries(&lowered.bit, &kept, &report.members)
+                .map_err(|d| fail(ctx, vec![d], "merging equal modules"))?;
+            ctx.env.emit(shared_note(&report));
+            for (name, v) in [
+                ("merged", f64::from(report.merged)),
+                (
+                    "shared_boundaries",
+                    f64::from(u32::try_from(kept.len()).unwrap_or(u32::MAX)),
+                ),
+            ] {
+                ctx.env
+                    .events
+                    .metric(None, &format!("synth.lower.{name}"), v);
+            }
+            // The golden side keeps every module that the merge joined into a boundary.
+            let applied = boundary_names(&names, &kept, &report.members);
+            shared = Some((report.contents, report.occurrences));
+            (kept, Some(applied))
+        } else {
+            (blocks_in(&lowered.bit, design), None)
+        };
+        let mut out = counts(&lowered.bit);
+        trees(&mut out, &lowered);
+        if let Some((contents, occurrences)) = shared {
+            out.contents = Some(contents);
+            out.occurrences = Some(occurrences);
         }
         // The modules are compared with the Word IR above; from here on a constant that every
         // instance ties to an input is part of the module (`synth.check` does the same).
@@ -427,20 +517,37 @@ command = "synth.lower"
             &regions,
             word,
             check_opts.as_ref(),
+            &kept,
+            applied.as_ref(),
         )?;
+        if applied.is_some() {
+            let bits = port_meet_bits(&lowered.bit, &tops, &kept);
+            ctx.env.events.metric(
+                None,
+                "synth.lower.meet_bits",
+                f64::from(u32::try_from(bits.len()).unwrap_or(u32::MAX)),
+            );
+            for d in meet_notes(&lowered.bit, &bits) {
+                ctx.env.emit(d);
+            }
+        }
         let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {
             ctx.env.emit(d);
         }
-        commit(
+        let notes = commit(
             ctx,
             lowered.bit,
             tops_rec,
             arith_base,
             &lowered.regions,
             &lowered.region_addends,
+            &retired,
         )?;
+        for n in notes {
+            ctx.env.emit(n);
+        }
         Ok(out)
     }
 }

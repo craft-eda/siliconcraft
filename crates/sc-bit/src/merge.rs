@@ -56,6 +56,8 @@ pub struct MergeReport {
     /// arithmetic record names them any more; the caller retires their rows in the region
     /// table.
     pub retired_regions: Vec<DpRegionId>,
+    /// Each merged module with the survivor it was merged into, sorted by the merged module.
+    pub members: Vec<(BModuleId, BModuleId)>,
 }
 
 /// Merges the modules of `ir` with equal content (see the module documentation). `dp` is the
@@ -185,6 +187,7 @@ fn merge_with(
     }
     let levels = by_depth(&crate::digest::all_modules(ir));
     let mut merged = 0u32;
+    let mut members: Vec<(BModuleId, BModuleId)> = Vec::new();
     let mut port_map: BTreeMap<u32, u32> = BTreeMap::new();
     let mut candidates: BTreeSet<u32> = BTreeSet::new();
     for level in levels {
@@ -233,6 +236,7 @@ fn merge_with(
                         }
                     }
                     ir.retire_module(m);
+                    members.push((m, s));
                     merged += 1;
                 }
             }
@@ -255,7 +259,8 @@ fn merge_with(
         }
     }
     let retired_regions = retired(ir, dp, candidates);
-    report(ir, merged, retired_regions)
+    members.sort();
+    report(ir, merged, retired_regions, members)
 }
 
 /// The candidate regions that no live row names any more, nor a region that one still names
@@ -302,7 +307,12 @@ fn retired(ir: &BitIr, dp: &DpRegionTable, candidates: BTreeSet<u32>) -> Vec<DpR
         .collect()
 }
 
-fn report(ir: &BitIr, merged: u32, retired_regions: Vec<DpRegionId>) -> MergeReport {
+fn report(
+    ir: &BitIr,
+    merged: u32,
+    retired_regions: Vec<DpRegionId>,
+    members: Vec<(BModuleId, BModuleId)>,
+) -> MergeReport {
     let counts = occurrence_counts(&RealTops(ir));
     let mut by: BTreeMap<String, (u32, u64)> = BTreeMap::new();
     let (mut contents, mut occurrences) = (0u32, 0u64);
@@ -322,5 +332,6 @@ fn report(ir: &BitIr, merged: u32, retired_regions: Vec<DpRegionId>) -> MergeRep
         merged,
         by_definition: by.into_iter().map(|(k, (c, o))| (k, c, o)).collect(),
         retired_regions,
+        members,
     }
 }

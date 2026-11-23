@@ -48,7 +48,7 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
     if is_flat {
         knobs.extend(flat());
     } else {
-        knobs.push(("hier.mode", KnobValue::Str("keep".into())));
+        knobs.push(("hier.mode", KnobValue::Str("shared".into())));
     }
     let mut c = flow_with(&reg, &rig, top, &["synth.lower"], &knobs, None);
     let _ = emitted(&mut c);

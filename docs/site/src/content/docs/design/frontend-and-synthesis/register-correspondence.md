@@ -64,7 +64,7 @@ The papers give no pattern count. A simulation round is 8 steps of 8 x 64 lanes;
 
 `cargo xtask bench corpus synth --variant <v>... --threads 4 --buffering off --set synth.seq_sweep=<false|true>` on sky130, one run each, no record; flat adds `--set hier.mode="flat" --set logic_opt.windows=true`. The host load at the start of a run was 15 to 100, so times are indicative and counts are exact. Flops, cells and area are those of the final netlist (every instance counted).
 
-Table 1. Per module (`hier.mode = keep`, not supported at present), off, then on:
+Table 1. Per module (the modules as lowered, no inline), off, then on:
 
 | Variant | Flops off, on | Cells off, on | Area um2 off, on | Change |
 |---|---|---|---|---|

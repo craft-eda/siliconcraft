@@ -9,11 +9,11 @@
 //!
 //! The steps, in order:
 //!
-//! 1. Resolve the names on the golden side as the lowering made it (`GoldBase`). In keep mode a
+//! 1. Resolve the names on the golden side as the lowering made it (`GoldBase`). With the modules kept (not flat) a
 //!    row names a module and a register of it; in flat mode a row of the flat body names a flat
 //!    register and a row of a module is expanded over every occurrence of the module (the
 //!    path of the occurrence and the register name, the representative in the same
-//!    occurrence). A name that is no live flop is `SYN1106`, a module that is a keep boundary,
+//!    occurrence). A name that is no live flop is `SYN1106`, a module that is a boundary,
 //!    missing or without an occurrence `SYN1113`, a flat body that is not one module `SYN1115`;
 //!    two rows for one register are `SYN1109`.
 //! 2. The key guard, on the golden side after the hold step, one task per module: an equal or

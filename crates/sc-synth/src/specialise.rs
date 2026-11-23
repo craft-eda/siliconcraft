@@ -1,6 +1,6 @@
 //! Constants across kept module boundaries.
 //!
-//! With `hier.mode = keep` a module is lowered once and used by every instance, so a parent
+//! A module is lowered once and used by every instance, so a parent
 //! that ties an input of a child to a constant leaves the child with logic on a value it never
 //! takes, and a child output that is always constant leaves the parent with logic on it.
 //! [`propagate_port_constants`] is interprocedural constant propagation (Callahan, Cooper,

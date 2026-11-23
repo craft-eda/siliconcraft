@@ -85,9 +85,16 @@ sc_api::knobs! {
     pub struct HierKnobs in "hier" {
         /// What happens to the module hierarchy: `flat` (the default) makes one body of the
         /// design (`synth.inline`) before the logic optimisation, which then runs with
-        /// `logic_opt.windows` on; `keep` leaves every module as it is and is not supported at
-        /// present: use `flat`.
-        mode: String = "flat", one_of("keep", "flat"), proposed, experimental, semantic;
+        /// `logic_opt.windows` on; `shared` merges the modules with equal content after the
+        /// lowering (`synth.lower`), keeps the modules that stay shared as boundaries (no
+        /// constant crosses their ports) and works once for each distinct content.
+        mode: String = "flat", one_of("flat", "shared"), proposed, experimental, semantic;
+        /// With `hier.mode = shared`: the fewest AND and XOR gates a merged module needs to
+        /// stay a shared boundary when more than one place in the design uses it. A smaller
+        /// module is copied into its parents. Blocks (`design.block`) and modules with a
+        /// tri-state or `inout` port are boundaries at any size. The value is provisional: the
+        /// measurement of shared synthesis sets it.
+        share_min_gates: i64 = 1000, range(0, 1_000_000_000), proposed, experimental, semantic;
     }
 }
 
@@ -371,6 +378,7 @@ mod tests {
             KnobValue::Str("and_array_dadda_brent_kung".into())
         );
         assert_eq!(by("hier.mode").default, KnobValue::Str("flat".into()));
+        assert_eq!(by("hier.share_min_gates").default, KnobValue::Int(1000));
         assert_eq!(by("map.cut_size").default, KnobValue::Int(6));
         assert_eq!(by("map.cut_size").ty, KnobType::Int { min: 2, max: 6 });
         assert_eq!(by("map.priority_cuts").default, KnobValue::Int(8));
@@ -413,6 +421,11 @@ mod tests {
         assert!(
             by("hier.mode")
                 .check(&KnobValue::Str("flatten".into()))
+                .is_err()
+        );
+        assert!(
+            by("hier.mode")
+                .check(&KnobValue::Str("keep".into()))
                 .is_err()
         );
     }

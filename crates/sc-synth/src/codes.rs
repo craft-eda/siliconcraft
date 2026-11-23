@@ -82,6 +82,10 @@ pub const SYN0132: Code = Code::note("SYN0132");
 pub const SYN0133: Code = Code::error("SYN0133");
 /// Modules with equal content were merged after the lowering.
 pub const SYN0134: Code = Code::note("SYN0134");
+/// Input bits tied to one constant at every occurrence of a shared module are not used.
+pub const SYN0135: Code = Code::note("SYN0135");
+/// A module that stands for merged modules is not a boundary.
+pub const SYN0136: Code = Code::error("SYN0136");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -610,7 +614,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0120,
         summary: "input bits of a module are tied to the same constant at every instance",
-        explanation: "Modules are kept (`hier.mode = keep`) and lowered once, so a parent that ties an input of a child to a constant cannot change the logic of the child by itself. The lowering propagates the constant into the child when every instance of the child ties the bit to the same constant (a constant that comes through the input of the parent counts when all instances of the parent tie it): the input node is replaced by the constant in the child and the gates it decides are folded. A top gets none, even when another module instantiates it. The message names the module, the number of input bits and the number of gates folded. The ports and the instance connections do not change. An input bit that two instances tie to different values, or that any instance drives with a signal, is left alone. One note for each module that got a constant input. Severity: note.",
+        explanation: "Modules are lowered once and used by every instance, so a parent that ties an input of a child to a constant cannot change the logic of the child by itself. The lowering propagates the constant into the child when every instance of the child ties the bit to the same constant (a constant that comes through the input of the parent counts when all instances of the parent tie it): the input node is replaced by the constant in the child and the gates it decides are folded. A top gets none, even when another module instantiates it. The message names the module, the number of input bits and the number of gates folded. The ports and the instance connections do not change. An input bit that two instances tie to different values, or that any instance drives with a signal, is left alone. One note for each module that got a constant input. Severity: note.",
     },
     CodeInfo {
         code: SYN0121,
@@ -676,6 +680,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0134,
         summary: "modules with equal content are one module",
         explanation: "After the lowering, Bit IR modules with equal content are merged, so the later passes work once for each distinct content. Two modules have equal content when every field a pass reads is equal (logic, names, ports in order, library cells and the instances below them by content); a module of another parameter set with different logic is a different content. The message gives the number of modules merged, and for each definition (the module name without its `__<digits>` parameter-set suffix) the number of distinct contents and the number of occurrences in the design. One note for the design. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0135,
+        summary: "constants at the inputs of a shared module are not used",
+        explanation: "With `hier.mode = shared` a module that stays shared (a block, a module that more than one place uses and that has `hier.share_min_gates` gates or more, or a module with a tri-state or `inout` port) is a boundary: no constant or equality crosses its ports. This note counts, for one such module, the input bits that every occurrence ties to the same constant, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation: the bits that every instance of the module connects to the same constant. One note for each module with such bits. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0136,
+        summary: "a merged module is not a boundary",
+        explanation: "With `hier.mode = shared` only modules that stay shared boundaries may merge: the classes of the merge keep a module with fewer than `hier.share_min_gates` gates, and every top, out of any merge, so a merged module has two or more occurrences and enough gates to be a boundary. After the merge `synth.lower` checks this, because a fact that crossed the ports of a merged module that is no boundary could be right for some of the occurrences it stands for and wrong for the others. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0540,
@@ -1340,7 +1354,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1003,
         summary: "a kept module is instantiated below the top",
-        explanation: "`synth.inline` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or keep `hier.mode = keep`. The design is as it was. Severity: error.",
+        explanation: "`synth.inline` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or use `hier.mode = shared`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1004,
