@@ -1707,6 +1707,12 @@ fn the_data_net_of_an_array_read_survives_the_mapping_and_the_ports_name_it() {
     let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
     assert_eq!(roles, vec![sc_db::Role::Row(0, 0), sc_db::Role::RData(0)]);
     assert_eq!(ports[1].1, Some(net_t));
+    // The record keeps its kind and the row select (an input) has its net too.
+    assert_eq!(
+        snap.design.dp_regions.record(r0).map(|r| r.kind),
+        Some(sc_db::ArithKind::ArrayRead)
+    );
+    assert!(ports[0].1.is_some());
     assert!(snap.design.nets.is_alive(net_t));
     // The array is not left out of the mapping: its gates are cells of the region.
     let tagged = (0..snap.design.insts.len())
