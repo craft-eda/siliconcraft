@@ -10,9 +10,9 @@ The search suggests lemmas and engines; the certificate decides. Nothing here is
 | Part | Source |
 |---|---|
 | SAT solver, budgets, results | `sc_sat` (`SatSolver`, `BatSolver`, `Budget`); the choice of engine is recorded in [SAT solving](/design/platform/sat-solving/) |
-| Random words | `sc_check::patterns` (SplitMix64 rows, 64 patterns per word) |
+| Random words | `sc_sim::Counter` (SplitMix64 words keyed by seed, input and step, 64 patterns per word; the same formula as `sc_check::patterns`) |
 | Seeded streams, jobs | `sc_kernel` (`Rng`, `Job`) |
-| Sequential simulation of the miter AIG | `sc-equiv-search` (the simulation of `sc_check` covers one combinational cut) |
+| Sequential simulation of the miter AIG | `sc-equiv-search` (`SimModel`, one kernel model per AIG) on the kernel `sc-sim` (`Seq`, `run`); the registers, reset values and x rails are the model of the search |
 | Tseitin encoding of the miter AIG | `sc-equiv-search` (the encoder of `sc_check` takes Bit IR) |
 | Name pairs | `sc-equiv-search`, from the `NameTable` of `sc-equiv-aig` |
 
@@ -20,7 +20,7 @@ The two-valued equivalence of `sc_check` is never used: the search only suggests
 
 ## Simulation candidates
 
-The simulation runs `rounds` runs of `steps` steps, 64 lanes per `u64` word. A free latch starts at random values, a latch with a reset value at that value, inputs are random. One step is one pass over the AIG, so a run is linear in `rounds * steps * size`. The seed of each round comes from `sc_kernel::Rng`, so a result depends on the seed only.
+The simulation runs `rounds` runs of `steps` steps, 64 lanes per `u64` word, one word per round. A free latch starts at random values, a latch with a reset value at that value, inputs are random. One step is one pass over the AIG, so a run is linear in `rounds * steps * size`. The seed of each round comes from `sc_kernel::Rng`, and the words from the counter of the kernel, so a result depends on the seed only, never on the thread count or on how many rounds run at once. One `SimModel` is made per miter AIG and shared by the signature search, the excused search, the cover rows and the lane traces; the cover AIG of the x rate has its own. The rounds run together in batches that fit a fixed 256 MiB of values (`VALUES_BUDGET`, not taken from the host), and the sinks fold or count over chunks of nodes in parallel. A signature folds the words of a step in a fixed order, so two nodes with equal values in every lane have equal signatures at any batch size.
 
 - Only steps 1 and later are sampled. Step 0 is the reset step, where `first` excuses every lemma.
 - Every latch and AND node gets a 64-bit signature over all samples, normalised for polarity by its first sampled lane. Nodes with the same signature form a class; each member is paired with the class leader (the lowest variable), never with every other member. The constant is a leader: a node equal to it gives `Const`. Pairs are `Equal`, `Inverse` or `Const`.
@@ -90,7 +90,7 @@ Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops
 
 | Step | Time | Memory |
 |---|---|---|
-| Simulation, one round | `steps * size` word operations | one word per variable |
+| Simulation, one round | `steps * size` word operations | one word per variable and round of a batch, within the budget |
 | Signatures and classes | `rounds * steps * size`, one map lookup per node | one word and one flag per node |
 | Masked pass | one extra simulation per x rail, at most 16 rails | two words per leader |
 | Tseitin | linear in the cone | one literal per variable and frame |

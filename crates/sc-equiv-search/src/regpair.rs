@@ -31,7 +31,7 @@ use sc_equiv_aig::{Aig, LatchId, Lit, NameTable, RailMap, Side};
 
 use crate::candidate::Candidate;
 use crate::regreport::Unmatched;
-use crate::signature::{SimScope, candidates_in};
+use crate::signature::{SimScope, candidates_on};
 
 /// How many names each rule used or refused.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -369,7 +369,8 @@ pub fn seeds_with_record(
     let rec = record.map(|r| crate::record::seeds_of(r, aig, names));
     let by_name = crate::names::name_pairs(aig, names);
     let regs = register_pairs(aig, names, &|id| Some(names.is_inverted(id)));
-    let simulated = candidates_in(aig, rails, sim.0, sim.1, sim.2, scope);
+    let model = crate::simulate::SimModel::new(aig);
+    let simulated = candidates_on(&model, aig, rails, sim.0, sim.1, sim.2, scope);
     let (n_names, n_regs, n_sim) = (by_name.len(), regs.candidates.len(), simulated.len());
     // A pair `gx | g == i` says nothing where the x latch `gx` of its gold bit is 1, so each
     // paired gold bit with an x latch also gets `gx == 0`; with both, the pair holds as
@@ -421,7 +422,7 @@ pub fn seeds_with_record(
     let guard_latches = guard_latches(aig, rails, &simulated, &x_guards);
     // Two free-start register bits loaded together under a valid bit are equal only where it
     // is 1, and a pair may be inductive only together with that.
-    let found = crate::excused::excused_search(aig, names, rails, sim.0, sim.1, sim.2);
+    let found = crate::excused::excused_on(&model, aig, names, rails, sim.0, sim.1, sim.2);
     let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
     let holds = holds_of(aig, names, rails, &by_name, &regs, &simulated);
     let n_holds = holds.len();
@@ -1139,9 +1140,9 @@ mod tests {
         // traces, where the copies differ before the first load.
         let w = crate::witness::witness(&aig, &out.lemmas, &rails, first, &out.proves)
             .unwrap_or_else(|e| panic!("{e:?}"));
-        let stim = crate::signature::Stimulus::new(&w, 3, 16);
+        let model = crate::simulate::SimModel::new(&w);
         for lane in 0..64 {
-            let ev = sc_equiv_aig::eval(&w, &stim.lane_trace(&w, lane));
+            let ev = sc_equiv_aig::eval(&w, &crate::simulate::lane_trace_raw(&model, 3, 16, lane));
             for t in 0..16 {
                 for (name, bad) in w.bads() {
                     assert!(!ev.value(t, *bad), "{name} at step {t}, lane {lane}");

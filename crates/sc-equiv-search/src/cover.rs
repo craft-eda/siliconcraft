@@ -32,7 +32,11 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
 
 use crate::candidate::Candidate;
-use crate::signature::sample;
+use crate::simulate::{SimModel, sample};
+use sc_kernel::for_chunks_mut;
+
+/// Latches per task of the sampling of the rows.
+const CHUNK: usize = 1024;
 
 /// The most CTIs recorded in one loop of the search.
 pub const MAX_CTIS: usize = 16;
@@ -252,7 +256,36 @@ impl Rows {
     }
 }
 
-fn rows(aig: &Aig, rails: &RailMap, cubes: &[Cube], sim: &Simulation) -> Rows {
+/// Per variable of `vars`, the words (lanes of every sampled round and step) where it is 1 and
+/// known, and where it is 0 and known. The words of a step come in the same order for every
+/// variable, so index `i` is the same lanes of the same round and step in every row.
+pub(crate) fn sample_rows(
+    model: &SimModel,
+    rails: &RailMap,
+    vars: &[u32],
+    sim: &Simulation,
+) -> Vec<(Vec<u64>, Vec<u64>)> {
+    let x_of: Vec<Option<Lit>> = vars
+        .iter()
+        .map(|&v| rails.get(Lit::new(v, false)))
+        .collect();
+    let mut both: Vec<(Vec<u64>, Vec<u64>)> = vec![(Vec::new(), Vec::new()); vars.len()];
+    sample(model, sim.rounds, sim.steps, sim.seed, |st| {
+        for_chunks_mut(&mut both, CHUNK, |start, chunk| {
+            for (j, (t, f)) in chunk.iter_mut().enumerate() {
+                let k = start + j;
+                for (w, &x) in st.row(vars[k]).iter().enumerate() {
+                    let known = x_of[k].map_or(!0, |xl| !st.word(xl, w));
+                    t.push(x & known);
+                    f.push(!x & known);
+                }
+            }
+        });
+    });
+    both
+}
+
+fn rows(model: &SimModel, rails: &RailMap, cubes: &[Cube], sim: &Simulation) -> Rows {
     let mut index = std::collections::HashMap::new();
     let mut vars: Vec<u32> = Vec::new();
     for c in cubes {
@@ -263,20 +296,8 @@ fn rows(aig: &Aig, rails: &RailMap, cubes: &[Cube], sim: &Simulation) -> Rows {
             });
         }
     }
-    let x_of: Vec<Option<Lit>> = vars
-        .iter()
-        .map(|&v| rails.get(Lit::new(v, false)))
-        .collect();
-    let mut true_words = vec![Vec::new(); vars.len()];
-    let mut false_words = vec![Vec::new(); vars.len()];
-    sample(aig, sim.rounds, sim.steps, sim.seed, |vals| {
-        for (k, &v) in vars.iter().enumerate() {
-            let w = vals[v as usize];
-            let known = x_of[k].map_or(!0, |x| !crate::signature::word(vals, x));
-            true_words[k].push(w & known);
-            false_words[k].push(!w & known);
-        }
-    });
+    let both = sample_rows(model, rails, &vars, sim);
+    let (true_words, false_words) = both.into_iter().unzip();
     Rows {
         index,
         true_words,
@@ -295,11 +316,25 @@ fn seen(rows: &[&[u64]]) -> bool {
 /// clauses of different cubes are listed once, at their first place. Deterministic.
 #[must_use]
 pub fn cover_clauses(aig: &Aig, rails: &RailMap, cubes: &[Cube], sim: &Simulation) -> Clauses {
+    if cubes.is_empty() {
+        return Clauses::default();
+    }
+    cover_clauses_on(&SimModel::new(aig), rails, cubes, sim)
+}
+
+/// [`cover_clauses`] on a model that the caller shares with other simulations of the AIG.
+#[must_use]
+pub fn cover_clauses_on(
+    model: &SimModel,
+    rails: &RailMap,
+    cubes: &[Cube],
+    sim: &Simulation,
+) -> Clauses {
     let mut out = Clauses::default();
     if cubes.is_empty() {
         return out;
     }
-    let rows = rows(aig, rails, cubes, sim);
+    let rows = rows(model, rails, cubes, sim);
     let mut listed: HashSet<Candidate> = HashSet::new();
     for cube in cubes {
         let l = &cube.lits;

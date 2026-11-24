@@ -66,10 +66,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sc_equiv_aig::aig::Node;
+use crate::simulate::SimModel;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver};
+use sc_sim::Values;
 
 use crate::candidate::Candidate;
 use crate::cover::{self, CoverParams, CoverReport, Cube, Cut};
@@ -1084,6 +1085,9 @@ fn covered_loop(
     )]
     let started = Instant::now();
     let rec = RefCell::new(Recorder::new(rails, first, cover));
+    // The simulation model of the AIG, made when the first covering clauses are, and shared by
+    // every batch.
+    let model: std::cell::OnceCell<crate::simulate::SimModel> = std::cell::OnceCell::new();
     let mut all: Vec<Candidate> = cands.to_vec();
     let mut used = 0u64;
     let mut handled = 0;
@@ -1121,7 +1125,15 @@ fn covered_loop(
         let known: HashSet<Candidate> = all.iter().copied().collect();
         let from = handled;
         let settle = |cubes: &[Cube]| -> bool {
-            let s = settle_cover(aig, rails, cover, &known, &cubes[from..], cubes.len());
+            let s = settle_cover(
+                &model,
+                aig,
+                rails,
+                cover,
+                &known,
+                &cubes[from..],
+                cubes.len(),
+            );
             let none = s.new.is_empty();
             *stash.borrow_mut() = Some(s);
             none
@@ -1172,7 +1184,15 @@ fn covered_loop(
             Some(s) if s.cubes == total => s,
             _ => {
                 let r = rec.borrow();
-                settle_cover(aig, rails, cover, &known, &r.cubes[handled..], total)
+                settle_cover(
+                    &model,
+                    aig,
+                    rails,
+                    cover,
+                    &known,
+                    &r.cubes[handled..],
+                    total,
+                )
             }
         };
         handled = total;
@@ -1216,6 +1236,7 @@ impl Settled {
 /// The clauses of `cubes` that are not in `known`; `total` is the number of CTIs recorded so
 /// far.
 fn settle_cover(
+    model: &std::cell::OnceCell<crate::simulate::SimModel>,
     aig: &Aig,
     rails: &RailMap,
     cover: &CoverParams,
@@ -1223,7 +1244,12 @@ fn settle_cover(
     cubes: &[Cube],
     total: usize,
 ) -> Settled {
-    let clauses = cover::cover_clauses(aig, rails, cubes, &cover.sim);
+    let clauses = if cubes.is_empty() {
+        cover::Clauses::default()
+    } else {
+        let model = model.get_or_init(|| crate::simulate::SimModel::new(aig));
+        cover::cover_clauses_on(model, rails, cubes, &cover.sim)
+    };
     let (pairs, triples) = (clauses.pairs.len() as u64, clauses.triples.len() as u64);
     let new = clauses
         .pairs
@@ -1591,6 +1617,8 @@ fn fixed_point(
     }
     let n = items.len();
     let mut alive = vec![true; n];
+    // The kernel model of the lanes and of the replay: made once for the whole fixed point.
+    let sim = LaneSim::default();
 
     // A latch-free AIG on the reduced model: a step call is the base query of its item on a
     // copy of the inputs (`step::Ctx::new`), so the swept step rounds decide the base case
@@ -1654,7 +1682,9 @@ fn fixed_point(
         && reduce
         && let Some(cx) = step::Ctx::new(aig, &items, first, rails)
     {
-        reduced_rounds(&cx, run, conflicts, lanes_on, rec, settle, &mut alive, out)?;
+        reduced_rounds(
+            &cx, run, &sim, conflicts, lanes_on, rec, settle, &mut alive, out,
+        )?;
         return Ok(read_off(&items, &alive));
     }
     // `StepCheck::Any`: one solver, the hypotheses switched by assumptions.
@@ -1697,6 +1727,7 @@ fn fixed_point(
         let conflicts0 = cnf.solver_mut().stats().conflicts;
         let lanes = Lanes {
             on: lanes_on,
+            sim: &sim,
             aig,
             items: &items,
             latch0,
@@ -1787,6 +1818,7 @@ fn fixed_point(
 fn reduced_rounds(
     cx: &step::Ctx<'_>,
     run: &Run,
+    sim: &LaneSim,
     conflicts: u64,
     lanes_on: bool,
     rec: Option<&RefCell<Recorder>>,
@@ -1797,6 +1829,7 @@ fn reduced_rounds(
     let (latch0, input0) = (Vec::new(), Vec::new());
     let lanes = Lanes {
         on: lanes_on,
+        sim,
         aig: cx.aig,
         items: cx.items,
         latch0: &latch0,
@@ -1821,7 +1854,7 @@ fn reduced_rounds(
         if round == 1
             && let Some(r) = rec
         {
-            let (d, stop) = replay(run, cx.aig, cx.items, alive, &r.borrow().store);
+            let (d, stop) = replay(run, lanes.sim, cx.aig, cx.items, alive, &r.borrow().store);
             log.replayed = d;
             out.drops.replayed += d;
             result = stop;
@@ -1992,6 +2025,8 @@ impl<'a> StepEnc<'a> {
 struct Lanes<'a> {
     /// Whether the lanes run at all; off, only the model refutes.
     on: bool,
+    /// The kernel model and the values of the lanes, kept for the fixed point.
+    sim: &'a LaneSim,
     aig: &'a Aig,
     items: &'a [Item],
     latch0: &'a [SLit],
@@ -2022,7 +2057,9 @@ impl Lanes<'_> {
         let state: Vec<bool> = self.latch0.iter().map(|&l| model.lit_value(l)).collect();
         let frame0_in: Vec<bool> = self.input0.iter().map(|&l| model.lit_value(l)).collect();
         let by_lanes = if self.on {
-            lanes_drop(self.aig, self.items, alive, &state, &frame0_in, round, None)
+            lanes_drop(
+                self.sim, self.aig, self.items, alive, &state, &frame0_in, round, None,
+            )
         } else {
             0
         };
@@ -2031,33 +2068,56 @@ impl Lanes<'_> {
     }
 }
 
-/// The value words of all variables in one step, 64 lanes: `inputs` and `state` per input and
-/// latch. `O(size)`.
-fn eval_words(aig: &Aig, inputs: &[u64], state: &[u64]) -> Vec<u64> {
-    let n = aig.num_vars() as usize + 1;
-    let mut vals = vec![0u64; n];
-    for v in 1..n {
-        vals[v] = match aig.node(u32::try_from(v).unwrap_or(u32::MAX)) {
-            Some(Node::Input(i)) => inputs.get(i).copied().unwrap_or(0),
-            Some(Node::Latch(id)) => state.get(id.index()).copied().unwrap_or(0),
-            Some(Node::And(a, b)) => word(&vals, a) & word(&vals, b),
-            None => 0,
-        };
+/// The simulation of the lanes and of the replay on the kernel: the model of the AIG, made when
+/// first asked and kept for the whole fixed point, and the values of the lanes, reused by
+/// every counterexample. One word per variable, 64 lanes.
+///
+/// Memory: the kernel graph of the AIG (24 bytes per node) and one word per node of values for
+/// the lanes; a batch of the replay in flight has one more word per node.
+#[derive(Default)]
+struct LaneSim {
+    model: std::sync::OnceLock<SimModel>,
+    values: std::sync::Mutex<Option<Values>>,
+}
+
+impl LaneSim {
+    fn model(&self, aig: &Aig) -> &SimModel {
+        self.model.get_or_init(|| SimModel::new(aig))
     }
-    vals
 }
 
-fn word(vals: &[u64], l: Lit) -> u64 {
-    vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 }
+/// The two frames of one batch of 64 lanes: `inputs0` and `state` per input and latch give the
+/// values of frame 0, which `at_frame0` reads and answers `None` to stop or a value for the
+/// next closure; the state is then moved by one step and `inputs1` give frame 1, whose values
+/// `at_frame1` reads. The result is that of `at_frame1`, or `None` when `at_frame0` stopped.
+/// `O(size)` per frame.
+fn two_frames<S, R>(
+    model: &SimModel,
+    values: &mut Values,
+    inputs0: &[u64],
+    state: &[u64],
+    inputs1: &[u64],
+    at_frame0: impl FnOnce(&dyn Fn(Lit) -> u64) -> Option<S>,
+    at_frame1: impl FnOnce(S, &dyn Fn(Lit) -> u64) -> R,
+) -> Option<R> {
+    let mut st = state.to_vec();
+    model.seq().step(values, &mut st, |i, row| {
+        row[0] = inputs0.get(i).copied().unwrap_or(0);
+    });
+    let mid = at_frame0(&|l| model.word(values, l, 0))?;
+    model.seq().step(values, &mut st, |i, row| {
+        row[0] = inputs1.get(i).copied().unwrap_or(0);
+    });
+    Some(at_frame1(mid, &|l| model.word(values, l, 0)))
 }
 
-/// The lanes in which `item` holds.
-fn holds(item: &Item, vals: &[u64]) -> u64 {
-    let excused = item.excuse.iter().fold(0, |acc, &e| acc | word(vals, e));
+/// The lanes in which `item` holds, with `w` the word of a literal.
+fn holds(item: &Item, w: &dyn Fn(Lit) -> u64) -> u64 {
+    let excused = item.excuse.iter().fold(0, |acc, &e| acc | w(e));
     let rel = match item.rel {
-        Rel::Equal(a, b) => !(word(vals, a) ^ word(vals, b)),
-        Rel::Inverse(a, b) => word(vals, a) ^ word(vals, b),
-        Rel::Holds(a) => word(vals, a),
+        Rel::Equal(a, b) => !(w(a) ^ w(b)),
+        Rel::Inverse(a, b) => w(a) ^ w(b),
+        Rel::Holds(a) => w(a),
     };
     excused | rel
 }
@@ -2069,7 +2129,12 @@ fn holds(item: &Item, vals: &[u64]) -> u64 {
 /// successor (frame 1, random inputs) violates is dropped. This is the rule of the solver round
 /// applied to more states, so the fixed point does not change; it only takes fewer rounds.
 /// Returns the number dropped. Two passes over the AIG and two over the items.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the kernel model, the AIG, the items and the frame-0 state of one counterexample"
+)]
 fn lanes_drop(
+    sim: &LaneSim,
     aig: &Aig,
     items: &[Item],
     alive: &mut [bool],
@@ -2093,29 +2158,57 @@ fn lanes_drop(
             (if state[k as usize] { !0 } else { 0 }) ^ flip
         })
         .collect();
-    let v0 = eval_words(aig, &in0, &st0);
-    let mut valid = !0u64;
-    for (item, &live) in items.iter().zip(alive.iter()) {
-        if live {
-            valid &= holds(item, &v0);
-        }
-    }
-    if valid == 0 {
-        return 0;
-    }
-    let st1: Vec<u64> = aig.latches().iter().map(|l| word(&v0, l.next)).collect();
     let in1: Vec<u64> = (0..ni).map(|i| r.row(ni + i)[0]).collect();
-    let v1 = eval_words(aig, &in1, &st1);
+    let model = sim.model(aig);
+    let mut guard = sim
+        .values
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let values = match &mut *guard {
+        Some(v) => v,
+        slot => slot.insert(
+            Values::new(model.seq().graph(), 1).unwrap_or_else(|| panic!("values of the lanes")),
+        ),
+    };
+    let alive_now: &[bool] = alive;
+    // The valid lanes are read at frame 0, before the state is stepped.
+    let both = two_frames(
+        model,
+        values,
+        &in0,
+        &st0,
+        &in1,
+        |w0| {
+            let valid = items
+                .iter()
+                .zip(alive_now)
+                .filter(|&(_, &live)| live)
+                .fold(!0u64, |v, (item, _)| v & holds(item, w0));
+            (valid != 0).then_some(valid)
+        },
+        |valid, w1| {
+            let fails: Vec<u64> = items
+                .iter()
+                .zip(alive_now)
+                .map(|(item, &live)| if live { !holds(item, w1) & valid } else { 0 })
+                .collect();
+            fails
+        },
+    );
+    drop(guard);
+    let Some(fails_by_item) = both else {
+        return 0;
+    };
     let mut dropped = 0;
     // The lanes that dropped an item. Lane 0 has the model's state and frame-0 inputs but
     // random frame-1 inputs; the caller stores the model's own state with its own frame-1
     // inputs, and lane 0 is stored here like the others, with the random ones.
     let mut dropping = 0u64;
-    for (k, (item, live)) in items.iter().zip(alive.iter_mut()).enumerate() {
+    for (k, live) in alive.iter_mut().enumerate() {
         if !*live {
             continue;
         }
-        let fails = !holds(item, &v1) & valid;
+        let fails = fails_by_item[k];
         if fails != 0 {
             *live = false;
             dropped += 1;
@@ -2169,6 +2262,7 @@ fn lanes_drop(
 /// items. Returns the number of items dropped and, when a budget stopped it, the stop.
 fn replay(
     run: &Run,
+    sim: &LaneSim,
     aig: &Aig,
     items: &[Item],
     alive: &mut [bool],
@@ -2179,6 +2273,7 @@ fn replay(
     if batches.is_empty() || store.width != nl + 2 * ni {
         return (0, Ok(()));
     }
+    let model = sim.model(aig);
     let mut dropped = 0;
     loop {
         let mut changed = false;
@@ -2189,9 +2284,10 @@ fn replay(
                 return (dropped, Err(stop));
             }
             let live: &[bool] = alive;
-            let fails =
-                sc_kernel::try_map(wave, |_, &b| Ok(replay_batch(aig, items, live, store, b)))
-                    .unwrap_or_default();
+            let fails = sc_kernel::try_map(wave, |_, &b| {
+                Ok(replay_batch(model, aig, items, live, store, b))
+            })
+            .unwrap_or_default();
             let mut hit = vec![false; items.len()];
             for k in fails.into_iter().flatten() {
                 hit[k] = true;
@@ -2215,6 +2311,7 @@ const REPLAY_WAVE: usize = 64;
 
 /// The live items that the successors of the valid states of batch `b` of `store` violate.
 fn replay_batch(
+    model: &SimModel,
     aig: &Aig,
     items: &[Item],
     alive: &[bool],
@@ -2229,26 +2326,35 @@ fn replay_batch(
         |k: usize| -> u64 { (0..n).fold(0u64, |w, j| w | u64::from(store.bit(first + j, k)) << j) };
     let st0: Vec<u64> = (0..nl).map(&col).collect();
     let in0: Vec<u64> = (0..ni).map(|i| col(nl + i)).collect();
-    let v0 = eval_words(aig, &in0, &st0);
-    let mut valid = present;
-    for (item, &live) in items.iter().zip(alive) {
-        if live {
-            valid &= holds(item, &v0);
-        }
-    }
-    if valid == 0 {
-        return Vec::new();
-    }
-    let st1: Vec<u64> = aig.latches().iter().map(|l| word(&v0, l.next)).collect();
     let in1: Vec<u64> = (0..ni).map(|i| col(nl + ni + i)).collect();
-    let v1 = eval_words(aig, &in1, &st1);
-    items
-        .iter()
-        .zip(alive)
-        .enumerate()
-        .filter(|&(_, (item, &live))| live && !holds(item, &v1) & valid != 0)
-        .map(|(k, _)| k)
-        .collect()
+    let Some(mut values) = Values::new(model.seq().graph(), 1) else {
+        return Vec::new();
+    };
+    two_frames(
+        model,
+        &mut values,
+        &in0,
+        &st0,
+        &in1,
+        |w0| {
+            let valid = items
+                .iter()
+                .zip(alive)
+                .filter(|&(_, &live)| live)
+                .fold(present, |v, (item, _)| v & holds(item, w0));
+            (valid != 0).then_some(valid)
+        },
+        |valid, w1| {
+            items
+                .iter()
+                .zip(alive)
+                .enumerate()
+                .filter(|&(_, (item, &live))| live && !holds(item, w1) & valid != 0)
+                .map(|(k, _)| k)
+                .collect()
+        },
+    )
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -2264,7 +2370,8 @@ mod tests {
 
     use super::*;
     use crate::names::name_pairs;
-    use crate::signature::{Stimulus, candidates};
+    use crate::signature::candidates;
+    use crate::simulate::{SimModel, lane_trace_raw};
     use crate::witness::{WitnessError, build, witness};
 
     fn budget() -> SearchBudget {
@@ -2297,6 +2404,74 @@ mod tests {
         (aig, cands)
     }
 
+    /// The scalar evaluation of one frame as it was before the lanes ran on the kernel: the
+    /// reference of `two_frames`.
+    fn eval_words_ref(aig: &Aig, inputs: &[u64], state: &[u64]) -> Vec<u64> {
+        let n = aig.num_vars() as usize + 1;
+        let word =
+            |vals: &[u64], l: Lit| vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 };
+        let mut vals = vec![0u64; n];
+        for v in 1..n {
+            vals[v] = match aig.node(u32::try_from(v).unwrap_or(u32::MAX)) {
+                Some(sc_equiv_aig::aig::Node::Input(i)) => inputs[i],
+                Some(sc_equiv_aig::aig::Node::Latch(id)) => state[id.index()],
+                Some(sc_equiv_aig::aig::Node::And(a, b)) => word(&vals, a) & word(&vals, b),
+                None => 0,
+            };
+        }
+        vals
+    }
+
+    #[test]
+    fn two_frames_equal_the_scalar_evaluation_of_both_frames() {
+        for case in 0..10u64 {
+            let aig = crate::simulate::tests::random_aig(case, 4 + (case % 4) as usize);
+            let model = SimModel::new(&aig);
+            let (ni, nl) = (aig.num_inputs(), aig.latches().len());
+            let rnd = |k: u64| sc_sim::mix(case ^ sc_sim::mix(k));
+            let in0: Vec<u64> = (0..ni).map(|i| rnd(i as u64)).collect();
+            let in1: Vec<u64> = (0..ni).map(|i| rnd(100 + i as u64)).collect();
+            let st0: Vec<u64> = (0..nl).map(|k| rnd(200 + k as u64)).collect();
+            let all = |w: &dyn Fn(Lit) -> u64| -> Vec<u64> {
+                (0..=aig.num_vars())
+                    .map(|v| w(Lit::new(v, false)))
+                    .collect()
+            };
+            let mut values = Values::new(model.seq().graph(), 1).unwrap();
+            let (got0, got1) = two_frames(
+                &model,
+                &mut values,
+                &in0,
+                &st0,
+                &in1,
+                |w0| Some(all(w0)),
+                |v0, w1| (v0, all(w1)),
+            )
+            .unwrap();
+            let v0 = eval_words_ref(&aig, &in0, &st0);
+            let st1: Vec<u64> = aig
+                .latches()
+                .iter()
+                .map(|l| v0[l.next.var() as usize] ^ if l.next.is_negated() { !0 } else { 0 })
+                .collect();
+            let v1 = eval_words_ref(&aig, &in1, &st1);
+            assert_eq!(got0, v0, "case {case} frame 0");
+            assert_eq!(got1, v1, "case {case} frame 1");
+            // The values are reused for the next batch.
+            let again = two_frames(
+                &model,
+                &mut values,
+                &in1,
+                &st1,
+                &in0,
+                |w0| Some(all(w0)),
+                |v0, _| v0,
+            )
+            .unwrap();
+            assert_eq!(again, eval_words_ref(&aig, &in1, &st1));
+        }
+    }
+
     #[test]
     fn the_lanes_drop_only_what_a_successor_of_a_valid_state_violates() {
         let (aig, cands) = lanes_design();
@@ -2305,6 +2480,7 @@ mod tests {
         // From a = b = c = 0 a successor sets c (random input) and nothing else.
         let mut alive = vec![true; its.len()];
         let n = lanes_drop(
+            &LaneSim::default(),
             &aig,
             &its,
             &mut alive,
@@ -2322,6 +2498,7 @@ mod tests {
         // it is no counterexample to induction and nothing is dropped.
         let mut alive = vec![true; its.len()];
         let n = lanes_drop(
+            &LaneSim::default(),
             &aig,
             &its,
             &mut alive,
@@ -2417,9 +2594,9 @@ mod tests {
     /// Every bad of `w` except those in `skip` stays 0 on random traces from the reset state.
     fn never_bad(w: &Aig, skip: &[usize]) {
         for seed in 0..4 {
-            let stim = Stimulus::new(w, seed, 24);
+            let model = SimModel::new(w);
             for lane in 0..64 {
-                let ev = eval(w, &stim.lane_trace(w, lane));
+                let ev = eval(w, &lane_trace_raw(&model, seed, 24, lane));
                 for k in 0..w.bads().len() {
                     if skip.contains(&k) {
                         continue;
@@ -2652,8 +2829,7 @@ mod tests {
         assert_eq!(w.num_inputs(), d.aig.num_inputs());
         let ls: Vec<&str> = w.latches().iter().map(|l| l.name.as_str()).collect();
         assert_eq!(ls, ["l0", "l1", "l2", "l3", "l4"]);
-        let stim = Stimulus::new(&d.aig, 5, 12);
-        let tr = stim.lane_trace(&d.aig, 3);
+        let tr = lane_trace_raw(&SimModel::new(&d.aig), 5, 12, 3);
         let (em, ew) = (eval(&d.aig, &tr), eval(&w, &tr));
         for t in 0..12 {
             for (lm, lw) in d.aig.latches().iter().zip(w.latches()) {
@@ -2684,8 +2860,8 @@ mod tests {
         assert_eq!(names(&w), names(&d.aig));
         let (mut fired, mut model_fired) = (false, false);
         for lane in 0..64 {
-            let stim = Stimulus::new(&w, 11, 16);
-            let ev = eval(&w, &stim.lane_trace(&w, lane));
+            let model = SimModel::new(&w);
+            let ev = eval(&w, &lane_trace_raw(&model, 11, 16, lane));
             for t in 0..16 {
                 assert!(!ev.bad_at(0, t));
                 assert!(!ev.bad_at(mb, t) && !ev.bad_at(mb + 1, t));
@@ -4312,7 +4488,15 @@ mod tests {
         let mut alive = vec![true; its.len()];
         let store = store_of(&[(&[false, true, false], &[false], &[true])]);
         assert_eq!(
-            replay(&Run::new(budget()), &aig, &its, &mut alive, &store).0,
+            replay(
+                &Run::new(budget()),
+                &LaneSim::default(),
+                &aig,
+                &its,
+                &mut alive,
+                &store
+            )
+            .0,
             0
         );
         assert!(alive.iter().all(|&a| a));
@@ -4326,7 +4510,15 @@ mod tests {
         let mut alive = vec![true; its.len()];
         let store = store_of(&[(&[false, false, false], &[true], &[false])]);
         assert_eq!(
-            replay(&Run::new(budget()), &aig, &its, &mut alive, &store).0,
+            replay(
+                &Run::new(budget()),
+                &LaneSim::default(),
+                &aig,
+                &its,
+                &mut alive,
+                &store
+            )
+            .0,
             1
         );
         assert_eq!(
@@ -4348,7 +4540,15 @@ mod tests {
             (&[false, false, false], &[true], &[false]),
         ]);
         assert_eq!(
-            replay(&Run::new(budget()), &aig, &its, &mut alive, &store).0,
+            replay(
+                &Run::new(budget()),
+                &LaneSim::default(),
+                &aig,
+                &its,
+                &mut alive,
+                &store
+            )
+            .0,
             2
         );
         assert!(
@@ -4369,7 +4569,7 @@ mod tests {
         }
         let run = Run::new(budget());
         let mut alive = vec![true; its.len()];
-        let (d, stop) = replay(&run, &aig, &its, &mut alive, &store);
+        let (d, stop) = replay(&run, &LaneSim::default(), &aig, &its, &mut alive, &store);
         assert_eq!((d, stop), (0, Ok(())));
         assert_eq!(run.work(), 3);
         // Two units: the third batch is not run.
@@ -4378,7 +4578,7 @@ mod tests {
             ..budget()
         });
         let mut alive = vec![true; its.len()];
-        let (_, stop) = replay(&run, &aig, &its, &mut alive, &store);
+        let (_, stop) = replay(&run, &LaneSim::default(), &aig, &its, &mut alive, &store);
         assert_eq!(stop, Err(SearchStop::Work));
         // A hang guard that has run out stops it before the first wave.
         let run = Run::new(SearchBudget {
@@ -4386,7 +4586,7 @@ mod tests {
             ..budget()
         });
         let mut alive = vec![true; its.len()];
-        let (_, stop) = replay(&run, &aig, &its, &mut alive, &store);
+        let (_, stop) = replay(&run, &LaneSim::default(), &aig, &its, &mut alive, &store);
         assert_eq!(stop, Err(SearchStop::Time));
     }
 
@@ -4428,6 +4628,7 @@ mod tests {
             let rec = RefCell::new(Recorder::new(&RailMap::new(), Lit::FALSE, &params()));
             let mut alive = vec![true; its.len()];
             let n = lanes_drop(
+                &LaneSim::default(),
                 &aig,
                 &its,
                 &mut alive,

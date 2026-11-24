@@ -52,7 +52,9 @@ use std::collections::{BTreeMap, HashSet};
 use sc_equiv_aig::{Aig, Lit, NameTable, RailMap};
 
 use crate::candidate::Candidate;
-use crate::signature::{sample, word};
+use crate::simulate::{SimModel, Step, sample};
+use sc_kernel::for_chunks_mut;
+use sc_sim::mix;
 
 /// How many guards each pair proposes at most.
 pub const MAX_GUARDS: usize = 2;
@@ -66,6 +68,12 @@ pub const MAX_FREE_BITS: usize = 8192;
 /// How many candidates the search gives at most.
 pub const MAX_CANDIDATES: usize = 4096;
 
+/// Registers per task of the parallel passes.
+const CHUNK: usize = 2048;
+
+/// Guards per task of the signature run.
+const GUARDS_PER_TASK: usize = 4;
+
 /// A guard must be 1 in at least this many sampled lanes.
 pub const MIN_GUARD_LANES: u64 = 64;
 
@@ -77,25 +85,17 @@ pub struct Excused {
     /// The free-start bits beyond [`MAX_FREE_BITS`] that got no signature.
     pub bits_cut: usize,
 }
-
 /// A register value latch: its variable and the x literal of a gold bit.
 type Reg = (u32, Option<Lit>);
 
-/// The value word of `reg` with the lanes where its x literal is 1 cleared.
-fn known(vals: &[u64], reg: Reg) -> u64 {
-    vals[reg.0 as usize] & !reg.1.map_or(0, |x| word(vals, x))
+/// Word `w` of `reg` with the lanes where its x literal is 1 cleared.
+fn known(st: &Step<'_>, reg: Reg, w: usize) -> u64 {
+    st.row(reg.0)[w] & !x_word(st, reg, w)
 }
 
-/// The x word of `reg`.
-fn x_word(vals: &[u64], reg: Reg) -> u64 {
-    reg.1.map_or(0, |x| word(vals, x))
-}
-
-/// One hash step (the `SplitMix64` finaliser, as in [`crate::signature`]).
-const fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+/// Word `w` of the x of `reg`.
+fn x_word(st: &Step<'_>, reg: Reg, w: usize) -> u64 {
+    reg.1.map_or(0, |x| st.word(x, w))
 }
 
 /// The candidates `EqualWhen(a, b, g)` for `aig` from `rounds` runs of `steps` steps (seed
@@ -103,11 +103,37 @@ const fn mix(mut z: u64) -> u64 {
 /// guards most often 1 first. Deterministic in its arguments; empty when `rounds` is 0 or
 /// `steps` is less than 2.
 #[must_use]
+pub fn excused_search(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+) -> Excused {
+    if rounds == 0 || steps < 2 {
+        return Excused::default();
+    }
+    excused_on(&SimModel::new(aig), aig, names, rails, rounds, steps, seed)
+}
+
+/// What the first run knows of a register: the lanes in which it is known and 1, and whether
+/// step 1 had a 1 and a 0 in some lane.
+#[derive(Clone, Copy, Default)]
+struct Role {
+    ones: u64,
+    step1_one: bool,
+    step1_zero: bool,
+}
+
+/// [`excused_search`] on a model that the caller shares with other simulations of `aig`.
+#[must_use]
 #[allow(
     clippy::too_many_lines,
     reason = "the three simulation runs share their tables"
 )]
-pub fn excused_search(
+pub fn excused_on(
+    model: &SimModel,
     aig: &Aig,
     names: &NameTable,
     rails: &RailMap,
@@ -126,36 +152,34 @@ pub fn excused_search(
             regs.push((l.var, rails.get(Lit::new(l.var, false))));
         }
     }
-    // The sampled steps of a round are 1 to steps - 1.
-    let per_round = steps as usize - 1;
 
     // Run 1: the roles. Per register latch the lanes where it is 1, and whether step 1 had a
     // 1 and a 0 in some lane.
-    let mut ones = vec![0u64; regs.len()];
-    let mut step1_one = vec![false; regs.len()];
-    let mut step1_zero = vec![false; regs.len()];
-    let mut at = 0usize;
-    sample(aig, rounds, steps, seed, |vals| {
-        let first = at.is_multiple_of(per_round);
-        at += 1;
-        for (k, &reg) in regs.iter().enumerate() {
-            let w = vals[reg.0 as usize];
-            ones[k] += u64::from(known(vals, reg).count_ones());
-            if first {
-                step1_one[k] |= w != 0;
-                step1_zero[k] |= w != !0;
+    let mut role = vec![Role::default(); regs.len()];
+    sample(model, rounds, steps, seed, |st| {
+        let first = st.step == 1;
+        for_chunks_mut(&mut role, CHUNK, |start, chunk| {
+            for (k, r) in chunk.iter_mut().enumerate() {
+                let reg = regs[start + k];
+                for (w, &x) in st.row(reg.0).iter().enumerate() {
+                    r.ones += u64::from(known(st, reg, w).count_ones());
+                    if first {
+                        r.step1_one |= x != 0;
+                        r.step1_zero |= x != !0;
+                    }
+                }
             }
-        }
+        });
     });
     let mut free: Vec<usize> = (0..regs.len())
-        .filter(|&k| step1_one[k] && step1_zero[k])
+        .filter(|&k| role[k].step1_one && role[k].step1_zero)
         .collect();
     let bits_cut = free.len().saturating_sub(MAX_FREE_BITS);
     free.truncate(MAX_FREE_BITS);
     let mut guards: Vec<usize> = (0..regs.len())
-        .filter(|&k| !step1_one[k] && ones[k] >= MIN_GUARD_LANES)
+        .filter(|&k| !role[k].step1_one && role[k].ones >= MIN_GUARD_LANES)
         .collect();
-    guards.sort_by(|&x, &y| ones[y].cmp(&ones[x]).then(x.cmp(&y)));
+    guards.sort_by(|&x, &y| role[y].ones.cmp(&role[x].ones).then(x.cmp(&y)));
     guards.truncate(MAX_GUARD_CANDIDATES);
     if free.len() < 2 || guards.is_empty() {
         return Excused {
@@ -166,25 +190,41 @@ pub fn excused_search(
 
     // Run 2: one signature per guard and free-start bit, the signature of a bit that is 0
     // wherever the guard is 1, and one signature per free-start bit over all lanes (indexed by
-    // register).
+    // register). Every guard folds the same number of words, so the signature of "always 0"
+    // is one value for all guards.
     let nf = free.len();
-    let mut all = vec![0u64; regs.len()];
+    let mut all_free = vec![0u64; nf];
     let mut sig = vec![0u64; guards.len() * nf];
-    let mut zero = vec![0u64; guards.len()];
-    sample(aig, rounds, steps, seed, |vals| {
-        for &k in &free {
-            let h = mix(all[k].wrapping_add(known(vals, regs[k])).wrapping_add(1));
-            all[k] = mix(h.wrapping_add(x_word(vals, regs[k])));
+    let mut zero = 0u64;
+    sample(model, rounds, steps, seed, |st| {
+        for _ in 0..st.words() {
+            zero = mix(zero.wrapping_add(1));
         }
-        for (gi, &g) in guards.iter().enumerate() {
-            let mask = known(vals, regs[g]);
-            zero[gi] = mix(zero[gi].wrapping_add(1));
-            let row = &mut sig[gi * nf..(gi + 1) * nf];
-            for (s, &k) in row.iter_mut().zip(&free) {
-                *s = mix(s.wrapping_add(known(vals, regs[k]) & mask).wrapping_add(1));
+        for_chunks_mut(&mut all_free, CHUNK, |start, chunk| {
+            for (j, a) in chunk.iter_mut().enumerate() {
+                let reg = regs[free[start + j]];
+                for w in 0..st.words() {
+                    let h = mix(a.wrapping_add(known(st, reg, w)).wrapping_add(1));
+                    *a = mix(h.wrapping_add(x_word(st, reg, w)));
+                }
             }
-        }
+        });
+        for_chunks_mut(&mut sig, nf * GUARDS_PER_TASK, |start, chunk| {
+            for (r, row) in chunk.chunks_mut(nf).enumerate() {
+                let g = regs[guards[start / nf + r]];
+                for w in 0..st.words() {
+                    let mask = known(st, g, w);
+                    for (s, &k) in row.iter_mut().zip(&free) {
+                        *s = mix(s.wrapping_add(known(st, regs[k], w) & mask).wrapping_add(1));
+                    }
+                }
+            }
+        });
     });
+    let mut all = vec![0u64; regs.len()];
+    for (&a, &k) in all_free.iter().zip(&free) {
+        all[k] = a;
+    }
     // (leader, member) -> the guards, as indices into `guards` (most often 1 first). Only the
     // first MAX_CANDIDATES keys are kept: the output takes the pairs in key order.
     let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
@@ -195,7 +235,7 @@ pub fn excused_search(
             sig[gi * nf..(gi + 1) * nf]
                 .iter()
                 .zip(&free)
-                .filter(|&(&s, _)| s != zero[gi])
+                .filter(|&(&s, _)| s != zero)
                 .map(|(&s, &k)| (s, k)),
         );
         class.sort_unstable();
@@ -234,28 +274,33 @@ pub fn excused_search(
     }
     cands.truncate(MAX_CANDIDATES);
 
-    // Run 3: the exact check, without hashing.
-    let mut wrong = vec![false; cands.len()];
-    let mut differ = vec![false; cands.len()];
-    sample(aig, rounds, steps, seed, |vals| {
-        for (i, &(a, b, gi)) in cands.iter().enumerate() {
-            let (ra, rb) = (regs[a], regs[b]);
-            let d =
-                (vals[ra.0 as usize] ^ vals[rb.0 as usize]) & !x_word(vals, ra) & !x_word(vals, rb);
-            if d == 0 {
-                continue;
+    // Run 3: the exact check, without hashing. Per candidate: (wrong, differ).
+    let mut verdict = vec![(false, false); cands.len()];
+    sample(model, rounds, steps, seed, |st| {
+        for_chunks_mut(&mut verdict, CHUNK, |start, chunk| {
+            for (i, v) in chunk.iter_mut().enumerate() {
+                let (a, b, gi) = cands[start + i];
+                let (ra, rb) = (regs[a], regs[b]);
+                for w in 0..st.words() {
+                    let d = (st.row(ra.0)[w] ^ st.row(rb.0)[w])
+                        & !x_word(st, ra, w)
+                        & !x_word(st, rb, w);
+                    if d == 0 {
+                        continue;
+                    }
+                    v.1 = true;
+                    if known(st, regs[guards[gi]], w) & d != 0 {
+                        v.0 = true;
+                    }
+                }
             }
-            differ[i] = true;
-            if known(vals, regs[guards[gi]]) & d != 0 {
-                wrong[i] = true;
-            }
-        }
+        });
     });
     let lit = |k: usize| Lit::new(regs[k].0, false);
     let candidates = cands
         .iter()
-        .zip(wrong.iter().zip(&differ))
-        .filter(|&(_, (&w, &d))| d && !w)
+        .zip(&verdict)
+        .filter(|&(_, &(w, d))| d && !w)
         .map(|(&(a, b, gi), _)| Candidate::EqualWhen(lit(a), lit(b), lit(guards[gi])))
         .collect();
     Excused {

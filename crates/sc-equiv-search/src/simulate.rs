@@ -173,21 +173,44 @@ impl Step<'_> {
 ///
 /// # Panics
 /// When the values or the state cannot be allocated.
-pub fn sample(
+pub fn sample(model: &SimModel, rounds: u32, steps: u32, seed: u64, sink: impl FnMut(&Step<'_>)) {
+    sample_from(model, rounds, steps, seed, 1, sink);
+}
+
+/// [`sample`] that shows the steps from `from` on.
+///
+/// # Panics
+/// When the values or the state cannot be allocated.
+pub fn sample_from(
     model: &SimModel,
     rounds: u32,
     steps: u32,
     seed: u64,
+    from: usize,
+    sink: impl FnMut(&Step<'_>),
+) {
+    sample_budget(model, rounds, steps, seed, from, VALUES_BUDGET, sink);
+}
+
+/// [`sample_from`] with the bytes of values of one batch given (tests make it small to run one
+/// round at a time).
+pub(crate) fn sample_budget(
+    model: &SimModel,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    from: usize,
+    budget: usize,
     mut sink: impl FnMut(&Step<'_>),
 ) {
     if rounds == 0 || steps == 0 {
         return;
     }
     let stim = stimulus(rounds, seed);
-    let batch = words_for(model.nodes(), rounds as usize, VALUES_BUDGET);
+    let batch = words_for(model.nodes(), rounds as usize, budget);
     let sched = Schedule {
         steps: steps as usize,
-        sample_from: 1,
+        sample_from: from,
     };
     let r = run(model.seq(), &stim, sched, rounds as usize, batch, |t| {
         if let Tick::Step {
@@ -210,6 +233,19 @@ pub fn sample(
     }
 }
 
+/// The trace of lane `lane` of one run whose word has the seed `seed` itself (no round
+/// derivation): the stimulus of a test that wants a trace of its own.
+#[cfg(test)]
+#[must_use]
+pub fn lane_trace_raw(model: &SimModel, seed: u64, steps: usize, lane: u32) -> Trace {
+    let stim = Stimulus::new(Counter::new(vec![seed]));
+    let bits = stim.lane_bits(model.seq(), 0, lane, steps);
+    Trace {
+        init: bits.init,
+        steps: bits.steps,
+    }
+}
+
 /// The trace of lane `lane` of round `round`: the same values as that lane of the simulation,
 /// in the form the trace evaluation of `sc-equiv-aig` reads.
 #[must_use]
@@ -219,5 +255,250 @@ pub fn lane_trace(model: &SimModel, seed: u64, round: u32, steps: usize, lane: u
     Trace {
         init: bits.init,
         steps: bits.steps,
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::needless_range_loop,
+    reason = "small test designs"
+)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::excused::{excused_on, tests::valid_pipe_twins};
+    use crate::signature::{SimScope, candidates_in};
+    use crate::{legacy, xrate};
+    use sc_equiv_aig::{RailMap, eval};
+
+    /// A random AIG of 3 inputs, 4 to 8 latches of every kind of reset, gates (with some
+    /// duplicated shapes, so that there are equal nodes), and 3 bads.
+    pub(crate) fn random_aig(case: u64, nl: usize) -> Aig {
+        let mut rng = Rng::new(99, "sim-test", TaskKey(case));
+        let mut b = Aig::builder();
+        let mut lits = vec![Lit::TRUE];
+        for i in 0..3 {
+            lits.push(b.input(format!("i{i}")));
+        }
+        let mut ids = Vec::new();
+        for i in 0..nl {
+            let init = [Init::Zero, Init::One, Init::Free][rng.below(3) as usize];
+            let id = b.latch(format!("l{i}"), init);
+            lits.push(b.latch_lit(id));
+            ids.push(id);
+        }
+        let pick = |rng: &mut Rng, lits: &[Lit]| {
+            let l = lits[rng.below(lits.len() as u64) as usize];
+            if rng.below(2) == 1 { !l } else { l }
+        };
+        for _ in 0..30 {
+            let (x, y) = (pick(&mut rng, &lits), pick(&mut rng, &lits));
+            lits.push(b.and(x, y));
+            // The same function in another shape: `x & !(x & !y)`.
+            let t = b.and(x, !y);
+            lits.push(b.and(x, !t));
+        }
+        for &id in &ids {
+            let nx = pick(&mut rng, &lits);
+            b.set_next(id, nx);
+        }
+        // Two latches that take the same next state, and one that takes its complement.
+        let nx = pick(&mut rng, &lits);
+        let (p, q) = (b.latch("twin_a", Init::Zero), b.latch("twin_b", Init::Zero));
+        let r = b.latch("twin_c", Init::One);
+        b.set_next(p, nx);
+        b.set_next(q, nx);
+        b.set_next(r, !nx);
+        for k in 0..3 {
+            let l = pick(&mut rng, &lits);
+            b.bad(format!("b{k}"), l);
+        }
+        b.finish().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn simulation_matches_trace_eval_on_random_aigs() {
+        for case in 0..20u64 {
+            let aig = random_aig(case, 4);
+            let model = SimModel::new(&aig);
+            let mut rows: Vec<Vec<u64>> = Vec::new();
+            sample_from(&model, 1, 6, round_seed_of(case), 0, |st| {
+                rows.push(
+                    (0..=aig.num_vars())
+                        .map(|v| st.row(v)[0])
+                        .collect::<Vec<_>>(),
+                );
+            });
+            assert_eq!(rows.len(), 6);
+            for lane in [0u32, 1, 17, 63] {
+                let ev = eval(&aig, &lane_trace(&model, round_seed_of(case), 0, 6, lane));
+                for (t, row) in rows.iter().enumerate() {
+                    for v in 0..=aig.num_vars() {
+                        let got = row[v as usize] >> lane & 1 == 1;
+                        assert_eq!(
+                            got,
+                            ev.value(t, Lit::new(v, false)),
+                            "case {case} v{v} t{t}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The seed whose first round seed is `case` (any fixed mapping works: the trace and the
+    /// run use the same function).
+    fn round_seed_of(case: u64) -> u64 {
+        case
+    }
+
+    #[test]
+    fn the_stimulus_depends_on_the_seed_and_the_round() {
+        let aig = random_aig(1, 4);
+        let model = SimModel::new(&aig);
+        let t = |seed, round| lane_trace(&model, seed, round, 4, 3);
+        assert_eq!(t(1, 0), t(1, 0));
+        assert_ne!(t(1, 0), t(2, 0));
+        assert_ne!(t(1, 0), t(1, 1));
+    }
+
+    /// Every sampled word, by (round, step, variable), at a batch of `budget` bytes.
+    fn words_at(model: &SimModel, n: u32, rounds: u32, budget: usize) -> Vec<u64> {
+        let mut out = vec![0u64; rounds as usize * 5 * (n as usize + 1)];
+        sample_budget(model, rounds, 6, 3, 1, budget, |st| {
+            for w in 0..st.words() {
+                for v in 0..=n {
+                    let at =
+                        ((st.first_round + w) * 5 + st.step - 1) * (n as usize + 1) + v as usize;
+                    out[at] = st.row(v)[w];
+                }
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn the_words_do_not_depend_on_the_batch() {
+        let aig = random_aig(5, 6);
+        let model = SimModel::new(&aig);
+        let n = aig.num_vars();
+        let whole = words_at(&model, n, 5, VALUES_BUDGET);
+        // One word per batch, and two.
+        assert_eq!(words_at(&model, n, 5, 1), whole);
+        assert_eq!(words_at(&model, n, 5, model.nodes() * 16), whole);
+        assert!(whole.iter().any(|&w| w != 0));
+    }
+
+    #[test]
+    fn candidates_equal_the_old_simulation() {
+        let mut total = 0;
+        let mut with_const = 0;
+        for case in 0..12u64 {
+            let aig = random_aig(case, 4 + (case % 5) as usize);
+            // An x rail: the second latch is the x literal of the first and of the third.
+            let mut rails = RailMap::new();
+            if case % 2 == 1 {
+                let l: Vec<Lit> = aig
+                    .latches()
+                    .iter()
+                    .map(|l| Lit::new(l.var, false))
+                    .collect();
+                rails.insert(l[0], l[1]);
+                rails.insert(l[2], l[1]);
+                rails.insert(l[3], l[3 + (case % 3) as usize]);
+            }
+            for (rounds, steps) in [(1, 2), (3, 6), (8, 16)] {
+                for scope in [SimScope::Latches, SimScope::Cones, SimScope::Nodes] {
+                    let new = candidates_in(&aig, &rails, rounds, steps, 7 + case, scope);
+                    let old = legacy::search(&aig, &rails, rounds, steps, 7 + case, scope);
+                    assert_eq!(
+                        new, old,
+                        "case {case} rounds {rounds} steps {steps} {scope:?}"
+                    );
+                    total += new.len();
+                    with_const += new
+                        .iter()
+                        .filter(|c| matches!(c, crate::candidate::Candidate::Const(..)))
+                        .count();
+                }
+            }
+        }
+        assert!(total > 100 && with_const > 10, "{total} {with_const}");
+    }
+
+    #[test]
+    fn the_excused_search_equals_the_old_simulation() {
+        for twins in [2usize, 40] {
+            let (aig, names, _, _) = valid_pipe_twins(twins);
+            let model = SimModel::new(&aig);
+            for (rounds, steps, seed) in [(8, 16, 7), (3, 6, 1), (5, 9, 4)] {
+                let rails = RailMap::new();
+                let new = excused_on(&model, &aig, &names, &rails, rounds, steps, seed);
+                let old = legacy::excused_search(&aig, &names, &rails, rounds, steps, seed);
+                assert_eq!(new, old, "twins {twins} rounds {rounds} steps {steps}");
+            }
+        }
+        let (aig, names, _, _) = valid_pipe_twins(2);
+        let new = excused_on(
+            &SimModel::new(&aig),
+            &aig,
+            &names,
+            &RailMap::new(),
+            8,
+            16,
+            7,
+        );
+        assert!(new.candidates.len() > 1, "{:?}", new.candidates);
+    }
+
+    #[test]
+    fn the_x_rate_equals_the_old_simulation() {
+        for case in 0..8u64 {
+            let aig = random_aig(case, 5);
+            for (rounds, steps) in [(1, 1), (1, 2), (3, 6), (8, 16)] {
+                let new = xrate::x_rate(&aig, rounds, steps, 9 + case);
+                let old = legacy::x_rate(&aig, rounds, steps, 9 + case);
+                assert_eq!(new, old, "case {case} rounds {rounds} steps {steps}");
+            }
+        }
+        let aig = random_aig(3, 5);
+        assert!(xrate::x_rate(&aig, 3, 6, 1).iter().any(|&(z, _)| z > 0));
+    }
+
+    #[test]
+    fn the_cover_rows_equal_the_old_simulation_as_sets_of_lanes() {
+        for case in 0..6u64 {
+            let aig = random_aig(case, 6);
+            let model = SimModel::new(&aig);
+            let vars: Vec<u32> = aig.latches().iter().map(|l| l.var).take(5).collect();
+            let mut rails = RailMap::new();
+            rails.insert(Lit::new(vars[0], false), Lit::new(vars[1], false));
+            let sim = crate::cover::Simulation {
+                rounds: 3,
+                steps: 6,
+                seed: 5 + case,
+            };
+            let new = crate::cover::sample_rows(&model, &rails, &vars, &sim);
+            let old = legacy::cover_rows(&aig, &rails, &vars, sim.rounds, sim.steps, sim.seed);
+            // The rows are words of lanes; as a multiset of columns (the same lane of every
+            // latch) they are the old rows, and the clauses (which ask whether some lane has
+            // every row at 1) follow from the columns.
+            let columns = |rows: &[(Vec<u64>, Vec<u64>)]| {
+                let n = rows[0].0.len();
+                let mut cols: Vec<Vec<(bool, bool)>> = Vec::new();
+                for w in 0..n {
+                    for lane in 0..64 {
+                        cols.push(
+                            rows.iter()
+                                .map(|(t, f)| (t[w] >> lane & 1 == 1, f[w] >> lane & 1 == 1))
+                                .collect(),
+                        );
+                    }
+                }
+                cols.sort();
+                cols
+            };
+            assert_eq!(columns(&new), columns(&old), "case {case}");
+        }
     }
 }

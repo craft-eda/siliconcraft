@@ -72,7 +72,7 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-word`: `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
 - `sc-frontend`: no path at all.
 - `sc-bit`: no path at all.
-- `sc-sim`: `Counter`, `Edge`, `Flow`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `SeqBuilder`, `Stimulus`, `Tick`, `Values`, `run`, `words_for`.
+- `sc-sim`: `Counter`, `Edge`, `Flow`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `SeqBuilder`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.
 - `sc-db`: no path at all.
 - `sc-check`: `Patterns`, `patterns`.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.

@@ -2615,6 +2615,7 @@ impl Refute<'_, '_> {
             }
             if self.lanes.on {
                 let d = super::lanes_drop(
+                    self.lanes.sim,
                     self.lanes.aig,
                     self.lanes.items,
                     alive,
@@ -2707,8 +2708,10 @@ mod tests {
             rounds: 100,
         });
         let aig = Aig::builder().finish().unwrap_or_else(|e| panic!("{e}"));
+        let sim = crate::induct::LaneSim::default();
         let lanes = Lanes {
             on: false,
+            sim: &sim,
             aig: &aig,
             items: &[],
             latch0: &[],

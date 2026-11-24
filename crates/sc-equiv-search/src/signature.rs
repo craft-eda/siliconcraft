@@ -1,11 +1,12 @@
-//! Random simulation of the miter AIG, and the signatures that propose candidates (untrusted).
+//! The signatures of the random simulation of the miter AIG, and the candidates they propose
+//! (untrusted).
 //!
-//! The simulation is sequential: latches start at their reset values (a free latch at random
-//! values), take their next-state literal each step, and the inputs are random. It runs 64
-//! lanes per `u64` word, one word per variable and step, so a step costs one pass over the
-//! AIG and the whole run is linear in `rounds * steps * size`. Random words come from
-//! `sc_check::patterns` and the per-round seeds from `sc_kernel::Rng`, so a run depends on the
-//! seed only.
+//! The simulation is the shared one of [`crate::simulate`]: registers start at their reset
+//! values (a free register at random values), take their next-state literal each step, and the
+//! inputs are random, 64 lanes per word and one word per round. A signature folds the words of a
+//! node over every sampled step in a fixed order, so two nodes with the same values in every lane
+//! have the same signature however the rounds are batched; the nodes are hashed in parallel in
+//! chunks.
 //!
 //! Candidates are guesses: they only suggest lemmas to the SAT engines and the certificate
 //! checks every answer, so a hash collision or a missed pair costs time, never soundness. The
@@ -15,7 +16,8 @@
 //! - A gold value literal with an x rail is compared only in the lanes where its x literal is 0.
 //!
 //! Cost. Pass 1 hashes every latch and gate over all samples (64-bit signature, polarity
-//! normalised): linear time and memory in the AIG, and one hash-map lookup per node. A gold
+//! normalised): linear time and memory in the AIG (16 bytes per node), parallel over chunks of
+//! nodes, and one hash-map lookup per node (serial, one pass at the end). A gold
 //! node whose x rail was ever 1 cannot be hashed (its don't-care lanes differ from any
 //! partner's), so nodes are grouped by x rail and one more pass per rail (at most
 //! [`MAX_X_GROUPS`]) hashes every leader and the constant under that rail's valid lanes; a node
@@ -32,10 +34,11 @@
 use std::collections::HashMap;
 
 use crate::candidate::Candidate;
-use sc_check::patterns::{Patterns, patterns};
+use crate::simulate::{SimModel, sample};
 use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{Aig, Init, Lit, RailMap, Trace};
-use sc_kernel::{Rng, TaskKey};
+use sc_equiv_aig::{Aig, Lit, RailMap};
+use sc_kernel::for_chunks_mut;
+use sc_sim::mix;
 
 /// How many distinct x rails get a masked pass; nodes of further rails propose no lemma.
 pub const MAX_X_GROUPS: usize = 16;
@@ -43,108 +46,8 @@ pub const MAX_X_GROUPS: usize = 16;
 /// A node with x lanes needs at least this many valid lane samples to propose a lemma.
 const MIN_VALID_LANES: u64 = 64;
 
-/// The `SplitMix64` finaliser (Steele, Lea and Flood, OOPSLA 2014), used as a hash step.
-const fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-const INIT_SALT: u64 = 0x5EED_1417_C0FF_EE01;
-
-/// The random inputs of one run: one word per input and step, one word per latch for the
-/// values of free latches.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Stimulus {
-    steps: usize,
-    inputs: Patterns,
-    init: Patterns,
-}
-
-impl Stimulus {
-    /// The stimulus of `steps` steps for `aig`. The same arguments give the same words.
-    #[must_use]
-    pub fn new(aig: &Aig, seed: u64, steps: usize) -> Stimulus {
-        let ni = u32::try_from(aig.num_inputs()).unwrap_or(u32::MAX);
-        let nl = u32::try_from(aig.latches().len()).unwrap_or(u32::MAX);
-        let words = u32::try_from(steps).unwrap_or(u32::MAX);
-        Stimulus {
-            steps,
-            inputs: patterns(seed, ni, words),
-            init: patterns(seed ^ INIT_SALT, nl, 1),
-        }
-    }
-
-    /// The trace of lane `lane` (0 to 63): the same values as one lane of the simulation, in
-    /// the form the trace evaluation of `sc-equiv-aig` reads.
-    #[must_use]
-    pub fn lane_trace(&self, aig: &Aig, lane: u32) -> Trace {
-        let bit = |w: u64| w >> lane & 1 == 1;
-        Trace {
-            init: (0..aig.latches().len() as u32)
-                .map(|i| bit(self.init.row(i)[0]))
-                .collect(),
-            steps: (0..self.steps)
-                .map(|t| {
-                    (0..aig.num_inputs() as u32)
-                        .map(|i| bit(self.inputs.row(i)[t]))
-                        .collect()
-                })
-                .collect(),
-        }
-    }
-}
-
-pub(crate) fn word(vals: &[u64], l: Lit) -> u64 {
-    vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 }
-}
-
-/// Simulates `aig` on `stim`, 64 lanes at once. `sink(step, values)` sees the values of all
-/// variables after each step (variable 0 is 0). Linear in `steps * aig.num_vars()`.
-pub fn simulate(aig: &Aig, stim: &Stimulus, mut sink: impl FnMut(usize, &[u64])) {
-    let n = aig.num_vars() as usize + 1;
-    let mut vals = vec![0u64; n];
-    let mut state: Vec<u64> = aig
-        .latches()
-        .iter()
-        .enumerate()
-        .map(|(i, l)| match l.init {
-            Init::Zero => 0,
-            Init::One => !0,
-            Init::Free => stim.init.row(i as u32)[0],
-        })
-        .collect();
-    for t in 0..stim.steps {
-        for v in 1..n {
-            vals[v] = match aig.node(v as u32) {
-                Some(Node::Input(i)) => stim.inputs.row(i as u32)[t],
-                Some(Node::Latch(id)) => state[id.index()],
-                Some(Node::And(a, b)) => word(&vals, a) & word(&vals, b),
-                None => 0,
-            };
-        }
-        sink(t, &vals);
-        for (s, l) in state.iter_mut().zip(aig.latches()) {
-            *s = word(&vals, l.next);
-        }
-    }
-}
-
-pub(crate) fn round_seed(seed: u64, round: u32) -> u64 {
-    Rng::new(seed, "equiv-search.sim", TaskKey(u64::from(round))).next_u64()
-}
-
-/// Runs all rounds and calls `sink` on every sampled step (step 1 and later).
-pub(crate) fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: impl FnMut(&[u64])) {
-    for r in 0..rounds {
-        let stim = Stimulus::new(aig, round_seed(seed, r), steps as usize);
-        simulate(aig, &stim, |t, vals| {
-            if t >= 1 {
-                sink(vals);
-            }
-        });
-    }
-}
+/// Nodes per task of the parallel passes.
+const CHUNK: usize = 2048;
 
 /// Which nodes the simulation candidates relate.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -193,7 +96,24 @@ pub fn candidates_in(
     seed: u64,
     scope: SimScope,
 ) -> Vec<Candidate> {
-    search(aig, rails, rounds, steps, seed, scope)
+    if rounds == 0 || steps < 2 {
+        return Vec::new();
+    }
+    search(&SimModel::new(aig), aig, rails, rounds, steps, seed, scope)
+}
+
+/// [`candidates_in`] on a model that the caller shares with other simulations of `aig`.
+#[must_use]
+pub fn candidates_on(
+    model: &SimModel,
+    aig: &Aig,
+    rails: &RailMap,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    scope: SimScope,
+) -> Vec<Candidate> {
+    search(model, aig, rails, rounds, steps, seed, scope)
 }
 
 /// Candidate lemmas from `rounds` runs of `steps` steps each (64 lanes per step), for the
@@ -211,7 +131,16 @@ pub fn candidates(
     steps: u32,
     seed: u64,
 ) -> Vec<Candidate> {
-    search(aig, rails, rounds, steps, seed, SimScope::Nodes)
+    candidates_in(aig, rails, rounds, steps, seed, SimScope::Nodes)
+}
+
+/// The signature of a node: the hash of its words over the sampled steps, whether its first
+/// sample was 1 (the polarity is normalised by it) and whether its x rail was ever 1.
+#[derive(Clone, Copy)]
+struct Sig {
+    hash: u64,
+    flip: bool,
+    x_lanes: bool,
 }
 
 #[allow(
@@ -220,6 +149,7 @@ pub fn candidates(
     reason = "passes over the same per-variable tables"
 )]
 fn search(
+    model: &SimModel,
     aig: &Aig,
     rails: &RailMap,
     rounds: u32,
@@ -248,45 +178,56 @@ fn search(
         },
         _ => false,
     };
+    let hashed: Vec<bool> = (0..n).map(|v| v == 0 || in_scope(v)).collect();
 
-    // Pass 1: signatures of the nodes without x lanes.
-    let mut hash = vec![0u64; n];
-    let mut flip = vec![false; n];
-    let mut x_lanes = vec![false; n];
-    let mut first = true;
-    sample(aig, rounds, steps, seed, |vals| {
-        for v in 0..n {
-            if v != 0 && !in_scope(v) {
-                continue;
+    // Pass 1: signatures of the nodes without x lanes, in parallel over chunks of nodes.
+    let mut sig = vec![
+        Sig {
+            hash: 0,
+            flip: false,
+            x_lanes: false,
+        };
+        n
+    ];
+    sample(model, rounds, steps, seed, |st| {
+        let first = st.first_round == 0 && st.step == 1;
+        for_chunks_mut(&mut sig, CHUNK, |start, chunk| {
+            for (k, s) in chunk.iter_mut().enumerate() {
+                let v = start + k;
+                if !hashed[v] {
+                    continue;
+                }
+                if let Some(x) = x_of[v]
+                    && (0..st.words()).any(|w| st.word(x, w) != 0)
+                {
+                    s.x_lanes = true;
+                }
+                let row = st.row(v as u32);
+                if first {
+                    s.flip = row[0] & 1 == 1;
+                }
+                let inv = if s.flip { !0 } else { 0 };
+                for &w in row {
+                    s.hash = mix(s.hash.wrapping_add(w ^ inv).wrapping_add(1));
+                }
             }
-            if let Some(x) = x_of[v]
-                && word(vals, x) != 0
-            {
-                x_lanes[v] = true;
-            }
-            if first {
-                flip[v] = vals[v] & 1 == 1;
-            }
-            let w = vals[v] ^ if flip[v] { !0 } else { 0 };
-            hash[v] = mix(hash[v].wrapping_add(w).wrapping_add(1));
-        }
-        first = false;
+        });
     });
 
     let mut out = Vec::new();
     let mut leaders: Vec<usize> = vec![0];
     let mut by_hash: HashMap<u64, usize> = HashMap::new();
-    by_hash.insert(hash[0], 0);
+    by_hash.insert(sig[0].hash, 0);
     for v in 1..n {
-        if !in_scope(v) || x_lanes[v] {
+        if !in_scope(v) || sig[v].x_lanes {
             continue;
         }
-        match by_hash.get(&hash[v]) {
+        match by_hash.get(&sig[v].hash) {
             None => {
-                by_hash.insert(hash[v], v);
+                by_hash.insert(sig[v].hash, v);
                 leaders.push(v);
             }
-            Some(&l) => out.push(relation(l, v, flip[l] != flip[v], flip[v])),
+            Some(&l) => out.push(relation(l, v, sig[l].flip != sig[v].flip, sig[v].flip)),
         }
     }
 
@@ -295,7 +236,7 @@ fn search(
     // looked up by hash, wherever their partner sits in variable order.
     let mut groups: Vec<(Lit, Vec<usize>)> = Vec::new();
     for v in 1..n {
-        let (true, Some(x)) = (x_lanes[v], x_of[v]) else {
+        let (true, Some(x)) = (sig[v].x_lanes, x_of[v]) else {
             continue;
         };
         if let Some(at) = groups.iter().position(|(r, _)| *r == x) {
@@ -305,33 +246,41 @@ fn search(
         }
     }
     for (rail, members) in &groups {
-        let mut heq = vec![0u64; n];
-        let mut hinv = vec![0u64; n];
+        // The leaders first, then the members; `h[k]` is (equal hash, inverse hash).
+        let part: Vec<usize> = leaders.iter().chain(members).copied().collect();
+        let nl = leaders.len();
+        let mut h = vec![(0u64, 0u64); part.len()];
         let mut valid_lanes = 0u64;
-        sample(aig, rounds, steps, seed, |vals| {
-            let valid = !word(vals, *rail);
-            valid_lanes += u64::from(valid.count_ones());
-            for &l in &leaders {
-                heq[l] = mix(heq[l].wrapping_add(vals[l] & valid).wrapping_add(1));
-                hinv[l] = mix(hinv[l].wrapping_add(!vals[l] & valid).wrapping_add(1));
-            }
-            for &v in members {
-                heq[v] = mix(heq[v].wrapping_add(vals[v] & valid).wrapping_add(1));
-            }
+        sample(model, rounds, steps, seed, |st| {
+            let valid: Vec<u64> = (0..st.words()).map(|w| !st.word(*rail, w)).collect();
+            valid_lanes += valid.iter().map(|m| u64::from(m.count_ones())).sum::<u64>();
+            for_chunks_mut(&mut h, CHUNK, |start, chunk| {
+                for (k, hk) in chunk.iter_mut().enumerate() {
+                    let at = start + k;
+                    let row = st.row(part[at] as u32);
+                    for (&w, &m) in row.iter().zip(&valid) {
+                        hk.0 = mix(hk.0.wrapping_add(w & m).wrapping_add(1));
+                        if at < nl {
+                            hk.1 = mix(hk.1.wrapping_add(!w & m).wrapping_add(1));
+                        }
+                    }
+                }
+            });
         });
         if valid_lanes < MIN_VALID_LANES {
             continue;
         }
         let mut same: HashMap<u64, usize> = HashMap::new();
         let mut opposite: HashMap<u64, usize> = HashMap::new();
-        for &l in &leaders {
-            same.entry(heq[l]).or_insert(l);
-            opposite.entry(hinv[l]).or_insert(l);
+        for (k, &l) in leaders.iter().enumerate() {
+            same.entry(h[k].0).or_insert(l);
+            opposite.entry(h[k].1).or_insert(l);
         }
-        for &v in members {
-            if let Some(&l) = same.get(&heq[v]) {
+        for (k, &v) in members.iter().enumerate() {
+            let hv = h[nl + k].0;
+            if let Some(&l) = same.get(&hv) {
                 out.push(relation(l, v, false, false));
-            } else if let Some(&l) = opposite.get(&heq[v]) {
+            } else if let Some(&l) = opposite.get(&hv) {
                 out.push(relation(l, v, true, true));
             }
         }
@@ -360,7 +309,7 @@ fn relation(l: usize, v: usize, inverse: bool, value: bool) -> Candidate {
 )]
 mod tests {
     use super::*;
-    use sc_equiv_aig::{AigBuilder, Init, eval};
+    use sc_equiv_aig::{AigBuilder, Init};
 
     fn xor(b: &mut AigBuilder, x: Lit, y: Lit) -> Lit {
         let p = b.and(x, !y);
@@ -400,65 +349,6 @@ mod tests {
             | Candidate::Or2(..)
             | Candidate::Or3(..) => false,
         })
-    }
-
-    #[test]
-    fn simulation_matches_trace_eval_on_random_aigs() {
-        for case in 0..20u64 {
-            let mut rng = Rng::new(99, "sim-test", TaskKey(case));
-            let mut b = Aig::builder();
-            let mut lits = vec![Lit::TRUE];
-            for i in 0..3 {
-                lits.push(b.input(format!("i{i}")));
-            }
-            let mut ids = Vec::new();
-            for i in 0..4 {
-                let init = [Init::Zero, Init::One, Init::Free][rng.below(3) as usize];
-                let id = b.latch(format!("l{i}"), init);
-                lits.push(b.latch_lit(id));
-                ids.push(id);
-            }
-            let pick = |rng: &mut Rng, lits: &[Lit]| {
-                let l = lits[rng.below(lits.len() as u64) as usize];
-                if rng.below(2) == 1 { !l } else { l }
-            };
-            for _ in 0..30 {
-                let (x, y) = (pick(&mut rng, &lits), pick(&mut rng, &lits));
-                lits.push(b.and(x, y));
-            }
-            for id in ids {
-                let nx = pick(&mut rng, &lits);
-                b.set_next(id, nx);
-            }
-            let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
-            let stim = Stimulus::new(&aig, case, 6);
-            let mut rows: Vec<Vec<u64>> = Vec::new();
-            simulate(&aig, &stim, |_, v| rows.push(v.to_vec()));
-            for lane in [0u32, 1, 17, 63] {
-                let ev = eval(&aig, &stim.lane_trace(&aig, lane));
-                for (t, row) in rows.iter().enumerate() {
-                    for v in 0..=aig.num_vars() {
-                        let got = row[v as usize] >> lane & 1 == 1;
-                        assert_eq!(
-                            got,
-                            ev.value(t, Lit::new(v, false)),
-                            "case {case} v{v} t{t}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn stimulus_depends_on_the_seed() {
-        let mut b = Aig::builder();
-        let i = b.input("i");
-        let l = b.latch("l", Init::Free);
-        b.set_next(l, i);
-        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(Stimulus::new(&aig, 1, 4), Stimulus::new(&aig, 1, 4));
-        assert_ne!(Stimulus::new(&aig, 1, 4), Stimulus::new(&aig, 2, 4));
     }
 
     #[test]

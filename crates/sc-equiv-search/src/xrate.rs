@@ -12,8 +12,12 @@
 //! plus one popcount per target and step.
 
 use sc_equiv_aig::Aig;
+use sc_kernel::for_chunks_mut;
 
-use crate::signature::{sample, word};
+use crate::simulate::{SimModel, sample};
+
+/// Targets per task of the counting.
+const CHUNK: usize = 1024;
 
 /// Per target (bad property) of `cover`, in order: the number of sampled steps in which the
 /// target is 0 and the number of steps sampled. Each of `rounds` runs simulates `steps` steps
@@ -22,14 +26,31 @@ use crate::signature::{sample, word};
 /// less than 2).
 #[must_use]
 pub fn x_rate(cover: &Aig, rounds: u32, steps: u32, seed: u64) -> Vec<(u64, u64)> {
+    x_rate_on(&SimModel::new(cover), cover, rounds, steps, seed)
+}
+
+/// [`x_rate`] on a model that the caller shares with other simulations of `cover`.
+#[must_use]
+pub fn x_rate_on(
+    model: &SimModel,
+    cover: &Aig,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+) -> Vec<(u64, u64)> {
     let targets: Vec<_> = cover.bads().iter().map(|(_, l)| *l).collect();
     let mut zeros = vec![0u64; targets.len()];
     let mut total = 0u64;
-    sample(cover, rounds, steps, seed, |vals| {
-        total += 64;
-        for (z, l) in zeros.iter_mut().zip(&targets) {
-            *z += u64::from((!word(vals, *l)).count_ones());
-        }
+    sample(model, rounds, steps, seed, |st| {
+        total += 64 * st.words() as u64;
+        for_chunks_mut(&mut zeros, CHUNK, |start, chunk| {
+            for (j, z) in chunk.iter_mut().enumerate() {
+                let l = targets[start + j];
+                for w in 0..st.words() {
+                    *z += u64::from((!st.word(l, w)).count_ones());
+                }
+            }
+        });
     });
     zeros.into_iter().map(|z| (z, total)).collect()
 }
@@ -37,7 +58,7 @@ pub fn x_rate(cover: &Aig, rounds: u32, steps: u32, seed: u64) -> Vec<(u64, u64)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signature::{Stimulus, round_seed};
+    use crate::simulate::lane_trace;
     use sc_equiv_aig::{Init, Lit};
 
     #[test]
@@ -68,9 +89,10 @@ mod tests {
         let (rounds, steps, seed) = (2, 6, 99);
         let mut zeros = 0;
         for r in 0..rounds {
-            let stim = Stimulus::new(&aig, round_seed(seed, r), steps as usize);
+            let model = SimModel::new(&aig);
             for lane in 0..64 {
-                let ev = sc_equiv_aig::eval(&aig, &stim.lane_trace(&aig, lane));
+                let ev =
+                    sc_equiv_aig::eval(&aig, &lane_trace(&model, seed, r, steps as usize, lane));
                 zeros += (1..steps as usize).filter(|&t| !ev.bad_at(0, t)).count() as u64;
             }
         }

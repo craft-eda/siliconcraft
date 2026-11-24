@@ -273,6 +273,7 @@ allow = [
   "Stimulus",
   "Tick",
   "Values",
+  "mix",
   "run",
   "words_for",
 ]
