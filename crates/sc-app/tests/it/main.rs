@@ -1,5 +1,6 @@
 //! The integration tests of `sc-app`: one binary, one module per former test file.
 
+mod adder_truth;
 mod buffered_reference;
 mod command_history;
 mod command_rollback;

@@ -90,6 +90,11 @@ struct Row {
     picked_loose: bool,
     /// The candidate it picks when the required time is 60 percent above.
     picked_slack: bool,
+    /// The delay and area of the candidate mapped and timed by the ground truth of the selection
+    /// (`sc_app::BenchTruth`: the mapper and the timer called directly), against `nldm_*`
+    /// (the same through the commands).
+    truth_delay_ps: f64,
+    truth_area_um2: f64,
 }
 
 #[allow(clippy::cast_precision_loss, reason = "fs to ps for the table")]
@@ -299,6 +304,8 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
             picked_tight: false,
             picked_loose: false,
             picked_slack: false,
+            truth_delay_ps: 0.0,
+            truth_area_um2: 0.0,
         });
     }
     // The rows of one (width, profile), consecutive.
@@ -336,6 +343,48 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         r.nldm_delay_ps = d;
         r.nldm_area_um2 = a;
     }
+    // The ground truth of the selection, row by row, against the netlist timer through the
+    // commands.
+    let truth = sc_app::BenchTruth::new(&libs, &dont_use, "sky130_fd_sc_hd__inv_1")
+        .map_err(|e| anyhow!("the ground truth: {e}"))?;
+    let truths: Vec<Result<(f64, f64), String>> = sc_kernel::run_at(opts.threads, || {
+        sc_kernel::try_map(&jobs, |_, &(w, p, arch)| {
+            let arr: Vec<(f64, f64)> = (0..w)
+                .map(|i| {
+                    let (x, y) = profile_stages(p, i, w);
+                    (x * ps(stage), y * ps(stage))
+                })
+                .collect();
+            Ok(truth.slack(arch, w, &arr, 1.0e6).map(|(s, a)| (1.0e6 - s, a)))
+        })
+    })
+    .map_err(|d| anyhow!("{}", d.message))?;
+    for (r, t) in rows.iter_mut().zip(truths) {
+        let (d, a) = t.map_err(|e| anyhow!("width {}, {} {}: {e}", r.width, r.profile, r.arch))?;
+        r.truth_delay_ps = d;
+        r.truth_area_um2 = a;
+    }
+    // The selection by the ground truth: the pick of the rule at required times of 1.0, 1.25 and
+    // 1.6 times the best delay of the group, against the pick by the netlist timer.
+    let (mut sel_ok, mut sel_n, mut worst_gap) = (0usize, 0usize, 0.0f64);
+    for &(lo, hi) in &bounds {
+        let chunk = &rows[lo..hi];
+        worst_gap = chunk
+            .iter()
+            .fold(worst_gap, |g, r| g.max((r.truth_delay_ps - r.nldm_delay_ps).abs()));
+        let best = chunk.iter().map(|r| r.nldm_delay_ps).fold(f64::INFINITY, f64::min);
+        for factor in [1.0, 1.25, 1.6] {
+            let req = best * factor;
+            let rank = |d: f64, a: f64| (((req - d) * 1000.0).round() as Fs, a);
+            let t: Vec<(Fs, f64)> = chunk.iter().map(|r| rank(r.truth_delay_ps, r.truth_area_um2)).collect();
+            let n: Vec<(Fs, f64)> = chunk.iter().map(|r| rank(r.nldm_delay_ps, r.nldm_area_um2)).collect();
+            sel_n += 1;
+            sel_ok += usize::from(pick(&t) == pick(&n));
+        }
+    }
+    println!(
+        "selection by the ground truth: the pick equals the pick by the netlist timer in {sel_ok} of          {sel_n} (case, required time) pairs; the largest delay gap {worst_gap:.3} ps"
+    );
     for &(lo, hi) in &bounds {
         let chunk = &mut rows[lo..hi];
         let best = chunk

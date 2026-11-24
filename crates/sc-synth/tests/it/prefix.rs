@@ -339,3 +339,35 @@ fn an_incrementer_is_shallower_in_the_log_architectures_than_in_brent_kung() {
     eprintln!("incrementer depth: brent_kung {bk}, sklansky {sk}, kogge_stone {ks}");
     assert!(sk < bk && ks < bk, "{bk} {sk} {ks}");
 }
+
+#[test]
+fn the_pruned_catalogue_keeps_brent_kung_the_fastest_and_the_smallest_within_the_bound() {
+    for m in [8usize, 24, 33, 64] {
+        let all = AdderArch::catalogue(m);
+        let p = AdderArch::pruned(m, 8);
+        assert!(p.len() <= 8 && p.len() >= 2, "m {m}: {}", p.len());
+        assert!(p.contains(&AdderArch::BrentKung), "m {m}");
+        // Every candidate is from the catalogue, in its order.
+        let pos: Vec<usize> = p.iter().map(|a| all.iter().position(|b| b == a).unwrap()).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "m {m}: {pos:?}");
+        // The shallowest graph of the catalogue is kept.
+        let best = all.iter().map(|a| a.graph(m).depth()).min().unwrap();
+        assert!(p.iter().any(|a| a.graph(m).depth() == best), "m {m}");
+        // No kept candidate is beaten on every cost by a candidate of the catalogue, except
+        // Brent-Kung, which stays as the adder of the lowering.
+        let cost = |a: &AdderArch| {
+            let g = a.graph(m);
+            [g.depth() as usize, g.max_fanout(), g.tracks(), g.signature().len()]
+        };
+        for a in p.iter().filter(|a| **a != AdderArch::BrentKung) {
+            let ca = cost(a);
+            for b in &all {
+                let cb = cost(b);
+                assert!(
+                    !(cb.iter().zip(&ca).all(|(x, y)| x <= y) && cb != ca),
+                    "m {m}: {a:?} is beaten by {b:?}"
+                );
+            }
+        }
+    }
+}

@@ -38,11 +38,19 @@ use sc_synth::{
 
 use sc_synth::rewrite::{Candidate, Choice, RegionGenerator};
 
+use super::adder_truth::{Spec, Truth};
+
 /// The adder selection of a round.
 pub(crate) struct AdderSelect<'a> {
     /// The pricing of a candidate: the Liberty tables at the real loads and the wire of its span.
     pub pricing: Pricing<'a>,
+    /// The ground truth: each candidate mapped and timed alone. When it is there the candidates
+    /// are ranked by it and `pricing` only covers the winner for the splice.
+    pub truth: Option<Truth<'a>>,
 }
+
+/// The most candidates the ground truth maps and times for one adder.
+pub(crate) const MAX_CANDIDATES: usize = 8;
 
 /// The worst slack of the outputs of a cover against their required times (`FS_INF` when no
 /// output is constrained) and whether every constrained output meets its time.
@@ -262,22 +270,82 @@ impl RegionGenerator for AdderSelect<'_> {
         // The positions a candidate graph runs over: the bits above the low bits that make no
         // carry (a constant addend is an incrementer), against the region's own full width.
         let live = live_positions(&av, &bv, cin);
-        let base = priced_cover(
-            &self.pricing,
-            w,
-            AdderArch::BrentKung.graph(w + carry).span(),
-            r.region.nodes.len(),
-            |run| {
-                cover_region(
-                    &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, run,
-                )
-            },
-        )?
-        .cover;
-        let base_rank = (worst(&base, &r.outputs, times), base.area);
+        // By the ground truth the candidates are the pruned catalogue, each mapped and timed
+        // alone; the best by the rule of the selection is the only one built into the region
+        // (its cover is the one the splice takes), and Brent-Kung winning leaves the region.
+        let truthful = if let Some(tr) = &self.truth {
+            let arrive = |l: Lit| {
+                times
+                    .inputs
+                    .iter()
+                    .find(|e| e.0.node() == l.node())
+                    .map_or(0, |e| e.1)
+            };
+            let required: Vec<Fs> = r.outputs.iter().map(|&o| times.required(o)).collect();
+            let load: Vec<f64> = r
+                .outputs
+                .iter()
+                .map(|&o| {
+                    times
+                        .loads
+                        .iter()
+                        .find(|e| e.0.raw() == o.raw())
+                        .map_or(0.0, |e| e.1)
+                })
+                .collect();
+            let spec = Spec {
+                a: &av,
+                b: &bv,
+                cin,
+                want: &want,
+                arrive: &arrive,
+                required: &required,
+                load: &load,
+            };
+            let archs = AdderArch::pruned(live, MAX_CANDIDATES);
+            let ranks = sc_kernel::try_map(&archs, |_, &arch| tr.rank(arch, &spec))?;
+            let mut win: Option<(usize, (Fs, f64))> = None;
+            for (k, rk) in ranks.iter().enumerate() {
+                if let Some(rk) = *rk
+                    && win.is_none_or(|(_, b)| better(rk, b))
+                {
+                    win = Some((k, rk));
+                }
+            }
+            match win {
+                None => return Ok(Choice::Skip("operands")),
+                Some((k, _)) if archs[k] == AdderArch::BrentKung => {
+                    return Ok(Choice::Skip("current_is_best"));
+                }
+                Some((k, _)) => Some(archs[k]),
+            }
+        } else {
+            None
+        };
+        let base_rank = if truthful.is_some() {
+            (0, 0.0)
+        } else {
+            let base = priced_cover(
+                &self.pricing,
+                w,
+                AdderArch::BrentKung.graph(w + carry).span(),
+                r.region.nodes.len(),
+                |run| {
+                    cover_region(
+                        &r.ir, r.module, &r.nets, &r.region, &r.outputs, times, lib, opts, run,
+                    )
+                },
+            )?
+            .cover;
+            (worst(&base, &r.outputs, times), base.area)
+        };
         let leaves: BTreeSet<u32> = r.region.leaves.iter().map(|l| l.node().raw()).collect();
         let mut best: Option<((Fs, f64), Candidate)> = None;
-        for arch in AdderArch::catalogue(live) {
+        let archs = match truthful {
+            Some(a) => vec![a],
+            None => AdderArch::catalogue(live),
+        };
+        for arch in archs {
             let mut ir = r.ir.clone();
             let (sums, cout, made) = {
                 let mut s = BitSink::new(&mut ir, r.module, Some(tag));
@@ -385,7 +453,9 @@ impl RegionGenerator for AdderSelect<'_> {
             }
         }
         match best {
-            Some((rank, cand)) if better(rank, base_rank) => Ok(Choice::Other(Box::new(cand))),
+            Some((rank, cand)) if truthful.is_some() || better(rank, base_rank) => {
+                Ok(Choice::Other(Box::new(cand)))
+            }
             Some(_) => Ok(Choice::Skip("current_is_best")),
             None => Ok(Choice::Skip("operands")),
         }

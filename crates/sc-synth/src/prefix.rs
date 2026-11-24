@@ -122,6 +122,52 @@ impl AdderArch {
         out
     }
 
+    /// The candidates of [`AdderArch::catalogue`] that no other beats on all four costs of its
+    /// graph at once (logic levels, fanout, wiring tracks, cells; fewer is better), at most
+    /// `max` of them, in catalogue order. Brent-Kung (the adder of the lowering) is always kept,
+    /// and when the front is longer than `max` the others are thinned by even steps along the
+    /// front ordered by levels then cells, so the fastest and the smallest stay.
+    #[must_use]
+    pub fn pruned(m: usize, max: usize) -> Vec<AdderArch> {
+        let all = AdderArch::catalogue(m);
+        let cost = |a: &AdderArch| {
+            let g = a.graph(m);
+            [
+                u64::from(g.depth()),
+                g.max_fanout() as u64,
+                g.tracks() as u64,
+                g.signature().len() as u64,
+            ]
+        };
+        let costs: Vec<[u64; 4]> = all.iter().map(cost).collect();
+        let dominated = |i: usize| {
+            costs.iter().enumerate().any(|(j, c)| {
+                j != i
+                    && c.iter().zip(&costs[i]).all(|(x, y)| x <= y)
+                    && (c.iter().zip(&costs[i]).any(|(x, y)| x < y) || j < i)
+            })
+        };
+        let mut front: Vec<usize> = (0..all.len()).filter(|&i| !dominated(i)).collect();
+        if !front.contains(&0) {
+            front.push(0);
+        }
+        if front.len() > max.max(2) {
+            let mut order = front.clone();
+            order.retain(|&i| i != 0);
+            order.sort_by_key(|&i| (costs[i][0], costs[i][3], i));
+            let keep = max.max(2) - 1;
+            let n = order.len();
+            let mut picked: Vec<usize> = (0..keep)
+                .map(|k| order[if keep == 1 { 0 } else { k * (n - 1) / (keep - 1) }])
+                .collect();
+            picked.push(0);
+            front = picked;
+        }
+        front.sort_unstable();
+        front.dedup();
+        front.into_iter().map(|i| all[i]).collect()
+    }
+
     /// The name in diagnostics and step outputs.
     #[must_use]
     pub fn name(self) -> String {

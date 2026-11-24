@@ -633,8 +633,8 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     // loads and the wire of its span, with the unit RC of the wire estimate of the flow (the
     // mean of its two directions).
     let table = sc_synth::TableLine::new(libs0, &lib);
+    let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
     let unit = {
-        let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
         let u = sc_timing::para::wire_ctx(libs0, &tk, &wk)?.unit;
         (0.5 * (u.h.0 + u.v.0), 0.5 * (u.h.1 + u.v.1))
     };
@@ -644,6 +644,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             unit,
             run: run(opts.multi_output),
         },
+        truth: crate::synth::adder_truth::Truth::new(libs0, &lib, &opts, &tk, &wk, None),
     };
     // Without a live adder region the loop is the critical remap alone.
     let regions = &snap0.design.dp_regions;
