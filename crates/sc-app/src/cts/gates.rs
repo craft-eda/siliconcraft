@@ -1,14 +1,13 @@
-//! The drive of the clock gates of `cts.build`: after the new buffers are on their sites, a
-//! gate whose output stage breaks the slew limit takes the smallest cell of its sizes that
-//! keeps it.
+//! The drive of the clock gates of `cts.build`: with the new buffers at their planned points,
+//! a gate whose output stage breaks the slew limit takes the smallest cell of its sizes that
+//! keeps it. The build then places the gates that changed with its buffers.
 //!
-//! A clock gate drives the root of the tree below it. The build plans a buffer at the gate's
-//! output pin, so the gate drives one buffer input; legalisation can put that buffer far away
-//! where the cells around the gate leave no free site, and the gate then drives a long wire.
+//! A clock gate drives the root of the tree below it, the loads of its output net at their
+//! places.
 //! The rule is the one the builder applies to its own buffers: the first cell, smallest first,
 //! whose stage keeps the slew and capacitance limits \[@tellez97\], among the cells that can
 //! stand for the gate (`sc_buffer::Sizes`: the same pins, functions and sequential behaviour).
-//! The stage is the timer's estimate of the gate driving its loads at their legal places, the
+//! The stage is the timer's estimate of the gate driving its loads at their places, the
 //! pins lumped with the clock wire of a star from the gate to each load. The gates are judged
 //! in parallel, one task per gate, and resized in tree order in the transaction of the build.
 

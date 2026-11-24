@@ -49,14 +49,17 @@ pub const BUFFER_TOO_FAR: Code = Code::error("CTS0021");
 pub const GATES_SIZED: Code = Code::note("CTS0022");
 /// Clock gates whose output stage breaks the slew limit with their strongest cell.
 pub const GATES_OVER_SLEW: Code = Code::warning("CTS0023");
-/// How far the buffers landed from their planned points, with the cells around them moved.
-pub const BUFFER_MOVES_WINDOW: Code = Code::note("CTS0024");
-/// The window placement of the buffers failed or was not legal; they went to free sites.
+// `CTS0024` (how far the buffers landed with the cells around them moved), `CTS0026` (a buffer
+// placed with the cells around it too far from its point) and `CTS0027` (the resized clock gates
+// placed on sites) are retired and never reused: the clock cells keep their points and the other
+// cells give way (`CTS0028`, `CTS0029`).
+/// The placement of the cells around the clock cells failed or was not legal; the clock cells
+/// went to free sites.
 pub const WINDOW_FELL_BACK: Code = Code::note("CTS0025");
-/// A buffer placed with the cells around it landed farther from its planned point than the bound.
-pub const BUFFER_TOO_FAR_WINDOW: Code = Code::error("CTS0026");
-/// The clock gates that took a wider cell, placed on sites.
-pub const GATES_PLACED: Code = Code::note("CTS0027");
+/// The clock cells on the sites at their planned points, and the cells that moved to make room.
+pub const CLOCK_CELLS_HELD: Code = Code::note("CTS0028");
+/// A clock cell whose planned point has no site landed farther from it than the bound.
+pub const CLOCK_CELL_TOO_FAR: Code = Code::error("CTS0029");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -156,17 +159,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUFFER_MOVES,
         summary: "how far the buffers landed from their planned points",
-        explanation: "When the placement with the cells around them falls back (`CTS0025`), the buffers of a build or a refinement go on the free sites nearest their planned points and the cells already placed stay where they are. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move and the buffer of the largest. A large move means little free room near the sinks: its stage has more wire than the build planned. `cts.max_buffer_move_um` sets a bound. Severity: note.",
+        explanation: "When the placement of the cells around the clock cells falls back (`CTS0025`), the clock cells of a build or a refinement go on the free sites nearest their planned points and the cells already placed stay where they are. The message gives how many clock cells landed elsewhere, the median and the largest rectilinear move and the buffer of the largest. A large move means little free room near the sinks: its stage has more wire than the build planned. `cts.max_buffer_move_um` sets a bound. Severity: note.",
     },
     CodeInfo {
         code: BUFFER_TOO_FAR,
         summary: "a buffer landed too far from its planned point",
-        explanation: "The nearest free site for a buffer is farther from its planned point than `cts.max_buffer_move_um`, so the stage of that buffer has much more wire than the build planned. The cells already placed do not move for a buffer. The message names the buffer, its planned point and the free place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
+        explanation: "When the placement of the cells around the clock cells falls back (`CTS0025`), the nearest free site for a clock cell is farther from its planned point than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The cells already placed do not move for it. The message names the cell, its planned point and the free place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: GATES_SIZED,
         summary: "clock gates take a stronger cell for the slew of their output",
-        explanation: "After the new buffers of `cts.build` are on free sites, the stage of each clock gate (the gate driving the root of the tree below it, at the places of its loads) is estimated with the timer. A gate whose stage breaks the share `cts.limit_share` of the slew limit takes the smallest cell that can stand for it (the same pins, functions and sequential behaviour) and keeps the limit. The message gives the count and the first gates with their old and new cell and the slew of the stage. Severity: note.",
+        explanation: "With the new buffers of `cts.build` at their planned points, the stage of each clock gate (the gate driving the root of the tree below it, at the places of its loads) is estimated with the timer. A gate whose stage breaks the share `cts.limit_share` of the slew limit takes the smallest cell that can stand for it (the same pins, functions and sequential behaviour) and keeps the limit; it keeps its origin and is placed with the buffers (`CTS0028`). The message gives the count and the first gates with their old and new cell and the slew of the stage. Severity: note.",
     },
     CodeInfo {
         code: GATES_OVER_SLEW,
@@ -174,24 +177,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The output stage of these clock gates breaks the share `cts.limit_share` of the slew limit even with the strongest cell that can stand for the gate, or the gate is marked by `set_dont_touch`. The gate keeps that cell; the slew at the root of its tree stays above the limit. The message gives the count and the first gates with their cell and the slew of the stage. Leave room next to the gate for the buffer that drives the tree below it, or give the library a stronger clock gate. Severity: warning.",
     },
     CodeInfo {
-        code: BUFFER_MOVES_WINDOW,
-        summary: "how far the buffers landed, with the cells around them moved to make room",
-        explanation: "The buffers of a build or a refinement are placed with the cells around them: inside a window around each buffer the cells already placed may move to make room, and the buffer, with the larger weight, stays near its planned point. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move, the buffer of the largest and how many other cells moved. `cts.max_buffer_move_um` sets a bound. Severity: note.",
-    },
-    CodeInfo {
         code: WINDOW_FELL_BACK,
-        summary: "the buffers went to free sites without moving other cells",
-        explanation: "The placement of the buffers with the cells around them failed, or its result was not legal (the design was not legal before the build). The buffers went to the nearest free sites instead and no other cell moved; `CTS0020` gives the moves. The message gives the reason. Severity: note.",
+        summary: "the clock cells went to free sites without moving other cells",
+        explanation: "The clock cells of a build or a refinement take the sites at their planned points, and the cells they land on are placed again with the cells around them. That placement failed, or its result was not legal (the design was not legal before the build). The clock cells went to the nearest free sites instead and no other cell moved; `CTS0020` gives the moves. The message gives the reason. Severity: note.",
     },
     CodeInfo {
-        code: BUFFER_TOO_FAR_WINDOW,
-        summary: "a buffer placed with the cells around it landed too far from its planned point",
-        explanation: "A buffer placed with the cells around it (`CTS0024`) landed farther from its planned point than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The message names the buffer, its planned point and its place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
+        code: CLOCK_CELLS_HELD,
+        summary: "the clock cells keep their planned points and the other cells make room",
+        explanation: "The new buffers of `cts.build` and the clock gates it gives a wider cell take the site and row nearest their planned points, with only fixed objects, blockages, macros and the other clock cells as obstacles, so a clock stage has the wire the build planned. The cells they land on move: they and the cells around them are placed again inside a window, with every clock cell held. `cts.refine` places the cells of its passes the same way. The message gives how many clock cells took the site at their points and their median move (the snap to a site and row), how many moved farther than a row because their point has no site (a blockage, a macro, no row, another clock cell) with the largest move and its cell, and the moves of the other cells: count, median, 95th percentile and largest rectilinear move. Severity: note.",
     },
     CodeInfo {
-        code: GATES_PLACED,
-        summary: "the clock gates that took a wider cell, placed on sites",
-        explanation: "A clock gate that takes a stronger cell (`CTS0022`) keeps its origin and grows to the right, over its neighbours. The build places these gates again, as it places its buffers: with the cells around them moved to make room (the window scope of legalisation), else on the nearest free sites (`CTS0025`); the new buffers of the build and the other clock gates stay where they are. The message gives how many gates moved, whether other cells moved and the largest rectilinear move. Severity: note.",
+        code: CLOCK_CELL_TOO_FAR,
+        summary: "a clock cell whose point has no site landed too far from it",
+        explanation: "A clock cell has no site at its planned point (a blockage, a macro, no row, another clock cell), and the nearest site clear of fixed objects and the other clock cells is farther than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The message names the cell, its planned point and its place. Raise the bound, or keep blockages and macros away from the sinks. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: KEPT_INVERTERS,

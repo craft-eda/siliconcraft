@@ -364,21 +364,33 @@ fn places(s: &Session) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// The buffers with no free site near their points go on sites with the cells around them: the
-/// cells within the window of a buffer may move to make room, so a buffer lands near its planned
-/// point even where no free gap of its width is near. On this design the window of one such
-/// buffer has no room while the others hold their free sites, so all of them go through the
-/// window; the placement stays legal and `CTS0024` gives the moves.
+/// The message of the first diagnostic with `code`.
+fn message_of(sink: &Memory, code: &str) -> Option<String> {
+    sink.0
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == code => {
+                Some(diagnostic.message.clone())
+            }
+            _ => None,
+        })
+}
+
+/// The buffers keep the sites at their planned points and the cells they land on give way:
+/// every buffer moves at most the snap to its site and row, the placed cells under and next to
+/// the buffers move, and the placement stays legal; `CTS0028` gives the moves of both.
 #[test]
-fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_moves() {
+fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let dir = tempfile::tempdir().unwrap();
     let (before, ok, sink) = run(&flow_text(dir.path(), CELLS, ""));
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let before = places(&before);
     let dir = tempfile::tempdir().unwrap();
     let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let knobs = CELLS.to_owned();
-    let (after, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
+    let (after, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = after.db().snapshot();
     let (m, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
@@ -386,71 +398,40 @@ fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_
     let after = places(&after);
     assert!(after.len() > before.len());
     let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
-    let fell_back: Vec<String> = sink
-        .0
-        .lock()
-        .unwrap()
-        .events
-        .iter()
-        .filter_map(|e| match &e.body {
-            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0025" => {
-                Some(diagnostic.message.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(fell_back.is_empty(), "{fell_back:?}");
-    let g = sink.0.lock().unwrap();
-    let note = g
-        .events
-        .iter()
-        .find_map(|e| match &e.body {
-            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0024" => {
-                Some(diagnostic.message.clone())
-            }
-            _ => None,
-        })
-        .expect("the note of the moves");
-    // The 21 buffers land a median 4.1 um and at most 21.8 um from their points (on the
-    // nearest free sites a median 36.8 um); the note counts every placed cell that moved.
+    let fell_back = message_of(&sink, "CTS0025");
+    assert!(fell_back.is_none(), "{fell_back:?}");
+    let note = message_of(&sink, "CTS0028").expect("the note of the moves");
+    // 13 of the 21 buffers take the sites at their points and 8 move up to 6.4 um, off points
+    // that other buffers of the plan share (the old placement, which moved the placed cells
+    // only to make room near a buffer, left them a median 4.1 um and at most 21.8 um away).
+    // The placed cells give way: the note counts every placed cell that moved.
     assert_eq!(
         note,
         format!(
-            "21 of 21 buffers landed away from their planned points, {moved} other cells moved to make room: median 4.1 um, largest 21.8 um (`g1357`)"
+            "13 of 21 clock cells took the site at their planned points (median move 2.0 um), 8 moved farther than a row where their point has no site: largest 6.4 um (`g1364`); {moved} other cells moved to make room: median 6.0 um, p95 66.8 um, largest 131.2 um"
         )
     );
-    assert_eq!(moved, 272);
+    assert_eq!(moved, 420);
 }
 
-/// A buffer placed with the cells around it past `cts.max_buffer_move_um` is the error
-/// `CTS0026` (not `CTS0021`, the bound of the free sites), and the build changes nothing.
+/// A clock cell past `cts.max_buffer_move_um` is the error `CTS0029` (not `CTS0021`, the bound
+/// of the free sites), and the build changes nothing.
 #[test]
-fn a_window_buffer_past_the_bound_is_its_own_error_that_changes_nothing() {
+fn a_clock_cell_past_the_bound_is_its_own_error_that_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let knobs = format!("{CELLS}\"cts.max_buffer_move_um\" = 0.0\n");
     let tail = step("cts", "cts.build", &serde_json::json!({}));
     let (s, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
     assert!(!ok);
     assert!(!codes(&sink).contains(&"CTS0021".to_owned()));
-    let g = sink.0.lock().unwrap();
-    let e = g
-        .events
-        .iter()
-        .find_map(|e| match &e.body {
-            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0026" => {
-                Some(diagnostic.message.clone())
-            }
-            _ => None,
-        })
-        .expect("the error of the bound");
+    let e = message_of(&sink, "CTS0029").expect("the error of the bound");
     assert!(
-        e.contains("placed with the cells around it lands at ("),
+        e.contains("lands on the nearest site clear of fixed objects and clock cells at ("),
         "{e}"
     );
     assert!(e.contains("above `cts.max_buffer_move_um` = 0"), "{e}");
-    assert!(e.contains("buffer `"), "{e}");
+    assert!(e.contains("clock cell `"), "{e}");
     assert!(e.contains("planned at ("), "{e}");
-    drop(g);
     let snap = s.db().snapshot();
     assert!(ClockTreeRecord::of(&snap.design).is_none_or(|r| !r.is_live() || r.trees().is_empty()));
 }
@@ -1289,8 +1270,8 @@ fn a_gate_drives_the_first_stage_below_it_within_the_slew_limit() {
     }
 }
 
-/// A clock gate that takes a wider cell (`CTS0022`) is placed again with the cells around it
-/// (`CTS0027`): the design is legal after the build, without the fall-back to free sites
+/// A clock gate that takes a wider cell (`CTS0022`) keeps its site and the cells it grows over
+/// move (`CTS0028`): the design is legal after the build, without the fall-back to free sites
 /// (`CTS0025`).
 #[test]
 fn a_gate_that_takes_a_wider_cell_is_placed_legally() {
@@ -1320,25 +1301,10 @@ fn a_gate_that_takes_a_wider_cell_is_placed_legally() {
     assert!(c.contains(&"CTS0022".to_owned()), "{c:?}");
     // No overlap (`PLC0104`) in the check after the build.
     assert!(!c.contains(&"PLC0104".to_owned()), "{c:?}");
-    let placed: Vec<String> = {
-        let g = sink.0.lock().unwrap();
-        g.events
-            .iter()
-            .filter_map(|e| match &e.body {
-                EventBody::Diagnostic { diagnostic, .. }
-                    if diagnostic.code().as_str() == "CTS0027" =>
-                {
-                    Some(diagnostic.message.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(placed.len(), 1, "{c:?}");
+    let note = message_of(&sink, "CTS0028").expect("the note of the moves");
     assert!(
-        placed[0].contains("clock gates that took a wider cell moved to legal sites"),
-        "{}",
-        placed[0]
+        note.contains(" clock cells took the site at their planned points"),
+        "{note}"
     );
     assert!(!c.contains(&"CTS0025".to_owned()), "{c:?}");
     assert!(r.ok, "{c:?}");
