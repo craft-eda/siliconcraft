@@ -103,6 +103,7 @@ fn picked(model: &Model, gain: f64, n: usize) -> usize {
         StageSink {
             at: Point { x: 0, y: 0 },
             cap_ff: 4.0,
+            pin: None,
         };
         n
     ];

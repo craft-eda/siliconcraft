@@ -470,7 +470,7 @@ fn opt_repair_design_on_the_same_design_is_unchanged() {
     });
     let digest = fnv(&keep.to_string());
     eprintln!("repair_design digest {digest:#x} {keep}");
-    assert_eq!(digest, 0x58a1_94dc_f83b_4e58, "{keep}");
+    assert_eq!(digest, 0x0d04_6fdb_d03e_3ffc, "{keep}");
 }
 
 /// The new buffers are placed but not on sites: `place.check` in report mode says so, and the

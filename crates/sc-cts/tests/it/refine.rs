@@ -173,8 +173,13 @@ fn exact(t: &RTree, cells: &[RCell], m: &Model) -> Meas {
                     Kind::Buffer { cell } => StageSink {
                         at: cells[usize::from(cell)].buf.in_at(k.at),
                         cap_ff: cells[usize::from(cell)].buf.in_cap_ff,
+                        pin: None,
                     },
-                    Kind::Leaf { cap_ff } => StageSink { at: k.at, cap_ff },
+                    Kind::Leaf { cap_ff } => StageSink {
+                        at: k.at,
+                        cap_ff,
+                        pin: None,
+                    },
                     _ => unreachable!(),
                 }
             })

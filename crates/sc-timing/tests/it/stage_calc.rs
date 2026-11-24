@@ -56,6 +56,7 @@ fn sink(x: f64, y: f64, cap_ff: f64) -> StageSink {
             y: dbu(y),
         },
         cap_ff,
+        pin: None,
     }
 }
 

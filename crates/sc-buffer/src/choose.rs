@@ -114,6 +114,7 @@ fn delay_at(
     let sink = [StageSink {
         at: out,
         cap_ff: load,
+        pin: None,
     }];
     Ok(model.estimate(b.cell, out, &sink, slew)?.delay_ps)
 }
@@ -158,6 +159,7 @@ pub fn target_slew(model: &dyn StageModel, buffers: &[BufferCell]) -> Result<f64
             let sink = [StageSink {
                 at: out,
                 cap_ff: 10.0 * b.in_cap_ff,
+                pin: None,
             }];
             let d = model.stage_detail(b.cell, out, &sink, slew)?;
             sum += d.out_slew_ps.iter().copied().fold(0.0_f64, f64::max);

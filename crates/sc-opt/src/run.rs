@@ -93,6 +93,7 @@ impl Fixed {
             None => out.push(StageSink {
                 at: self.at,
                 cap_ff: self.cap,
+                pin: None,
             }),
         }
     }
@@ -1623,6 +1624,7 @@ impl Builder<'_> {
             pts.push(StageSink {
                 at: cell.in_at(at),
                 cap_ff: cell.in_cap_ff,
+                pin: None,
             });
             Some(Expo {
                 at,

@@ -160,6 +160,7 @@ fn closed(m: &Lin, b: &BufferCell, at: Point, o: &Open) -> Option<Open> {
         sinks: vec![StageSink {
             at,
             cap_ff: b.in_cap_ff,
+            pin: None,
         }],
         fanout: b.in_fanout,
         mt: b.in_max_trans,
@@ -233,6 +234,7 @@ fn eval(
             sinks: vec![StageSink {
                 at: t.at,
                 cap_ff: t.cap_ff,
+                pin: None,
             }],
             fanout: t.fanout,
             mt: t.max_trans,
@@ -497,6 +499,7 @@ fn a_buffer_at_the_entry_serves_sinks_on_top_of_the_driver() {
         sinks: vec![StageSink {
             at: Point { x: 0, y: 0 },
             cap_ff: 1.0,
+            pin: None,
         }],
         fanout: 1.0,
         mt: f64::INFINITY,
@@ -580,6 +583,7 @@ fn the_open_capacitance_of_a_child_terminal_has_the_wire_inside_it() {
             .map(|y| StageSink {
                 at: Point { x: 10_000, y },
                 cap_ff: 0.25,
+                pin: None,
             })
             .to_vec()
             .into(),
@@ -880,6 +884,7 @@ fn closed_q(m: &Kink, b: &BufferCell, w: u32, at: Point, o: &OpenQ) -> Option<Op
         sinks: vec![StageSink {
             at,
             cap_ff: b.in_cap_ff,
+            pin: None,
         }],
         fanout: b.in_fanout,
         mt: b.in_max_trans,
@@ -905,6 +910,7 @@ fn eval_q(
             sinks: vec![StageSink {
                 at: t.at,
                 cap_ff: t.cap_ff,
+                pin: None,
             }],
             fanout: t.fanout,
             mt: t.max_trans,

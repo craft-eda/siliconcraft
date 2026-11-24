@@ -216,7 +216,16 @@ fn sky130_buffer_stage_delay_does_not_fall_with_the_load() {
                     let cap = 0.1 * f64::from(k) * f64::from(k) / 12.0;
                     let at = Point { x: 0, y: 0 };
                     let est = calc
-                        .estimate(id, at, &[StageSink { at, cap_ff: cap }], slew)
+                        .estimate(
+                            id,
+                            at,
+                            &[StageSink {
+                                at,
+                                cap_ff: cap,
+                                pin: None,
+                            }],
+                            slew,
+                        )
                         .unwrap();
                     if est.delay_ps.is_finite() {
                         assert!(

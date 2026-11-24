@@ -592,6 +592,7 @@ pub fn critical_len(
                         y: out.y,
                     },
                     cap_ff: b.in_cap_ff,
+                    pin: None,
                 }];
                 let est = model.estimate(b.cell, out, &sink, Vg::in_slew(b))?;
                 Ok(est.load_ff <= share * b.out_max_cap
@@ -788,6 +789,7 @@ impl Recover {
             &[StageSink {
                 at: entry,
                 cap_ff: pin_ff,
+                pin: None,
             }],
         )?;
         Ok(if est.delay_ps.is_finite() {
@@ -973,6 +975,7 @@ impl Vg<'_> {
             &[StageSink {
                 at: out,
                 cap_ff: 0.0,
+                pin: None,
             }],
             0.0,
         )?;
@@ -1056,6 +1059,7 @@ impl Vg<'_> {
                     open: vec![StageSink {
                         at: b.in_at(at),
                         cap_ff: b.in_cap_ff,
+                        pin: None,
                     }],
                     open_q: vec![pin],
                     trace,

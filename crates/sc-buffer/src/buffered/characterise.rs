@@ -305,6 +305,7 @@ impl Probe<'_> {
             ss.push(StageSink {
                 at: Point { x, y: 0 },
                 cap_ff,
+                pin: None,
             });
         }
         let origin = Point { x: 0, y: 0 };
@@ -1175,7 +1176,11 @@ impl Characterised {
             out_pin,
             NO_DRIVER,
             at,
-            &[StageSink { at, cap_ff: c_ref }],
+            &[StageSink {
+                at,
+                cap_ff: c_ref,
+                pin: None,
+            }],
         )?;
         let four = m.driver_stage_detail(
             cell,
@@ -1185,6 +1190,7 @@ impl Characterised {
             &[StageSink {
                 at,
                 cap_ff: 4.0 * c_ref,
+                pin: None,
             }],
         )?;
         let mut slope = f64::NAN;

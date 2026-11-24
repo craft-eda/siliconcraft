@@ -120,7 +120,11 @@ impl StageModel for M {
 #[test]
 fn the_estimates_of_a_model_are_those_of_its_detail() {
     let at = Point { x: 0, y: 0 };
-    let sinks = [StageSink { at, cap_ff: 1.0 }];
+    let sinks = [StageSink {
+        at,
+        cap_ff: 1.0,
+        pin: None,
+    }];
     let c = LibCellId::new(0);
     for slew in [0.0, 10.0] {
         assert_eq!(

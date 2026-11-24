@@ -613,8 +613,8 @@ fn an_error_in_a_later_level_restores_the_epoch() {
     let mut at: Vec<(String, i32, i32)> = vec![
         ("d1".to_owned(), 5, 5),
         ("d2".to_owned(), 8, 8),
-        ("f0".to_owned(), 90, 90),
-        ("f30".to_owned(), 90, 5),
+        ("f0".to_owned(), 250, 250),
+        ("f30".to_owned(), 250, 5),
     ];
     for i in (1..30).chain(31..40) {
         at.push((format!("f{i}"), 9 + (i % 8), 9 + (i / 8)));

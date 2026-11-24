@@ -333,6 +333,7 @@ fn sink_slew(m: &Elm, x: f64, s: f64) -> f64 {
         &[StageSink {
             at: p(x as i32, 0),
             cap_ff: 2.0,
+            pin: None,
         }],
         s,
     );
@@ -482,6 +483,7 @@ fn hand_chain(
             &[StageSink {
                 at: p(len as i32, 0),
                 cap_ff: cap,
+                pin: None,
             }],
             s,
         );
@@ -626,6 +628,7 @@ fn the_driver_stage_is_counted_once() {
             &[StageSink {
                 at: p(0, 0),
                 cap_ff: est.driver_load_ff[e],
+                pin: None,
             }],
             s_c[e],
         );
@@ -648,6 +651,7 @@ fn the_driver_stage_is_counted_once() {
             &[StageSink {
                 at: p(a as i32, 0),
                 cap_ff: rep.in_cap_ff,
+                pin: None,
             }],
             s_c[e],
         );
@@ -665,6 +669,7 @@ fn the_driver_stage_is_counted_once() {
                 &[StageSink {
                     at: p((pos[j] - pos[j - 1]) as i32, 0),
                     cap_ff: cap,
+                    pin: None,
                 }],
                 s,
             );
@@ -901,6 +906,7 @@ fn gain_depth_is_the_ideal_tree_plus_its_root() {
             &[StageSink {
                 at: p(0, 0),
                 cap_ff: 4.0 * gi.in_cap_ff,
+                pin: None,
             }],
             s,
         )

@@ -134,6 +134,34 @@ pub(super) fn eval_cell(
 /// not converge, and that of the driver slew.
 pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 2];
 
+/// What the driver and sink rules of a timer read besides the library: `timing.net_model = ceff`
+/// and `timing.ceff_iterations`. A stage calculation without a design takes them from the timer
+/// it models (`StageCalc::with_net_model`), so a stage and the timed net use the same rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rules {
+    pub ceff: bool,
+    pub iters: u32,
+}
+
+impl Rules {
+    /// The rules of a stage calculation with no timer: the table at the total load and the
+    /// lumped one-pole sink rule.
+    pub(crate) const LUMPED: Rules = Rules {
+        ceff: false,
+        iters: 8,
+    };
+}
+
+impl Env<'_> {
+    /// The rules of this timer's driver and sink models.
+    pub(crate) fn rules(&self) -> Rules {
+        Rules {
+            ceff: self.ceff,
+            iters: self.iters,
+        }
+    }
+}
+
 /// The evaluation of a cell arc `rec` driving a net, for output edge `out_rf` and input slew
 /// `in_slew`: with `timing.net_model = ceff`, the pi model `pi` of the net and the output
 /// thresholds `thr` of the driver pin, the effective capacitance solve; otherwise the table
@@ -148,11 +176,41 @@ pub(crate) fn cell_hop(
     in_slew: f64,
     out_rf: Rf,
 ) -> (Option<ArcOut>, HopFallbacks) {
-    if env.ceff
+    cell_hop_with(
+        env.rules(),
+        env.lib,
+        env.calc,
+        rec,
+        thr,
+        pi,
+        load,
+        in_slew,
+        out_rf,
+    )
+}
+
+/// [`cell_hop`] on the rules, library and calculator it reads: the one function of the timer and
+/// of a stage calculation.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the rules, the library, the arc, the driver pin, the load, the slew and the edge"
+)]
+pub(crate) fn cell_hop_with(
+    rules: Rules,
+    lib: &crate::delay::PackedLib,
+    calc: &dyn crate::delay::DelayCalc,
+    rec: &ArcRec,
+    thr: Option<&PinThr>,
+    pi: Option<Pi>,
+    load: f64,
+    in_slew: f64,
+    out_rf: Rf,
+) -> (Option<ArcOut>, HopFallbacks) {
+    if rules.ceff
         && let Some(pi) = pi
         && let Some(thr) = thr
     {
-        let Some(co) = ceff(env.lib, rec, thr, out_rf, in_slew, pi, env.calc, env.iters) else {
+        let Some(co) = ceff(lib, rec, thr, out_rf, in_slew, pi, calc, rules.iters) else {
             return (None, [None, None]);
         };
         let fb = co.fallback.map(|f| {
@@ -169,10 +227,7 @@ pub(crate) fn cell_hop(
             [fb, co.slew_fallback.map(|f| (f, None))],
         );
     }
-    (
-        env.calc.arc(env.lib, rec, in_slew, load, out_rf),
-        [None, None],
-    )
+    (calc.arc(lib, rec, in_slew, load, out_rf), [None, None])
 }
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
@@ -257,28 +312,61 @@ pub(crate) fn drive_resistance(
         }
     } else if let Some(thr) = env.thresholds(u) {
         let g = env.graph;
-        for &a in g.fanin.row(u) {
+        let recs = g.fanin.row(u).iter().filter_map(|&a| {
             let ai = a.0 as usize;
             let ArcKind::Cell(m) = g.arcs.kind[ai] else {
-                continue;
+                return None;
             };
             if g.arcs.disabled[ai] {
-                continue;
+                return None;
             }
-            let Some(rec) = env.rec(m) else { continue };
-            if Rf::ALL
-                .iter()
-                .any(|&i| out_edges(rec.sense, i).contains(&rf))
-            {
-                take(arc_resistance(env.lib, rec, thr, rf, slew, ctot, env.calc));
-            }
-        }
+            env.rec(m)
+        });
+        take(resistance_over(
+            env.lib, env.calc, thr, el, rf, slew, ctot, recs,
+        ));
     }
     if rd.is_nan() {
         Err(Fallback::DriveRes)
     } else {
         Ok(rd)
     }
+}
+
+/// The driver resistance of eq. (22) over the arcs `recs` into one output pin with thresholds
+/// `thr`: the arcs that give edge `rf` from some input edge, each queried with the driver slew
+/// `slew` as input slew at the total load `ctot`; the largest for late, the smallest for early.
+/// `None` when no arc gives a finite positive value. The one rule of the timer
+/// ([`drive_resistance`]) and of a stage calculation.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the library, the calculator, the pin, the side, the edge, the slew, the load and the arcs"
+)]
+pub(crate) fn resistance_over<'r>(
+    lib: &crate::delay::PackedLib,
+    calc: &dyn crate::delay::DelayCalc,
+    thr: &PinThr,
+    el: El,
+    rf: Rf,
+    slew: f64,
+    ctot: f64,
+    recs: impl Iterator<Item = &'r ArcRec>,
+) -> Option<f64> {
+    let mut rd = f64::NAN;
+    for rec in recs {
+        if !Rf::ALL
+            .iter()
+            .any(|&i| out_edges(rec.sense, i).contains(&rf))
+        {
+            continue;
+        }
+        if let Some(x) = arc_resistance(lib, rec, thr, rf, slew, ctot, calc)
+            .filter(|x| x.is_finite() && *x > 0.0)
+        {
+            merge_into(el, &mut rd, x);
+        }
+    }
+    (!rd.is_nan()).then_some(rd)
 }
 
 /// The delay and slew of the sink `sink` (its place in the sink order of the net) of a net

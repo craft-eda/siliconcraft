@@ -162,12 +162,17 @@ pub(super) fn size(
             loads.push(StageSink {
                 at: pt,
                 cap_ff: cap,
+                pin: None,
             });
         }
         if loads.is_empty() {
             continue;
         }
-        loads.push(StageSink { at, cap_ff: wire });
+        loads.push(StageSink {
+            at,
+            cap_ff: wire,
+            pin: None,
+        });
         gates.push(Gate {
             inst,
             cell,

@@ -304,6 +304,7 @@ fn all_sinks(s: &Stage) -> Vec<StageSink> {
         .map(|k| StageSink {
             at: k.at,
             cap_ff: k.cap_ff,
+            pin: None,
         })
         .collect()
 }
@@ -755,6 +756,7 @@ fn split(
         let sk = StageSink {
             at: k.at,
             cap_ff: k.cap_ff,
+            pin: None,
         };
         if is_moved[i] {
             moved_sinks.push(sk);
@@ -770,6 +772,7 @@ fn split(
     kept.push(StageSink {
         at: b.in_at(origin),
         cap_ff: b.in_cap_ff,
+        pin: None,
     });
     let Some(np) = probe(
         env.model, s.cell, s.out_pin, s.driver, s.at, &kept, kept_crit, s.edge,

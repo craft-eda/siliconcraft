@@ -19,10 +19,11 @@ pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 use crate::delay::{ArcRec, DelayMode, PackedLib, PinThr, calc};
 use crate::drc::DrcIndex;
 use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
-use crate::prop::fwd::sink_hop;
+use crate::prop::fwd::{Rules, drive_resistance, resistance_over, sink_hop};
 use crate::source::SrcPin;
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, TagId, VertexId};
+use crate::wire::Fallback;
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
@@ -160,6 +161,7 @@ impl Timer {
             sinks.push(StageSink {
                 at: loc.or(at).unwrap_or(Point { x: 0, y: 0 }),
                 cap_ff,
+                pin: i.cell.map(|c| (c, i.pin)),
             });
         }
         let pin_base = self
@@ -424,7 +426,10 @@ impl Timer {
         s: usize,
         wire: StageWire,
     ) -> Result<StageCalc<'_>, Diagnostic> {
-        StageCalc::new(&self.sv[s].lib, self.wire_ctx.as_ref(), wire, self.mode)
+        Ok(
+            StageCalc::new(&self.sv[s].lib, self.wire_ctx.as_ref(), wire, self.mode)?
+                .with_net_model(self.ceff, self.iters),
+        )
     }
 
     /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
@@ -451,12 +456,11 @@ impl Timer {
     /// of the timed port and of the check): with `set_driving_cell` the arc of that cell at the
     /// input slew of the constraints and the load of the stage, else the `set_input_transition`
     /// of the port, else no slew of the port (0, the default the timer notes as `TIM0209`). The
-    /// delay is the incremental delay of the driving cell, 0 without one. The slews at the sinks
-    /// take the thresholds of the output pin of the driving cell for the degradation along the
-    /// wire (the timer takes those of each sink); without a driving cell the estimate passes the
-    /// slew of the port to the sinks with no degradation, so a wired stage of such a port is
-    /// estimated below the check. `None` when the port is no vertex of the graph. The load and
-    /// the wire are those of [`StageCalc::stage_detail`] on the signal wire, or lumped with
+    /// delay is the incremental delay of the driving cell, 0 without one. The wire delays and the
+    /// slews at the sinks are the timer's: the port has no thresholds, so each sink takes its own,
+    /// and the driver resistance of the sink waveform is that of the driving cell (an ideal ramp
+    /// without one). `None` when the port is no vertex of the graph. The load and the wire are
+    /// those of [`StageCalc::stage_detail`] on the signal wire, or lumped with
     /// `lumped`.
     ///
     /// # Errors
@@ -491,13 +495,6 @@ impl Timer {
         let Some(v) = self.port_vertex(port) else {
             return Ok(None);
         };
-        let thr = self.driving_cell(VertexId(v), Rf::Rise).and_then(|(c, p)| {
-            self.sv[s]
-                .lib
-                .pins_of(c)
-                .get(usize::from(p))
-                .map(|r| r.thresholds)
-        });
         let env = self.env_of(s);
         let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
             crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, false, || load)
@@ -505,8 +502,12 @@ impl Timer {
                 .into_iter()
                 .collect()
         };
+        // The timer has no thresholds at a port: the sinks take their own.
+        let rd = |rf: Rf, slew: f64, ctot: f64| {
+            drive_resistance(&env, v as usize, El::Late, rf, slew, ctot)
+        };
         let calc = self.stage_calc_in(s, StageWire::of(lumped))?;
-        Ok(Some(calc.detail_with(thr.as_ref(), at, sinks, drive)?))
+        Ok(Some(calc.detail_with(None, at, sinks, drive, rd)?))
     }
 
     /// The driving cell of top-level input port `port` (`set_driving_cell`): the library cell
@@ -605,6 +606,9 @@ pub struct StageCalc<'a> {
     /// The input slews of a driver stage ([`StageCalc::with_inputs`]); `None`: the transition
     /// limit of each input pin of the cell.
     inputs: Option<&'a DriverInputs<'a>>,
+    /// `timing.net_model` and `timing.ceff_iterations` of the timer the stages are timed for
+    /// ([`StageCalc::with_net_model`]); without a timer the lumped sink rule.
+    rules: Rules,
 }
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
@@ -664,6 +668,7 @@ impl<'a> StageCalc<'a> {
             net,
             mode,
             inputs: None,
+            rules: Rules::LUMPED,
         })
     }
 
@@ -675,6 +680,19 @@ impl<'a> StageCalc<'a> {
             net: None,
             mode,
             inputs: None,
+            rules: Rules::LUMPED,
+        }
+    }
+
+    /// This calculation with the net model of a timer: `ceff` for `timing.net_model = ceff` (the
+    /// sink waveform of the driver through the Elmore pole of the sink) and the iterations of
+    /// the effective capacitance solve. [`Timer::stage_calc`] sets them from the timer; without
+    /// them a stage has the lumped one-pole sink rule.
+    #[must_use]
+    pub fn with_net_model(self, ceff: bool, iters: u32) -> Self {
+        StageCalc {
+            rules: Rules { ceff, iters },
+            ..self
         }
     }
 
@@ -982,25 +1000,41 @@ impl<'a> StageCalc<'a> {
                 .map(|out| (out.delay, out.slew))
                 .collect()
         };
+        // The driver resistance of the timer: the arcs into the pin at the merged slew.
+        let rd = |rf: Rf, slew: f64, ctot: f64| {
+            resistance_over(
+                self.lib,
+                calc,
+                &thr,
+                El::Late,
+                rf,
+                slew,
+                ctot,
+                arcs.iter().map(|a| a.0),
+            )
+            .ok_or(Fallback::DriveRes)
+        };
         match tree {
-            Some(tree) => Ok(Self::detail_on_tree(Some(&thr), tree, sinks, drive)),
-            None => self.detail_with(Some(&thr), at, sinks, drive),
+            Some(tree) => Ok(self.detail_on_tree(Some(&thr), tree, sinks, drive, rd)),
+            None => self.detail_with(Some(&thr), at, sinks, drive, rd),
         }
     }
 
     /// The detail of a stage whose driver gives, per output edge and load,
     /// `drive(edge, load)`: the delay and the output slew of each of its arcs (each value the
     /// worst over them, NaN where none gives one). `thr` are the thresholds of the driver for
-    /// the slews at the sinks.
+    /// the slews at the sinks; `rd(edge, slew, load)` the driver resistance the sink waveform
+    /// reads (`timing.net_model = ceff`).
     pub(crate) fn detail_with(
         &self,
         thr: Option<&PinThr>,
         at: Point,
         sinks: &[StageSink],
         drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
+        rd: impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
     ) -> Result<StageDetail, Diagnostic> {
         let tree = self.stage_tree(at, sinks)?;
-        Ok(Self::detail_on_tree(thr, &tree, sinks, drive))
+        Ok(self.detail_on_tree(thr, &tree, sinks, drive, rd))
     }
 
     /// The wire of a stage whose driver output is at `at` and whose sinks are `sinks`: the
@@ -1045,10 +1079,12 @@ impl<'a> StageCalc<'a> {
 
     /// The detail of a stage on its tree: what [`StageCalc::detail_with`] does after the tree.
     fn detail_on_tree(
+        &self,
         thr: Option<&PinThr>,
         tree: &StageTree,
         sinks: &[StageSink],
         drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
+        rd: impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
     ) -> StageDetail {
         let wire = tree.0.as_ref();
         let lumped_load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
@@ -1070,12 +1106,24 @@ impl<'a> StageCalc<'a> {
                 // `f64::max` returns the other operand of a NaN: the first arc sets the value.
                 d.delay_ps[i] = d.delay_ps[i].max(out_delay);
                 d.out_slew_ps[i] = d.out_slew_ps[i].max(out_slew);
-                for (k, s) in d.sink[i].iter_mut().enumerate() {
-                    let (delay, slew, _) =
-                        sink_hop(false, wire, k, thr, thr, rf, out_slew, |_| Ok(0.0));
-                    s.delay_ps = s.delay_ps.max(delay);
-                    s.slew_ps = s.slew_ps.max(slew);
-                }
+            }
+            // The sinks see the slew the timer merges at the driver pin, measured at the
+            // thresholds of each sink pin (those of the driver for a sink with no cell pin).
+            let slew = d.out_slew_ps[i];
+            if slew.is_nan() {
+                continue;
+            }
+            for (k, s) in d.sink[i].iter_mut().enumerate() {
+                let sthr = sinks[k]
+                    .pin
+                    .and_then(|(c, p)| self.lib.pins_of(c).get(usize::from(p)))
+                    .map(|r| &r.thresholds);
+                let (delay, slew, _) =
+                    sink_hop(self.rules.ceff, wire, k, thr, sthr, rf, slew, |ctot| {
+                        rd(rf, slew, ctot)
+                    });
+                s.delay_ps = delay;
+                s.slew_ps = slew;
             }
         }
         d

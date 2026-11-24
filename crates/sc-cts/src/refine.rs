@@ -462,6 +462,7 @@ impl Cx<'_> {
                 StageSink {
                     at: b.in_at(c.at),
                     cap_ff: b.in_cap_ff,
+                    pin: None,
                 }
             }
             (Kind::Buffer { cell }, None) => {
@@ -469,19 +470,23 @@ impl Cx<'_> {
                 StageSink {
                     at: b.in_at(v.at),
                     cap_ff: b.in_cap_ff,
+                    pin: None,
                 }
             }
             (Kind::Fixed { in_cap_ff, .. }, _) => StageSink {
                 at: v.at,
                 cap_ff: *in_cap_ff,
+                pin: None,
             },
             (Kind::Leaf { cap_ff }, _) => StageSink {
                 at: v.at,
                 cap_ff: *cap_ff,
+                pin: None,
             },
             (Kind::Root(_), _) => StageSink {
                 at: v.at,
                 cap_ff: 0.0,
+                pin: None,
             },
         }
     }
@@ -934,6 +939,7 @@ fn slew_factors(cx: &Cx<'_>) -> Result<Vec<f64>, Diagnostic> {
             let sink = [StageSink {
                 at,
                 cap_ff: 10.0 * b.in_cap_ff,
+                pin: None,
             }];
             let [lo, hi] = SLEW_FIT_PS;
             let d0 = cx.model.estimate(b.cell, at, &sink, lo)?.delay_ps;

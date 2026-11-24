@@ -14,8 +14,14 @@ use sc_steiner::SteinerKnobs;
 pub struct StageSink {
     /// Where the pin is.
     pub at: Point,
-    /// The input capacitance in fF.
+    /// The input capacitance in fF. With `pin` the model reads the capacitance of each edge from
+    /// the library and this is the larger of them.
     pub cap_ff: f64,
+    /// The library cell and pin of the sink, when it is a cell pin: the model reads the
+    /// thresholds of the pin (the slew at the sink is measured between them) and its
+    /// capacitance per edge there. `None` for a port or a sink with no cell: the thresholds of
+    /// the driver and `cap_ff` for both edges.
+    pub pin: Option<(LibCellId, u16)>,
 }
 
 /// The estimate of one stage: the maxima of its [`StageDetail`].
@@ -355,6 +361,7 @@ impl Term {
             None => out.push(StageSink {
                 at: self.at,
                 cap_ff: self.cap_ff,
+                pin: None,
             }),
         }
     }

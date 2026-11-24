@@ -3183,17 +3183,17 @@ measured = 3.496
 max = 313.423
 measured = 298.488
 [stages.limit."caller_vs_timer.path.median_abs_ps"]
-max = 5.688
-measured = 5.408
+max = 2.414
+measured = 2.290
 [stages.limit."caller_vs_timer.path.p95_abs_ps"]
-max = 213.464
-measured = 203.290
+max = 319.750
+measured = 304.514
 [stages.limit."caller_vs_timer.sink_slew.median_abs_ps"]
-max = 38.734
-measured = 36.880
+max = 4.858
+measured = 4.617
 [stages.limit."caller_vs_timer.sink_slew.p95_abs_ps"]
-max = 680.520
-measured = 648.105
+max = 82.879
+measured = 78.922
 [stages.limit."caller_vs_timer.slew.median_abs_ps"]
 max = 1.943
 measured = 1.841
@@ -3201,11 +3201,11 @@ measured = 1.841
 max = 46.241
 measured = 44.030
 [stages.limit."caller_vs_timer.wire.median_abs_ps"]
-max = 5.615
-measured = 5.339
+max = 0.163
+measured = 0.146
 [stages.limit."caller_vs_timer.wire.p95_abs_ps"]
-max = 254.744
-measured = 242.604
+max = 33.256
+measured = 31.663
 [stages.limit."sta_on_our_spef_vs_sta_on_openroad.delay.median_abs_ps"]
 max = 0.633
 measured = 0.593

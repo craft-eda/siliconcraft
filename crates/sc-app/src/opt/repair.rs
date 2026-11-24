@@ -758,6 +758,7 @@ fn port_move(
         port_sinks.push(sc_timing::stage::StageSink {
             at: shift(b.in_off),
             cap_ff: b.timing.in_cap_ff,
+            pin: None,
         });
         let Some(pe) =
             tm.port_stage_estimate(sc_timing::Scenario(0), port, port_at, &port_sinks, lumped)?

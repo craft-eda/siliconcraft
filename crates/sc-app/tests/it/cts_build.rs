@@ -718,6 +718,7 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
             sc_timing::stage::StageSink {
                 at: l.at.unwrap(),
                 cap_ff: l.cap_ff,
+                pin: None,
             }
         })
         .collect();
@@ -792,9 +793,19 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
     dd.worst_sinks(&mut drv);
     assert_eq!(dd.est().load_ff, c.load_ff);
     assert_eq!(drv.len(), sinks.len());
+    // Both calls read the cell at the transition limit of its input, not at 80 ps: the sink
+    // waveform depends on the slew of the driver, so the clock wire is compared with the signal
+    // wire of the same driver stage.
+    let sig = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Signal)
+        .unwrap()
+        .driver_stage_detail(cell, out_pin, sc_buffer::NO_DRIVER, out, &sinks)
+        .unwrap();
+    let mut sdrv = Vec::new();
+    sig.worst_sinks(&mut sdrv);
     assert!(
-        drv.iter().zip(&clock).all(|(a, b)| a.delay_ps == b.0),
-        "{drv:?}"
+        drv.iter().zip(&sdrv).all(|(a, b)| a.delay_ps > b.delay_ps),
+        "{drv:?} {sdrv:?}"
     );
 }
 

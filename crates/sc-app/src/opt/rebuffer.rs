@@ -1223,6 +1223,7 @@ fn body(
                                     .map(|s| StageSink {
                                         at: s.at,
                                         cap_ff: s.cap_ff,
+                                        pin: None,
                                     })
                                     .collect::<Vec<_>>(),
                             )?

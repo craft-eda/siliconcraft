@@ -194,10 +194,12 @@ fn fanin(libs: &LibSet, pin: f64) -> FanIn {
             StageSink {
                 at: AT,
                 cap_ff: pin,
+                pin: None,
             },
             StageSink {
                 at: AT,
                 cap_ff: 2.0,
+                pin: None,
             },
         ],
         pin: 0,
@@ -633,10 +635,12 @@ fn side(libs: &LibSet, pin: f64, max_cap: f64) -> Side {
             StageSink {
                 at: AT,
                 cap_ff: pin,
+                pin: None,
             },
             StageSink {
                 at: AT,
                 cap_ff: 2.0,
+                pin: None,
             },
         ],
         pins: vec![(0, 1)],

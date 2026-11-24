@@ -90,6 +90,7 @@ pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> 
     let probe = [StageSink {
         at: big.out_at(at0),
         cap_ff: cx.cap_limit() / 2.0,
+        pin: None,
     }];
     let band = case
         .model
@@ -120,6 +121,7 @@ pub(crate) fn isolate(case: &Case<'_>) -> Result<Option<Isolation>, Diagnostic> 
                     .map(|&i| StageSink {
                         at: case.leaves[i].at,
                         cap_ff: case.leaves[i].cap_ff,
+                        pin: None,
                     })
                     .collect();
                 let at = centroid(members.iter().map(|&i| case.leaves[i].at));

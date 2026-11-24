@@ -174,7 +174,11 @@ fn built_table(
             let d = calc.stage_detail(
                 id,
                 at,
-                &[sc_timing::stage::StageSink { at, cap_ff: c }],
+                &[sc_timing::stage::StageSink {
+                    at,
+                    cap_ff: c,
+                    pin: None,
+                }],
                 s_in,
             )?;
             table.delay.push(d.delay_ps[rise]);
@@ -326,7 +330,11 @@ fn cells(
                 sc_timing::Scenario(0),
                 id,
                 at,
-                &[sc_timing::stage::StageSink { at, cap_ff: c }],
+                &[sc_timing::stage::StageSink {
+                    at,
+                    cap_ff: c,
+                    pin: None,
+                }],
                 s_in,
                 true,
             )?;
@@ -336,7 +344,11 @@ fn cells(
                     sc_timing::Scenario(0),
                     id,
                     at,
-                    &[sc_timing::stage::StageSink { at, cap_ff: c }],
+                    &[sc_timing::stage::StageSink {
+                        at,
+                        cap_ff: c,
+                        pin: None,
+                    }],
                     s_in,
                     true,
                 )?;

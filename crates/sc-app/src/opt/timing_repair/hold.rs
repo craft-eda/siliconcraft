@@ -320,6 +320,7 @@ impl Planner<'_> {
         let s = [sc_buffer::StageSink {
             at: sink_at,
             cap_ff: sink.cap_ff,
+            pin: None,
         }];
         self.model.stage_estimate(b.cell, at, &s, in_slew).ok()
     }
