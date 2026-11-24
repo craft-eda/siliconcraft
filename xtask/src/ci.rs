@@ -423,7 +423,8 @@ mod tests {
             .unwrap_or_default();
         assert!(
             dev.lines().any(|l| l.starts_with("sc-equiv-model")
-                && l.contains("features = [\"mutation-controls\"]")),
+                && l.contains("features = [")
+                && l.contains("\"mutation-controls\"")),
             "the self dev-dependency that turns on mutation-controls is missing"
         );
     }

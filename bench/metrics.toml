@@ -290,6 +290,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "lower.contents"
+stage = "synth"
+label = "lower: distinct module contents"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.occurrences"
+stage = "synth"
+label = "lower: module occurrences"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "lower.modules"
 stage = "synth"
 label = "lower: modules"
@@ -1857,6 +1873,22 @@ ignore = true
 key = "check.gated_registers"
 stage = "synth"
 label = "check: gated registers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.contents"
+stage = "synth"
+label = "check: modules compared"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.occurrences"
+stage = "synth"
+label = "check: occurrences of the compared modules"
 unit = ""
 digits = 0
 better = "none"
