@@ -734,12 +734,13 @@ fn columns(
     )
 }
 
-/// `insert_insts` adds a cell made after the build where a new build has it (among the
-/// instances in ID order, before the port), with its pin slot, and keeps the pins of the nets on
-/// their objects; `remove_insts` gives the model of the build back, bit for bit. A mutation that
-/// leaves out the renumbering of the nets, or appends the object after the port, fails it.
+/// `insert_insts` adds two cells made after the build where a new build has them (after the
+/// instances in ID order, before the port), with their pin slots, and keeps the pins of the nets
+/// on their objects; `remove_insts` gives the model of the build back, bit for bit. A mutation
+/// that leaves out the renumbering of the pins of the port, or appends the objects after the
+/// port, fails it.
 #[test]
-fn an_inserted_cell_is_where_a_new_build_has_it_and_its_removal_restores_the_build() {
+fn inserted_cells_are_where_a_new_build_has_them_and_their_removal_restores_the_build() {
     let mut db = design(&one_cell());
     add_port(
         &mut db,
@@ -754,32 +755,42 @@ fn an_inserted_cell_is_where_a_new_build_has_it_and_its_removal_restores_the_bui
         )),
     );
     let (mut m, _) = model(&db);
+    let ports = m.port_pins();
     let before = m.clone();
     let b = inst(&db, "b");
     let master = *db.snapshot().design.insts.master.get(b.raw());
     let mut t = db.begin();
     let top = t.design().top.unwrap();
-    let c = t.add_inst("c", top, master).unwrap();
-    let pin = t.add_pin(c, "p0").unwrap();
-    t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
-    t.place(c, Point { x: 30, y: 0 }, Orient::N, PlaceStatus::Placed)
-        .unwrap();
-    let _ = t.commit("buffer");
+    let mut new = Vec::new();
+    for (name, x) in [("c", 30), ("d", 34)] {
+        let c = t.add_inst(name, top, master).unwrap();
+        let pin = t.add_pin(c, "p0").unwrap();
+        t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
+        t.place(c, Point { x, y: 0 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        new.push((c, std::sync::Arc::<str>::from(name)));
+    }
+    let _ = t.commit("buffers");
+    let (c, d) = (new[0].0, new[1].0);
+    // In the other order: the objects follow the IDs.
     let added = m
-        .insert_insts(&db.snapshot(), &[(c, std::sync::Arc::from("c"))])
+        .insert_insts(&db.snapshot(), &[new[1].clone(), new[0].clone()], &ports)
         .unwrap();
     let (fresh, _) = model(&db);
     assert_eq!(columns(&m), columns(&fresh));
-    assert_eq!(added, [obj(&fresh, "c")]);
+    assert_eq!(added, [obj(&fresh, "c"), obj(&fresh, "d")]);
     assert_eq!(m.obj_of(c), Some(added[0]));
-    let slots = m.obj_pins.row(added[0]);
-    assert_eq!(slots.len(), 1);
-    assert_eq!(
-        m.pin_c2[slots[0] as usize],
-        fresh.pin_c2[fresh.obj_pins.row(added[0])[0] as usize]
-    );
+    assert_eq!(m.obj_of(d), Some(added[1]));
+    for &o in &added {
+        let slots = m.obj_pins.row(o);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(
+            m.pin_c2[slots[0] as usize],
+            fresh.pin_c2[fresh.obj_pins.row(o)[0] as usize]
+        );
+    }
     // The pins of the build sit on the same objects as in the new build (which also has the
-    // pin of `c` on the net).
+    // pins of `c` and `d` on the net).
     let srcs = |mm: &sc_place::PlaceModel| -> Vec<ObjSrc> {
         mm.nets
             .row(0)
@@ -788,21 +799,21 @@ fn an_inserted_cell_is_where_a_new_build_has_it_and_its_removal_restores_the_bui
             .collect()
     };
     let mut want = srcs(&fresh);
-    want.retain(|s| *s != ObjSrc::Inst(c));
+    want.retain(|s| *s != ObjSrc::Inst(c) && *s != ObjSrc::Inst(d));
     assert_eq!(srcs(&m), want);
     assert_eq!(srcs(&m).len(), 3);
-    // Inserting it again adds nothing and changes nothing.
+    // Inserting them again adds nothing and changes nothing.
     assert_eq!(
-        m.insert_insts(&db.snapshot(), &[(c, std::sync::Arc::from("c"))])
-            .unwrap(),
+        m.insert_insts(&db.snapshot(), &new, &ports).unwrap(),
         Vec::<usize>::new()
     );
     assert_eq!(columns(&m), columns(&fresh));
-    m.remove_insts(&[c]);
+    m.remove_insts(&[c, d], &ports);
     assert_eq!(columns(&m), columns(&before));
     assert_eq!(m.nets, before.nets);
     assert_eq!(m.obj_pins, before.obj_pins);
     assert_eq!(m.pin_c2, before.pin_c2);
     assert_eq!(m.pin_origin, before.pin_origin);
     assert_eq!(m.obj_of(c), None);
+    assert_eq!(m.obj_of(d), None);
 }

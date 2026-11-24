@@ -1206,7 +1206,7 @@ fn propose(
 }
 
 /// The edit of a round: the resizes in one transaction after the independent check. Returns the
-/// epoch of the commit.
+/// epoch of the commit and the buffers the splits inserted, in creation order.
 fn edit(
     ctx: &mut Ctx,
     hs: &mut HierState,
@@ -1215,7 +1215,7 @@ fn edit(
     splits: &[BufferPlan],
     swaps: &[SwapPlan],
     round: u32,
-) -> Result<Epoch, Diagnostic> {
+) -> Result<(Epoch, Vec<InstId>), Diagnostic> {
     let design = &snap.design;
     let Some(libs) = design.libs.as_deref() else {
         return Err(Diagnostic::new(
@@ -1234,7 +1234,7 @@ fn edit(
         Names::scan(design, &modules)
     };
     let mut txn = ctx.db.begin();
-    if let Err(e) = super::repair::apply_placed(
+    let buffers: Vec<InstId> = match super::repair::apply_placed(
         &mut txn,
         libs,
         &mut names,
@@ -1244,9 +1244,12 @@ fn edit(
         false,
         &hs.known_marks(),
     ) {
-        drop(txn);
-        return Err(e);
-    }
+        Ok(applied) => applied.buffers.iter().map(|b| b.0).collect(),
+        Err(e) => {
+            drop(txn);
+            return Err(e);
+        }
+    };
     // The pins of a swap trade their nets. The independent check of the edit reads the swap from
     // the operation log (check g: the same instance, symmetric pins by the Liberty function), so
     // every edit is verified.
@@ -1267,7 +1270,7 @@ fn edit(
     let change = txn.commit("opt.repair_timing");
     hs.commit = Some((snap.epoch, change.epoch, delta));
     hs.keep(hier, snap.epoch);
-    Ok(change.epoch)
+    Ok((change.epoch, buffers))
 }
 
 /// Takes the last commit back. A commit that added buffers or moved pins (read from its own
@@ -2185,7 +2188,7 @@ fn body(
         let edit_phase = ctx.env.live.phase("edit");
         let plans: Vec<ResizePlan> = prop.moves.iter().map(|m| m.0).collect();
         let split_plans: Vec<BufferPlan> = prop.splits.iter().map(|s| s.0.clone()).collect();
-        let at = edit(
+        let (at, buffers) = edit(
             ctx,
             &mut hs,
             &snap,
@@ -2196,16 +2199,6 @@ fn body(
         )?;
         *commits += 1;
         drop(edit_phase);
-        // The buffers of the splits: the instances the edit added (IDs in creation order).
-        let buffers: Vec<InstId> = if split_plans.is_empty() {
-            Vec::new()
-        } else {
-            let after = ctx.db.snapshot();
-            (snap.design.insts.len()..after.design.insts.len())
-                .map(InstId::new)
-                .filter(|&i| after.design.insts.is_alive(i))
-                .collect()
-        };
         // The placement of the cells of the pass, before its judgement.
         let mut pass_commits = 1_u32;
         let mut pass_moves: Vec<Moved> = Vec::new();

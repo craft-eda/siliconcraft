@@ -48,5 +48,5 @@ pub use gp::{
 pub use hpwl::{HpwlSplit, HpwlSum, hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
 pub use lg::{LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legalize_weighted};
 pub use mixed::{MixedStats, MlgStats};
-pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, RowModel, Segment};
+pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment};
 pub use weights::{MomentumWeights, NetWeigher, criticality, incident_weight, momentum};

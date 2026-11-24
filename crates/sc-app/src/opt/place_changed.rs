@@ -303,6 +303,8 @@ pub(crate) struct PassPlacer {
     window: bool,
     /// The path prefix of each module, as the model names its objects.
     prefix: Vec<Option<String>>,
+    /// The places of the pins of the ports in the nets of the model.
+    ports: sc_place::PortPins,
 }
 
 /// The objects one task of the scan for the neighbours of a pass takes.
@@ -355,12 +357,24 @@ impl PassPlacer {
                 ),
             ));
         }
-        let prefix = sc_db::hier::module_prefixes(&snap.design).unwrap_or_default();
+        // The build of the model has walked the same hierarchy and refuses a shared module
+        // first, with the same code.
+        let prefix = sc_db::hier::module_prefixes(&snap.design).map_err(|e| {
+            Diagnostic::new(
+                sc_place::codes::HIERARCHICAL,
+                format!(
+                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run design.uniquify",
+                    e.inst, e.module, e.count
+                ),
+            )
+        })?;
+        let ports = model.port_pins();
         Ok(Self {
             model,
             held,
             window,
             prefix,
+            ports,
         })
     }
 
@@ -390,7 +404,7 @@ impl PassPlacer {
                 Some((i, name))
             })
             .collect();
-        let objs = self.model.insert_insts(&snap, &named)?;
+        let objs = self.model.insert_insts(&snap, &named, &self.ports)?;
         // The objects are in ascending order, so each goes to its final index.
         for o in objs {
             self.held.insert(o, false);
@@ -407,7 +421,7 @@ impl PassPlacer {
         for &o in objs.iter().rev() {
             self.held.remove(o);
         }
-        self.model.remove_insts(insts);
+        self.model.remove_insts(insts, &self.ports);
     }
 
     /// Database units per micron of the model.

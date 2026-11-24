@@ -117,6 +117,16 @@ impl ObjTable {
     }
 }
 
+/// The places in [`PlaceModel::nets`] of the pins whose object is a port
+/// ([`PlaceModel::port_pins`]).
+#[derive(Clone, Debug, Default)]
+pub struct PortPins {
+    at: Vec<u32>,
+}
+
+/// The pins of the nets one task of the scan for the pins of the ports takes.
+const PORT_SCAN: usize = 1 << 14;
+
 /// A run of sites in one row, free of fixed objects and blockages (a segment), or a whole row.
 /// It covers `[x_lo, x_hi)` at `[y, y + RowModel::height)`.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -618,12 +628,7 @@ impl PlaceModel {
             objs.h.push(h);
             objs.movable.push(movable);
             objs.multi_row.push(movable && height > rows.height);
-            objs.signal_pins.push(to_u32(
-                m.pins
-                    .iter()
-                    .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
-                    .count(),
-            ));
+            objs.signal_pins.push(signal_pins(m));
             objs.at.push(at);
             objs.orient.push(o);
         }
@@ -920,13 +925,7 @@ impl PlaceModel {
             self.objs.w[obj] = w;
             self.objs.h[obj] = h;
             self.objs.multi_row[obj] = self.objs.movable[obj] && height > self.rows.height;
-            self.objs.signal_pins[obj] = to_u32(
-                master
-                    .pins
-                    .iter()
-                    .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
-                    .count(),
-            );
+            self.objs.signal_pins[obj] = signal_pins(master);
             self.objs.at[obj] = Point {
                 x: *design.insts.x.get(inst.raw()),
                 y: *design.insts.y.get(inst.raw()),
@@ -957,21 +956,45 @@ impl PlaceModel {
         Ok(())
     }
 
-    /// Adds the live leaf instances `insts` that were made after the build (a buffer an edit
-    /// inserted) as objects, each with the name the caller gives (`path/local`, as
+    /// The places in [`PlaceModel::nets`] of the pins of the ports, for
+    /// [`PlaceModel::insert_insts`] and [`PlaceModel::remove_insts`]: one pass over the pins of
+    /// the nets, once for a model that a caller keeps. The places hold while the nets are those
+    /// of the build.
+    #[must_use]
+    pub fn port_pins(&self) -> PortPins {
+        let n_inst = self
+            .objs
+            .src
+            .partition_point(|s| matches!(s, ObjSrc::Inst(_)));
+        let n = to_u32(n_inst);
+        let at = sc_kernel::map_range(self.nets.items.len().div_ceil(PORT_SCAN), |c| {
+            let lo = c * PORT_SCAN;
+            (lo..self.nets.items.len().min(lo + PORT_SCAN))
+                .filter(|&i| self.nets.items[i].obj >= n)
+                .map(to_u32)
+                .collect::<Vec<u32>>()
+        });
+        PortPins {
+            at: at.into_iter().flatten().collect(),
+        }
+    }
+
+    /// Adds the live movable leaf instances `insts` that were made after the build (a buffer an
+    /// edit inserted) as objects, each with the name the caller gives (`path/local`, as
     /// [`PlaceModel::build`] names it), for a caller that keeps one model of the design for
     /// legalisation (which reads the objects and the rows, never a net). An object is read as
-    /// the build reads it (master size, place, orientation, movable unless fixed or of a fixed
-    /// class) and goes where the build would put it: among the instances in ID order, before
-    /// the ports. Its pins with a live net get slots after the slots of the build, in pin-ID
-    /// order. The nets stay those of the build: the new pins are in no row of
-    /// [`PlaceModel::nets`] (the pins of a later object are renumbered). An instance the model
-    /// has already, a dead one and a module instance are skipped. Returns the objects of the
-    /// added instances, in ID order.
+    /// the build reads it (master size, place, orientation) and goes where the build would put
+    /// it: after the instances, which have lower IDs (IDs are not reused before compaction), and
+    /// before the ports, whose pins in `ports` (from [`PlaceModel::port_pins`]) are renumbered.
+    /// Its pins with a live net get slots after the slots of the build, in pin-ID order. The
+    /// nets stay those of the build: the new pins are in no row of [`PlaceModel::nets`]. An
+    /// instance the model has already, a dead one, a module instance, a fixed one (it would cut
+    /// the row segments) and one whose ID is below an instance of the model are skipped. Every
+    /// instance is read before the first change, so an error leaves the model as it was.
+    /// Returns the objects of the added instances, in ID order.
     ///
-    /// Cost: the pins of the new instances, the move of the object columns and pin rows after
-    /// the place of each (the ports, as the new instances have the highest IDs) and one pass
-    /// over the pins of the nets for the renumbering, in parallel chunks.
+    /// Cost: the pins of the new instances and, for each, the move of the object columns and
+    /// pin rows of the ports and the renumbering of the pins of the ports; never the design.
     ///
     /// # Errors
     /// `PLC0012` when a pin of the master has no shape that fits 32 bits.
@@ -979,59 +1002,65 @@ impl PlaceModel {
         &mut self,
         snap: &Snapshot,
         insts: &[(InstId, Arc<str>)],
+        ports: &PortPins,
     ) -> Result<Vec<usize>, Diagnostic> {
         let design = &snap.design;
         let Some(libs) = design.libs.as_ref() else {
             return Ok(Vec::new());
         };
+        let n_inst = self
+            .objs
+            .src
+            .partition_point(|s| matches!(s, ObjSrc::Inst(_)));
+        let last = self.objs.src[..n_inst].last().map(|s| match *s {
+            ObjSrc::Inst(i) => i,
+            ObjSrc::Port(_) => unreachable!("instances come first"),
+        });
         let mut todo: Vec<&(InstId, Arc<str>)> = insts
             .iter()
             .filter(|(i, _)| {
                 i.raw() < design.insts.len()
                     && design.insts.is_alive(*i)
-                    && matches!(design.insts.master.get(i.raw()), MasterRef::LibCell(_))
+                    && last.is_none_or(|l| *i > l)
             })
             .collect();
         todo.sort_by_key(|(i, _)| *i);
         todo.dedup_by_key(|(i, _)| *i);
-        let mut added = Vec::new();
+        // Every instance is read first: an error leaves the model.
+        let mut ready = Vec::with_capacity(todo.len());
         for (inst, name) in todo {
-            if self.obj_of(*inst).is_some() {
-                continue;
-            }
             let MasterRef::LibCell(cell) = *design.insts.master.get(inst.raw()) else {
                 continue;
             };
             let master = libs.master(cell);
             let row = inst.raw();
-            let status = *design.insts.status.get(row);
+            if *design.insts.status.get(row) == PlaceStatus::Fixed || fixed_class(master.class) {
+                continue;
+            }
             let at = Point {
                 x: *design.insts.x.get(row),
                 y: *design.insts.y.get(row),
             };
             let orient = *design.insts.orient.get(row);
-            let movable = status != PlaceStatus::Fixed && !fixed_class(master.class);
-            let (w, h) = (master.size.x, master.size.y);
-            let height = if sideways(orient) { w } else { h };
-            // The pin slots, in pin-ID order, before any change: an error leaves the model.
             let slots = slots_of(design, master, *inst, name)?;
-            let n_inst = self
+            ready.push((*inst, name.clone(), master, at, orient, slots));
+        }
+        let mut objs = Vec::with_capacity(ready.len());
+        for (inst, name, master, at, orient, slots) in ready {
+            // After the instances (the new ones have higher IDs), before the ports.
+            let k = self
                 .objs
                 .src
                 .partition_point(|s| matches!(s, ObjSrc::Inst(_)));
-            let k = self.objs.src[..n_inst].partition_point(|s| match *s {
-                ObjSrc::Inst(x) => x < *inst,
-                ObjSrc::Port(_) => false,
-            });
+            let (w, h) = (master.size.x, master.size.y);
+            let height = if sideways(orient) { w } else { h };
             let table = &mut self.objs;
-            table.src.insert(k, ObjSrc::Inst(*inst));
-            table.name.insert(k, name.clone());
+            table.src.insert(k, ObjSrc::Inst(inst));
+            table.name.insert(k, name);
             table.w.insert(k, w);
             table.h.insert(k, h);
-            table.movable.insert(k, movable);
-            table
-                .multi_row
-                .insert(k, movable && height > self.rows.height);
+            table.movable.insert(k, true);
+            table.multi_row.insert(k, height > self.rows.height);
             table.signal_pins.insert(k, signal_pins(master));
             table.at.insert(k, at);
             table.orient.insert(k, orient);
@@ -1050,23 +1079,19 @@ impl PlaceModel {
             for off in &mut self.obj_pins.offsets[k + 2..] {
                 *off += len;
             }
-            self.shift_net_objs(to_u32(k), 1);
-            added.push(*inst);
+            self.shift_port_pins(ports, 1);
+            objs.push(k);
         }
-        // A later insert moves the objects after it: the indices are read at the end.
-        let mut objs: Vec<usize> = added.iter().filter_map(|&inst| self.obj_of(inst)).collect();
-        objs.sort_unstable();
         Ok(objs)
     }
 
     /// Takes the objects of the instances `insts`, added by [`PlaceModel::insert_insts`], out of
     /// the model again (for an edit that was undone; an object of the build has pins in the nets
-    /// and is not taken out this way): their object rows and pin
-    /// rows go, the objects after them move up and the pins of the nets are renumbered. Their
-    /// pin slots go when they are the last slots (an undo takes the newest objects first) and
-    /// are left unread otherwise. An instance the model does not have is skipped. Cost as
-    /// [`PlaceModel::insert_insts`].
-    pub fn remove_insts(&mut self, insts: &[InstId]) {
+    /// and is not taken out this way): their object rows and pin rows go, the ports move up and
+    /// their pins in `ports` are renumbered. Their pin slots go when they are the last slots (an
+    /// undo takes the newest objects first) and are left unread otherwise. An instance the model
+    /// does not have is skipped. Cost as [`PlaceModel::insert_insts`].
+    pub fn remove_insts(&mut self, insts: &[InstId], ports: &PortPins) {
         let mut objs: Vec<usize> = insts.iter().filter_map(|&i| self.obj_of(i)).collect();
         objs.sort_unstable();
         objs.dedup();
@@ -1093,7 +1118,7 @@ impl PlaceModel {
                 *off -= len;
             }
             let tail = self.pin_c2.len().saturating_sub(gone.len());
-            let mut sorted = gone.clone();
+            let mut sorted = gone;
             sorted.sort_unstable();
             if sorted
                 .iter()
@@ -1103,21 +1128,17 @@ impl PlaceModel {
                 self.pin_c2.truncate(tail);
                 self.pin_origin.truncate(tail);
             }
-            self.shift_net_objs(to_u32(k), -1);
+            self.shift_port_pins(ports, -1);
         }
     }
 
-    /// Moves the object of every pin of the nets at or after `from` by `by` (1 after an insert
-    /// at `from`, -1 after a removal at `from`, where no pin names `from` itself), in parallel
-    /// chunks of the pins.
-    fn shift_net_objs(&mut self, from: u32, by: i32) {
-        sc_kernel::for_chunks_mut(&mut self.nets.items, 1 << 14, |_, chunk| {
-            for p in chunk {
-                if p.obj >= from {
-                    p.obj = p.obj.wrapping_add_signed(by);
-                }
-            }
-        });
+    /// Moves the object of every pin of a port by `by` (1 after an insert before the ports, -1
+    /// after a removal there). Costs the pins of the ports.
+    fn shift_port_pins(&mut self, ports: &PortPins, by: i32) {
+        for &i in &ports.at {
+            let p = &mut self.nets.items[i as usize];
+            p.obj = p.obj.wrapping_add_signed(by);
+        }
     }
 
     /// The number of nets (rows of [`PlaceModel::nets`]), dead ones included.
