@@ -758,6 +758,33 @@ impl<'a> StageCalc<'a> {
         sinks: &[StageSink],
         in_slew_ps: f64,
     ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail_in(cell, at, sinks, in_slew_ps, None)
+    }
+
+    /// [`StageCalc::stage_detail`] on the tree of the stage ([`StageCalc::stage_tree`], made for
+    /// the same place and sinks): the same numbers bit for bit, with no tree built.
+    ///
+    /// # Errors
+    /// `TIM0606` when `cell` is not a buffer.
+    pub fn stage_detail_on(
+        &self,
+        tree: &StageTree,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail_in(cell, at, sinks, in_slew_ps, Some(tree))
+    }
+
+    fn stage_detail_in(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+        tree: Option<&StageTree>,
+    ) -> Result<StageDetail, Diagnostic> {
         let b = self.buffer_timing(cell).ok_or_else(|| {
             Diagnostic::new(
                 crate::codes::MOVE_UNUSABLE,
@@ -766,7 +793,7 @@ impl<'a> StageCalc<'a> {
         })?;
         let rec = &self.lib.arcs_of(cell)[0];
         let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
-        self.detail(&[(rec, in_slew_ps)], thr, at, sinks)
+        self.detail(&[(rec, in_slew_ps)], thr, at, sinks, tree)
     }
 
     /// The estimate of the stage of a driver that is any cell: [`StageDetail::est`] of
@@ -809,6 +836,35 @@ impl<'a> StageCalc<'a> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
+        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, None)
+    }
+
+    /// [`StageCalc::driver_stage_detail`] on the tree of the stage ([`StageCalc::stage_tree`],
+    /// made for the same place and sinks): the same numbers bit for bit, with no tree built.
+    ///
+    /// # Errors
+    /// `TIM0606` for an output pin the cell does not have.
+    pub fn driver_stage_detail_on(
+        &self,
+        tree: &StageTree,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, Some(tree))
+    }
+
+    fn driver_stage_detail_in(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        tree: Option<&StageTree>,
+    ) -> Result<StageDetail, Diagnostic> {
         let pins = self.lib.pins_of(cell);
         let limit = |p: u16| {
             pins.get(usize::from(p))
@@ -844,7 +900,7 @@ impl<'a> StageCalc<'a> {
                     "the driver has no such pin".to_owned(),
                 )
             })?;
-        self.detail(&arcs, thr, at, sinks)
+        self.detail(&arcs, thr, at, sinks, tree)
     }
 
     /// The delay of `cell` through each of its input pins to `out_pin`, per output edge, at the
@@ -909,13 +965,15 @@ impl<'a> StageCalc<'a> {
     }
 
     /// The detail of a stage over `arcs` (each with its input slew): each value the worst over
-    /// the arcs that have a table for the edge, NaN where none has.
+    /// the arcs that have a table for the edge, NaN where none has. On `tree` when given, else
+    /// on the tree it builds.
     fn detail(
         &self,
         arcs: &[(&ArcRec, f64)],
         thr: PinThr,
         at: Point,
         sinks: &[StageSink],
+        tree: Option<&StageTree>,
     ) -> Result<StageDetail, Diagnostic> {
         let calc = calc(self.mode);
         let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
@@ -924,7 +982,10 @@ impl<'a> StageCalc<'a> {
                 .map(|out| (out.delay, out.slew))
                 .collect()
         };
-        self.detail_with(Some(&thr), at, sinks, drive)
+        match tree {
+            Some(tree) => Ok(Self::detail_on_tree(Some(&thr), tree, sinks, drive)),
+            None => self.detail_with(Some(&thr), at, sinks, drive),
+        }
     }
 
     /// The detail of a stage whose driver gives, per output edge and load,
@@ -938,6 +999,21 @@ impl<'a> StageCalc<'a> {
         sinks: &[StageSink],
         drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
     ) -> Result<StageDetail, Diagnostic> {
+        let tree = self.stage_tree(at, sinks)?;
+        Ok(Self::detail_on_tree(thr, &tree, sinks, drive))
+    }
+
+    /// The wire of a stage whose driver output is at `at` and whose sinks are `sinks`: the
+    /// Steiner tree of the pins, the pi models and the Elmore delays of the wire model of the
+    /// timed nets. It does not depend on the driver cell, so one tree serves every cell with the
+    /// same output pin place ([`StageCalc::stage_detail_on`],
+    /// [`StageCalc::driver_stage_detail_on`]); the numbers are those of the calls that build it
+    /// themselves, bit for bit. A lumped calculation gives a tree with no wire.
+    ///
+    /// # Errors
+    /// `TIM0401` for a pin without a location (cannot happen here: every pin has one), and the
+    /// error of the FLUTE tables.
+    pub fn stage_tree(&self, at: Point, sinks: &[StageSink]) -> Result<StageTree, Diagnostic> {
         let wire = match self.net {
             Some((ctx, _, clock)) => {
                 let lut = Lut::load()?;
@@ -964,6 +1040,17 @@ impl<'a> StageCalc<'a> {
             }
             None => None,
         };
+        Ok(StageTree(wire))
+    }
+
+    /// The detail of a stage on its tree: what [`StageCalc::detail_with`] does after the tree.
+    fn detail_on_tree(
+        thr: Option<&PinThr>,
+        tree: &StageTree,
+        sinks: &[StageSink],
+        drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
+    ) -> StageDetail {
+        let wire = tree.0.as_ref();
         let lumped_load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
         let none = SinkWire {
             delay_ps: f64::NAN,
@@ -977,7 +1064,7 @@ impl<'a> StageCalc<'a> {
         };
         for rf in Rf::ALL {
             let i = rf.idx();
-            let load = wire.as_ref().map_or(lumped_load, |nw| nw.pi[i].total());
+            let load = wire.map_or(lumped_load, |nw| nw.pi[i].total());
             d.load_ff[i] = load;
             for (out_delay, out_slew) in drive(rf, load) {
                 // `f64::max` returns the other operand of a NaN: the first arc sets the value.
@@ -985,15 +1072,20 @@ impl<'a> StageCalc<'a> {
                 d.out_slew_ps[i] = d.out_slew_ps[i].max(out_slew);
                 for (k, s) in d.sink[i].iter_mut().enumerate() {
                     let (delay, slew, _) =
-                        sink_hop(false, wire.as_ref(), k, thr, thr, rf, out_slew, |_| Ok(0.0));
+                        sink_hop(false, wire, k, thr, thr, rf, out_slew, |_| Ok(0.0));
                     s.delay_ps = s.delay_ps.max(delay);
                     s.slew_ps = s.slew_ps.max(slew);
                 }
             }
         }
-        Ok(d)
+        d
     }
 }
+
+/// The wire of one stage ([`StageCalc::stage_tree`]): the tree of its pins with the pi models and
+/// the Elmore delays per edge, or no wire for a lumped stage.
+#[derive(Clone, Debug)]
+pub struct StageTree(Option<crate::para::NetWire>);
 
 /// The stage model of the timer: the detail of [`StageCalc`], and its wire RC ((0, 0) for a
 /// lumped stage).

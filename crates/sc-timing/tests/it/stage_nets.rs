@@ -195,6 +195,17 @@ pub(crate) fn caller_terms(
     ids: &BTreeMap<String, NetId>,
     n: &StageNet,
 ) -> Terms {
+    caller_terms_in(t, db, ids, n, false)
+}
+
+/// [`caller_terms`], with the tree of the stage made once and passed to the call when `on_tree`.
+pub(crate) fn caller_terms_in(
+    t: &mut Timer,
+    db: &Db,
+    ids: &BTreeMap<String, NetId>,
+    n: &StageNet,
+    on_tree: bool,
+) -> Terms {
     let sc = Scenario(0);
     let snap = db.snapshot();
     let placement = sc_db::DesignPlacement::of(db.id(), &snap);
@@ -210,8 +221,14 @@ pub(crate) fn caller_terms(
             .unwrap()
             .with_inputs(&inputs);
         let v = guard.pin_vertex(pin).unwrap();
-        calc.driver_stage_detail(cell, out_pin, v.0, st.at.unwrap(), &st.sinks)
-            .unwrap()
+        if on_tree {
+            let tree = calc.stage_tree(st.at.unwrap(), &st.sinks).unwrap();
+            calc.driver_stage_detail_on(&tree, cell, out_pin, v.0, st.at.unwrap(), &st.sinks)
+                .unwrap()
+        } else {
+            calc.driver_stage_detail(cell, out_pin, v.0, st.at.unwrap(), &st.sinks)
+                .unwrap()
+        }
     } else {
         let port: PortId = guard.net_driver_port(flat).unwrap();
         guard
@@ -309,4 +326,28 @@ fn print_the_gaps() {
     for ((term, kind), g) in gaps(&sc_testdata::stage_nets::subset()) {
         println!("    (\"{term}\", DriverKind::{kind:?}, {g:.4}),");
     }
+}
+
+/// One tree of a stage serves every driver cell at its output pin place: the detail on the tree
+/// is the detail of the call that builds its own, bit for bit (a port net has no driver cell and
+/// takes no tree).
+#[test]
+fn a_stage_on_its_tree_equals_the_stage_that_builds_its_own() {
+    let nets = sc_testdata::stage_nets::subset();
+    let (db, ids) = build(&nets);
+    let mut t = timer(&db);
+    let bits = |x: &Terms| -> Vec<u64> {
+        let mut v: Vec<f64> = x.delay.iter().chain(&x.slew).copied().collect();
+        v.extend(x.wire.iter().flatten());
+        v.extend(x.sink_slew.iter().flatten());
+        v.iter().map(|f| f.to_bits()).collect()
+    };
+    let mut checked = 0;
+    for n in &nets {
+        let own = caller_terms_in(&mut t, &db, &ids, n, false);
+        let shared = caller_terms_in(&mut t, &db, &ids, n, true);
+        assert_eq!(bits(&own), bits(&shared), "{}", n.out_net());
+        checked += 1;
+    }
+    assert!(checked > 20, "{checked} nets");
 }
