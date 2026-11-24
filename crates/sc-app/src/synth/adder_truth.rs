@@ -76,7 +76,10 @@ impl<'a> Truth<'a> {
             None => lib.inverter().0,
         };
         let m = libs.master(cell);
-        let out = m.pins.iter().find(|p| p.direction == PinDirection::Output)?;
+        let out = m
+            .pins
+            .iter()
+            .find(|p| p.direction == PinDirection::Output)?;
         let cin = m
             .pins
             .iter()
@@ -102,10 +105,20 @@ impl<'a> Truth<'a> {
     ///
     /// # Errors
     /// `APP1450` when the map or the timer fails.
-    #[allow(clippy::cast_possible_truncation, reason = "ps to fs, a few seconds at most")]
-    pub(crate) fn rank(&self, arch: AdderArch, spec: &Spec<'_>) -> Result<Option<(Fs, f64)>, Diagnostic> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "ps to fs, a few seconds at most"
+    )]
+    pub(crate) fn rank(
+        &self,
+        arch: AdderArch,
+        spec: &Spec<'_>,
+    ) -> Result<Option<(Fs, f64)>, Diagnostic> {
         let fail = |what: &str, d: &Diagnostic| {
-            Diagnostic::new(TRUTH_FAILED, format!("the ground truth of {}: {what}: {}", arch.name(), d.message))
+            Diagnostic::new(
+                TRUTH_FAILED,
+                format!("the ground truth of {}: {what}: {}", arch.name(), d.message),
+            )
         };
         // The inputs: one per distinct leaf node, in order of first use.
         let mut leaves: Vec<u32> = Vec::new();
@@ -127,8 +140,18 @@ impl<'a> Truth<'a> {
             let x = inputs[k];
             Ok(if l.is_compl() { x.not() } else { x })
         };
-        let a: Vec<Lit> = spec.a.iter().map(|&l| mine(l, &mut ir)).collect::<Result<_, _>>().map_err(|d| fail("inputs", &d))?;
-        let b: Vec<Lit> = spec.b.iter().map(|&l| mine(l, &mut ir)).collect::<Result<_, _>>().map_err(|d| fail("inputs", &d))?;
+        let a: Vec<Lit> = spec
+            .a
+            .iter()
+            .map(|&l| mine(l, &mut ir))
+            .collect::<Result<_, _>>()
+            .map_err(|d| fail("inputs", &d))?;
+        let b: Vec<Lit> = spec
+            .b
+            .iter()
+            .map(|&l| mine(l, &mut ir))
+            .collect::<Result<_, _>>()
+            .map_err(|d| fail("inputs", &d))?;
         let cin = mine(spec.cin, &mut ir).map_err(|d| fail("inputs", &d))?;
         let need_cout = spec.want.iter().any(Option::is_none);
         let (sums, cout) = {
@@ -160,26 +183,52 @@ impl<'a> Truth<'a> {
         );
         for (k, &n) in leaves.iter().enumerate() {
             let t = (spec.arrive)(Lit::new(sc_bit::NodeId::new(n), false));
-            let _ = writeln!(sdc, "set_input_delay {} -clock clk [get_ports {{i[{k}]}}]", ps(t));
+            let _ = writeln!(
+                sdc,
+                "set_input_delay {} -clock clk [get_ports {{i[{k}]}}]",
+                ps(t)
+            );
         }
         for k in 0..outs.len() {
-            let c = spec.load.get(k).copied().filter(|c| *c > 0.0).unwrap_or(self.load_ff);
+            let c = spec
+                .load
+                .get(k)
+                .copied()
+                .filter(|c| *c > 0.0)
+                .unwrap_or(self.load_ff);
             let r = spec.required.get(k).copied().unwrap_or(FS_INF);
             let od = if r == FS_INF { 0.0 } else { PERIOD - ps(r) };
             let _ = writeln!(sdc, "set_load {c} [get_ports {{o[{k}]}}]");
-            let _ = writeln!(sdc, "set_output_delay {od} -clock clk [get_ports {{o[{k}]}}]");
+            let _ = writeln!(
+                sdc,
+                "set_output_delay {od} -clock clk [get_ports {{o[{k}]}}]"
+            );
         }
-        let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "adder.sdc")
-            .map_err(|d| fail("constraints", &Diagnostic::new(TRUTH_FAILED, format!("{d:?}"))))?;
+        let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "adder.sdc").map_err(|d| {
+            fail(
+                "constraints",
+                &Diagnostic::new(TRUTH_FAILED, format!("{d:?}")),
+            )
+        })?;
         let ir = Arc::new(ir);
         let mut db = Db::new();
         let mut t = db.begin();
         t.set_libs(self.libs.clone())
             .map_err(|e| fail("library", &Diagnostic::new(TRUTH_FAILED, format!("{e:?}"))))?;
-        let mapped = map_design(&ir, self.lib, self.libs, self.opts, &mut t)
-            .map_err(|d| fail("map", d.first().unwrap_or(&Diagnostic::new(TRUTH_FAILED, "no diagnostic"))))?;
+        let mapped = map_design(&ir, self.lib, self.libs, self.opts, &mut t).map_err(|d| {
+            fail(
+                "map",
+                d.first()
+                    .unwrap_or(&Diagnostic::new(TRUTH_FAILED, "no diagnostic")),
+            )
+        })?;
         t.add_constraints("adder.sdc", "default", cmds)
-            .map_err(|e| fail("constraints", &Diagnostic::new(TRUTH_FAILED, format!("{e:?}"))))?;
+            .map_err(|e| {
+                fail(
+                    "constraints",
+                    &Diagnostic::new(TRUTH_FAILED, format!("{e:?}")),
+                )
+            })?;
         let _ = t.commit("truth");
         let snap = db.snapshot();
         let job = Job::new(None);
@@ -235,7 +284,11 @@ impl BenchTruth {
     ///
     /// # Errors
     /// The message of the failed map or timer.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "ps and fs")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "ps and fs"
+    )]
     pub fn slack(
         &self,
         arch: AdderArch,
@@ -245,15 +298,32 @@ impl BenchTruth {
     ) -> Result<(f64, f64), String> {
         let tk = TimingKnobs::default();
         let wk = WireKnobs::default();
-        let truth = Truth::new(&self.libs, &self.lib, &self.opts, &tk, &wk, Some(&self.driver))
-            .ok_or_else(|| "the library has no inverter".to_owned())?;
+        let truth = Truth::new(
+            &self.libs,
+            &self.lib,
+            &self.opts,
+            &tk,
+            &wk,
+            Some(&self.driver),
+        )
+        .ok_or_else(|| "the library has no inverter".to_owned())?;
         // The operand bits are the nodes 1.. of a scratch module: the leaf of bit i of a is
         // node 2 i + 1 and of b node 2 i + 2.
         let node = |k: usize| sc_bit::NodeId::new(u32::try_from(k).unwrap_or(u32::MAX));
-        let a: Vec<Lit> = (0..width).map(|i| Lit::new(node(2 * i + 1), false)).collect();
-        let b: Vec<Lit> = (0..width).map(|i| Lit::new(node(2 * i + 2), false)).collect();
+        let a: Vec<Lit> = (0..width)
+            .map(|i| Lit::new(node(2 * i + 1), false))
+            .collect();
+        let b: Vec<Lit> = (0..width)
+            .map(|i| Lit::new(node(2 * i + 2), false))
+            .collect();
         let want: Vec<Option<u32>> = (0..=width)
-            .map(|k| if k < width { Some(u32::try_from(k).unwrap_or(0)) } else { None })
+            .map(|k| {
+                if k < width {
+                    Some(u32::try_from(k).unwrap_or(0))
+                } else {
+                    None
+                }
+            })
             .collect();
         let arrive = |l: Lit| {
             let k = l.node().raw() as usize;

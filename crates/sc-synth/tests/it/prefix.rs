@@ -32,10 +32,16 @@ fn every_graph_is_a_prefix_of_adjacent_groups_up_to_130_positions() {
 fn the_graphs_have_their_published_depth() {
     for m in 2usize..=130 {
         let log = usize::BITS - (m - 1).leading_zeros();
-        assert_eq!(PrefixGraph::ripple(m).depth(), u32::try_from(m - 1).unwrap());
+        assert_eq!(
+            PrefixGraph::ripple(m).depth(),
+            u32::try_from(m - 1).unwrap()
+        );
         assert_eq!(PrefixGraph::sklansky(m).depth(), log, "sklansky {m}");
         assert_eq!(PrefixGraph::kogge_stone(m).depth(), log, "kogge-stone {m}");
-        assert!(PrefixGraph::brent_kung(m).depth() <= 2 * log - 1, "brent-kung {m}");
+        assert!(
+            PrefixGraph::brent_kung(m).depth() <= 2 * log - 1,
+            "brent-kung {m}"
+        );
     }
     // Brent-Kung has the fewest operators of the log-depth graphs; ripple the fewest of all.
     let m = 64;
@@ -96,9 +102,17 @@ fn every_candidate_adds_on_every_pattern_up_to_five_bits_with_and_without_carry_
             for arch in AdderArch::catalogue(w + usize::from(with_cin)) {
                 let mut ir = BitIr::new();
                 let m = ir.add_module("t");
-                let a: Vec<Lit> = (0..w).map(|i| ir.add_input(m, "a", i as u32).unwrap()).collect();
-                let b: Vec<Lit> = (0..w).map(|i| ir.add_input(m, "b", i as u32).unwrap()).collect();
-                let c = if with_cin { ir.add_input(m, "c", 0).unwrap() } else { Lit::FALSE };
+                let a: Vec<Lit> = (0..w)
+                    .map(|i| ir.add_input(m, "a", i as u32).unwrap())
+                    .collect();
+                let b: Vec<Lit> = (0..w)
+                    .map(|i| ir.add_input(m, "b", i as u32).unwrap())
+                    .collect();
+                let c = if with_cin {
+                    ir.add_input(m, "c", 0).unwrap()
+                } else {
+                    Lit::FALSE
+                };
                 let (sums, cout) = {
                     let mut s = BitSink::new(&mut ir, m, None);
                     build_adder(&mut s, arch, &a, &b, c, true).unwrap()
@@ -120,9 +134,19 @@ fn every_candidate_adds_on_every_pattern_up_to_five_bits_with_and_without_carry_
                     }
                     let z = x + y + u32::from(ci);
                     for (k, &s) in sums.iter().enumerate() {
-                        assert_eq!(eval(&ir, s, &inputs), (z >> k) & 1 == 1, "{} w {w} p {p} bit {k}", arch.name());
+                        assert_eq!(
+                            eval(&ir, s, &inputs),
+                            (z >> k) & 1 == 1,
+                            "{} w {w} p {p} bit {k}",
+                            arch.name()
+                        );
                     }
-                    assert_eq!(eval(&ir, cout, &inputs), (z >> w) & 1 == 1, "{} w {w} p {p} cout", arch.name());
+                    assert_eq!(
+                        eval(&ir, cout, &inputs),
+                        (z >> w) & 1 == 1,
+                        "{} w {w} p {p} cout",
+                        arch.name()
+                    );
                 }
             }
         }
@@ -151,7 +175,10 @@ fn the_sink_folds_constants_and_makes_equal_gates_once() {
     for n in ir.nodes_of(m) {
         if ir.node_kind(n) == NodeKind::And {
             let [x, y] = ir.fanins(n);
-            assert!(seen.insert((x.raw().min(y.raw()), x.raw().max(y.raw()))), "{n}");
+            assert!(
+                seen.insert((x.raw().min(y.raw()), x.raw().max(y.raw()))),
+                "{n}"
+            );
         }
     }
 }
@@ -218,11 +245,23 @@ fn the_corners_and_edges_of_the_taxonomy_are_the_named_networks() {
     for n in [8usize, 16, 32, 64] {
         let big = clog(n);
         let sig = |g: PrefixGraph| g.signature();
-        assert_eq!(sig(PrefixGraph::taxonomy(n, 0, 0)), sig(PrefixGraph::kogge_stone(n)));
-        assert_eq!(sig(PrefixGraph::taxonomy(n, 0, big - 1)), sig(PrefixGraph::sklansky(n)));
-        assert_eq!(sig(PrefixGraph::taxonomy(n, big - 1, 0)), sig(PrefixGraph::brent_kung(n)));
+        assert_eq!(
+            sig(PrefixGraph::taxonomy(n, 0, 0)),
+            sig(PrefixGraph::kogge_stone(n))
+        );
+        assert_eq!(
+            sig(PrefixGraph::taxonomy(n, 0, big - 1)),
+            sig(PrefixGraph::sklansky(n))
+        );
+        assert_eq!(
+            sig(PrefixGraph::taxonomy(n, big - 1, 0)),
+            sig(PrefixGraph::brent_kung(n))
+        );
         // Han-Carlson is sparseness 2 with a Kogge-Stone core.
-        assert_eq!(sig(PrefixGraph::taxonomy(n, 1, 0)), sig(PrefixGraph::sparse(n, 1)));
+        assert_eq!(
+            sig(PrefixGraph::taxonomy(n, 1, 0)),
+            sig(PrefixGraph::sparse(n, 1))
+        );
     }
 }
 
@@ -234,7 +273,10 @@ fn a_sparse_tree_has_one_level_more_than_the_minimum_and_a_wide_carry_fanout() {
             let g = PrefixGraph::sparse(n, s);
             assert!(covers(&g), "n {n} s {s}");
             // The carry of the last group joins the combine level of the others.
-            assert!(g.depth() == big + 1 || g.depth() == big, "levels, n {n} s {s}");
+            assert!(
+                g.depth() == big + 1 || g.depth() == big,
+                "levels, n {n} s {s}"
+            );
             // The carry below a group is read by every position of the group.
             assert!(g.max_fanout() >= (1usize << s) - 1, "fanout, n {n} s {s}");
         }
@@ -254,7 +296,11 @@ fn the_catalogue_has_no_two_graphs_alike_and_starts_with_the_corners() {
     }
     // 64 positions: the 21 points of the plane l + f + t = 5 (three of them the corners), ripple
     // and the sparse trees that are not Han-Carlson.
-    assert!(AdderArch::catalogue(64).len() >= 22, "{}", AdderArch::catalogue(64).len());
+    assert!(
+        AdderArch::catalogue(64).len() >= 22,
+        "{}",
+        AdderArch::catalogue(64).len()
+    );
 }
 
 #[test]
@@ -265,9 +311,13 @@ fn a_constant_addend_is_an_incrementer_of_the_live_bits_not_a_graph_shifted_by_t
     for arch in AdderArch::catalogue(w - 2) {
         let mut ir = BitIr::new();
         let m = ir.add_module("t");
-        let a: Vec<Lit> = (0..w).map(|i| ir.add_input(m, "a", i as u32).unwrap()).collect();
+        let a: Vec<Lit> = (0..w)
+            .map(|i| ir.add_input(m, "a", i as u32).unwrap())
+            .collect();
         let x2 = ir.add_input(m, "x", 0).unwrap();
-        let b: Vec<Lit> = (0..w).map(|i| if i == 2 { x2 } else { Lit::FALSE }).collect();
+        let b: Vec<Lit> = (0..w)
+            .map(|i| if i == 2 { x2 } else { Lit::FALSE })
+            .collect();
         // The two low bits make no carry; the graph runs over the five above.
         assert_eq!(dead_low_bits(&a, &b, Lit::FALSE), 2);
         assert_eq!(live_positions(&a, &b, Lit::FALSE), 5);
@@ -290,9 +340,19 @@ fn a_constant_addend_is_an_incrementer_of_the_live_bits_not_a_graph_shifted_by_t
             inputs.insert(x2.node().raw(), xv);
             let z = va + (u32::from(xv) << 2);
             for (k, &s) in sums.iter().enumerate() {
-                assert_eq!(eval(&ir, s, &inputs), (z >> k) & 1 == 1, "{} p {p} bit {k}", arch.name());
+                assert_eq!(
+                    eval(&ir, s, &inputs),
+                    (z >> k) & 1 == 1,
+                    "{} p {p} bit {k}",
+                    arch.name()
+                );
             }
-            assert_eq!(eval(&ir, cout, &inputs), (z >> w) & 1 == 1, "{} p {p} cout", arch.name());
+            assert_eq!(
+                eval(&ir, cout, &inputs),
+                (z >> w) & 1 == 1,
+                "{} p {p} cout",
+                arch.name()
+            );
         }
     }
 }
@@ -304,9 +364,13 @@ fn an_incrementer_is_shallower_in_the_log_architectures_than_in_brent_kung() {
     let depth = |arch: AdderArch| {
         let mut ir = BitIr::new();
         let m = ir.add_module("t");
-        let a: Vec<Lit> = (0..w).map(|i| ir.add_input(m, "a", i as u32).unwrap()).collect();
+        let a: Vec<Lit> = (0..w)
+            .map(|i| ir.add_input(m, "a", i as u32).unwrap())
+            .collect();
         let x2 = ir.add_input(m, "x", 0).unwrap();
-        let b: Vec<Lit> = (0..w).map(|i| if i == 2 { x2 } else { Lit::FALSE }).collect();
+        let b: Vec<Lit> = (0..w)
+            .map(|i| if i == 2 { x2 } else { Lit::FALSE })
+            .collect();
         assert_eq!(dead_low_bits(&a, &b, Lit::FALSE), 2);
         let (sums, _) = {
             let mut s = BitSink::new(&mut ir, m, None);
@@ -348,7 +412,10 @@ fn the_pruned_catalogue_keeps_brent_kung_the_fastest_and_the_smallest_within_the
         assert!(p.len() <= 8 && p.len() >= 2, "m {m}: {}", p.len());
         assert!(p.contains(&AdderArch::BrentKung), "m {m}");
         // Every candidate is from the catalogue, in its order.
-        let pos: Vec<usize> = p.iter().map(|a| all.iter().position(|b| b == a).unwrap()).collect();
+        let pos: Vec<usize> = p
+            .iter()
+            .map(|a| all.iter().position(|b| b == a).unwrap())
+            .collect();
         assert!(pos.windows(2).all(|w| w[0] < w[1]), "m {m}: {pos:?}");
         // The shallowest graph of the catalogue is kept.
         let best = all.iter().map(|a| a.graph(m).depth()).min().unwrap();
@@ -357,7 +424,12 @@ fn the_pruned_catalogue_keeps_brent_kung_the_fastest_and_the_smallest_within_the
         // Brent-Kung, which stays as the adder of the lowering.
         let cost = |a: &AdderArch| {
             let g = a.graph(m);
-            [g.depth() as usize, g.max_fanout(), g.tracks(), g.signature().len()]
+            [
+                g.depth() as usize,
+                g.max_fanout(),
+                g.tracks(),
+                g.signature().len(),
+            ]
         };
         for a in p.iter().filter(|a| **a != AdderArch::BrentKung) {
             let ca = cost(a);

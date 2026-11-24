@@ -159,7 +159,10 @@ fn nldm_row(
         "synth.dont_use".to_owned(),
         KnobValue::List(dont_use.to_vec()),
     );
-    knobs.insert("timing.delay_calc".to_owned(), KnobValue::Str("correlate".to_owned()));
+    knobs.insert(
+        "timing.delay_calc".to_owned(),
+        KnobValue::Str("correlate".to_owned()),
+    );
     knobs.insert("timing.wire".to_owned(), KnobValue::Str("none".to_owned()));
     ctx.env.knobs = knobs;
     // A period far above any delay: the arrival is the period less the worst slack.
@@ -175,7 +178,8 @@ fn nldm_row(
     let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "arith.sdc").map_err(|d| format!("{d:?}"))?;
     let mut t = ctx.db.begin();
     t.set_libs(libs.clone()).map_err(|e| format!("{e:?}"))?;
-    t.set_extension(std::sync::Arc::new(ir)).map_err(|e| format!("{e:?}"))?;
+    t.set_extension(std::sync::Arc::new(ir))
+        .map_err(|e| format!("{e:?}"))?;
     t.add_constraints("arith.sdc", "default", cmds)
         .map_err(|e| format!("{e:?}"))?;
     let _ = t.commit("setup");
@@ -271,8 +275,19 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
                     (to_fs(x), to_fs(y))
                 })
                 .unzip();
-            Ok(adder_row(&lib, &mopts, &run, Some(&pricing), arch, w, false, &a, &b, k as u64)
-                .map_err(|d| format!("{} {}", d.code().as_str(), d.message)))
+            Ok(adder_row(
+                &lib,
+                &mopts,
+                &run,
+                Some(&pricing),
+                arch,
+                w,
+                false,
+                &a,
+                &b,
+                k as u64,
+            )
+            .map_err(|d| format!("{} {}", d.code().as_str(), d.message)))
         })
     })
     .map_err(|d| anyhow!("{}", d.message))?
@@ -313,7 +328,9 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         let mut b: Vec<(usize, usize)> = Vec::new();
         for (k, r) in rows.iter().enumerate() {
             match b.last_mut() {
-                Some(last) if (rows[last.0].width, &rows[last.0].profile) == (r.width, &r.profile) => {
+                Some(last)
+                    if (rows[last.0].width, &rows[last.0].profile) == (r.width, &r.profile) =>
+                {
                     last.1 = k + 1;
                 }
                 _ => b.push((k, k + 1)),
@@ -333,7 +350,15 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
                     (x * ps(stage), y * ps(stage))
                 })
                 .collect();
-            Ok(nldm_row(&reg, &libs, &dont_use_list, arch, w, &arr, load_ff))
+            Ok(nldm_row(
+                &reg,
+                &libs,
+                &dont_use_list,
+                arch,
+                w,
+                &arr,
+                load_ff,
+            ))
         })
     })
     .map_err(|d| anyhow!("{}", d.message))?
@@ -355,7 +380,9 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
                     (x * ps(stage), y * ps(stage))
                 })
                 .collect();
-            Ok(truth.slack(arch, w, &arr, 1.0e6).map(|(s, a)| (1.0e6 - s, a)))
+            Ok(truth
+                .slack(arch, w, &arr, 1.0e6)
+                .map(|(s, a)| (1.0e6 - s, a)))
         })
     })
     .map_err(|d| anyhow!("{}", d.message))?
@@ -370,15 +397,24 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     let (mut sel_ok, mut sel_n, mut worst_gap) = (0usize, 0usize, 0.0f64);
     for &(lo, hi) in &bounds {
         let chunk = &rows[lo..hi];
-        worst_gap = chunk
+        worst_gap = chunk.iter().fold(worst_gap, |g, r| {
+            g.max((r.truth_delay_ps - r.nldm_delay_ps).abs())
+        });
+        let best = chunk
             .iter()
-            .fold(worst_gap, |g, r| g.max((r.truth_delay_ps - r.nldm_delay_ps).abs()));
-        let best = chunk.iter().map(|r| r.nldm_delay_ps).fold(f64::INFINITY, f64::min);
+            .map(|r| r.nldm_delay_ps)
+            .fold(f64::INFINITY, f64::min);
         for factor in [1.0, 1.25, 1.6] {
             let req = best * factor;
             let rank = |d: f64, a: f64| (((req - d) * 1000.0).round() as Fs, a);
-            let t: Vec<(Fs, f64)> = chunk.iter().map(|r| rank(r.truth_delay_ps, r.truth_area_um2)).collect();
-            let n: Vec<(Fs, f64)> = chunk.iter().map(|r| rank(r.nldm_delay_ps, r.nldm_area_um2)).collect();
+            let t: Vec<(Fs, f64)> = chunk
+                .iter()
+                .map(|r| rank(r.truth_delay_ps, r.truth_area_um2))
+                .collect();
+            let n: Vec<(Fs, f64)> = chunk
+                .iter()
+                .map(|r| rank(r.nldm_delay_ps, r.nldm_area_um2))
+                .collect();
             sel_n += 1;
             sel_ok += usize::from(pick(&t) == pick(&n));
         }
@@ -418,7 +454,12 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
             let req = (best_fs as f64 * factor).round() as Fs;
             let ranks: Vec<(Fs, f64)> = chunk
                 .iter()
-                .map(|r| (req - (r.model_delay_ps * 1000.0).round() as Fs, r.model_area_um2))
+                .map(|r| {
+                    (
+                        req - (r.model_delay_ps * 1000.0).round() as Fs,
+                        r.model_area_um2,
+                    )
+                })
                 .collect();
             if let Some(k) = pick(&ranks) {
                 match which {
@@ -451,8 +492,20 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     );
     println!(
         "{:>5} {:>9} {:>12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>4} {:>4} {:>4} {:>6}  sel",
-        "width", "profile", "arch", "model_ps", "model_um2", "table_ps", "nldm_ps", "nldm_um2", "m1_ps",
-        "cells", "ops", "aig", "fo", "span"
+        "width",
+        "profile",
+        "arch",
+        "model_ps",
+        "model_um2",
+        "table_ps",
+        "nldm_ps",
+        "nldm_um2",
+        "m1_ps",
+        "cells",
+        "ops",
+        "aig",
+        "fo",
+        "span"
     );
     for r in &rows {
         println!(
@@ -486,7 +539,11 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         let chunk = &rows[lo..hi];
         groups += 1;
         let by = |f: fn(&Row) -> bool| chunk.iter().find(|r| f(r)).map(|r| r.arch.clone());
-        let (bm, bn, b1) = (by(|r| r.best_model), by(|r| r.best_nldm), by(|r| r.best_delay));
+        let (bm, bn, b1) = (
+            by(|r| r.best_model),
+            by(|r| r.best_nldm),
+            by(|r| r.best_delay),
+        );
         agree += usize::from(bm == bn);
         m1_agree += usize::from(b1 == bn);
         pick_ok += usize::from(by(|r| r.picked_tight) == bm);

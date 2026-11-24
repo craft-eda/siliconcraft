@@ -158,7 +158,13 @@ impl AdderArch {
             let keep = max.max(2) - 1;
             let n = order.len();
             let mut picked: Vec<usize> = (0..keep)
-                .map(|k| order[if keep == 1 { 0 } else { k * (n - 1) / (keep - 1) }])
+                .map(|k| {
+                    order[if keep == 1 {
+                        0
+                    } else {
+                        k * (n - 1) / (keep - 1)
+                    }]
+                })
                 .collect();
             picked.push(0);
             front = picked;
@@ -523,7 +529,9 @@ impl PrefixGraph {
         let mut wires: std::collections::BTreeMap<(u32, usize), (usize, usize)> =
             std::collections::BTreeMap::new();
         for (k, &(_, lo)) in self.combs.iter().enumerate() {
-            let e = wires.entry((lv[m + k], lo)).or_insert((pos[lo], pos[m + k]));
+            let e = wires
+                .entry((lv[m + k], lo))
+                .or_insert((pos[lo], pos[m + k]));
             e.1 = e.1.max(pos[m + k]);
         }
         let mut best = 0;

@@ -87,7 +87,12 @@ fn by_commands(arch: AdderArch, w: usize, arrive: &[(f64, f64)]) -> (f64, f64) {
 
 #[test]
 fn the_selection_by_the_ground_truth_equals_the_commands_on_the_bench_cases() {
-    let truth = BenchTruth::new(sky130(), &sc_synth::DontUse::default(), "sky130_fd_sc_hd__inv_1").unwrap();
+    let truth = BenchTruth::new(
+        sky130(),
+        &sc_synth::DontUse::default(),
+        "sky130_fd_sc_hd__inv_1",
+    )
+    .unwrap();
     for w in [8usize, 16, 24] {
         for profile in ["flat", "late_msb", "late_lsb", "late_b"] {
             let arrive: Vec<(f64, f64)> = (0..w).map(|i| arrival(profile, i, w)).collect();
@@ -129,7 +134,12 @@ fn the_selection_by_the_ground_truth_equals_the_commands_on_the_bench_cases() {
 
 #[test]
 fn the_ground_truth_depends_on_the_arrivals_and_the_required_time() {
-    let truth = BenchTruth::new(sky130(), &sc_synth::DontUse::default(), "sky130_fd_sc_hd__inv_1").unwrap();
+    let truth = BenchTruth::new(
+        sky130(),
+        &sc_synth::DontUse::default(),
+        "sky130_fd_sc_hd__inv_1",
+    )
+    .unwrap();
     let w = 16;
     let flat: Vec<(f64, f64)> = vec![(0.0, 0.0); w];
     let late: Vec<(f64, f64)> = (0..w).map(|i| arrival("late_lsb", i, w)).collect();
@@ -138,5 +148,8 @@ fn the_ground_truth_depends_on_the_arrivals_and_the_required_time() {
     let (s1, _) = truth.slack(a, w, &late, 5000.0).unwrap();
     let (s2, _) = truth.slack(a, w, &flat, 4000.0).unwrap();
     assert!(s1 < s0 - 20.0, "late operands cost slack: {s0} {s1}");
-    assert!((s0 - s2 - 1000.0).abs() < 0.01, "required time shifts the slack: {s0} {s2}");
+    assert!(
+        (s0 - s2 - 1000.0).abs() < 0.01,
+        "required time shifts the slack: {s0} {s2}"
+    );
 }

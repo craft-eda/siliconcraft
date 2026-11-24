@@ -1159,7 +1159,10 @@ fn a_late_marked_ripple_adder_is_rebuilt_as_a_prefix_adder_and_the_round_is_kept
     );
     assert!(!chosen.contains_key("ripple"), "{out}");
     assert_eq!(adders["kept"], true, "{out}");
-    assert!(wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]), "{out}");
+    assert!(
+        wns(&out["end"]["wns_ps"]) > wns(&out["start"]["wns_ps"]),
+        "{out}"
+    );
 }
 
 #[test]

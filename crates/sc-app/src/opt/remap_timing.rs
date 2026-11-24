@@ -56,9 +56,9 @@ use serde::{Deserialize, Serialize};
 use super::timing_repair::design_area;
 use crate::builtin::fail;
 use crate::registry::Registry;
+use crate::synth::adder_select::AdderSelect;
 use crate::synth::provider::{NetlistTiming, SlackBudget, StepFigures};
 use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
-use crate::synth::adder_select::AdderSelect;
 use crate::synth::scoped::{ScopedHooks, exclude_marked};
 use crate::timing::step_model::StepModel;
 use sc_synth::rewrite::{
@@ -669,11 +669,8 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         round += 1;
         let select_round = !adders_done;
         adders_done = true;
-        let rw: &dyn sc_synth::rewrite::RegionGenerator = if select_round {
-            &adders
-        } else {
-            &critical
-        };
+        let rw: &dyn sc_synth::rewrite::RegionGenerator =
+            if select_round { &adders } else { &critical };
         let _phase = ctx.env.live.phase("remap");
         ctx.env
             .live

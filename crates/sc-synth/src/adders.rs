@@ -19,12 +19,12 @@ use sc_core::id::{DpRegionId, ModuleId};
 
 use crate::codes::SYN0416;
 use crate::matchlib::MatchLib;
+use crate::prefix::{AdderArch, GateSink, Prefix};
+use crate::timing::ModuleNets;
 use crate::timing::{NoWire, SpanWire};
 use crate::{
     FS_INF, Fs, MapOpts, ModuleTimes, Region, RegionCover, RegionRun, TableLine, cover_region,
 };
-use crate::prefix::{AdderArch, GateSink, Prefix};
-use crate::timing::ModuleNets;
 
 /// The gate sink of an adder on module `m` of a Bit IR: constants fold and equal gates are made
 /// once (the table is a lookup, never iterated).
@@ -428,7 +428,10 @@ fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>> {
 ///
 /// # Errors
 /// The errors of the Bit IR builders.
-#[allow(clippy::type_complexity, reason = "the parts of one module, in build order")]
+#[allow(
+    clippy::type_complexity,
+    reason = "the parts of one module, in build order"
+)]
 pub fn adder_module(
     arch: AdderArch,
     width: usize,
@@ -527,8 +530,12 @@ pub fn adder_row(
     // The cover: the whole module as one region, the inputs at the profile.
     let mut times = ModuleTimes::default();
     for (i, (&x, &y)) in a.iter().zip(&b).enumerate() {
-        times.inputs.push((x, arrive_a.get(i).copied().unwrap_or(0)));
-        times.inputs.push((y, arrive_b.get(i).copied().unwrap_or(0)));
+        times
+            .inputs
+            .push((x, arrive_a.get(i).copied().unwrap_or(0)));
+        times
+            .inputs
+            .push((y, arrive_b.get(i).copied().unwrap_or(0)));
     }
     times.inputs.sort_by_key(|e| e.0.raw());
     let mut sorted: Vec<Lit> = outs.clone();

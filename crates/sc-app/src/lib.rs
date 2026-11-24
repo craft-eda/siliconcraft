@@ -66,9 +66,9 @@ pub use opt::{
     run_failing_after_level, run_timer_per_round,
 };
 pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
-pub use synth::provider::{NetlistTiming, ProviderOpts};
 #[doc(hidden)]
 pub use synth::adder_truth::BenchTruth;
+pub use synth::provider::{NetlistTiming, ProviderOpts};
 pub use synth::scoped_hook;
 pub use timing::step_model::StepModel;
 

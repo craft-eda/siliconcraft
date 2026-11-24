@@ -30,8 +30,8 @@ use sc_db::{ArithKind, Design, Role};
 use sc_synth::adders::{BitSink, Pricing, better, build_adder, live_positions, priced_cover};
 use sc_synth::net_region::{GateInst, NetRegion};
 use sc_synth::prefix::AdderArch;
-use sc_synth::timing::NoWire;
 use sc_synth::timing::ModuleNets;
+use sc_synth::timing::NoWire;
 use sc_synth::{
     FS_INF, Fs, MapOpts, MatchLib, ModuleTimes, Region, RegionCover, RegionRun, cover_region,
 };
@@ -184,7 +184,10 @@ impl RegionGenerator for AdderSelect<'_> {
         )
     }
 
-    #[allow(clippy::too_many_lines, reason = "the boundary check, the build and the choice of one region")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the boundary check, the build and the choice of one region"
+    )]
     fn choose(
         &self,
         d: &Design,
@@ -379,8 +382,11 @@ impl RegionGenerator for AdderSelect<'_> {
                 .zip(&new)
                 .map(|(o, n)| (o.raw(), *n))
                 .collect();
-            let mut pairs: Vec<(Lit, sc_core::id::NetId)> =
-                new.iter().copied().zip(r.output_nets.iter().copied()).collect();
+            let mut pairs: Vec<(Lit, sc_core::id::NetId)> = new
+                .iter()
+                .copied()
+                .zip(r.output_nets.iter().copied())
+                .collect();
             pairs.sort_by_key(|p| p.0.raw());
             if pairs.windows(2).any(|x| x[0].0 == x[1].0) {
                 return Ok(Choice::Skip("equal_outputs"));
