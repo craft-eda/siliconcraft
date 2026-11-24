@@ -4,7 +4,7 @@
 //! the excused search, the cover rows, the x rate and the replay of lanes). Registers start at
 //! their reset values (a free register at a random word), take their next-state literal each
 //! step and every input is free: a word of the run is one round of 64 lanes, its seed is
-//! [`round_seed`], so the words depend on the seed only, never on the thread count or on how
+//! `round_seed`, so the words depend on the seed only, never on the thread count or on how
 //! many rounds run at once ([`sample`] batches them under a fixed budget).
 //!
 //! Memory of a run: the kernel graph (24 bytes per node plus the tables, none here) and
