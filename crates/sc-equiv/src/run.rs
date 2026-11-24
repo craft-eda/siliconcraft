@@ -2144,7 +2144,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     for (k, b) in staged.batches.iter().enumerate() {
         loops.push((format!("batch{}", k + 2), b));
     }
-    let table = crate::drops::table(&m.model, &red, first, &loops);
+    let table = crate::drops::table(&m.model, &m.names, &red, first, &loops);
     if let Err(d) = write_file(&cx.layout.drops(), table.as_bytes()) {
         st.diags.push(d);
     }

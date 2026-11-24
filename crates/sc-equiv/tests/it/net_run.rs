@@ -1647,7 +1647,7 @@ fn a_false_enum_fact_is_dropped() {
     let mut rows = table.lines();
     assert_eq!(
         rows.next(),
-        Some("loop\tround\tcause\titem\texcuse\trelation")
+        Some("loop\tround\tcause\titem\texcuse\trelation\tnames")
     );
     let rows: Vec<Vec<&str>> = rows.map(|l| l.split('\t').collect()).collect();
     let model = std::fs::read(d.path().join("equiv/cert/model.aig")).unwrap();
@@ -1669,6 +1669,9 @@ fn a_false_enum_fact_is_dropped() {
             && row[5].starts_with("holds ")
             && is_latch(&row[5][6..])
             && row[4].split(',').count() >= 2
+            // The names column gives the register bit of the literal.
+            && row[6].trim_start_matches('!').starts_with("gold:")
+            && !row[6].contains("and")
     });
     assert!(dropped_clause, "{table}");
     let kept = rows.iter().filter(|row| row[2] == "kept").count() as u64;
