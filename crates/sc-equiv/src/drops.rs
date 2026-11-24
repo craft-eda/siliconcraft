@@ -26,9 +26,9 @@ use std::sync::Mutex;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::names::NameTable;
 use sc_equiv_aig::{Aig, Lit, file_vars};
+use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::induct::{DropItem, DropProgress, Induction};
 use sc_equiv_search::prune::Reduced;
-use sc_equiv_search::sim::Candidate;
 
 /// The header line of the table.
 pub(crate) const HEADER: &str = "loop\tround\tcause\titem\texcuse\trelation\tnames\n";

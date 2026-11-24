@@ -20,11 +20,12 @@ use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::rtl::map::{MapOptions, map_proposing};
 use sc_equiv::search::SearchBudget;
+use sc_equiv::search::candidate::Candidate;
 use sc_equiv::search::cover::{CoverParams, Simulation};
 use sc_equiv::search::induct::{StepCheck, induct_covered};
 use sc_equiv::search::prune::Reduced;
 use sc_equiv::search::regpair::seeds_with;
-use sc_equiv::search::sim::{Candidate, SimScope};
+use sc_equiv::search::signature::SimScope;
 
 fn gold(case: &str) -> (Model, Facts) {
     let (a, _) = sc_equiv::rtl::json::read(&ast(case)).unwrap();

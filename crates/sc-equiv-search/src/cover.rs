@@ -31,7 +31,8 @@ use std::collections::{HashMap, HashSet};
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
 
-use crate::sim::{Candidate, sample};
+use crate::candidate::Candidate;
+use crate::signature::sample;
 
 /// The most CTIs recorded in one loop of the search.
 pub const MAX_CTIS: usize = 16;
@@ -271,7 +272,7 @@ fn rows(aig: &Aig, rails: &RailMap, cubes: &[Cube], sim: &Simulation) -> Rows {
     sample(aig, sim.rounds, sim.steps, sim.seed, |vals| {
         for (k, &v) in vars.iter().enumerate() {
             let w = vals[v as usize];
-            let known = x_of[k].map_or(!0, |x| !crate::sim::word(vals, x));
+            let known = x_of[k].map_or(!0, |x| !crate::signature::word(vals, x));
             true_words[k].push(w & known);
             false_words[k].push(!w & known);
         }

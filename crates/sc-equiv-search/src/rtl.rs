@@ -7,7 +7,7 @@
 //! a houdini loop \[@houdini01\].
 
 use crate::aig::Lit;
-use crate::sim::Candidate;
+use crate::candidate::Candidate;
 
 /// The most clauses one fact gives, in enumeration order.
 pub const MAX_FACT_CLAUSES: usize = 256;

@@ -26,7 +26,7 @@ use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Engine, NetlistJob, run_netlist};
 use sc_equiv::runner::{Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
-use sc_equiv::search::sim::SimScope;
+use sc_equiv::search::signature::SimScope;
 use sc_kernel::Job;
 
 use super::meter::JobMeter;

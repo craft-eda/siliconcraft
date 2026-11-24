@@ -13,7 +13,7 @@
 
 use sc_equiv_aig::Aig;
 
-use crate::sim::{sample, word};
+use crate::signature::{sample, word};
 
 /// Per target (bad property) of `cover`, in order: the number of sampled steps in which the
 /// target is 0 and the number of steps sampled. Each of `rounds` runs simulates `steps` steps
@@ -37,7 +37,7 @@ pub fn x_rate(cover: &Aig, rounds: u32, steps: u32, seed: u64) -> Vec<(u64, u64)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Stimulus, round_seed};
+    use crate::signature::{Stimulus, round_seed};
     use sc_equiv_aig::{Init, Lit};
 
     #[test]

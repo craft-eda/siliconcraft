@@ -19,7 +19,7 @@
 
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
-use sc_equiv_search::sim::Candidate;
+use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::witness::Extras;
 
 /// A model cut to a cone, with the variable of each model variable in the cut.
@@ -327,7 +327,7 @@ mod tests {
     use sc_equiv_cert::aiger::Aig as CertAig;
     use sc_equiv_cert::check::{Kind, Options, check};
     use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
-    use sc_equiv_search::sim::Candidate;
+    use sc_equiv_search::candidate::Candidate;
     use sc_equiv_search::witness::{Extras, witness, witness_with};
 
     use super::{cut, cut_with, lemmas};

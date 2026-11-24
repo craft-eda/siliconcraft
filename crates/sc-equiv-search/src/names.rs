@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use sc_equiv_aig::{Aig, NameTable, Side};
 
-use crate::sim::Candidate;
+use crate::candidate::Candidate;
 
 /// The candidate `Equal(gold, impl)` for each name that has exactly one latch on each side.
 /// The order is the creation order of the gold latches.

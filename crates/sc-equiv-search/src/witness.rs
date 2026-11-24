@@ -34,7 +34,7 @@
 
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 
-use crate::sim::Candidate;
+use crate::candidate::Candidate;
 
 /// Why no witness can be made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

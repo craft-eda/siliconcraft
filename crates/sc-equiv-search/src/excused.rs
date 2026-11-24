@@ -10,7 +10,7 @@
 //! two bits disagree in most lanes of every step; the search therefore starts from the
 //! guards, not from the pairs.
 //!
-//! It uses the same random simulation as [`crate::sim`] (same rounds, steps and seed) three
+//! It uses the same random simulation as [`crate::signature`] (same rounds, steps and seed) three
 //! more times:
 //!
 //! 1. Roles. A free-start bit is a register value latch (name table) whose value in step 1,
@@ -51,7 +51,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use sc_equiv_aig::{Aig, Lit, NameTable, RailMap};
 
-use crate::sim::{Candidate, sample, word};
+use crate::candidate::Candidate;
+use crate::signature::{sample, word};
 
 /// How many guards each pair proposes at most.
 pub const MAX_GUARDS: usize = 2;
@@ -90,7 +91,7 @@ fn x_word(vals: &[u64], reg: Reg) -> u64 {
     reg.1.map_or(0, |x| word(vals, x))
 }
 
-/// One hash step (the `SplitMix64` finaliser, as in [`crate::sim`]).
+/// One hash step (the `SplitMix64` finaliser, as in [`crate::signature`]).
 const fn mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);

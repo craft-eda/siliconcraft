@@ -29,8 +29,9 @@ use sc_core::reg_name::{Key, key_name, keys as flop_keys, split, unescape};
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, LatchId, Lit, NameTable, RailMap, Side};
 
+use crate::candidate::Candidate;
 use crate::regreport::Unmatched;
-use crate::sim::{Candidate, SimScope, candidates_in};
+use crate::signature::{SimScope, candidates_in};
 
 /// How many names each rule used or refused.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -1138,7 +1139,7 @@ mod tests {
         // traces, where the copies differ before the first load.
         let w = crate::witness::witness(&aig, &out.lemmas, &rails, first, &out.proves)
             .unwrap_or_else(|e| panic!("{e:?}"));
-        let stim = crate::sim::Stimulus::new(&w, 3, 16);
+        let stim = crate::signature::Stimulus::new(&w, 3, 16);
         for lane in 0..64 {
             let ev = sc_equiv_aig::eval(&w, &stim.lane_trace(&w, lane));
             for t in 0..16 {
@@ -1189,7 +1190,7 @@ mod tests {
     )]
     fn the_x_guards_skip_the_logic_that_gates_a_source() {
         let (aig, rails, _, _, _, out_of_range) = fifo_read();
-        let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
+        let sim = crate::signature::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
         // `p == 3` is the next state of `dx` itself; its inputs `p0` and `p1` are not constant.
         assert_eq!(
             x_guards(&aig, &rails, &sim),
@@ -1230,7 +1231,7 @@ mod tests {
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let mut rails = RailMap::new();
         rails.insert(dl, dxl);
-        let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
+        let sim = crate::signature::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
         assert!(sim.contains(&Candidate::Const(gated, false)), "{sim:?}");
         assert!(sim.contains(&Candidate::Const(pr, false)), "{sim:?}");
         assert_eq!(
@@ -1356,7 +1357,7 @@ mod tests {
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let mut rails = RailMap::new();
         rails.insert(vl, xll);
-        let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
+        let sim = crate::signature::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
         for l in [a0l, deepl, xll, l1l, l2l] {
             assert!(sim.contains(&Candidate::Const(l, false)), "{sim:?}");
         }

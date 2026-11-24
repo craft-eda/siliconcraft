@@ -27,7 +27,7 @@ use sc_equiv::aig::read_trace;
 use sc_equiv::budget::Budget;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine, NetlistJob, Report, run_netlist_with_rules};
-use sc_equiv::search::sim::SimScope;
+use sc_equiv::search::signature::SimScope;
 use sc_equiv::verdict::{BitStatus, RunStatus};
 use sc_equiv_model::rules::{Mutation, Rules};
 use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};

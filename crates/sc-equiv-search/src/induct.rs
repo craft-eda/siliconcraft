@@ -71,9 +71,9 @@ use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver};
 
+use crate::candidate::Candidate;
 use crate::cover::{self, CoverParams, CoverReport, Cube, Cut};
 use crate::sat::Cnf;
-use crate::sim::Candidate;
 use crate::{SearchBudget, SearchStop};
 
 mod step;
@@ -2264,7 +2264,7 @@ mod tests {
 
     use super::*;
     use crate::names::name_pairs;
-    use crate::sim::{Stimulus, candidates};
+    use crate::signature::{Stimulus, candidates};
     use crate::witness::{WitnessError, build, witness};
 
     fn budget() -> SearchBudget {

@@ -246,7 +246,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         unroll_cap: set.unroll_cap,
         reset_steps: set.reset_steps,
         // Every gate, the candidates the frontend check has always used.
-        sim_scope: sc_equiv::search::sim::SimScope::Nodes,
+        sim_scope: sc_equiv::search::signature::SimScope::Nodes,
         engine: set.engine,
         checker: set.checker,
         gold_mul: set.gold_mul,

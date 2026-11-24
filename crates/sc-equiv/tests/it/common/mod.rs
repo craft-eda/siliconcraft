@@ -131,7 +131,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        sim_scope: sc_equiv::search::sim::SimScope::Latches,
+        sim_scope: sc_equiv::search::signature::SimScope::Latches,
         engine: sc_equiv::run::Engine::Induct,
         checker: sc_equiv::run::Checker::Certifaiger,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),

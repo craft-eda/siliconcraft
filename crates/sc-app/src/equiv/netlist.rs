@@ -12,7 +12,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_equiv::run::{BlackBoxEntry, NetlistJob, run_netlist_observed};
 use sc_equiv::runner::Runner;
-use sc_equiv::search::sim::SimScope;
+use sc_equiv::search::signature::SimScope;
 use sc_equiv::verdict::RunStatus;
 use sc_frontend::codes::NO_TOP;
 use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};

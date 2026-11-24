@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, AigBuilder, Init, LatchId, Lit, NameTable, RailMap, Trace};
 
-use crate::sim::Candidate;
+use crate::candidate::Candidate;
 
 const ZERO: u8 = 0;
 const ONE: u8 = 1;

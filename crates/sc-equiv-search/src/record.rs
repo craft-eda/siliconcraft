@@ -21,8 +21,8 @@ use sc_core::hier_name::{Form, HierPath};
 use sc_core::reg_name::{Key, split};
 use sc_equiv_aig::{Aig, NameTable, Side};
 
+use crate::candidate::Candidate;
 use crate::regpair::gold_keys;
-use crate::sim::Candidate;
 
 /// The first line of the file.
 pub const HEADER: &str = "equiv-record 1";

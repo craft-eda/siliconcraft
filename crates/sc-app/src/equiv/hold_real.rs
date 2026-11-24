@@ -17,7 +17,7 @@ use sc_equiv::codes::{EQV0007, EQV0016};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine, NetlistJob, run_netlist};
-use sc_equiv::search::sim::SimScope;
+use sc_equiv::search::signature::SimScope;
 use sc_equiv::verdict::{BitStatus, RunStatus};
 use sc_kernel::Job;
 

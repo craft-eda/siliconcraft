@@ -13,10 +13,10 @@ use sc_equiv_aig::names::Side;
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Bit4, ModuleId};
 use sc_equiv_model::miter::{Miter, RegBitRef};
+use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::prune::Reduced;
 use sc_equiv_search::regpair::MAX_RTL_CANDIDATES;
 use sc_equiv_search::rtl::{instantiate, template};
-use sc_equiv_search::sim::Candidate;
 
 /// The candidates of the facts, with what they came from.
 #[derive(Clone, Debug, Default)]
