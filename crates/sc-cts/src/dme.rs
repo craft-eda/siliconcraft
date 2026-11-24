@@ -40,7 +40,7 @@ pub const NO_CELL: u16 = u16::MAX;
 /// The most active nodes of a round that compare all pairs instead of using the index.
 pub const BRUTE: usize = 64;
 
-/// One subtree. 96 bytes.
+/// One subtree. 104 bytes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
     /// The merging region.
@@ -58,6 +58,9 @@ pub struct Node {
     pub sink: u32,
     /// The cell of the buffer at the point, else [`NO_CELL`].
     pub cell: u16,
+    /// The input slew of the buffer in ps where the builder knows it (the output of a delay
+    /// stage that drives it alone); NaN: the model's assumed slew.
+    pub in_slew: f64,
 }
 
 impl Node {
@@ -76,7 +79,28 @@ impl Node {
             e: [0; 2],
             sink,
             cell: NO_CELL,
+            in_slew: f64::NAN,
         }
+    }
+
+    /// The input slew of the buffer: the known one, else the model's assumed slew.
+    #[must_use]
+    pub fn slew_in(&self, m: &dyn DelayModel) -> f64 {
+        if self.in_slew.is_nan() {
+            m.assumed_slew()
+        } else {
+            self.in_slew
+        }
+    }
+
+    /// The active-edge slew at the output of the buffer, the input slew of what it drives;
+    /// the assumed slew for a node without a buffer.
+    #[must_use]
+    pub fn slew_out(&self, m: &dyn DelayModel) -> f64 {
+        if self.cell == NO_CELL {
+            return m.assumed_slew();
+        }
+        m.slew_at(usize::from(self.cell), self.below.cap, self.slew_in(m))
     }
 
     /// The delays, load and stage wire seen from above: through the buffer if it has one.
@@ -86,7 +110,7 @@ impl Node {
             return (self.below, self.w);
         }
         let i = usize::from(self.cell);
-        let d = m.delay(i, self.below.cap);
+        let d = m.delay_at(i, self.below.cap, self.slew_in(m));
         (
             Side {
                 tmax: self.below.tmax + d,
@@ -152,6 +176,7 @@ fn join(a: &Node, b: &Node, cx: &Cx<'_>) -> Result<(Node, i64), Diagnostic> {
             e: [s.ea, s.eb],
             sink: NONE,
             cell: NO_CELL,
+            in_slew: f64::NAN,
         },
         s.ea + s.eb,
     ))
@@ -183,6 +208,7 @@ fn wrap(n: &Node, cell: u16, m: &dyn DelayModel) -> Node {
         e: [0; 2],
         sink: NONE,
         cell,
+        in_slew: f64::NAN,
     }
 }
 

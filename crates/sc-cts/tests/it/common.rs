@@ -71,8 +71,6 @@ pub fn limits() -> BuildLimits {
         cluster_size: 16,
         cluster_diameter_dbu: 40_000,
         max_detour_dbu: 100_000,
-        useful_cells: false,
-        gate_stages: false,
     }
 }
 

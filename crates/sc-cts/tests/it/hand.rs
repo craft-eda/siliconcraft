@@ -181,6 +181,7 @@ fn tabled(steiner: bool) -> sc_cts::Tabled {
             slews,
             loads,
             delay,
+            worst_slew: slew.clone(),
             slew,
         }],
         slew_k: 4.0_f64.ln(),
@@ -214,6 +215,8 @@ fn a_stage_is_loaded_with_the_wire_that_is_built() {
         ],
         clusters: 1,
         over_limit: 0,
+        root_slew_ps: 100.0,
+        stem_dbu: 0,
     };
     let sinks = [sink(100, 0, 5.0)];
     let built = evaluate(&b, &sinks, &tabled(true), 400.0);
@@ -239,8 +242,57 @@ fn the_input_slew_of_a_buffer_comes_from_the_stage_above() {
         ],
         clusters: 1,
         over_limit: 0,
+        root_slew_ps: 100.0,
+        stem_dbu: 0,
     };
     let sinks = [sink(0, 0, 5.0)];
     let ev = evaluate(&b, &sinks, &tabled(true), 400.0);
     assert_eq!(ev.latency[0], 272.5, "{ev:?}");
+}
+
+/// Two buffers under the root buffer, one of them 50 ps early (its sink has no offset, the
+/// other's has 50 ps). The tuning slows the early buffer by its slack: a stem toward its driver
+/// (its own wire, read at its slew) or delay stages, and the skew is gone within the tolerance.
+/// The padding is real wire or real buffers: the tree has more of one of them after.
+#[test]
+fn the_tuning_slows_the_early_subtree_by_its_slack() {
+    let m = tabled(true);
+    let mut lim = crate::common::limits();
+    lim.max_slew_ps = 1000.0;
+    let mut b = sc_cts::Built {
+        nodes: vec![
+            node(NodeKind::Root, sc_cts::dme::NONE, p(300, 0), 0, 0),
+            node(NodeKind::Buffer(0), 0, p(300, 0), 0, 0),
+            node(NodeKind::Buffer(0), 1, p(100, 0), 200, 0),
+            node(NodeKind::Buffer(0), 1, p(500, 0), 200, 0),
+            node(NodeKind::Sink(0), 2, p(110, 0), 10, 0),
+            node(NodeKind::Sink(1), 3, p(510, 0), 10, 0),
+        ],
+        clusters: 2,
+        over_limit: 0,
+        root_slew_ps: 100.0,
+        stem_dbu: 0,
+    };
+    let mut sinks = [sink(110, 0, 5.0), sink(510, 0, 5.0)];
+    sinks[1].offset_ps = 50.0;
+    let before = evaluate(&b, &sinks, &m, 1000.0);
+    assert!((before.skew_ps() - 50.0).abs() < 1e-6, "{before:?}");
+    let wire0 = before.wire_dbu;
+    let out = sc_cts::tune(&mut b, &sinks, &[], &m, &lim, 8, &sc_kernel::Job::new(None)).unwrap();
+    let after = evaluate(&b, &sinks, &m, 1000.0);
+    assert!(
+        after.skew_ps() <= sc_cts::tune::TUNE_TOL_PS,
+        "{out:?} {after:?}"
+    );
+    assert!(out.pads >= 1 && out.rounds >= 1, "{out:?}");
+    assert!(out.stem_dbu > 0 || out.stages > 0, "{out:?}");
+    // The stem of the early buffer points at its driver, so it takes wire from the stage
+    // above instead of adding any here.
+    assert_eq!(after.wire_dbu, wire0, "{after:?}");
+    // Only the early subtree is slowed: the latest latency does not grow.
+    assert!(after.max_ps <= before.max_ps + 1e-9, "{before:?} {after:?}");
+    // Parents still come before children.
+    for (i, v) in b.nodes.iter().enumerate().skip(1) {
+        assert!((v.parent as usize) < i);
+    }
 }

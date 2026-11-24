@@ -264,68 +264,101 @@ impl Placed {
     }
 }
 
-/// Places the new or changed clock cells of `only` on sites. Without `window` (the default of
-/// `cts.legalize`) on the nearest free sites, no other cell moving. With it the window scope of
-/// legalisation first, in which the cells around a flagged cell may move to make room and the flagged cell,
-/// with the larger weight, stays near its planned point (Chow et al., DAC 2016, section 3, with
+/// Places the new or changed clock cells of `only` on sites by the window scope of
+/// legalisation, in which the cells around a flagged cell may move to make room and the flagged
+/// cell, with the larger weight, stays near its planned point (Chow et al., DAC 2016, section 3, with
 /// Abacus inside the window \[@chow16\]); a wide buffer then needs no free gap of its own width
-/// near its point, which a placed design has few of. When the window scope fails or its result
-/// is not legal, the note `CTS0025` and the nearest free sites (`Scope::Only`). A job error is
-/// not caught.
+/// near its point, which a placed design has few of. A cell whose nearest free site is within
+/// the reach of the window takes that site and moves no other cell; the others go through the
+/// window with those held, else all of them through the window. When both fail or are not
+/// legal, the note `CTS0025` and the nearest free sites (`Scope::Only`). A job error is not
+/// caught.
 pub(super) fn place_clock_cells(
     env: &mut sc_kernel::Env,
     model: &PlaceModel,
     only: &[bool],
-    window: bool,
 ) -> Result<Placed, Diagnostic> {
-    if !window {
-        let (pos, orient, _) =
-            sc_place::legalize(model, &model.objs.at, Scope::Only(only), &env.job)?;
+    // The nearest free sites first: a cell whose free site is near enough stays there, and only
+    // the others are placed with the cells around them.
+    let (free_pos, free_orient, _) =
+        sc_place::legalize(model, &model.objs.at, Scope::Only(only), &env.job)?;
+    // A free site within the move limit of the window is as near as the window would leave
+    // the cell, and moves no other cell.
+    let reach = i64::from(sc_place::Window::proposed(model.dbu_per_um.max(1)).limit);
+    let near: Vec<bool> = (0..only.len())
+        .map(|i| only[i] && sc_cts::geom::manhattan(model.objs.at[i], free_pos[i]) <= reach)
+        .collect();
+    let far: Vec<bool> = (0..only.len()).map(|i| only[i] && !near[i]).collect();
+    if !far.iter().any(|&f| f) {
         return Ok(Placed {
-            pos,
-            orient,
-            neighbours: None,
+            pos: free_pos,
+            orient: free_orient,
+            neighbours: Some(0),
         });
     }
-    let scope = Scope::Window {
-        changed: only,
-        held: &vec![false; only.len()],
-        window: sc_place::Window::proposed(model.dbu_per_um.max(1)),
-    };
-    let why = match sc_place::legalize(model, &model.objs.at, scope, &env.job) {
-        Ok((pos, orient, stats)) => {
-            for n in stats.notes() {
-                env.emit(n);
+    // The far cells with the cells around them, the near ones held on their free sites; when
+    // that fails, every clock cell with the cells around them (a held free site may fill the
+    // only gap a far cell's window has).
+    let window = sc_place::Window::proposed(model.dbu_per_um.max(1));
+    let none = vec![false; only.len()];
+    let held_start: Vec<Point> = (0..only.len())
+        .map(|i| {
+            if near[i] {
+                free_pos[i]
+            } else {
+                model.objs.at[i]
             }
-            let report = sc_place::check(model, &pos, &orient);
-            if report.is_legal() {
-                let mut p = Placed {
-                    pos,
-                    orient,
-                    neighbours: None,
-                };
-                p.neighbours = Some(
-                    (0..only.len())
-                        .filter(|&i| !only[i] && model.objs.movable[i] && p.moved(model, i))
-                        .count() as u64,
-                );
-                return Ok(p);
+        })
+        .collect();
+    let tries: [(&[Point], &[bool], &[bool]); 2] =
+        [(&held_start, &far, &near), (&model.objs.at, only, &none)];
+    let mut why = String::new();
+    for (start, changed, held) in tries {
+        let scope = Scope::Window {
+            changed,
+            held,
+            window,
+        };
+        match sc_place::legalize(model, start, scope, &env.job) {
+            Ok((mut pos, mut orient, stats)) => {
+                for i in 0..only.len() {
+                    if held[i] {
+                        pos[i] = free_pos[i];
+                        orient[i] = free_orient[i];
+                    }
+                }
+                for n in stats.notes() {
+                    env.emit(n);
+                }
+                let report = sc_place::check(model, &pos, &orient);
+                if report.is_legal() {
+                    let mut p = Placed {
+                        pos,
+                        orient,
+                        neighbours: None,
+                    };
+                    p.neighbours = Some(
+                        (0..only.len())
+                            .filter(|&i| !only[i] && model.objs.movable[i] && p.moved(model, i))
+                            .count() as u64,
+                    );
+                    return Ok(p);
+                }
+                why = report.summary();
             }
-            report.summary()
+            Err(e) if is_job_error(&e) => return Err(e),
+            Err(e) => why = format!("{}: {}", e.code().as_str(), e.message),
         }
-        Err(e) if is_job_error(&e) => return Err(e),
-        Err(e) => format!("{}: {}", e.code().as_str(), e.message),
-    };
+    }
     env.emit(Diagnostic::new(
         WINDOW_FELL_BACK,
         format!(
             "the window placement of the clock buffers is not legal, they go to free sites: {why}"
         ),
     ));
-    let (pos, orient, _) = sc_place::legalize(model, &model.objs.at, Scope::Only(only), &env.job)?;
     Ok(Placed {
-        pos,
-        orient,
+        pos: free_pos,
+        orient: free_orient,
         neighbours: None,
     })
 }
@@ -469,7 +502,7 @@ impl Command<Ctx> for BuildCmd {
         .with_description(
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
             The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
-            The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). With `cts.legalize = window` the buffers are legalised with the cells around them instead: inside a window around each buffer the placed cells may move to make room. `CTS0024` then reports the moves and the other cells that moved, and the bound is `CTS0026`; when that placement fails or is not legal (`CTS0025`), the buffers go to the nearest free sites as above. A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
+            The buffers are the cells of `cts.cells` (a cell is taken for its drive where it is faster than every smaller cell; delay comes from stages of small cells), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point; a buffer whose nearest free site is within the reach of the window takes it, the others are legalised with the cells around them: inside a window around each buffer the placed cells may move to make room. `CTS0024` reports the moves and the other cells that moved, and `cts.max_buffer_move_um` bounds them (`CTS0026`). When that placement fails or is not legal (`CTS0025`), the buffers go to the nearest free sites and no other cell moves; `CTS0020` then reports the moves and the bound is `CTS0021`. A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`. `buffer_levels` is the most repeaters and gates from a root to a leaf of any tree, as `cts.report` gives it.",
         )
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
@@ -510,7 +543,7 @@ impl Command<Ctx> for BuildCmd {
             lim,
             adopted,
             sources,
-            timer,
+            mut timer,
             existing,
             kept,
             nothing,
@@ -545,7 +578,8 @@ impl Command<Ctx> for BuildCmd {
         };
         let made = {
             let _p = ctx.env.live.phase("build");
-            let (todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
+            let (mut todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
+            root_slews(&mut timer, &a, &mut todo, &ctx.env.job)?;
             let libs = snap.design.libs.clone().ok_or_else(|| {
                 Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
             })?;
@@ -563,6 +597,55 @@ impl Command<Ctx> for BuildCmd {
                 &ctx.env.live,
             )?
         };
+        let marks = crate::timing::dont_touch_marks(ctx)?;
+        let user = super::record_of(ctx).user_arc();
+        let meta_knobs = tree_knobs(&k, &ck);
+        // One edit of the design with the trees `made`, committed; the trees then carry the
+        // places where their buffers landed, and a later commit puts a buffer planned at such a
+        // place on the same site again (`legal`).
+        let commit = |ctx: &mut Ctx, made: &mut [Made]| -> Result<f64, Diagnostic> {
+            let env = &mut ctx.env;
+            let mut t = ctx.db.begin();
+            let edited = edit(
+                env,
+                &mut t,
+                &Edit {
+                    snap: &snap,
+                    a: &a,
+                    made,
+                    cells: &cells,
+                    sources: &sources,
+                    kept: &kept,
+                    user: user.clone(),
+                    knobs: meta_knobs.clone(),
+                    existing,
+                    marks: marks.clone(),
+                    max_move_um: k.max_buffer_move_um,
+                    builder: k.builder.clone(),
+                    skew: k.skew_target_ps,
+                    timer: &timer,
+                    lim,
+                },
+            );
+            match edited {
+                Ok((disp, landed)) => {
+                    let _ = t.commit("cts.build");
+                    super::close::snap(made, &landed, &cells, &lim);
+                    Ok(disp)
+                }
+                Err(e) => {
+                    drop(t);
+                    Err(e)
+                }
+            }
+        };
+        // Across gates on the model: a gate input its tree leaves early is made up below it.
+        let mut made = if k.builder == "level_cluster" {
+            super::close::balance(&a, &made, &cells, &lim, &ctx.env.job)?
+        } else {
+            made
+        };
+        let disp = commit(ctx, &mut made)?;
         let mut out = BuildOut {
             trees: made.len() as u64,
             removed: existing,
@@ -608,41 +691,7 @@ impl Command<Ctx> for BuildCmd {
                 ),
             ));
         }
-        let marks = crate::timing::dont_touch_marks(ctx)?;
-        let user = super::record_of(ctx).user_arc();
-        let meta_knobs = tree_knobs(&k, &ck);
-        let env = &mut ctx.env;
-        let mut t = ctx.db.begin();
-        let edited = edit(
-            env,
-            &mut t,
-            &Edit {
-                snap: &snap,
-                a: &a,
-                made: &made,
-                cells: &cells,
-                sources: &sources,
-                kept: &kept,
-                user,
-                knobs: meta_knobs,
-                existing,
-                marks,
-                max_move_um: k.max_buffer_move_um,
-                window: k.legalize == "window",
-                builder: k.builder.clone(),
-                skew: k.skew_target_ps,
-                timer: &timer,
-                lim,
-            },
-        );
-        match edited {
-            Ok(disp) => out.legal_max_disp_dbu = disp,
-            Err(e) => {
-                drop(t);
-                return Err(e);
-            }
-        }
-        let _ = t.commit("cts.build");
+        out.legal_max_disp_dbu = disp;
         // Serial: `report` takes the trees in parallel; this is one maximum over the trees.
         let snap = ctx.db.snapshot();
         if let Some(rec) = ClockTreeRecord::of(&snap.design) {
@@ -675,6 +724,38 @@ fn build_metrics(ctx: &mut Ctx, out: &BuildOut) {
     );
 }
 
+/// The slew at the root pin of each tree that no gate drives (a clock port, the source of a
+/// generated clock), as the timer gives the clock there: the late rising slew, 0 for an ideal
+/// clock. The trees below gates take the slew of the gate's output in `build_all`.
+fn root_slews(
+    timer: &mut sc_timing::Timer,
+    a: &Adopted,
+    todo: &mut [super::commit::Job],
+    job: &sc_kernel::Job,
+) -> Result<(), Diagnostic> {
+    let trees = a.record.trees();
+    let none = sc_timing::VertexId(u32::MAX);
+    let tops: Vec<usize> = (0..todo.len())
+        .filter(|&i| trees[todo[i].tree].meta().parent_gate.is_none())
+        .collect();
+    let verts: Vec<sc_timing::VertexId> = tops
+        .iter()
+        .map(|&i| match trees[todo[i].tree].root() {
+            Obj::Pin(p) => timer.pin_vertex(p).unwrap_or(none),
+            Obj::Port(p) => timer.port_vertex(p).map_or(none, sc_timing::VertexId),
+            Obj::Point => none,
+        })
+        .collect();
+    let at_pins = timer.clock_pin_times(sc_timing::Scenario(0), &verts, job)?;
+    for (&i, t) in tops.iter().zip(at_pins) {
+        let s = t.map_or(0.0, |t| {
+            t.slew[sc_timing::El::Late.idx()][sc_timing::Rf::Rise.idx()]
+        });
+        todo[i].root_slew = if s.is_finite() { s } else { 0.0 };
+    }
+    Ok(())
+}
+
 /// What the edit reads.
 pub(super) struct Edit<'a> {
     snap: &'a Snapshot,
@@ -687,8 +768,6 @@ pub(super) struct Edit<'a> {
     knobs: Vec<(String, String)>,
     existing: u64,
     max_move_um: f64,
-    /// `cts.legalize = window`: the buffers go on sites with the cells around them.
-    window: bool,
     builder: String,
     skew: f64,
     /// The timer of the checks: the stage estimates of the clock gates.
@@ -698,6 +777,10 @@ pub(super) struct Edit<'a> {
     /// The objects `set_dont_touch` marks.
     pub(super) marks: sc_db::dont_touch::DontTouch,
 }
+
+/// Where the committed buffers landed: per tree of `made`, per built node, the point of its
+/// input pin.
+pub(super) type Landed = Vec<Vec<(usize, Point)>>;
 
 /// The leaves (sinks and gates) of each tree of a record by root, and its repeater count.
 fn shape(rec: &ClockTreeRecord) -> BTreeMap<Option<u64>, (Vec<Obj>, u64)> {
@@ -734,7 +817,11 @@ fn input_pin(t: &Txn<'_>, inst: InstId, cells: &Cells, cell: usize) -> Option<Pi
 /// tree, their placement and legalisation, the self-check and the record. Returns the largest
 /// move of legalisation.
 #[allow(clippy::too_many_lines, reason = "the steps of the edit in order")]
-fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, Diagnostic> {
+fn edit(
+    env: &mut sc_kernel::Env,
+    t: &mut Txn<'_>,
+    e: &Edit<'_>,
+) -> Result<(f64, Landed), Diagnostic> {
     let d0 = &e.snap.design;
     let libs = d0.libs.clone().ok_or_else(|| {
         Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
@@ -854,7 +941,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
             .iter()
             .map(|s| matches!(s, ObjSrc::Inst(i) if new.contains(i)))
             .collect();
-        let p = place_clock_cells(env, &model, &only, e.window)?;
+        let p = place_clock_cells(env, &model, &only)?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
                 && model.objs.movable[oi]
@@ -914,6 +1001,7 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
     let d = t.design();
     let mut per_tree: Vec<BTreeMap<usize, (PinId, NetId, Point)>> =
         vec![BTreeMap::new(); e.made.len()];
+    let mut landed: Landed = vec![Vec::new(); e.made.len()];
     for &(k, i, inst, onet, c) in &bufs {
         let pin = input_pin(t, inst, e.cells, c)
             .ok_or_else(|| Diagnostic::new(INTERNAL, "a new buffer has no input pin"))?;
@@ -925,14 +1013,12 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
             x: *d.insts.x.get(inst.raw()),
             y: *d.insts.y.get(inst.raw()),
         };
+        let orient = *d.insts.orient.get(inst.raw());
         let at = m
-            .pin_point(
-                usize::from(rep.input),
-                origin,
-                *d.insts.orient.get(inst.raw()),
-            )
+            .pin_point(usize::from(rep.input), origin, orient)
             .unwrap_or(origin);
         per_tree[k].insert(i, (pin, onet, at));
+        landed[k].push((i, at));
     }
     let mut built_trees = Vec::with_capacity(e.made.len());
     for (k, m) in e.made.iter().enumerate() {
@@ -958,5 +1044,5 @@ fn edit(env: &mut sc_kernel::Env, t: &mut Txn<'_>, e: &Edit<'_>) -> Result<f64, 
         Diagnostic::new(INTERNAL, format!("the built trees are not a record: {why}"))
     })?;
     t.set_extension(Arc::new(rec))?;
-    Ok(disp)
+    Ok((disp, landed))
 }

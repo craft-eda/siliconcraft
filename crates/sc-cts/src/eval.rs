@@ -8,7 +8,7 @@
 //! below the node within its stage \[@elmore48\]. A buffer adds its delay at its load; the root
 //! pin adds none (its drive is not the builder's). The slew at a stage leaf is the driver slew
 //! plus the slew of the wire ([`DelayModel::wire_slew`]); the root stage has the slew of the root
-//! pin ([`DelayModel::root_slew`]). A buffer's delay and output slew are read at the slew at its
+//! pin ([`Built::root_slew_ps`]). A buffer's delay and output slew are read at the slew at its
 //! input ([`DelayModel::delay_at`]), so the slews pass down the tree stage by stage.
 
 use crate::build::{Built, NodeKind, Sink};
@@ -50,18 +50,25 @@ impl Evaluation {
     }
 }
 
-/// Evaluates `b` for its `sinks` under `m`, with slew limit `max_slew_ps`.
+/// The times of every node of a built tree under the model: the arrival at the node (its input
+/// pin for a buffer or a sink), the slew there, and for a driver the load of its stage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeTimes {
+    /// The arrival in ps from the root pin.
+    pub arrival: Vec<f64>,
+    /// The slew in ps at the node.
+    pub slew: Vec<f64>,
+    /// The load of the stage a driver (the root or a buffer) drives, in fF; 0 for other nodes.
+    pub load: Vec<f64>,
+    /// The capacitance a node shows to its parent, in fF.
+    pub up: Vec<f64>,
+}
+
+/// The times of every node of `b` with its `sinks` under `m` (one pass down, one up).
 #[must_use]
-pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64) -> Evaluation {
+pub fn node_times(b: &Built, sinks: &[Sink], m: &dyn DelayModel) -> NodeTimes {
     let n = b.nodes.len();
     let w = m.wire();
-    let mut ev = Evaluation {
-        latency: vec![f64::NAN; sinks.len()],
-        reached: vec![0; sinks.len()],
-        min_ps: f64::INFINITY,
-        max_ps: f64::NEG_INFINITY,
-        ..Evaluation::default()
-    };
     // The capacitance a node shows to its parent (`up`) and, for a driver, the load of its
     // stage (`load`). Children come after parents, so one pass from the end sums them.
     let mut up = vec![0.0; n];
@@ -77,8 +84,6 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
             NodeKind::Buffer(_) | NodeKind::Sink(_) => own,
             NodeKind::Root | NodeKind::Steiner => load[i],
         };
-        ev.wire_dbu += v.wire_dbu;
-        ev.detour_dbu += v.detour_dbu;
         if v.parent != NONE {
             load[v.parent as usize] += up[i] + w.cap(v.wire_dbu);
         }
@@ -109,6 +114,7 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
     let mut start = vec![0.0; n];
     let mut dslew = vec![0.0; n];
     let mut wel = vec![0.0; n];
+    let mut slew = vec![0.0; n];
     for i in 0..n {
         let v = b.nodes[i];
         if v.parent != NONE {
@@ -120,35 +126,60 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
         }
         // The slew at the input of a stage leaf: the driver slew plus that of the wire.
         let in_slew = dslew[i] + m.wire_slew(wel[i]);
+        slew[i] = in_slew;
         match v.kind {
             NodeKind::Root => {
                 start[i] = 0.0;
-                dslew[i] = m.root_slew();
+                dslew[i] = b.root_slew_ps;
+                slew[i] = b.root_slew_ps;
             }
             NodeKind::Buffer(c) => {
-                let c = usize::from(c);
-                ev.buffers += 1;
-                ev.area_um2 += m.cells()[c].area_um2;
-                if load[i] > m.cells()[c].max_cap_ff {
-                    ev.cap_over += 1;
-                }
-                start[i] = arr[i] + m.delay_at(c, load[i], in_slew);
+                start[i] = arr[i] + m.delay_at(usize::from(c), load[i], in_slew);
+                dslew[i] = m.slew_at(usize::from(c), load[i], in_slew);
             }
             NodeKind::Steiner | NodeKind::Sink(_) => start[i] = arr[i],
         }
-        if v.parent != NONE && matches!(v.kind, NodeKind::Buffer(_) | NodeKind::Sink(_)) {
-            ev.worst_slew_ps = ev.worst_slew_ps.max(in_slew);
-            if in_slew > max_slew_ps {
-                ev.slew_over += 1;
+    }
+    NodeTimes {
+        arrival: arr,
+        slew,
+        load,
+        up,
+    }
+}
+
+/// Evaluates `b` for its `sinks` under `m`, with slew limit `max_slew_ps`.
+#[must_use]
+pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64) -> Evaluation {
+    let t = node_times(b, sinks, m);
+    let mut ev = Evaluation {
+        latency: vec![f64::NAN; sinks.len()],
+        reached: vec![0; sinks.len()],
+        min_ps: f64::INFINITY,
+        max_ps: f64::NEG_INFINITY,
+        ..Evaluation::default()
+    };
+    for (i, v) in b.nodes.iter().enumerate() {
+        ev.wire_dbu += v.wire_dbu;
+        ev.detour_dbu += v.detour_dbu;
+        if let NodeKind::Buffer(c) = v.kind {
+            let c = usize::from(c);
+            ev.buffers += 1;
+            ev.area_um2 += m.cells()[c].area_um2;
+            if t.load[i] > m.cells()[c].max_cap_ff {
+                ev.cap_over += 1;
             }
         }
-        if let NodeKind::Buffer(c) = v.kind {
-            dslew[i] = m.slew_at(usize::from(c), load[i], in_slew);
+        if v.parent != NONE && matches!(v.kind, NodeKind::Buffer(_) | NodeKind::Sink(_)) {
+            ev.worst_slew_ps = ev.worst_slew_ps.max(t.slew[i]);
+            if t.slew[i] > max_slew_ps {
+                ev.slew_over += 1;
+            }
         }
         if let NodeKind::Sink(s) = v.kind
             && let Some(k) = sinks.get(s as usize)
         {
-            let l = arr[i] + k.offset_ps;
+            let l = t.arrival[i] + k.offset_ps;
             ev.latency[s as usize] = l;
             ev.reached[s as usize] += 1;
             ev.min_ps = ev.min_ps.min(l);

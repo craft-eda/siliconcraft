@@ -19,32 +19,13 @@ sc_api::knobs! {
         /// The most wire in um that one merge may add beyond the distance of its two subtrees
         /// to balance their delays (a detour); the skew left is reported.
         max_detour_um: f64 = 50.0, range(0.0, 1.0e9), proposed, experimental, semantic;
-        /// The farthest in um, rectilinear, that a buffer may land from its planned point when
-        /// it is put on a free site (the cells already placed do not move); -1 is unset: no
-        /// bound. The moves are reported either way (`CTS0020`); a move above the bound is
-        /// `CTS0021`.
+        /// The farthest in um, rectilinear, that a buffer may land from its planned point; -1
+        /// is unset: no bound. The moves are reported either way (`CTS0024`, or `CTS0020` when
+        /// the buffers went to free sites); a move above the bound is `CTS0026` (`CTS0021`).
         max_buffer_move_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// The tree builder: `greedy_dme` merges clusters pair by pair with buffers per merge,
         /// `level_cluster` clusters the buffers of each level again up to the root.
         builder: String = "level_cluster", one_of("greedy_dme", "level_cluster"), measured("bench cts-compare, corpus Ibex"), experimental, semantic;
-        /// The delay model of a stage: `planned` loads it with its planned wire (topology and
-        /// detours) and reads straight lines in the load at the cell's own slew; `built` loads
-        /// it with the Steiner tree of its pins, the wire the timer and the router make, and
-        /// reads tables over the input slew and the load, with the slew passed down the tree.
-        stage_model: String = "planned", one_of("planned", "built"), proposed, experimental, semantic;
-        /// Whether a cell choice that aims at a delay (the cell of a cluster, a delay stage, a
-        /// repeater) takes only cells that are faster at the load than every smaller cell, so a
-        /// wide cell never serves as a delay element. Off: every cell that keeps the limits.
-        useful_cells: bool = false, any, proposed, experimental, semantic;
-        /// How the buffers of `cts.build` and the cells of `cts.refine` go on sites:
-        /// `free_sites` puts them on the nearest free sites and no other cell moves; `window`
-        /// legalises them with the cells around them, which may move to make room.
-        legalize: String = "free_sites", one_of("free_sites", "window"), proposed, experimental, semantic;
-        /// Whether the input of a clock gate joins the first level of the tree above whose
-        /// latest delay reaches its offset (the latency of the tree below it) and gets delay
-        /// stages there before the level is clustered. Off: it joins the level whose latest
-        /// delay is closest to its offset.
-        gate_stages: bool = false, any, proposed, experimental, semantic;
     }
 }
 
@@ -105,11 +86,7 @@ mod tests {
                 "cts.skew_target_ps",
                 "cts.max_detour_um",
                 "cts.max_buffer_move_um",
-                "cts.builder",
-                "cts.stage_model",
-                "cts.useful_cells",
-                "cts.legalize",
-                "cts.gate_stages"
+                "cts.builder"
             ]
         );
         let names: Vec<String> = CtsClusterKnobs::defs()

@@ -88,6 +88,12 @@ pub struct Built {
     pub clusters: u32,
     /// Merges or clusters whose stage breaks a limit even with the strongest cell.
     pub over_limit: u32,
+    /// The wire of the stems of the padded nodes in database units (part of the planned
+    /// wire): the delay that balances a level after its whole stages.
+    pub stem_dbu: i64,
+    /// The slew at the root pin in ps, which drives the first stage; the caller sets it from
+    /// the driver of the root (a clock port, the output of a gate) before [`crate::evaluate`].
+    pub root_slew_ps: f64,
 }
 
 /// A clock tree builder: sinks with offsets and limits in, a buffered, embedded tree out.
@@ -217,6 +223,7 @@ pub(crate) fn root_buffer(
         e: [e, 0],
         sink: NONE,
         cell: u16::try_from(c).unwrap_or(NO_CELL),
+        in_slew: f64::NAN,
     });
     Ok(id)
 }

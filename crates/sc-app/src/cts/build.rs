@@ -32,8 +32,8 @@ pub(super) struct Cells {
     pub model: Tabled,
     /// Where the input pin is from the origin of the cell (orientation N).
     pub in_off: Vec<Point>,
-    /// The input slew of a gate in ps, and with `cts.stage_model = built` of every buffer as
-    /// the builders see it: half the slew limit.
+    /// The input slew of a gate in ps, and of every buffer whose driver the builders do not
+    /// know yet: half the slew limit.
     pub char_slew_ps: f64,
 }
 
@@ -141,9 +141,10 @@ const TABLE_LOAD_MIN_FF: f64 = 1.0;
 /// The rounds of the fixed point of the input slew of a characterisation point.
 const FIX_ROUNDS: u32 = 4;
 
-/// The table of cell `id` for `cts.stage_model = built`: the timer's delay and output slew of
-/// the cell driving a lumped load, at the slews of `TABLE_SLEWS` and the loads from
-/// `TABLE_LOAD_MIN_FF` doubling to the capacitance limit `cap`.
+/// The table of cell `id`: the timer's delay and output slew of the cell driving a lumped load
+/// on the active edge (the rising output, which clocks the registers of a tree of buffers), and
+/// the worse output slew of the two edges for the limits, at the slews of `TABLE_SLEWS` and the
+/// loads from `TABLE_LOAD_MIN_FF` doubling to the capacitance limit `cap`.
 fn built_table(
     timer: &Timer,
     id: LibCellId,
@@ -162,21 +163,23 @@ fn built_table(
     let mut table = StageTable {
         delay: Vec::with_capacity(slews.len() * loads.len()),
         slew: Vec::with_capacity(slews.len() * loads.len()),
+        worst_slew: Vec::with_capacity(slews.len() * loads.len()),
         slews,
         loads,
     };
+    let calc = timer.stage_calc(sc_timing::Scenario(0), sc_timing::stage::StageWire::Lumped)?;
+    let rise = sc_timing::types::Rf::Rise.idx();
     for &s_in in &table.slews {
         for &c in &table.loads {
-            let e = timer.stage_estimate(
-                sc_timing::Scenario(0),
+            let d = calc.stage_detail(
                 id,
                 at,
                 &[sc_timing::stage::StageSink { at, cap_ff: c }],
                 s_in,
-                true,
             )?;
-            table.delay.push(e.delay_ps);
-            table.slew.push(e.worst_slew_ps);
+            table.delay.push(d.delay_ps[rise]);
+            table.slew.push(d.out_slew_ps[rise]);
+            table.worst_slew.push(d.est().worst_slew_ps);
         }
     }
     Ok(table)
@@ -309,7 +312,6 @@ fn cells(
         1.0
     };
     let at = Point { x: 0, y: 0 };
-    let built = k.stage_model == "built";
     let mut models = Vec::with_capacity(found.len());
     for &(id, input, _, cap, area) in &found {
         let in_cap = timer
@@ -344,17 +346,7 @@ fn cells(
         }
         let (d0, r) = line(&dl);
         let (s0, rs) = line(&sl);
-        let table = if built {
-            built_table(timer, id, cap, max_slew)?
-        } else {
-            // The straight lines as a table of two points per axis, the same at every slew.
-            StageTable {
-                slews: vec![0.0, 1.0],
-                loads: vec![0.0, 1.0],
-                delay: vec![d0, d0 + r, d0, d0 + r],
-                slew: vec![s0, s0 + rs, s0, s0 + rs],
-            }
-        };
+        let table = built_table(timer, id, cap, max_slew)?;
         let m = libs.master(id);
         models.push((
             CellModel {
@@ -402,8 +394,8 @@ fn cells(
                 tables: models.iter().map(|m| m.3.clone()).collect(),
                 cells: models.into_iter().map(|m| m.0).collect(),
                 slew_k,
-                in_slew_ps: if built { char_slew } else { 0.0 },
-                steiner: built.then_some(steiner),
+                in_slew_ps: char_slew,
+                steiner: Some(steiner),
             },
         },
         max_slew,
@@ -625,8 +617,6 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
         cluster_size: usize::try_from(ck.size).unwrap_or(usize::MAX),
         cluster_diameter_dbu: um(ck.diameter_um),
         max_detour_dbu: um(k.max_detour_um),
-        useful_cells: k.useful_cells,
-        gate_stages: k.gate_stages,
     };
     Ok(Setup {
         findings,

@@ -26,11 +26,13 @@ pub mod level;
 pub mod merge;
 pub mod model;
 pub mod refine;
+pub mod tune;
 
 pub use build::{Built, BuiltNode, GreedyDme, NodeKind, Sink, TreeBuilder, TreeInput};
 pub use codes::CODES;
-pub use eval::{Evaluation, evaluate};
+pub use eval::{Evaluation, NodeTimes, evaluate, node_times};
 pub use geom::Trr;
 pub use knobs::{CtsClusterKnobs, CtsKnobs, CtsRefineKnobs};
 pub use level::LevelCluster;
 pub use model::{BuildLimits, CellModel, DelayModel, Linear, StageTable, Tabled, WireRc};
+pub use tune::{TuneOut, tune, tune_to};
