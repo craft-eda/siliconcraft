@@ -105,6 +105,12 @@ pub fn node_times(b: &Built, sinks: &[Sink], m: &dyn DelayModel) -> NodeTimes {
         }
         let pts: Vec<_> = ls.iter().map(|&j| b.nodes[j].at).collect();
         if let Some(len) = m.stage_wire(b.nodes[d].at, &pts) {
+            // Two cells cannot share a point: a buffer and the one leaf it drives are at least
+            // its width apart once placed.
+            let len = match (b.nodes[d].kind, ls.len()) {
+                (NodeKind::Buffer(c), 1) => len.max(m.cells()[usize::from(c)].width_dbu),
+                _ => len,
+            };
             load[d] = ls.iter().map(|&j| up[j]).sum::<f64>() + w.cap(len);
         }
     }

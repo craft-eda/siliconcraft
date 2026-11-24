@@ -555,18 +555,20 @@ fn pad_arrival(
     } else {
         m.cells()[usize::from(cell)].in_cap_ff
     };
-    let dpin = m.cells()[dc].in_cap_ff;
+    let (link_load, link_w) = link(m, dc);
     let low_load = pin + wire.cap(stem);
     let low_w = wire.elmore(stem, pin);
-    if !stage_fits(m, lim, dc, low_load, low_w) || (k > 1 && !stage_fits(m, lim, dc, dpin, 0.0)) {
+    if !stage_fits(m, lim, dc, low_load, low_w)
+        || (k > 1 && !stage_fits(m, lim, dc, link_load, link_w))
+    {
         return None;
     }
     // Slews top-down through the chain, then the delays.
     let mut slew = top;
     let mut t = 0.0;
     for _ in 1..k {
-        t += m.delay_at(dc, dpin, slew);
-        slew = m.slew_at(dc, dpin, slew);
+        t += m.delay_at(dc, link_load, slew) + link_w;
+        slew = m.slew_at(dc, link_load, slew) + m.wire_slew(link_w);
     }
     t += m.delay_at(dc, low_load, slew) + low_w;
     let node_in = m.slew_at(dc, low_load, slew) + m.wire_slew(low_w);
@@ -576,6 +578,37 @@ fn pad_arrival(
         v.below.tmax + m.delay_at(usize::from(cell), v.below.cap, node_in)
     };
     Some(below + t)
+}
+
+/// The load and the Elmore delay of the link from a delay stage of cell `dc` to the next one:
+/// the input pin of that stage and the wire of the width of `dc`, since the stages of a chain
+/// stand side by side along the stem (two cells cannot share a point).
+fn link(m: &dyn DelayModel, dc: usize) -> (f64, f64) {
+    let c = &m.cells()[dc];
+    let wire = m.wire();
+    (
+        c.in_cap_ff + wire.cap(c.width_dbu),
+        wire.elmore(c.width_dbu, c.in_cap_ff),
+    )
+}
+
+/// The point `d` from `p` in the direction from `from` to `to`, else from `p` to `to`, else
+/// along x: where the next stage of a chain stands.
+fn beside(p: Point, from: Point, to: Point, d: i64) -> Point {
+    let far = |a: Point, b: Point| {
+        let dx = i64::from(b.x) - i64::from(a.x);
+        let dy = i64::from(b.y) - i64::from(a.y);
+        (dx != 0 || dy != 0).then_some((dx, dy))
+    };
+    let (dx, dy) = far(from, to).or_else(|| far(p, to)).unwrap_or((1, 0));
+    // A target past `p` along the direction, so the step is a whole `d`.
+    let total = dx.abs() + dy.abs();
+    let k = d / total + 1;
+    let target = Point {
+        x: i32::try_from(i64::from(p.x) + dx * k).unwrap_or(p.x),
+        y: i32::try_from(i64::from(p.y) + dy * k).unwrap_or(p.y),
+    };
+    step_toward(p, target, d)
 }
 
 /// The longest stem in database units up to `reach` for which `f` holds (`f` holds up to some
@@ -740,12 +773,12 @@ pub(crate) fn pad_chain(
         base.cell = NO_CELL;
         return (base, chain);
     }
-    let dpin = m.cells()[pad.cell].in_cap_ff;
+    let (link_load, link_w) = link(m, pad.cell);
     // Slews top-down, as `pad_arrival` reads them: `slews[j]` is the input of stage `j`, the
     // lowest first.
     let mut slews = vec![top; pad.k];
     for j in (0..pad.k - 1).rev() {
-        slews[j] = m.slew_at(pad.cell, dpin, slews[j + 1]);
+        slews[j] = m.slew_at(pad.cell, link_load, slews[j + 1]) + m.wire_slew(link_w);
     }
     if v.cell != NO_CELL {
         base.cell = pad.own;
@@ -776,14 +809,29 @@ pub(crate) fn pad_chain(
         cell: u16::try_from(pad.cell).unwrap_or(NO_CELL),
         in_slew: known(0),
     });
+    // Each stage stands the width of the cell beyond the one it drives, away from the node.
+    let width = m.cells()[pad.cell].width_dbu;
+    let mut p = q;
     for j in 1..pad.k {
-        let below = chain[j - 1].above(m).0;
+        let a = chain[j - 1].above(m).0;
+        let next = if width > 0 {
+            beside(p, at, toward, width)
+        } else {
+            p
+        };
+        let len = manhattan(p, next);
+        p = next;
+        let e = wire.elmore(len, a.cap);
         chain.push(Node {
-            arc: Trr::point(q),
-            below,
-            w: 0.0,
+            arc: Trr::point(p),
+            below: crate::merge::Side {
+                tmax: a.tmax + e,
+                tmin: a.tmin + e,
+                cap: a.cap + wire.cap(len),
+            },
+            w: e,
             kids: [NONE, NONE],
-            e: [0, 0],
+            e: [len, 0],
             sink: NONE,
             cell: u16::try_from(pad.cell).unwrap_or(NO_CELL),
             in_slew: known(j),
@@ -1297,6 +1345,7 @@ mod tests {
             rs_kohm: 0.0,
             max_cap_ff: 1.0e6,
             area_um2: 1.0,
+            width_dbu: 0,
         }
     }
 
@@ -1360,5 +1409,42 @@ mod tests {
             .map(|w| (w.delay, w.cell, w.arrival))
             .collect();
         assert_eq!(got, [(None, 0, 42.0), (Some(0), 0, 84.0)]);
+    }
+
+    /// Three delay stages of the small cell (1000 units wide) in front of a sink of 1 fF, with
+    /// 0.001 fF of wire per unit: the stages stand side by side along the stem, each the width
+    /// of the cell beyond the one it drives, and each link carries that wire. The lowest stage
+    /// drives the sink at its own point in 42 ps, each other one a pin and 1000 units of wire
+    /// (2 fF) in 44 ps: 130 ps, where stages at one point would give 126 ps.
+    #[test]
+    fn stacked_delay_stages_stand_a_cell_width_apart_with_its_wire() {
+        let (mut m, lim) = two_cells();
+        m.wire = WireRc { r: 0.0, c: 0.001 };
+        m.cells[0].width_dbu = 1000;
+        let v = Node::leaf(0, Trr::point(Point::default()), 1.0, 0.0);
+        let (pad, _) = plan_pad(&v, 130.0, 0, 0.0, &m, &lim);
+        assert_eq!((pad.k, pad.cell, pad.stem), (3, 0, 0));
+        assert!((pad.arrival - 130.0).abs() < 1e-9, "{}", pad.arrival);
+        let toward = Point { x: 10_000, y: 0 };
+        let (_, chain) = pad_chain(&v, Point::default(), toward, pad, 0.0, &m);
+        let at: Vec<(i32, i32)> = chain
+            .iter()
+            .map(|n| {
+                let p = n.arc.nearest(Point::default());
+                (p.x, p.y)
+            })
+            .collect();
+        assert_eq!(at, [(0, 0), (1000, 0), (2000, 0)]);
+        assert_eq!(chain[1].e, [1000, 0]);
+        assert!(
+            (chain[1].below.cap - 2.0).abs() < 1e-9,
+            "{}",
+            chain[1].below.cap
+        );
+        assert!(
+            (chain[2].below.cap - 2.0).abs() < 1e-9,
+            "{}",
+            chain[2].below.cap
+        );
     }
 }
