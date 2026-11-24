@@ -12,6 +12,7 @@
 //! driver itself is the only build the claim has to accept, because `cargo xtask` makes it
 //! before any code runs.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -110,7 +111,6 @@ pub fn claim(root: &Path, target: &Path, members: &[String]) -> Result<()> {
                     target.display()
                 );
             }
-            use std::io::Write as _;
             return f
                 .write_all(format!("{ours}\n").as_bytes())
                 .with_context(|| file.display().to_string());
