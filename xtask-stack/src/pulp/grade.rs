@@ -11,8 +11,9 @@
 //! - the stored form, `bench/results/corpus/pulp/grade-<kit>/<stamp>-<design>.json`.
 //!
 //! The comparison of two grades of one design (control against change) lists the points of the
-//! front the change gained and the points of the control front it lost, and gives the verdict:
-//! the change lands when the front moves outward somewhere and inward nowhere.
+//! front the change gained and the points of the control front it lost (information), and gives
+//! the verdict from the hypervolume: per design `grows`, `same` or `shrinks`, and over the designs
+//! of one invocation the change lands when none shrinks and at least one grows.
 //!
 //! The margin functions (`margins`, G1) and the inversion count (G3) are shared with
 //! `bench synth-compare --sweep`: both benches grade a front the same way.
@@ -322,24 +323,48 @@ pub(crate) struct Comparison {
     pub same_target: Vec<(u64, f64, f64)>,
 }
 
-/// How the change lands.
+/// The relative change of the hypervolume that still counts as unchanged.
+pub(crate) const SAME_WITHIN: f64 = 0.003;
+
+/// What the hypervolume of one design did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verdict {
-    /// Outward somewhere and inward nowhere.
-    Lands,
-    /// The front did not move: the fronts differ in dominated points at most.
-    Unchanged,
-    /// Inward somewhere (and maybe outward elsewhere).
-    DoesNotLand,
+pub(crate) enum Change {
+    /// It grew by more than [`SAME_WITHIN`].
+    Grows,
+    /// It moved by no more than [`SAME_WITHIN`].
+    Same,
+    /// It shrank by more than [`SAME_WITHIN`].
+    Shrinks,
+}
+
+/// Whether a change lands: no design shrinks and at least one grows.
+pub(crate) fn lands(changes: &[Change]) -> bool {
+    !changes.contains(&Change::Shrinks) && changes.contains(&Change::Grows)
 }
 
 impl Comparison {
-    /// The verdict: the change lands when the front moves outward somewhere and inward nowhere.
-    pub(crate) fn verdict(&self) -> Verdict {
-        match (self.outward.is_empty(), self.inward.is_empty()) {
-            (false, true) => Verdict::Lands,
-            (_, false) => Verdict::DoesNotLand,
-            (true, true) => Verdict::Unchanged,
+    /// The relative change of the hypervolume: change over control minus one. A control of 0 gives
+    /// infinity for a larger change and 0 for none.
+    pub(crate) fn relative(&self) -> f64 {
+        let delta = self.change_hypervolume - self.control_hypervolume;
+        if self.control_hypervolume > 0.0 {
+            delta / self.control_hypervolume
+        } else if delta > 0.0 {
+            f64::INFINITY
+        } else {
+            0.0
+        }
+    }
+
+    /// What the hypervolume did, within [`SAME_WITHIN`] counting as the same.
+    pub(crate) fn change(&self) -> Change {
+        let r = self.relative();
+        if r > SAME_WITHIN {
+            Change::Grows
+        } else if r < -SAME_WITHIN {
+            Change::Shrinks
+        } else {
+            Change::Same
         }
     }
 
@@ -350,15 +375,17 @@ impl Comparison {
             self.design, self.control_commit, self.change_commit
         );
         let delta = self.change_hypervolume - self.control_hypervolume;
-        let rel = if self.control_hypervolume > 0.0 {
-            100.0 * delta / self.control_hypervolume
-        } else {
-            f64::NAN
-        };
         let _ = writeln!(
             s,
-            "  hypervolume {:.1} -> {:.1} ({delta:+.1}, {rel:+.2} %)",
-            self.control_hypervolume, self.change_hypervolume
+            "  hypervolume {:.1} -> {:.1} ({delta:+.1}, {:+.2} %): {}",
+            self.control_hypervolume,
+            self.change_hypervolume,
+            100.0 * self.relative(),
+            match self.change() {
+                Change::Grows => "grows",
+                Change::Same => "same",
+                Change::Shrinks => "shrinks",
+            }
         );
         for (t, da, dv) in &self.same_target {
             let _ = writeln!(
@@ -375,15 +402,6 @@ impl Comparison {
                 );
             }
         }
-        let _ = writeln!(
-            s,
-            "  verdict: {}",
-            match self.verdict() {
-                Verdict::Lands => "lands (outward somewhere, inward nowhere)",
-                Verdict::DoesNotLand => "does not land (the front moved inward somewhere)",
-                Verdict::Unchanged => "unchanged (the front did not move)",
-            }
-        );
         s
     }
 }
@@ -412,7 +430,7 @@ fn front_spots(g: &FrontGrade) -> Vec<Spot> {
 /// Compares the grade of a change with that of the control.
 ///
 /// # Errors
-/// The grades are of different designs or kits, or have different reference points (their
+/// The grades are of different designs or kits, are of one commit, or have different reference points (their
 /// hypervolumes would not compare).
 pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Comparison> {
     if control.design != change.design || control.kit != change.kit {
@@ -422,6 +440,13 @@ pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Compa
             control.kit,
             change.design,
             change.kit
+        );
+    }
+    if control.commit == change.commit {
+        bail!(
+            "{}: the control and the change are both of commit {}: a grade does not compare with itself",
+            control.design,
+            control.commit
         );
     }
     if control.reference != change.reference {
@@ -630,12 +655,12 @@ mod tests {
         // Faster at the tight end for the same area, the same elsewhere.
         let change = grade("c1", vec![pt(600, 620.0, 400.0), pt(800, 790.0, 300.0)]);
         let c = compare(&control, &change).unwrap();
-        assert_eq!(c.verdict(), Verdict::Lands);
+        assert_eq!(c.change(), Change::Grows);
         assert_eq!(c.outward.len(), 1);
         assert_eq!(c.outward[0].target_ps, 600);
         assert_eq!(c.inward, vec![]);
         assert!(c.change_hypervolume > c.control_hypervolume);
-        assert!(c.report().contains("verdict: lands"), "{}", c.report());
+        assert!(c.report().contains(": grows"), "{}", c.report());
         // The same target: 20 ps faster, no area change.
         assert_eq!(c.same_target[0], (600, -20.0, 0.0));
     }
@@ -647,11 +672,76 @@ mod tests {
         // no longer reached.
         let change = grade("c1", vec![pt(600, 620.0, 400.0), pt(800, 790.0, 320.0)]);
         let c = compare(&control, &change).unwrap();
-        assert_eq!(c.verdict(), Verdict::DoesNotLand);
+        assert_eq!(c.change(), Change::Shrinks);
         assert_eq!(c.inward.len(), 1);
         assert_eq!(c.inward[0].target_ps, 800);
         assert_eq!(c.outward.len(), 1);
-        assert!(c.report().contains("verdict: does not land"));
+        assert!(c.report().contains(": shrinks"), "{}", c.report());
+    }
+
+    /// The control of the hypervolume tests: the hypervolume against (1000, 500) is 57000.
+    fn hv_control() -> FrontGrade {
+        grade("c0", vec![pt(600, 640.0, 400.0), pt(800, 790.0, 300.0)])
+    }
+
+    #[test]
+    fn an_inward_point_with_one_percent_more_hypervolume_lands() {
+        let control = hv_control();
+        // The tight end is 20 ps faster (+2000), the relaxed end 5 um2 larger (-1050): +1.67 %.
+        let change = grade("c1", vec![pt(600, 620.0, 400.0), pt(800, 790.0, 305.0)]);
+        let c = compare(&control, &change).unwrap();
+        assert_eq!(
+            c.inward.len(),
+            1,
+            "the relaxed end of the control front is lost"
+        );
+        assert_eq!(c.outward.len(), 1);
+        assert_eq!(c.change(), Change::Grows);
+        assert!(lands(&[c.change()]));
+        assert!(c.report().contains("+1.67 %): grows"), "{}", c.report());
+    }
+
+    #[test]
+    fn a_hypervolume_within_three_tenths_of_a_percent_is_the_same_and_does_not_land() {
+        let control = hv_control();
+        // 0.5 um2 more at the relaxed end: 210 * 0.5 = 105 of 57000, -0.18 %.
+        let change = grade("c1", vec![pt(600, 640.0, 400.0), pt(800, 790.0, 300.5)]);
+        let c = compare(&control, &change).unwrap();
+        assert_eq!(c.change(), Change::Same);
+        assert!(c.report().contains("-0.18 %): same"), "{}", c.report());
+        assert!(!lands(&[c.change()]), "no design grows");
+        // The same within on the other side.
+        let up = grade("c1", vec![pt(600, 640.0, 400.0), pt(800, 790.0, 299.5)]);
+        assert_eq!(compare(&control, &up).unwrap().change(), Change::Same);
+    }
+
+    #[test]
+    fn a_hypervolume_half_a_percent_smaller_shrinks_and_does_not_land() {
+        let control = hv_control();
+        // 1.4 um2 more at the relaxed end: 294 of 57000, -0.52 %.
+        let change = grade("c1", vec![pt(600, 640.0, 400.0), pt(800, 790.0, 301.4)]);
+        let c = compare(&control, &change).unwrap();
+        assert_eq!(c.change(), Change::Shrinks);
+        assert!(c.report().contains("-0.52 %): shrinks"), "{}", c.report());
+        assert!(!lands(&[c.change()]));
+    }
+
+    #[test]
+    fn the_change_lands_when_no_design_shrinks_and_one_grows() {
+        use Change::{Grows, Same, Shrinks};
+        assert!(lands(&[Same, Grows]));
+        assert!(lands(&[Grows]));
+        assert!(!lands(&[Grows, Shrinks]), "one shrinking design blocks");
+        assert!(!lands(&[Same, Same]), "nothing grew");
+        assert!(!lands(&[]));
+    }
+
+    #[test]
+    fn a_grade_does_not_compare_with_itself() {
+        let a = hv_control();
+        let e = compare(&a, &a.clone()).unwrap_err().to_string();
+        assert!(e.contains("d.v") && e.contains("commit c0"), "{e}");
+        assert!(e.contains("does not compare with itself"), "{e}");
     }
 
     #[test]
@@ -665,24 +755,19 @@ mod tests {
             ],
         );
         let same = grade("c1", control.points.clone());
-        assert_eq!(
-            compare(&control, &same).unwrap().verdict(),
-            Verdict::Unchanged
-        );
+        assert_eq!(compare(&control, &same).unwrap().change(), Change::Same);
         // The third point is dominated by the second and moves; the front does not.
         let mut p = control.points.clone();
         p[2] = pt(900, 880.0, 360.0);
         let moved = grade("c1", p);
-        assert_eq!(
-            compare(&control, &moved).unwrap().verdict(),
-            Verdict::Unchanged
-        );
+        assert_eq!(compare(&control, &moved).unwrap().change(), Change::Same);
     }
 
     #[test]
     fn grades_with_other_references_or_designs_do_not_compare() {
         let a = grade("c0", vec![pt(600, 640.0, 400.0)]);
         let mut b = a.clone();
+        b.commit = "c1".into();
         b.reference = (2000.0, 500.0);
         assert!(
             compare(&a, &b)
@@ -691,6 +776,7 @@ mod tests {
                 .contains("reference points differ")
         );
         let mut c = a.clone();
+        c.commit = "c1".into();
         c.design = "other".into();
         assert!(
             compare(&a, &c)

@@ -1037,32 +1037,69 @@ fn files_newest_first(dirs: &[PathBuf], target: &str) -> Vec<PathBuf> {
 }
 
 /// The points of `design` in the rows of `sweep` at the listed targets (all the points of the
-/// design when `targets` is empty); `None` when a listed target has no point with a result.
-fn design_points(sweep: &super::Sweep, design: &str, targets: &[u64]) -> Option<Vec<FrontPoint>> {
-    let pts: Vec<FrontPoint> = sweep
+/// design when `targets` is empty). A row that did not end `ok` is no point.
+///
+/// # Errors
+/// A listed target without a point: the message names each such target with the first error of
+/// the failed row of that target (or says that the sweep has no row for it).
+fn design_points(
+    sweep: &super::Sweep,
+    design: &str,
+    targets: &[u64],
+) -> std::result::Result<Vec<FrontPoint>, String> {
+    let rows: Vec<&Row> = sweep
         .rows
         .iter()
         .filter(|r| r.front_index.is_none() && r.design_id.trim_start_matches("pulp/") == design)
-        .filter_map(point_of)
+        .collect();
+    let pts: Vec<FrontPoint> = rows
+        .iter()
+        .filter(|r| r.status == Status::Ok)
+        .filter_map(|r| point_of(r))
         .filter(|p| targets.is_empty() || targets.contains(&p.period_ps))
         .collect();
-    let complete = targets
+    let failed: Vec<String> = targets
         .iter()
-        .all(|t| pts.iter().any(|p| p.period_ps == *t));
-    (complete && !pts.is_empty()).then_some(pts)
+        .filter(|t| !pts.iter().any(|p| p.period_ps == **t))
+        .map(|t| {
+            let why = rows
+                .iter()
+                .find(|r| r.clock_period_ps == Some(*t) && r.status != Status::Ok)
+                .map_or("no row".to_owned(), |r| {
+                    format!(
+                        "{} at `{}`: {}",
+                        r.status.as_str(),
+                        r.failed_step.as_deref().unwrap_or("-"),
+                        r.first_error.as_deref().unwrap_or("-")
+                    )
+                });
+            format!("{t} ps ({why})")
+        })
+        .collect();
+    if !failed.is_empty() {
+        return Err(format!("failed at {}", failed.join(", ")));
+    }
+    if pts.is_empty() {
+        return Err("has no point".to_owned());
+    }
+    Ok(pts)
 }
 
-/// The grades of our flow from its `--front-at` sweeps: per design the points of the listed
-/// targets from the newest sweep that has all of them. A design without a fixed reference point
-/// gets one from those points, written to `bench/corpus/pulp-grade.toml`. Gives the grades and
-/// whether any sweep they come from ran on a dirty tree.
+/// The grades of our flow from its `--front-at` sweeps of the commit under test `head`: per
+/// design the points of the listed targets from the newest sweep of `head` that has the design.
+/// Sweeps of other commits are never read as the change. A design without a fixed reference
+/// point gets one from those points, written to `bench/corpus/pulp-grade.toml`. Gives the
+/// grades and whether any sweep they come from ran on a dirty tree.
 ///
 /// # Errors
-/// No sweep, or a requested design that no sweep has at the listed targets.
+/// No sweep of `head`, a requested design that its newest sweep does not have, or a design whose
+/// newest sweep of `head` failed at a listed target (each named with the design, the commit and
+/// the failed targets with their first error).
 fn grades_from_sweep(
     root: &std::path::Path,
     o: &Options,
     stamp: &str,
+    head: &str,
 ) -> Result<(Vec<grade::FrontGrade>, bool)> {
     let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
     let dirs = [
@@ -1073,57 +1110,60 @@ fn grades_from_sweep(
     if files.is_empty() {
         bail!("no result file of {target}: run `bench corpus pnr --front-at` first");
     }
-    // Per design: the points and the commit and dirty flag of the sweep they come from.
-    let mut found: std::collections::BTreeMap<String, (Vec<FrontPoint>, String, bool)> =
+    // Per design: the points and the dirty flag of the newest sweep of `head` that has it.
+    let mut found: std::collections::BTreeMap<String, (Vec<FrontPoint>, bool)> =
         std::collections::BTreeMap::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     for file in &files {
         let Ok(sweep) = read(file).and_then(|t| super::Sweep::parse(&t)) else {
             continue;
         };
+        if sweep.siliconcraft_commit != head {
+            continue;
+        }
         let designs: BTreeSet<String> = sweep
             .rows
             .iter()
             .map(|r| r.design_id.trim_start_matches("pulp/").to_owned())
             .collect();
         for d in designs {
-            if found.contains_key(&d) || (!o.variants.is_empty() && !o.variants.contains(&d)) {
+            if seen.contains(&d) || (!o.variants.is_empty() && !o.variants.contains(&d)) {
                 continue;
             }
-            if let Some(pts) = design_points(&sweep, &d, &o.front_at) {
-                println!(
-                    "{d}: {} (commit {})",
-                    file.display(),
-                    sweep.siliconcraft_commit
-                );
-                found.insert(
-                    d,
-                    (
-                        pts,
-                        sweep.siliconcraft_commit.clone(),
-                        sweep.siliconcraft_dirty,
-                    ),
-                );
+            seen.insert(d.clone());
+            match design_points(&sweep, &d, &o.front_at) {
+                Ok(pts) => {
+                    println!("{d}: {} (commit {head})", file.display());
+                    found.insert(d, (pts, sweep.siliconcraft_dirty));
+                }
+                Err(why) => errors.push(format!(
+                    "{d}: the newest sweep of commit {head} ({}) {why}",
+                    file.display()
+                )),
             }
         }
     }
-    if let Some(v) = o.variants.iter().find(|v| !found.contains_key(*v)) {
-        bail!(
-            "{v}: no sweep of {target} has a point at each of {:?} ps",
-            o.front_at
-        );
+    for v in &o.variants {
+        if !seen.contains(v) {
+            errors.push(format!(
+                "{v}: no sweep of {target} of commit {head} has the design"
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        bail!("{}", errors.join("\n"));
     }
     if found.is_empty() {
-        bail!(
-            "no sweep of {target} has a point at each of {:?} ps",
-            o.front_at
-        );
+        bail!("no sweep of {target} of commit {head}: run `bench corpus pnr --front-at` first");
     }
     let mut table = read(&root.join(grade::REFERENCES))?;
     let mut references = grade::References::parse(&table)?;
     let mut wrote = false;
     let mut out = Vec::new();
     let mut dirty = false;
-    for (design, (pts, commit, d)) in found {
+    let commit = head.to_owned();
+    for (design, (pts, d)) in found {
         dirty |= d;
         let (rp, ra) = if let Some(r) = references.get(&design) {
             (r.period_ps, r.area_um2)
@@ -1177,11 +1217,19 @@ fn grades_from_sweep(
     reason = "the stamp of a result file names when it ran; no result reads it"
 )]
 pub(crate) fn grade_summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<()> {
-    print!("{}", grade_text(root, o, args)?);
+    let head = super::super::elaborate::git(root, &["rev-parse", "HEAD"]);
+    if head.is_empty() {
+        bail!(
+            "cannot read HEAD of {}: the commit under test is unknown",
+            root.display()
+        );
+    }
+    print!("{}", grade_text(root, o, args, &head)?);
     Ok(())
 }
 
-/// The text of [`grade_summary`]; the grades are stored as a side effect.
+/// The text of [`grade_summary`] for the commit under test `head`; the grades are stored as a
+/// side effect.
 ///
 /// # Errors
 /// See [`grade_summary`].
@@ -1189,7 +1237,7 @@ pub(crate) fn grade_summary(root: &std::path::Path, o: &Options, args: &GradeArg
     clippy::disallowed_methods,
     reason = "the stamp of a result file names when it ran; no result reads it"
 )]
-fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<String> {
+fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str) -> Result<String> {
     use std::fmt::Write as _;
     let mut text = String::new();
     let kit = o.kit.id();
@@ -1209,7 +1257,7 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<S
     let (changes, dirty) = if let Some(spec) = &args.change {
         (grades_of(spec, &both, &o.variants)?, false)
     } else {
-        let (g, dirty) = grades_from_sweep(root, o, &stamp)?;
+        let (g, dirty) = grades_from_sweep(root, o, &stamp, head)?;
         (g, dirty)
     };
     if o.record {
@@ -1219,6 +1267,7 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<S
         crate::benchmarks::require_recordable(root)?;
     }
     let mut failed = Vec::new();
+    let mut verdicts = Vec::new();
     for g in &changes {
         let _ = writeln!(text, "{}", g.score_line());
         let control = match &args.control {
@@ -1232,7 +1281,10 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<S
         };
         match control {
             Ok(Some(c)) => match grade::compare(&c, g) {
-                Ok(cmp) => text.push_str(&cmp.report()),
+                Ok(cmp) => {
+                    text.push_str(&cmp.report());
+                    verdicts.push(cmp.change());
+                }
                 Err(e) => failed.push(format!("{e:#}")),
             },
             Ok(None) => text.push_str("  no stored grade to compare with\n"),
@@ -1256,6 +1308,22 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<S
     if !failed.is_empty() {
         print!("{text}");
         bail!("{}", failed.join("\n"));
+    }
+    if !verdicts.is_empty() {
+        let n = |c: grade::Change| verdicts.iter().filter(|v| **v == c).count();
+        let _ = writeln!(
+            text,
+            "verdict: {} (hypervolume grows on {}, same on {}, shrinks on {} of {} designs)",
+            if grade::lands(&verdicts) {
+                "lands"
+            } else {
+                "does not land"
+            },
+            n(grade::Change::Grows),
+            n(grade::Change::Same),
+            n(grade::Change::Shrinks),
+            verdicts.len()
+        );
     }
     Ok(text)
 }
@@ -2046,7 +2114,7 @@ pub(super) mod tests {
             vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
         );
         let args = GradeArgs::default();
-        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        let t = grade_text(tmp.path(), &o, &args, "abc").unwrap();
         assert!(t.contains("ibex.minimal: hypervolume"), "{t}");
         assert!(t.contains("no stored grade to compare with"), "{t}");
         // The reference point is written once, from this sweep.
@@ -2067,8 +2135,9 @@ pub(super) mod tests {
             control: Some("abc".into()),
             change: None,
         };
-        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
         assert!(t.contains("control abc against change def"), "{t}");
+        assert!(t.contains(": grows"), "{t}");
         assert!(t.contains("verdict: lands"), "{t}");
         // The reference did not move.
         let again = std::fs::read_to_string(tmp.path().join(grade::REFERENCES)).unwrap();
@@ -2078,7 +2147,7 @@ pub(super) mod tests {
             control: Some("abc".into()),
             change: Some("def".into()),
         };
-        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
         assert!(t.contains("hypervolume"), "{t}");
         assert!(t.contains("verdict: lands"), "{t}");
         // The other way round the same front moved inward.
@@ -2086,48 +2155,209 @@ pub(super) mod tests {
             control: Some("def".into()),
             change: Some("abc".into()),
         };
-        let t = grade_text(tmp.path(), &o, &args).unwrap();
+        let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
+        assert!(t.contains(": shrinks"), "{t}");
         assert!(t.contains("verdict: does not land"), "{t}");
     }
 
-    #[test]
-    fn the_points_of_a_design_come_from_the_newest_sweep_that_has_every_target() {
-        let tmp = grade_root();
+    fn failed_row(ps: u64, error: &str) -> Row {
+        let mut r = crate::pulp::pnr::tests::empty_row();
+        r.status = Status::Error;
+        r.failed_step = Some("setup".into());
+        r.first_error = Some(error.into());
+        r.clock_period_ps = Some(ps);
+        r
+    }
+
+    fn at_options_for(designs: &[&str], targets: &[u64]) -> Options {
         let mut o = options(FrontMode::FrontAt);
-        o.variants = vec!["ibex.minimal".into()];
+        o.variants = designs.iter().map(|d| (*d).to_owned()).collect();
+        o.front_at = targets.to_vec();
+        o
+    }
+
+    #[test]
+    fn a_sweep_failed_at_a_listed_target_is_an_error_naming_the_target() {
+        let tmp = grade_root();
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
         write_at_sweep(
             tmp.path(),
             "20261101T000000Z",
             "abc",
             vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
         );
-        // The newer sweep has only one of the two targets: it does not count.
+        // The commit under test failed at 800: the row has a status of error, and even a front
+        // output on it does not make it a point.
+        let mut bad = failed_row(800, "unknown knob opt.nothing");
+        bad.outputs = at_row(800, 1.0, 1.0).outputs;
+        write_at_sweep(
+            tmp.path(),
+            "20261102T000000Z",
+            "def",
+            vec![at_row(600, 620.0, 400.0), bad],
+        );
+        let e = grade_text(tmp.path(), &o, &GradeArgs::default(), "def")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ibex.minimal"), "{e}");
+        assert!(e.contains("commit def"), "{e}");
+        assert!(e.contains("800 ps"), "{e}");
+        assert!(!e.contains("600 ps"), "{e}");
+        assert!(e.contains("unknown knob opt.nothing"), "{e}");
+        assert!(e.contains("setup"), "{e}");
+        // Nothing was graded or stored.
+        assert!(
+            !tmp.path()
+                .join("target/bench/corpus/pulp/grade-sky130")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_target_without_a_row_is_named_as_missing() {
+        let tmp = grade_root();
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
         write_at_sweep(
             tmp.path(),
             "20261102T000000Z",
             "def",
             vec![at_row(600, 620.0, 400.0)],
         );
-        o.front_at = vec![600, 800];
-        let (g, _) = grades_from_sweep(tmp.path(), &o, "s").unwrap();
-        assert_eq!(g[0].commit, "abc");
-        // A design that no sweep has is refused by name.
-        o.variants = vec!["other.x".into()];
-        let e = grades_from_sweep(tmp.path(), &o, "s")
+        let e = grade_text(tmp.path(), &o, &GradeArgs::default(), "def")
             .unwrap_err()
             .to_string();
-        assert!(e.contains("other.x: no sweep"), "{e}");
-        // A point without a result does not complete a sweep.
-        let mut bad = at_row(800, 1.0, 1.0);
-        bad.outputs.clear();
+        assert!(e.contains("800 ps (no row)"), "{e}");
+    }
+
+    #[test]
+    fn the_sweep_of_another_commit_is_never_graded_as_the_change() {
+        let tmp = grade_root();
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
+        for (stamp, commit) in [("20261101T000000Z", "abc"), ("20261102T000000Z", "def")] {
+            write_at_sweep(
+                tmp.path(),
+                stamp,
+                commit,
+                vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
+            );
+        }
+        // HEAD is `ghi`, which has no sweep: the complete sweeps of abc and def do not stand in.
+        let e = grade_text(tmp.path(), &o, &GradeArgs::default(), "ghi")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ibex.minimal"), "{e}");
+        assert!(e.contains("commit ghi"), "{e}");
+        assert!(
+            !tmp.path()
+                .join("target/bench/corpus/pulp/grade-sky130")
+                .exists()
+        );
+        // Without a design named it is the same.
+        let o = at_options_for(&[], &[600, 800]);
+        let e = grade_text(tmp.path(), &o, &GradeArgs::default(), "ghi")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("commit ghi"), "{e}");
+        // A newer failed sweep of HEAD does not fall back to an older good sweep of HEAD.
         write_at_sweep(
             tmp.path(),
             "20261103T000000Z",
             "ghi",
-            vec![at_row(600, 600.0, 400.0), bad],
+            vec![at_row(600, 600.0, 400.0), failed_row(800, "rejected --set")],
         );
-        o.variants = vec!["ibex.minimal".into()];
-        let (g, _) = grades_from_sweep(tmp.path(), &o, "s").unwrap();
-        assert_eq!(g[0].commit, "abc");
+        write_at_sweep(
+            tmp.path(),
+            "20261100T000000Z",
+            "ghi",
+            vec![at_row(600, 600.0, 400.0), at_row(800, 700.0, 300.0)],
+        );
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
+        let e = grade_text(tmp.path(), &o, &GradeArgs::default(), "ghi")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("rejected --set"), "{e}");
+    }
+
+    #[test]
+    fn a_grade_compared_with_itself_is_an_error() {
+        let tmp = grade_root();
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
+        write_at_sweep(
+            tmp.path(),
+            "20261101T000000Z",
+            "abc",
+            vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
+        );
+        grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
+        // The stamp of a grade is the second it was made in.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        for args in [
+            GradeArgs {
+                control: Some("abc".into()),
+                change: Some("abc".into()),
+            },
+            GradeArgs {
+                control: Some("abc".into()),
+                change: None,
+            },
+        ] {
+            let e = format!(
+                "{:#}",
+                grade_text(tmp.path(), &o, &args, "abc").unwrap_err()
+            );
+            assert!(e.contains("does not compare with itself"), "{e}");
+            assert!(
+                e.contains("ibex.minimal") && e.contains("commit abc"),
+                "{e}"
+            );
+        }
+    }
+
+    /// Grades the commit `abc` (the control) and then `def` with the given rows, compared with
+    /// it; the verdict text of the second.
+    fn verdict_of(change: Vec<Row>) -> String {
+        let tmp = grade_root();
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
+        write_at_sweep(
+            tmp.path(),
+            "20261101T000000Z",
+            "abc",
+            vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
+        );
+        grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
+        write_at_sweep(tmp.path(), "20261102T000000Z", "def", change);
+        // The stamp of a grade is the second it was made in.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let args = GradeArgs {
+            control: Some("abc".into()),
+            change: None,
+        };
+        grade_text(tmp.path(), &o, &args, "def").unwrap()
+    }
+
+    #[test]
+    fn a_change_with_an_inward_point_and_one_percent_more_hypervolume_lands() {
+        // Faster at the tight end (+0.7 % of the hypervolume), 3 um2 larger at the relaxed end:
+        // the control point (790 ps, 300 um2) is lost.
+        let t = verdict_of(vec![at_row(600, 630.0, 400.0), at_row(800, 790.0, 303.0)]);
+        assert!(t.contains("  inward: target 800 ps"), "{t}");
+        assert!(t.contains("outward: target 600 ps"), "{t}");
+        assert!(t.contains(": grows"), "{t}");
+        assert!(t.contains("verdict: lands"), "{t}");
+    }
+
+    #[test]
+    fn a_hypervolume_two_tenths_of_a_percent_down_is_the_same() {
+        let t = verdict_of(vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.4)]);
+        assert!(t.contains("-0.19 %): same"), "{t}");
+        assert!(t.contains("verdict: does not land"), "{t}");
+    }
+
+    #[test]
+    fn a_hypervolume_half_a_percent_down_does_not_land() {
+        let t = verdict_of(vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 301.1)]);
+        assert!(t.contains("-0.5"), "{t}");
+        assert!(t.contains(": shrinks"), "{t}");
+        assert!(t.contains("verdict: does not land"), "{t}");
     }
 }
