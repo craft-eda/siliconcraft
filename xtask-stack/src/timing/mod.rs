@@ -1344,6 +1344,10 @@ fn make_tools(root: &Path, set: &[String], corner_names: &[String]) -> Result<To
 ///
 /// # Errors
 /// A tool that is missing or fails, an endpoint without a match, a result beyond its limit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the options of `bench timing-correlate`, one each"
+)]
 pub fn run(
     root: &Path,
     names: &[String],

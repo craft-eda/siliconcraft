@@ -146,8 +146,7 @@ pub(crate) fn timer_terms(t: &mut Timer, n: &StageNet) -> Terms {
     };
     let a_out = arr(t, &out);
     let delay = match n.kind {
-        DriverKind::Port | DriverKind::PortCell => a_out,
-        DriverKind::Flop => a_out,
+        DriverKind::Port | DriverKind::PortCell | DriverKind::Flop => a_out,
         k => {
             let a_in = arr(t, &format!("{drv}/{}", n.in_pin));
             if matches!(k, DriverKind::Buf) {
@@ -205,23 +204,20 @@ pub(crate) fn caller_terms(
     let ready = guard.ready();
     let st = ready.net_stage(flat, &placement).unwrap();
     let inputs = ready.driver_inputs();
-    let detail = match st.driver {
-        Some((pin, cell, out_pin)) => {
-            let calc = guard
-                .stage_calc(sc, StageWire::Signal)
-                .unwrap()
-                .with_inputs(&inputs);
-            let v = guard.pin_vertex(pin).unwrap();
-            calc.driver_stage_detail(cell, out_pin, v.0, st.at.unwrap(), &st.sinks)
-                .unwrap()
-        }
-        None => {
-            let port: PortId = guard.net_driver_port(flat).unwrap();
-            guard
-                .port_stage_detail(sc, port, st.at.unwrap(), &st.sinks, false)
-                .unwrap()
-                .unwrap()
-        }
+    let detail = if let Some((pin, cell, out_pin)) = st.driver {
+        let calc = guard
+            .stage_calc(sc, StageWire::Signal)
+            .unwrap()
+            .with_inputs(&inputs);
+        let v = guard.pin_vertex(pin).unwrap();
+        calc.driver_stage_detail(cell, out_pin, v.0, st.at.unwrap(), &st.sinks)
+            .unwrap()
+    } else {
+        let port: PortId = guard.net_driver_port(flat).unwrap();
+        guard
+            .port_stage_detail(sc, port, st.at.unwrap(), &st.sinks, false)
+            .unwrap()
+            .unwrap()
     };
     detail_terms(&detail)
 }

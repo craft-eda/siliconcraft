@@ -47,7 +47,7 @@ pub(crate) const TARGET: &str = "timing-stages-sky130";
 const LIMITS: &str = "bench/reference/timing.toml";
 const WORK_DIR: &str = "out/timing/stages";
 
-/// The delay calculator that the judge pins (`set_delay_calculator`): the one OpenSTA of the
+/// The delay calculator that the judge pins (`set_delay_calculator`): the one `OpenSTA` of the
 /// pinned build uses when none is set, checked on every run (`judge_default_is_the_pin`).
 pub(crate) const JUDGE_CALCULATOR: &str = "dmp_ceff_elmore";
 
@@ -134,9 +134,9 @@ fn terms_of(n: &StageNet, pins: &Pins) -> Terms {
     }
 }
 
-/// A port with a driving cell: OpenSTA puts the incremental delay of the cell into the arc to
+/// A port with a driving cell: `OpenSTA` puts the incremental delay of the cell into the arc to
 /// the sinks and has arrival 0 at the port, where the timer has it at the port. Both sides are
-/// given as OpenSTA has them: the delay of the driver folded into each wire delay.
+/// given as `OpenSTA` has them: the delay of the driver folded into each wire delay.
 fn port_fold(n: &StageNet, delay: [f64; 2], wire: Vec<[f64; 2]>) -> ([f64; 2], Vec<[f64; 2]>) {
     if !is_port(n) {
         return (delay, wire);
@@ -221,7 +221,7 @@ fn timer_of(db: &Db, wire: &crate::place_eval::WireRc, lumped: bool) -> Result<T
         ..TimingKnobs::default()
     };
     if lumped {
-        k.net_model = "lumped".to_owned();
+        "lumped".clone_into(&mut k.net_model);
     }
     let w = WireKnobs {
         signal_r_kohm_per_um: wire.signal.resistance_kohm_per_um,
@@ -230,7 +230,7 @@ fn timer_of(db: &Db, wire: &crate::place_eval::WireRc, lumped: bool) -> Result<T
         clock_c_ff_per_um: wire.clock.capacitance_ff_per_um,
         ..WireKnobs::default()
     };
-    let (mut t, _) = super::bench::timer_of(db, &k, &w, &Job::new(None))
+    let (mut t, ()) = super::bench::timer_of(db, &k, &w, &Job::new(None))
         .map_err(|d| anyhow::anyhow!("timer: {}", d.message))
         .map(|(t, _)| (t, ()))?;
     t.update(&Job::new(None))
@@ -281,23 +281,20 @@ fn caller_terms(t: &mut Timer, db: &Db, n: &StageNet, in_slew: [f64; 2]) -> Resu
     let inputs = ready.driver_inputs();
     let at = st.at.unwrap_or(Point { x: 0, y: 0 });
     let d = |e: sc_api::diag::Diagnostic| anyhow::anyhow!("{}", e.message);
-    let detail = match st.driver {
-        Some((pin, cell, out_pin)) => {
-            let calc = guard
-                .stage_calc(sc, StageWire::Signal)
-                .map_err(d)?
-                .with_inputs(&inputs);
-            let v = guard.pin_vertex(pin).context("no driver vertex")?;
-            calc.driver_stage_detail(cell, out_pin, v.0, at, &st.sinks)
-                .map_err(d)?
-        }
-        None => {
-            let port = guard.net_driver_port(flat).context("no driver port")?;
-            guard
-                .port_stage_detail(sc, port, at, &st.sinks, false)
-                .map_err(d)?
-                .context("no stage for the port")?
-        }
+    let detail = if let Some((pin, cell, out_pin)) = st.driver {
+        let calc = guard
+            .stage_calc(sc, StageWire::Signal)
+            .map_err(d)?
+            .with_inputs(&inputs);
+        let v = guard.pin_vertex(pin).context("no driver vertex")?;
+        calc.driver_stage_detail(cell, out_pin, v.0, at, &st.sinks)
+            .map_err(d)?
+    } else {
+        let port = guard.net_driver_port(flat).context("no driver port")?;
+        guard
+            .port_stage_detail(sc, port, at, &st.sinks, false)
+            .map_err(d)?
+            .context("no stage for the port")?
     };
     // The tree of one stage with every leaf required at 0: its critical delay is the driver
     // delay plus the worst wire delay, each the worse edge.
@@ -568,7 +565,7 @@ fn our_spef(t: &Tools, work: &Path, wire: &crate::place_eval::WireRc) -> Result<
     sc_libbuild::build_files(
         &t.hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
         &t.tech_lef,
-        &[t.cells_lef.clone()],
+        std::slice::from_ref(&t.cells_lef),
         &sclib,
         &sc_libbuild::FitKnobs::default(),
         env!("CARGO_PKG_VERSION"),
@@ -798,6 +795,11 @@ pub(crate) struct Cost {
     pub timer_lumped_us: f64,
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    clippy::cast_precision_loss,
+    reason = "the bench times its own evaluations; net counts are small"
+)]
 fn costs(libs: &LibSet, nets: &[StageNet], wire: &crate::place_eval::WireRc) -> Result<Vec<Cost>> {
     let buckets = [(1, 3), (4, 12), (13, 32), (33, 64)];
     let mut out = Vec::new();
@@ -961,6 +963,11 @@ pub(crate) struct Mode {
 ///
 /// # Errors
 /// A missing tool, a failing tool, a number above its limit.
+#[allow(
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "one run of the bench in order; wall times are printed"
+)]
 pub(crate) fn run(root: &Path, mode: Mode) -> Result<()> {
     let (record, set_limits) = (mode.record, mode.print_limits);
     let hd = std::env::var_os("SC_SKY130_HD")
@@ -1138,6 +1145,7 @@ pub(crate) fn run(root: &Path, mode: Mode) -> Result<()> {
 }
 
 /// `rows.json`: one row per net, edge and term with the value of every side.
+#[allow(clippy::many_single_char_names, reason = "the four sides of a row")]
 fn write_rows(work: &Path, nets: &[StageNet], s: &Sides) -> Result<()> {
     #[derive(Serialize)]
     struct Row<'a> {

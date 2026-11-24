@@ -630,7 +630,7 @@ pub enum Suite {
         #[arg(long)]
         rtl_trace: bool,
         /// The stage bench: generated nets (`sc_testdata::stage_nets`, sky130, 288 nets of a
-        /// fixed seed) timed by OpenROAD (its own parasitic estimate, and our SPEF), the timer
+        /// fixed seed) timed by `OpenROAD` (its own parasitic estimate, and our SPEF), the timer
         /// and each caller's stage model (`StageCalc`, the one-stage tree), compared per edge
         /// and term against the limits of `[stages]` in `bench/reference/timing.toml`. Needs
         /// `nix develop .#ref` and takes no `--design`, `--set` or `--corner`.

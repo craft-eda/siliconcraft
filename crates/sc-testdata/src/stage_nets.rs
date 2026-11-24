@@ -451,12 +451,7 @@ pub fn design(nets: &[StageNet]) -> Design {
     for n in nets {
         let out = n.out_net();
         match n.kind {
-            DriverKind::Port => d.ports.push(Port {
-                name: n.in_port(),
-                net: out.clone(),
-                at: n.at,
-            }),
-            DriverKind::PortCell => d.ports.push(Port {
+            DriverKind::Port | DriverKind::PortCell => d.ports.push(Port {
                 name: n.in_port(),
                 net: out.clone(),
                 at: n.at,
