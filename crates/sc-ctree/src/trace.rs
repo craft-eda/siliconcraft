@@ -13,7 +13,7 @@ use sc_db::{Csr, Design};
 
 use crate::codes::{NOT_A_TREE, TRACE_LOOP};
 use crate::netlist::{View, net_name, obj_name, pin_net};
-use crate::record::{NONE, NodeData, Obj, Role, Tree, TreeMeta};
+use crate::record::{NONE, NodeData, Obj, Role, Stage, Tree, TreeMeta};
 
 /// Where the trace finds the pins on a net.
 pub(crate) trait Loads: Sync {
@@ -93,9 +93,9 @@ impl TraceError {
     }
 }
 
-/// The values a node keeps across a trace: its routing rule, detour and owned flag, by
+/// The values a node keeps across a trace: its routing rule, detour, owned flag and stage, by
 /// object. Sorted by object key.
-pub(crate) struct Keep(Vec<(u64, u16, i32, bool)>);
+pub(crate) struct Keep(Vec<(u64, u16, i32, bool, Stage)>);
 
 impl Keep {
     /// Nothing kept: new nodes take rule 0, no detour, and repeaters are owned.
@@ -105,21 +105,24 @@ impl Keep {
 
     /// The values of the nodes of `t`.
     pub fn of(t: &Tree) -> Keep {
-        let mut v: Vec<(u64, u16, i32, bool)> = (0..t.len())
+        let mut v: Vec<(u64, u16, i32, bool, Stage)> = (0..t.len())
             .filter_map(|i| {
                 t.obj(i)
                     .key()
-                    .map(|k| (k, t.rule(i), t.detour(i), t.owned(i)))
+                    .map(|k| (k, t.rule(i), t.detour(i), t.owned(i), t.stage(i)))
             })
             .collect();
         v.sort_unstable_by_key(|e| e.0);
         Keep(v)
     }
 
-    fn get(&self, obj: Obj) -> Option<(u16, i32, bool)> {
+    fn get(&self, obj: Obj) -> Option<(u16, i32, bool, Stage)> {
         let k = obj.key()?;
         let i = self.0.partition_point(|e| e.0 < k);
-        self.0.get(i).filter(|e| e.0 == k).map(|e| (e.1, e.2, e.3))
+        self.0
+            .get(i)
+            .filter(|e| e.0 == k)
+            .map(|e| (e.1, e.2, e.3, e.4))
     }
 }
 
@@ -133,7 +136,9 @@ pub(crate) fn trace(
     keep: &Keep,
 ) -> Result<Traced, TraceError> {
     let node = |role: Role, obj: Obj, net: Option<NetId>, parent: u32| {
-        let (rule, detour, owned) = keep.get(obj).unwrap_or((0, 0, role.is_repeater()));
+        let (rule, detour, owned, stage) =
+            keep.get(obj)
+                .unwrap_or((0, 0, role.is_repeater(), Stage::None));
         NodeData {
             role,
             obj,
@@ -143,6 +148,11 @@ pub(crate) fn trace(
             at: v.at(obj),
             rule,
             detour,
+            stage: if role.is_repeater() {
+                stage
+            } else {
+                Stage::None
+            },
         }
     };
     let mut nodes = vec![node(Role::Root, root, Some(root_net), NONE)];

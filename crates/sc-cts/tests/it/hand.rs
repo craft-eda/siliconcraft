@@ -198,6 +198,7 @@ fn node(kind: NodeKind, parent: u32, at: Point, wire: i64, detour: i64) -> sc_ct
         at,
         wire_dbu: wire,
         detour_dbu: detour,
+        stage: sc_cts::Stage::Cluster,
     }
 }
 

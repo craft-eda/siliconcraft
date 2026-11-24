@@ -207,6 +207,20 @@ impl ClockNetworkTimer {
         &self.t
     }
 
+    /// The clock times at `pins` after [`ClockNetworkTimer::latency`] of the same scenario, as
+    /// [`Timer::clock_pin_times_alone`]: nothing runs when the clock times are current.
+    ///
+    /// # Errors
+    /// As [`Timer::clock_pin_times_alone`].
+    pub fn clock_pin_times(
+        &mut self,
+        sc: Scenario,
+        pins: &[VertexId],
+        job: &Job,
+    ) -> Result<Vec<Option<PinClockTimes>>, Diagnostic> {
+        self.t.clock_pin_times_alone(sc, pins, job)
+    }
+
     /// The vertex of a pin, as [`Timer::pin_vertex`].
     #[must_use]
     pub fn pin_vertex(&self, pin: sc_core::id::PinId) -> Option<VertexId> {

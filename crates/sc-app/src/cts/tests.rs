@@ -285,6 +285,58 @@ fn the_report_gives_the_latency_of_the_timing_queries() {
     );
 }
 
+/// The report splits the latest sink's latency by role: the adopted buffers are `unknown`, the net
+/// of the port is `port`, the start and the stages add up to the latency, and every buffer is
+/// counted once.
+#[test]
+fn the_report_splits_the_latest_latency_by_role() {
+    use sc_api::knob::KnobValue;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        KnobValue::Str("propagated".to_owned()),
+    );
+    let rep = run(&reg, "cts.report", &mut ctx, json!({})).unwrap();
+    let a = &rep["attribution"];
+    assert_eq!(a.as_array().unwrap().len(), 1);
+    let a = &a[0];
+    assert_eq!(a["clock"], json!("clk"));
+    let roles = a["roles"].as_array().unwrap();
+    let names: Vec<&str> = roles.iter().map(|r| r["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "port", "cluster", "line", "delay", "tune", "root", "gate", "unknown"
+        ]
+    );
+    let get = |n: &str, k: &str| roles.iter().find(|r| r["role"] == n).unwrap()[k].clone();
+    // Two buffers deep, three buffers in all, none made by a builder.
+    assert_eq!(get("unknown", "cells"), json!(3));
+    assert_eq!(get("unknown", "stages"), json!(2));
+    assert_eq!(get("port", "stages"), json!(1));
+    assert_eq!(get("cluster", "cells"), json!(0));
+    let sum: f64 = roles
+        .iter()
+        .map(|r| r["latency_ps"].as_f64().unwrap())
+        .sum();
+    let total = a["start_ps"].as_f64().unwrap() + sum;
+    let lat = a["latency_ps"].as_f64().unwrap();
+    assert!((total - lat).abs() < 1e-6, "{total} {lat}");
+    assert_eq!(
+        lat.to_bits(),
+        rep["trees"][0]["latency"][0]["rise"]["max_latency"]
+            .as_f64()
+            .unwrap()
+            .to_bits()
+    );
+    // One tree: no attribution.
+    let one = run(&reg, "cts.report", &mut ctx, json!({"tree": 0})).unwrap();
+    assert!(one.get("attribution").is_none());
+}
+
 /// The netlist and the constraints of a design with one clock gate: two trees.
 fn write_gated(dir: &std::path::Path) -> (String, String) {
     let v = dir.join("gated.v");
@@ -2116,6 +2168,7 @@ fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {
         },
         rule: 0,
         detour: 0,
+        stage: sc_ctree::Stage::None,
     };
     // The root, 8 repeaters, 64 leaf drivers of 40 sinks: 2633 nodes, three units.
     let mut nodes = vec![node(Role::Root, NONE, 0)];
@@ -2191,6 +2244,7 @@ fn an_expand_that_opens_more_than_the_bound_is_refused() {
         at: Point { x: 0, y: 0 },
         rule: 0,
         detour: 0,
+        stage: sc_ctree::Stage::None,
     };
     let n = 2100u32;
     let mut nodes = vec![node(Role::Root, NONE, 0)];

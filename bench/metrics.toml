@@ -16509,3 +16509,19 @@ change = { abs = 0.1 }
 [[metric]]
 key = "timing_stages.*.*.n"
 ignore = true
+
+[[metric]]
+key = "cts_report.attribution"
+ignore = true
+
+[[metric]]
+key = "cts_report.attribution.*.roles"
+ignore = true
+
+[[metric]]
+key = "cts_report.attribution.*.latency_ps"
+ignore = true
+
+[[metric]]
+key = "cts_report.attribution.*.start_ps"
+ignore = true

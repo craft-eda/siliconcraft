@@ -28,7 +28,7 @@ pub mod model;
 pub mod refine;
 pub mod tune;
 
-pub use build::{Built, BuiltNode, GreedyDme, NodeKind, Sink, TreeBuilder, TreeInput};
+pub use build::{Built, BuiltNode, GreedyDme, NodeKind, Sink, Stage, TreeBuilder, TreeInput};
 pub use codes::CODES;
 pub use eval::{Evaluation, NodeTimes, evaluate, node_times};
 pub use geom::Trr;

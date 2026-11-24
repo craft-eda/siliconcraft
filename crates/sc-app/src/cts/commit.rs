@@ -373,6 +373,7 @@ pub(super) fn record_nodes(
                 at: tree.at(0),
                 rule: 0,
                 detour: 0,
+                stage: sc_ctree::Stage::None,
             });
             point[0] = tree.at(0);
             continue;
@@ -406,6 +407,7 @@ pub(super) fn record_nodes(
                             at: v.at,
                             rule: 0,
                             detour: detour(v.at),
+                            stage: sc_ctree::Stage::None,
                         },
                         &mut out,
                     );
@@ -428,6 +430,13 @@ pub(super) fn record_nodes(
                         at,
                         rule: 0,
                         detour: detour(at),
+                        stage: match v.stage {
+                            sc_cts::Stage::Cluster => sc_ctree::Stage::Cluster,
+                            sc_cts::Stage::Line => sc_ctree::Stage::Line,
+                            sc_cts::Stage::Delay => sc_ctree::Stage::Delay,
+                            sc_cts::Stage::Tune => sc_ctree::Stage::Tune,
+                            sc_cts::Stage::Root => sc_ctree::Stage::Root,
+                        },
                     },
                     &mut out,
                 );
@@ -449,6 +458,7 @@ pub(super) fn record_nodes(
                         at: v.at,
                         rule: 0,
                         detour: detour(v.at),
+                        stage: sc_ctree::Stage::None,
                     },
                     &mut out,
                 );

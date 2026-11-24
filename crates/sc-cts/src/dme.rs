@@ -28,6 +28,7 @@ use rstar::{AABB, RTree};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 
+use crate::build::Stage;
 use crate::codes::INTERNAL;
 use crate::geom::Trr;
 use crate::merge::{Side, split, through};
@@ -61,6 +62,8 @@ pub struct Node {
     /// The input slew of the buffer in ps where the builder knows it (the output of a delay
     /// stage that drives it alone); NaN: the model's assumed slew.
     pub in_slew: f64,
+    /// What the buffer is for.
+    pub stage: Stage,
 }
 
 impl Node {
@@ -80,6 +83,7 @@ impl Node {
             sink,
             cell: NO_CELL,
             in_slew: f64::NAN,
+            stage: Stage::Cluster,
         }
     }
 
@@ -177,6 +181,7 @@ fn join(a: &Node, b: &Node, cx: &Cx<'_>) -> Result<(Node, i64), Diagnostic> {
             sink: NONE,
             cell: NO_CELL,
             in_slew: f64::NAN,
+            stage: Stage::Cluster,
         },
         s.ea + s.eb,
     ))
@@ -209,6 +214,7 @@ fn wrap(n: &Node, cell: u16, m: &dyn DelayModel) -> Node {
         sink: NONE,
         cell,
         in_slew: f64::NAN,
+        stage: Stage::Cluster,
     }
 }
 

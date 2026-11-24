@@ -64,6 +64,23 @@ pub enum NodeKind {
     Sink(u32),
 }
 
+/// What a buffer of a built tree is for; the clock tree record keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// A stage of the clustering, from the leaf clusters up.
+    #[default]
+    Cluster,
+    /// A repeater on a line: the way from the root to the top of the tree, or a repeater of a
+    /// gathering level.
+    Line,
+    /// A delay stage that makes up the lead of a node or a gate input over its level.
+    Delay,
+    /// A stage the balance of a built tree added.
+    Tune,
+    /// The buffer of the root pin.
+    Root,
+}
+
 /// One node of a built tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltNode {
@@ -77,6 +94,8 @@ pub struct BuiltNode {
     pub wire_dbu: i64,
     /// The part of the planned wire beyond the rectilinear distance to the parent.
     pub detour_dbu: i64,
+    /// What the buffer is for; `Cluster` for a node that is not a buffer.
+    pub stage: Stage,
 }
 
 /// A built tree.
@@ -137,6 +156,7 @@ impl TreeBuilder for GreedyDme {
                 at: input.root,
                 wire_dbu: 0,
                 detour_dbu: 0,
+                stage: Stage::Cluster,
             }],
             ..Built::default()
         };
@@ -224,6 +244,7 @@ pub(crate) fn root_buffer(
         sink: NONE,
         cell: u16::try_from(c).unwrap_or(NO_CELL),
         in_slew: f64::NAN,
+        stage: Stage::Root,
     });
     Ok(id)
 }
@@ -235,6 +256,7 @@ fn push(
     at: Point,
     wire: i64,
     dist: i64,
+    stage: Stage,
 ) -> u32 {
     let id = u32::try_from(out.len()).unwrap_or(NONE);
     out.push(BuiltNode {
@@ -243,6 +265,7 @@ fn push(
         at,
         wire_dbu: wire.max(dist),
         detour_dbu: (wire - dist).max(0),
+        stage,
     });
     id
 }
@@ -259,15 +282,31 @@ pub(crate) fn embed(nodes: &[Node], top: u32, root: Point, out: &mut Vec<BuiltNo
         let mut wire = e;
         let mut dist = d;
         if v.cell != NO_CELL {
-            parent = push(out, NodeKind::Buffer(v.cell), par, p, e, d);
+            parent = push(out, NodeKind::Buffer(v.cell), par, p, e, d, v.stage);
             (wire, dist) = (0, 0);
         }
         if v.kids[0] == NONE {
-            push(out, NodeKind::Sink(v.sink), parent, p, wire, dist);
+            push(
+                out,
+                NodeKind::Sink(v.sink),
+                parent,
+                p,
+                wire,
+                dist,
+                Stage::Cluster,
+            );
             continue;
         }
         let here = if v.cell == NO_CELL {
-            push(out, NodeKind::Steiner, parent, p, wire, dist)
+            push(
+                out,
+                NodeKind::Steiner,
+                parent,
+                p,
+                wire,
+                dist,
+                Stage::Cluster,
+            )
         } else {
             parent
         };

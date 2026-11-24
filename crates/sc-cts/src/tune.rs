@@ -20,7 +20,7 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 
-use crate::build::{Built, BuiltNode, NodeKind, Sink};
+use crate::build::{Built, BuiltNode, NodeKind, Sink, Stage};
 use crate::dme::{NO_CELL, NONE, Node};
 use crate::eval::node_times;
 use crate::geom::{Trr, manhattan};
@@ -307,6 +307,7 @@ fn point_node(v: &BuiltNode, sinks: &[Sink], load: &[f64], slew: &[f64], i: usiz
         sink: NONE,
         cell,
         in_slew: slew[i],
+        stage: v.stage,
     }
 }
 
@@ -337,6 +338,7 @@ fn apply(b: &mut Built, i: usize, own: u16, chain: &[Node], out: &mut TuneOut) {
             at,
             wire_dbu: stem,
             detour_dbu: 0,
+            stage: Stage::Tune,
         });
         let pa = b.nodes[p as usize].at;
         let v = &mut b.nodes[i];
@@ -371,6 +373,7 @@ fn apply(b: &mut Built, i: usize, own: u16, chain: &[Node], out: &mut TuneOut) {
             at: q,
             wire_dbu: 0,
             detour_dbu: 0,
+            stage: Stage::Tune,
         });
         if j == 0 {
             b.nodes[below as usize].parent = k;
