@@ -17,6 +17,7 @@
 //!
 //! The self-check is a check of our own work. Sign-off stays with the external checker.
 
+pub mod adders;
 pub mod arith;
 pub mod check;
 pub mod clock_gate;
@@ -31,6 +32,7 @@ pub mod lower;
 pub mod map;
 pub mod matchlib;
 pub mod narrow;
+pub mod prefix;
 pub mod progress;
 pub mod regcorr;
 pub mod rewrite;
@@ -70,7 +72,7 @@ pub use logic_opt::{
 pub use lower::{LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
 pub use map::net_region;
 pub use map::{
-    AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
+    AreaFlowEngine, BuildCounts, CellLine, TableLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
     CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
     DelayInputs, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, MinArea, ModIndex,
     ModuleTimes, MuxBind, NetlistStats, NoScanTwin, PinBind, Priced, Region, RegionCover,
@@ -105,7 +107,7 @@ pub use stored::{
 };
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{
-    Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
+    Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds, SpanWire,
     TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
 pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};

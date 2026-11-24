@@ -192,6 +192,37 @@ impl WireModel for NoWire {
     }
 }
 
+/// The wire model `span`: a net of `k` sinks is `k` edges of `um_per_sink` um, each with the unit
+/// resistance and capacitance of the wire estimate of the flow. The total wire of a netlist is
+/// then the sum of its edge lengths, which for a datapath is its span in bit distances times
+/// the bit pitch (`um_per_sink` is that sum over the sink pins). No placement is read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpanWire {
+    /// The length of the wire to one sink pin in um.
+    pub um_per_sink: f64,
+    /// The unit resistance in kOhm per um.
+    pub r_kohm_per_um: f64,
+    /// The unit capacitance in fF per um.
+    pub c_ff_per_um: f64,
+}
+
+impl WireModel for SpanWire {
+    fn name(&self) -> &'static str {
+        "span"
+    }
+
+    fn net(&self, net: &NetShape) -> Option<NetWire> {
+        if net.sinks == 0 {
+            return None;
+        }
+        let len = self.um_per_sink * f64::from(net.sinks);
+        Some(NetWire {
+            cap_ff: self.c_ff_per_um * len,
+            res_kohm: self.r_kohm_per_um * len,
+        })
+    }
+}
+
 /// The wire model `trial`: a trial placement, then a Steiner tree per net. It gives no lumped
 /// wire; it names the timer's Steiner source (`WireModel::placed`).
 #[derive(Clone, Copy, Debug, Default)]

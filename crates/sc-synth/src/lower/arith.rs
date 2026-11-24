@@ -1,7 +1,8 @@
 //! `add` of two operands, `sub` and `neg`, on one Brent-Kung adder.
 //!
 //! `a - b` is `a + !b + 1` and `neg a` is `0 - a`, so all three are one adder with a carry-in.
-//! The adder is the Brent-Kung prefix adder at every width (Brent and Kung, 1982): bit `i` makes a
+//! The adder is the Brent-Kung prefix adder at every width (Brent and Kung, 1982), built by
+//! [`crate::prefix`]: bit `i` makes a
 //! generate `g = a & b` and a propagate `p = a ^ b`, the prefix operator
 //! `(g, p) o (g', p') = (g | p & g', p & p')` combines them in an up-sweep tree and a
 //! down-sweep, and the sum is `p ^ carry`. A carry-in that is not the constant 0 is one more
@@ -23,140 +24,35 @@ use sc_db::{ArithKind, ArithRecord, Role};
 use sc_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
+use crate::prefix::{GateSink, Prefix, PrefixGraph};
 
-/// What a position of the prefix adder is made from.
-#[derive(Copy, Clone, Debug)]
-enum Leaf {
-    /// Bit `i`: the two operand bits.
-    Bit(Lit, Lit),
-    /// The carry-in: `g` is the literal and `p` is 0.
-    Cin(Lit),
-}
-
-/// The Brent-Kung prefix tree over `m` positions: `combs[k]` is the cell `m + k` and combines
-/// the cell `hi` (the more significant group) with the cell `lo`. `top[i]` is the cell that
-/// holds the prefix of the positions `0..=i`.
-#[derive(Debug)]
-struct Plan {
-    combs: Vec<(usize, usize)>,
-    top: Vec<usize>,
-}
-
-impl Plan {
-    /// The tree over `m` positions: an up-sweep to the groups that end at `2^k - 1`, then a
-    /// down-sweep that completes the other positions.
-    fn brent_kung(m: usize) -> Plan {
-        let mut combs: Vec<(usize, usize)> = Vec::new();
-        let mut cur: Vec<usize> = (0..m).collect();
-        let mut join = |cur: &mut Vec<usize>, i: usize, d: usize| {
-            combs.push((cur[i], cur[i - d]));
-            cur[i] = m + combs.len() - 1;
-        };
-        let mut d = 1;
-        while d < m {
-            let mut i = 2 * d - 1;
-            while i < m {
-                join(&mut cur, i, d);
-                i += 2 * d;
-            }
-            d *= 2;
-        }
-        let mut d = 1;
-        while d * 2 < m {
-            d *= 2;
-        }
-        while d >= 1 {
-            let mut i = 3 * d - 1;
-            while i < m {
-                join(&mut cur, i, d);
-                i += 2 * d;
-            }
-            d /= 2;
-        }
-        Plan { combs, top: cur }
-    }
-}
-
-/// A prefix tree with the gates made so far.
-struct Prefix {
-    leaves: Vec<Leaf>,
-    plan: Plan,
-    g: Vec<Option<Lit>>,
-    p: Vec<Option<Lit>>,
-}
-
-/// Where the gates go.
-#[derive(Copy, Clone)]
-struct Site {
+/// The lowering as the gate sink of an adder: its gates, hashed and folded, in a module and
+/// region.
+struct Site<'l, 'a> {
+    lw: &'l mut Lowerer<'a>,
     m: BModuleId,
     dp: Option<DpRegionId>,
 }
 
-impl Prefix {
-    fn new(leaves: Vec<Leaf>) -> Prefix {
-        let plan = Plan::brent_kung(leaves.len());
-        let cells = leaves.len() + plan.combs.len();
-        Prefix {
-            leaves,
-            plan,
-            g: vec![None; cells],
-            p: vec![None; cells],
-        }
+impl GateSink for Site<'_, '_> {
+    type Error = sc_api::diag::Diagnostic;
+    fn and(&mut self, a: Lit, b: Lit) -> R<Lit> {
+        self.lw.and(self.m, a, b, self.dp)
     }
-
-    /// The generate of cell `c`.
-    fn generate(&mut self, lw: &mut Lowerer<'_>, s: Site, c: usize) -> R<Lit> {
-        if let Some(l) = self.g[c] {
-            return Ok(l);
-        }
-        let l = if c < self.leaves.len() {
-            match self.leaves[c] {
-                Leaf::Bit(a, b) => lw.and(s.m, a, b, s.dp)?,
-                Leaf::Cin(l) => l,
-            }
-        } else {
-            let (hi, lo) = self.plan.combs[c - self.leaves.len()];
-            let gh = self.generate(lw, s, hi)?;
-            let ph = self.propagate(lw, s, hi)?;
-            let gl = self.generate(lw, s, lo)?;
-            let t = lw.and(s.m, ph, gl, s.dp)?;
-            lw.or(s.m, gh, t, s.dp)?
-        };
-        self.g[c] = Some(l);
-        Ok(l)
+    fn or(&mut self, a: Lit, b: Lit) -> R<Lit> {
+        self.lw.or(self.m, a, b, self.dp)
     }
-
-    /// The propagate of cell `c`.
-    fn propagate(&mut self, lw: &mut Lowerer<'_>, s: Site, c: usize) -> R<Lit> {
-        if let Some(l) = self.p[c] {
-            return Ok(l);
-        }
-        let l = if c < self.leaves.len() {
-            match self.leaves[c] {
-                Leaf::Bit(a, b) => lw.xor(s.m, a, b, s.dp)?,
-                Leaf::Cin(_) => Lit::FALSE,
-            }
-        } else {
-            let (hi, lo) = self.plan.combs[c - self.leaves.len()];
-            let ph = self.propagate(lw, s, hi)?;
-            let pl = self.propagate(lw, s, lo)?;
-            lw.and(s.m, ph, pl, s.dp)?
-        };
-        self.p[c] = Some(l);
-        Ok(l)
+    fn xor(&mut self, a: Lit, b: Lit) -> R<Lit> {
+        self.lw.xor(self.m, a, b, self.dp)
     }
 }
 
 impl Lowerer<'_> {
-    /// The leaves of `a + b + cin` and the number of positions below bit 0.
+    /// The Brent-Kung adder of `a + b + cin` and the number of positions below bit 0.
     fn adder_leaves(a: &[Lit], b: &[Lit], cin: Lit) -> (Prefix, usize) {
-        let off = usize::from(cin != Lit::FALSE);
-        let mut leaves = Vec::with_capacity(a.len() + off);
-        if off == 1 {
-            leaves.push(Leaf::Cin(cin));
-        }
-        leaves.extend(a.iter().zip(b).map(|(x, y)| Leaf::Bit(*x, *y)));
-        (Prefix::new(leaves), off)
+        let (leaves, off) = Prefix::leaves(a, b, cin);
+        let graph = PrefixGraph::brent_kung(leaves.len());
+        (Prefix::new(leaves, graph), off)
     }
 
     /// Opens the region of an adder or a carry chain over `a`, `b` and `cin` when the lowering
@@ -261,20 +157,8 @@ impl Lowerer<'_> {
         cin: Lit,
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
-        let s = Site { m, dp };
         let (mut pre, off) = Self::adder_leaves(a, b, cin);
-        let mut sum = Vec::with_capacity(a.len());
-        for i in 0..a.len() {
-            let p = pre.propagate(self, s, i + off)?;
-            let carry = if i + off == 0 {
-                Lit::FALSE
-            } else {
-                let top = pre.plan.top[i + off - 1];
-                pre.generate(self, s, top)?
-            };
-            sum.push(self.xor(m, p, carry, dp)?);
-        }
-        Ok(sum)
+        pre.sums(&mut Site { lw: self, m, dp }, a.len(), off)
     }
 
     /// The carry-out of `a + b + cin`, with only the gates that it reads. With region marking
@@ -315,10 +199,9 @@ impl Lowerer<'_> {
         cin: Lit,
         dp: Option<DpRegionId>,
     ) -> R<Lit> {
-        let s = Site { m, dp };
         let (mut pre, off) = Self::adder_leaves(a, b, cin);
-        let top = pre.plan.top[a.len() + off - 1];
-        pre.generate(self, s, top)
+        let top = pre.graph().top[a.len() + off - 1];
+        pre.generate(&mut Site { lw: self, m, dp }, top)
     }
 
     /// `add` of two operands, `sub` and `neg`.

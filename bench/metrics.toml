@@ -12877,6 +12877,22 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "remap.adders.chosen.*"
+stage = "synth"
+label = "remap: adders rebuilt by the selection, by candidate"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "remap.adders.left.*"
+stage = "synth"
+label = "remap: adders the selection left, by reason"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "remap.timer_rebuilds.*"
 stage = "synth"
 label = "remap: rebuilds of the timer by reason"

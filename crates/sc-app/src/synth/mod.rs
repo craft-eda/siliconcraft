@@ -2,6 +2,7 @@
 
 use crate::registry::Registry;
 
+pub(crate) mod adder_select;
 mod check;
 mod clock_gate;
 pub(crate) mod elaborate;

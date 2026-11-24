@@ -797,6 +797,22 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// The isolated bench of the arithmetic candidates: every adder architecture (ripple,
+    /// Brent-Kung, Sklansky, Kogge-Stone) built alone per width and arrival profile, checked
+    /// against the sum, covered for delay by the region cover of the mapper with the M1 cell line
+    /// of step 2, with delay, area, cells, levels, fanout and span per row. Needs `SC_SKY130_HD` and
+    /// the LEF files of `SC_ORFS` (`nix develop .#synth`); minutes. Not part of CI.
+    Arith {
+        /// An operand width; repeatable. 8, 16, 24, 32, 53 and 64 when none.
+        #[arg(long = "width", value_name = "BITS")]
+        widths: Vec<usize>,
+        /// The worker threads.
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// The folder of the JSON rows (`target/bench/arith/` when omitted).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// Our mapper against the ABC mapper (`&nf`, plain and after `&dch -f`) on the identical cut,
     /// at the map output: the cell classes (by Liberty function) with count, area and pins per
     /// side, and what our inverters read. The cut is the literals that `synth.map` covers, written
@@ -1699,6 +1715,24 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     threads: *threads,
                     no_flat: *no_flat,
                     stop: stop.clone(),
+                    out: out.clone(),
+                },
+            );
+        }
+        Suite::Arith {
+            widths,
+            threads,
+            out,
+        } => {
+            return crate::arith_bench::run(
+                root,
+                &crate::arith_bench::Opts {
+                    widths: if widths.is_empty() {
+                        crate::arith_bench::WIDTHS.to_vec()
+                    } else {
+                        widths.clone()
+                    },
+                    threads: *threads,
                     out: out.clone(),
                 },
             );

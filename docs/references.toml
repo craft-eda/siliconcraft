@@ -747,6 +747,14 @@ title = "Conditional-sum addition logic"
 venue = "IRE Trans. Electronic Computers"
 year = 1960
 
+[koggestone73]
+authors = ["Peter M. Kogge", "Harold S. Stone"]
+title = "A Parallel Algorithm for the Efficient Solution of a General Class of Recurrence Equations"
+venue = "IEEE Transactions on Computers"
+volume = "C-22(8)"
+pages = "786-793"
+year = 1973
+
 [msl92]
 authors = ["Mitchell", "Selman", "Levesque"]
 title = "Hard and easy distributions of SAT problems"

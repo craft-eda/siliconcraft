@@ -25,7 +25,7 @@ use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
 
 use crate::matchlib::{
     MatchLib,
-    delay::{arc_delays_ps, pin_delays_ps},
+    delay::{arc_delay_at_load_ps, arc_delays_ps, pin_delays_ps},
 };
 use crate::timing::{NetShape, WireModel};
 
@@ -231,6 +231,114 @@ impl MatchDelay for CellLine {
         }
         let n = ideal_tree_stages(load_ff / cin, self.gain);
         self.stage.saturating_mul(i64::from(n))
+    }
+
+    fn c_ref_ff(&self) -> f64 {
+        self.c_ref
+    }
+}
+
+/// The [`MatchDelay`] of the Liberty tables at the real load: for each input pin, the larger of
+/// the rising and falling table of its arcs read at the reference slew of the library and the
+/// load the cover gives (an arc with no table takes its fitted line at that load over the input
+/// capacitance). It is the delay mode `correlate` of the timer for a lumped net: the effective
+/// capacitance of a net of one lumped capacitance is that capacitance, and the slew is the
+/// reference slew (a limit: the cover carries no slews). It has no fanout term: the table
+/// already carries the whole load, a high-fanout node is slow in it as it is in the netlist
+/// timer before any buffering.
+#[derive(Clone, Debug)]
+pub struct TableLine {
+    c_ref: f64,
+    /// Per cell: its combinational arcs with their own tables.
+    cells: BTreeMap<LibCellId, Vec<TableArc>>,
+    /// The libraries of the set, by index.
+    libs: Vec<std::sync::Arc<sc_db::library::Library>>,
+}
+
+#[derive(Clone, Debug)]
+struct TableArc {
+    from: u16,
+    to: u16,
+    gain_cap: f64,
+    arc: sc_db::library::TimingArc,
+    library: usize,
+}
+
+impl TableLine {
+    /// The model for the cells of `lib`; `C_ref` as in [`CellLine::new`].
+    #[must_use]
+    pub fn new(libs: &LibSet, lib: &MatchLib) -> TableLine {
+        use sc_db::library::ArcKind;
+        let (inv, _) = lib.inverter();
+        let mut cells = BTreeMap::new();
+        let all = lib
+            .comb_cells()
+            .chain(std::iter::once(inv))
+            .chain(lib.multi_cells().iter().map(|m| m.cell));
+        for cell in all {
+            let m = libs.master(cell);
+            let li = libs.lib_of(cell).0;
+            let arcs: Vec<TableArc> = m
+                .arcs
+                .iter()
+                .filter(|a| a.kind == ArcKind::Combinational)
+                .map(|a| TableArc {
+                    from: a.from,
+                    to: a.to,
+                    gain_cap: m.gain_cap_ff(a.from),
+                    arc: a.clone(),
+                    library: li,
+                })
+                .collect();
+            cells.insert(cell, arcs);
+        }
+        let min_cap = |c: LibCellId| {
+            libs.master(c)
+                .pins
+                .iter()
+                .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+                .map(|p| p.cap_ff)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let c_ref = lib
+            .smallest(0b1000, 2)
+            .map_or_else(|| min_cap(inv), |(c, _)| min_cap(c));
+        let c_ref = if c_ref.is_finite() { c_ref } else { 0.0 };
+        TableLine {
+            c_ref,
+            cells,
+            libs: libs.libs.iter().map(|l| l.library.clone()).collect(),
+        }
+    }
+
+    fn at(&self, cell: LibCellId, keep: impl Fn(&TableArc) -> bool, load_ff: f64) -> Option<Fs> {
+        self.cells
+            .get(&cell)?
+            .iter()
+            .filter(|a| keep(a))
+            .filter_map(|a| {
+                arc_delay_at_load_ps(&self.libs[a.library], &a.arc, a.gain_cap, load_ff)
+            })
+            .reduce(f64::max)
+            .and_then(fs_of_ps)
+    }
+}
+
+impl MatchDelay for TableLine {
+    fn name(&self) -> &'static str {
+        "table_line"
+    }
+
+    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs> {
+        self.at(cell, |a| a.from == pin, load_ff)
+    }
+
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
+        self.at(cell, |a| a.from == from && a.to == to, load_ff)
+    }
+
+    fn fanout_delay(&self, _load_ff: f64, _cell: LibCellId) -> Fs {
+        0
     }
 
     fn c_ref_ff(&self) -> f64 {

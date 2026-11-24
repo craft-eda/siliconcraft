@@ -58,6 +58,7 @@ use crate::builtin::fail;
 use crate::registry::Registry;
 use crate::synth::provider::{NetlistTiming, SlackBudget, StepFigures};
 use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
+use crate::synth::adder_select::AdderSelect;
 use crate::synth::scoped::{ScopedHooks, exclude_marked};
 use crate::timing::step_model::StepModel;
 use sc_synth::rewrite::{
@@ -205,6 +206,17 @@ fn no_edit_round(rep: &ScopeReport, cur: RemapFigures) -> RemapRound {
     }
 }
 
+/// The adder selection, the first round of the loop.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct AdderSelectOut {
+    /// The adders rebuilt, by candidate.
+    pub chosen: BTreeMap<String, u32>,
+    /// The adders left as they are, by reason.
+    pub left: BTreeMap<String, u32>,
+    /// Whether the round of the selection was kept.
+    pub kept: bool,
+}
+
 /// The area remap.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct AreaRemapOut {
@@ -243,6 +255,8 @@ pub struct RemapTimingOut {
     pub kept_rounds: u64,
     /// The rounds undone.
     pub undone_rounds: u64,
+    /// The adder selection.
+    pub adders: AdderSelectOut,
     /// The area remap, when it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area_remap: Option<AreaRemapOut>,
@@ -484,6 +498,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         constant_gates: 0,
         kept_rounds: 0,
         undone_rounds: 0,
+        adders: AdderSelectOut::default(),
         area_remap: None,
         table_rebuilds: 0,
         timer_rebuilds: BTreeMap::new(),
@@ -613,6 +628,32 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     out.constant_gates = st.exclude_constants(&snap0.design, |n| prov.net_is_constant(n));
     let mut noted_epsilon = false;
     let mut made: BTreeSet<InstId> = BTreeSet::new();
+    // The first round is the adder selection when an adder has a gate of negative slack; the
+    // rounds after it are the critical remap. A candidate is priced by the tables at the real
+    // loads and the wire of its span, with the unit RC of the wire estimate of the flow (the
+    // mean of its two directions).
+    let table = sc_synth::TableLine::new(libs0, &lib);
+    let unit = {
+        let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
+        let u = sc_timing::para::wire_ctx(libs0, &tk, &wk)?.unit;
+        (0.5 * (u.h.0 + u.v.0), 0.5 * (u.h.1 + u.v.1))
+    };
+    let adders = AdderSelect {
+        pricing: sc_synth::adders::Pricing {
+            table: &table,
+            unit,
+            run: run(opts.multi_output),
+        },
+    };
+    // Without a live adder region the loop is the critical remap alone.
+    let regions = &snap0.design.dp_regions;
+    let mut adders_done = !(0..regions.len()).any(|r| {
+        let id = sc_core::id::DpRegionId::new(r);
+        regions.is_alive(id)
+            && regions
+                .record(id)
+                .is_some_and(|rec| rec.kind == sc_db::ArithKind::Add)
+    });
     let mut round = 0u32;
     let stop: &str;
     loop {
@@ -621,6 +662,13 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             break;
         }
         round += 1;
+        let select_round = !adders_done;
+        adders_done = true;
+        let rw: &dyn sc_synth::rewrite::RegionGenerator = if select_round {
+            &adders
+        } else {
+            &critical
+        };
         let _phase = ctx.env.live.phase("remap");
         ctx.env
             .live
@@ -634,7 +682,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &snap,
             &mut t,
             &lib,
-            &critical,
+            rw,
             &opts,
             bound,
             checks.as_ref(),
@@ -649,6 +697,13 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         };
         // A round whose regions all have the cells their cover gives still sizes them.
         let (rep, spliced) = match planned {
+            // An adder selection that rebuilds nothing gives its round to the critical remap.
+            Planned::Noop(_, rep) if select_round => {
+                drop(t);
+                out.adders.left = rep.left.clone();
+                round -= 1;
+                continue;
+            }
             Planned::Noop(NoopWhy::Unchanged, rep) => (rep, false),
             Planned::Noop(why, rep) => {
                 drop(t);
@@ -789,6 +844,13 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             (Some(b), Some(a)) => round_kept(b, a),
             _ => false,
         };
+        if select_round {
+            out.adders = AdderSelectOut {
+                chosen: rep.chosen.clone(),
+                left: rep.left.clone(),
+                kept,
+            };
+        }
         // The round is judged on its figures after the sizing, once. A kept round then gives
         // back the area that the sizing spent where there is slack.
         let mut f_wns = f.wns_fixed;

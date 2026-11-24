@@ -1108,3 +1108,43 @@ fn the_phase_swap_is_refused_when_the_phase_behind_the_inverter_would_be_late() 
     // `x` through the inverter at 55 ps, `!x` at 30 ps.
     assert_eq!(t.arrival.iter().map(|e| e.1).max(), Some(ps(55)));
 }
+
+// ---- the table line and the span wire -----------------------------------------------------
+
+#[test]
+fn the_table_line_reads_the_load_where_the_cell_line_does_not() {
+    use sc_synth::TableLine;
+    let libs = lib_and4(1.0);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let cell_line = CellLine::new(&libs, &lib, 4.0, false);
+    let table = TableLine::new(&libs, &lib);
+    let and2 = (0..libs.cell_count())
+        .map(LibCellId::new)
+        .find(|c| libs.master(*c).name == "AND2")
+        .unwrap();
+    // AND2 is 10 + 5 * gain with the input capacitance 1, so the load is the gain.
+    assert_eq!(table.pin_delay(and2, 1, 4.0), Some(ps(30)));
+    assert_eq!(table.pin_delay(and2, 1, 8.0), Some(ps(50)));
+    assert_eq!(cell_line.pin_delay(and2, 1, 8.0), Some(ps(30)));
+    // The output pin has no arc, and the table line has no fanout term.
+    assert_eq!(table.pin_delay(and2, 2, 4.0), None);
+    assert_eq!(table.fanout_delay(1000.0, and2), 0);
+}
+
+#[test]
+fn a_wire_per_sink_grows_with_the_sinks() {
+    use sc_synth::{NetShape, SpanWire, WireModel};
+    let w = SpanWire {
+        um_per_sink: 10.0,
+        r_kohm_per_um: 0.002,
+        c_ff_per_um: 0.1,
+    };
+    let net = |sinks| NetShape {
+        sinks,
+        pin_cap_ff: 1.0,
+    };
+    assert_eq!(w.net(&net(0)), None);
+    let (a, b) = (w.net(&net(1)).unwrap(), w.net(&net(4)).unwrap());
+    assert!((a.cap_ff - 1.0).abs() < 1e-12 && (b.cap_ff - 4.0).abs() < 1e-12);
+    assert!((b.res_kohm - 0.08).abs() < 1e-12);
+}

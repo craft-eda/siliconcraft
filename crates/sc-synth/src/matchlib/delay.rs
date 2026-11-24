@@ -184,6 +184,49 @@ pub fn arc_delays_ps(lib: &Library, m: &Master, gain: f64) -> Vec<ArcDelay> {
         .collect()
 }
 
+/// The delay of one combinational arc at the load `load_ff` and the reference slew of the
+/// library, in ps: the larger of the rising and falling Liberty table (NLDM), read at that
+/// load; an arc with no table takes its fitted line at the gain `load_ff` over `gain_cap_ff`
+/// (the input capacitance of the arc, [`Master::gain_cap_ff`]). `None` for an arc with neither.
+#[must_use]
+pub fn arc_delay_at_load_ps(
+    lib: &Library,
+    arc: &TimingArc,
+    gain_cap_ff: f64,
+    load_ff: f64,
+) -> Option<f64> {
+    if let DelayKind::Unit { delay_ps } = lib.delay {
+        return Some(delay_ps);
+    }
+    let slew = ref_slew(lib);
+    let tables = [&arc.tables.cell_rise, &arc.tables.cell_fall];
+    if tables.iter().any(|t| t.is_some()) {
+        let d = tables
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                table_at(t, |v| match v {
+                    TableVar::LoadFf => load_ff,
+                    _ => slew,
+                })
+            })
+            .fold(0.0, f64::max);
+        return d.is_finite().then_some(d);
+    }
+    let fit = arc.fit.as_ref()?;
+    let gain = if gain_cap_ff > 0.0 {
+        load_ff / gain_cap_ff
+    } else {
+        0.0
+    };
+    let d = [&fit.rise, &fit.fall]
+        .into_iter()
+        .flatten()
+        .map(|f| f.delay_ps(gain, slew))
+        .fold(0.0, f64::max);
+    d.is_finite().then_some(d)
+}
+
 /// The setup time of input pin `pin` of a flop: its largest setup constraint at the reference
 /// slew, 0 when it has none.
 #[must_use]
