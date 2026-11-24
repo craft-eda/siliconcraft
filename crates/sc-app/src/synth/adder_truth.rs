@@ -15,7 +15,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
+use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit};
 use sc_db::library::PinDirection;
 use sc_db::{Db, LibSet};
@@ -25,8 +25,7 @@ use sc_synth::prefix::AdderArch;
 use sc_synth::{FS_INF, Fs, MapOpts, MatchLib, map_design};
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
-/// The code of a candidate that the ground truth could not map or time.
-const TRUTH_FAILED: Code = Code::warning("APP1450");
+use crate::codes::ADDER_TRUTH_FAILED as TRUTH_FAILED;
 
 /// The mapper and the timer of the ground truth, and the reference driver and load.
 pub(crate) struct Truth<'a> {

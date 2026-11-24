@@ -311,6 +311,8 @@ pub const DEF_SUPPLY_PINS_UNCONNECTED: Code = Code::note("APP1444");
 pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
 /// `design.block` names a definition that no module of the Word IR or of the design comes from.
 pub const BLOCK_UNKNOWN: Code = Code::error("APP1446");
+/// The adder selection could not map or time a candidate adder alone.
+pub const ADDER_TRUTH_FAILED: Code = Code::warning("APP1450");
 
 // `APP1301` (a flow script has an extension whose front end the build does not have) is retired
 // and never reused: every build has the Tcl front end.
@@ -1148,6 +1150,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SDF_WRITE_MODES,
         summary: "io.write_sdf needs a mode",
         explanation: "The scenarios of the design are in more than one mode and `io.write_sdf` was not given a `mode`. One SDF file holds the delays and checks of one mode (the timer times one mode at a time), in the corners that `min_corner`, `typ_corner` and `max_corner` name. The message lists the modes of the scenarios. Name one with `mode` and write one file for each. Severity: error.",
+    },
+    CodeInfo {
+        code: ADDER_TRUTH_FAILED,
+        summary: "a candidate adder could not be mapped and timed alone",
+        explanation: "The adder selection of `opt.remap_timing` ranks each candidate adder by mapping it alone with the area map of the flow and timing it with the netlist timer. The map, the constraints or the timer failed for one candidate; the message names the candidate, the part that failed and its reason. The step stops with this diagnostic. Report it with the design and the step knobs. Severity: warning.",
     },
     CodeInfo {
         code: BLOCK_UNKNOWN,
