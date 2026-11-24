@@ -5654,6 +5654,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-sim",
  "sc-testdata",
  "sc-text",
  "sc-verilog",

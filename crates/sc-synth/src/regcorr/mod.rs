@@ -49,6 +49,8 @@
 pub(crate) mod base;
 pub(crate) mod check;
 mod induct;
+#[cfg(test)]
+mod legacy_sim;
 mod model;
 mod sim;
 

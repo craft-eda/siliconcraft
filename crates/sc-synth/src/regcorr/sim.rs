@@ -7,15 +7,22 @@
 //! normalised by their value at a reference point so that a signal and its complement fall into
 //! one class \[@vaneijk00, section III\].
 //!
-//! - A column is 64 lanes (one `u64` per node) with its own random inputs; `COLUMNS` columns run
-//!   in parallel, each with a table of one word per node, so the memory of the simulation is
-//!   `COLUMNS * nodes * 8` bytes plus one hash per register and column of a round.
+//! It runs on the shared kernel `sc-sim`: the module is a [`Seq`] (the free sources are the
+//! inputs, the flops the registers, the next state the enable, then the synchronous, then the
+//! asynchronous control, as in [`super::base`]), and one run of `COLUMNS` words steps from the
+//! start state.
+//!
+//! - A column is one word of 64 lanes with its own random inputs; the `COLUMNS` columns are the
+//!   words of one batch, so the memory of the simulation is `COLUMNS * nodes * 8` bytes of
+//!   values plus the registers' state and one hash per register and column of a round. The words
+//!   of a free source are a function of the seed, the step, the column and the node
+//!   ([`Legacy`]), so a result depends on the seed only, at any thread count.
 //! - A round is `BLOCK` steps. The key of a register is folded over the rounds; a round that
 //!   leaves the number of classes (and of constant candidates) as it was is a stable round, and
-//!   the simulation stops after `STABLE` stable rounds in a row or at `MAX_ROUNDS`. The papers
-//!   give no pattern count, so the stop rule is ours: the work is bounded by
-//!   `MAX_ROUNDS * BLOCK * COLUMNS * nodes` word operations, and a candidate that survives is
-//!   proved by the induction, never taken from the simulation.
+//!   the simulation stops after `STABLE` stable rounds in a row or at `MAX_ROUNDS` (the sink
+//!   ends the run). The papers give no pattern count, so the stop rule is ours: the work is
+//!   bounded by `MAX_ROUNDS * BLOCK * COLUMNS * nodes` word operations, and a candidate that
+//!   survives is proved by the induction, never taken from the simulation.
 //! - The start state of a flop is its set or reset value, else 0 (a register without a reset
 //!   has a free start, so any start is a start of the design). `WARMUP` steps are run before the
 //!   reference point, so neither the start state nor the transient is sampled: a register that
@@ -24,13 +31,17 @@
 //!   relation is a candidate only if it holds from the reference point on. `WARMUP` is ours, not
 //!   the papers'; a dependency chain longer than it is not found (the induction is the only
 //!   judge, so this costs candidates, never correctness).
-//! - Serial parts: the combination of the column hashes is a parallel map over registers; the
-//!   sort that counts the classes of a round is one sort of `registers` keys (small against a
-//!   round of simulation, which is `nodes * BLOCK * COLUMNS`).
+//! - Serial parts: the loop over steps and levels of the kernel, the model build (one pass, once
+//!   per module) and the sort that counts the classes of a round (one sort of `registers` keys,
+//!   small against a round of simulation, which is `nodes * BLOCK * COLUMNS`). The hashes of a
+//!   step are folded in parallel over chunks of registers.
 
-use sc_kernel::map_range;
+use sc_kernel::{for_chunks_mut, map_range};
+use sc_sim::{
+    Edge, Flow, Init, Input, Role, Schedule, SeqBuilder, Source, Stimulus, Tick, mix, run,
+};
 
-use super::model::{Ctrl, Kind, Ll, Model};
+use super::model::{Kind, Ll, Model};
 
 /// Steps before the reference point. Our own value (see the module documentation).
 pub(super) const WARMUP: u32 = 32;
@@ -43,14 +54,11 @@ pub(super) const STABLE: u32 = 3;
 /// The most rounds.
 pub(super) const MAX_ROUNDS: u32 = 64;
 
-const fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
+/// Registers per task of the hash fold.
+const CHUNK: usize = 512;
 
 /// What the simulation found.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Candidates {
     /// The reference value of each register (the value in lane 0 of column 0 at the first
     /// sample); a register `r` is related to `s` as `r ^ p[r] == s ^ p[s]`.
@@ -65,87 +73,128 @@ pub(super) struct Candidates {
     pub steps: u64,
 }
 
-struct Column {
-    state: Vec<u64>,
-    vals: Vec<u64>,
-    step: u64,
+/// The words of the free sources of this simulation: a function of the seed, the step, the
+/// column (the word) and the local node number of the source.
+pub(super) struct Legacy {
+    pub seed: u64,
 }
 
-fn lit_val(vals: &[u64], l: Ll) -> u64 {
-    let v = vals[l.node()];
-    if l.neg() { !v } else { v }
-}
-
-fn ctrl_val(vals: &[u64], c: Ctrl) -> Option<(u64, bool)> {
-    c.map(|(l, sets)| (lit_val(vals, l), sets))
-}
-
-/// Runs one step of a column: draws the free sources, evaluates the gates and loads the next
-/// state of every flop (asynchronous control, then synchronous control, then enable).
-fn advance(m: &Model, col: &mut Column, seed: u64, c: usize) {
-    let step = col.step;
-    col.step += 1;
-    let base = mix(seed ^ mix(step.wrapping_add(1)) ^ mix((c as u64) << 32 | 0x5eed));
-    for k in 0..m.kind.len() {
-        col.vals[k] = match m.kind[k] {
-            Kind::Const => 0,
-            Kind::Free => mix(base ^ (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-            Kind::Reg => col.state[m.reg_of[k] as usize],
-            _ => col.vals[k],
-        };
+impl Source for Legacy {
+    fn input(&self, key: u64, step: usize, w: usize) -> u64 {
+        let base =
+            mix(self.seed ^ mix((step as u64).wrapping_add(1)) ^ mix((w as u64) << 32 | 0x5eed));
+        mix(base ^ key.wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
-    for &g in &m.order {
-        let g = g as usize;
-        let [a, b] = m.fan[g];
-        let (x, y) = (lit_val(&col.vals, a), lit_val(&col.vals, b));
-        col.vals[g] = if m.kind[g] == Kind::And { x & y } else { x ^ y };
+
+    fn init(&self, _key: u64, _w: usize) -> u64 {
+        0
+    }
+}
+
+fn negated(e: Edge) -> Edge {
+    Edge::new(e.id(), !e.inv())
+}
+
+/// The kernel model of `m`: the free sources are inputs keyed by their local number, the flops
+/// are registers started at their set or reset value, else 0.
+fn seq_of(m: &Model) -> sc_sim::Seq {
+    let free: Vec<usize> = (0..m.kind.len())
+        .filter(|&k| m.kind[k] == Kind::Free)
+        .collect();
+    let inputs: Vec<Input> = free
+        .iter()
+        .map(|&k| Input {
+            key: k as u64,
+            role: Role::Free,
+        })
+        .collect();
+    let regs: Vec<(u64, Init)> = m
+        .regs
+        .iter()
+        .map(|r| {
+            (
+                r.node as u64,
+                if r.start() { Init::One } else { Init::Zero },
+            )
+        })
+        .collect();
+    let mut b = SeqBuilder::new(inputs, regs).unwrap_or_else(|e| panic!("{e}"));
+    let mut edge: Vec<Edge> = vec![b.zero(); m.kind.len()];
+    for (i, &k) in free.iter().enumerate() {
+        edge[k] = b.input(i);
     }
     for (r, reg) in m.regs.iter().enumerate() {
-        let q = col.state[r];
-        let d = lit_val(&col.vals, reg.d);
-        let mut next = match reg.en {
-            Some(e) => {
-                let e = lit_val(&col.vals, e);
-                (e & d) | (!e & q)
-            }
-            None => d,
-        };
-        for c in [reg.sync, reg.asynch] {
-            if let Some((a, sets)) = ctrl_val(&col.vals, c) {
-                next = (a & if sets { !0 } else { 0 }) | (!a & next);
-            }
-        }
-        col.state[r] = next;
+        edge[reg.node] = b.reg(r);
     }
+    let lit = |edge: &[Edge], l: Ll| {
+        let e = edge[l.node()];
+        Edge::new(e.id(), e.inv() ^ l.neg())
+    };
+    for &g in &m.order {
+        let g = g as usize;
+        let [x, y] = m.fan[g];
+        let (x, y) = (lit(&edge, x), lit(&edge, y));
+        edge[g] = if m.kind[g] == Kind::And {
+            b.and(x, y)
+        } else {
+            b.xor(x, y)
+        }
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+    // The next state of a flop: asynchronous control, then synchronous control, then enable,
+    // over the data.
+    let next: Vec<Edge> = m
+        .regs
+        .iter()
+        .enumerate()
+        .map(|(r, reg)| {
+            let mut next = lit(&edge, reg.d);
+            if let Some(e) = reg.en {
+                let q = b.reg(r);
+                next = b
+                    .mux(lit(&edge, e), next, q)
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            for (a, sets) in [reg.sync, reg.asynch].into_iter().flatten() {
+                let a = lit(&edge, a);
+                // sets: a | next; else: !a & next.
+                next = if sets {
+                    let t = b
+                        .and(negated(a), negated(next))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    negated(t)
+                } else {
+                    b.and(negated(a), next).unwrap_or_else(|e| panic!("{e}"))
+                };
+            }
+            next
+        })
+        .collect();
+    b.finish(&next)
 }
 
-struct RoundOut {
-    h: Vec<(u64, u64)>,
-    changed: Vec<bool>,
+/// What the simulation holds per register: its reference value and, per column, the hash of the
+/// round so far and whether the register differed from its reference in the round.
+#[derive(Clone, Copy)]
+struct PerReg {
+    reference: bool,
+    h: [(u64, u64); COLUMNS],
+    changed: [bool; COLUMNS],
 }
 
 /// Runs the simulation of module `m` and returns its candidate classes.
 pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
     let nr = m.regs.len();
-    let mut cols: Vec<Column> = (0..COLUMNS)
-        .map(|_| Column {
-            state: m
-                .regs
-                .iter()
-                .map(|r| if r.start() { !0 } else { 0 })
-                .collect(),
-            vals: vec![0; m.kind.len()],
-            step: 0,
-        })
-        .collect();
-    // The steps before the reference point.
-    let cols_ref = &mut cols;
-    run_columns(cols_ref, |c, col| {
-        for _ in 0..WARMUP {
-            advance(m, col, seed, c);
-        }
-    });
-    let reference: Vec<bool> = (0..nr).map(|r| cols[0].state[r] & 1 == 1).collect();
+    let seq = seq_of(m);
+    let stim = Stimulus::new(Legacy { seed });
+    let mut per = vec![
+        PerReg {
+            reference: false,
+            h: [(0, 0); COLUMNS],
+            changed: [false; COLUMNS],
+        };
+        nr
+    ];
     let mut changed_any = vec![false; nr];
     let mut key: Vec<(u64, u64)> = (0..nr)
         .map(|r| {
@@ -159,24 +208,56 @@ pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
         changed_any.iter().filter(|&&c| !c).count(),
     );
     let (mut stable, mut rounds) = (0, 0);
-    while stable < STABLE && rounds < MAX_ROUNDS {
+    let warmup = WARMUP as usize;
+    let sched = Schedule {
+        steps: warmup + MAX_ROUNDS as usize * BLOCK as usize,
+        sample_from: warmup,
+    };
+    // A model that ends with no round at all (the limit is the first sample) never happens:
+    // `MAX_ROUNDS` is above 0.
+    let r = run(&seq, &stim, sched, COLUMNS, COLUMNS, |t| {
+        let Tick::Step { step, values, .. } = t else {
+            return Flow::Go;
+        };
+        let first = step == warmup;
+        // The state before this step is the register rows.
+        for_chunks_mut(&mut per, CHUNK, |start, chunk| {
+            for (j, p) in chunk.iter_mut().enumerate() {
+                let q = values.row(seq.reg_slot(start + j));
+                if first {
+                    p.reference = q[0] & 1 == 1;
+                }
+                let flip = if p.reference { !0 } else { 0 };
+                for (c, &x) in q.iter().enumerate() {
+                    let v = x ^ flip;
+                    p.changed[c] |= v != 0;
+                    p.h[c].0 = mix(p.h[c].0 ^ v);
+                    p.h[c].1 = mix(p.h[c].1.wrapping_add(v ^ 0xA5A5_A5A5_5A5A_5A5A));
+                }
+            }
+        });
+        if !(step - warmup + 1).is_multiple_of(BLOCK as usize) {
+            return Flow::Go;
+        }
+        // The end of a round: fold the columns into the keys.
         rounds += 1;
-        let reference_ref = &reference;
-        let outs: Vec<RoundOut> =
-            run_columns_collect(&mut cols, |c, col| round(m, col, seed, c, reference_ref));
         let comb: Vec<((u64, u64), bool)> = map_range(nr, |r| {
             let mut k = key[r];
             let mut ch = changed_any[r];
-            for o in &outs {
-                k.0 = mix(k.0 ^ o.h[r].0);
-                k.1 = mix(k.1.wrapping_add(o.h[r].1));
-                ch |= o.changed[r];
+            for c in 0..COLUMNS {
+                k.0 = mix(k.0 ^ per[r].h[c].0);
+                k.1 = mix(k.1.wrapping_add(per[r].h[c].1));
+                ch |= per[r].changed[c];
             }
             (k, ch)
         });
         for (r, (k, ch)) in comb.into_iter().enumerate() {
             key[r] = k;
             changed_any[r] = ch;
+        }
+        for p in &mut per {
+            p.h = [(0, 0); COLUMNS];
+            p.changed = [false; COLUMNS];
         }
         let now = (
             count(&key, &changed_any),
@@ -188,9 +269,17 @@ pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
             stable = 0;
         }
         prev = now;
+        if stable < STABLE && rounds < MAX_ROUNDS {
+            Flow::Go
+        } else {
+            Flow::Stop
+        }
+    });
+    if let Err(e) = r {
+        panic!("simulation: {e}");
     }
     Candidates {
-        reference,
+        reference: per.iter().map(|p| p.reference).collect(),
         constant: changed_any.iter().map(|&c| !c).collect(),
         key,
         rounds,
@@ -211,37 +300,130 @@ fn count(key: &[(u64, u64)], changed: &[bool]) -> usize {
     v.len()
 }
 
-fn round(m: &Model, col: &mut Column, seed: u64, c: usize, reference: &[bool]) -> RoundOut {
-    let nr = m.regs.len();
-    let mut h = vec![(0u64, 0u64); nr];
-    let mut changed = vec![false; nr];
-    for _ in 0..BLOCK {
-        for r in 0..nr {
-            let v = col.state[r] ^ if reference[r] { !0 } else { 0 };
-            changed[r] |= v != 0;
-            h[r].0 = mix(h[r].0 ^ v);
-            h[r].1 = mix(h[r].1.wrapping_add(v ^ 0xA5A5_A5A5_5A5A_5A5A));
+#[cfg(test)]
+mod tests {
+    use sc_bit::NodeId;
+    use sc_kernel::{Rng, TaskKey, run_at};
+
+    use super::super::legacy_sim;
+    use super::super::model::{Ctrl, Reg};
+    use super::*;
+
+    /// A random module: a constant, `nf` free sources, `nr` flops and gates over them, flops with
+    /// enables, set and reset controls, and some that copy another (so there are classes and
+    /// constants).
+    fn random_model(case: u64, nf: usize, nr: usize, ng: usize) -> Model {
+        let mut rng = Rng::new(case, "regcorr-sim-test", TaskKey(case));
+        let n = 1 + nf + nr + ng;
+        let mut kind = vec![Kind::Const];
+        kind.extend((0..nf).map(|_| Kind::Free));
+        kind.extend((0..nr).map(|_| Kind::Reg));
+        let mut fan = vec![[Ll(0); 2]; n];
+        let mut reg_of = vec![u32::MAX; n];
+        let pick = |rng: &mut Rng, below: usize| {
+            Ll::new(rng.below(below as u64) as usize, rng.below(2) == 1)
+        };
+        let mut order = Vec::new();
+        let mut pos = vec![u32::MAX; n];
+        for g in 1 + nf + nr..n {
+            fan[g] = [pick(&mut rng, g), pick(&mut rng, g)];
+            kind.push(if rng.below(3) == 0 {
+                Kind::Xor
+            } else {
+                Kind::And
+            });
+            pos[g] = order.len() as u32;
+            order.push(g as u32);
         }
-        advance(m, col, seed, c);
+        let mut regs: Vec<Reg> = Vec::new();
+        for r in 0..nr {
+            let node = 1 + nf + r;
+            reg_of[node] = r as u32;
+            let ctrl = |rng: &mut Rng| -> Ctrl {
+                (rng.below(4) == 0).then(|| (pick(rng, n), rng.below(2) == 1))
+            };
+            let (d, en, sync, asynch) = if r > 1 && rng.below(4) == 0 {
+                // A copy of an earlier register's function.
+                let o = &regs[rng.below(r as u64) as usize];
+                (o.d, o.en, o.sync, o.asynch)
+            } else {
+                (
+                    pick(&mut rng, n),
+                    (rng.below(3) == 0).then(|| pick(&mut rng, n)),
+                    ctrl(&mut rng),
+                    ctrl(&mut rng),
+                )
+            };
+            regs.push(Reg {
+                node,
+                id: NodeId::new(node as u32),
+                d,
+                en,
+                sync,
+                asynch,
+                clk: (r % 2) as u32,
+                async_key: asynch.map_or((u32::MAX, false), |(l, s)| (l.0, s)),
+            });
+        }
+        Model {
+            ids: (0..n).map(|k| NodeId::new(k as u32)).collect(),
+            kind,
+            fan,
+            reg_of,
+            regs,
+            order,
+            pos,
+        }
     }
-    RoundOut { h, changed }
-}
 
-/// Runs `f` on every column, in parallel (one task per column).
-fn run_columns(cols: &mut [Column], f: impl Fn(usize, &mut Column) + Sync) {
-    let _ = run_columns_collect(cols, |c, col| f(c, col));
-}
+    fn old(m: &Model, seed: u64) -> Candidates {
+        let c = legacy_sim::candidates(m, seed);
+        Candidates {
+            reference: c.reference,
+            constant: c.constant,
+            key: c.key,
+            rounds: c.rounds,
+            steps: c.steps,
+        }
+    }
 
-fn run_columns_collect<R: Send>(
-    cols: &mut [Column],
-    f: impl Fn(usize, &mut Column) -> R + Sync,
-) -> Vec<R> {
-    use std::sync::Mutex;
-    let cells: Vec<Mutex<&mut Column>> = cols.iter_mut().map(Mutex::new).collect();
-    map_range(cells.len(), |c| {
-        let mut g = cells[c]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(c, &mut g)
-    })
+    #[test]
+    fn the_candidates_equal_the_old_simulation() {
+        let (mut classes, mut consts, mut longest) = (0, 0, 0);
+        for case in 0..24u64 {
+            let m = random_model(
+                case,
+                3 + (case % 4) as usize,
+                6 + case as usize,
+                40 + 7 * case as usize,
+            );
+            for seed in [1u64, 99] {
+                let want = old(&m, seed);
+                let got = candidates(&m, seed);
+                assert_eq!(got, want, "case {case} seed {seed}");
+                longest = longest.max(got.rounds);
+                consts += got.constant.iter().filter(|&&c| c).count();
+                let mut keys: Vec<_> = got.key.clone();
+                keys.sort_unstable();
+                keys.dedup();
+                classes += got.key.len() - keys.len();
+            }
+        }
+        // The designs have constants and equal registers, and the stop rule runs a few rounds.
+        assert!(
+            consts > 20 && classes > 5 && longest >= STABLE,
+            "{consts} {classes} {longest}"
+        );
+    }
+
+    #[test]
+    fn the_candidates_do_not_depend_on_the_thread_count() {
+        let m = random_model(7, 5, 40, 300);
+        let one = run_at(1, || candidates(&m, 3)).unwrap_or_else(|e| panic!("{}", e.message));
+        for threads in [4, 16] {
+            let n =
+                run_at(threads, || candidates(&m, 3)).unwrap_or_else(|e| panic!("{}", e.message));
+            assert_eq!(n, one, "threads {threads}");
+        }
+    }
 }
