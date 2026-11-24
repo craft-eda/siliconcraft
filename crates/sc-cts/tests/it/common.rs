@@ -22,6 +22,7 @@ fn cell(name: &str, in_cap: f64, d0: f64, r: f64, max_cap: f64, area: f64) -> Ce
         rs_kohm: 2.0 * r,
         max_cap_ff: max_cap,
         area_um2: area,
+        width_dbu: 0,
     }
 }
 
@@ -50,6 +51,7 @@ pub fn model_130() -> Linear {
         rs_kohm: rs,
         max_cap_ff: m,
         area_um2: 1.0,
+        width_dbu: 0,
     };
     Linear {
         wire: WIRE,

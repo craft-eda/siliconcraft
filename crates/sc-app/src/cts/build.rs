@@ -358,6 +358,7 @@ fn cells(
                 rs_kohm: rs,
                 max_cap_ff: cap,
                 area_um2: area,
+                width_dbu: i64::from(m.size.x),
             },
             id,
             sc_timing::stage::pin_offset(m, usize::from(input)),

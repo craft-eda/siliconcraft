@@ -74,6 +74,9 @@ pub struct CellModel {
     pub max_cap_ff: f64,
     /// The area in um^2.
     pub area_um2: f64,
+    /// The width in database units: the least distance from its input pin to the input pin of
+    /// a cell it drives, since two cells cannot share a point. 0 takes the planned points.
+    pub width_dbu: i64,
 }
 
 /// The delay model of the inner loop: the wire, the cells and the slew of a stage. Builders
@@ -390,6 +393,7 @@ mod tests {
                 rs_kohm: 0.0,
                 max_cap_ff: 1.0e6,
                 area_um2: 1.0,
+                width_dbu: 0,
             }],
             tables: vec![table()],
             slew_k: 1.0,

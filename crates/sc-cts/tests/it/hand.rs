@@ -173,6 +173,7 @@ fn tabled(steiner: bool) -> sc_cts::Tabled {
         rs_kohm: 0.0,
         max_cap_ff: 1000.0,
         area_um2: 1.0,
+        width_dbu: 0,
     };
     sc_cts::Tabled {
         wire: WireRc { r: 0.0, c: 0.2 },
@@ -295,4 +296,29 @@ fn the_tuning_slows_the_early_subtree_by_its_slack() {
     for (i, v) in b.nodes.iter().enumerate().skip(1) {
         assert!((v.parent as usize) < i);
     }
+}
+
+/// A buffer and its one sink of 5 fF planned at one point. Two cells cannot share a point, so
+/// the stage has at least the buffer's width of wire: with a width of 300 DBU the load is
+/// 5 + 0.2 * 300 = 65 fF and the delay 100 + 130 + 50 = 280 ps, where the planned point alone
+/// gives 160 ps.
+#[test]
+fn a_stage_of_one_leaf_has_the_width_of_its_buffer_in_wire() {
+    let o = p(0, 0);
+    let b = sc_cts::Built {
+        nodes: vec![
+            node(NodeKind::Root, sc_cts::dme::NONE, o, 0, 0),
+            node(NodeKind::Buffer(0), 0, o, 0, 0),
+            node(NodeKind::Sink(0), 1, o, 0, 0),
+        ],
+        clusters: 1,
+        over_limit: 0,
+        root_slew_ps: 100.0,
+        stem_dbu: 0,
+    };
+    let sinks = [sink(0, 0, 5.0)];
+    let mut m = tabled(true);
+    assert_eq!(evaluate(&b, &sinks, &m, 400.0).latency[0], 160.0);
+    m.cells[0].width_dbu = 300;
+    assert_eq!(evaluate(&b, &sinks, &m, 400.0).latency[0], 280.0);
 }
