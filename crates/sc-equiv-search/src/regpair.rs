@@ -490,12 +490,16 @@ pub fn seeds_with_record(
 /// [`x_guards`] follows one input that explains each constant and stops at a latch, so the
 /// latches that the rest of the gate or the next state of a guard latch reads (the low bits of
 /// an aligned index that a select needs to stay in range) are not among the guards. Here each
-/// guard gate is expanded through all its inputs down to the latches, and each guard latch
-/// through its next state down to the latches; a latch that `simulated` holds as a constant,
-/// that is no x latch and no guard, is a candidate. Leaf latches are not expanded further.
-/// Untrusted like every candidate. Cost: each gate of the cones once, `O(guards' cones)` (the
-/// seen set is a hash set of the cone, never an array of the design); a guard list that
-/// [`seeds`] cleared gives nothing.
+/// guard gate is expanded through all its inputs down to the latches, and each guard latch,
+/// however it is reached, through its next state down to the latches; a latch that
+/// `simulated` holds as a constant, that is no x latch and no guard, is a candidate. A latch
+/// that is no guard is a leaf and is not expanded. Untrusted like every candidate.
+///
+/// Cost: one pass over `simulated` and the rails for the two lookup tables, and each gate and
+/// latch of the cones once (a hash set of the cone, not an array of the design):
+/// `O(simulated + rails + cones of the guards)`. The cones are the combinational fan-in of the
+/// guards and of the next states of the guard latches; there is no other bound, and a guard
+/// list that [`seeds`] cleared gives nothing.
 #[must_use]
 pub fn guard_latches(
     aig: &Aig,
@@ -527,30 +531,32 @@ pub fn guard_latches(
         .collect();
     let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut out = Vec::new();
-    let mut stack: Vec<(u32, bool)> = guards
+    let mut stack: Vec<u32> = guards
         .iter()
         .rev()
         .filter_map(|c| match *c {
-            Candidate::Const(l, _) => Some((l.var(), true)),
+            Candidate::Const(l, _) => Some(l.var()),
             _ => None,
         })
         .collect();
-    while let Some((v, expand_latch)) = stack.pop() {
+    while let Some(v) = stack.pop() {
         if v == 0 || !seen.insert(v) {
             continue;
         }
         match aig.node(v) {
             Some(Node::And(a, b)) => {
-                stack.push((b.var(), false));
-                stack.push((a.var(), false));
+                stack.push(b.var());
+                stack.push(a.var());
             }
-            Some(Node::Latch(id)) => {
-                if expand_latch && let Some(l) = aig.latch(id) {
-                    stack.push((l.next.var(), false));
+            // A guard latch is expanded whichever way it was first reached; any other latch
+            // is a leaf.
+            Some(Node::Latch(id)) if guard_vars.contains(&v) => {
+                if let Some(l) = aig.latch(id) {
+                    stack.push(l.next.var());
                 }
-                if !expand_latch
-                    && !x_latch.contains(&v)
-                    && !guard_vars.contains(&v)
+            }
+            Some(Node::Latch(_)) => {
+                if !x_latch.contains(&v)
                     && let Some(&c) = consts.get(&v)
                 {
                     out.push(Candidate::Const(Lit::new(v, false), c));
@@ -1303,6 +1309,68 @@ mod tests {
         for z in zeros.iter().chain([&guard]) {
             assert!(out.lemmas.contains(z), "{z:?} not in {:?}", out.lemmas);
         }
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "a small design")]
+    fn the_latches_of_two_guards_are_found_through_both_next_states() {
+        // `l1 <= l2 & a1 & !xl & m` and `l2 <= l2 & a0`: both are guards and 0 in simulation.
+        // `a0` (0 in simulation) is read by the next state of the guard `l2` only, and `l2` is
+        // first met as a leaf of `l1`. `xl` is an x latch, `m` a leaf latch that is not
+        // constant and whose own next state reads the constant `deep`: none of them, `l2` and
+        // `l1` included, is a candidate, and `deep` is never reached.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let inc = b.input("inc");
+        let [a0, a1, deep, m, xl, v, l1, l2] =
+            ["a0", "a1", "deep", "m", "xl", "v", "l1", "l2"].map(|n| b.latch(n, Init::Zero));
+        let lit = |b: &sc_equiv_aig::AigBuilder, id| b.latch_lit(id);
+        let (a0l, a1l, deepl, ml, xll, vl, l1l, l2l) = (
+            lit(&b, a0),
+            lit(&b, a1),
+            lit(&b, deep),
+            lit(&b, m),
+            lit(&b, xl),
+            lit(&b, v),
+            lit(&b, l1),
+            lit(&b, l2),
+        );
+        let n = b.and(a0l, inc);
+        b.set_next(a0, n);
+        b.set_next(a1, inc);
+        let n = b.and(deepl, inc);
+        b.set_next(deep, n);
+        let n = !b.and(!deepl, !inc);
+        b.set_next(m, n);
+        let n = b.and(xll, inc);
+        b.set_next(xl, n);
+        b.set_next(v, inc);
+        let n = b.and(l2l, a0l);
+        b.set_next(l2, n);
+        let n = b.and(l2l, a1l);
+        let k = b.and(!xll, ml);
+        let n = b.and(n, k);
+        b.set_next(l1, n);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(vl, xll);
+        let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
+        for l in [a0l, deepl, xll, l1l, l2l] {
+            assert!(sim.contains(&Candidate::Const(l, false)), "{sim:?}");
+        }
+        let guards = [Candidate::Const(l1l, false), Candidate::Const(l2l, false)];
+        assert_eq!(
+            guard_latches(&aig, &rails, &sim, &guards),
+            vec![Candidate::Const(a0l, false)]
+        );
+        // Either order of the guards gives the same set.
+        let swapped = [guards[1], guards[0]];
+        assert_eq!(
+            guard_latches(&aig, &rails, &sim, &swapped),
+            vec![Candidate::Const(a0l, false)]
+        );
     }
 
     #[test]
