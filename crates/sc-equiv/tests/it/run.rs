@@ -963,3 +963,83 @@ fn rejected_partial_certificate_proves_nothing() {
         r.verdict.bits()
     );
 }
+
+type CoverOutcome = (Vec<String>, Vec<String>, Vec<(String, Vec<u8>)>);
+
+/// Everything a cover phase leaves: the messages of the report, the status of every bit and the
+/// bytes of every file below `cover/`, in file name order.
+fn cover_outcome(dir: &Path, r: &Report) -> CoverOutcome {
+    let msgs = r
+        .diagnostics
+        .iter()
+        .map(|d| format!("{} {}", d.code().as_str(), d.message))
+        .collect();
+    let bits = r
+        .verdict
+        .bits()
+        .iter()
+        .map(|b| format!("{} {:?} {:?}", b.bit, b.status, b.cover))
+        .collect();
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("equiv/cover"))
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read(&p).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    (msgs, bits, files)
+}
+
+/// The confirmations of the cover targets run in parallel. Their witness files, the order of
+/// their diagnostics and the cover status of every bit are the same at 1 and 8 threads, both
+/// for confirmed traces and for traces the check refuses (`EQV0007`, one per target in target
+/// order, each next to its `.unconfirmed` file).
+#[test]
+fn the_cover_phase_is_the_same_at_one_and_eight_threads() {
+    for (gold, text) in [("run_mux", MUX), ("run_mux", MUX_SWAPPED)] {
+        for corrupt in [false, true] {
+            let run_at = |threads: usize| {
+                let d = tempfile::tempdir().unwrap();
+                let rn = runner(d.path(), "accept");
+                let j = job(d.path(), gold, text);
+                let r = sc_kernel::run_at(threads, || {
+                    if corrupt {
+                        run_frontend_corrupting_traces(
+                            &j,
+                            &rn,
+                            &meter(),
+                            &sc_equiv::model::rules::Rules::exact(),
+                            cut,
+                        )
+                    } else {
+                        run_frontend(&j, &rn, &meter())
+                    }
+                })
+                .unwrap();
+                cover_outcome(d.path(), &r)
+            };
+            let one = run_at(1);
+            let eight = run_at(8);
+            assert_eq!(one, eight, "{gold} corrupt={corrupt}");
+            assert!(!one.2.is_empty(), "{gold}: no cover file was written");
+            if corrupt {
+                let refused: Vec<_> = one.0.iter().filter(|m| m.starts_with("EQV0007")).collect();
+                assert!(!refused.is_empty(), "{gold}: {:?}", one.0);
+                let mut sorted = refused.clone();
+                sorted.sort_by_key(|m| {
+                    m.split("for c")
+                        .nth(1)
+                        .and_then(|s| s.split('.').next())
+                        .and_then(|n| n.parse::<u32>().ok())
+                });
+                assert_eq!(refused, sorted, "{gold}: refusals out of target order");
+            }
+        }
+    }
+}

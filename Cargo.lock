@@ -5144,6 +5144,7 @@ dependencies = [
  "sc-equiv-rtl",
  "sc-equiv-search",
  "sc-equiv-word",
+ "sc-kernel",
  "sc-liberty",
  "sc-verilog",
  "serde_json",

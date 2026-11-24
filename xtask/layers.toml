@@ -291,8 +291,8 @@ allow = [
 why = "the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it"
 
 [isolated.equiv.paths.sc-kernel]
-allow = ["Job", "Progress", "Rng", "TaskKey", "guard", "job", "rng", "try_map"]
-why = "the checker uses the job runner, the random streams and the ordered parallel map of the replay of stored counterexample states; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
+allow = ["Job", "Progress", "Rng", "TaskKey", "guard", "job", "rng", "run_at", "try_map"]
+why = "the checker uses the job runner, the random streams and the ordered parallel map of the replay of stored counterexample states and of the cover confirmations, and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
 
 [isolated.equiv.paths.sc-format]
 allow = ["Span", "Spanned", "span"]

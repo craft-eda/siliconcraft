@@ -46,6 +46,7 @@ use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::{Live, PhaseGuard};
+use sc_equiv_aig::Model as TraceModel;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{
     Aig, Form, Init, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace,
@@ -1381,19 +1382,27 @@ fn put_model(st: &mut State, name: &str, path: &Path, aig: &Aig) -> bool {
 
 /// The one call of the trace check: whether `trace` (the text of the witness file) drives the
 /// claimed bad property of the model file `model` to hold in its last step.
-fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<(), String> {
-    use sc_equiv_aig::trace::{Claim as C, TraceVerdict, check_trace};
+fn check_trace(model: &TraceModel, trace: &str, claim: Claim) -> Result<(), String> {
+    use sc_equiv_aig::trace::{Claim as C, TraceVerdict};
     let claim = match claim {
         Claim::Bad(i) => C::Bad(i),
         Claim::Cover(i) => C::Cover(i),
     };
-    match check_trace(model, trace, claim) {
+    match model.check(trace, claim) {
         Ok(TraceVerdict::Confirmed { .. }) => Ok(()),
         Ok(TraceVerdict::NotReached) => {
             Err("the property does not hold in the last step".to_owned())
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// The model file of a claim, read once: the read-only graph the replays share, or the text of
+/// the error that every replay against it reports.
+type ReadModel = Result<TraceModel, String>;
+
+fn read_model(model: &[u8]) -> ReadModel {
+    TraceModel::read(model).map_err(|e| e.to_string())
 }
 
 /// The claim a trace makes about the file it is checked against.
@@ -1438,14 +1447,39 @@ fn confirmed_from(
     path: &Path,
     source: Source,
 ) -> Option<String> {
+    let read = read_model(model);
+    let checked = check_one(cx.corrupt, &read, trace, claim, path);
+    settle(st, checked, path, source)
+}
+
+/// What the check of one trace found, and the write of its file.
+struct Checked {
+    text: String,
+    result: Result<(), String>,
+    written: Result<(), Diagnostic>,
+}
+
+/// Writes `trace`, replays the text on `model` and writes the file (the trace, or its
+/// `.unconfirmed` twin). It touches nothing but its own file and its own scratch, so calls for
+/// different paths run in parallel.
+fn check_one(
+    corrupt: Option<fn(String) -> String>,
+    model: &ReadModel,
+    trace: &Trace,
+    claim: Claim,
+    path: &Path,
+) -> Checked {
     let (Claim::Bad(index) | Claim::Cover(index)) = claim;
     let mut buf = Vec::new();
     let text = match write_trace(trace, &[index as usize], &mut buf) {
         Ok(()) => String::from_utf8_lossy(&buf).into_owned(),
         Err(e) => unreachable!("a write into a vector: {e}"),
     };
-    let text = cx.corrupt.map_or(text.clone(), |f| f(text));
-    let result = check_trace(model, &text, claim);
+    let text = corrupt.map_or(text.clone(), |f| f(text));
+    let result = match model {
+        Ok(m) => check_trace(m, &text, claim),
+        Err(e) => Err(e.clone()),
+    };
     // Only a confirmed trace is evidence; an unconfirmed one is kept for the report of the
     // internal error under another name.
     let target = if result.is_ok() {
@@ -1453,12 +1487,22 @@ fn confirmed_from(
     } else {
         path.with_extension("unconfirmed")
     };
-    if let Err(d) = write_file(&target, text.as_bytes()) {
+    let written = write_file(&target, text.as_bytes());
+    Checked {
+        text,
+        result,
+        written,
+    }
+}
+
+/// The diagnostics and counts of a [`Checked`], in the order the caller settles them.
+fn settle(st: &mut State, c: Checked, path: &Path, source: Source) -> Option<String> {
+    if let Err(d) = c.written {
         st.internal_errors += 1;
         st.diags.push(d);
     }
-    match result {
-        Ok(()) => Some(text),
+    match c.result {
+        Ok(()) => Some(c.text),
         Err(why) if source == Source::Ric3 => {
             st.diags.push(Diagnostic::new(
                 EQV0017,
@@ -3084,20 +3128,34 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     st.counts.push(("work-cover-bmc".to_owned(), work));
     report_stop(st, "cover-bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
+    // The confirmations are independent: each writes its own file and reads the shared model.
+    // The model is shared once and shared by reference; a confirmation holds its own two rows of
+    // values (about two bytes per variable of the model), so the peak memory is the model plus
+    // threads times one confirmation. The results come back in target order and are settled
+    // serially in that order, so diagnostics, counts and files do not depend on the thread
+    // count. Every target is one item of the work-stealing map, so no thread keeps a long tail.
+    let shared = read_model(&bytes);
+    let corrupt = cx.corrupt;
+    let layout = &cx.layout;
+    let checked: Vec<Option<Checked>> = sc_kernel::try_map(&results, |_, (target, r)| {
+        Ok(match r {
+            BmcResult::Trace(trace) => Some(check_one(
+                corrupt,
+                &shared,
+                &red.trace_back(trace),
+                Claim::Cover(*target),
+                &layout.cover_trace(*target),
+            )),
+            BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => None,
+        })
+    })
+    .unwrap_or_else(|_| unreachable!("the confirmations do not fail"));
     let mut open = Vec::new();
-    for (target, r) in results {
-        let ok = match r {
-            BmcResult::Trace(trace) => confirmed(
-                cx,
-                st,
-                &bytes,
-                &red.trace_back(&trace),
-                Claim::Cover(target),
-                &cx.layout.cover_trace(target),
-            )
-            .is_some(),
-            BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => false,
-        };
+    for ((target, _), c) in results.iter().zip(checked) {
+        let target = *target;
+        let ok = c.is_some_and(|c| {
+            settle(st, c, &cx.layout.cover_trace(target), Source::Search).is_some()
+        });
         if ok {
             out[target as usize] = CoverStatus::Covered;
         } else {

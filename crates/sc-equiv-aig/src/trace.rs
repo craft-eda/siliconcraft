@@ -666,47 +666,76 @@ fn load(model: &[u8], trace: &str) -> Result<(Aig, Trace), TraceError> {
 /// Returns an error for a model the reader refuses, a claim that names no property, and a
 /// trace that is malformed, does not fit the model or does not name the claim.
 pub fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<TraceVerdict, TraceError> {
-    let m = sc_aiger::read(model, "model").map_err(|d| {
-        TraceError::Model(
-            d.iter()
-                .map(|x| ModelIssue {
-                    code: x.code().as_str().to_owned(),
-                    message: x.message.clone(),
-                })
-                .collect(),
-        )
-    })?;
-    for (present, section) in [
-        (!m.constraints.is_empty(), "constraint"),
-        (!m.justice.is_empty(), "justice"),
-        (!m.fairness.is_empty(), "fairness"),
-    ] {
-        if present {
-            return Err(TraceError::Unsupported { section });
+    Model::read(model)?.check(trace, claim)
+}
+
+/// A model file read once for many trace checks: the graph of the AIGER file, read-only, so
+/// threads share it by reference. [`check_trace`] is `Model::read` and one [`Model::check`].
+#[derive(Debug)]
+pub struct Model {
+    aig: Aig,
+}
+
+impl Model {
+    /// Reads the AIGER file `model` as [`check_trace`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a model the reader refuses or with a constraint, justice or
+    /// fairness section.
+    pub fn read(model: &[u8]) -> Result<Self, TraceError> {
+        let m = sc_aiger::read(model, "model").map_err(|d| {
+            TraceError::Model(
+                d.iter()
+                    .map(|x| ModelIssue {
+                        code: x.code().as_str().to_owned(),
+                        message: x.message.clone(),
+                    })
+                    .collect(),
+            )
+        })?;
+        for (present, section) in [
+            (!m.constraints.is_empty(), "constraint"),
+            (!m.justice.is_empty(), "justice"),
+            (!m.fairness.is_empty(), "fairness"),
+        ] {
+            if present {
+                return Err(TraceError::Unsupported { section });
+            }
         }
+        let aig = graph_of(&m)?;
+        Ok(Self { aig })
     }
-    let index = claim.index();
-    if usize::try_from(index).map_or(true, |i| i >= m.bad.len()) {
-        return Err(TraceError::NoSuchProperty {
-            index,
-            count: m.bad.len(),
-        });
+
+    /// [`check_trace`] on this model. Takes `&self` and keeps all scratch (two rows of values)
+    /// in the call, so memory is the shared model plus one call's rows per thread.
+    ///
+    /// # Errors
+    ///
+    /// As [`check_trace`], except the model errors of [`Model::read`].
+    pub fn check(&self, trace: &str, claim: Claim) -> Result<TraceVerdict, TraceError> {
+        let aig = &self.aig;
+        let index = claim.index();
+        if usize::try_from(index).map_or(true, |i| i >= aig.bads().len()) {
+            return Err(TraceError::NoSuchProperty {
+                index,
+                count: aig.bads().len(),
+            });
+        }
+        let (named, trace) = read_witness(trace).map_err(TraceError::Witness)?;
+        if !named.iter().any(|&b| u32::try_from(b) == Ok(index)) {
+            return Err(TraceError::ClaimNotNamed { index });
+        }
+        trace.check_shape(aig).map_err(TraceError::Shape)?;
+        let Some(last) = trace.steps.len().checked_sub(1) else {
+            return Err(TraceError::NoSteps);
+        };
+        Ok(if bad_in_last_step(aig, &trace, index as usize) {
+            TraceVerdict::Confirmed { step: last }
+        } else {
+            TraceVerdict::NotReached
+        })
     }
-    let aig = graph_of(&m)?;
-    drop(m);
-    let (named, trace) = read_witness(trace).map_err(TraceError::Witness)?;
-    if !named.iter().any(|&b| u32::try_from(b) == Ok(index)) {
-        return Err(TraceError::ClaimNotNamed { index });
-    }
-    trace.check_shape(&aig).map_err(TraceError::Shape)?;
-    let Some(last) = trace.steps.len().checked_sub(1) else {
-        return Err(TraceError::NoSteps);
-    };
-    Ok(if bad_in_last_step(&aig, &trace, index as usize) {
-        TraceVerdict::Confirmed { step: last }
-    } else {
-        TraceVerdict::NotReached
-    })
 }
 
 /// Reads `data` as a witness and checks that writing the result and reading it again gives the
