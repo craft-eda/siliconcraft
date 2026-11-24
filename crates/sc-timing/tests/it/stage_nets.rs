@@ -1,0 +1,317 @@
+//! The stage model against the timer on generated stage nets (needs `SC_SKY130_HD`): the nets of
+//! `sc_testdata::stage_nets`, placed, in the timer of the corpus flow (`correlate`, the Steiner
+//! wire, the effective capacitance, the wire RC of the sky130 platform). The stage of each net
+//! through `StageCalc` is compared with what the timer has per edge, term by term. The model is
+//! not the timer's yet, so the test asserts the gap of each term: `EXPECTED` is today's gap,
+//! and a step that closes one changes its row.
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::type_complexity,
+    reason = "test code"
+)]
+
+use std::collections::BTreeMap;
+
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{NetId, PortId};
+use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
+use sc_kernel::Job;
+use sc_testdata::stage_nets::{DriverKind, StageNet, design, sdc};
+use sc_timing::stage::{StageDetail, StageWire};
+use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
+
+use crate::common::{sdc as read_sdc, sky130};
+
+/// The signal wire of the sky130 platform (`setRC.tcl`, met1), kOhm and fF per um.
+pub(crate) const WIRE_R: f64 = 1.20565E-03;
+pub(crate) const WIRE_C: f64 = 1.72375E-01;
+
+/// The design of `nets` with its constraints.
+pub(crate) fn build(nets: &[StageNet]) -> (Db, BTreeMap<String, NetId>) {
+    let libs = sky130();
+    let d = design(nets);
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs.clone()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let mut net_ids: BTreeMap<String, NetId> = BTreeMap::new();
+    let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
+        *net_ids
+            .entry(n.to_owned())
+            .or_insert_with(|| t.add_net(n, top).unwrap())
+    };
+    for p in &d.ports {
+        let id = net(&mut t, &p.net);
+        let port = t.add_port(top, &p.name, None, PortDir::Input).unwrap();
+        t.connect_port(port, Some(id)).unwrap();
+        let pin = t.add_io_pin(port).unwrap();
+        t.set_io_pin_shape(
+            pin,
+            None,
+            Rect::new(Point { x: -70, y: 0 }, Point { x: 70, y: 140 }),
+        )
+        .unwrap();
+        t.place_io_pin(
+            pin,
+            Point {
+                x: p.at.0,
+                y: p.at.1,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
+    let mut insts = BTreeMap::new();
+    for i in &d.insts {
+        let cell = libs.cell(i.cell).unwrap();
+        let inst = t.add_inst(&i.name, top, MasterRef::LibCell(cell)).unwrap();
+        t.place(
+            inst,
+            Point {
+                x: i.at.0,
+                y: i.at.1,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+        insts.insert(i.name.clone(), inst);
+    }
+    for c in &d.conns {
+        let id = net(&mut t, &c.net);
+        let pin = t.add_pin(insts[&c.inst], c.pin).unwrap();
+        t.connect(pin, Some(id)).unwrap();
+    }
+    t.add_constraints("stage.sdc", "default", read_sdc(&sdc(nets), "stage.sdc"))
+        .unwrap();
+    let _ = t.commit("stage nets");
+    (db, net_ids)
+}
+
+/// The timer of the corpus flow on `db`: `correlate`, the Steiner wire, the effective
+/// capacitance.
+pub(crate) fn timer(db: &Db) -> Timer {
+    let k = TimingKnobs {
+        delay_calc: "correlate".to_owned(),
+        wire: "steiner".to_owned(),
+        ..TimingKnobs::default()
+    };
+    let w = WireKnobs {
+        signal_r_kohm_per_um: WIRE_R,
+        signal_c_ff_per_um: WIRE_C,
+        ..WireKnobs::default()
+    };
+    let (mut t, _) = crate::from_db(db, &k, &w, &Job::new(None)).unwrap();
+    t.update(&Job::new(None)).unwrap();
+    t
+}
+
+/// One edge pair of values `[rise, fall]`.
+pub(crate) type Rise2 = [f64; 2];
+
+/// What a stage gives, per edge: the delay and slew at the driver output, the wire delay and
+/// the slew at each sink.
+#[derive(Clone, Debug)]
+pub(crate) struct Terms {
+    pub delay: Rise2,
+    pub slew: Rise2,
+    pub wire: Vec<Rise2>,
+    pub sink_slew: Vec<Rise2>,
+}
+
+/// The timer's terms of net `n`: the late arrivals and slews of its pins.
+pub(crate) fn timer_terms(t: &mut Timer, n: &StageNet) -> Terms {
+    let sc = Scenario(0);
+    let late = El::Late.idx();
+    let arr = |t: &mut Timer, name: &str| -> [f64; 2] {
+        let v = t.vertex(name).unwrap_or_else(|| panic!("no pin {name}"));
+        let tags = t.arrival(v, sc).unwrap();
+        assert_eq!(tags.len(), 1, "{name}: {tags:?}");
+        tags[0].1[late]
+    };
+    let slew = |t: &mut Timer, name: &str| -> [f64; 2] {
+        let v = t.vertex(name).unwrap();
+        t.slew(v, sc).unwrap()[late]
+    };
+    let drv = n.driver_name();
+    let out = if matches!(n.kind, DriverKind::Port | DriverKind::PortCell) {
+        n.in_port()
+    } else {
+        format!("{drv}/{}", n.out_pin)
+    };
+    let a_out = arr(t, &out);
+    let delay = match n.kind {
+        DriverKind::Port | DriverKind::PortCell => a_out,
+        DriverKind::Flop => a_out,
+        k => {
+            let a_in = arr(t, &format!("{drv}/{}", n.in_pin));
+            if matches!(k, DriverKind::Buf) {
+                [a_out[0] - a_in[0], a_out[1] - a_in[1]]
+            } else {
+                // Inverting: the output rise follows the input fall.
+                [a_out[0] - a_in[1], a_out[1] - a_in[0]]
+            }
+        }
+    };
+    let mut wire = Vec::new();
+    let mut sink_slew = Vec::new();
+    for (j, s) in n.sinks.iter().enumerate() {
+        let name = format!("{}/{}", n.sink_name(j), s.pin);
+        let a = arr(t, &name);
+        wire.push([a[0] - a_out[0], a[1] - a_out[1]]);
+        sink_slew.push(slew(t, &name));
+    }
+    Terms {
+        delay,
+        slew: slew(t, &out),
+        wire,
+        sink_slew,
+    }
+}
+
+/// The terms of the stage detail `d`.
+pub(crate) fn detail_terms(d: &StageDetail) -> Terms {
+    Terms {
+        delay: d.delay_ps,
+        slew: d.out_slew_ps,
+        wire: (0..d.sink[0].len())
+            .map(|k| [d.sink[0][k].delay_ps, d.sink[1][k].delay_ps])
+            .collect(),
+        sink_slew: (0..d.sink[0].len())
+            .map(|k| [d.sink[0][k].slew_ps, d.sink[1][k].slew_ps])
+            .collect(),
+    }
+}
+
+/// The stage of net `n` as the buffering and repair steps ask for it: `driver_stage_detail` of
+/// the driver cell with the input slews of the timer, or `port_stage_detail` of a port.
+pub(crate) fn caller_terms(
+    t: &mut Timer,
+    db: &Db,
+    ids: &BTreeMap<String, NetId>,
+    n: &StageNet,
+) -> Terms {
+    let sc = Scenario(0);
+    let snap = db.snapshot();
+    let placement = sc_db::DesignPlacement::of(db.id(), &snap);
+    let design_net = ids[&n.out_net()];
+    let flat = t.flat_net(design_net).unwrap();
+    let guard = t.drc_ready(sc).unwrap();
+    let ready = guard.ready();
+    let st = ready.net_stage(flat, &placement).unwrap();
+    let inputs = ready.driver_inputs();
+    let detail = match st.driver {
+        Some((pin, cell, out_pin)) => {
+            let calc = guard
+                .stage_calc(sc, StageWire::Signal)
+                .unwrap()
+                .with_inputs(&inputs);
+            let v = guard.pin_vertex(pin).unwrap();
+            calc.driver_stage_detail(cell, out_pin, v.0, st.at.unwrap(), &st.sinks)
+                .unwrap()
+        }
+        None => {
+            let port: PortId = guard.net_driver_port(flat).unwrap();
+            guard
+                .port_stage_detail(sc, port, st.at.unwrap(), &st.sinks, false)
+                .unwrap()
+                .unwrap()
+        }
+    };
+    detail_terms(&detail)
+}
+
+/// The largest absolute difference of the stage model and the timer, per term and kind of
+/// driver, over the nets, edges and sinks of `nets`: `(term, kind) -> ps`.
+pub(crate) fn gaps(nets: &[StageNet]) -> BTreeMap<(&'static str, DriverKind), f64> {
+    let (db, ids) = build(nets);
+    let mut t = timer(&db);
+    let mut out: BTreeMap<(&'static str, DriverKind), f64> = BTreeMap::new();
+    for n in nets {
+        let a = timer_terms(&mut t, n);
+        let b = caller_terms(&mut t, &db, &ids, n);
+        let mut put = |term: &'static str, x: f64, y: f64| {
+            let g = out.entry((term, n.kind)).or_insert(0.0);
+            *g = g.max((x - y).abs());
+        };
+        for rf in 0..2 {
+            put("delay", a.delay[rf], b.delay[rf]);
+            put("slew", a.slew[rf], b.slew[rf]);
+            for k in 0..a.wire.len() {
+                put("wire", a.wire[k][rf], b.wire[k][rf]);
+                put("sink_slew", a.sink_slew[k][rf], b.sink_slew[k][rf]);
+            }
+        }
+    }
+    out
+}
+
+/// The gap of each term and kind of driver on [`sc_testdata::stage_nets::subset`] on the code
+/// that gives it, in ps: today's divergences of the plan (`plan-net-delay-model`, items 1 to 4
+/// and 21 to 23). A step that closes a divergence changes its rows to 0; one that moves a row
+/// by more than its tolerance fails here until the row is updated.
+const EXPECTED: &[(&str, DriverKind, f64)] = &[
+    ("delay", DriverKind::Buf, 111.8856),
+    ("delay", DriverKind::Inv, 169.3131),
+    ("delay", DriverKind::Nand2, 184.6104),
+    ("delay", DriverKind::Flop, 180.0506),
+    ("delay", DriverKind::Port, 0.0000),
+    ("delay", DriverKind::PortCell, 13.6681),
+    ("sink_slew", DriverKind::Buf, 113.2626),
+    ("sink_slew", DriverKind::Inv, 188.0922),
+    ("sink_slew", DriverKind::Nand2, 312.0711),
+    ("sink_slew", DriverKind::Flop, 223.2541),
+    ("sink_slew", DriverKind::Port, 150.6702),
+    ("sink_slew", DriverKind::PortCell, 33.1117),
+    ("slew", DriverKind::Buf, 8.8292),
+    ("slew", DriverKind::Inv, 28.7584),
+    ("slew", DriverKind::Nand2, 103.0932),
+    ("slew", DriverKind::Flop, 75.1723),
+    ("slew", DriverKind::Port, 0.0000),
+    ("slew", DriverKind::PortCell, 18.5919),
+    ("wire", DriverKind::Buf, 55.6196),
+    ("wire", DriverKind::Inv, 100.0072),
+    ("wire", DriverKind::Nand2, 46.2905),
+    ("wire", DriverKind::Flop, 55.5565),
+    ("wire", DriverKind::Port, 39.7731),
+    ("wire", DriverKind::PortCell, 7.1179),
+];
+
+/// The tolerance of a row: 2 percent and 0.01 ps (the subset and the library are fixed, the
+/// numbers are deterministic).
+fn agrees(got: f64, want: f64) -> bool {
+    (got - want).abs() <= 0.02 * want.abs() + 0.01
+}
+
+#[test]
+fn the_stage_model_has_the_gaps_to_the_timer_that_the_plan_lists() {
+    let got = gaps(&sc_testdata::stage_nets::subset());
+    let mut bad = Vec::new();
+    for (term, kind, want) in EXPECTED {
+        let g = got.get(&(*term, *kind)).copied().unwrap_or(f64::NAN);
+        if !agrees(g, *want) {
+            bad.push(format!("{term} {kind:?}: {g:.4} ps, expected {want}"));
+        }
+    }
+    for ((term, kind), g) in &got {
+        if !EXPECTED.iter().any(|(t, k, _)| t == term && k == kind) {
+            bad.push(format!("{term} {kind:?}: {g:.4} ps has no row"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Prints the rows of `EXPECTED`.
+#[test]
+#[ignore = "prints the table of EXPECTED"]
+fn print_the_gaps() {
+    for ((term, kind), g) in gaps(&sc_testdata::stage_nets::subset()) {
+        println!("    (\"{term}\", DriverKind::{kind:?}, {g:.4}),");
+    }
+}
+

@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+pub mod stage_nets;
+
 /// The directory of the fetched sky130 high-density files (`SC_SKY130_HD`).
 ///
 /// # Panics

@@ -15,6 +15,7 @@ mod report_golden;
 mod sky130;
 mod source_trait;
 mod stage_calc;
+mod stage_nets;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).
