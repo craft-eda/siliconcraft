@@ -1069,7 +1069,7 @@ fn staged_loops(
     }
 }
 
-/// [`induct_rec`] on `cands`; with `cover`, loops of covering clauses (see [`induct_covered`]).
+/// `induct_rec` on `cands`; with `cover`, loops of covering clauses (see [`induct_covered`]).
 /// Returns the finished loop with the most proved bads (the earlier on a tie; the last loop,
 /// with no lemma, when none finished) and every other loop in order, probes included.
 #[allow(
@@ -1616,7 +1616,7 @@ fn induct_rec(
     )
 }
 
-/// [`induct_rec`] that reports each round to `progress`.
+/// `induct_rec` that reports each round to `progress`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the inputs of `induct_rec` and the sink"
@@ -1647,7 +1647,7 @@ fn induct_run(
     )
 }
 
-/// [`induct_run`] with the simulation model of `aig` in `sim`.
+/// `induct_run` with the simulation model of `aig` in `sim`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the inputs of `induct_run` and the shared model"
