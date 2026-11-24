@@ -13,6 +13,15 @@
 //! row order. It prints one table per width and profile and writes the rows as JSON to
 //! `target/bench/arith/` (or `--out`). Not part of CI; the unit tests are.
 
+#![allow(
+    clippy::struct_excessive_bools,
+    clippy::items_after_statements,
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a bench: one row per candidate with its marks, one run function, fs and ps"
+)]
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
@@ -255,7 +264,7 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         )
         .map_err(|d| anyhow!("the wire estimate: {}", d.message))?
         .unit;
-        (0.5 * (u.h.0 + u.v.0), 0.5 * (u.h.1 + u.v.1))
+        (f64::midpoint(u.h.0, u.v.0), f64::midpoint(u.h.1, u.v.1))
     };
     let pricing = Pricing {
         table: &table,

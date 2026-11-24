@@ -186,6 +186,8 @@ impl RegionGenerator for AdderSelect<'_> {
 
     #[allow(
         clippy::too_many_lines,
+        clippy::many_single_char_names,
+        clippy::similar_names,
         reason = "the boundary check, the build and the choice of one region"
     )]
     fn choose(

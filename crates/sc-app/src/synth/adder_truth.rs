@@ -107,7 +107,11 @@ impl<'a> Truth<'a> {
     /// `APP1450` when the map or the timer fails.
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "ps to fs, a few seconds at most"
+        clippy::cast_precision_loss,
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        clippy::items_after_statements,
+        reason = "ps and fs of a few seconds at most; one candidate from build to rank"
     )]
     pub(crate) fn rank(
         &self,
@@ -287,6 +291,7 @@ impl BenchTruth {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
+        clippy::many_single_char_names,
         reason = "ps and fs"
     )]
     pub fn slack(
@@ -309,6 +314,7 @@ impl BenchTruth {
         .ok_or_else(|| "the library has no inverter".to_owned())?;
         // The operand bits are the nodes 1.. of a scratch module: the leaf of bit i of a is
         // node 2 i + 1 and of b node 2 i + 2.
+        #[allow(clippy::many_single_char_names, reason = "operand names of an adder")]
         let node = |k: usize| sc_bit::NodeId::new(u32::try_from(k).unwrap_or(u32::MAX));
         let a: Vec<Lit> = (0..width)
             .map(|i| Lit::new(node(2 * i + 1), false))

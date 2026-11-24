@@ -338,6 +338,10 @@ impl PrefixGraph {
     /// `q + 1 <= 2^i`), `g_i = 2^min(f, i)`; a node whose group starts later joins the group that
     /// ends just below its own, and nodes with the same start share that partner. `g_i = 1` is
     /// Kogge-Stone, `g_i = 2^i` Sklansky.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the names of the taxonomy of Harris"
+    )]
     fn core(g: &mut Draft, tops: &[usize], f: u32) {
         let m = tops.len();
         let mut start: Vec<usize> = (0..m).collect();
@@ -373,6 +377,10 @@ impl PrefixGraph {
     /// to `L - 1` and `f` to `L - 1 - l`). The graph of the next power of two with the cells that
     /// no prefix below `m` reads removed.
     #[must_use]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the names of the taxonomy of Harris"
+    )]
     pub fn taxonomy(m: usize, l: u32, f: u32) -> PrefixGraph {
         let big = clog2(m);
         if big == 0 {
@@ -414,6 +422,10 @@ impl PrefixGraph {
     /// each position of a group with the prefix of the top below it. A sparseness of one group
     /// or more is Sklansky.
     #[must_use]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the names of the sparse tree"
+    )]
     pub fn sparse(m: usize, s: u32) -> PrefixGraph {
         let big = clog2(m);
         let k = 1usize << s;

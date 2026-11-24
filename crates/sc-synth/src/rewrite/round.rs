@@ -129,6 +129,7 @@ fn two_output_cells(d: &sc_db::Design, insts: impl Iterator<Item = InstId>) -> u
 
 /// Covers, splices and checks the regions of `wave` (in this order of regions) into `t`. A region
 /// whose cover is the cells it has, or reads a constant, is left as it is and counted.
+#[allow(clippy::too_many_lines, reason = "the waves of one round in order")]
 fn run_wave(
     t: &mut sc_db::Txn<'_>,
     w: &Wave<'_>,

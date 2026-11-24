@@ -383,7 +383,7 @@ fn simulate(ir: &BitIr, m: BModuleId, inputs: &[Lit], words: &[u64]) -> HashMap<
     val
 }
 
-/// SplitMix64, for the seeded patterns of the check.
+/// `SplitMix64`, for the seeded patterns of the check.
 fn splitmix(x: &mut u64) -> u64 {
     *x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *x;
@@ -432,6 +432,7 @@ fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>> {
     clippy::type_complexity,
     reason = "the parts of one module, in build order"
 )]
+#[allow(clippy::many_single_char_names, reason = "operand names of an adder")]
 pub fn adder_module(
     arch: AdderArch,
     width: usize,
@@ -475,6 +476,12 @@ pub fn adder_module(
     clippy::too_many_arguments,
     clippy::cast_possible_truncation,
     reason = "one row: the candidate, its inputs and the mapper's settings"
+)]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    reason = "one row: build, check and cover, with the operand names of an adder"
 )]
 pub fn adder_row(
     lib: &MatchLib,

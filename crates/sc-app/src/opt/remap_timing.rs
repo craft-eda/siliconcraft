@@ -639,7 +639,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
     let unit = {
         let u = sc_timing::para::wire_ctx(libs0, &tk, &wk)?.unit;
-        (0.5 * (u.h.0 + u.v.0), 0.5 * (u.h.1 + u.v.1))
+        (f64::midpoint(u.h.0, u.v.0), f64::midpoint(u.h.1, u.v.1))
     };
     let adders = AdderSelect {
         pricing: sc_synth::adders::Pricing {

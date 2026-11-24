@@ -4,7 +4,13 @@
 //! netlist timer, against the direct mapper and timer calls of `BenchTruth`. The choice of the
 //! selection rule among the pruned candidates must be the same, and so must each delay and area.
 //! Needs `SC_SKY130_HD`.
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::items_after_statements,
+    reason = "test code; ps values"
+)]
 
 use std::fmt::Write as _;
 

@@ -67,6 +67,10 @@ pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
 /// it). Returns, per region and in region order, the number of roles taken out; the caller
 /// notes it (`SYN0923`). One pass over the role literals. Call it after
 /// [`prune_unread_outputs`].
+#[allow(
+    clippy::type_complexity,
+    reason = "the changes of one region, in one list"
+)]
 pub fn prune_unread_operands(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
     /// A region whose roles change: module, region, the roles it keeps, the roles taken out.
     type RoleChange = (sc_bit::BModuleId, DpRegionId, Vec<(Role, sc_bit::Lit)>, u32);

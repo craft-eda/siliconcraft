@@ -1,4 +1,14 @@
 //! The prefix graphs of `sc_synth::prefix` and the adder candidates of `sc_synth::adders`.
+#![allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::manual_ilog2,
+    clippy::int_plus_one,
+    clippy::needless_range_loop,
+    clippy::items_after_statements,
+    clippy::manual_bits,
+    reason = "test code over bit positions and widths"
+)]
 
 use sc_bit::{BitIr, Lit, NodeKind};
 use sc_synth::adders::{BitSink, build_adder};
@@ -31,7 +41,7 @@ fn every_graph_is_a_prefix_of_adjacent_groups_up_to_130_positions() {
 #[test]
 fn the_graphs_have_their_published_depth() {
     for m in 2usize..=130 {
-        let log = usize::BITS - (m - 1).leading_zeros();
+        let log = (m - 1).checked_ilog2().map_or(0, |l| l + 1);
         assert_eq!(
             PrefixGraph::ripple(m).depth(),
             u32::try_from(m - 1).unwrap()
