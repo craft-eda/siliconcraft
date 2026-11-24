@@ -20,6 +20,7 @@ use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges
 use crate::drc::DrcIndex;
 use crate::para::{HypoPin, NetSpec, Placed, WireCtx, bounded_wire, hypothetical_net_of};
 use crate::prop::fwd::{Rules, cell_hop_with, drive_resistance, resistance_over, sink_hop};
+use crate::prop::merge_into;
 use crate::source::SrcPin;
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, TagId, VertexId};
@@ -494,22 +495,39 @@ impl Timer {
         sinks: &[StageSink],
         lumped: bool,
     ) -> Result<Option<StageDetail>, Diagnostic> {
+        self.port_stage_detail_on(sc, port, at, sinks, lumped, El::Late)
+    }
+
+    /// [`Timer::port_stage_detail`] on the side `el`: the drive of the port on that side
+    /// (`prop::fwd::port_start_at`), the smallest driver resistance of its driving cell for the
+    /// sink waveform on the early side.
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
+    pub fn port_stage_detail_on(
+        &self,
+        sc: Scenario,
+        port: PortId,
+        at: Point,
+        sinks: &[StageSink],
+        lumped: bool,
+        el: El,
+    ) -> Result<Option<StageDetail>, Diagnostic> {
         let s = usize::from(self.one_scenario(sc)?);
         let Some(v) = self.port_vertex(port) else {
             return Ok(None);
         };
         let env = self.env_of(s);
         let drive = |rf: Rf, load: f64, _pi: Option<Pi>| -> Vec<(f64, f64)> {
-            crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, false, || load)
+            crate::prop::fwd::port_start_at(&env, v as usize, el, rf, false, || load)
                 .map(|(d, s, _, _)| (d, s))
                 .into_iter()
                 .collect()
         };
         // The timer has no thresholds at a port: the sinks take their own.
-        let rd = |rf: Rf, slew: f64, ctot: f64| {
-            drive_resistance(&env, v as usize, El::Late, rf, slew, ctot)
-        };
-        let calc = self.stage_calc_in(s, StageWire::of(lumped))?;
+        let rd =
+            |rf: Rf, slew: f64, ctot: f64| drive_resistance(&env, v as usize, el, rf, slew, ctot);
+        let calc = self.stage_calc_in(s, StageWire::of(lumped))?.on_side(el);
         Ok(Some(calc.detail_with(None, at, sinks, drive, rd)?))
     }
 
@@ -615,6 +633,9 @@ pub struct StageCalc<'a> {
     /// The terminal bound of the estimator the timer judges with ([`StageCalc::with_strip_bound`]):
     /// a stage of that many sinks or more takes the strip bound of its wire, as the timed net.
     strip: Option<u32>,
+    /// The side the stage is timed on: late for setup work, early for hold work
+    /// ([`StageCalc::on_side`]).
+    el: El,
 }
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
@@ -686,6 +707,7 @@ impl<'a> StageCalc<'a> {
             inputs: None,
             rules: Rules::LUMPED,
             strip: None,
+            el: El::Late,
         })
     }
 
@@ -699,7 +721,17 @@ impl<'a> StageCalc<'a> {
             inputs: None,
             rules: Rules::LUMPED,
             strip: None,
+            el: El::Late,
         }
+    }
+
+    /// This calculation on the side `el`: the early side reads the early slews of the driver's
+    /// inputs (an input with no timed early slew gives no arc, never the transition limit, which
+    /// is a late bound), takes the smallest delay and slew over the arcs and the smallest driver
+    /// resistance, as the timer does for hold. Late is the default.
+    #[must_use]
+    pub fn on_side(self, el: El) -> Self {
+        StageCalc { el, ..self }
     }
 
     /// This calculation with the terminal bound of the estimator of the timer it models
@@ -787,7 +819,7 @@ impl<'a> StageCalc<'a> {
         sinks: &[StageSink],
         in_slew_ps: f64,
     ) -> Result<StageEst, Diagnostic> {
-        Ok(self.stage_detail(cell, at, sinks, in_slew_ps)?.est())
+        Ok(self.est_of(&self.stage_detail(cell, at, sinks, in_slew_ps)?))
     }
 
     /// The detail of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an input
@@ -858,9 +890,7 @@ impl<'a> StageCalc<'a> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageEst, Diagnostic> {
-        Ok(self
-            .driver_stage_detail(cell, out_pin, driver, at, sinks)?
-            .est())
+        Ok(self.est_of(&self.driver_stage_detail(cell, out_pin, driver, at, sinks)?))
     }
 
     /// The detail of the stage of a driver that is any cell: `cell` driving `sinks` from its
@@ -934,8 +964,12 @@ impl<'a> StageCalc<'a> {
                         cell,
                         a.from_pin,
                         out_pin,
+                        self.el,
                     )?,
-                    None => [limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0); 2],
+                    None if self.el == El::Late => {
+                        [limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0); 2]
+                    }
+                    None => return None,
                 };
                 Some((a, slew))
             })
@@ -992,10 +1026,14 @@ impl<'a> StageCalc<'a> {
                 _ => a.from_pin,
             };
             let slews = match inputs {
-                Some(i) => i
-                    .timer
-                    .driver_in_slews(&i.ix, VertexId(driver), cell, from, out_pin),
-                None => Some([limit(from).or_else(|| limit(out_pin)).unwrap_or(0.0); 2]),
+                Some(i) => {
+                    i.timer
+                        .driver_in_slews(&i.ix, VertexId(driver), cell, from, out_pin, self.el)
+                }
+                None if self.el == El::Late => {
+                    Some([limit(from).or_else(|| limit(out_pin)).unwrap_or(0.0); 2])
+                }
+                None => None,
             };
             let Some(slews) = slews else { continue };
             let k = if let Some(k) = out.iter().position(|o| o.0 == a.from_pin) {
@@ -1018,13 +1056,22 @@ impl<'a> StageCalc<'a> {
                         slews[in_rf.idx()],
                         rf,
                     ) {
-                        let v = &mut out[k].1[rf.idx()];
-                        *v = v.max(o.delay);
+                        merge_into(self.el, &mut out[k].1[rf.idx()], o.delay);
                     }
                 }
             }
         }
         Ok(out)
+    }
+
+    /// The estimate of a detail on this side: the larger edge on the late side
+    /// ([`StageDetail::est`]), the delay of the smaller edge on the early side, where the
+    /// load and the slews stay the larger edge ([`StageDetail::est_early`]).
+    fn est_of(&self, d: &StageDetail) -> StageEst {
+        match self.el {
+            El::Late => d.est(),
+            El::Early => d.est_early(),
+        }
     }
 
     /// The capacitance of a sink per edge: that of its library pin when it names one, else its
@@ -1091,7 +1138,7 @@ impl<'a> StageCalc<'a> {
                 self.lib,
                 calc,
                 &thr,
-                El::Late,
+                self.el,
                 rf,
                 slew,
                 ctot,
@@ -1216,9 +1263,9 @@ impl<'a> StageCalc<'a> {
             let load = pi.map_or(lumped_load[i], |p| p.total());
             d.load_ff[i] = load;
             for (out_delay, out_slew) in drive(rf, load, pi) {
-                // `f64::max` returns the other operand of a NaN: the first arc sets the value.
-                d.delay_ps[i] = d.delay_ps[i].max(out_delay);
-                d.out_slew_ps[i] = d.out_slew_ps[i].max(out_slew);
+                // The first arc sets the value, a NaN counts for nothing.
+                merge_into(self.el, &mut d.delay_ps[i], out_delay);
+                merge_into(self.el, &mut d.out_slew_ps[i], out_slew);
             }
             // The sinks see the slew the timer merges at the driver pin, measured at the
             // thresholds of each sink pin (those of the driver for a sink with no cell pin).

@@ -210,7 +210,10 @@ struct Planner<'a> {
     design: &'a sc_db::Design,
     libs: &'a sc_db::LibSet,
     at: &'a dyn sc_db::PlacementView,
+    /// The stage model on the late side: the limits of a stage (load and slews).
     model: &'a sc_timing::stage::StageCalc<'a>,
+    /// The same on the early side: the delay a buffer adds to an early path.
+    early: &'a sc_timing::stage::StageCalc<'a>,
     bufs: &'a [HoldBuf],
     sizes: &'a Sizes,
     share: f64,
@@ -322,7 +325,12 @@ impl Planner<'_> {
             cap_ff: sink.cap_ff,
             pin: None,
         }];
-        self.model.stage_estimate(b.cell, at, &s, in_slew).ok()
+        let late = self.model.stage_estimate(b.cell, at, &s, in_slew).ok()?;
+        let early = self.early.stage_estimate(b.cell, at, &s, in_slew).ok()?;
+        Some(sc_buffer::StageEst {
+            delay_ps: early.delay_ps,
+            ..late
+        })
     }
 
     /// Whether the buffer `b` with the estimate `est` meets the limits of its pins and of the
@@ -579,10 +587,20 @@ impl Planner<'_> {
             .iter()
             .filter_map(sc_timing::drc::SinkLimit::min_transition)
             .fold(f64::INFINITY, f64::min);
+        // The limits of the stage are read on the late side, the delay on the early side.
         let est = |c: LibCellId| {
-            self.model
+            let late = self
+                .model
                 .driver_stage_estimate(c, q.lib_pin, v_q.0, at, &ns.sinks)
-                .ok()
+                .ok()?;
+            let early = self
+                .early
+                .driver_stage_estimate(c, q.lib_pin, v_q.0, at, &ns.sinks)
+                .ok()?;
+            Some(sc_buffer::StageEst {
+                delay_ps: early.delay_ps,
+                ..late
+            })
         };
         let base = est(q.cell)?.delay_ps;
         let mut best: Option<(LibCellId, f64, Claim)> = None;
@@ -981,7 +999,8 @@ fn surplus(
     let model = tr
         .timer()
         .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
-        .with_inputs(&inputs);
+        .with_inputs(&inputs)
+        .on_side(El::Early);
     let picked = try_map(&all, |_, &i| {
         let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
             return Ok(None);
@@ -1319,6 +1338,7 @@ pub(super) fn body(
             .timer()
             .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
             .with_inputs(&inputs);
+        let early = model.on_side(El::Early);
         let Some(libs) = snap.design.libs.as_deref() else {
             return Err(Diagnostic::new(
                 sc_timing::codes::NO_LIBRARY,
@@ -1346,6 +1366,7 @@ pub(super) fn body(
             libs,
             at: &committed,
             model: &model,
+            early: &early,
             bufs: &bufs,
             sizes: &sizes,
             share: bk.limit_share,

@@ -104,6 +104,22 @@ impl StageDetail {
         e
     }
 
+    /// The estimate of a stage timed on the early side: as [`StageDetail::est`], but the delay is
+    /// that of the smaller edge (NaN when neither edge has one), the one a delay added to an early
+    /// path can count on.
+    #[must_use]
+    pub fn est_early(&self) -> StageEst {
+        let mut e = self.est();
+        e.delay_ps = self
+            .delay_ps
+            .iter()
+            .copied()
+            .filter(|d| !d.is_nan())
+            .reduce(f64::min)
+            .unwrap_or(f64::NAN);
+        e
+    }
+
     /// Per sink, in `out`: the larger wire delay and the larger slew of the two edges (0 for a
     /// sink with no value on either edge).
     pub fn worst_sinks(&self, out: &mut Vec<SinkWire>) {

@@ -14,6 +14,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{NetId, PortId};
@@ -31,6 +32,34 @@ pub(crate) const WIRE_C: f64 = 1.72375E-01;
 
 /// The design of `nets` with its constraints.
 pub(crate) fn build(nets: &[StageNet]) -> (Db, BTreeMap<String, NetId>) {
+    build_with(nets, false)
+}
+
+/// The constraints that make the early slews at the driver inputs half of the late ones, so the
+/// two sides of the timer differ on every net.
+fn early_slews(nets: &[StageNet]) -> String {
+    let mut t = String::new();
+    for n in nets {
+        let half = f64::from(n.in_slew_ps) / 2000.0;
+        if n.kind == DriverKind::Flop {
+            let _ = writeln!(
+                t,
+                "set_clock_transition -min {half:.4} [get_clocks ck{}]",
+                n.in_slew_ps
+            );
+        } else {
+            let _ = writeln!(
+                t,
+                "set_input_transition -min {half:.4} [get_ports {}]",
+                n.in_port()
+            );
+        }
+    }
+    t
+}
+
+/// [`build`] with the early slews at the inputs half of the late ones when `split`.
+pub(crate) fn build_with(nets: &[StageNet], split: bool) -> (Db, BTreeMap<String, NetId>) {
     let libs = sky130();
     let d = design(nets);
     let mut db = Db::new();
@@ -87,7 +116,12 @@ pub(crate) fn build(nets: &[StageNet]) -> (Db, BTreeMap<String, NetId>) {
         let pin = t.add_pin(insts[&c.inst], c.pin).unwrap();
         t.connect(pin, Some(id)).unwrap();
     }
-    t.add_constraints("stage.sdc", "default", read_sdc(&sdc(nets), "stage.sdc"))
+    let text = if split {
+        sdc(nets) + &early_slews(nets)
+    } else {
+        sdc(nets)
+    };
+    t.add_constraints("stage.sdc", "default", read_sdc(&text, "stage.sdc"))
         .unwrap();
     let _ = t.commit("stage nets");
     (db, net_ids)
@@ -134,10 +168,10 @@ pub(crate) struct Terms {
     pub sink_slew: Vec<Rise2>,
 }
 
-/// The timer's terms of net `n`: the late arrivals and slews of its pins.
-pub(crate) fn timer_terms(t: &mut Timer, n: &StageNet) -> Terms {
+/// The timer's terms of net `n` on the side `el`: the arrivals and slews of its pins.
+pub(crate) fn timer_terms_on(t: &mut Timer, n: &StageNet, el: El) -> Terms {
     let sc = Scenario(0);
-    let late = El::Late.idx();
+    let late = el.idx();
     let arr = |t: &mut Timer, name: &str| -> [f64; 2] {
         let v = t.vertex(name).unwrap_or_else(|| panic!("no pin {name}"));
         let tags = t.arrival(v, sc).unwrap();
@@ -197,24 +231,17 @@ pub(crate) fn detail_terms(d: &StageDetail) -> Terms {
     }
 }
 
-/// The stage of net `n` as the buffering and repair steps ask for it: `driver_stage_detail` of
-/// the driver cell with the input slews of the timer, or `port_stage_detail` of a port.
-pub(crate) fn caller_terms(
-    t: &mut Timer,
-    db: &Db,
-    ids: &BTreeMap<String, NetId>,
-    n: &StageNet,
-) -> Terms {
-    caller_terms_in(t, db, ids, n, false)
-}
-
-/// [`caller_terms`], with the tree of the stage made once and passed to the call when `on_tree`.
+/// The stage of net `n` as the buffering and repair steps ask for it on the side `el`:
+/// `driver_stage_detail` of the driver cell with the input slews of the timer, or
+/// `port_stage_detail_on` of a port; with the tree of the stage made once and passed to the call
+/// when `on_tree`.
 pub(crate) fn caller_terms_in(
     t: &mut Timer,
     db: &Db,
     ids: &BTreeMap<String, NetId>,
     n: &StageNet,
     on_tree: bool,
+    el: El,
 ) -> Terms {
     let sc = Scenario(0);
     let snap = db.snapshot();
@@ -229,7 +256,8 @@ pub(crate) fn caller_terms_in(
         let calc = guard
             .stage_calc(sc, StageWire::Signal)
             .unwrap()
-            .with_inputs(&inputs);
+            .with_inputs(&inputs)
+            .on_side(el);
         let v = guard.pin_vertex(pin).unwrap();
         if on_tree {
             let tree = calc.stage_tree(st.at.unwrap(), &st.sinks).unwrap();
@@ -242,7 +270,7 @@ pub(crate) fn caller_terms_in(
     } else {
         let port: PortId = guard.net_driver_port(flat).unwrap();
         guard
-            .port_stage_detail(sc, port, st.at.unwrap(), &st.sinks, false)
+            .port_stage_detail_on(sc, port, st.at.unwrap(), &st.sinks, false, el)
             .unwrap()
             .unwrap()
     };
@@ -252,7 +280,7 @@ pub(crate) fn caller_terms_in(
 /// The largest absolute difference of the stage model and the timer, per term and kind of
 /// driver, over the nets, edges and sinks of `nets`: `(term, kind) -> ps`.
 pub(crate) fn gaps(nets: &[StageNet]) -> BTreeMap<(&'static str, DriverKind), f64> {
-    gaps_bounded(nets, None)
+    gaps_on(nets, None, El::Late)
 }
 
 /// [`gaps`] against a timer whose estimator has the terminal bound `bound`.
@@ -260,12 +288,21 @@ pub(crate) fn gaps_bounded(
     nets: &[StageNet],
     bound: Option<u32>,
 ) -> BTreeMap<(&'static str, DriverKind), f64> {
-    let (db, ids) = build(nets);
+    gaps_on(nets, bound, El::Late)
+}
+
+/// [`gaps_bounded`] on the side `el`.
+pub(crate) fn gaps_on(
+    nets: &[StageNet],
+    bound: Option<u32>,
+    el: El,
+) -> BTreeMap<(&'static str, DriverKind), f64> {
+    let (db, ids) = build_with(nets, el == El::Early);
     let mut t = timer_bounded(&db, bound);
     let mut out: BTreeMap<(&'static str, DriverKind), f64> = BTreeMap::new();
     for n in nets {
-        let a = timer_terms(&mut t, n);
-        let b = caller_terms(&mut t, &db, &ids, n);
+        let a = timer_terms_on(&mut t, n, el);
+        let b = caller_terms_in(&mut t, &db, &ids, n, false, el);
         let mut put = |term: &'static str, x: f64, y: f64| {
             let g = out.entry((term, n.kind)).or_insert(0.0);
             *g = g.max((x - y).abs());
@@ -365,8 +402,8 @@ fn a_stage_on_its_tree_equals_the_stage_that_builds_its_own() {
     };
     let mut checked = 0;
     for n in &nets {
-        let own = caller_terms_in(&mut t, &db, &ids, n, false);
-        let shared = caller_terms_in(&mut t, &db, &ids, n, true);
+        let own = caller_terms_in(&mut t, &db, &ids, n, false, El::Late);
+        let shared = caller_terms_in(&mut t, &db, &ids, n, true, El::Late);
         assert_eq!(bits(&own), bits(&shared), "{}", n.out_net());
         checked += 1;
     }
@@ -388,6 +425,21 @@ fn a_stage_at_the_strip_bound_equals_the_timer() {
         "no net below the bound"
     );
     let got = gaps_bounded(&nets, Some(8));
+    let bad: Vec<String> = got
+        .iter()
+        .filter(|(_, g)| **g > 1e-9)
+        .map(|((t, k), g)| format!("{t} {k:?}: {g:.4} ps"))
+        .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The early side: the stage on `El::Early` has the timer's early arrivals, slews and wire
+/// delays on every term, for the drivers and the ports of the generated nets, with early input
+/// slews at half the late ones (`early_slews`), so the sides differ.
+#[test]
+fn the_early_stage_equals_the_timer() {
+    let got = gaps_on(&sc_testdata::stage_nets::subset(), None, El::Early);
+    assert!(!got.is_empty());
     let bad: Vec<String> = got
         .iter()
         .filter(|(_, g)| **g > 1e-9)
