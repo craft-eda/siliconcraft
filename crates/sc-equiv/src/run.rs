@@ -979,6 +979,7 @@ fn row_line(row: &Row) -> String {
             r.ms,
             r.slowest_call_us
         ),
+        Row::Drop(_) => String::new(),
         Row::Phase(p) => format!(
             "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"unsat\":{},\"solver_vars_max\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"swept\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
             p.loop_no,
@@ -1011,6 +1012,9 @@ fn row_line(row: &Row) -> String {
 /// `flush_stats`: a failed write is ignored.
 fn append_row(path: &Path, row: &Row) {
     use std::io::Write;
+    if matches!(row, Row::Drop(_)) {
+        return;
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -1495,7 +1499,7 @@ fn write_waveform(
         let Some(l) = model.latches().get(id.index()) else {
             continue;
         };
-        let prefix = if side == Side::Gold { "gold" } else { "impl" };
+        let prefix = side.as_str();
         signals.push((format!("{prefix}.{name}"), vec![Lit::new(l.var, false)]));
     }
     if let Some((n, lit)) = model.bads().get(bad as usize) {
@@ -2124,18 +2128,37 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         seed: cx.p.seed,
     });
     let rounds_path = cx.layout.rounds();
-    let progress = Progress::new(move |r| append_row(&rounds_path, r));
-    let staged = induct_covered(
-        &red.aig,
-        &red.rails,
-        red.first,
-        paired,
-        simulated,
-        &budget,
-        cx.step_check(),
-        &cover,
-        Some(&progress),
-    );
+    // The rows of `drops.tsv` go to the file as each round ends, from a writer thread that
+    // names them with the model; the table written below replaces the file when the loops end.
+    let (live, tx) = crate::drops::Live::new(&m.model, &m.names, &red, first);
+    let drops_path = cx.layout.drops();
+    let progress = Progress::new(move |r| {
+        append_row(&rounds_path, r);
+        let msg = match r {
+            Row::Drop(d) => crate::drops::Msg::Drop(*d),
+            Row::Round(_) => crate::drops::Msg::Round,
+            Row::Phase(_) => return,
+        };
+        let _ = tx.send(msg);
+    });
+    let staged = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || live.run(&drops_path));
+        let staged = induct_covered(
+            &red.aig,
+            &red.rails,
+            red.first,
+            paired,
+            simulated,
+            &budget,
+            cx.step_check(),
+            &cover,
+            Some(&progress),
+        );
+        // The sink holds the last sender: dropping it ends the writer.
+        drop(progress);
+        let _ = writer.join();
+        staged
+    });
     let stop = staged.stop;
     let mut loops: Vec<(String, &Induction)> = Vec::new();
     match &staged.paired {

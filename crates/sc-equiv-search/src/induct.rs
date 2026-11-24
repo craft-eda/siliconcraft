@@ -193,21 +193,47 @@ fn note_drops(out: &mut Induction, before: &[bool], alive: &[bool], round: u32, 
 /// the reset markers (one per latch with a constant reset value), the bads, then the
 /// candidates, as [`items`] builds them.
 fn finish_drops(out: &mut Induction, aig: &Aig, cands: &[Candidate]) {
-    let markers = aig
-        .latches()
-        .iter()
-        .filter(|l| !matches!(l.init, Init::Free))
-        .count();
-    let bads = aig.bads().len();
+    let map = DropMap::new(aig, cands);
     for (round, cause, i) in std::mem::take(&mut out.raw_drops) {
-        let item = if i < markers {
+        out.dropped.push(Dropped {
+            round,
+            cause,
+            item: map.item(i),
+        });
+    }
+}
+
+/// The item list of a loop as [`DropItem`]s: the reset markers, the bads, then the candidates.
+struct DropMap {
+    markers: usize,
+    bads: usize,
+    cands: Vec<Candidate>,
+    /// The drops already given to the sink.
+    seen: usize,
+}
+
+impl DropMap {
+    fn new(aig: &Aig, cands: &[Candidate]) -> DropMap {
+        DropMap {
+            markers: aig
+                .latches()
+                .iter()
+                .filter(|l| !matches!(l.init, Init::Free))
+                .count(),
+            bads: aig.bads().len(),
+            cands: cands.to_vec(),
+            seen: 0,
+        }
+    }
+
+    fn item(&self, i: usize) -> DropItem {
+        if i < self.markers {
             DropItem::Marker
-        } else if i < markers + bads {
-            DropItem::Bad(u32::try_from(i - markers).unwrap_or(u32::MAX))
+        } else if i < self.markers + self.bads {
+            DropItem::Bad(u32::try_from(i - self.markers).unwrap_or(u32::MAX))
         } else {
-            DropItem::Cand(cands[i - markers - bads])
-        };
-        out.dropped.push(Dropped { round, cause, item });
+            DropItem::Cand(self.cands[i - self.markers - self.bads])
+        }
     }
 }
 
@@ -558,6 +584,18 @@ pub enum Row {
     Round(RoundProgress),
     /// A phase of a round (or of the base case) ended.
     Phase(PhaseProgress),
+    /// An item was dropped: sent before the row of the round that dropped it (the base case
+    /// and the first round together), in the order of [`Induction::dropped`].
+    Drop(DropProgress),
+}
+
+/// One dropped item, handed to the [`Progress`] sink before the row of its round.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DropProgress {
+    /// The loop, as in [`RoundProgress::loop_no`].
+    pub loop_no: u32,
+    /// What was dropped, with its round and cause ([`Induction::dropped`]).
+    pub dropped: Dropped,
 }
 
 /// Where the loops report their rounds and phases ([`Row`]). The sink is called on the thread
@@ -567,6 +605,9 @@ pub enum Row {
 pub struct Progress {
     sink: Arc<dyn Fn(&Row) + Send + Sync>,
     loops: Arc<AtomicU32>,
+    /// Whether the loops send [`Row::Drop`] rows (the second loop of a staged run, over all
+    /// simulation candidates, does not: its drops are not bounded by the paired candidates).
+    drops: bool,
 }
 
 impl Progress {
@@ -575,6 +616,16 @@ impl Progress {
         Progress {
             sink: Arc::new(f),
             loops: Arc::new(AtomicU32::new(0)),
+            drops: true,
+        }
+    }
+
+    /// The same sink and loop numbers, without the [`Row::Drop`] rows.
+    #[must_use]
+    fn without_drops(&self) -> Progress {
+        Progress {
+            drops: false,
+            ..self.clone()
         }
     }
 }
@@ -588,6 +639,9 @@ impl std::fmt::Debug for Progress {
 struct Run {
     /// The sink and the number of this loop.
     progress: Option<(Progress, u32)>,
+    /// How to turn an item index into a [`DropItem`] and how many drops the sink has seen;
+    /// set with the sink (one entry per candidate, the items of the loop at most).
+    drop_map: RefCell<Option<DropMap>>,
     /// The longest solver call since the last round started, in microseconds.
     slowest: Cell<u64>,
     /// The longest solver call since `begin_group`, in microseconds.
@@ -627,6 +681,7 @@ impl Run {
             .ok();
         Run {
             progress: None,
+            drop_map: RefCell::new(None),
             slowest: Cell::new(0),
             group_slowest: Cell::new(0),
             start: Instant::now(),
@@ -708,11 +763,26 @@ impl Run {
         self.slowest.set(0);
     }
 
-    /// Reports the round that ended with `log` to the sink, if there is one.
-    fn end_round(&self, round: u32, log: &RoundLog, cut: bool) {
+    /// Reports the drops not yet reported (`raw` is the list of the loop so far) and then the
+    /// round that ended with `log` to the sink, if there is one. The memory is that of the
+    /// loop's own drop list; nothing is buffered here.
+    fn end_round(&self, round: u32, log: &RoundLog, cut: bool, raw: &[(u32, DropCause, usize)]) {
         let Some((p, loop_no)) = &self.progress else {
             return;
         };
+        if let Some(map) = self.drop_map.borrow_mut().as_mut() {
+            for &(r, cause, i) in &raw[map.seen.min(raw.len())..] {
+                (p.sink)(&Row::Drop(DropProgress {
+                    loop_no: *loop_no,
+                    dropped: Dropped {
+                        round: r,
+                        cause,
+                        item: map.item(i),
+                    },
+                }));
+            }
+            map.seen = raw.len();
+        }
         (p.sink)(&Row::Round(RoundProgress {
             loop_no: *loop_no,
             round,
@@ -956,7 +1026,7 @@ fn staged_loops(
         check,
         None,
         None,
-        progress,
+        progress.map(Progress::without_drops).as_ref(),
     );
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
     // second on a tie), and the first when the second stops.
@@ -1464,6 +1534,9 @@ fn induct_run(
     progress: Option<&Progress>,
 ) -> Induction {
     let run = Run::new(*budget).report_to(progress);
+    if progress.is_some_and(|p| p.drops) {
+        *run.drop_map.borrow_mut() = Some(DropMap::new(aig, candidates));
+    }
     let mut out = Induction {
         lemmas: Vec::new(),
         proves: Vec::new(),
@@ -1693,8 +1766,8 @@ fn fixed_point(
             .unwrap_or(u64::MAX);
         // A round cut short by the budget is logged too, so the stats show where it stopped.
         out.log.push(log);
-        run.end_round(out.rounds, &log, result.is_err());
         note_drops(out, &before, &alive, out.rounds, DropCause::Cti);
+        run.end_round(out.rounds, &log, result.is_err(), &out.raw_drops);
         result?;
         if log.dropped == 0 {
             break;
@@ -1787,7 +1860,7 @@ fn reduced_rounds(
         log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
             .unwrap_or(u64::MAX);
         out.log.push(log);
-        run.end_round(out.rounds, &log, result.is_err());
+        run.end_round(out.rounds, &log, result.is_err(), &out.raw_drops);
         result?;
         // A probe ends at the first round that gave it a CTI, unless the clauses of its CTIs
         // add nothing: then it goes on as the loop that would repeat it.
@@ -2738,7 +2811,7 @@ mod tests {
             .into_iter()
             .filter_map(|r| match r {
                 Row::Round(r) => Some(r),
-                Row::Phase(_) => None,
+                Row::Phase(_) | Row::Drop(_) => None,
             })
             .collect();
         (r, rounds)
@@ -2753,7 +2826,23 @@ mod tests {
         progress_rows_with(budget, cands, aig, first, EACH)
     }
 
+    /// The rows of a run without the drop rows ([`progress_all_rows_with`] keeps them).
     fn progress_rows_with(
+        budget: &SearchBudget,
+        cands: Vec<Candidate>,
+        aig: &Aig,
+        first: Lit,
+        check: StepCheck,
+    ) -> (Staged, Vec<Row>) {
+        let (r, rows) = progress_all_rows_with(budget, cands, aig, first, check);
+        let rows = rows
+            .into_iter()
+            .filter(|r| !matches!(r, Row::Drop(_)))
+            .collect();
+        (r, rows)
+    }
+
+    fn progress_all_rows_with(
         budget: &SearchBudget,
         cands: Vec<Candidate>,
         aig: &Aig,
@@ -2781,6 +2870,61 @@ mod tests {
         );
         let rows = rows.lock().unwrap().clone();
         (r, rows)
+    }
+
+    #[test]
+    fn the_drops_of_a_round_reach_the_sink_before_its_row() {
+        let (aig, first, cands) = two_round_design();
+        let (r, rows) = progress_all_rows_with(&budget(), cands.clone(), &aig, first, EACH);
+        let all: Vec<&Induction> = std::iter::once(&r.last).chain(&r.batches).collect();
+        let total: usize = all.iter().map(|l| l.dropped.len()).sum();
+        let sent: Vec<DropProgress> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Drop(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), total, "{rows:?}");
+        // At the row of round `k` of a loop, the sink has the drops of the rounds up to `k`
+        // (the base case with round 1) and no others, in the order of the drops.
+        let mut seen: std::collections::BTreeMap<u32, Vec<Dropped>> = Default::default();
+        let mut checked = 0;
+        for row in &rows {
+            match row {
+                Row::Drop(d) => seen.entry(d.loop_no).or_default().push(d.dropped),
+                Row::Round(round) => {
+                    let got = seen.get(&round.loop_no).cloned().unwrap_or_default();
+                    assert!(
+                        got.iter().all(|d| d.round <= round.round),
+                        "{got:?} {round:?}"
+                    );
+                    let drops_of_round = got.iter().filter(|d| d.round == round.round).count();
+                    assert_eq!(drops_of_round as u64, round.drops, "{got:?} {round:?}");
+                    checked += 1;
+                }
+                Row::Phase(_) => {}
+            }
+        }
+        assert!(checked >= 2, "{rows:?}");
+        // Round 1 of loop 1 drops the two candidates by the reset step or a
+        // counterexample; the items are the candidates themselves.
+        let first_round: Vec<&Dropped> = sent
+            .iter()
+            .filter(|d| d.loop_no == 1 && d.dropped.round == 1)
+            .map(|d| &d.dropped)
+            .collect();
+        assert_eq!(first_round.len(), 2, "{sent:?}");
+        for d in first_round {
+            assert!(
+                matches!(d.cause, DropCause::Reset | DropCause::Cti),
+                "{d:?}"
+            );
+            assert!(
+                matches!(d.item, DropItem::Cand(c) if cands.contains(&c)),
+                "{d:?}"
+            );
+        }
     }
 
     #[test]
@@ -2866,11 +3010,12 @@ mod tests {
         // the group of calls (the reset step first in round 1).
         let seen: Vec<Seen<'_>> = rows
             .iter()
+            .filter(|r| !matches!(r, Row::Drop(_)))
             .map(|r| match r {
                 Row::Phase(p) => Some((
                     p.round, p.reset, p.kind, p.group, p.calls, p.sat, p.drops, p.ands,
                 )),
-                Row::Round(_) => None,
+                Row::Round(_) | Row::Drop(_) => None,
             })
             .collect();
         let want = vec![
@@ -2947,7 +3092,7 @@ mod tests {
         rows.iter()
             .filter_map(|r| match r {
                 Row::Phase(p) => Some(*p),
-                Row::Round(_) => None,
+                Row::Round(_) | Row::Drop(_) => None,
             })
             .collect()
     }
@@ -3162,6 +3307,7 @@ mod tests {
                         slowest_call_us: 0,
                         ..p
                     }),
+                    drop @ Row::Drop(_) => drop,
                 })
                 .collect()
         };

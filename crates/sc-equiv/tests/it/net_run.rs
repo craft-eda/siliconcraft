@@ -1669,11 +1669,39 @@ fn a_false_enum_fact_is_dropped() {
             && row[5].starts_with("holds ")
             && is_latch(&row[5][6..])
             && row[4].split(',').count() >= 2
-            // The names column gives the register bit of the literal.
-            && row[6].trim_start_matches('!').starts_with("gold:")
-            && !row[6].contains("and")
+            // The names column gives the register bit of the literal, negated as the literal.
+            && row[6].starts_with("!gold:")
     });
     assert!(dropped_clause, "{table}");
+    // A name is a register bit of a side, never the anonymous `and<var>` of a gate; a pair
+    // names both its bits.
+    for row in &rows {
+        if row[5] == "-" {
+            continue;
+        }
+        let names: Vec<&str> = row[6].split(' ').collect();
+        let want = if row[5].starts_with("eq ") || row[5].starts_with("inv ") {
+            2
+        } else {
+            1
+        };
+        assert_eq!(names.len(), want, "{table}");
+        for name in names {
+            let bare = name.trim_start_matches('!');
+            assert!(
+                bare.starts_with("gold:") || bare.starts_with("impl:"),
+                "{name} in {table}"
+            );
+        }
+    }
+    let pair = rows
+        .iter()
+        .find(|row| row[5].starts_with("eq ") && row[2] == "kept")
+        .unwrap_or_else(|| panic!("a kept pair: {table}"));
+    assert!(
+        pair[6].starts_with("gold:") && pair[6].contains(" impl:"),
+        "{table}"
+    );
     let kept = rows.iter().filter(|row| row[2] == "kept").count() as u64;
     assert_eq!(kept, count_of(&r, "lemmas-paired"), "{table}");
 }

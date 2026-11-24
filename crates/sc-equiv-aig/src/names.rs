@@ -17,6 +17,17 @@ pub enum Side {
     Impl,
 }
 
+impl Side {
+    /// The word for the side in names and files: `gold` or `impl`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Gold => "gold",
+            Side::Impl => "impl",
+        }
+    }
+}
+
 /// The declared bit behind each latch: its side and its absolute declared bit name, such as
 /// `top.u0.q[7]`.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
