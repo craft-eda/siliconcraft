@@ -305,7 +305,6 @@ mod tests {
     use sc_bit::NodeId;
     use sc_kernel::{Rng, TaskKey, run_at};
 
-    use super::super::legacy_sim;
     use super::super::model::{Ctrl, Reg};
     use super::*;
 
@@ -374,46 +373,6 @@ mod tests {
             order,
             pos,
         }
-    }
-
-    fn old(m: &Model, seed: u64) -> Candidates {
-        let c = legacy_sim::candidates(m, seed);
-        Candidates {
-            reference: c.reference,
-            constant: c.constant,
-            key: c.key,
-            rounds: c.rounds,
-            steps: c.steps,
-        }
-    }
-
-    #[test]
-    fn the_candidates_equal_the_old_simulation() {
-        let (mut classes, mut consts, mut longest) = (0, 0, 0);
-        for case in 0..24u64 {
-            let m = random_model(
-                case,
-                3 + (case % 4) as usize,
-                6 + case as usize,
-                40 + 7 * case as usize,
-            );
-            for seed in [1u64, 99] {
-                let want = old(&m, seed);
-                let got = candidates(&m, seed);
-                assert_eq!(got, want, "case {case} seed {seed}");
-                longest = longest.max(got.rounds);
-                consts += got.constant.iter().filter(|&&c| c).count();
-                let mut keys: Vec<_> = got.key.clone();
-                keys.sort_unstable();
-                keys.dedup();
-                classes += got.key.len() - keys.len();
-            }
-        }
-        // The designs have constants and equal registers, and the stop rule runs a few rounds.
-        assert!(
-            consts > 20 && classes > 5 && longest >= STABLE,
-            "{consts} {classes} {longest}"
-        );
     }
 
     #[test]

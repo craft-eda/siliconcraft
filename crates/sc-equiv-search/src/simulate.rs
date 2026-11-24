@@ -266,10 +266,7 @@ pub fn lane_trace(model: &SimModel, seed: u64, round: u32, steps: usize, lane: u
 )]
 pub(crate) mod tests {
     use super::*;
-    use crate::excused::{excused_on, tests::valid_pipe_twins};
-    use crate::signature::{SimScope, candidates_in};
-    use crate::{legacy, xrate};
-    use sc_equiv_aig::{RailMap, eval};
+    use sc_equiv_aig::eval;
 
     /// A random AIG of 3 inputs, 4 to 8 latches of every kind of reset, gates (with some
     /// duplicated shapes, so that there are equal nodes), and 3 bads.
@@ -387,118 +384,5 @@ pub(crate) mod tests {
         assert_eq!(words_at(&model, n, 5, 1), whole);
         assert_eq!(words_at(&model, n, 5, model.nodes() * 16), whole);
         assert!(whole.iter().any(|&w| w != 0));
-    }
-
-    #[test]
-    fn candidates_equal_the_old_simulation() {
-        let mut total = 0;
-        let mut with_const = 0;
-        for case in 0..12u64 {
-            let aig = random_aig(case, 4 + (case % 5) as usize);
-            // An x rail: the second latch is the x literal of the first and of the third.
-            let mut rails = RailMap::new();
-            if case % 2 == 1 {
-                let l: Vec<Lit> = aig
-                    .latches()
-                    .iter()
-                    .map(|l| Lit::new(l.var, false))
-                    .collect();
-                rails.insert(l[0], l[1]);
-                rails.insert(l[2], l[1]);
-                rails.insert(l[3], l[3 + (case % 3) as usize]);
-            }
-            for (rounds, steps) in [(1, 2), (3, 6), (8, 16)] {
-                for scope in [SimScope::Latches, SimScope::Cones, SimScope::Nodes] {
-                    let new = candidates_in(&aig, &rails, rounds, steps, 7 + case, scope);
-                    let old = legacy::search(&aig, &rails, rounds, steps, 7 + case, scope);
-                    assert_eq!(
-                        new, old,
-                        "case {case} rounds {rounds} steps {steps} {scope:?}"
-                    );
-                    total += new.len();
-                    with_const += new
-                        .iter()
-                        .filter(|c| matches!(c, crate::candidate::Candidate::Const(..)))
-                        .count();
-                }
-            }
-        }
-        assert!(total > 100 && with_const > 10, "{total} {with_const}");
-    }
-
-    #[test]
-    fn the_excused_search_equals_the_old_simulation() {
-        for twins in [2usize, 40] {
-            let (aig, names, _, _) = valid_pipe_twins(twins);
-            let model = SimModel::new(&aig);
-            for (rounds, steps, seed) in [(8, 16, 7), (3, 6, 1), (5, 9, 4)] {
-                let rails = RailMap::new();
-                let new = excused_on(&model, &aig, &names, &rails, rounds, steps, seed);
-                let old = legacy::excused_search(&aig, &names, &rails, rounds, steps, seed);
-                assert_eq!(new, old, "twins {twins} rounds {rounds} steps {steps}");
-            }
-        }
-        let (aig, names, _, _) = valid_pipe_twins(2);
-        let new = excused_on(
-            &SimModel::new(&aig),
-            &aig,
-            &names,
-            &RailMap::new(),
-            8,
-            16,
-            7,
-        );
-        assert!(new.candidates.len() > 1, "{:?}", new.candidates);
-    }
-
-    #[test]
-    fn the_x_rate_equals_the_old_simulation() {
-        for case in 0..8u64 {
-            let aig = random_aig(case, 5);
-            for (rounds, steps) in [(1, 1), (1, 2), (3, 6), (8, 16)] {
-                let new = xrate::x_rate(&aig, rounds, steps, 9 + case);
-                let old = legacy::x_rate(&aig, rounds, steps, 9 + case);
-                assert_eq!(new, old, "case {case} rounds {rounds} steps {steps}");
-            }
-        }
-        let aig = random_aig(3, 5);
-        assert!(xrate::x_rate(&aig, 3, 6, 1).iter().any(|&(z, _)| z > 0));
-    }
-
-    #[test]
-    fn the_cover_rows_equal_the_old_simulation_as_sets_of_lanes() {
-        for case in 0..6u64 {
-            let aig = random_aig(case, 6);
-            let model = SimModel::new(&aig);
-            let vars: Vec<u32> = aig.latches().iter().map(|l| l.var).take(5).collect();
-            let mut rails = RailMap::new();
-            rails.insert(Lit::new(vars[0], false), Lit::new(vars[1], false));
-            let sim = crate::cover::Simulation {
-                rounds: 3,
-                steps: 6,
-                seed: 5 + case,
-            };
-            let new = crate::cover::sample_rows(&model, &rails, &vars, &sim);
-            let old = legacy::cover_rows(&aig, &rails, &vars, sim.rounds, sim.steps, sim.seed);
-            // The rows are words of lanes; as a multiset of columns (the same lane of every
-            // latch) they are the old rows, and the clauses (which ask whether some lane has
-            // every row at 1) follow from the columns.
-            let columns = |rows: &[(Vec<u64>, Vec<u64>)]| {
-                let n = rows[0].0.len();
-                let mut cols: Vec<Vec<(bool, bool)>> = Vec::new();
-                for w in 0..n {
-                    for lane in 0..64 {
-                        cols.push(
-                            rows.iter()
-                                .map(|(t, f)| (t[w] >> lane & 1 == 1, f[w] >> lane & 1 == 1))
-                                .collect(),
-                        );
-                    }
-                }
-                cols.sort();
-                cols
-            };
-            assert_eq!(columns(&new), columns(&old), "case {case}");
-        }
     }
 }

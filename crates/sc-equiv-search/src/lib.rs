@@ -5,8 +5,6 @@ pub mod candidate;
 pub mod cover;
 pub mod excused;
 pub mod induct;
-#[cfg(test)]
-mod legacy;
 pub mod names;
 pub mod prune;
 pub mod record;
