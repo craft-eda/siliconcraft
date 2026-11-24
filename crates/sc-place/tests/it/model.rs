@@ -704,3 +704,105 @@ fn refresh_after_a_resize_and_a_move_equals_a_new_build() {
     assert_eq!(m.objs.size(i, Orient::N), (10, 4));
     assert_eq!(m.pin_c2[m.obj_pins.row(i)[0] as usize], [6, 2]);
 }
+
+/// The object columns of `m`, for an exact comparison.
+#[allow(clippy::type_complexity, reason = "a tuple of the columns")]
+fn columns(
+    m: &sc_place::PlaceModel,
+) -> (
+    Vec<ObjSrc>,
+    Vec<String>,
+    Vec<i32>,
+    Vec<i32>,
+    Vec<bool>,
+    Vec<bool>,
+    Vec<u32>,
+    Vec<Point>,
+    Vec<Orient>,
+) {
+    let o = &m.objs;
+    (
+        o.src.clone(),
+        o.name.iter().map(ToString::to_string).collect(),
+        o.w.clone(),
+        o.h.clone(),
+        o.movable.clone(),
+        o.multi_row.clone(),
+        o.signal_pins.clone(),
+        o.at.clone(),
+        o.orient.clone(),
+    )
+}
+
+/// `insert_insts` adds a cell made after the build where a new build has it (among the
+/// instances in ID order, before the port), with its pin slot, and keeps the pins of the nets on
+/// their objects; `remove_insts` gives the model of the build back, bit for bit. A mutation that
+/// leaves out the renumbering of the nets, or appends the object after the port, fails it.
+#[test]
+fn an_inserted_cell_is_where_a_new_build_has_it_and_its_removal_restores_the_build() {
+    let mut db = design(&one_cell());
+    add_port(
+        &mut db,
+        "clk",
+        Some((
+            Point { x: 50, y: 7 },
+            Rect {
+                lo: Point { x: -1, y: 0 },
+                hi: Point { x: 3, y: 2 },
+            },
+            Orient::N,
+        )),
+    );
+    let (mut m, _) = model(&db);
+    let before = m.clone();
+    let b = inst(&db, "b");
+    let master = *db.snapshot().design.insts.master.get(b.raw());
+    let mut t = db.begin();
+    let top = t.design().top.unwrap();
+    let c = t.add_inst("c", top, master).unwrap();
+    let pin = t.add_pin(c, "p0").unwrap();
+    t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
+    t.place(c, Point { x: 30, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = t.commit("buffer");
+    let added = m
+        .insert_insts(&db.snapshot(), &[(c, std::sync::Arc::from("c"))])
+        .unwrap();
+    let (fresh, _) = model(&db);
+    assert_eq!(columns(&m), columns(&fresh));
+    assert_eq!(added, [obj(&fresh, "c")]);
+    assert_eq!(m.obj_of(c), Some(added[0]));
+    let slots = m.obj_pins.row(added[0]);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(
+        m.pin_c2[slots[0] as usize],
+        fresh.pin_c2[fresh.obj_pins.row(added[0])[0] as usize]
+    );
+    // The pins of the build sit on the same objects as in the new build (which also has the
+    // pin of `c` on the net).
+    let srcs = |mm: &sc_place::PlaceModel| -> Vec<ObjSrc> {
+        mm.nets
+            .row(0)
+            .iter()
+            .map(|p| mm.objs.src[p.obj as usize])
+            .collect()
+    };
+    let mut want = srcs(&fresh);
+    want.retain(|s| *s != ObjSrc::Inst(c));
+    assert_eq!(srcs(&m), want);
+    assert_eq!(srcs(&m).len(), 3);
+    // Inserting it again adds nothing and changes nothing.
+    assert_eq!(
+        m.insert_insts(&db.snapshot(), &[(c, std::sync::Arc::from("c"))])
+            .unwrap(),
+        Vec::<usize>::new()
+    );
+    assert_eq!(columns(&m), columns(&fresh));
+    m.remove_insts(&[c]);
+    assert_eq!(columns(&m), columns(&before));
+    assert_eq!(m.nets, before.nets);
+    assert_eq!(m.obj_pins, before.obj_pins);
+    assert_eq!(m.pin_c2, before.pin_c2);
+    assert_eq!(m.pin_origin, before.pin_origin);
+    assert_eq!(m.obj_of(c), None);
+}

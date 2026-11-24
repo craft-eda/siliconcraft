@@ -443,6 +443,12 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
         "opt.repair_timing.passes",
         KnobValue::Int(PLACED_PASSES),
     );
+    // The passes of resizes alone, whose counts are pinned here.
+    knob(
+        &mut c,
+        "opt.repair_timing.split_load",
+        KnobValue::Bool(false),
+    );
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
     // Passes were put back with the best state of their endpoint.
     assert_eq!(out["undone_rounds"], 7, "{out}");
@@ -1015,6 +1021,12 @@ fn bounded(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, util);
+    // The bound is on the moves of resized cells: no split.
+    knob(
+        &mut c,
+        "opt.repair_timing.split_load",
+        KnobValue::Bool(false),
+    );
     knob(
         &mut c,
         "opt.repair_timing.max_move_um",
@@ -1620,6 +1632,140 @@ fn split_load_moves_the_sinks_with_slack_behind_a_buffer() {
     );
 }
 
+/// `split_body` with a chain of the largest inverters.
+fn split_only_body(n: usize, k: usize) -> String {
+    split_body("", n, k).replace(INV1, INV16)
+}
+
+/// A run of the split design with `legalize_changed` at `threads` threads in rows at the
+/// utilisation 0.7, pin swaps off and only the largest inverter and buffer usable, so that a
+/// split is the one move; `hold` adds a hold uncertainty in ns. Returns the output, the
+/// netlist, the `OPT` codes with their messages, the places, the live instances before and
+/// after, and whether `place.check` found the end legal.
+fn split_placed(
+    threads: usize,
+    hold: Option<f64>,
+) -> (
+    Value,
+    std::collections::BTreeMap<String, Vec<String>>,
+    Vec<String>,
+    std::collections::BTreeMap<String, (i32, i32)>,
+    usize,
+    usize,
+    bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = sdc2(0.3);
+    if let Some(h) = hold {
+        writeln!(s, "set_clock_uncertainty -hold {h} [get_clocks clk]").unwrap();
+    }
+    let (reg, mut c) = start_u(
+        dir.path(),
+        &module_of(&split_only_body(40, 10)),
+        &s,
+        true,
+        0.7,
+    );
+    knob(
+        &mut c,
+        "opt.repair_timing.swap_pins",
+        KnobValue::Bool(false),
+    );
+    // Only the largest inverter and buffer are usable: no stage can be resized, so every move
+    // is a split.
+    knob(
+        &mut c,
+        "synth.dont_use",
+        KnobValue::List(
+            [
+                "*__inv_1",
+                "*__inv_2",
+                "*__inv_4",
+                "*__inv_6",
+                "*__inv_8",
+                "*__inv_12",
+                "*__buf_1",
+                "*__buf_2",
+                "*__buf_4",
+                "*__buf_6",
+                "*__buf_8",
+                "*__buf_12",
+                "*clkinv*",
+                "*clkbuf*",
+                "*bufinv*",
+                "*bufbuf*",
+                "*dly*",
+                "*lpflow*",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+    );
+    let before = live_insts(&c);
+    let (out, text, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
+    let after = live_insts(&c);
+    let legal = call(&reg, &mut c, "place.check", json!({"require": "legal"})).is_ok();
+    let opt = diags.into_iter().filter(|d| d.starts_with("OPT")).collect();
+    (out, text, opt, positions(&c), before, after, legal)
+}
+
+/// With `legalize_changed` a split runs too: its buffer joins the placement model of the passes
+/// and is placed with the cells of its pass, so the pass is judged on the placed buffer, the end
+/// is legal with the buffer on a free site, and the self-check of the model against the design
+/// after the passes (`OPT0117`) holds. The result is the same at 1 and 8 threads. A mutation that
+/// leaves the buffers out of the cells a pass places fails the self-check (the buffer stays on
+/// the place of the split, over its neighbours).
+#[test]
+fn a_split_in_a_placed_step_places_its_buffer_legal() {
+    let (out, text, diags, places, before, after, legal) = split_placed(1, None);
+    let splits = out["split_loads"].as_u64().unwrap();
+    assert!(splits >= 1, "{out}");
+    assert_eq!(after, before + usize::try_from(splits).unwrap(), "{out}");
+    assert!(legal, "{out} {diags:?}");
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d.starts_with("OPT0117") || d.starts_with("OPT0056")),
+        "{diags:?}"
+    );
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    // The pass placed the buffer: it is among the placed cells of the kept passes.
+    assert!(
+        out["legalized"]["cells"].as_u64().unwrap() >= splits,
+        "{out}"
+    );
+    let (out8, text8, diags8, places8, _, after8, _) = split_placed(8, None);
+    assert_eq!(out, out8);
+    assert_eq!(text, text8);
+    assert_eq!(diags, diags8);
+    assert_eq!(places, places8);
+    assert_eq!(after, after8);
+}
+
+/// A pass whose split harms a hold endpoint (the chain after the driver gets faster when the
+/// flops leave its net, and every endpoint is below zero hold slack by the uncertainty) is
+/// undone: the buffer leaves the netlist and the placement model, the command ends with the
+/// model equal to the design (`OPT0117` holds) and legal, and no buffer is left. A mutation that
+/// keeps the object of an undone buffer in the model fails the self-check of the command.
+#[test]
+fn an_undone_split_takes_its_buffer_out_of_the_model_and_the_netlist() {
+    let (out, _, diags, _, before, after, legal) = split_placed(1, Some(3.0));
+    // A pass with no resize (a split, as pin swaps are off) was undone for hold.
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.starts_with("OPT0058") && d.contains("with 0 moves")),
+        "{diags:?}"
+    );
+    assert_eq!(out["split_loads"], 0, "{out}");
+    assert_eq!(after, before, "{out}");
+    assert!(legal, "{out}");
+    assert!(!diags.iter().any(|d| d.starts_with("OPT0117")), "{diags:?}");
+}
+
 /// The late signal sits on the slow pin of the cell and the pass trades the two nets, so that it
 /// goes through the fast pin. Which pin is fast depends on the cell: `B` of a NAND is slow, `A`
 /// of a NOR is. With the late signal on the fast pin nothing is traded. Everything else is the
@@ -1891,6 +2037,12 @@ fn the_placement_of_the_passes_builds_no_hierarchy_index() {
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+    // A split moves pins (its undo needs a new index): resizes alone.
+    knob(
+        &mut c,
+        "opt.repair_timing.split_load",
+        KnobValue::Bool(false),
+    );
     let (out, _, _, metrics) = said(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert!(out["placements_tried"].as_u64().unwrap() >= 2, "{out}");
     assert!(out["undone_rounds"].as_u64().unwrap() >= 1, "{out}");

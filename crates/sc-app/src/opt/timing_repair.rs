@@ -37,6 +37,11 @@
 //! Peak memory beyond those: the paths of the pass, the kept passes (their moves) and, per
 //! thread, the stage being read.
 //!
+//! With `legalize_changed` each pass places its cells before its judgement (`PassPlacer`): the
+//! resized cells and the buffers of its splits, which join the placement model as objects
+//! after the edit and leave it when the pass is undone or put back, so the timer judges a split
+//! on its placed buffer (judging each move on the placed result, as RUMBLE does).
+//!
 //! Output is identical at any thread count: paths, stages and candidates are made into slots in
 //! input order and everything after is serial and keyed.
 
@@ -399,7 +404,7 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A pass is one commit and its judgement. The worst-slack phase takes the endpoint with the worst setup slack below `opt.repair_timing.setup_margin` (0 is no margin) that is not given up and repairs it pass after pass; the total phase takes all violating endpoints. For an endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path (the delay of the edges of the path, counting the change of the stage in front of it from the new input capacitance), and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate by gain per added area is the move of the pass, one per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the pass. In the worst-slack phase a pass is kept unless a hold endpoint is harmed (an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does; the pass is undone, `OPT0058`); a pass that improves the slack of the endpoint, with the worst slack not lower, is its best state. After `opt.repair_timing.endpoint_patience` passes in a row without an improvement, or when no stage has a move, the endpoint is given up (`OPT0115`) and its best state is put back. The phase ends (`OPT0113`) when every endpoint is fixed or given up or its budget of `opt.repair_timing.stage_budget` passes per stage of the first path is spent. The total phase keeps a batch only when the total negative slack is strictly better and the worst slack is not lower, and no hold endpoint is harmed; otherwise the batch is undone (`OPT0111`) and tried again in halves, at most `2 * ceil(log2(n)) + 1` judgements for a batch of n moves. It ends after `opt.repair_timing.total_patience` kept batches without a gain (`OPT0114`), when no stage has a move (`OPT0112`) or when a batch and its parts make nothing better. The command ends at `opt.repair_timing.passes` (`OPT0110`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` each pass places the cells it resized before its judgement, on one placement model of the design that the passes keep up to date: the cells go to the nearest free sites in a window, the cells around them may move to make room, the repeaters and gates of a live clock tree are held, and the placement is a second commit of the pass, so the timer judges the pass on it and an undone pass takes both back; when the design is not legal at the start the note `OPT0119` says so once and the cells of each pass are placed with no other cell moving, and a pass whose window placement fails is placed that way too (`OPT0056`). Pin swaps run in such a step too (they move no cell); a split does not. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose placement moves a resized cell farther than that is undone (`OPT0118`). After the last pass the whole placement is checked once (`OPT0117`), and the note `OPT0044` and the output `legalized` give the moves of the kept passes (`neighbours_moved` for the cells around them). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` each pass places the cells it resized before its judgement, on one placement model of the design that the passes keep up to date: the cells go to the nearest free sites in a window, the cells around them may move to make room, the repeaters and gates of a live clock tree are held, and the placement is a second commit of the pass, so the timer judges the pass on it and an undone pass takes both back; when the design is not legal at the start the note `OPT0119` says so once and the cells of each pass are placed with no other cell moving, and a pass whose window placement fails is placed that way too (`OPT0056`). Pin swaps run in such a step too (they move no cell), and so do splits: the new buffer of a split joins the placement model at the place of the split and is placed with the resized cells of its pass, and an undone pass takes it out of the model and the netlist. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose placement moves a resized cell farther than that is undone (`OPT0118`). After the last pass the whole placement is checked once (`OPT0117`), and the note `OPT0044` and the output `legalized` give the moves of the kept passes (`neighbours_moved` for the cells around them). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
             With `mode = \"hold\"` the command repairs hold violations by minimum padding instead. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells at the end of the rounds with the window scope, and when that harms a hold or setup endpoint takes the newest half of the kept rounds back and places again, halving what is left, until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0066`), or takes all back when none does (`OPT0065`); with `opt.repair_timing.max_move_um` above 0 a cell that moves farther gets its original cell back at its original place (`OPT0053`, `OPT0057`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
         )
         .with_examples(const { &[Example::flow(
@@ -1397,6 +1402,7 @@ fn tally_of(kept: &[Kept]) -> Tally {
             t.dirs.record(plan.inst, *dir);
             t.changed.insert(plan.inst);
         }
+        t.changed.extend(k.buffers.iter().copied());
     }
     t
 }
@@ -1425,6 +1431,11 @@ fn put_back_to(
         base.saturating_add(commits_of(&kept[..to])),
     )?;
     if let Some(pl) = placer {
+        let gone: Vec<InstId> = kept[to..]
+            .iter()
+            .flat_map(|k| k.buffers.iter().copied())
+            .collect();
+        pl.remove(&gone);
         let back: Vec<InstId> = kept[to..]
             .iter()
             .flat_map(|k| {
@@ -1648,6 +1659,8 @@ struct Kept {
     /// The cells its placement moved (the resized cells and their neighbours), from where to
     /// where; empty when the pass placed nothing.
     placed: Vec<Moved>,
+    /// The buffers its splits inserted: objects of the placement model while the pass is kept.
+    buffers: Vec<InstId>,
 }
 
 /// The result of [`bisect_prefix`].
@@ -1762,9 +1775,9 @@ fn body(
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    // A split adds buffers that the placement of the changed cells would not put again, so it
-    // runs in the steps without it.
-    let split_ids: Vec<LibCellId> = if rk.split_load && !p.legalize_changed {
+    // With `legalize_changed` the buffer of a split is an object of the placement model of the
+    // passes, placed with the resized cells of its pass.
+    let split_ids: Vec<LibCellId> = if rk.split_load {
         match usable_buffers(libs0, &ok.buffers, &dont_use) {
             Ok(ids) => ids,
             Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
@@ -2183,13 +2196,28 @@ fn body(
         )?;
         *commits += 1;
         drop(edit_phase);
+        // The buffers of the splits: the instances the edit added (IDs in creation order).
+        let buffers: Vec<InstId> = if split_plans.is_empty() {
+            Vec::new()
+        } else {
+            let after = ctx.db.snapshot();
+            (snap.design.insts.len()..after.design.insts.len())
+                .map(InstId::new)
+                .filter(|&i| after.design.insts.is_alive(i))
+                .collect()
+        };
         // The placement of the cells of the pass, before its judgement.
         let mut pass_commits = 1_u32;
         let mut pass_moves: Vec<Moved> = Vec::new();
         let mut far = 0_u64;
         if let Some(pl) = placer.as_mut() {
             let _lg = ctx.env.live.phase("legalize");
-            let cells: Vec<InstId> = plans.iter().map(|m| m.inst).collect();
+            pl.add(ctx, &buffers)?;
+            let cells: Vec<InstId> = plans
+                .iter()
+                .map(|m| m.inst)
+                .chain(buffers.iter().copied())
+                .collect();
             let before = ctx.db.snapshot().epoch;
             let r = pl.place(ctx, &cells, "opt.repair_timing place the cells of a pass")?;
             placements += u64::from(!cells.is_empty());
@@ -2202,7 +2230,11 @@ fn body(
             if rk.max_move_um > 0.0 {
                 #[allow(clippy::cast_possible_truncation, reason = "a bound in database units")]
                 let b = (rk.max_move_um * f64::from(pl.dbu_per_um())).round() as i64;
-                far = r.cells.iter().filter(|c| c.dist() > b).count() as u64;
+                far = r
+                    .cells
+                    .iter()
+                    .filter(|c| c.dist() > b && !buffers.contains(&c.inst))
+                    .count() as u64;
             }
             pass_moves = r.touched_moves();
         }
@@ -2254,6 +2286,8 @@ fn body(
         if keep {
             ro.kept = true;
             out.kept_rounds += 1;
+            // The buffers of its splits are cells the command inserted.
+            changed.extend(buffers.iter().copied());
             kept.push(Kept {
                 moves: prop.moves.clone(),
                 row: out.rounds.len(),
@@ -2263,6 +2297,7 @@ fn body(
                 swap_insts: prop.swaps.iter().map(|s| s.inst).collect(),
                 commits: pass_commits,
                 placed: pass_moves,
+                buffers,
             });
             out.split_loads += prop.splits.len() as u64;
             out.swapped_pins += prop.swaps.len() as u64;
@@ -2302,6 +2337,7 @@ fn body(
                 roll_to(ctx, &mut hs, commits, *commits - pass_commits)?;
             }
             if let Some(pl) = placer.as_mut() {
+                pl.remove(&buffers);
                 let back: Vec<InstId> = plans
                     .iter()
                     .map(|m| m.inst)

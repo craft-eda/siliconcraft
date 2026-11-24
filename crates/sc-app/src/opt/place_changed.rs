@@ -291,10 +291,18 @@ pub(crate) fn place_cells(
 /// window cells, and each window task checks its own result (`PLC0604`); the refresh costs the
 /// pins of the moved cells. The model and the clock tree flags are built once per command, and
 /// the whole placement is checked once at the end (`finish`).
+///
+/// A buffer a pass inserts (the split of a load) becomes an object of the model before the
+/// placement of the pass (`add`, `PlaceModel::insert_insts`: at its place in instance order,
+/// before the ports) and is placed with the resized cells, so the pass is judged on the placed
+/// buffer too; an undone pass takes its object out again (`remove`). The module prefixes for the
+/// names of new objects are read once per command (a split makes no module).
 pub(crate) struct PassPlacer {
     model: PlaceModel,
     held: Vec<bool>,
     window: bool,
+    /// The path prefix of each module, as the model names its objects.
+    prefix: Vec<Option<String>>,
 }
 
 /// The objects one task of the scan for the neighbours of a pass takes.
@@ -347,11 +355,59 @@ impl PassPlacer {
                 ),
             ));
         }
+        let prefix = sc_db::hier::module_prefixes(&snap.design).unwrap_or_default();
         Ok(Self {
             model,
             held,
             window,
+            prefix,
         })
+    }
+
+    /// Adds the live buffers `insts` that the commit just made as objects of the model, at
+    /// their committed places (`PlaceModel::insert_insts`); they are placed by the next `place`
+    /// that names them. Costs the pins of the buffers and a pass over the pins of the nets.
+    pub fn add(&mut self, ctx: &Ctx, insts: &[InstId]) -> Result<(), Diagnostic> {
+        if insts.is_empty() {
+            return Ok(());
+        }
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let named: Vec<(InstId, std::sync::Arc<str>)> = insts
+            .iter()
+            .filter(|i| i.raw() < d.insts.len() && d.insts.is_alive(**i))
+            .filter_map(|&i| {
+                let base = self
+                    .prefix
+                    .get(d.insts.parent.get(i.raw()).index())?
+                    .as_deref()?;
+                let local = d.names.get(d.insts.name.get(i.raw()).raw());
+                let name: std::sync::Arc<str> = if base.is_empty() {
+                    local.clone()
+                } else {
+                    std::sync::Arc::from(format!("{base}{local}"))
+                };
+                Some((i, name))
+            })
+            .collect();
+        let objs = self.model.insert_insts(&snap, &named)?;
+        // The objects are in ascending order, so each goes to its final index.
+        for o in objs {
+            self.held.insert(o, false);
+        }
+        Ok(())
+    }
+
+    /// Takes the objects of the buffers `insts` (added by `add`) out of the model again, for a
+    /// pass that was undone.
+    pub fn remove(&mut self, insts: &[InstId]) {
+        let mut objs: Vec<usize> = insts.iter().filter_map(|&i| self.model.obj_of(i)).collect();
+        objs.sort_unstable();
+        objs.dedup();
+        for &o in objs.iter().rev() {
+            self.held.remove(o);
+        }
+        self.model.remove_insts(insts);
     }
 
     /// Database units per micron of the model.

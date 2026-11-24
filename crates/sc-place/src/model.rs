@@ -402,6 +402,49 @@ fn cut_rows(rows: &[Segment], height: Dbu, blockers: &[Blk]) -> Vec<Segment> {
 fn fixed_class(c: MasterClass) -> bool {
     matches!(c, MasterClass::Pad | MasterClass::Cover | MasterClass::Ring)
 }
+/// The signal and clock pins of a master (every pin that is not power or ground).
+fn signal_pins(master: &sc_db::library::Master) -> u32 {
+    to_u32(
+        master
+            .pins
+            .iter()
+            .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
+            .count(),
+    )
+}
+
+/// The pin slots of instance `inst` of `master` as the build makes them: its pins on a live net,
+/// in pin-ID order, each at the doubled centre of its master pin shapes.
+fn slots_of(
+    design: &sc_db::Design,
+    master: &sc_db::library::Master,
+    inst: InstId,
+    name: &str,
+) -> Result<Vec<([i32; 2], PinId)>, Diagnostic> {
+    let mut slots = Vec::new();
+    for pin in design.pins_of(inst) {
+        if !(*design.pins.net.get(pin.raw())).is_some_and(|n| design.nets.is_alive(n)) {
+            continue;
+        }
+        let port = design.names.get(design.pins.port.get(pin.raw()).raw());
+        let c2 = master
+            .pins
+            .iter()
+            .find(|mp| mp.name.as_str() == &**port)
+            .and_then(|mp| centre2(mp.shapes.iter().map(|s| s.rect)));
+        let Some(c2) = c2 else {
+            return Err(Diagnostic::new(
+                PIN_POSITION,
+                format!(
+                    "pin `{port}` of instance `{name}`: the master has no such pin with a shape that fits 32 bits"
+                ),
+            ));
+        };
+        slots.push((c2, pin));
+    }
+    Ok(slots)
+}
+
 impl PlaceModel {
     /// Builds the model of `snap`.
     ///
@@ -912,6 +955,169 @@ impl PlaceModel {
             }
         }
         Ok(())
+    }
+
+    /// Adds the live leaf instances `insts` that were made after the build (a buffer an edit
+    /// inserted) as objects, each with the name the caller gives (`path/local`, as
+    /// [`PlaceModel::build`] names it), for a caller that keeps one model of the design for
+    /// legalisation (which reads the objects and the rows, never a net). An object is read as
+    /// the build reads it (master size, place, orientation, movable unless fixed or of a fixed
+    /// class) and goes where the build would put it: among the instances in ID order, before
+    /// the ports. Its pins with a live net get slots after the slots of the build, in pin-ID
+    /// order. The nets stay those of the build: the new pins are in no row of
+    /// [`PlaceModel::nets`] (the pins of a later object are renumbered). An instance the model
+    /// has already, a dead one and a module instance are skipped. Returns the objects of the
+    /// added instances, in ID order.
+    ///
+    /// Cost: the pins of the new instances, the move of the object columns and pin rows after
+    /// the place of each (the ports, as the new instances have the highest IDs) and one pass
+    /// over the pins of the nets for the renumbering, in parallel chunks.
+    ///
+    /// # Errors
+    /// `PLC0012` when a pin of the master has no shape that fits 32 bits.
+    pub fn insert_insts(
+        &mut self,
+        snap: &Snapshot,
+        insts: &[(InstId, Arc<str>)],
+    ) -> Result<Vec<usize>, Diagnostic> {
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut todo: Vec<&(InstId, Arc<str>)> = insts
+            .iter()
+            .filter(|(i, _)| {
+                i.raw() < design.insts.len()
+                    && design.insts.is_alive(*i)
+                    && matches!(design.insts.master.get(i.raw()), MasterRef::LibCell(_))
+            })
+            .collect();
+        todo.sort_by_key(|(i, _)| *i);
+        todo.dedup_by_key(|(i, _)| *i);
+        let mut added = Vec::new();
+        for (inst, name) in todo {
+            if self.obj_of(*inst).is_some() {
+                continue;
+            }
+            let MasterRef::LibCell(cell) = *design.insts.master.get(inst.raw()) else {
+                continue;
+            };
+            let master = libs.master(cell);
+            let row = inst.raw();
+            let status = *design.insts.status.get(row);
+            let at = Point {
+                x: *design.insts.x.get(row),
+                y: *design.insts.y.get(row),
+            };
+            let orient = *design.insts.orient.get(row);
+            let movable = status != PlaceStatus::Fixed && !fixed_class(master.class);
+            let (w, h) = (master.size.x, master.size.y);
+            let height = if sideways(orient) { w } else { h };
+            // The pin slots, in pin-ID order, before any change: an error leaves the model.
+            let slots = slots_of(design, master, *inst, name)?;
+            let n_inst = self
+                .objs
+                .src
+                .partition_point(|s| matches!(s, ObjSrc::Inst(_)));
+            let k = self.objs.src[..n_inst].partition_point(|s| match *s {
+                ObjSrc::Inst(x) => x < *inst,
+                ObjSrc::Port(_) => false,
+            });
+            let table = &mut self.objs;
+            table.src.insert(k, ObjSrc::Inst(*inst));
+            table.name.insert(k, name.clone());
+            table.w.insert(k, w);
+            table.h.insert(k, h);
+            table.movable.insert(k, movable);
+            table
+                .multi_row
+                .insert(k, movable && height > self.rows.height);
+            table.signal_pins.insert(k, signal_pins(master));
+            table.at.insert(k, at);
+            table.orient.insert(k, orient);
+            let first = to_u32(self.pin_c2.len());
+            let row: Vec<u32> = (0..slots.len()).map(|s| first + to_u32(s)).collect();
+            for (c2, pin) in slots {
+                self.pin_c2.push(c2);
+                self.pin_origin.push(PinOrigin::Inst(pin));
+            }
+            let start = self.obj_pins.offsets[k];
+            let len = to_u32(row.len());
+            self.obj_pins
+                .items
+                .splice(start as usize..start as usize, row);
+            self.obj_pins.offsets.insert(k + 1, start + len);
+            for off in &mut self.obj_pins.offsets[k + 2..] {
+                *off += len;
+            }
+            self.shift_net_objs(to_u32(k), 1);
+            added.push(*inst);
+        }
+        // A later insert moves the objects after it: the indices are read at the end.
+        let mut objs: Vec<usize> = added.iter().filter_map(|&inst| self.obj_of(inst)).collect();
+        objs.sort_unstable();
+        Ok(objs)
+    }
+
+    /// Takes the objects of the instances `insts`, added by [`PlaceModel::insert_insts`], out of
+    /// the model again (for an edit that was undone; an object of the build has pins in the nets
+    /// and is not taken out this way): their object rows and pin
+    /// rows go, the objects after them move up and the pins of the nets are renumbered. Their
+    /// pin slots go when they are the last slots (an undo takes the newest objects first) and
+    /// are left unread otherwise. An instance the model does not have is skipped. Cost as
+    /// [`PlaceModel::insert_insts`].
+    pub fn remove_insts(&mut self, insts: &[InstId]) {
+        let mut objs: Vec<usize> = insts.iter().filter_map(|&i| self.obj_of(i)).collect();
+        objs.sort_unstable();
+        objs.dedup();
+        // The last object first, so the indices of the others hold.
+        for &k in objs.iter().rev() {
+            let t = &mut self.objs;
+            t.src.remove(k);
+            t.name.remove(k);
+            t.w.remove(k);
+            t.h.remove(k);
+            t.movable.remove(k);
+            t.multi_row.remove(k);
+            t.signal_pins.remove(k);
+            t.at.remove(k);
+            t.orient.remove(k);
+            let (lo, hi) = (
+                self.obj_pins.offsets[k] as usize,
+                self.obj_pins.offsets[k + 1] as usize,
+            );
+            let gone: Vec<u32> = self.obj_pins.items.drain(lo..hi).collect();
+            let len = to_u32(hi - lo);
+            self.obj_pins.offsets.remove(k + 1);
+            for off in &mut self.obj_pins.offsets[k + 1..] {
+                *off -= len;
+            }
+            let tail = self.pin_c2.len().saturating_sub(gone.len());
+            let mut sorted = gone.clone();
+            sorted.sort_unstable();
+            if sorted
+                .iter()
+                .enumerate()
+                .all(|(j, &s)| s as usize == tail + j)
+            {
+                self.pin_c2.truncate(tail);
+                self.pin_origin.truncate(tail);
+            }
+            self.shift_net_objs(to_u32(k), -1);
+        }
+    }
+
+    /// Moves the object of every pin of the nets at or after `from` by `by` (1 after an insert
+    /// at `from`, -1 after a removal at `from`, where no pin names `from` itself), in parallel
+    /// chunks of the pins.
+    fn shift_net_objs(&mut self, from: u32, by: i32) {
+        sc_kernel::for_chunks_mut(&mut self.nets.items, 1 << 14, |_, chunk| {
+            for p in chunk {
+                if p.obj >= from {
+                    p.obj = p.obj.wrapping_add_signed(by);
+                }
+            }
+        });
     }
 
     /// The number of nets (rows of [`PlaceModel::nets`]), dead ones included.
