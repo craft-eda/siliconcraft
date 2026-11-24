@@ -545,9 +545,11 @@ fn phases_begin_in_order() {
             "miter",
             "miter/write",
             "miter/x-rate",
+            "miter/x-rate/sim-model",
             "induct",
             "induct/prune",
             "induct/candidates",
+            "induct/candidates/sim-model",
             "cert",
             "cover",
             "cover/cover-bmc-search",
@@ -561,8 +563,9 @@ fn phases_begin_in_order() {
     for p in &top {
         assert!(sc_equiv::run::PHASES.contains(&p.as_str()), "{p}");
     }
-    for p in paths.iter().filter_map(|p| p.split_once('/')) {
-        assert!(sc_equiv::run::SUB_PHASES.contains(&p.1), "{}", p.1);
+    for p in paths.iter().filter(|p| p.contains('/')) {
+        let last = p.rsplit('/').next().unwrap_or_default();
+        assert!(sc_equiv::run::SUB_PHASES.contains(&last), "{p}");
     }
 }
 

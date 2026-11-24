@@ -295,6 +295,7 @@ const ALL_PHASES: &[&str] = &[
     "impl",
     "write",
     "x-rate",
+    "sim-model",
     "prune",
     "candidates",
     "bmc-search",

@@ -118,7 +118,7 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
             )
         })
         .collect();
-    let mut b = SeqBuilder::new(inputs, regs).unwrap_or_else(|e| panic!("{e}"));
+    let mut b = SeqBuilder::new(inputs, regs, m.kind.len() + 1).unwrap_or_else(|e| panic!("{e}"));
     let mut edge: Vec<Edge> = vec![b.zero(); m.kind.len()];
     for (i, &k) in free.iter().enumerate() {
         edge[k] = b.input(i);

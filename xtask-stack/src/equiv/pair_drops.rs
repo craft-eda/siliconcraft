@@ -35,7 +35,7 @@ use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds};
 use sc_equiv_search::sat::Cnf;
 use sc_equiv_search::signature::SimScope;
-use sc_equiv_search::simulate::{SimModel, sample_from};
+use sc_equiv_search::simulate::{SimModel, sample_raw};
 use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
 
 fn diags(ds: &[sc_api::diag::Diagnostic]) -> anyhow::Error {
@@ -417,9 +417,8 @@ pub fn analyse(
     let steps = 64usize;
     let model = SimModel::new(aig);
     let mut sim_vals: Vec<Vec<u64>> = Vec::new();
-    sample_from(
+    sample_raw(
         &model,
-        1,
         u32::try_from(steps).unwrap_or(u32::MAX),
         11,
         0,

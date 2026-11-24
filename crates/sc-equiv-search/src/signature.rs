@@ -99,7 +99,16 @@ pub fn candidates_in(
     if rounds == 0 || steps < 2 {
         return Vec::new();
     }
-    search(&SimModel::new(aig), aig, rails, rounds, steps, seed, scope)
+    search(
+        &SimModel::new(aig),
+        aig,
+        rails,
+        rounds,
+        steps,
+        seed,
+        scope,
+        CHUNK,
+    )
 }
 
 /// [`candidates_in`] on a model that the caller shares with other simulations of `aig`.
@@ -113,7 +122,27 @@ pub fn candidates_on(
     seed: u64,
     scope: SimScope,
 ) -> Vec<Candidate> {
-    search(model, aig, rails, rounds, steps, seed, scope)
+    search(model, aig, rails, rounds, steps, seed, scope, CHUNK)
+}
+
+/// [`candidates_on`] with the nodes per task given (a test makes it larger than the AIG, so that
+/// there is one chunk, and compares with the default).
+#[cfg(test)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `candidates_on` and the chunk"
+)]
+pub(crate) fn candidates_chunked(
+    model: &SimModel,
+    aig: &Aig,
+    rails: &RailMap,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    scope: SimScope,
+    chunk: usize,
+) -> Vec<Candidate> {
+    search(model, aig, rails, rounds, steps, seed, scope, chunk)
 }
 
 /// Candidate lemmas from `rounds` runs of `steps` steps each (64 lanes per step), for the
@@ -145,6 +174,7 @@ struct Sig {
 
 #[allow(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     clippy::needless_range_loop,
     reason = "passes over the same per-variable tables"
 )]
@@ -156,6 +186,7 @@ fn search(
     steps: u32,
     seed: u64,
     scope: SimScope,
+    chunk_nodes: usize,
 ) -> Vec<Candidate> {
     if rounds == 0 || steps < 2 {
         return Vec::new();
@@ -191,13 +222,14 @@ fn search(
     ];
     sample(model, rounds, steps, seed, |st| {
         let first = st.first_round == 0 && st.step == 1;
-        for_chunks_mut(&mut sig, CHUNK, |start, chunk| {
+        for_chunks_mut(&mut sig, chunk_nodes, |start, chunk| {
             for (k, s) in chunk.iter_mut().enumerate() {
                 let v = start + k;
                 if !hashed[v] {
                     continue;
                 }
-                if let Some(x) = x_of[v]
+                if !s.x_lanes
+                    && let Some(x) = x_of[v]
                     && (0..st.words()).any(|w| st.word(x, w) != 0)
                 {
                     s.x_lanes = true;
@@ -254,7 +286,7 @@ fn search(
         sample(model, rounds, steps, seed, |st| {
             let valid: Vec<u64> = (0..st.words()).map(|w| !st.word(*rail, w)).collect();
             valid_lanes += valid.iter().map(|m| u64::from(m.count_ones())).sum::<u64>();
-            for_chunks_mut(&mut h, CHUNK, |start, chunk| {
+            for_chunks_mut(&mut h, chunk_nodes, |start, chunk| {
                 for (k, hk) in chunk.iter_mut().enumerate() {
                     let at = start + k;
                     let row = st.row(part[at] as u32);

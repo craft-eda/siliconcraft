@@ -65,13 +65,16 @@ use sc_equiv_model::verify::verify;
 use sc_equiv_search::bmc::{BmcProgress, BmcResult, bmc_counted, covers_observed};
 use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::cover::{CoverParams, Simulation};
-use sc_equiv_search::induct::{Induction, Progress, Row, StepCheck, induct_covered, induct_with};
+use sc_equiv_search::induct::{
+    Induction, Progress, Row, StepCheck, induct_covered_on, induct_with_on,
+};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
-use sc_equiv_search::regpair::{register_pairs, seeds_with_record};
-use sc_equiv_search::signature::{SimScope, candidates_in};
+use sc_equiv_search::regpair::{register_pairs, seeds_with_record_on};
+use sc_equiv_search::signature::{SimScope, candidates_on};
+use sc_equiv_search::simulate::SimCache;
 use sc_equiv_search::witness::{Extras, witness_with};
-use sc_equiv_search::xrate::x_rate;
+use sc_equiv_search::xrate::x_rate_on;
 use sc_equiv_search::{SearchBudget, SearchStop};
 
 use crate::budget::{Budget, Meter};
@@ -178,6 +181,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "impl",
     "write",
     "x-rate",
+    "sim-model",
     "prune",
     "candidates",
     "bmc-search",
@@ -188,7 +192,8 @@ pub const OPTIONAL_PHASES: &[&str] = &[
 
 /// The steps inside a phase, which a run opens nested in it when it reaches them: `gold` and
 /// `impl` (the two reads of a netlist run), `write` and `x-rate` (the models and the
-/// simulation before the proof), `prune` and `candidates` (of the induction), `bmc-search` and
+/// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
+/// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
 /// `bmc-claims` (of the counterexample search) and `cover-bmc-search` and `cover-induct` (of
 /// the cover traces).
 pub const SUB_PHASES: &[&str] = &[
@@ -196,6 +201,7 @@ pub const SUB_PHASES: &[&str] = &[
     "impl",
     "write",
     "x-rate",
+    "sim-model",
     "prune",
     "candidates",
     "bmc-search",
@@ -1724,7 +1730,11 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     drop(p);
     flush_stats(cx, st);
     let p = cx.live.phase("x-rate");
-    let rates = x_rate(&m.cover, job.sim_rounds, SIM_STEPS, job.seed);
+    let cover_sim = SimCache::new();
+    let pm = cx.live.phase("sim-model");
+    let cover_model = cover_sim.get(&m.cover);
+    drop(pm);
+    let rates = x_rate_on(cover_model, &m.cover, job.sim_rounds, SIM_STEPS, job.seed);
     drop(p);
     flush_stats(cx, st);
 
@@ -2054,13 +2064,15 @@ fn search_model(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Reduced {
 /// counts of `st` when there is one.
 fn lemma_candidates(
     job: &Params<'_>,
+    sim: &SimCache,
     mut st: Option<&mut State>,
     r: &Reduced,
     rtl: &[Candidate],
 ) -> (Vec<Candidate>, usize, Vec<Candidate>) {
     if matches!(job.imp, ImplSrc::Netlist(_)) {
         let record = st.as_deref_mut().and_then(|s| s.record.take());
-        let s = seeds_with_record(
+        let s = seeds_with_record_on(
+            sim,
             &r.aig,
             &r.names,
             &r.rails,
@@ -2109,7 +2121,8 @@ fn lemma_candidates(
         return (s.candidates, s.paired, s.simulated);
     }
     let mut c = name_pairs(&r.aig, &r.names);
-    let sim = candidates_in(
+    let sim = candidates_on(
+        sim.get(&r.aig),
         &r.aig,
         &r.rails,
         job.sim_rounds,
@@ -2147,11 +2160,17 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     drop(p);
     flush_stats(cx, st);
     let p = cx.live.phase("candidates");
+    // The simulation model of the search AIG, made once for the candidates, the covering clauses
+    // and the lanes of the induction.
+    let sim = SimCache::new();
+    let pm = cx.live.phase("sim-model");
+    let _ = sim.get(&red.aig);
+    drop(pm);
     let facts = std::mem::take(&mut st.facts);
     let rtl = crate::facts::expand(m, &facts, &red);
     rtl_counts(st, &facts, &rtl);
     let (mut paired, n_paired, mut simulated) =
-        lemma_candidates(cx.p, Some(st), &red, &rtl.candidates);
+        lemma_candidates(cx.p, &sim, Some(st), &red, &rtl.candidates);
     paired.truncate(n_paired);
     if let Some(text) = st.register_unmatched.take()
         && let Err(d) = write_file(&cx.layout.register_unmatched(), text.as_bytes())
@@ -2184,7 +2203,8 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
             Row::Phase(_) => {}
         }
     });
-    let staged = induct_covered(
+    let staged = induct_covered_on(
+        &sim,
         &red.aig,
         &red.rails,
         red.first,
@@ -3188,10 +3208,12 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         // One induction over all open targets: a target that survives the fixed point is
         // proved by an inductive set of its own (the largest inductive set contains it).
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
-        let (cands, _, _) = lemma_candidates(cx.p, None, &sub, &[]);
+        let sub_sim = SimCache::new();
+        let (cands, _, _) = lemma_candidates(cx.p, &sub_sim, None, &sub, &[]);
         let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
         let p = cx.live.phase("cover-induct");
-        let ind = induct_with(
+        let ind = induct_with_on(
+            &sub_sim,
             &sub.aig,
             &sub.rails,
             sub.first,

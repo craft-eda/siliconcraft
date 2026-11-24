@@ -148,13 +148,13 @@ impl Builder {
         Builder::default()
     }
 
-    /// An empty builder with room for `nodes` nodes of two fanins each, so that adding them
-    /// does not grow the tables.
+    /// An empty builder with room for `nodes` nodes, so that adding them does not grow the node
+    /// tables (the fanins of tables, which are rare, grow on demand).
     #[must_use]
     pub fn with_capacity(nodes: usize) -> Builder {
         Builder {
             nodes: Vec::with_capacity(nodes),
-            fan: Vec::with_capacity(2 * nodes),
+            fan: Vec::new(),
             progs: Vec::new(),
             level: Vec::with_capacity(nodes),
             count: Vec::new(),

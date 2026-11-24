@@ -95,9 +95,7 @@ pub fn run<S: Source>(
         for step in 0..sched.steps {
             seq.step(&mut values, &mut state, |i, row| {
                 let inp = &seq.inputs()[i];
-                for (w, x) in row.iter_mut().enumerate() {
-                    *x = stim.input(inp.role, inp.key, step, first + w);
-                }
+                stim.fill_input(inp.role, inp.key, step, first, row);
             });
             if step >= sched.sample_from
                 && sink(Tick::Step {

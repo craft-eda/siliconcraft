@@ -366,11 +366,41 @@ pub fn seeds_with_record(
     rtl: &[Candidate],
     record: Option<&crate::record::Record>,
 ) -> Seeds {
+    seeds_with_record_on(
+        &crate::simulate::SimCache::new(),
+        aig,
+        names,
+        rails,
+        sim,
+        scope,
+        rtl,
+        record,
+    )
+}
+
+/// [`seeds_with_record`] with the simulation model of `aig` in `cache`, which the caller shares
+/// with the induction of the same AIG.
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one list of candidate sources in their order, each commented, and the shared model"
+)]
+pub fn seeds_with_record_on(
+    cache: &crate::simulate::SimCache,
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    sim: (u32, u32, u64),
+    scope: SimScope,
+    rtl: &[Candidate],
+    record: Option<&crate::record::Record>,
+) -> Seeds {
     let rec = record.map(|r| crate::record::seeds_of(r, aig, names));
     let by_name = crate::names::name_pairs(aig, names);
     let regs = register_pairs(aig, names, &|id| Some(names.is_inverted(id)));
-    let model = crate::simulate::SimModel::new(aig);
-    let simulated = candidates_on(&model, aig, rails, sim.0, sim.1, sim.2, scope);
+    let model = cache.get(aig);
+    let simulated = candidates_on(model, aig, rails, sim.0, sim.1, sim.2, scope);
     let (n_names, n_regs, n_sim) = (by_name.len(), regs.candidates.len(), simulated.len());
     // A pair `gx | g == i` says nothing where the x latch `gx` of its gold bit is 1, so each
     // paired gold bit with an x latch also gets `gx == 0`; with both, the pair holds as
@@ -422,7 +452,7 @@ pub fn seeds_with_record(
     let guard_latches = guard_latches(aig, rails, &simulated, &x_guards);
     // Two free-start register bits loaded together under a valid bit are equal only where it
     // is 1, and a pair may be inductive only together with that.
-    let found = crate::excused::excused_on(&model, aig, names, rails, sim.0, sim.1, sim.2);
+    let found = crate::excused::excused_on(model, aig, names, rails, sim.0, sim.1, sim.2);
     let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
     let holds = holds_of(aig, names, rails, &by_name, &regs, &simulated);
     let n_holds = holds.len();

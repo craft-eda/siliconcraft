@@ -1,92 +1,140 @@
 //! The random simulation of a miter AIG on the shared kernel `sc-sim` (untrusted).
 //!
-//! One [`SimModel`] is made per AIG and shared by every user of that AIG (the signature search,
-//! the excused search, the cover rows, the x rate and the replay of lanes). Registers start at
-//! their reset values (a free register at a random word), take their next-state literal each
-//! step and every input is free: a word of the run is one round of 64 lanes, its seed is
-//! `round_seed`, so the words depend on the seed only, never on the thread count or on how
-//! many rounds run at once ([`sample`] batches them under a fixed budget).
+//! One [`SimModel`] is made per AIG ([`SimCache`] keeps it for the signature search, the excused
+//! search, the cover rows and the replay of lanes of that AIG). Registers start at their reset
+//! values (a free register at a random word), take their next-state literal each step and every
+//! input is free: a word of the run is one round of 64 lanes, its seed is `round_seed`, so the
+//! words depend on the seed only, never on the thread count or on how many rounds run at once
+//! ([`sample`] batches them under a fixed budget).
 //!
-//! Memory of a run: the kernel graph (24 bytes per node plus the tables, none here) and
-//! `nodes x W x 8` bytes of values with `W` at most [`VALUES_BUDGET`] over `nodes x 8` words,
-//! plus `latches x W x 8` bytes of state. A sink that works per node (the signatures) holds its
-//! own tables of one or two words per node, written in chunks of nodes in parallel.
+//! Memory. A model is the kernel graph (24 bytes per node) and one slot per variable (4 bytes),
+//! 28 bytes per node, plus 16 per input and 24 per register. Its build is serial in one pass over
+//! the variables to find the levels (inherently ordered: a level needs the levels of its fanins),
+//! then [`Seq::placed`] fills the graph in parallel; the peak is the model plus 8 bytes per node
+//! (the level of each variable and the gates by slot) until the build ends. A run holds
+//! `nodes x W x 8` bytes of values, `W` at most [`VALUES_BUDGET`] over `nodes x 8` words, plus
+//! `latches x W x 8` bytes of state. A sink that works per node (the signatures) holds tables of
+//! one or two words per node, written in chunks of nodes in parallel.
 
 #![allow(
     clippy::cast_possible_truncation,
     reason = "variable numbers and input indices fit u32 and u64"
 )]
 
+use std::sync::{Arc, OnceLock};
+
+#[cfg(test)]
+use sc_equiv_aig::Trace;
 use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{Aig, Init, Lit, Trace};
+use sc_equiv_aig::{Aig, Init, Lit};
 use sc_kernel::{Rng, TaskKey};
 use sc_sim::{
-    Counter, Edge, Flow, Input, Role, Schedule, Seq, SeqBuilder, Stimulus, Tick, Values, run,
+    Counter, Edge, Flow, Id, Input, Role, Schedule, Seq, Spec, Stimulus, Tick, Values, run,
     words_for,
 };
 
 /// The most bytes of kernel values a run holds: the rounds are grouped into batches of words
 /// that fit. A constant, so the grouping is the same on every host; it only changes how the
-/// rounds are grouped, never which lanes and steps run.
+/// rounds are grouped, never which lanes and steps run. At 8 rounds a batch of all of them takes
+/// 64 bytes per node, so the budget holds a model of 4 million nodes in one batch (the target
+/// designs have millions of gates); a larger one runs in more batches, with the same words.
 pub const VALUES_BUDGET: usize = 256 << 20;
 
 /// The sequential model of an AIG on the kernel.
 #[derive(Clone, Debug)]
 pub struct SimModel {
     seq: Seq,
-    /// The row of every variable (variable 0 is the constant, a row of zeros).
+    /// The row of every variable (variable 0 and a variable that is no node are zero rows).
     slot: Vec<u32>,
 }
 
 impl SimModel {
-    /// The model of `aig`: input `i` has key `i`, latch `k` key `k`, every input is free. One
-    /// serial pass over the variables (the sort of the kernel builder), made once per AIG.
+    /// The model of `aig`: input `i` has key `i`, latch `k` key `k`, every input is free.
     ///
     /// # Panics
     /// When the AIG has more nodes than the kernel graph can name (`2^30`).
     #[must_use]
     pub fn new(aig: &Aig) -> SimModel {
-        let inputs: Vec<Input> = (0..aig.num_inputs())
+        SimModel::with_resets(aig, &[])
+    }
+
+    /// [`SimModel::new`] where the inputs named in `resets` (name, active level high) are reset
+    /// inputs of the kernel (see `sc_sim::Stimulus`).
+    ///
+    /// # Panics
+    /// As [`SimModel::new`].
+    #[must_use]
+    pub fn with_resets(aig: &Aig, resets: &[(String, bool)]) -> SimModel {
+        let n = aig.num_vars() as usize + 1;
+        let (ni, nr) = (aig.num_inputs(), aig.latches().len());
+        let mut inputs: Vec<Input> = (0..ni)
             .map(|i| Input {
                 key: i as u64,
                 role: Role::Free,
             })
             .collect();
-        let regs: Vec<(u64, Init)> = aig
+        for (i, (name, _)) in aig.inputs().enumerate() {
+            if let Some((_, high)) = resets.iter().find(|(r, _)| r == name) {
+                inputs[i].role = Role::Reset { active: *high };
+            }
+        }
+        let regs: Vec<(u64, sc_sim::Init)> = aig
             .latches()
             .iter()
             .enumerate()
-            .map(|(k, l)| (k as u64, l.init))
+            .map(|(k, l)| (k as u64, kernel_init(l.init)))
             .collect();
-        let mut b = SeqBuilder::new(
-            inputs,
-            regs.iter().map(|&(k, i)| (k, kernel_init(i))).collect(),
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-        let n = aig.num_vars() as usize + 1;
-        let mut edge: Vec<Edge> = Vec::with_capacity(n);
-        edge.push(b.zero());
-        let of = |edge: &[Edge], l: Lit| {
-            let e = edge[l.var() as usize];
-            Edge::new(e.id(), l.is_negated())
-        };
+        // Level 0 holds the input rows, the register rows and one zero row (the constant and the
+        // variables that are no node); a gate is one above its deepest fanin.
+        let zero = ni + nr;
+        let mut level = vec![0u32; n];
+        let mut counts: Vec<u32> = vec![u32::try_from(zero + 1).unwrap_or(u32::MAX)];
         for v in 1..n {
-            let e = match aig.node(v as u32) {
-                Some(Node::Input(i)) => b.input(i),
-                Some(Node::Latch(id)) => b.reg(id.index()),
-                Some(Node::And(x, y)) => b
-                    .and(of(&edge, x), of(&edge, y))
-                    .unwrap_or_else(|e| panic!("{e}")),
-                None => b.zero(),
-            };
-            edge.push(e);
+            if let Some(Node::And(a, b)) = aig.node(v as u32) {
+                let l = level[a.var() as usize].max(level[b.var() as usize]) + 1;
+                level[v] = l;
+                if counts.len() <= l as usize {
+                    counts.resize(l as usize + 1, 0);
+                }
+                counts[l as usize] += 1;
+            }
         }
-        let next: Vec<Edge> = aig.latches().iter().map(|l| of(&edge, l.next)).collect();
-        let seq = b.finish(&next);
-        let slot = edge
-            .iter()
-            .map(|e| u32::try_from(seq.graph().slot(e.id())).unwrap_or(u32::MAX))
-            .collect();
+        // The slot of every variable: gates level by level in variable order.
+        let mut next: Vec<u32> = Vec::with_capacity(counts.len());
+        let mut at = 0u32;
+        for &c in &counts {
+            next.push(at);
+            at += c;
+        }
+        let mut slot = vec![zero as u32; n];
+        let mut gates: Vec<u32> = vec![0; n.saturating_sub(zero + 1)];
+        for v in 1..n {
+            match aig.node(v as u32) {
+                Some(Node::Input(i)) => slot[v] = i as u32,
+                Some(Node::Latch(id)) => slot[v] = (ni + id.index()) as u32,
+                Some(Node::And(..)) => {
+                    let l = level[v] as usize;
+                    slot[v] = next[l];
+                    gates[next[l] as usize - zero - 1] = v as u32;
+                    next[l] += 1;
+                }
+                None => {}
+            }
+        }
+        drop(level);
+        let edge = |l: Lit| Edge::new(Id::of_slot(slot[l.var() as usize] as usize), l.is_negated());
+        let spec = |s: usize| match s.cmp(&zero) {
+            std::cmp::Ordering::Less => Spec::Input,
+            std::cmp::Ordering::Equal => Spec::Zero,
+            std::cmp::Ordering::Greater => match aig.node(gates[s - zero - 1]) {
+                Some(Node::And(a, b)) => Spec::And(edge(a), edge(b)),
+                _ => Spec::Zero,
+            },
+        };
+        let nexts: Vec<Edge> = aig.latches().iter().map(|l| edge(l.next)).collect();
+        let seq =
+            Seq::placed(&counts, spec, inputs, &regs, &nexts).unwrap_or_else(|e| panic!("{e}"));
+        drop(gates);
         SimModel { seq, slot }
     }
 
@@ -112,6 +160,36 @@ impl SimModel {
     #[must_use]
     pub fn word(&self, values: &Values, l: Lit, w: usize) -> u64 {
         self.row(values, l.var())[w] ^ if l.is_negated() { !0 } else { 0 }
+    }
+}
+
+/// The [`SimModel`] of one AIG, made on first use and shared by every clone: the callers that
+/// simulate the same AIG (the candidates, the excused search, the cover rows, the lanes of the
+/// induction) take the same cache, so the model is built once. A cache must only be used with
+/// one AIG (checked by the number of variables).
+#[derive(Clone, Debug, Default)]
+pub struct SimCache(Arc<OnceLock<SimModel>>);
+
+impl SimCache {
+    /// An empty cache.
+    #[must_use]
+    pub fn new() -> SimCache {
+        SimCache::default()
+    }
+
+    /// The model of `aig`, built by the first call.
+    ///
+    /// # Panics
+    /// In a debug build when the cache was filled for an AIG of another size.
+    #[must_use]
+    pub fn get(&self, aig: &Aig) -> &SimModel {
+        let m = self.0.get_or_init(|| SimModel::new(aig));
+        debug_assert_eq!(
+            m.slot.len(),
+            aig.num_vars() as usize + 1,
+            "a SimCache serves one AIG"
+        );
+        m
     }
 }
 
@@ -201,18 +279,53 @@ pub(crate) fn sample_budget(
     seed: u64,
     from: usize,
     budget: usize,
+    sink: impl FnMut(&Step<'_>),
+) {
+    sample_with(
+        model,
+        &stimulus(rounds, seed),
+        rounds,
+        steps,
+        from,
+        budget,
+        sink,
+    );
+}
+
+/// One round whose word has the seed `seed` itself (no derivation of a round seed), for the
+/// steps from `from`: the stimulus of a diagnostic tool that keeps its own seed.
+///
+/// # Panics
+/// When the values or the state cannot be allocated.
+pub fn sample_raw(
+    model: &SimModel,
+    steps: u32,
+    seed: u64,
+    from: usize,
+    sink: impl FnMut(&Step<'_>),
+) {
+    let stim = Stimulus::new(Counter::new(vec![seed]));
+    sample_with(model, &stim, 1, steps, from, VALUES_BUDGET, sink);
+}
+
+fn sample_with(
+    model: &SimModel,
+    stim: &Stimulus<Counter>,
+    rounds: u32,
+    steps: u32,
+    from: usize,
+    budget: usize,
     mut sink: impl FnMut(&Step<'_>),
 ) {
     if rounds == 0 || steps == 0 {
         return;
     }
-    let stim = stimulus(rounds, seed);
     let batch = words_for(model.nodes(), rounds as usize, budget);
     let sched = Schedule {
         steps: steps as usize,
         sample_from: from,
     };
-    let r = run(model.seq(), &stim, sched, rounds as usize, batch, |t| {
+    let r = run(model.seq(), stim, sched, rounds as usize, batch, |t| {
         if let Tick::Step {
             step,
             first_word,
@@ -248,8 +361,15 @@ pub fn lane_trace_raw(model: &SimModel, seed: u64, steps: usize, lane: u32) -> T
 
 /// The trace of lane `lane` of round `round`: the same values as that lane of the simulation,
 /// in the form the trace evaluation of `sc-equiv-aig` reads.
+#[cfg(test)]
 #[must_use]
-pub fn lane_trace(model: &SimModel, seed: u64, round: u32, steps: usize, lane: u32) -> Trace {
+pub(crate) fn lane_trace(
+    model: &SimModel,
+    seed: u64,
+    round: u32,
+    steps: usize,
+    lane: u32,
+) -> Trace {
     let stim = stimulus(round + 1, seed);
     let bits = stim.lane_bits(model.seq(), round as usize, lane, steps);
     Trace {
@@ -271,6 +391,11 @@ pub(crate) mod tests {
     /// A random AIG of 3 inputs, 4 to 8 latches of every kind of reset, gates (with some
     /// duplicated shapes, so that there are equal nodes), and 3 bads.
     pub(crate) fn random_aig(case: u64, nl: usize) -> Aig {
+        random_aig_sized(case, nl, 30)
+    }
+
+    /// [`random_aig`] with `ng` pairs of gates: more than a chunk of nodes of the parallel sinks.
+    pub(crate) fn random_aig_sized(case: u64, nl: usize, ng: usize) -> Aig {
         let mut rng = Rng::new(99, "sim-test", TaskKey(case));
         let mut b = Aig::builder();
         let mut lits = vec![Lit::TRUE];
@@ -288,7 +413,7 @@ pub(crate) mod tests {
             let l = lits[rng.below(lits.len() as u64) as usize];
             if rng.below(2) == 1 { !l } else { l }
         };
-        for _ in 0..30 {
+        for _ in 0..ng {
             let (x, y) = (pick(&mut rng, &lits), pick(&mut rng, &lits));
             lits.push(b.and(x, y));
             // The same function in another shape: `x & !(x & !y)`.
@@ -384,5 +509,59 @@ pub(crate) mod tests {
         assert_eq!(words_at(&model, n, 5, 1), whole);
         assert_eq!(words_at(&model, n, 5, model.nodes() * 16), whole);
         assert!(whole.iter().any(|&w| w != 0));
+    }
+
+    /// Chunks of nodes above the first (the sinks work in chunks of 2048 nodes): the candidates
+    /// of a run with the default chunk equal those of a run with one chunk (a bug in the offset of
+    /// a chunk changes them, at any thread count), and the sinks do not depend on the thread
+    /// count.
+    #[test]
+    fn the_sinks_give_the_same_result_at_any_thread_count_beyond_one_chunk() {
+        use sc_kernel::run_at;
+        let aig = random_aig_sized(2, 2500, 5000);
+        assert!(aig.num_vars() > 4 * 2048);
+        let model = SimModel::new(&aig);
+        let vars: Vec<u32> = aig.latches().iter().map(|l| l.var).take(1200).collect();
+        let go = || {
+            (
+                crate::signature::candidates_on(
+                    &model,
+                    &aig,
+                    &sc_equiv_aig::RailMap::new(),
+                    3,
+                    6,
+                    4,
+                    crate::signature::SimScope::Nodes,
+                ),
+                crate::xrate::x_rate_on(&model, &aig, 3, 6, 4),
+                crate::cover::sample_rows(
+                    &model,
+                    &sc_equiv_aig::RailMap::new(),
+                    &vars,
+                    &crate::cover::Simulation {
+                        rounds: 2,
+                        steps: 4,
+                        seed: 4,
+                    },
+                ),
+            )
+        };
+        let one = run_at(1, go).unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(one.0.len() > 100, "{}", one.0.len());
+        let whole = crate::signature::candidates_chunked(
+            &model,
+            &aig,
+            &sc_equiv_aig::RailMap::new(),
+            3,
+            6,
+            4,
+            crate::signature::SimScope::Nodes,
+            usize::MAX,
+        );
+        assert!(whole == one.0, "one chunk against the default chunk");
+        for threads in [4, 16] {
+            let n = run_at(threads, go).unwrap_or_else(|e| panic!("{}", e.message));
+            assert!(n == one, "threads {threads}");
+        }
     }
 }

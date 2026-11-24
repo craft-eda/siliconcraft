@@ -31,7 +31,7 @@ fn model(seed: u64, ni: usize, nr: usize, ng: usize) -> Model {
             (r as u64, init)
         })
         .collect();
-    let mut b = SeqBuilder::new(inputs, regs).unwrap();
+    let mut b = SeqBuilder::new(inputs, regs, ni + nr + ng + 1).unwrap();
     let mut edges: Vec<Edge> = (0..ni).map(|i| b.input(i)).collect();
     edges.extend((0..nr).map(|r| b.reg(r)));
     let pick = |k: u64, n: usize| {
@@ -243,10 +243,48 @@ fn reset_inputs_are_active_then_inactive_except_in_the_minority_lanes() {
 }
 
 #[test]
-fn the_words_of_a_run_come_from_the_source_by_key_not_by_position() {
-    let a = Counter::new(vec![7, 8]);
-    assert_eq!(a.input(3, 2, 1), keyed_word(8, 3, 2));
-    assert_ne!(a.init(3, 1), a.input(3, 0, 1));
+fn a_row_of_the_counter_is_the_words_asked_one_by_one() {
+    let c = Counter::new((0..6).map(|r| 40 + r).collect());
+    for key in [0u64, 3, u64::MAX] {
+        for step in [0usize, 1, 9] {
+            let mut row = [0u64; 4];
+            c.input_row(key, step, 2, &mut row);
+            let one: Vec<u64> = (2..6).map(|w| c.input(key, step, w)).collect();
+            assert_eq!(row.to_vec(), one);
+            assert_eq!(row[0], keyed_word(42, key, step as u64));
+        }
+    }
+    assert_ne!(c.init(3, 1), c.input(3, 0, 1));
+}
+
+/// Inputs and registers beyond one chunk of rows (so that the fill and the copy have chunks that
+/// start above 0) and levels wider than one task, at several thread counts and batch sizes.
+#[test]
+fn a_model_beyond_one_chunk_and_one_task_is_the_same_at_any_thread_count() {
+    let m = model(5, 700, 900, 6000);
+    let stim = Stimulus::new(Counter::new((0..5).map(|r| 7 + r).collect()));
+    let want = collect(&m, &stim, 5, 5, 3);
+    // The scalar reference on a few lanes, with a chunk start above 0 among the registers.
+    let nodes = m.ni + m.nr + m.gates.len();
+    for (w, lane) in [(0usize, 0u32), (3, 41)] {
+        let bits = stim.lane_bits(&m.seq, w, lane, 3);
+        let r = reference(&m, &bits.init, &bits.steps);
+        for t in 0..3 {
+            for n in (0..nodes).step_by(37) {
+                assert_eq!(
+                    want[(w * 3 + t) * nodes + n] >> lane & 1 == 1,
+                    r[t][n],
+                    "w{w} t{t} n{n}"
+                );
+            }
+        }
+    }
+    for threads in [1, 4, 16] {
+        for batch in [1, 2, 5] {
+            let got = run_at(threads, || collect(&m, &stim, 5, batch, 3)).unwrap();
+            assert!(got == want, "threads {threads} batch {batch}");
+        }
+    }
 }
 
 #[test]

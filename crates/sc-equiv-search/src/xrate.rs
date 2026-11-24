@@ -88,8 +88,8 @@ mod tests {
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let (rounds, steps, seed) = (2, 6, 99);
         let mut zeros = 0;
+        let model = SimModel::new(&aig);
         for r in 0..rounds {
-            let model = SimModel::new(&aig);
             for lane in 0..64 {
                 let ev =
                     sc_equiv_aig::eval(&aig, &lane_trace(&model, seed, r, steps as usize, lane));

@@ -232,12 +232,19 @@ pub struct SeqBuilder {
 
 impl SeqBuilder {
     /// A builder with `inputs` and `regs` declared (in this order, so that their rows come
-    /// first), and a constant-zero node.
+    /// first), and a constant-zero node. `nodes` is the number of nodes the caller will add in
+    /// all (inputs, registers and gates), so the tables are allocated once: the build peak is
+    /// the graph (24 bytes per node) plus the sort of [`Builder::build`] (about 24 bytes per node
+    /// while it runs), not more.
     ///
     /// # Errors
     /// [`BuildError::TooManyNodes`].
-    pub fn new(inputs: Vec<Input>, regs: Vec<(u64, Init)>) -> Result<SeqBuilder, BuildError> {
-        let mut b = Builder::with_capacity(inputs.len() + regs.len() + 1);
+    pub fn new(
+        inputs: Vec<Input>,
+        regs: Vec<(u64, Init)>,
+        nodes: usize,
+    ) -> Result<SeqBuilder, BuildError> {
+        let mut b = Builder::with_capacity(nodes.max(inputs.len() + regs.len() + 1));
         for _ in 0..inputs.len() + regs.len() {
             b.input()?;
         }

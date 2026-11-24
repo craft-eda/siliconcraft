@@ -45,6 +45,13 @@ pub trait Source: Sync {
     /// The initial word of the register `key` for word `w`, used by a register with
     /// [`Init::Free`].
     fn init(&self, key: u64, w: usize) -> u64;
+    /// The words `first_w..first_w + row.len()` of input `key` at `step`: the same words as
+    /// [`Source::input`], and a source overrides it to hoist what depends on the key alone.
+    fn input_row(&self, key: u64, step: usize, first_w: usize, row: &mut [u64]) {
+        for (j, x) in row.iter_mut().enumerate() {
+            *x = self.input(key, step, first_w + j);
+        }
+    }
 }
 
 /// A counter-based source: word `w` has its own seed, and the word of a key and step is
@@ -70,6 +77,15 @@ impl Source for Counter {
     fn init(&self, key: u64, w: usize) -> u64 {
         keyed_word(self.seeds[w] ^ INIT_SALT, key, 0)
     }
+
+    /// The same words as `keyed_word`, with `mix(key)` made once for the row.
+    fn input_row(&self, key: u64, step: usize, first_w: usize, row: &mut [u64]) {
+        let mk = mix(key);
+        let add = GOLDEN.wrapping_mul((step as u64).wrapping_add(1));
+        for (j, x) in row.iter_mut().enumerate() {
+            *x = mix(mix(self.seeds[first_w + j] ^ mk).wrapping_add(add));
+        }
+    }
 }
 
 /// A source with the roles of the inputs: inputs of [`Role::Reset`] are active in all lanes for
@@ -82,6 +98,7 @@ pub struct Stimulus<S> {
     /// The steps in which every reset input is active in all lanes.
     pub reset_steps: usize,
     /// The lanes (bits of a word) in which a reset input stays random after the reset steps.
+    /// No caller outside the tests sets it yet.
     pub minority: u64,
 }
 
@@ -109,6 +126,19 @@ impl<S: Source> Stimulus<S> {
                 } else {
                     let rand = self.src.input(key, step, w);
                     (!on & !self.minority) | (rand & self.minority)
+                }
+            }
+        }
+    }
+
+    /// The words `first_w..first_w + row.len()` of an input at `step`: those of
+    /// [`Stimulus::input`], made a row at a time.
+    pub fn fill_input(&self, role: Role, key: u64, step: usize, first_w: usize, row: &mut [u64]) {
+        match role {
+            Role::Free => self.src.input_row(key, step, first_w, row),
+            Role::Reset { .. } => {
+                for (j, x) in row.iter_mut().enumerate() {
+                    *x = self.input(role, key, step, first_w + j);
                 }
             }
         }

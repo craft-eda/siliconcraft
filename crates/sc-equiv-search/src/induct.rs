@@ -66,7 +66,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::simulate::SimModel;
+use crate::simulate::{SimCache, SimModel};
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver};
@@ -650,6 +650,8 @@ struct Run<'p> {
     group_slowest: Cell<u64>,
     start: Instant,
     budget: SearchBudget,
+    /// The simulation model of the AIG of this loop, shared with the other users of the AIG.
+    sim: SimCache,
     job: Job,
     timed_out: Arc<AtomicBool>,
     /// Dropping the sender stops the watchdog thread.
@@ -688,6 +690,7 @@ impl<'p> Run<'p> {
             group_slowest: Cell::new(0),
             start: Instant::now(),
             budget,
+            sim: SimCache::default(),
             job,
             timed_out,
             stop: Some(stop),
@@ -920,7 +923,16 @@ pub fn induct_staged(
     check: StepCheck,
 ) -> Staged {
     staged_loops(
-        aig, rails, first, paired, simulated, budget, check, None, None,
+        aig,
+        rails,
+        first,
+        paired,
+        simulated,
+        budget,
+        check,
+        None,
+        None,
+        &SimCache::new(),
     )
 }
 
@@ -932,7 +944,9 @@ fn merge_candidates(mut seeds: Vec<Candidate>, more: Vec<Candidate>) -> Vec<Cand
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the inputs of `induct_staged` and the recorder of the covering clauses"
+    clippy::too_many_lines,
+    reason = "the inputs of `induct_staged`, the recorder of the covering clauses and the shared \
+              model; the two loops of one staging"
 )]
 fn staged_loops(
     aig: &Aig,
@@ -944,6 +958,7 @@ fn staged_loops(
     check: StepCheck,
     cover: Option<&CoverParams>,
     progress: Option<&Progress>,
+    sim: &SimCache,
 ) -> Staged {
     let mut report = CoverReport::default();
     if paired.is_empty() || simulated.is_empty() {
@@ -958,6 +973,7 @@ fn staged_loops(
             cover,
             &mut report,
             progress,
+            sim,
         );
         let stop = batches.iter().find_map(|b| b.stopped).or(last.stopped);
         return Staged {
@@ -983,6 +999,7 @@ fn staged_loops(
         cover,
         &mut report,
         progress,
+        sim,
     );
     // The first fixed point is inductive by itself: when it proves every bad there is nothing
     // for the second loop to add, and when the second loop stops its proofs still stand.
@@ -1019,7 +1036,7 @@ fn staged_loops(
         backstop: budget.backstop.saturating_sub(started.elapsed()),
         ..*budget
     };
-    let mut last = induct_run(
+    let mut last = induct_run_on(
         aig,
         rails,
         first,
@@ -1029,6 +1046,7 @@ fn staged_loops(
         None,
         None,
         progress.map(Progress::without_drops).as_ref(),
+        sim,
     );
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
     // second on a tie), and the first when the second stops.
@@ -1070,11 +1088,12 @@ fn covered_loop(
     cover: Option<&CoverParams>,
     report: &mut CoverReport,
     progress: Option<&Progress>,
+    sim: &SimCache,
 ) -> (Induction, Vec<Induction>) {
     let Some(cover) = cover else {
         return (
-            induct_run(
-                aig, rails, first, cands, budget, check, None, None, progress,
+            induct_run_on(
+                aig, rails, first, cands, budget, check, None, None, progress, sim,
             ),
             Vec::new(),
         );
@@ -1085,9 +1104,6 @@ fn covered_loop(
     )]
     let started = Instant::now();
     let rec = RefCell::new(Recorder::new(rails, first, cover));
-    // The simulation model of the AIG, made when the first covering clauses are, and shared by
-    // every batch.
-    let model: std::cell::OnceCell<crate::simulate::SimModel> = std::cell::OnceCell::new();
     let mut all: Vec<Candidate> = cands.to_vec();
     let mut used = 0u64;
     let mut handled = 0;
@@ -1125,20 +1141,12 @@ fn covered_loop(
         let known: HashSet<Candidate> = all.iter().copied().collect();
         let from = handled;
         let settle = |cubes: &[Cube]| -> bool {
-            let s = settle_cover(
-                &model,
-                aig,
-                rails,
-                cover,
-                &known,
-                &cubes[from..],
-                cubes.len(),
-            );
+            let s = settle_cover(sim, aig, rails, cover, &known, &cubes[from..], cubes.len());
             let none = s.new.is_empty();
             *stash.borrow_mut() = Some(s);
             none
         };
-        let mut ind = induct_run(
+        let mut ind = induct_run_on(
             aig,
             rails,
             first,
@@ -1148,6 +1156,7 @@ fn covered_loop(
             Some(&rec),
             probe.then_some(&settle as SettleFn<'_>),
             progress,
+            sim,
         );
         let (early, fresh, went_on) = {
             let r = rec.borrow();
@@ -1184,15 +1193,7 @@ fn covered_loop(
             Some(s) if s.cubes == total => s,
             _ => {
                 let r = rec.borrow();
-                settle_cover(
-                    &model,
-                    aig,
-                    rails,
-                    cover,
-                    &known,
-                    &r.cubes[handled..],
-                    total,
-                )
+                settle_cover(sim, aig, rails, cover, &known, &r.cubes[handled..], total)
             }
         };
         handled = total;
@@ -1236,7 +1237,7 @@ impl Settled {
 /// The clauses of `cubes` that are not in `known`; `total` is the number of CTIs recorded so
 /// far.
 fn settle_cover(
-    model: &std::cell::OnceCell<crate::simulate::SimModel>,
+    sim: &SimCache,
     aig: &Aig,
     rails: &RailMap,
     cover: &CoverParams,
@@ -1247,8 +1248,7 @@ fn settle_cover(
     let clauses = if cubes.is_empty() {
         cover::Clauses::default()
     } else {
-        let model = model.get_or_init(|| crate::simulate::SimModel::new(aig));
-        cover::cover_clauses_on(model, rails, cubes, &cover.sim)
+        cover::cover_clauses_on(sim.get(aig), rails, cubes, &cover.sim)
     };
     let (pairs, triples) = (clauses.pairs.len() as u64, clauses.triples.len() as u64);
     let new = clauses
@@ -1318,8 +1318,8 @@ struct CtiStore {
 }
 
 /// The bytes the store of counterexample states may take: [`REPLAY_WAVE`] batches in flight
-/// hold 16 bytes per variable each (the kernel values of `two_frames`, one word per node, and the
-/// words of the state and the inputs; the bound is kept as it was), and the store may hold as many bytes as that.
+/// hold 16 bytes per variable each (a word per node of kernel values, the words of the state
+/// and the inputs), and the store may hold as many bytes as that.
 fn replay_cap_bytes(aig: &Aig) -> usize {
     (aig.num_vars() as usize + 1)
         .saturating_mul(16)
@@ -1498,6 +1498,39 @@ pub fn induct_covered(
     cover: &CoverParams,
     progress: Option<&Progress>,
 ) -> Staged {
+    induct_covered_on(
+        &SimCache::new(),
+        aig,
+        rails,
+        first,
+        paired,
+        simulated,
+        budget,
+        check,
+        cover,
+        progress,
+    )
+}
+
+/// [`induct_covered`] with the simulation model of `aig` in `sim`, which the caller shares with
+/// the other simulations of the same AIG (`regpair::seeds_with_record_on`).
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `induct_covered` and the shared model"
+)]
+pub fn induct_covered_on(
+    sim: &SimCache,
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    paired: Vec<Candidate>,
+    simulated: Vec<Candidate>,
+    budget: &SearchBudget,
+    check: StepCheck,
+    cover: &CoverParams,
+    progress: Option<&Progress>,
+) -> Staged {
     staged_loops(
         aig,
         rails,
@@ -1508,6 +1541,7 @@ pub fn induct_covered(
         check,
         Some(cover),
         progress,
+        sim,
     )
 }
 
@@ -1526,10 +1560,48 @@ pub fn induct_with(
     budget: &SearchBudget,
     check: StepCheck,
 ) -> Induction {
-    induct_rec(aig, rails, first, &candidates, budget, check, None)
+    induct_with_on(
+        &SimCache::new(),
+        aig,
+        rails,
+        first,
+        candidates,
+        budget,
+        check,
+    )
+}
+
+/// [`induct_with`] with the simulation model of `aig` in `sim`.
+#[must_use]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the public interface takes the candidate list by value"
+)]
+pub fn induct_with_on(
+    sim: &SimCache,
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    candidates: Vec<Candidate>,
+    budget: &SearchBudget,
+    check: StepCheck,
+) -> Induction {
+    induct_run_on(
+        aig,
+        rails,
+        first,
+        &candidates,
+        budget,
+        check,
+        None,
+        None,
+        None,
+        sim,
+    )
 }
 
 /// [`induct_with`] that records the CTIs of the x claims in `rec`.
+#[cfg(test)]
 fn induct_rec(
     aig: &Aig,
     rails: &RailMap,
@@ -1549,6 +1621,7 @@ fn induct_rec(
     clippy::too_many_arguments,
     reason = "the inputs of `induct_rec` and the sink"
 )]
+#[cfg(test)]
 fn induct_run(
     aig: &Aig,
     rails: &RailMap,
@@ -1560,7 +1633,39 @@ fn induct_run(
     settle: Option<SettleFn<'_>>,
     progress: Option<&Progress>,
 ) -> Induction {
-    let run = Run::new(*budget).report_to(progress);
+    induct_run_on(
+        aig,
+        rails,
+        first,
+        candidates,
+        budget,
+        check,
+        rec,
+        settle,
+        progress,
+        &SimCache::new(),
+    )
+}
+
+/// [`induct_run`] with the simulation model of `aig` in `sim`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `induct_run` and the shared model"
+)]
+fn induct_run_on(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    candidates: &[Candidate],
+    budget: &SearchBudget,
+    check: StepCheck,
+    rec: Option<&RefCell<Recorder>>,
+    settle: Option<SettleFn<'_>>,
+    progress: Option<&Progress>,
+    sim: &SimCache,
+) -> Induction {
+    let mut run = Run::new(*budget).report_to(progress);
+    run.sim = sim.clone();
     if progress.is_some_and(|p| p.drops) {
         *run.drop_map.borrow_mut() = Some(DropMap::new(aig, candidates));
     }
@@ -1618,7 +1723,7 @@ fn fixed_point(
     let n = items.len();
     let mut alive = vec![true; n];
     // The kernel model of the lanes and of the replay: made once for the whole fixed point.
-    let sim = LaneSim::default();
+    let sim = LaneSim::new(run.sim.clone());
 
     // A latch-free AIG on the reduced model: a step call is the base query of its item on a
     // copy of the inputs (`step::Ctx::new`), so the swept step rounds decide the base case
@@ -2076,13 +2181,20 @@ impl Lanes<'_> {
 /// the lanes; a batch of the replay in flight has one more word per node.
 #[derive(Default)]
 struct LaneSim {
-    model: std::sync::OnceLock<SimModel>,
+    cache: SimCache,
     values: std::sync::Mutex<Option<Values>>,
 }
 
 impl LaneSim {
+    fn new(cache: SimCache) -> LaneSim {
+        LaneSim {
+            cache,
+            values: std::sync::Mutex::new(None),
+        }
+    }
+
     fn model(&self, aig: &Aig) -> &SimModel {
-        self.model.get_or_init(|| SimModel::new(aig))
+        self.cache.get(aig)
     }
 }
 
@@ -2327,9 +2439,8 @@ fn replay_batch(
     let st0: Vec<u64> = (0..nl).map(&col).collect();
     let in0: Vec<u64> = (0..ni).map(|i| col(nl + i)).collect();
     let in1: Vec<u64> = (0..ni).map(|i| col(nl + ni + i)).collect();
-    let Some(mut values) = Values::new(model.seq().graph(), 1) else {
-        return Vec::new();
-    };
+    let mut values = Values::new(model.seq().graph(), 1)
+        .unwrap_or_else(|| panic!("the values of a replay batch do not fit"));
     two_frames(
         model,
         &mut values,
