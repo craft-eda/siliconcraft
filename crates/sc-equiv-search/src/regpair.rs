@@ -210,6 +210,9 @@ pub struct Seeds {
     pub excused_bits_cut: usize,
     /// The simulation constants that guard the x sources ([`x_guards`]).
     pub x_guards: usize,
+    /// The simulation constants of the value latches that the x guards read
+    /// ([`guard_latches`]).
+    pub x_guard_latches: usize,
     /// The candidates from the RTL in the paired loop, after repeats are dropped and the cap.
     pub rtl: usize,
     /// The simulation constants of the gold register bits that no name or register pair covers
@@ -414,6 +417,7 @@ pub fn seeds_with_record(
     if x_guards.len() > x_zeros.len() {
         x_guards.clear();
     }
+    let guard_latches = guard_latches(aig, rails, &simulated, &x_guards);
     // Two free-start register bits loaded together under a valid bit are equal only where it
     // is 1, and a pair may be inductive only together with that.
     let found = crate::excused::excused_search(aig, names, rails, sim.0, sim.1, sim.2);
@@ -440,6 +444,7 @@ pub fn seeds_with_record(
         .chain(reg_classes)
         .chain(excused.iter().copied())
         .chain(x_guards.iter().copied())
+        .chain(guard_latches.iter().copied())
         .chain(holds)
         .filter(|c| seen.insert(*c))
         .collect();
@@ -465,6 +470,7 @@ pub fn seeds_with_record(
         excused: excused.len(),
         excused_bits_cut,
         x_guards: x_guards.len(),
+        x_guard_latches: guard_latches.len(),
         rtl: n_rtl,
         holds: n_holds,
         record_const,
@@ -476,6 +482,84 @@ pub fn seeds_with_record(
         paired,
         simulated,
     }
+}
+
+/// The simulation constants of the value latches that the x guards read.
+///
+/// A guard `gate == 0` or `latch == 0` is inductive only with what it reads: the walk of
+/// [`x_guards`] follows one input that explains each constant and stops at a latch, so the
+/// latches that the rest of the gate or the next state of a guard latch reads (the low bits of
+/// an aligned index that a select needs to stay in range) are not among the guards. Here each
+/// guard gate is expanded through all its inputs down to the latches, and each guard latch
+/// through its next state down to the latches; a latch that `simulated` holds as a constant,
+/// that is no x latch and no guard, is a candidate. Leaf latches are not expanded further.
+/// Untrusted like every candidate. Cost: each gate of the cones once, `O(guards' cones)` (the
+/// seen set is a hash set of the cone, never an array of the design); a guard list that
+/// [`seeds`] cleared gives nothing.
+#[must_use]
+pub fn guard_latches(
+    aig: &Aig,
+    rails: &RailMap,
+    simulated: &[Candidate],
+    guards: &[Candidate],
+) -> Vec<Candidate> {
+    if guards.is_empty() {
+        return Vec::new();
+    }
+    let consts: HashMap<u32, bool> = simulated
+        .iter()
+        .filter_map(|c| match *c {
+            Candidate::Const(l, v) => Some((l.var(), v ^ l.is_negated())),
+            _ => None,
+        })
+        .collect();
+    let x_latch: std::collections::HashSet<u32> = rails
+        .iter()
+        .filter(|(_, x)| !x.is_negated())
+        .map(|(_, x)| x.var())
+        .collect();
+    let guard_vars: std::collections::HashSet<u32> = guards
+        .iter()
+        .filter_map(|c| match *c {
+            Candidate::Const(l, _) => Some(l.var()),
+            _ => None,
+        })
+        .collect();
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut stack: Vec<(u32, bool)> = guards
+        .iter()
+        .rev()
+        .filter_map(|c| match *c {
+            Candidate::Const(l, _) => Some((l.var(), true)),
+            _ => None,
+        })
+        .collect();
+    while let Some((v, expand_latch)) = stack.pop() {
+        if v == 0 || !seen.insert(v) {
+            continue;
+        }
+        match aig.node(v) {
+            Some(Node::And(a, b)) => {
+                stack.push((b.var(), false));
+                stack.push((a.var(), false));
+            }
+            Some(Node::Latch(id)) => {
+                if expand_latch && let Some(l) = aig.latch(id) {
+                    stack.push((l.next.var(), false));
+                }
+                if !expand_latch
+                    && !x_latch.contains(&v)
+                    && !guard_vars.contains(&v)
+                    && let Some(&c) = consts.get(&v)
+                {
+                    out.push(Candidate::Const(Lit::new(v, false), c));
+                }
+            }
+            Some(Node::Input(_)) | None => {}
+        }
+    }
+    out
 }
 
 /// The simulation constants that keep the x latches at 0: the guards of the x sources.
@@ -1219,6 +1303,70 @@ mod tests {
         for z in zeros.iter().chain([&guard]) {
             assert!(out.lemmas.contains(z), "{z:?} not in {:?}", out.lemmas);
         }
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "a small design")]
+    fn a_guard_that_reads_an_aligned_register_keeps_its_x_rails() {
+        // A read of a three-row array at the index `a1 a0` is out of range at 3. `a0`, the low
+        // bit of an aligned index, is always 0, and so is the latch `z` that follows `a1 & a0`
+        // (a registered copy of the condition). The select gate is `z & a0 & a1`: the walk of
+        // the guards stops at the latch `z`, which is 0 in simulation but not inductive alone,
+        // and never reaches `a0` (the constant that `z` and the guard need), like the low bits
+        // of `cl_offset_q` of cva6.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let inc = b.input("inc");
+        let din = b.input("din");
+        let a0 = b.latch("a0", Init::Zero);
+        let a1 = b.latch("a1", Init::Zero);
+        let z = b.latch("z", Init::Zero);
+        let (a0l, a1l, zl) = (b.latch_lit(a0), b.latch_lit(a1), b.latch_lit(z));
+        let na0 = b.and(a0l, inc);
+        b.set_next(a0, na0);
+        b.set_next(a1, inc);
+        let nz = b.and(a1l, a0l);
+        b.set_next(z, nz);
+        let za0 = b.and(zl, a0l);
+        let oor = b.and(za0, a1l);
+        let d = b.latch("d", Init::Zero);
+        let dx = b.latch("dx", Init::Zero);
+        let e = b.latch("e", Init::Zero);
+        b.set_next(d, din);
+        b.set_next(dx, oor);
+        b.set_next(e, din);
+        let (dl, dxl, el) = (b.latch_lit(d), b.latch_lit(dx), b.latch_lit(e));
+        let x = b.and(dl, !el);
+        let y = b.and(!dl, el);
+        let differ = !b.and(!x, !y);
+        let bad = b.and(!dxl, differ);
+        b.bad("out", bad);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(dl, dxl);
+        let mut names = NameTable::new();
+        names.insert(d, G, "d");
+        names.insert(e, I, "d_reg");
+        let s = seeds(&aig, &names, &rails, (8, 16, 7), SimScope::Cones);
+        let paired = &s.candidates[..s.paired];
+        let zero = Candidate::Const(dxl, false);
+        let aligned = Candidate::Const(a0l, false);
+        assert!(paired.contains(&zero), "{paired:?}");
+        assert_eq!(s.x_guards, 1, "{paired:?}");
+        let budget = SearchBudget {
+            conflicts: None,
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let out = induct(&aig, &rails, first, paired.to_vec(), &budget);
+        // The constant of the aligned bit joins the paired loop, and `dx == 0` is kept.
+        assert_eq!(s.x_guard_latches, 1, "{paired:?}");
+        assert!(paired.contains(&aligned), "{paired:?}");
+        assert!(out.lemmas.contains(&aligned), "{:?}", out.lemmas);
+        assert!(out.lemmas.contains(&zero), "{:?}", out.lemmas);
     }
 
     fn b_and(b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit, z: Lit) -> Lit {

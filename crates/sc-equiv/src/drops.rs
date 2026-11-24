@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use sc_equiv_aig::names::{NameTable, Side};
 use sc_equiv_aig::aig::Node;
+use sc_equiv_aig::names::{NameTable, Side};
 use sc_equiv_aig::{Aig, Lit, file_vars};
 use sc_equiv_search::induct::{DropItem, Induction};
 use sc_equiv_search::prune::Reduced;
@@ -103,11 +103,7 @@ pub(crate) fn table(
         }
         for &c in &ind.lemmas {
             let (ex, rel, nm) = lemma(c);
-            let _ = writeln!(
-                s,
-                "{lname}\t{}\tkept\tcand\t{ex}\t{rel}\t{nm}",
-                ind.rounds
-            );
+            let _ = writeln!(s, "{lname}\t{}\tkept\tcand\t{ex}\t{rel}\t{nm}", ind.rounds);
         }
     }
     s
