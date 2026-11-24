@@ -2141,6 +2141,10 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         };
         let _ = tx.send(msg);
     });
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "an output writer: the rows reach it in order through one channel, and it decides nothing"
+    )]
     let staged = std::thread::scope(|scope| {
         let writer = scope.spawn(move || live.run(&drops_path));
         let staged = induct_covered(

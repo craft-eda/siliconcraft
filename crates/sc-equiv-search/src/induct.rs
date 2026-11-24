@@ -2888,7 +2888,8 @@ mod tests {
         assert_eq!(sent.len(), total, "{rows:?}");
         // At the row of round `k` of a loop, the sink has the drops of the rounds up to `k`
         // (the base case with round 1) and no others, in the order of the drops.
-        let mut seen: std::collections::BTreeMap<u32, Vec<Dropped>> = Default::default();
+        let mut seen: std::collections::BTreeMap<u32, Vec<Dropped>> =
+            std::collections::BTreeMap::new();
         let mut checked = 0;
         for row in &rows {
             match row {

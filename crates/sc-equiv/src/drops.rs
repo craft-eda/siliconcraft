@@ -136,14 +136,14 @@ pub(crate) fn table(
     first: Lit,
     loops: &[(String, &Induction)],
 ) -> String {
-    let namer = Namer::new(model, names, red, first);
+    let cols = Namer::new(model, names, red, first);
     let mut s = String::from(HEADER);
     for (lname, ind) in loops {
         for d in &ind.dropped {
-            let _ = writeln!(s, "{}", namer.dropped(lname, d));
+            let _ = writeln!(s, "{}", cols.dropped(lname, d));
         }
         for &c in &ind.lemmas {
-            let (ex, rel, nm) = namer.lemma(c);
+            let (ex, rel, nm) = cols.lemma(c);
             let _ = writeln!(s, "{lname}\t{}\tkept\tcand\t{ex}\t{rel}\t{nm}", ind.rounds);
         }
     }
@@ -228,7 +228,7 @@ impl<'a> Live<'a> {
     reason = "test code: a failed unwrap is the failure"
 )]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use sc_equiv_aig::names::{NameTable, RailMap, Side};
     use sc_equiv_aig::{Aig, Init, Lit};
@@ -261,14 +261,16 @@ mod tests {
     }
 
     fn wait_for(path: &Path, text: &str) -> String {
-        let end = Instant::now() + Duration::from_secs(20);
-        loop {
-            let got = std::fs::read_to_string(path).unwrap_or_default();
-            if got.contains(text) || Instant::now() > end {
-                return got;
+        // At most 4,000 polls of 5 ms: the writer is another thread and flushes at a round.
+        let mut got = String::new();
+        for _ in 0..4000 {
+            got = std::fs::read_to_string(path).unwrap_or_default();
+            if got.contains(text) {
+                break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        got
     }
 
     #[test]
@@ -283,6 +285,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("drops.tsv");
         let (live, tx) = Live::new(&aig, &names, &red, first);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the writer thread of the test borrows the model; it decides nothing"
+        )]
         std::thread::scope(|scope| {
             let p = path.clone();
             scope.spawn(move || live.run(&p));
