@@ -417,9 +417,16 @@ pub fn analyse(
     let steps = 64usize;
     let model = SimModel::new(aig);
     let mut sim_vals: Vec<Vec<u64>> = Vec::new();
-    sample_from(&model, 1, steps as u32, 11, 0, |st| {
-        sim_vals.push((0..=aig.num_vars()).map(|v| st.row(v)[0]).collect());
-    });
+    sample_from(
+        &model,
+        1,
+        u32::try_from(steps).unwrap_or(u32::MAX),
+        11,
+        0,
+        |st| {
+            sim_vals.push((0..=aig.num_vars()).map(|v| st.row(v)[0]).collect());
+        },
+    );
     let name = |v: u32| -> String {
         match aig.node(v) {
             Some(Node::Latch(id)) => red
