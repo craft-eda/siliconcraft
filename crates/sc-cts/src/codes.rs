@@ -55,6 +55,8 @@ pub const BUFFER_MOVES_WINDOW: Code = Code::note("CTS0024");
 pub const WINDOW_FELL_BACK: Code = Code::note("CTS0025");
 /// A buffer placed with the cells around it landed farther from its planned point than the bound.
 pub const BUFFER_TOO_FAR_WINDOW: Code = Code::error("CTS0026");
+/// The clock gates that took a wider cell, placed on sites.
+pub const GATES_PLACED: Code = Code::note("CTS0027");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -185,6 +187,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BUFFER_TOO_FAR_WINDOW,
         summary: "a buffer placed with the cells around it landed too far from its planned point",
         explanation: "A buffer placed with the cells around it (`CTS0024`) landed farther from its planned point than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The message names the buffer, its planned point and its place. Raise the bound, or leave more room near the sinks with a lower `place.global.target_density` or a lower utilisation of the floorplan. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: GATES_PLACED,
+        summary: "the clock gates that took a wider cell, placed on sites",
+        explanation: "A clock gate that takes a stronger cell (`CTS0022`) keeps its origin and grows to the right, over its neighbours. The build places these gates again, as it places its buffers: with the cells around them moved to make room (the window scope of legalisation), else on the nearest free sites (`CTS0025`); the new buffers of the build and the other clock gates stay where they are. The message gives how many gates moved, whether other cells moved and the largest rectilinear move. Severity: note.",
     },
     CodeInfo {
         code: KEPT_INVERTERS,

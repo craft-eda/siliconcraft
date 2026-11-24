@@ -1277,6 +1277,61 @@ fn a_gate_drives_the_first_stage_below_it_within_the_slew_limit() {
     }
 }
 
+/// A clock gate that takes a wider cell (`CTS0022`) is placed again with the cells around it
+/// (`CTS0027`): the design is legal after the build, without the fall-back to free sites
+/// (`CTS0025`).
+#[test]
+fn a_gate_that_takes_a_wider_cell_is_placed_legally() {
+    let dir = tempfile::tempdir().unwrap();
+    let knobs = CELLS
+        .replace("400.0", "30.0")
+        .replace(", \"sky130_fd_sc_hd__clkbuf_16\"", "");
+    let tail = [
+        step("check", "cts.check", &serde_json::json!({})),
+        step("cts", "cts.build", &serde_json::json!({})),
+        step(
+            "pc",
+            "place.check",
+            &serde_json::json!({"require": "legal"}),
+        ),
+    ]
+    .concat();
+    let (_, r, sink) = run_report(&flow_util(
+        dir.path(),
+        &gated(32, 2, 4),
+        GATED_SDC,
+        &knobs,
+        &tail,
+        0.25,
+    ));
+    let c = codes(&sink);
+    assert!(c.contains(&"CTS0022".to_owned()), "{c:?}");
+    // No overlap (`PLC0104`) in the check after the build.
+    assert!(!c.contains(&"PLC0104".to_owned()), "{c:?}");
+    let placed: Vec<String> = {
+        let g = sink.0.lock().unwrap();
+        g.events
+            .iter()
+            .filter_map(|e| match &e.body {
+                EventBody::Diagnostic { diagnostic, .. }
+                    if diagnostic.code().as_str() == "CTS0027" =>
+                {
+                    Some(diagnostic.message.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(placed.len(), 1, "{c:?}");
+    assert!(
+        placed[0].contains("clock gates that took a wider cell moved to legal sites"),
+        "{}",
+        placed[0]
+    );
+    assert!(!c.contains(&"CTS0025".to_owned()), "{c:?}");
+    assert!(r.ok, "{c:?}");
+}
+
 /// A design with one clock gate per entry of `sizes` on `clk`, gate `k` driving `sizes[k]`
 /// registers, and `free` registers on the clock port: trees below the gates of very different
 /// latencies. The registers share one data input and their outputs are open, so the design has

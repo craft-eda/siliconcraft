@@ -697,7 +697,7 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
             .iter()
             .map(|s| matches!(s, ObjSrc::Inst(i) if touched.contains(i)))
             .collect();
-        let p = super::cmd::place_clock_cells(env, &model, &only)?;
+        let p = super::cmd::place_clock_cells(env, &model, &only, &vec![false; only.len()])?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
                 && model.objs.movable[oi]
