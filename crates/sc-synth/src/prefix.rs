@@ -3,18 +3,18 @@
 //! A prefix adder over `m` positions computes, for each position `i`, the group generate and
 //! propagate of the positions `0..=i` with the prefix operator
 //! `(g, p) o (g', p') = (g | p & g', p & p')`, the left operand the more significant group
-//! [@brentkung82]. The graphs differ in the order the operator is applied: the number of logic
+//! \[@brentkung82\]. The graphs differ in the order the operator is applied: the number of logic
 //! levels, the fanout of a node and the wiring tracks between levels are the three costs of the
-//! regular networks [@harris03]. [`PrefixGraph`] holds one graph as data; the constructors are
+//! regular networks \[@harris03\]. [`PrefixGraph`] holds one graph as data; the constructors are
 //! the published networks:
 //!
 //! - [`PrefixGraph::ripple`]: the serial graph, `m - 1` levels, fanout 1, one track;
-//! - [`PrefixGraph::brent_kung`]: `2 log2 m - 1` levels, fanout 2 [@brentkung82];
-//! - [`PrefixGraph::sklansky`]: `log2 m` levels, fanout up to `m / 2` [@sklansky60];
+//! - [`PrefixGraph::brent_kung`]: `2 log2 m - 1` levels, fanout 2 \[@brentkung82\];
+//! - [`PrefixGraph::sklansky`]: `log2 m` levels, fanout up to `m / 2` \[@sklansky60\];
 //! - [`PrefixGraph::kogge_stone`]: `log2 m` levels, fanout 2, `m / 2` tracks (Kogge and Stone,
-//!   1973), the corner of the taxonomy with the most wiring [@harris03].
+//!   1973), the corner of the taxonomy with the most wiring \[@harris03\].
 //!
-//! - [`PrefixGraph::taxonomy`]: the family of Harris [@harris03] over `(l, f, t)` with
+//! - [`PrefixGraph::taxonomy`]: the family of Harris \[@harris03\] over `(l, f, t)` with
 //!   `l + f + t = log2 m - 1`: `l` more logic levels than `log2 m`, fanout `2^f + 1` and `2^t`
 //!   wiring tracks. Its edges and corners are the named networks: Kogge-Stone `(0, 0, L-1)`,
 //!   Sklansky `(0, L-1, 0)`, Brent-Kung `(L-1, 0, 0)`, the Knowles family on the edge `l = 0`
@@ -26,8 +26,8 @@
 //! - [`PrefixGraph::sparse`]: a sparse tree of sparseness `2^s`: the prefix of each group of
 //!   `2^s` positions is made locally, a Kogge-Stone network computes the carry of every
 //!   `2^s`-th position, and one level combines each position with the carry below its group (a
-//!   carry-select of the group). `L + 1` levels [@harris03, sec. on sparse trees; Han-Carlson is
-//!   sparseness 2].
+//!   carry-select of the group). `L + 1` levels \[@harris03, sec. on sparse trees; Han-Carlson is
+//!   sparseness 2\].
 //!
 //! [`Prefix`] builds the gates of a graph through a [`GateSink`], memoised per cell, so only the
 //! gates that a sum or a carry-out reads are made. The lowering and a scratch region of a rebuild
@@ -267,7 +267,7 @@ impl PrefixGraph {
     }
 
     /// The Brent-Kung graph: an up-sweep to the groups that end at `2^k - 1`, then a down-sweep
-    /// that completes the other positions [@brentkung82].
+    /// that completes the other positions \[@brentkung82\].
     #[must_use]
     pub fn brent_kung(m: usize) -> PrefixGraph {
         let mut g = Draft::new(m);
@@ -298,7 +298,7 @@ impl PrefixGraph {
     }
 
     /// The Sklansky graph: at level `k` every position with bit `k` set takes the prefix of the
-    /// last position below its block of `2^k` [@sklansky60].
+    /// last position below its block of `2^k` \[@sklansky60\].
     #[must_use]
     pub fn sklansky(m: usize) -> PrefixGraph {
         let mut g = Draft::new(m);
