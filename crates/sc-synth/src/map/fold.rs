@@ -7,12 +7,17 @@
 //! cell is larger than the cell of the function it computes, and the tie it needs is a net that the
 //! timer holds constant, which stops the remap from editing the logic around it.
 //!
-//! [`fold_constant_pins`] folds them after the cover is made. Gates are in ascending order of
-//! their root, so a gate sees the folded form of its inputs: a gate with a constant pin is
-//! replaced by the smallest cell of the function that is left (the same inputs without the
-//! constant, no negation), by an inverter or by a wire when one input is left, and by a wire to
-//! the constant when none is. A gate that no cell of the left function implements without a
-//! negation stays as it is.
+//! [`fold_constant_pins`] folds them after the cover is made. The gates are visited in the order
+//! of the cover's own connections, drivers first (the node IDs are not a topological order: a
+//! rewrite can give a fanin a higher ID than its reader), so a gate sees the folded form of its
+//! inputs: a gate with a constant pin is replaced by the smallest cell of the function that is
+//! left (the same inputs without the constant, no negation), by an inverter or by a wire when one
+//! input is left, and by a wire to the constant when none is. Every reader of a gate that became
+//! a wire reads its target, so each literal that a gate, a wire or a consumer reads stays driven.
+//! A gate that no cell of the left function implements without a negation stays as it is; so does
+//! a gate with several outputs or with copies, and a gate on or after a connection loop, which is
+//! never visited in order. No cover has a loop: a debug build asserts it here, and the read-back
+//! check of the written netlist refuses one (`SYN0517`).
 
 use std::collections::BTreeMap;
 
@@ -28,7 +33,14 @@ fn constant(l: Lit) -> Option<bool> {
 
 /// Folds the constant pins of the gates of `cover` (see the module). Returns the number of
 /// gates changed or removed.
+///
+/// Serial, and small next to the cover passes that made the cover (under flat synthesis the cover
+/// is the whole design, and so is this): one sort of the outputs of the cover and one binary
+/// search per pin, linear in the cover up to the logarithm of the sort; memory is one entry per
+/// output and pin.
 pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
+    // A gate takes a constant pin only from a constant leaf or a gate folded to a constant, so a
+    // cover without one has nothing to fold.
     if !cover
         .gates
         .iter()
@@ -36,55 +48,145 @@ pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
     {
         return 0;
     }
-    // The literals that a removed gate became: a constant or one of its inputs.
+    let mut gates = std::mem::take(&mut cover.gates);
+    let order = connection_order(&gates);
+    // The literal that each removed gate became: a constant or one of its inputs after their
+    // own fold, so never a removed gate itself.
     let mut subst: BTreeMap<u32, Lit> = BTreeMap::new();
-    let resolve = |subst: &BTreeMap<u32, Lit>, mut l: Lit| -> Lit {
-        // A chain ends: a gate is replaced only by a literal of a lower root.
-        while let Some(&t) = subst.get(&l.raw()) {
-            l = t;
-        }
-        l
-    };
+    let mut removed: Vec<bool> = vec![false; gates.len()];
     let mut changed = 0u32;
-    let mut area = cover.area;
-    let mut out: Vec<Gate> = Vec::with_capacity(cover.gates.len());
+    // The change of area of each changed gate, added in cover order after the visit, so the sum
+    // does not depend on the order of the visit.
+    let mut delta: Vec<Option<f64>> = vec![None; gates.len()];
     let mut wires: Vec<(Lit, Lit)> = Vec::new();
-    for mut g in std::mem::take(&mut cover.gates) {
+    for (at, &i) in order.gates.iter().enumerate() {
+        let g = &mut gates[i];
         for l in &mut g.inputs {
-            *l = resolve(&subst, *l);
+            if let Some(&t) = subst.get(&l.raw()) {
+                *l = t;
+            }
         }
-        let plain =
-            g.partners.is_empty() && g.root_out == 0 && g.copy == 0 && g.input_copies.is_empty();
+        // A gate on or after a loop (none in a cover: the read-back check refuses one with
+        // `SYN0517`) comes last, once every gate it may read is final: it only reads the new
+        // literals.
+        let plain = at < order.ordered
+            && g.partners.is_empty()
+            && g.root_out == 0
+            && g.copy == 0
+            && g.input_copies.is_empty()
+            && !order.copied[i];
         if !plain || !g.inputs.iter().any(|l| constant(*l).is_some()) {
-            out.push(g);
             continue;
         }
-        match fold_gate(&g, lib) {
-            Fold::Keep => out.push(g),
+        match fold_gate(g, lib) {
+            Fold::Keep => {}
             Fold::Wire(to) => {
                 changed += 1;
-                area -= lib.cell_area(g.cell).unwrap_or(0.0);
+                delta[i] = Some(-lib.cell_area(g.cell).unwrap_or(0.0));
                 subst.insert(g.root.raw(), to);
                 wires.push((g.root, to));
+                removed[i] = true;
             }
             Fold::Cell(cell, inputs) => {
                 changed += 1;
-                area += lib.cell_area(cell).unwrap_or(0.0) - lib.cell_area(g.cell).unwrap_or(0.0);
+                delta[i] =
+                    Some(lib.cell_area(cell).unwrap_or(0.0) - lib.cell_area(g.cell).unwrap_or(0.0));
                 g.cell = cell;
                 g.inputs = inputs;
-                out.push(g);
             }
         }
     }
-    cover.gates = out;
-    cover.area = area;
+    cover.gates = gates
+        .into_iter()
+        .zip(removed)
+        .filter_map(|(g, gone)| (!gone).then_some(g))
+        .collect();
+    for d in delta.into_iter().flatten() {
+        cover.area += d;
+    }
     // The wires of the cover point at roots that may have become wires.
     for w in &mut cover.wires {
-        w.1 = resolve(&subst, w.1);
+        if let Some(&t) = subst.get(&w.1.raw()) {
+            w.1 = t;
+        }
     }
     cover.wires.extend(wires);
     cover.wires.sort_by_key(|w| w.0.raw());
     changed
+}
+
+/// The gates of a cover in the order of their connections.
+struct Order {
+    /// Every gate index once: first those in an order where each gate comes after the gates
+    /// it reads (Kahn's algorithm, from the gates that read no gate), then those on or after a
+    /// loop of connections, in cover order.
+    gates: Vec<usize>,
+    /// How many gates of `gates` are in the order of their connections.
+    ordered: usize,
+    /// For each gate, whether its root has another copy.
+    copied: Vec<bool>,
+}
+
+/// The order of the gates of a cover (see [`Order`]): one sort of the outputs of the gates and
+/// one search per pin; memory in proportion to the outputs and pins.
+fn connection_order(gates: &[Gate]) -> Order {
+    // The gate of each (output literal, copy), ascending.
+    let mut drv: Vec<(u32, u16, usize)> = Vec::with_capacity(gates.len());
+    for (i, g) in gates.iter().enumerate() {
+        drv.extend(g.roots().map(|r| (r.raw(), g.copy, i)));
+    }
+    drv.sort_unstable();
+    let find = |l: Lit, copy: u16| -> Option<usize> {
+        drv.binary_search_by_key(&(l.raw(), copy), |x| (x.0, x.1))
+            .ok()
+            .map(|k| drv[k].2)
+    };
+    // The pins of each gate that another gate drives, and the readers of each gate, once for
+    // each pin, grouped by driver.
+    let mut waiting: Vec<usize> = vec![0; gates.len()];
+    let mut start: Vec<usize> = vec![0; gates.len() + 1];
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for (r, g) in gates.iter().enumerate() {
+        for (i, l) in g.inputs.iter().enumerate() {
+            if let Some(d) = find(*l, g.input_copy(i)) {
+                waiting[r] += 1;
+                start[d + 1] += 1;
+                edges.push((d, r));
+            }
+        }
+    }
+    for i in 0..gates.len() {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut readers: Vec<usize> = vec![0; edges.len()];
+    for (d, r) in edges {
+        readers[fill[d]] = r;
+        fill[d] += 1;
+    }
+    let mut ready: Vec<usize> = (0..gates.len())
+        .rev()
+        .filter(|&i| waiting[i] == 0)
+        .collect();
+    let mut order = Vec::with_capacity(gates.len());
+    while let Some(i) = ready.pop() {
+        order.push(i);
+        for &r in &readers[start[i]..start[i + 1]] {
+            waiting[r] -= 1;
+            if waiting[r] == 0 {
+                ready.push(r);
+            }
+        }
+    }
+    let ordered = order.len();
+    debug_assert_eq!(ordered, gates.len(), "a cover has no connection loop");
+    order.extend((0..gates.len()).filter(|&i| waiting[i] != 0));
+    let copied = gates.iter().map(|g| find(g.root, 1).is_some()).collect();
+    Order {
+        gates: order,
+        ordered,
+        copied,
+    }
 }
 
 /// What a gate with a constant pin becomes.
@@ -197,6 +299,7 @@ fn fold_gate(g: &Gate, lib: &MatchLib) -> Fold {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
+    use std::collections::BTreeSet;
     use std::sync::{Arc, OnceLock};
 
     use sc_bit::{Lit, NodeId};
@@ -308,5 +411,226 @@ mod tests {
         let mut c = cover_of(vec![g.clone()]);
         assert_eq!(fold_constant_pins(&mut c, &libs().1), 0);
         assert_eq!(c.gates, vec![g]);
+    }
+
+    /// What `after` reads and nothing drives: each pin of a gate, and each literal that a gate
+    /// of `before` drove (a consumer reads it), followed through one wire as the writer does; and
+    /// each pin of a gate that reads a wire.
+    /// A literal that no gate of `before` drove and no wire names is a source.
+    fn undriven(before: &Cover, after: &Cover) -> Vec<(String, Lit)> {
+        let old: BTreeSet<u32> = before
+            .gates
+            .iter()
+            .flat_map(Gate::roots)
+            .map(Lit::raw)
+            .collect();
+        let now: BTreeSet<u32> = after
+            .gates
+            .iter()
+            .flat_map(Gate::roots)
+            .map(Lit::raw)
+            .collect();
+        let wired: BTreeSet<u32> = after.wires.iter().map(|w| w.0.raw()).collect();
+        let driven = |d: Lit| {
+            constant(d).is_some()
+                || now.contains(&d.raw())
+                || !(old.contains(&d.raw()) || wired.contains(&d.raw()))
+        };
+        let mut bad = Vec::new();
+        for (k, g) in after.gates.iter().enumerate() {
+            for (i, x) in g.inputs.iter().enumerate() {
+                // A gate reads the signal, never a wire (`Gate::inputs`).
+                if wired.contains(&x.raw()) {
+                    bad.push((format!("gate g{k} pin {i} reads a wire"), *x));
+                }
+                let d = after.driver(*x);
+                if !driven(d) {
+                    bad.push((format!("gate g{k} pin {i}"), d));
+                }
+            }
+        }
+        for &r in &old {
+            let d = after.driver(Lit::from_raw(r));
+            if !driven(d) {
+                bad.push((format!("a reader of literal {r}"), d));
+            }
+        }
+        // A consumer of a wire of `before` reads its driver.
+        for &(w, _) in &before.wires {
+            let d = after.driver(w);
+            if !driven(d) {
+                bad.push((format!("a reader of wire {}", w.raw()), d));
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn a_reader_with_a_lower_root_reads_the_target_of_a_chain_of_folded_gates() {
+        // The node IDs are not in the order of the connections: g10 = nand2(g20, b) reads
+        // g20 = and2(g30, 1), which reads g30 = and2(a, 0). g30 is 0, so g20 is 0 and g10 is 1.
+        let before = cover_of(vec![
+            Gate::single(l(10), cell("nand2_1"), vec![l(20), l(2)]),
+            Gate::single(l(20), cell("and2_1"), vec![l(30), Lit::TRUE]),
+            Gate::single(l(30), cell("and2_1"), vec![l(1), Lit::FALSE]),
+        ]);
+        let mut c = before.clone();
+        let changed = fold_constant_pins(&mut c, &libs().1);
+        assert_eq!(undriven(&before, &c), Vec::<(String, Lit)>::new());
+        assert_eq!(changed, 3);
+        assert_eq!(c.gates, Vec::<Gate>::new());
+        assert!(c.area.abs() < 1e-9, "{}", c.area);
+        assert_eq!(c.driver(l(10)), Lit::TRUE);
+        assert_eq!(c.driver(l(20)), Lit::FALSE);
+        assert_eq!(c.driver(l(30)), Lit::FALSE);
+    }
+
+    /// A small LCG: the property test runs from fixed seeds.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    /// The sources of a random cover: nodes 1 to 4.
+    const SOURCES: u32 = 4;
+
+    /// A cover of random gates over the sources, earlier gates, their complements and constants,
+    /// whose roots are a random permutation of the node IDs, so the order of the IDs is not the
+    /// order of the connections. Some gates have an inverter (root `!x`), which later gates
+    /// read, and a few wires of nodes 500 and up carry a source, a gate or a complement.
+    fn random_cover(seed: u64) -> Cover {
+        let names = [
+            "clkinv_1", "nand2_1", "nor2_1", "and2_1", "or2_1", "xor2_1", "a21oi_1", "o21ai_0",
+            "nand3_1", "a22oi_1", "mux2_1", "a21o_1",
+        ];
+        let lib = &libs().1;
+        let cells: Vec<LibCellId> = names
+            .iter()
+            .map(|n| cell(n))
+            .filter(|&c| lib.var_pins(c).is_some())
+            .collect();
+        assert!(cells.len() >= 10, "{} usable cells", cells.len());
+        let mut rng = Rng(seed);
+        let n = 4 + u32::try_from(rng.below(28)).unwrap();
+        let mut ids: Vec<u32> = (10..10 + n).collect();
+        for i in (1..ids.len()).rev() {
+            ids.swap(i, rng.below(i + 1));
+        }
+        let (inv, _) = lib.inverter();
+        let mut pool: Vec<Lit> = (1..=SOURCES).map(l).collect();
+        let mut gates = Vec::new();
+        for s in 1..=SOURCES {
+            if rng.below(3) == 0 {
+                gates.push(Gate::single(l(s).not(), inv, vec![l(s)]));
+                pool.push(l(s).not());
+            }
+        }
+        for &id in &ids {
+            let c = cells[rng.below(cells.len())];
+            let k = lib.var_pins(c).unwrap().len();
+            let inputs = (0..k)
+                .map(|_| match rng.below(6) {
+                    0 => Lit::FALSE,
+                    1 => Lit::TRUE,
+                    _ => pool[rng.below(pool.len())],
+                })
+                .collect();
+            gates.push(Gate::single(l(id), c, inputs));
+            pool.push(l(id));
+            if rng.below(4) == 0 {
+                gates.push(Gate::single(l(id).not(), inv, vec![l(id)]));
+                pool.push(l(id).not());
+            }
+        }
+        gates.sort_by_key(|g| g.root.raw());
+        let mut c = cover_of(gates);
+        c.wires = (0..rng.below(5))
+            .map(|j| {
+                (
+                    l(500 + u32::try_from(j).unwrap()),
+                    pool[rng.below(pool.len())],
+                )
+            })
+            .collect();
+        c
+    }
+
+    /// The value of `x` in cover `c` when source node `i` is bit `i - 1` of `src`.
+    fn value(c: &Cover, lit: Lit, src: u32, memo: &mut BTreeMap<u32, bool>) -> bool {
+        if let Some(v) = constant(lit) {
+            return v;
+        }
+        let to = c.driver(lit);
+        if to != lit {
+            return value(c, to, src, memo);
+        }
+        if let Some(&v) = memo.get(&lit.raw()) {
+            return v;
+        }
+        let v = if let Some(g) = c.gates.iter().find(|g| g.root == lit) {
+            let lib = &libs().1;
+            let (k, bits) = lib.cell_function(g.cell).unwrap();
+            let pins = lib.var_pins(g.cell).unwrap();
+            let mut vars: Vec<usize> = (0..usize::from(k)).collect();
+            vars.sort_by_key(|&v| pins[v]);
+            let mut row = 0usize;
+            for (slot, &var) in vars.iter().enumerate() {
+                row |= usize::from(value(c, g.inputs[slot], src, memo)) << var;
+            }
+            bits >> row & 1 == 1
+        } else {
+            let n = lit.node().raw();
+            assert!(
+                (1..=SOURCES).contains(&n),
+                "literal {} has no driver",
+                lit.raw()
+            );
+            (src >> (n - 1) & 1 == 1) ^ lit.is_compl()
+        };
+        memo.insert(lit.raw(), v);
+        v
+    }
+
+    #[test]
+    fn random_covers_with_constant_pins_fold_to_driven_equivalent_covers() {
+        let lib = &libs().1;
+        let mut changed = 0;
+        for seed in 0..400 {
+            let before = random_cover(seed);
+            let mut after = before.clone();
+            changed += fold_constant_pins(&mut after, lib);
+            assert_eq!(
+                undriven(&before, &after),
+                Vec::<(String, Lit)>::new(),
+                "seed {seed}"
+            );
+            let area: f64 = after
+                .gates
+                .iter()
+                .map(|g| lib.cell_area(g.cell).unwrap())
+                .sum();
+            assert!((after.area - area).abs() < 1e-6, "seed {seed}");
+            assert!(after.area <= before.area + 1e-9, "seed {seed}");
+            let read = before.gates.iter().map(|g| g.root);
+            for r in read.chain(before.wires.iter().map(|w| w.0)) {
+                for src in 0..1u32 << SOURCES {
+                    let (mut m0, mut m1) = (BTreeMap::new(), BTreeMap::new());
+                    assert_eq!(
+                        value(&before, r, src, &mut m0),
+                        value(&after, r, src, &mut m1),
+                        "seed {seed}: literal {} at sources {src:#06b}",
+                        r.raw()
+                    );
+                }
+            }
+        }
+        assert!(changed > 400, "{changed} gates folded");
     }
 }

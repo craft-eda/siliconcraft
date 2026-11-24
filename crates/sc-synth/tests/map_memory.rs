@@ -320,6 +320,6 @@ fn the_cover_is_the_one_pinned() {
     );
     assert_eq!(
         digest(&b.cover),
-        "331de0545039f2fc199331ddf9ef6d008f7630531cc58f8058274083d2feebcb"
+        "6e974972c37a09849b253308aedf768890af5205a273d98469e61f7b385bfc3b"
     );
 }
