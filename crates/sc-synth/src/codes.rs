@@ -370,6 +370,8 @@ pub const SYN0920: Code = Code::note("SYN0920");
 pub const SYN0921: Code = Code::note("SYN0921");
 /// A module with array regions is optimised with no region cuts: the jobs regroup their rows.
 pub const SYN0922: Code = Code::note("SYN0922");
+/// An arithmetic region lost the roles of operand bits that nothing reads.
+pub const SYN0923: Code = Code::note("SYN0923");
 
 /// The design has no Bit IR to inline.
 pub const SYN1001: Code = Code::error("SYN1001");
@@ -1321,7 +1323,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0918,
         summary: "an arithmetic region lost the roles of outputs that nothing reads",
-        explanation: "A pass removed the node of a sum bit or of the carry-out of an arithmetic region because nothing reads it. The region stays an adder with fewer outputs and loses the roles of those outputs. The message names the region and the number of roles. A region that loses an operand or carry-in signal, or its last output, is dissolved instead (`DB0016`). Severity: note.",
+        explanation: "A pass removed the node of a sum bit or of the carry-out of an arithmetic region because nothing reads it. The region stays an adder with fewer outputs and loses the roles of those outputs. The message names the region and the number of roles. A region that loses its last output is dissolved instead (`DB0016`). Severity: note.",
     },
     CodeInfo {
         code: SYN0919,
@@ -1342,6 +1344,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0922,
         summary: "the jobs rebuild the gates of an array region with no region tag",
         explanation: "`synth.logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. Leave `logic_opt.region_cuts` on to keep the array reads as lowered. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0923,
+        summary: "an arithmetic region lost the roles of operand bits that nothing reads",
+        explanation: "A pass removed the node of an operand bit or of the carry-in of an arithmetic region because nothing reads it: only outputs that nothing reads needed it, as the top bits of a product wider than the bits the design keeps. The region stays an adder of the operand bits left and loses the roles of those bits. The message names the region and the number of roles. Severity: note.",
     },
     CodeInfo {
         code: SYN1001,

@@ -1,9 +1,13 @@
 //! The arithmetic mark on the Bit IR: which regions lost a boundary signal.
 //!
 //! A region of an adder or carry chain names its boundary signals by role (`sc_db::Role`) as
-//! Bit IR literals. A pass that removes the node of a role literal ends the region: the caller
-//! dissolves it with `Txn::dissolve_dp_region`, which gives the note `DB0016`, so a mark is
-//! never lost without a trace.
+//! Bit IR literals. A role whose node a pass removed because nothing reads it is taken out and
+//! the region stays: an unread output ([`prune_unread_outputs`]) and an operand bit that only
+//! unread outputs needed ([`prune_unread_operands`], the top bits of a product wider than what
+//! the design keeps). A region left with no output, or that lost an operand that is still read
+//! elsewhere (no such pass exists), ends: the caller dissolves it with
+//! `Txn::dissolve_dp_region`, which gives the note `DB0016`, so a mark is never lost without a
+//! trace.
 
 use sc_bit::BitIr;
 use sc_core::id::DpRegionId;
@@ -56,10 +60,49 @@ pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
     out
 }
 
+/// Takes out the operand roles (`A`, `B`, `Cin`, `FuseA`, `FuseB`) of an arithmetic region whose
+/// node a pass removed because nothing reads it, when the region keeps a live output role: no
+/// output of the region reads such a bit (the bit is dead), so the region computes the same
+/// outputs from the operands left. An array region keeps its rule (a lost row select dissolves
+/// it). Returns, per region and in region order, the number of roles taken out; the caller
+/// notes it (`SYN0923`). One pass over the role literals. Call it after
+/// [`prune_unread_outputs`].
+pub fn prune_unread_operands(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
+    /// A region whose roles change: module, region, the roles it keeps, the roles taken out.
+    type RoleChange = (sc_bit::BModuleId, DpRegionId, Vec<(Role, sc_bit::Lit)>, u32);
+    let mut changes: Vec<RoleChange> = Vec::new();
+    for (m, r, ports) in ir.arith_regions() {
+        let array = ports
+            .iter()
+            .any(|(role, _)| matches!(role, Role::RData(_) | Role::Row(..)));
+        let live_output = ports
+            .iter()
+            .any(|(role, l)| is_output(*role) && ir.is_alive(l.node()));
+        if array || !live_output {
+            continue;
+        }
+        let keep: Vec<(Role, sc_bit::Lit)> = ports
+            .iter()
+            .copied()
+            .filter(|(role, l)| is_output(*role) || ir.is_alive(l.node()))
+            .collect();
+        if keep.len() != ports.len() {
+            let n = u32::try_from(ports.len() - keep.len()).unwrap_or(u32::MAX);
+            changes.push((m, r, keep, n));
+        }
+    }
+    let mut out = Vec::with_capacity(changes.len());
+    for (m, r, keep, n) in changes {
+        ir.set_arith_ports(m, r, keep);
+        out.push((r, n));
+    }
+    out
+}
+
 /// The regions that lost what makes them an adder, in region order: an operand or carry-in
 /// literal on a node that is no longer live, or no output role left (every sum bit and the
 /// carry-out are gone, or there were none left to record). Constants are never lost. One pass
-/// over the role literals. Call [`prune_unread_outputs`] first.
+/// over the role literals. Call [`prune_unread_outputs`] and [`prune_unread_operands`] first.
 #[must_use]
 pub fn lost_regions(ir: &BitIr) -> Vec<DpRegionId> {
     let mut out: Vec<DpRegionId> = Vec::new();
@@ -148,6 +191,44 @@ mod tests {
             .collect();
         assert_eq!(left, vec![Role::A(0), Role::Sum(0), Role::Cout]);
         assert_eq!(lost_regions(&ir).len(), 0);
+    }
+
+    #[test]
+    fn an_unread_top_operand_bit_loses_its_role_and_the_region_stays() {
+        // Two bits: sum 0 = a0 ^ b0 is read, sum 1 = a1 ^ b1 ^ (a0 & b0) is not, and the
+        // operand bits 1 are gates (as the rows of a product) that only sum 1 reads.
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let r = DpRegionId::new(0);
+        let [a0, b0, x, y] = ["a0", "b0", "x", "y"].map(|n| ir.add_input(m, n, 0).unwrap());
+        let a1 = ir.and(m, x, y, None).unwrap();
+        let b1 = ir.xor(m, x, y, None).unwrap();
+        let s0 = ir.xor(m, a0, b0, Some(r)).unwrap();
+        let c0 = ir.and(m, a0, b0, Some(r)).unwrap();
+        let p1 = ir.xor(m, a1, b1, Some(r)).unwrap();
+        let s1 = ir.xor(m, p1, c0, Some(r)).unwrap();
+        ir.add_output(m, "o", 0, s0).unwrap();
+        ir.set_arith_ports(
+            m,
+            r,
+            vec![
+                (Role::A(0), a0),
+                (Role::B(0), b0),
+                (Role::A(1), a1),
+                (Role::B(1), b1),
+                (Role::Sum(0), s0),
+                (Role::Sum(1), s1),
+            ],
+        );
+        // What nothing reads goes, as the removal of unread logic does it.
+        for n in [s1, p1, c0, a1, b1] {
+            ir.kill_node(n.node()).unwrap();
+        }
+        assert_eq!(super::prune_unread_outputs(&mut ir), vec![(r, 1, false)]);
+        assert_eq!(super::prune_unread_operands(&mut ir), vec![(r, 2)]);
+        let left: Vec<Role> = ir.arith_ports(m, r).iter().map(|p| p.0).collect();
+        assert_eq!(left, vec![Role::A(0), Role::B(0), Role::Sum(0)]);
+        assert_eq!(lost_regions(&ir), Vec::<DpRegionId>::new());
     }
 
     #[test]

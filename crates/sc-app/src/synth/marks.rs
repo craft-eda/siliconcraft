@@ -4,13 +4,16 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_db::Txn;
-use sc_synth::arith::{lost_regions, prune_unread_outputs};
-use sc_synth::codes::{SYN0918, SYN0921};
+use sc_synth::arith::{lost_regions, prune_unread_operands, prune_unread_outputs};
+use sc_synth::codes::{SYN0918, SYN0921, SYN0923};
 
-/// Takes the roles of unread outputs out of `bit` and returns one note for each region that
-/// lost some: `SYN0918` for an arithmetic region, `SYN0921` for an array region. Call it before the Bit IR is set in the transaction.
+/// Takes the roles of unread outputs, and then of the operand bits that only those needed, out
+/// of `bit` and returns one note for each region that lost some: `SYN0918` (outputs) and
+/// `SYN0923` (operand bits) for an arithmetic region, `SYN0921` for an array region. Call it before the Bit IR is set in the transaction.
 pub(super) fn prune_notes(bit: &mut BitIr) -> Vec<Diagnostic> {
-    prune_unread_outputs(bit)
+    let outputs = prune_unread_outputs(bit);
+    let operands = prune_unread_operands(bit);
+    outputs
         .into_iter()
         .map(|(r, n, array)| {
             if array {
@@ -30,6 +33,15 @@ pub(super) fn prune_notes(bit: &mut BitIr) -> Vec<Diagnostic> {
                 )
             }
         })
+        .chain(operands.into_iter().map(|(r, n)| {
+            Diagnostic::new(
+                SYN0923,
+                format!(
+                    "arithmetic region {r} lost the roles of {n} operand {} that nothing reads",
+                    if n == 1 { "bit" } else { "bits" }
+                ),
+            )
+        }))
         .collect()
 }
 
@@ -110,6 +122,60 @@ mod tests {
         // Nothing reads `h`, so it goes.
         ir.kill_node(h.node()).unwrap();
         (db, ir)
+    }
+
+    #[test]
+    fn a_region_whose_unread_top_operand_bit_goes_keeps_its_mark_with_syn0923() {
+        // Sum 0 = a0 ^ b0 is read; sum 1 and the operand gate a1 that only it reads go.
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let [a0, b0, x, y] = ["a0", "b0", "x", "y"].map(|n| ir.add_input(m, n, 0).unwrap());
+        let r = DpRegionId::new(0);
+        let a1 = ir.and(m, x, y, None).unwrap();
+        let s0 = ir.xor(m, a0, b0, Some(r)).unwrap();
+        let s1 = ir.xor(m, a1, a0, Some(r)).unwrap();
+        ir.add_output(m, "o", 0, s0).unwrap();
+        ir.set_arith_ports(
+            m,
+            r,
+            vec![
+                (Role::A(0), a0),
+                (Role::B(0), b0),
+                (Role::A(1), a1),
+                (Role::Sum(0), s0),
+                (Role::Sum(1), s1),
+            ],
+        );
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let rec = ArithRecord {
+            kind: ArithKind::Add,
+            width: 2,
+            parent: None,
+        };
+        t.add_dp_region_with("r0", rec);
+        t.set_extension(Arc::new(ir.clone())).unwrap();
+        let _ = t.commit("setup");
+        ir.kill_node(s1.node()).unwrap();
+        ir.kill_node(a1.node()).unwrap();
+        let pruned = super::prune_notes(&mut ir);
+        let codes: Vec<&str> = pruned.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes, ["SYN0918", "SYN0923"]);
+        assert_eq!(
+            pruned[1].message,
+            format!("arithmetic region {r} lost the roles of 1 operand bit that nothing reads")
+        );
+        let bit = Arc::new(ir);
+        let mut t = db.begin();
+        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+            .unwrap();
+        assert_eq!(dissolve_lost(&mut t, &bit).unwrap().len(), 0);
+        let _ = t.commit("step");
+        let d = db.snapshot().design;
+        assert!(d.dp_regions.is_alive(r));
+        let stored = d.ext::<BitIr>(&BIT).unwrap();
+        let roles: Vec<Role> = stored.arith_ports(m, r).iter().map(|p| p.0).collect();
+        assert_eq!(roles, [Role::A(0), Role::B(0), Role::Sum(0)]);
     }
 
     #[test]
