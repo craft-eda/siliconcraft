@@ -60,6 +60,8 @@ pub const WINDOW_FELL_BACK: Code = Code::note("CTS0025");
 pub const CLOCK_CELLS_HELD: Code = Code::note("CTS0028");
 /// A clock cell whose planned point has no site landed farther from it than the bound.
 pub const CLOCK_CELL_TOO_FAR: Code = Code::error("CTS0029");
+/// Clock gates that take a stronger cell to drive the tree below them with no root buffer.
+pub const GATES_DRIVE_TREE: Code = Code::note("CTS0030");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -190,6 +192,11 @@ pub const CODES: &[CodeInfo] = &[
         code: CLOCK_CELL_TOO_FAR,
         summary: "a clock cell whose point has no site landed too far from it",
         explanation: "A clock cell has no site at its planned point (a blockage, a macro, no row, another clock cell), and the nearest site clear of fixed objects and the other clock cells is farther than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The message names the cell, its planned point and its place. Raise the bound, or keep blockages and macros away from the sinks. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: GATES_DRIVE_TREE,
+        summary: "clock gates take a stronger cell to drive their tree with no root buffer",
+        explanation: "The build drives the tree below a clock gate from the gate itself where the gate, or a stronger cell that can stand for it (the same pins, functions and sequential behaviour), drives the top of that tree within the share `cts.limit_share` of the slew and capacitance limits and the sinks below get less latency than with a buffer at the gate output. The smallest such cell is taken, never the strongest, which stays in reserve for the stage at the places of its loads (`CTS0022`). These gates took a stronger cell for it; the message gives the count and the first gates with their old and new cell and the slew of the stage at the places of its loads. Severity: note.",
     },
     CodeInfo {
         code: KEPT_INVERTERS,

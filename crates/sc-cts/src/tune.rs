@@ -204,13 +204,14 @@ pub fn tune_to(
         let plans = sc_kernel::try_map(&todo, |_, &(i, d)| {
             let v = point_node(&nodes[i], sinks, &t.load, &t.slew, i);
             let target = v.above(m).0.tmax + d;
-            // The stem runs up the wire toward the node above. Under the root it ends there:
+            // The stem runs up the wire toward the node above. Under the root there is none:
             // the root stage is the driver's (a gate's delay at its load is not the tree's), so
-            // its wire may only shorten. Under a buffer it may run on past it, and the buffer's
-            // stage takes the longer wire.
+            // its wire keeps its length, and a delay stage there stands at the point it pads.
+            // Under a buffer it may run on past it, and the buffer's stage takes the longer
+            // wire.
             let (toward, budget) = match toward_of(nodes, i) {
+                _ if drv[i] == 0 => (nodes[i].at, 0),
                 Some(q) => (q, manhattan(nodes[i].at, q).min(reach)),
-                None if drv[i] == 0 => (nodes[i].at, 0),
                 None => (beyond(nodes[i].at, reach), reach),
             };
             let (pad, _) = plan_pad(&v, target, budget, t.slew[i], m, lim);

@@ -1240,10 +1240,9 @@ fn slew_after_gate(s: &Session, gate: &str) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// A clock gate of the weakest size drives the buffer at the root of the tree below it. With a
-/// slew limit of 80 ps the build puts that buffer at the gate's output, so no gate takes a
-/// stronger cell (`CTS0022`) or breaks the limit (`CTS0023`), and the timer's slew at the
-/// gate's loads is within the limit.
+/// A clock gate of the weakest size drives the top of the tree below it, or the buffer at its
+/// output where it cannot drive the top within the limit. With a slew limit of 80 ps no gate
+/// breaks the limit (`CTS0023`), and the timer's slew at the gate's loads is within it.
 #[test]
 fn a_gate_drives_the_first_stage_below_it_within_the_slew_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -1257,13 +1256,15 @@ fn a_gate_drives_the_first_stage_below_it_within_the_slew_limit() {
         0.25,
     ));
     assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
-    let msgs: Vec<String> = {
+    let warned: Vec<String> = {
         let g = sink.0.lock().unwrap();
         g.events
             .iter()
             .filter_map(|e| match &e.body {
                 EventBody::Diagnostic { diagnostic, .. }
-                    if diagnostic.code().as_str() == "CTS0022" =>
+                    if diagnostic.code().as_str() == "CTS0023"
+                        || diagnostic.code().as_str() == "CTS0030"
+                        || diagnostic.code().as_str() == "CTS0022" =>
                 {
                     Some(diagnostic.message.clone())
                 }
@@ -1271,14 +1272,61 @@ fn a_gate_drives_the_first_stage_below_it_within_the_slew_limit() {
             })
             .collect()
     };
-    // The first stage below each gate stands at its output, so the weakest gate keeps the share
-    // of the limit and keeps its cell.
-    assert!(msgs.is_empty(), "{msgs:?}");
-    assert!(!codes(&sink).contains(&"CTS0023".to_owned()));
+    assert!(!codes(&sink).contains(&"CTS0023".to_owned()), "{warned:?}");
     for g in ["cga", "cgb"] {
         let slew = slew_after_gate(&s, g);
         assert!(slew <= 80.0, "{g}: {slew} ps");
     }
+}
+
+/// A clock gate that can drive the top of the tree below it within the slew limit, as it is or
+/// with a stronger cell, drives it with no buffer at its output: no buffer of that tree stands
+/// at the gate's output pin, no gate breaks the slew limit at the legal places of its loads
+/// and the design is legal after the build.
+#[test]
+fn a_gate_that_can_drive_its_tree_has_no_root_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        step("check", "cts.check", &serde_json::json!({})),
+        step("cts", "cts.build", &serde_json::json!({})),
+        step(
+            "pc",
+            "place.check",
+            &serde_json::json!({"require": "legal"}),
+        ),
+    ]
+    .concat();
+    let (s, r, sink) = run_report(&flow_util(
+        dir.path(),
+        &gated(32, 2, 4),
+        GATED_SDC,
+        CELLS,
+        &tail,
+        0.25,
+    ));
+    let c = codes(&sink);
+    assert!(r.ok, "{c:?}");
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    for g in ["cga", "cgb"] {
+        let tree = rec
+            .trees()
+            .iter()
+            .find(|t| sc_ctree::netlist::obj_name(d, t.root()) == format!("{g}/GCLK"))
+            .unwrap();
+        let at_root: Vec<_> = (1..tree.len())
+            .filter(|&i| tree.parent(i) == Some(0))
+            .filter(|&i| tree.role(i) == sc_ctree::Role::Buffer && tree.at(i) == tree.at(0))
+            .collect();
+        assert!(
+            at_root.is_empty(),
+            "{g}: buffers {at_root:?} at the gate output"
+        );
+    }
+    // No gate breaks the limit at the legal places of its loads.
+    assert!(!c.contains(&"CTS0023".to_owned()), "{c:?}");
+    assert!(!c.contains(&"PLC0104".to_owned()), "{c:?}");
 }
 
 /// A clock gate that takes a wider cell (`CTS0022`) keeps its site and the cells it grows over

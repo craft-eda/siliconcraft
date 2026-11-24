@@ -155,6 +155,7 @@ pub(super) fn balance(
             sinks: x.sinks.clone(),
             objs: x.objs.clone(),
             curves: x.curves.clone(),
+            gate_cell: x.gate_cell,
         })
     };
     // Pass 1, the deepest trees first: each tree is tuned against the slews its gate inputs
@@ -206,15 +207,7 @@ pub(super) fn balance(
             let t = if floors[j].is_finite() {
                 tune_one(&first[k], &later[k], floors[j])?
             } else {
-                let x = &first[k];
-                Made {
-                    tree: x.tree,
-                    built: x.built.clone(),
-                    ev: x.ev.clone(),
-                    sinks: x.sinks.clone(),
-                    objs: x.objs.clone(),
-                    curves: x.curves.clone(),
-                }
+                first[k].clone()
             };
             Ok(t)
         })?;

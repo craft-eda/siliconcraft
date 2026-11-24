@@ -19,7 +19,7 @@ use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId};
 use sc_ctree::Obj;
 use sc_cts::NodeKind;
-use sc_cts::codes::{GATES_OVER_SLEW, GATES_SIZED};
+use sc_cts::codes::{GATES_DRIVE_TREE, GATES_OVER_SLEW, GATES_SIZED};
 use sc_cts::dme::NONE;
 use sc_db::{LibSet, MasterRef, Txn};
 use sc_opt::ResizePlan;
@@ -31,6 +31,9 @@ use super::cmd::Edit;
 struct Gate {
     inst: InstId,
     cell: LibCellId,
+    /// The cell the build chose for the gate to drive its tree with no root buffer, else its
+    /// own.
+    start: LibCellId,
     out_pin: u16,
     at: Point,
     loads: Vec<StageSink>,
@@ -50,7 +53,7 @@ struct Choice {
 /// a clock gate has no Liberty function (the cell's state table gives it), so the sizes of the
 /// optimiser (`sc_buffer::Sizes`, which needs one) do not hold it. One pass over the cells of
 /// the library set.
-fn larger(libs: &LibSet, cell: LibCellId) -> Vec<LibCellId> {
+pub(super) fn larger(libs: &LibSet, cell: LibCellId) -> Vec<LibCellId> {
     let old = libs.master(cell);
     let Some(area) = old.area_um2 else {
         return Vec::new();
@@ -176,6 +179,7 @@ pub(super) fn size(
         gates.push(Gate {
             inst,
             cell,
+            start: m.gate_cell.unwrap_or(cell),
             out_pin: u16::try_from(ix).unwrap_or(u16::MAX),
             at,
             loads,
@@ -187,8 +191,8 @@ pub(super) fn size(
     let mut by_cell: BTreeMap<LibCellId, Vec<LibCellId>> = BTreeMap::new();
     for g in &gates {
         by_cell
-            .entry(g.cell)
-            .or_insert_with(|| larger(libs, g.cell));
+            .entry(g.start)
+            .or_insert_with(|| larger(libs, g.start));
     }
     let limit = e.lim.share * e.lim.max_slew_ps;
     let chosen = sc_kernel::try_map(&gates, |_, g| {
@@ -197,10 +201,10 @@ pub(super) fn size(
                 .driver_stage_estimate(sc_timing::Scenario(0), c, g.out_pin, g.at, &g.loads, true)
                 .map(|s| s.worst_slew_ps)
         };
-        let s0 = est(g.cell)?;
+        let s0 = est(g.start)?;
         if s0 <= limit {
             return Ok(Choice {
-                to: g.cell,
+                to: g.start,
                 slew_ps: s0,
                 fits: true,
             });
@@ -208,11 +212,11 @@ pub(super) fn size(
         // The first cell that keeps the limit; when none does, the one with the least slew
         // (the gate keeps its cell unless another gives less).
         let mut best = Choice {
-            to: g.cell,
+            to: g.start,
             slew_ps: s0,
             fits: false,
         };
-        for &c in by_cell.get(&g.cell).into_iter().flatten() {
+        for &c in by_cell.get(&g.start).into_iter().flatten() {
             let s = est(c)?;
             if s <= limit {
                 return Ok(Choice {
@@ -232,8 +236,8 @@ pub(super) fn size(
         Ok(best)
     })?;
     let mut resizes = Vec::new();
-    let (mut sized, mut over) = (String::new(), String::new());
-    let (mut n_sized, mut n_over) = (0u64, 0u64);
+    let (mut sized, mut over, mut drive) = (String::new(), String::new(), String::new());
+    let (mut n_sized, mut n_over, mut n_drive) = (0u64, 0u64, 0u64);
     for (g, c) in gates.iter().zip(&chosen) {
         if c.to != g.cell {
             resizes.push(ResizePlan {
@@ -241,6 +245,22 @@ pub(super) fn size(
                 from: g.cell,
                 to: c.to,
             });
+        }
+        if c.to == g.start && g.start != g.cell {
+            n_drive += 1;
+            if n_drive <= 3 {
+                let _ = write!(
+                    drive,
+                    "{}`{}` from `{}` to `{}` ({:.0} ps)",
+                    if n_drive > 1 { ", " } else { "" },
+                    t.name(*d.insts.name.get(g.inst.raw())),
+                    libs.master(g.cell).name,
+                    libs.master(c.to).name,
+                    c.slew_ps
+                );
+            }
+        }
+        if c.to != g.start {
             n_sized += 1;
             if n_sized <= 3 {
                 let _ = write!(
@@ -267,6 +287,14 @@ pub(super) fn size(
                 );
             }
         }
+    }
+    if n_drive > 0 {
+        env.emit(Diagnostic::new(
+            GATES_DRIVE_TREE,
+            format!(
+                "{n_drive} clock gates take a stronger cell to drive the tree below them with no root buffer; first: {drive}"
+            ),
+        ));
     }
     if n_sized > 0 {
         env.emit(Diagnostic::new(
