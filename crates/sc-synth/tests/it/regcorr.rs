@@ -385,10 +385,22 @@ fn a_relation_that_holds_only_after_a_hold_constant_was_put_in_is_refused() {
     // Gold: `h` resets to 0 and never loads, `x <= h`. The hold step replaces `h` by 0, so the
     // pass sees `x <= 0` and finds `x == 0`. In gold `x` after one step is `h` of the start,
     // which is free, so with one step of the reset phase the relation does not hold from step
-    // 1 on whatever the start was; with two steps `h` is 0 after the first.
+    // 1 on whatever the start was; with two steps `h` is 0 after the first. (`h` has a
+    // synchronous reset: an asynchronous one shows its value in step 0 and needs one step less.)
     let (gold, m) = module(|ir, m, [clk, rst, en, x]| {
         let n = never(ir, m, en, x);
-        let h = dff(ir, m, "h", reset(clk, rst, x, Some(n), SetReset::Reset));
+        let h = dff(
+            ir,
+            m,
+            "h",
+            DffSpec {
+                clk,
+                d: x,
+                en: Some(n),
+                async_ctrl: None,
+                sync_ctrl: Some((rst.not(), SetReset::Reset)),
+            },
+        );
         let q = dff(ir, m, "xr", plain(clk, h, None));
         vec![q]
     });
@@ -400,6 +412,122 @@ fn a_relation_that_holds_only_after_a_hold_constant_was_put_in_is_refused() {
     assert_eq!((one.pass.constants(), one.removed), (0, 0));
     let two = run_on(gold, reduced, m, 2, false);
     assert_eq!((two.pass.constants(), two.removed), (1, 1));
+}
+
+#[test]
+fn a_register_behind_an_asynchronous_reset_register_is_constant_after_one_reset_step() {
+    // `h` resets to 0 asynchronously and never loads; `xr` reads it. An asynchronous control
+    // acts on `q` in the step it is active (as `seq::lower_async` does for sign-off), so `h` is
+    // 0 in step 0 and `xr` is 0 in step 1 with `equiv.reset_steps` = 1.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let h = dff(ir, m, "h", reset(clk, rst, x, Some(n), SetReset::Reset));
+        let q = dff(ir, m, "xr", plain(clk, h, None));
+        vec![q]
+    });
+    let r = run_steps(ir, m, 1);
+    assert_eq!((r.pass.constants(), r.removed), (2, 2));
+}
+
+#[test]
+fn a_reset_that_passes_through_an_asynchronous_register_needs_no_extra_step() {
+    // `rst_n` async-resets `f` (which loads 1); `f` async-resets `g`, which never loads; `xr`
+    // reads `g`. Port to `f` to `g`: both asynchronous stages act in step 0, so `g` is 0 in
+    // step 0 and `xr` is 0 in step 1 (cva6: `rst_ni` to `rst_uarch_n` to the cache).
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let f = dff(
+            ir,
+            m,
+            "f",
+            reset(clk, rst, Lit::TRUE, None, SetReset::Reset),
+        );
+        let g = dff(ir, m, "g", reset(clk, f, x, Some(n), SetReset::Reset));
+        let q = dff(ir, m, "xr", plain(clk, g, None));
+        vec![q, f]
+    });
+    let r = run_steps(ir, m, 1);
+    assert_eq!((r.pass.constants(), r.removed), (2, 2));
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["f"]);
+}
+
+/// The semantics page ("State") written out for the chain of the test above, one step at a
+/// time from every start: the stored values `(f, g, xr)` after `steps` steps with the reset
+/// active in all of them. The output `q` of a flop with an asynchronous control is the reset
+/// value while the control is active (`sc_equiv_model::seq::lower_async`).
+fn reference_chain(start: (bool, bool, bool), steps: u32) -> (bool, bool, bool) {
+    let mut st = start;
+    for _ in 0..steps {
+        let f_q = false; // rst_n is 0: f is reset at once
+        let g_q = if f_q { st.1 } else { false }; // f is 0: g is reset at once
+        // f loads 1, g holds, xr loads the output of g.
+        st = (true, g_q, g_q);
+    }
+    st
+}
+
+#[test]
+fn the_unroll_agrees_with_the_semantics_page_on_the_chain() {
+    // Every start of the three flops, one reset step: the reference has `g` and `xr` at 0
+    // (the claim of the pass) and `f` at 1 (no claim: it is not a constant before the reset).
+    for s in 0..8u8 {
+        let start = (s & 1 == 1, s & 2 == 2, s & 4 == 4);
+        let (_, g, xr) = reference_chain(start, 1);
+        assert!(!g && !xr, "start {start:?}");
+    }
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let f = dff(
+            ir,
+            m,
+            "f",
+            reset(clk, rst, Lit::TRUE, None, SetReset::Reset),
+        );
+        let g = dff(ir, m, "g", reset(clk, f, x, Some(n), SetReset::Reset));
+        let q = dff(ir, m, "xr", plain(clk, g, None));
+        vec![q, f]
+    });
+    let r = run_steps(ir, m, 1);
+    // The pass keeps exactly the flop that the reference does not fix at 0.
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["f"]);
+}
+
+#[test]
+fn a_synchronous_reset_derived_from_a_register_takes_one_more_step() {
+    // `f` async-resets (loads 1); `g` has a synchronous reset on `f` and never loads; `xr`
+    // reads `g`. The synchronous reset takes effect at the next step: `g` is 0 from step 1
+    // (a constant at `equiv.reset_steps` = 1), `xr` from step 2.
+    let build = || {
+        module(|ir, m, [clk, rst, en, x]| {
+            let n = never(ir, m, en, x);
+            let f = dff(
+                ir,
+                m,
+                "f",
+                reset(clk, rst, Lit::TRUE, None, SetReset::Reset),
+            );
+            let g = dff(
+                ir,
+                m,
+                "g",
+                DffSpec {
+                    clk,
+                    d: x,
+                    en: Some(n),
+                    async_ctrl: None,
+                    sync_ctrl: Some((f.not(), SetReset::Reset)),
+                },
+            );
+            let q = dff(ir, m, "xr", plain(clk, g, None));
+            vec![q, f]
+        })
+    };
+    let (ir, m) = build();
+    let one = run_steps(ir, m, 1);
+    assert_eq!(one.pass.constants(), 1);
+    let (ir, m) = build();
+    let two = run_steps(ir, m, 2);
+    assert_eq!(two.pass.constants(), 2);
 }
 
 #[test]

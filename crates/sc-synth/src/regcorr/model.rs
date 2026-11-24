@@ -172,23 +172,49 @@ impl Model {
         Some(model)
     }
 
-    /// Orders the gates, fanins first, with an explicit stack; `None` on a loop.
+    /// Whether node `k` is an item of the evaluation order: a gate, or a flop with an
+    /// asynchronous control (its visible output `q` depends on that control in the same step,
+    /// as in the sign-off model, `sc_equiv_model::seq::lower_async`).
+    pub(super) fn is_item(&self, k: usize) -> bool {
+        match self.kind[k] {
+            Kind::And | Kind::Xor => true,
+            Kind::Reg => self.regs[self.reg_of[k] as usize].asynch.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The nodes that item `k` reads in the same step: the fanins of a gate, or the control of
+    /// the asynchronous reset or set of a flop (twice).
+    pub(super) fn item_reads(&self, k: usize) -> [usize; 2] {
+        if self.kind[k] == Kind::Reg {
+            let c = self.regs[self.reg_of[k] as usize]
+                .asynch
+                .map_or(0, |c| c.0.node());
+            [c, c]
+        } else {
+            [self.fan[k][0].node(), self.fan[k][1].node()]
+        }
+    }
+
+    /// Orders the items (gates and flops with an asynchronous control), what they read first,
+    /// with an explicit stack; `None` on a loop. A loop through the asynchronous control of a
+    /// flop is a loop here as it is in the sign-off model.
     fn topo(&mut self) -> Option<()> {
         let n = self.kind.len();
         let mut state = vec![0u8; n];
         let mut order = Vec::new();
         let mut stack: Vec<(usize, u8)> = Vec::new();
         for root in 0..n {
-            if !matches!(self.kind[root], Kind::And | Kind::Xor) || state[root] != 0 {
+            if !self.is_item(root) || state[root] != 0 {
                 continue;
             }
             state[root] = 1;
             stack.push((root, 0));
             while let Some(&mut (g, ref mut i)) = stack.last_mut() {
                 if *i < 2 {
-                    let c = self.fan[g][usize::from(*i)].node();
+                    let c = self.item_reads(g)[usize::from(*i)];
                     *i += 1;
-                    if matches!(self.kind[c], Kind::And | Kind::Xor) {
+                    if self.is_item(c) {
                         match state[c] {
                             0 => {
                                 state[c] = 1;

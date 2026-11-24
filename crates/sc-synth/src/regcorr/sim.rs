@@ -31,6 +31,11 @@
 //!   relation is a candidate only if it holds from the reference point on. `WARMUP` is ours, not
 //!   the papers'; a dependency chain longer than it is not found (the induction is the only
 //!   judge, so this costs candidates, never correctness).
+//! - An asynchronous control acts on the output of its flop in the step it is active, as in the
+//!   sign-off model: a flop that has one is an item of `Model::order` beside the gates, and the
+//!   `Seq` gives its readers `mux(control, value, stored)` on the register row as a kernel node,
+//!   so they see the control in the same step. The sampled and the stored value is the stored
+//!   one.
 //! - Serial parts: the loop over steps and levels of the kernel, the model build (one pass, once
 //!   per module) and the sort that counts the classes of a round (one sort of `registers` keys,
 //!   small against a round of simulation, which is `nodes * BLOCK * COLUMNS`). The hashes of a
@@ -132,6 +137,24 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
     };
     for &g in &m.order {
         let g = g as usize;
+        if m.kind[g] == Kind::Reg {
+            // An asynchronous control acts on the output in the step it is active: the readers
+            // see `mux(control, value, stored)`, the stored value stays the register row.
+            let reg = &m.regs[m.reg_of[g] as usize];
+            if let Some((a, sets)) = reg.asynch {
+                let a = lit(&edge, a);
+                let q = edge[g];
+                edge[g] = if sets {
+                    let t = b
+                        .and(negated(a), negated(q))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    negated(t)
+                } else {
+                    b.and(negated(a), q).unwrap_or_else(|e| panic!("{e}"))
+                };
+            }
+            continue;
+        }
         let [x, y] = m.fan[g];
         let (x, y) = (lit(&edge, x), lit(&edge, y));
         edge[g] = if m.kind[g] == Kind::And {

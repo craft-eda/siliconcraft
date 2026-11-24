@@ -98,7 +98,14 @@ fn cone_regs(m: &Model, r: usize) -> Vec<u32> {
                 stack.push(a.node());
                 stack.push(b.node());
             }
-            Kind::Reg => out.push(m.reg_of[k]),
+            Kind::Reg => {
+                let r = m.reg_of[k];
+                out.push(r);
+                // The output of a flop shows its asynchronous control in the same step.
+                if let Some(c) = m.regs[r as usize].asynch {
+                    stack.push(c.0.node());
+                }
+            }
             _ => {}
         }
     }
@@ -214,15 +221,26 @@ impl<'a> Unroll<'a> {
             if self.vals[t].contains_key(&(k as u32)) || !seen.insert(k) {
                 continue;
             }
-            if matches!(self.m.kind[k], Kind::And | Kind::Xor) {
+            if self.m.is_item(k) {
                 gates.push(k);
-                let [a, b] = self.m.fan[k];
-                stack.push(a.node());
-                stack.push(b.node());
+                let [a, b] = self.m.item_reads(k);
+                stack.push(a);
+                stack.push(b);
             }
         }
         gates.sort_by_key(|&g| self.m.pos[g]);
         for g in gates {
+            if self.m.kind[g] == Kind::Reg {
+                // The asynchronous control is active in this step: the output shows its value.
+                let r = self.m.reg_of[g];
+                let c = self.m.regs[r as usize].asynch.unwrap_or((Ll(0), false));
+                let a = self.lit(t, c.0);
+                let val = if c.1 { self.tru } else { !self.tru };
+                let s = self.reg_lit(t, r);
+                let v = self.mux(a, val, s);
+                self.vals[t].insert(g as u32, v);
+                continue;
+            }
             let [a, b] = self.m.fan[g];
             let (x, y) = (self.lit(t, a), self.lit(t, b));
             let v = if self.m.kind[g] == Kind::And {
@@ -243,7 +261,7 @@ impl<'a> Unroll<'a> {
         roots.extend(g.sync.map(|c| c.0));
         roots.extend(g.asynch.map(|c| c.0));
         self.cone(t, &roots);
-        let q = self.leaf(t, g.node);
+        let q = self.reg_lit(t, r as u32);
         let d = self.lit(t, g.d);
         let mut n = match g.en {
             Some(e) => {

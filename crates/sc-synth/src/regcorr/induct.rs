@@ -195,6 +195,8 @@ struct Enc<'a> {
     tru: SLit,
     map: HashMap<u32, SLit>,
     ns: HashMap<u32, SLit>,
+    /// The stored value of each flop made so far.
+    st: HashMap<u32, SLit>,
 }
 
 impl<'a> Enc<'a> {
@@ -210,6 +212,7 @@ impl<'a> Enc<'a> {
             tru,
             map: HashMap::new(),
             ns: HashMap::new(),
+            st: HashMap::new(),
         }
     }
 
@@ -243,30 +246,41 @@ impl<'a> Enc<'a> {
         v
     }
 
-    /// The solver literal of a node whose gates are already encoded (leaves are made here).
+    /// The solver literal of a node whose items are already encoded (leaves are made here). A
+    /// flop with an asynchronous control is an item (`cone`), so its visible output is in `map`.
     fn leaf(&mut self, k: usize) -> SLit {
         if let Some(&l) = self.map.get(&(k as u32)) {
             return l;
         }
         let l = match self.m.kind[k] {
             Kind::Const => !self.tru,
-            Kind::Reg => match self.rel[self.m.reg_of[k] as usize] {
-                Rel::Keep => self.fresh(),
-                Rel::Const(v) => {
-                    if v {
-                        self.tru
-                    } else {
-                        !self.tru
-                    }
-                }
-                Rel::Eq { rep, inv } => {
-                    let l = self.leaf(self.m.regs[rep as usize].node);
-                    if inv { !l } else { l }
-                }
-            },
+            Kind::Reg => self.stored(k),
             _ => self.fresh(),
         };
         self.map.insert(k as u32, l);
+        l
+    }
+
+    /// The stored value of the flop at node `k`, with its relation substituted.
+    fn stored(&mut self, k: usize) -> SLit {
+        if let Some(&l) = self.st.get(&(k as u32)) {
+            return l;
+        }
+        let l = match self.rel[self.m.reg_of[k] as usize] {
+            Rel::Keep => self.fresh(),
+            Rel::Const(v) => {
+                if v {
+                    self.tru
+                } else {
+                    !self.tru
+                }
+            }
+            Rel::Eq { rep, inv } => {
+                let l = self.stored(self.m.regs[rep as usize].node);
+                if inv { !l } else { l }
+            }
+        };
+        self.st.insert(k as u32, l);
         l
     }
 
@@ -283,15 +297,27 @@ impl<'a> Enc<'a> {
             if self.map.contains_key(&(k as u32)) || !seen.insert(k) {
                 continue;
             }
-            if matches!(self.m.kind[k], Kind::And | Kind::Xor) {
+            if self.m.is_item(k) {
                 gates.push(k);
-                let [a, b] = self.m.fan[k];
-                stack.push(a.node());
-                stack.push(b.node());
+                let [a, b] = self.m.item_reads(k);
+                stack.push(a);
+                stack.push(b);
             }
         }
         gates.sort_by_key(|&g| self.m.pos[g]);
         for g in gates {
+            if self.m.kind[g] == Kind::Reg {
+                // The asynchronous control is active in this step: the output shows its value.
+                let c = self.m.regs[self.m.reg_of[g] as usize]
+                    .asynch
+                    .unwrap_or((Ll(0), false));
+                let a = self.lit(c.0);
+                let val = if c.1 { self.tru } else { !self.tru };
+                let s = self.stored(g);
+                let v = self.mux(a, val, s);
+                self.map.insert(g as u32, v);
+                continue;
+            }
             let [a, b] = self.m.fan[g];
             let (x, y) = (self.lit(a), self.lit(b));
             let v = if self.m.kind[g] == Kind::And {
@@ -320,7 +346,7 @@ impl<'a> Enc<'a> {
         roots.extend(g.sync.map(|c| c.0));
         roots.extend(g.asynch.map(|c| c.0));
         self.cone(&roots);
-        let q = self.leaf(g.node);
+        let q = self.stored(g.node);
         let d = self.lit(g.d);
         let mut n = match g.en {
             Some(e) => {
