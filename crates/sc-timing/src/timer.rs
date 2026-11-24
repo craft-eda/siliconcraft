@@ -180,6 +180,9 @@ pub struct Timer {
     /// The estimator (`Estimator::id`) and its version the wire models are of; `None` before
     /// the first sync and after a failed one.
     pub(crate) para_at: Option<(u64, u64)>,
+    /// The terminal bound of the estimator the timer last read ([`Estimator::bound`]): a net at
+    /// it has the strip bound of its wire, and a stage of that many sinks takes the same wire.
+    pub(crate) para_bound: Option<u32>,
     /// The placement (`PlacementView::id`) and its version the wire models are at; `None`
     /// before the first build at a placement and after a failed sync.
     pub(crate) place_at: Option<(u64, u64)>,
@@ -895,6 +898,7 @@ impl Timer {
         // The wire model.
         let mut wire_ctx = None;
         let mut para_at = None;
+        let mut para_bound = None;
         // The placement the timer is at, whatever the wire knob.
         let Wires {
             placement,
@@ -938,6 +942,7 @@ impl Timer {
                 bufnets.install(nn, &pieces);
             }
             para_at = Some((para.id(), para.version()));
+            para_bound = para.bound();
             if stored.is_some() {
                 diags.push(parasitics_note(&rc_summary(&graph, &clk, &nets, &built)));
             }
@@ -983,6 +988,7 @@ impl Timer {
             model.set(&all, built);
             model.add_unusable(&unusable);
             para_at = Some((para.id(), para.version()));
+            para_bound = para.bound();
             if let (Some(b), Some(c)) = (&cfg.buffered, &classes) {
                 let pieces = rows_without_wire(
                     &NoWireIn {
@@ -1093,6 +1099,7 @@ impl Timer {
             stored,
             bound: None,
             para_at,
+            para_bound,
             place_at,
             build_notes: diags.clone(),
             failed: None,

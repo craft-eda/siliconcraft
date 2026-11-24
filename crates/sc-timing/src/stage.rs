@@ -18,12 +18,13 @@ pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 
 use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges};
 use crate::drc::DrcIndex;
-use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
+use crate::para::{HypoPin, NetSpec, Placed, WireCtx, bounded_wire, hypothetical_net_of};
 use crate::prop::fwd::{Rules, cell_hop_with, drive_resistance, resistance_over, sink_hop};
 use crate::source::SrcPin;
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, TagId, VertexId};
 use crate::wire::Fallback;
+use crate::wire::NetPin;
 use crate::wire::pi::Pi;
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
@@ -429,7 +430,8 @@ impl Timer {
     ) -> Result<StageCalc<'_>, Diagnostic> {
         Ok(
             StageCalc::new(&self.sv[s].lib, self.wire_ctx.as_ref(), wire, self.mode)?
-                .with_net_model(self.ceff, self.iters),
+                .with_net_model(self.ceff, self.iters)
+                .with_strip_bound(self.para_bound),
         )
     }
 
@@ -610,6 +612,9 @@ pub struct StageCalc<'a> {
     /// `timing.net_model` and `timing.ceff_iterations` of the timer the stages are timed for
     /// ([`StageCalc::with_net_model`]); without a timer the lumped sink rule.
     rules: Rules,
+    /// The terminal bound of the estimator the timer judges with ([`StageCalc::with_strip_bound`]):
+    /// a stage of that many sinks or more takes the strip bound of its wire, as the timed net.
+    strip: Option<u32>,
 }
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
@@ -680,6 +685,7 @@ impl<'a> StageCalc<'a> {
             mode,
             inputs: None,
             rules: Rules::LUMPED,
+            strip: None,
         })
     }
 
@@ -692,6 +698,20 @@ impl<'a> StageCalc<'a> {
             mode,
             inputs: None,
             rules: Rules::LUMPED,
+            strip: None,
+        }
+    }
+
+    /// This calculation with the terminal bound of the estimator of the timer it models
+    /// (`Estimator::bounded`, from `timing.hfn.threshold` in `opt.buffer`): a stage of that many
+    /// sinks or more has the strip bound of its wire (`para::bounded_wire`) instead of the Steiner
+    /// tree, the wire rule the timer applies to such a net. [`Timer::stage_calc`] sets it from
+    /// the estimator the timer last read; `None` builds a tree for every stage.
+    #[must_use]
+    pub fn with_strip_bound(self, terminals: Option<u32>) -> Self {
+        StageCalc {
+            strip: terminals,
+            ..self
         }
     }
 
@@ -1135,7 +1155,29 @@ impl<'a> StageCalc<'a> {
                         cap: self.sink_caps(s),
                     })
                     .collect();
-                Some(hypothetical_net_of(&env, clock, "the stage", &drv, &pins)?.0)
+                let bounded = self.strip.is_some_and(|b| sinks.len() >= b as usize);
+                if bounded {
+                    let spec = NetSpec {
+                        name: "the stage".to_owned(),
+                        pins: std::iter::once(&drv)
+                            .chain(&pins)
+                            .map(|p| NetPin {
+                                at: p.at,
+                                id: p.id,
+                                name: p.name.clone(),
+                                port: false,
+                            })
+                            .collect(),
+                        sink_caps: Rf::ALL.map(|rf| pins.iter().map(|p| p.cap[rf.idx()]).collect()),
+                        clock_unit: clock,
+                        buffered_ok: false,
+                        drive: 0,
+                        stored: None,
+                    };
+                    Some(bounded_wire(&env, &spec)?.0)
+                } else {
+                    Some(hypothetical_net_of(&env, clock, "the stage", &drv, &pins)?.0)
+                }
             }
             None => None,
         };

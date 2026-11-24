@@ -96,6 +96,12 @@ pub(crate) fn build(nets: &[StageNet]) -> (Db, BTreeMap<String, NetId>) {
 /// The timer of the corpus flow on `db`: `correlate`, the Steiner wire, the effective
 /// capacitance.
 pub(crate) fn timer(db: &Db) -> Timer {
+    timer_bounded(db, None)
+}
+
+/// [`timer`] with an estimator that gives a net of `bound` sinks or more the strip bound of its
+/// wire (`Estimator::bounded`), as `opt.buffer` judges.
+pub(crate) fn timer_bounded(db: &Db, bound: Option<u32>) -> Timer {
     let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),
         wire: "steiner".to_owned(),
@@ -106,8 +112,12 @@ pub(crate) fn timer(db: &Db) -> Timer {
         signal_c_ff_per_um: WIRE_C,
         ..WireKnobs::default()
     };
-    let (mut t, _) = crate::from_db(db, &k, &w, &Job::new(None)).unwrap();
+    let snap = db.snapshot();
+    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let mut para = bound.map_or_else(sc_timing::Estimator::new, sc_timing::Estimator::bounded);
+    let (mut t, _) = Timer::from_db(db, &at, &mut para, &k, &w, &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
+    crate::put_para(para);
     t
 }
 
@@ -242,8 +252,16 @@ pub(crate) fn caller_terms_in(
 /// The largest absolute difference of the stage model and the timer, per term and kind of
 /// driver, over the nets, edges and sinks of `nets`: `(term, kind) -> ps`.
 pub(crate) fn gaps(nets: &[StageNet]) -> BTreeMap<(&'static str, DriverKind), f64> {
+    gaps_bounded(nets, None)
+}
+
+/// [`gaps`] against a timer whose estimator has the terminal bound `bound`.
+pub(crate) fn gaps_bounded(
+    nets: &[StageNet],
+    bound: Option<u32>,
+) -> BTreeMap<(&'static str, DriverKind), f64> {
     let (db, ids) = build(nets);
-    let mut t = timer(&db);
+    let mut t = timer_bounded(&db, bound);
     let mut out: BTreeMap<(&'static str, DriverKind), f64> = BTreeMap::new();
     for n in nets {
         let a = timer_terms(&mut t, n);
@@ -353,4 +371,27 @@ fn a_stage_on_its_tree_equals_the_stage_that_builds_its_own() {
         checked += 1;
     }
     assert!(checked > 20, "{checked} nets");
+}
+
+/// A stage of as many sinks as the terminal bound of the estimator has the strip bound of its
+/// wire, as the timed net has: no term differs from the timer, on the nets at the bound and the
+/// ones below it.
+#[test]
+fn a_stage_at_the_strip_bound_equals_the_timer() {
+    let nets = sc_testdata::stage_nets::subset();
+    assert!(
+        nets.iter().any(|n| n.sinks.len() >= 8),
+        "no net at the bound"
+    );
+    assert!(
+        nets.iter().any(|n| n.sinks.len() < 8),
+        "no net below the bound"
+    );
+    let got = gaps_bounded(&nets, Some(8));
+    let bad: Vec<String> = got
+        .iter()
+        .filter(|(_, g)| **g > 1e-9)
+        .map(|((t, k), g)| format!("{t} {k:?}: {g:.4} ps"))
+        .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

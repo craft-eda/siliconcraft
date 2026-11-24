@@ -240,6 +240,7 @@ impl Timer {
         let (mut t, diags) = Timer::new_placed(&snap, placement, para, knobs, wire, buffered, job)?;
         t.bound = Some((db.id(), snap.epoch));
         t.para_at = Some((para.id(), para.version()));
+        t.para_bound = para.bound();
         t.place_at = Some((placement.id(), placement.version()));
         Ok((t, diags))
     }
@@ -381,6 +382,7 @@ impl Timer {
         }
         self.bound = Some((db.id(), snap.epoch));
         self.para_at = Some((para.id(), para.version()));
+        self.para_bound = para.bound();
         self.place_at = Some((placement.id(), placement.version()));
         Ok(())
     }
