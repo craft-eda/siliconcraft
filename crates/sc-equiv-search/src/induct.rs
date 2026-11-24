@@ -1318,8 +1318,8 @@ struct CtiStore {
 }
 
 /// The bytes the store of counterexample states may take: [`REPLAY_WAVE`] batches in flight
-/// hold two words of 8 bytes per variable each (`eval_words` of frame 0 and frame 1), and the
-/// store may hold as many bytes as that.
+/// hold 16 bytes per variable each (the kernel values of `two_frames`, one word per node, and the
+/// words of the state and the inputs; the bound is kept as it was), and the store may hold as many bytes as that.
 fn replay_cap_bytes(aig: &Aig) -> usize {
     (aig.num_vars() as usize + 1)
         .saturating_mul(16)
