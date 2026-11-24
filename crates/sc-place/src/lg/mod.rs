@@ -66,6 +66,19 @@ pub enum Scope<'a> {
     /// is and is an obstacle, also when a flagged cell lands on it, so no other cell moves. The
     /// result must be legal: the others must be clear of each other.
     Only(&'a [bool]),
+    /// The flagged `cells` (one flag per object), placed over the other movable cells: of those
+    /// only the cells flagged in `kept` stay and are obstacles; every other movable single-row
+    /// cell is not seen and may end under a placed cell, so the result is legal only once the
+    /// caller has placed those cells again (for example with [`Scope::Window`], the placed cells
+    /// held). Fixed objects, legal tall objects and blockages are obstacles as always. The
+    /// placed cells are checked as with [`Scope::Only`]: each inside the free segments, on a
+    /// site, and clear of each other.
+    Over {
+        /// One flag per object: the cells to place.
+        cells: &'a [bool],
+        /// One flag per object: the unflagged cells that stay and are obstacles.
+        kept: &'a [bool],
+    },
     /// The cells whose flag is set (one flag per object) and the cells around them, by Abacus
     /// in a window (see [`Window`]); every other cell stays and is an obstacle. As with
     /// [`Scope::Only`], the cells without a flag must be legal. The cells of the window may
@@ -553,11 +566,27 @@ pub fn legalize_weighted(
             assert!(cells.len() == objs.len(), "one flag per object");
             Some(std::borrow::Cow::Borrowed(cells))
         }
+        Scope::Over { cells, kept } => {
+            assert!(
+                cells.len() == objs.len() && kept.len() == objs.len(),
+                "one flag per object"
+            );
+            Some(std::borrow::Cow::Borrowed(cells))
+        }
+    };
+    // With `Over` only the kept cells are obstacles; the others are not seen.
+    let seen = |i: usize| match scope {
+        Scope::Over { kept, .. } => kept[i],
+        _ => true,
     };
     let (layout, mut todo) = match placed_cells {
         None => (layout, singles),
         Some(flagged) => {
-            let kept: Vec<usize> = singles.iter().copied().filter(|&i| !flagged[i]).collect();
+            let kept: Vec<usize> = singles
+                .iter()
+                .copied()
+                .filter(|&i| !flagged[i] && seen(i))
+                .collect();
             let blocks: Vec<Blk> = kept
                 .iter()
                 .map(|&i| {
@@ -574,7 +603,10 @@ pub fn legalize_weighted(
             for &i in &kept {
                 is_kept[i] = true;
             }
-            let todo: Vec<usize> = singles.into_iter().filter(|&i| !is_kept[i]).collect();
+            let todo: Vec<usize> = singles
+                .into_iter()
+                .filter(|&i| !is_kept[i] && flagged[i])
+                .collect();
             (layout.cut(row_h, &blocks)?, todo)
         }
     };
@@ -632,7 +664,7 @@ pub fn legalize_weighted(
     // caller's (legal by its precondition) and every placed cell is checked against the segments
     // they leave, so the check costs the placed cells, not the design.
     match scope {
-        Scope::Only(_) => verify_placed(&layout, &taken, &pos)?,
+        Scope::Only(_) | Scope::Over { .. } => verify_placed(&layout, &taken, &pos)?,
         Scope::All | Scope::Illegal | Scope::IllegalHolding(_) => verify(m, &pos, &orient)?,
         Scope::Window { .. } => unreachable!("the window scope returns above"),
     }
