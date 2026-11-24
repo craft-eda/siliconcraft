@@ -1,0 +1,261 @@
+//! The claim of a cargo target folder by one source tree.
+//!
+//! Cargo takes a workspace crate as up to date when its build record is newer than its source
+//! files, and the record does not say which tree it came from (its paths are relative to the
+//! workspace root). In a target folder that two worktrees share, the binary of one tree then
+//! links the crates that the other tree built last whenever the files of the first are older: a
+//! placed run of one branch got an `sc` with the `sc-synth` of another worktree, which refused a
+//! knob value that the branch adds (`API0004`).
+//!
+//! `cargo xtask ci` and the forwarded commands claim the folder before they build anything but
+//! the driver, so a folder that starts empty is marked from the first build on. The build of the
+//! driver itself is the only build the claim has to accept, because `cargo xtask` makes it
+//! before any code runs.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+/// The file in a target folder that names the source tree it builds.
+pub const TARGET_OWNER: &str = "sc-source-tree";
+
+/// The target folder of cargo for the workspace at `root`: `CARGO_TARGET_DIR` (relative to
+/// `root`) or `root/target`.
+#[must_use]
+pub fn target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d))
+}
+
+/// Claims the target folder of the tree at `root` ([`claim_target`]).
+///
+/// # Errors
+/// As [`claim_target`].
+pub fn claim_own(root: &Path) -> Result<()> {
+    claim_target(root, &target_dir(root))
+}
+
+/// [`claim`] with the packages of the workspace at `root`.
+///
+/// # Errors
+/// As [`claim`], or when `cargo metadata` fails.
+pub fn claim_target(root: &Path, target: &Path) -> Result<()> {
+    let out = std::process::Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
+        .current_dir(root)
+        .output()
+        .context("cannot start `cargo metadata`")?;
+    if !out.status.success() {
+        bail!(
+            "`cargo metadata` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let meta: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("invalid cargo metadata")?;
+    let members: Vec<String> = meta["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["name"].as_str().map(str::to_owned))
+        .collect();
+    claim(root, target, &members)
+}
+
+/// Claims the target folder `target` for the source tree at `root`, or refuses it when it builds
+/// another tree. `members` are the package names of the workspace.
+///
+/// The file [`TARGET_OWNER`] in the folder names the canonical `root` of the tree that builds
+/// there. A folder inside `root` is that tree's (a clone from the donor copies the times of the
+/// files, so cargo rebuilds what differs), and its file is written again on every claim. A
+/// folder outside `root` is claimed when it names `root` or holds no build of a workspace crate
+/// yet; a folder that names another tree, or holds a build of a workspace crate and names no
+/// tree, is refused. The build of the driver `xtask` does not count: `cargo xtask` made it
+/// before the claim and this process runs from it. Crates of registries do not count either:
+/// their build records name their version and source, so another tree cannot confuse them.
+///
+/// A build of a workspace crate is a record `<profile>/.fingerprint/<package>-<hash>` (also
+/// under a target triple folder).
+///
+/// # Errors
+/// When the folder builds another tree or a tree it does not name, or the folder or file cannot
+/// be made or read.
+pub fn claim(root: &Path, target: &Path, members: &[String]) -> Result<()> {
+    let root = root
+        .canonicalize()
+        .with_context(|| root.display().to_string())?;
+    std::fs::create_dir_all(target).with_context(|| target.display().to_string())?;
+    let target = target
+        .canonicalize()
+        .with_context(|| target.display().to_string())?;
+    let file = target.join(TARGET_OWNER);
+    let ours = root.display().to_string();
+    if target.starts_with(&root) {
+        return std::fs::write(&file, format!("{ours}\n"))
+            .with_context(|| file.display().to_string());
+    }
+    let first = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file);
+    match first {
+        Ok(mut f) => {
+            if built_workspace_crate(&target, members) {
+                drop(f);
+                std::fs::remove_file(&file).with_context(|| file.display().to_string())?;
+                bail!(
+                    "the target folder {} holds a build and names no source tree: cargo takes a \
+                     crate as up to date by the times of its files, so a build here could link \
+                     crates of another tree into this `sc`; use an empty target folder for this \
+                     tree (CARGO_TARGET_DIR)",
+                    target.display()
+                );
+            }
+            use std::io::Write as _;
+            return f
+                .write_all(format!("{ours}\n").as_bytes())
+                .with_context(|| file.display().to_string());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| file.display().to_string()),
+    }
+    let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+    let named = text.trim_end_matches('\n');
+    if named != ours {
+        bail!(
+            "the target folder {} builds the source tree {named} ({}), not {ours}: cargo takes a \
+             crate as up to date by the times of its files, so a build here would link crates \
+             of the other tree into this `sc`; use an empty target folder for this tree \
+             (CARGO_TARGET_DIR)",
+            target.display(),
+            file.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether `target` holds a build record of a workspace package other than the driver.
+fn built_workspace_crate(target: &Path, members: &[String]) -> bool {
+    let mut profiles = Vec::new();
+    for top in read_dirs(target) {
+        // `<triple>/<profile>` when cargo builds for a given target.
+        profiles.extend(read_dirs(&top));
+        profiles.push(top);
+    }
+    profiles.iter().any(|p| {
+        read_dirs(&p.join(".fingerprint")).iter().any(|r| {
+            let name = r.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.rsplit_once('-').is_some_and(|(pkg, hash)| {
+                hash.len() == 16 && pkg != "xtask" && members.iter().any(|m| m == pkg)
+            })
+        })
+    })
+}
+
+/// The folders directly inside `dir` (empty when it cannot be read).
+fn read_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    v.sort();
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn members() -> Vec<String> {
+        ["xtask", "xtask-stack", "sc-core"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn record(target: &Path, profile: &str, name: &str) {
+        std::fs::create_dir_all(target.join(profile).join(".fingerprint").join(name)).unwrap();
+    }
+
+    /// The flow of `cargo xtask ci` in a folder that starts empty: cargo builds the driver
+    /// before any claim, so the folder holds a build of `xtask` and of registry crates and the
+    /// claim marks it; the later builds of workspace crates then pass the claim again.
+    /// Mutation: counting `xtask` as a workspace build fails the first claim.
+    #[test]
+    fn an_empty_folder_with_the_driver_build_is_claimed_and_stays_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one");
+        std::fs::create_dir_all(&one).unwrap();
+        let folder = dir.path().join("folder");
+        record(&folder, "debug", "xtask-0123456789abcdef");
+        record(&folder, "debug", "serde-fedcba9876543210");
+        std::fs::write(folder.join(".rustc_info.json"), "{}").unwrap();
+        claim(&one, &folder, &members()).unwrap();
+        let named = std::fs::read_to_string(folder.join(TARGET_OWNER)).unwrap();
+        assert_eq!(
+            named.trim_end(),
+            one.canonicalize().unwrap().display().to_string()
+        );
+        record(&folder, "debug", "sc-core-0123456789abcdef");
+        claim(&one, &folder, &members()).unwrap();
+    }
+
+    /// A folder marked by another tree is refused, also when the other tree's builds are all
+    /// there is; a folder that holds a workspace build and names no tree is refused and left
+    /// unmarked, also under a target triple. Mutations: accepting a foreign name fails the first
+    /// check; ignoring the triple level fails the last.
+    #[test]
+    fn a_foreign_or_unnamed_build_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let shared = dir.path().join("shared");
+        claim(&one, &shared, &members()).unwrap();
+        let refused = claim(&two, &shared, &members()).unwrap_err().to_string();
+        assert!(refused.contains("builds the source tree"), "{refused}");
+        assert!(
+            refused.contains(&one.canonicalize().unwrap().display().to_string()),
+            "{refused}"
+        );
+
+        let used = dir.path().join("used");
+        record(&used, "release", "sc-core-0123456789abcdef");
+        let refused = claim(&one, &used, &members()).unwrap_err().to_string();
+        assert!(refused.contains("names no source tree"), "{refused}");
+        assert!(!used.join(TARGET_OWNER).exists());
+
+        let triple = dir.path().join("triple");
+        record(
+            &triple,
+            "x86_64-unknown-linux-gnu/debug",
+            "xtask-stack-0123456789abcdef",
+        );
+        let refused = claim(&one, &triple, &members()).unwrap_err().to_string();
+        assert!(refused.contains("names no source tree"), "{refused}");
+    }
+
+    /// A folder inside the tree names that tree on every claim, and another tree that points
+    /// at it is refused.
+    #[test]
+    fn a_folder_inside_a_tree_names_that_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let inside = two.join("target");
+        record(&inside, "debug", "sc-core-0123456789abcdef");
+        claim(&two, &inside, &members()).unwrap();
+        let named = std::fs::read_to_string(inside.join(TARGET_OWNER)).unwrap();
+        assert_eq!(
+            named.trim_end(),
+            two.canonicalize().unwrap().display().to_string()
+        );
+        let refused = claim(&one, &inside, &members()).unwrap_err().to_string();
+        assert!(
+            refused.contains(&two.canonicalize().unwrap().display().to_string()),
+            "{refused}"
+        );
+    }
+}

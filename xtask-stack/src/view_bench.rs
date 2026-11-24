@@ -569,8 +569,8 @@ fn tile_route(root: &Path, given: Option<&Path>) -> Result<PathBuf> {
     if let Some(p) = given {
         return Ok(p.to_owned());
     }
-    let target = crate::ref_designs::target_dir(root);
-    crate::ref_designs::claim_target(root, &target)?;
+    let target = xtask::claim::target_dir(root);
+    xtask::claim::claim_target(root, &target)?;
     xtask::cmd::run(
         "cargo",
         &[

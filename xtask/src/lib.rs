@@ -6,6 +6,7 @@ mod affected;
 mod bot;
 mod cache;
 mod ci;
+pub mod claim;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod cmd;
 mod conflict;

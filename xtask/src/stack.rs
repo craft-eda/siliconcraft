@@ -31,6 +31,7 @@ fn command(package: &str, args: &[OsString]) -> Command {
 pub fn run(name: &str, args: &[&str]) -> Result<()> {
     let mut all = vec![OsString::from(name)];
     all.extend(args.iter().map(OsString::from));
+    crate::claim::claim_own(&crate::workspace_root())?;
     eprintln!("$ cargo xtask {name} {}", args.join(" "));
     let status = command(STACK, &all)
         .status()
@@ -57,6 +58,7 @@ pub fn forward(name: &str, args: &[OsString]) -> Result<()> {
 pub fn forward_to(package: &str, name: &str, args: &[OsString]) -> Result<()> {
     let mut all = vec![OsString::from(name)];
     all.extend(args.iter().cloned());
+    crate::claim::claim_own(&crate::workspace_root())?;
     let status = command(package, &all)
         .status()
         .context("cannot start `cargo`")?;

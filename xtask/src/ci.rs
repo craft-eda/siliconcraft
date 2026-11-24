@@ -116,6 +116,7 @@ fn report(sel: Selection) -> Selection {
 pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
+    crate::claim::claim_own(&root)?;
     let sel = selection(&root, mode)?;
     let scope = Scope::of(&sel);
     cmd::run("taplo", &["fmt", "--check"])?;

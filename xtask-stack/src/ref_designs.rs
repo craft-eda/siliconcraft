@@ -353,105 +353,19 @@ fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String 
 pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "sc-cli", "--locked"];
 
 /// The release `sc` binary, built now, in a target folder that this source tree owns
-/// ([`claim_target`]).
+/// ([`xtask::claim::claim_target`]).
 ///
 /// # Errors
 /// When the target folder builds another source tree, the build fails or the binary is missing.
 pub fn sc_binary(root: &Path) -> Result<PathBuf> {
-    let target = target_dir(root);
-    claim_target(root, &target)?;
+    let target = xtask::claim::target_dir(root);
+    xtask::claim::claim_target(root, &target)?;
     crate::cmd::run("cargo", SC_RELEASE_BUILD)?;
     let bin = target.join("release").join("sc");
     if !bin.is_file() {
         bail!("{} was not built", bin.display());
     }
     Ok(bin)
-}
-
-/// The target folder of cargo for the workspace at `root`: `CARGO_TARGET_DIR` (relative to
-/// `root`) or `root/target`.
-pub fn target_dir(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d))
-}
-
-/// The file in a target folder that names the source tree it builds.
-pub const TARGET_OWNER: &str = "sc-source-tree";
-
-/// Claims the target folder `target` for the source tree at `root`, or refuses it when it builds
-/// another tree.
-///
-/// Cargo takes a workspace crate as up to date when its build record is newer than its source
-/// files, and the record does not say which tree it came from (its paths are relative to the
-/// workspace root). In a target folder that two worktrees share, the binary of one tree then
-/// links the crates that the other tree built last whenever the files of the first are older: a
-/// placed run of one branch got an `sc` with the `sc-synth` of another worktree, which refused a
-/// knob value that the branch adds (`API0004`). The file [`TARGET_OWNER`] in the folder names
-/// the canonical `root` of the tree that builds there. A folder inside `root` is that tree's
-/// (a clone from the donor copies the times of the files, so cargo rebuilds what differs), and
-/// its file is written again on every claim. A folder outside `root` is claimed when it names
-/// `root` or holds no build yet; a folder that names another tree, or holds a build and names no
-/// tree, is refused.
-///
-/// Only the commands that build `sc` or `tile-route` for a benchmark claim the folder; another
-/// cargo command run by another tree in it (`cargo nextest`, `cargo xtask ci`) is not checked.
-///
-/// # Errors
-/// When the folder builds another tree or a tree it does not name, or the folder or file cannot
-/// be made or read.
-pub fn claim_target(root: &Path, target: &Path) -> Result<()> {
-    let root = root
-        .canonicalize()
-        .with_context(|| root.display().to_string())?;
-    std::fs::create_dir_all(target).with_context(|| target.display().to_string())?;
-    let target = target
-        .canonicalize()
-        .with_context(|| target.display().to_string())?;
-    let file = target.join(TARGET_OWNER);
-    let ours = root.display().to_string();
-    if target.starts_with(&root) {
-        return std::fs::write(&file, format!("{ours}\n"))
-            .with_context(|| file.display().to_string());
-    }
-    let built = ["release", "debug", ".rustc_info.json"]
-        .iter()
-        .any(|p| target.join(p).exists());
-    let first = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&file);
-    match first {
-        Ok(mut f) if !built => {
-            use std::io::Write as _;
-            return f
-                .write_all(format!("{ours}\n").as_bytes())
-                .with_context(|| file.display().to_string());
-        }
-        Ok(_) => {
-            std::fs::remove_file(&file).with_context(|| file.display().to_string())?;
-            bail!(
-                "the target folder {} holds a build and names no source tree: cargo takes a crate \
-                 as up to date by the times of its files, so a build here could link crates of \
-                 another tree into this `sc`; use an empty target folder for this tree \
-                 (CARGO_TARGET_DIR)",
-                target.display()
-            );
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e).with_context(|| file.display().to_string()),
-    }
-    let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
-    let named = text.trim_end_matches('\n');
-    if named != ours {
-        bail!(
-            "the target folder {} builds the source tree {named} ({}), not {ours}: cargo takes a \
-             crate as up to date by the times of its files, so a build here would link crates \
-             of the other tree into this `sc`; use an empty target folder for this tree \
-             (CARGO_TARGET_DIR)",
-            target.display(),
-            file.display()
-        );
-    }
-    Ok(())
 }
 
 /// Runs `sc` with `args` and returns its output, or an error with it when `sc` fails.
@@ -1302,41 +1216,6 @@ pub fn run(root: &Path, names: &[String], sec_limit: u64) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// A target folder outside the tree is claimed by the first tree that builds in it and
-    /// refused to every other; a folder inside a tree names that tree, so another tree that
-    /// points at it is refused too; a folder that holds a build and names no tree is refused.
-    /// Mutations: accepting a file that names another tree fails the first refusal; not writing
-    /// the file inside the tree fails the second; claiming a folder with a build fails the third.
-    #[test]
-    fn a_target_folder_builds_one_tree_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
-        std::fs::create_dir_all(&one).unwrap();
-        std::fs::create_dir_all(&two).unwrap();
-        let name = |p: &std::path::Path| p.canonicalize().unwrap().display().to_string();
-        let shared = dir.path().join("shared");
-        super::claim_target(&one, &shared).unwrap();
-        super::claim_target(&one, &shared).unwrap();
-        let named = std::fs::read_to_string(shared.join(super::TARGET_OWNER)).unwrap();
-        assert_eq!(named.trim_end(), name(&one));
-        let refused = super::claim_target(&two, &shared).unwrap_err().to_string();
-        assert!(refused.contains("builds the source tree"), "{refused}");
-        assert!(refused.contains(&name(&one)), "{refused}");
-
-        let inside = two.join("target");
-        super::claim_target(&two, &inside).unwrap();
-        let named = std::fs::read_to_string(inside.join(super::TARGET_OWNER)).unwrap();
-        assert_eq!(named.trim_end(), name(&two));
-        let refused = super::claim_target(&one, &inside).unwrap_err().to_string();
-        assert!(refused.contains(&name(&two)), "{refused}");
-
-        let used = dir.path().join("used");
-        std::fs::create_dir_all(used.join("release")).unwrap();
-        let refused = super::claim_target(&one, &used).unwrap_err().to_string();
-        assert!(refused.contains("names no source tree"), "{refused}");
-        assert!(!used.join(super::TARGET_OWNER).exists());
-    }
-
     /// The via rows of the repository are the `set_layer_rc -via` lines of the platform
     /// `setRC.tcl` they copy (a mutation of a digit in `synth.toml` fails).
     #[test]
