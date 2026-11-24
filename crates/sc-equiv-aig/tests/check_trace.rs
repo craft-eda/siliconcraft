@@ -556,3 +556,38 @@ fn first_hits_names_the_first_step_of_each_property() {
         Err(TraceError::NoSteps)
     );
 }
+
+/// Many checks on one `Model` give what `check_trace` gives for each: verdicts, and the errors
+/// of a claim that does not exist, a property line that does not name the claim and a trace of
+/// the wrong shape.
+#[test]
+fn many_checks_on_one_model_equal_check_trace_each() {
+    for form in [Form::Ascii, Form::Binary] {
+        let m = bytes(&counter(), form);
+        let model = sc_equiv_aig::Model::read(&m).unwrap();
+        let cases = [
+            (counter_trace(4, "b0"), Claim::Bad(0)),
+            (counter_trace(4, "b0"), Claim::Cover(0)),
+            (counter_trace(3, "b1"), Claim::Bad(1)),
+            (counter_trace(8, "b0"), Claim::Bad(0)),
+            (counter_trace(5, "b0"), Claim::Bad(0)),
+            (counter_trace(4, "b0"), Claim::Bad(1)),
+            (counter_trace(4, "b0"), Claim::Bad(7)),
+            (counter_trace(0, "b0"), Claim::Bad(0)),
+            ("1\nb0\n0\n\n.\n".to_owned(), Claim::Bad(0)),
+            ("not a witness".to_owned(), Claim::Bad(0)),
+        ];
+        for (text, claim) in cases {
+            assert_eq!(
+                model.check(&text, claim),
+                check_trace(&m, &text, claim),
+                "{text:?}"
+            );
+        }
+    }
+    // A model the reader refuses is refused by `read` as by `check_trace`.
+    assert_eq!(
+        sc_equiv_aig::Model::read(b"not aiger").err(),
+        check_trace(b"not aiger", &counter_trace(1, "b0"), Claim::Bad(0)).err()
+    );
+}

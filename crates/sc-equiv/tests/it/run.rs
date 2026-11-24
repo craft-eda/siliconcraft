@@ -4,6 +4,7 @@
 
 use crate::common;
 
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -967,7 +968,7 @@ fn rejected_partial_certificate_proves_nothing() {
 type CoverOutcome = (Vec<String>, Vec<String>, Vec<(String, Vec<u8>)>);
 
 /// Everything a cover phase leaves: the messages of the report, the status of every bit and the
-/// bytes of every file below `cover/`, in file name order.
+/// bytes of every file below `cover/` except `cover.aig`, in file name order.
 fn cover_outcome(dir: &Path, r: &Report) -> CoverOutcome {
     let msgs = r
         .diagnostics
@@ -981,10 +982,9 @@ fn cover_outcome(dir: &Path, r: &Report) -> CoverOutcome {
         .map(|b| format!("{} {:?} {:?}", b.bit, b.status, b.cover))
         .collect();
     let mut files: Vec<_> = std::fs::read_dir(dir.join("equiv/cover"))
-        .into_iter()
-        .flatten()
+        .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
+        .filter(|p| p.is_file() && p.file_name().unwrap() != "cover.aig")
         .map(|p| {
             (
                 p.file_name().unwrap().to_string_lossy().into_owned(),
@@ -996,50 +996,102 @@ fn cover_outcome(dir: &Path, r: &Report) -> CoverOutcome {
     (msgs, bits, files)
 }
 
-/// The confirmations of the cover targets run in parallel. Their witness files, the order of
-/// their diagnostics and the cover status of every bit are the same at 1 and 8 threads, both
-/// for confirmed traces and for traces the check refuses (`EQV0007`, one per target in target
-/// order, each next to its `.unconfirmed` file).
+/// The implementation of `run_shift`: a chain of 16 flops, one output per stage.
+fn shift_impl() -> String {
+    let mut t = "sc.word 1\nmodule \"run_shift\" {\n  %0 = input \"clk_i\" : i1\n  \
+                 %1 = input \"rst_ni\" : i1\n  %2 = input \"d_i\" : i1\n  \
+                 %3 = not %1 : i1\n  %4 = const 0x0 : i1\n"
+        .to_owned();
+    for k in 0..16 {
+        let prev = if k == 0 { 2 } else { k + 4 };
+        writeln!(
+            t,
+            "  %{} = reg \"s{k}\" %0, %{prev} rst async %3, %4 : i1",
+            k + 5
+        )
+        .unwrap();
+    }
+    for k in 0..16 {
+        writeln!(t, "  output \"o{k}\" %{}", k + 5).unwrap();
+    }
+    t + "}\n"
+}
+
+/// Cuts the last step like [`cut`], after a wait that is longer for a shorter trace, so that the
+/// confirmations of the shallow targets finish after those of the deep ones: the completion
+/// order of the targets is the reverse of their order.
+fn delay_then_cut(t: String) -> String {
+    let steps = t.lines().count() as u64;
+    std::thread::sleep(std::time::Duration::from_millis(
+        10 * 40u64.saturating_sub(steps),
+    ));
+    cut(t)
+}
+
+fn shift_run(threads: usize, corrupt: bool) -> CoverOutcome {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let mut j = job(d.path(), "run_shift", &shift_impl());
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.resets = vec![("rst_ni".to_owned(), Level::Low)];
+    // The trace of stage k has about k + 1 steps.
+    j.bmc_depth = 24;
+    let r = sc_kernel::run_at(threads, || {
+        if corrupt {
+            run_frontend_corrupting_traces(
+                &j,
+                &rn,
+                &meter(),
+                &sc_equiv::model::rules::Rules::exact(),
+                delay_then_cut,
+            )
+        } else {
+            run_frontend(&j, &rn, &meter())
+        }
+    })
+    .unwrap();
+    cover_outcome(d.path(), &r)
+}
+
+/// The confirmations of the cover targets run in parallel, deepest trace first. Sixteen targets
+/// with traces of 1 to 16 steps leave exactly one witness each (`c<i>.witness`, or
+/// `c<i>.unconfirmed` when the check refuses it), and the files, the messages and the status of
+/// every bit are the same at 1 and 8 threads. With a hook that makes the shallow targets finish
+/// last, the refusals (`EQV0007`) are exactly `c0` to `c15`, in that order, at both.
 #[test]
 fn the_cover_phase_is_the_same_at_one_and_eight_threads() {
-    for (gold, text) in [("run_mux", MUX), ("run_mux", MUX_SWAPPED)] {
-        for corrupt in [false, true] {
-            let run_at = |threads: usize| {
-                let d = tempfile::tempdir().unwrap();
-                let rn = runner(d.path(), "accept");
-                let j = job(d.path(), gold, text);
-                let r = sc_kernel::run_at(threads, || {
-                    if corrupt {
-                        run_frontend_corrupting_traces(
-                            &j,
-                            &rn,
-                            &meter(),
-                            &sc_equiv::model::rules::Rules::exact(),
-                            cut,
-                        )
-                    } else {
-                        run_frontend(&j, &rn, &meter())
-                    }
+    for corrupt in [false, true] {
+        let one = shift_run(1, corrupt);
+        let eight = shift_run(8, corrupt);
+        assert_eq!(one, eight, "corrupt={corrupt}");
+        let ext = if corrupt { "unconfirmed" } else { "witness" };
+        let names: Vec<_> = one.2.iter().map(|(n, _)| n.clone()).collect();
+        let mut want: Vec<_> = (0..16).map(|i| format!("c{i}.{ext}")).collect();
+        want.sort();
+        assert_eq!(names, want, "corrupt={corrupt}");
+        // The traces have different depths: stage k needs k + 1 steps.
+        let lines = |n: &str| {
+            let f = one.2.iter().find(|(m, _)| m == n).unwrap();
+            String::from_utf8_lossy(&f.1).lines().count()
+        };
+        let all: Vec<_> = (0..16).map(|i| lines(&format!("c{i}.{ext}"))).collect();
+        assert!(all[15] > all[0] + 10, "{all:?}");
+        let refused: Vec<_> = one.0.iter().filter(|m| m.starts_with("EQV0007")).collect();
+        if corrupt {
+            let want: Vec<String> = (0..16)
+                .map(|i| {
+                    format!(
+                        "EQV0007 the trace for c{i}.witness was not confirmed: the property \
+                         does not hold in the last step"
+                    )
                 })
-                .unwrap();
-                cover_outcome(d.path(), &r)
-            };
-            let one = run_at(1);
-            let eight = run_at(8);
-            assert_eq!(one, eight, "{gold} corrupt={corrupt}");
-            assert!(!one.2.is_empty(), "{gold}: no cover file was written");
-            if corrupt {
-                let refused: Vec<_> = one.0.iter().filter(|m| m.starts_with("EQV0007")).collect();
-                assert!(!refused.is_empty(), "{gold}: {:?}", one.0);
-                let mut sorted = refused.clone();
-                sorted.sort_by_key(|m| {
-                    m.split("for c")
-                        .nth(1)
-                        .and_then(|s| s.split('.').next())
-                        .and_then(|n| n.parse::<u32>().ok())
-                });
-                assert_eq!(refused, sorted, "{gold}: refusals out of target order");
-            }
+                .collect();
+            assert_eq!(refused, want.iter().collect::<Vec<_>>());
+        } else {
+            assert!(refused.is_empty(), "{refused:?}");
         }
     }
 }

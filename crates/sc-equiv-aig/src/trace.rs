@@ -501,7 +501,7 @@ impl std::error::Error for TraceError {}
 
 /// The graph of an AIGER model, for [`eval`]. The model is put in binary order first (inputs,
 /// latches, gates in dependency order), so a variable keeps its number in the graph.
-fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, TraceError> {
+fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, AigError> {
     let reencoded;
     let m = if m.is_binary_order() {
         m
@@ -534,7 +534,7 @@ fn graph_of(m: &sc_aiger::Aig) -> Result<Aig, TraceError> {
     for &lit in &m.bad {
         b.bad("", Lit::from_raw(lit));
     }
-    b.finish().map_err(TraceError::Graph)
+    b.finish()
 }
 
 /// Replays `trace` on `aig` with two rows of values, the current step and the one before, and
@@ -642,7 +642,7 @@ fn load(model: &[u8], trace: &str) -> Result<(Aig, Trace), TraceError> {
             return Err(TraceError::Unsupported { section });
         }
     }
-    let aig = graph_of(&m)?;
+    let aig = graph_of(&m).map_err(TraceError::Graph)?;
     drop(m);
     let (_, trace) = read_witness(trace).map_err(TraceError::Witness)?;
     trace.check_shape(&aig).map_err(TraceError::Shape)?;
@@ -664,7 +664,9 @@ fn load(model: &[u8], trace: &str) -> Result<(Aig, Trace), TraceError> {
 /// # Errors
 ///
 /// Returns an error for a model the reader refuses, a claim that names no property, and a
-/// trace that is malformed, does not fit the model or does not name the claim.
+/// trace that is malformed, does not fit the model or does not name the claim. The errors come
+/// in this order: the reader, an unsupported section, the claim index, the graph, the witness
+/// text, the claim in the property line, the shape of the trace.
 pub fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<TraceVerdict, TraceError> {
     Model::read(model)?.check(trace, claim)
 }
@@ -673,11 +675,17 @@ pub fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<TraceVerdi
 /// threads share it by reference. [`check_trace`] is `Model::read` and one [`Model::check`].
 #[derive(Debug)]
 pub struct Model {
-    aig: Aig,
+    /// The number of bad-state properties of the file, known even when the graph is refused.
+    bads: usize,
+    /// The graph, or why it is refused: reported by [`Model::check`] after the claim index, as
+    /// [`check_trace`] always did.
+    aig: Result<Aig, AigError>,
 }
 
 impl Model {
-    /// Reads the AIGER file `model` as [`check_trace`] does.
+    /// Reads the AIGER file `model` as [`check_trace`] does. The cost is linear in the file (and
+    /// `O(A log A)` for a file not in binary order): one serial parse, done once for all the
+    /// checks against the model.
     ///
     /// # Errors
     ///
@@ -703,8 +711,10 @@ impl Model {
                 return Err(TraceError::Unsupported { section });
             }
         }
-        let aig = graph_of(&m)?;
-        Ok(Self { aig })
+        Ok(Self {
+            bads: m.bad.len(),
+            aig: graph_of(&m),
+        })
     }
 
     /// [`check_trace`] on this model. Takes `&self` and keeps all scratch (two rows of values)
@@ -714,14 +724,17 @@ impl Model {
     ///
     /// As [`check_trace`], except the model errors of [`Model::read`].
     pub fn check(&self, trace: &str, claim: Claim) -> Result<TraceVerdict, TraceError> {
-        let aig = &self.aig;
         let index = claim.index();
-        if usize::try_from(index).map_or(true, |i| i >= aig.bads().len()) {
+        if usize::try_from(index).map_or(true, |i| i >= self.bads) {
             return Err(TraceError::NoSuchProperty {
                 index,
-                count: aig.bads().len(),
+                count: self.bads,
             });
         }
+        let aig = self
+            .aig
+            .as_ref()
+            .map_err(|e| TraceError::Graph(e.clone()))?;
         let (named, trace) = read_witness(trace).map_err(TraceError::Witness)?;
         if !named.iter().any(|&b| u32::try_from(b) == Ok(index)) {
             return Err(TraceError::ClaimNotNamed { index });

@@ -3116,7 +3116,6 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     cx.begin("cover");
     let n = m.cover.bads().len();
     let mut out = vec![CoverStatus::Open; n];
-    let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
     let red = reduce(cx, &m.cover, m);
     let budget = cx.bmc_budget(st, "cover-bmc");
     let p = cx.live.phase("cover-bmc-search");
@@ -3129,27 +3128,49 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     report_stop(st, "cover-bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
     // The confirmations are independent: each writes its own file and reads the shared model.
-    // The model is shared once and shared by reference; a confirmation holds its own two rows of
-    // values (about two bytes per variable of the model), so the peak memory is the model plus
-    // threads times one confirmation. The results come back in target order and are settled
-    // serially in that order, so diagnostics, counts and files do not depend on the thread
-    // count. Every target is one item of the work-stealing map, so no thread keeps a long tail.
-    let shared = read_model(&bytes);
-    let corrupt = cx.corrupt;
-    let layout = &cx.layout;
-    let checked: Vec<Option<Checked>> = sc_kernel::try_map(&results, |_, (target, r)| {
-        Ok(match r {
-            BmcResult::Trace(trace) => Some(check_one(
-                corrupt,
-                &shared,
-                &red.trace_back(trace),
-                Claim::Cover(*target),
-                &layout.cover_trace(*target),
-            )),
-            BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => None,
-        })
-    })
-    .unwrap_or_else(|_| unreachable!("the confirmations do not fail"));
+    // The model file is read once, and only when some target has a trace; the graph is shared by
+    // reference and dropped when the replays are done, so it is not held through the cover
+    // induction below. A confirmation holds its own two rows of values (about two bytes per
+    // variable of the model), so the peak memory is the file and graph of the model plus
+    // threads times one confirmation. The cost of a replay is its steps times the variables of
+    // the model, and the variables are the same for every target, so the number of steps is the
+    // cost: the map starts the deepest traces first from one shared queue and the shortest
+    // fill the gaps, so the tail is at most one replay of the deepest trace, which started
+    // first. The results come back in target order and are settled serially in that order, so
+    // diagnostics, counts and files do not depend on the thread count. Reading and parsing the
+    // model is serial and grows with the design, once per run.
+    let checked: Vec<Option<Checked>> = if results
+        .iter()
+        .any(|(_, r)| matches!(r, BmcResult::Trace(_)))
+    {
+        let file = std::fs::read(cx.layout.cover()).unwrap_or_default();
+        let shared = read_model(&file);
+        drop(file);
+        let corrupt = cx.corrupt;
+        let layout = &cx.layout;
+        sc_kernel::try_map_costed(
+            &results,
+            |(_, r)| match r {
+                BmcResult::Trace(t) => t.steps.len() as u64,
+                BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => 0,
+            },
+            |_, (target, r)| {
+                Ok(match r {
+                    BmcResult::Trace(trace) => Some(check_one(
+                        corrupt,
+                        &shared,
+                        &red.trace_back(trace),
+                        Claim::Cover(*target),
+                        &layout.cover_trace(*target),
+                    )),
+                    BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => None,
+                })
+            },
+        )
+        .unwrap_or_else(|_| unreachable!("the confirmations do not fail"))
+    } else {
+        results.iter().map(|_| None).collect()
+    };
     let mut open = Vec::new();
     for ((target, _), c) in results.iter().zip(checked) {
         let target = *target;
