@@ -16,6 +16,7 @@ pub mod signature;
 pub mod simulate;
 pub mod witness;
 pub mod xrate;
+pub mod xsim;
 
 pub use sc_equiv_aig as aig;
 

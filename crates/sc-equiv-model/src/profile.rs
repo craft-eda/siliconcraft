@@ -847,10 +847,57 @@ pub struct XSourceReport {
     pub sim_x_regs: Vec<(String, u64)>,
 }
 
-/// The x sources of `m` that some item reads: where they are, what reads them, how many
-/// registers each reaches (structurally, alone), and how often the first reader is x in a
-/// simulation of the dual encoding from reset (`resets` held at their active level for
-/// `reset_steps`, then random inputs; 64 lanes, `steps` steps, the given seed).
+/// What the simulation of the x sources needs: the dual-encoded AIG, per row of the report the
+/// x literals of the first reader (or of the source), and the latches that are x latches of
+/// registers. The model does not simulate; `sc-equiv-search` runs it on the shared kernel
+/// (`xsim::x_simulate`) and [`XSourceReport::apply_sim`] puts the result in the report.
+#[derive(Clone, Debug)]
+pub struct XSimSpec {
+    /// The dual-encoded model.
+    pub aig: Aig,
+    /// Per row of the report, the x literals to watch.
+    pub watch: Vec<Vec<Lit>>,
+    /// The x latches of registers: indices into the latches of `aig`.
+    pub x_latches: Vec<usize>,
+}
+
+impl XSourceReport {
+    /// Puts the result of a simulation of `spec` in the report: `row_steps[i]` is the (steps
+    /// with an x, steps) of row `i`, `x_ever[k]` whether the x latch `spec.x_latches[k]` was 1
+    /// in some lane and step after the reset phase.
+    ///
+    /// # Panics
+    /// When the lengths do not match the rows and the x latches of `spec`.
+    pub fn apply_sim(&mut self, spec: &XSimSpec, row_steps: &[(u64, u64)], x_ever: &[bool]) {
+        assert_eq!(row_steps.len(), self.rows.len(), "one result per row");
+        assert_eq!(x_ever.len(), spec.x_latches.len(), "one result per x latch");
+        for (row, &r) in self.rows.iter_mut().zip(row_steps) {
+            row.sim_x_steps = r;
+        }
+        let latches = spec.aig.latches();
+        let mut by_reg: BTreeMap<String, u64> = BTreeMap::new();
+        self.sim_x_reg_bits = (0, 0);
+        for (&k, &ever) in spec.x_latches.iter().zip(x_ever) {
+            self.sim_x_reg_bits.1 += 1;
+            if ever {
+                self.sim_x_reg_bits.0 += 1;
+                let name = latches[k].name.trim_end_matches(".x");
+                // The bit index is the last bracket of the latch name.
+                let reg = name
+                    .strip_suffix(']')
+                    .and_then(|t| t.rsplit_once('['))
+                    .map_or(name, |(r, _)| r);
+                *by_reg.entry(reg.to_owned()).or_default() += 1;
+            }
+        }
+        self.sim_x_regs = by_reg.into_iter().collect();
+    }
+}
+
+/// The x sources of `m` that some item reads: where they are, what reads them and how many
+/// registers each reaches (structurally, alone), with the spec of the simulation of the dual
+/// encoding from reset that `sc-equiv-search` runs (the `sim_x_*` fields stay 0 until
+/// [`XSourceReport::apply_sim`]).
 ///
 /// # Errors
 ///
@@ -859,11 +906,7 @@ pub fn x_sources(
     m: &Model,
     clock: &ClockSpec,
     rules: &Rules,
-    resets: &[(String, crate::ir::Level)],
-    reset_steps: u32,
-    steps: u32,
-    seed: u64,
-) -> Result<XSourceReport, Vec<Diagnostic>> {
+) -> Result<(XSourceReport, XSimSpec), Vec<Diagnostic>> {
     let nets = clock_nets_with(m, clock, rules)?;
     let flat = &nets.flat;
     let fm = &flat.module;
@@ -983,93 +1026,20 @@ pub fn x_sources(
             sim_x_steps: (0, 0),
         });
     }
-    // Simulation of the dual encoding, 64 lanes.
-    let n = aig.num_vars() as usize + 1;
-    let mut val = vec![0u64; n];
-    let mut rng = seed;
-    let mut rand = move || {
-        rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
     let latches = aig.latches();
-    let mut state: Vec<u64> = latches
-        .iter()
-        .map(|l| match l.init {
-            crate::aig::Init::Zero => 0,
-            crate::aig::Init::One => u64::MAX,
-            crate::aig::Init::Free => rand(),
-        })
-        .collect();
-    let inputs: Vec<(String, u32)> = aig.inputs().map(|(s, v)| (s.to_owned(), v)).collect();
-    let forced: Vec<Option<u64>> = inputs
-        .iter()
-        .map(|(name, _)| {
-            resets
-                .iter()
-                .find(|(r, _)| r == name)
-                .map(|(_, l)| match l {
-                    crate::ir::Level::High => u64::MAX,
-                    crate::ir::Level::Low => 0,
-                })
-        })
-        .collect();
-    let lit = |val: &[u64], l: Lit| {
-        let v = val[l.var() as usize];
-        if l.is_negated() { !v } else { v }
-    };
     let x_latches: Vec<usize> = latches
         .iter()
         .enumerate()
         .filter(|(_, l)| prof.x_latches.contains(&l.var))
         .map(|(k, _)| k)
         .collect();
-    let mut x_ever = vec![false; latches.len()];
-    for step in 0..steps {
-        for (k, l) in latches.iter().enumerate() {
-            val[l.var as usize] = state[k];
-        }
-        for (k, (_, v)) in inputs.iter().enumerate() {
-            val[*v as usize] = match forced[k] {
-                Some(f) if step < reset_steps => f,
-                Some(f) => !f,
-                None => rand(),
-            };
-        }
-        for (v, a, b) in aig.ands() {
-            val[v as usize] = lit(&val, a) & lit(&val, b);
-        }
-        if step >= reset_steps {
-            for (row, w) in report.rows.iter_mut().zip(&watch) {
-                row.sim_x_steps.1 += 1;
-                if w.iter().any(|b| lit(&val, b.x) != 0) {
-                    row.sim_x_steps.0 += 1;
-                }
-            }
-            for &k in &x_latches {
-                if state[k] != 0 {
-                    x_ever[k] = true;
-                }
-            }
-        }
-        state = latches.iter().map(|l| lit(&val, l.next)).collect();
-    }
-    let mut by_reg: BTreeMap<String, u64> = BTreeMap::new();
-    for &k in &x_latches {
-        report.sim_x_reg_bits.1 += 1;
-        if x_ever[k] {
-            report.sim_x_reg_bits.0 += 1;
-            let name = latches[k].name.trim_end_matches(".x");
-            // The bit index is the last bracket of the latch name.
-            let reg = name
-                .strip_suffix(']')
-                .and_then(|t| t.rsplit_once('['))
-                .map_or(name, |(r, _)| r);
-            *by_reg.entry(reg.to_owned()).or_default() += 1;
-        }
-    }
-    report.sim_x_regs = by_reg.into_iter().collect();
-    Ok(report)
+    let spec = XSimSpec {
+        watch: watch
+            .iter()
+            .map(|w| w.iter().map(|b| b.x).collect())
+            .collect(),
+        x_latches,
+        aig,
+    };
+    Ok((report, spec))
 }

@@ -98,16 +98,19 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
         return super::pair_drops::run(&gold, &imp, &clock, rules, n);
     }
     if o.x_sources {
-        let r = sc_equiv_rtl::model::profile::x_sources(
-            &gold,
-            &clock,
-            &rules,
-            &[("rst_ni".to_owned(), sc_equiv_rtl::model::ir::Level::Low)],
+        let (mut r, spec) = sc_equiv_rtl::model::profile::x_sources(&gold, &clock, &rules)
+            .map_err(|d| diags(&d))?;
+        // `rst_ni` low for one step, 400 steps, 64 lanes, seed 7.
+        let sim = sc_equiv_search::xsim::x_simulate(
+            &spec.aig,
+            &spec.watch,
+            &spec.x_latches,
+            &[("rst_ni".to_owned(), false)],
             1,
             400,
             7,
-        )
-        .map_err(|d| diags(&d))?;
+        );
+        r.apply_sim(&spec, &sim.row_steps, &sim.x_ever);
         print_x_sources(&r);
         return Ok(());
     }
