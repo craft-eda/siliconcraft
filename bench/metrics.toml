@@ -12885,6 +12885,15 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "remap.adders.timed"
+stage = "synth"
+label = "remap: candidate adders the selection mapped and timed alone"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 10 }
+
+[[metric]]
 key = "remap.adders.left.*"
 stage = "synth"
 label = "remap: adders the selection left, by reason"

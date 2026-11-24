@@ -47,6 +47,8 @@ pub(crate) struct AdderSelect<'a> {
     /// The ground truth: each candidate mapped and timed alone. When it is there the candidates
     /// are ranked by it and `pricing` only covers the winner for the splice.
     pub truth: Option<Truth<'a>>,
+    /// The candidates mapped and timed so far.
+    pub timed: std::sync::atomic::AtomicU32,
 }
 
 /// The most candidates the ground truth maps and times for one adder.
@@ -303,6 +305,10 @@ impl RegionGenerator for AdderSelect<'_> {
                 load: &load,
             };
             let archs = AdderArch::pruned(live, MAX_CANDIDATES);
+            self.timed.fetch_add(
+                u32::try_from(archs.len()).unwrap_or(u32::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let ranks = sc_kernel::try_map(&archs, |_, &arch| tr.rank(arch, &spec))?;
             let mut win: Option<(usize, (Fs, f64))> = None;
             for (k, rk) in ranks.iter().enumerate() {

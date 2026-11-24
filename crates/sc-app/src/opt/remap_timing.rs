@@ -215,6 +215,9 @@ pub struct AdderSelectOut {
     pub left: BTreeMap<String, u32>,
     /// Whether the round of the selection was kept.
     pub kept: bool,
+    /// The candidates the selection mapped and timed alone, over all the adders (its cost: this
+    /// times the size of an adder).
+    pub timed: u32,
 }
 
 /// The area remap.
@@ -645,6 +648,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             run: run(opts.multi_output),
         },
         truth: crate::synth::adder_truth::Truth::new(libs0, &lib, &opts, &tk, &wk, None),
+        timed: std::sync::atomic::AtomicU32::new(0),
     };
     // Without a live adder region the loop is the critical remap alone.
     let regions = &snap0.design.dp_regions;
@@ -702,6 +706,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             Planned::Noop(_, rep) if select_round => {
                 drop(t);
                 out.adders.left = rep.left.clone();
+                out.adders.timed = adders.timed.load(std::sync::atomic::Ordering::Relaxed);
                 round -= 1;
                 continue;
             }
@@ -850,6 +855,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 chosen: rep.chosen.clone(),
                 left: rep.left.clone(),
                 kept,
+                timed: adders.timed.load(std::sync::atomic::Ordering::Relaxed),
             };
         }
         // The round is judged on its figures after the sizing, once. A kept round then gives

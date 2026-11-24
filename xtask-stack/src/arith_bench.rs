@@ -358,6 +358,7 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
             Ok(truth.slack(arch, w, &arr, 1.0e6).map(|(s, a)| (1.0e6 - s, a)))
         })
     })
+    .map_err(|d| anyhow!("{}", d.message))?
     .map_err(|d| anyhow!("{}", d.message))?;
     for (r, t) in rows.iter_mut().zip(truths) {
         let (d, a) = t.map_err(|e| anyhow!("width {}, {} {}: {e}", r.width, r.profile, r.arch))?;
