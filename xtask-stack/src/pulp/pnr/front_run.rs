@@ -998,23 +998,28 @@ fn stored_designs(dirs: &[PathBuf]) -> BTreeSet<String> {
 ///
 /// # Errors
 /// A file that does not read as a grade, or a prefix that matches nothing.
-fn grades_of(spec: &str, dirs: &[PathBuf], designs: &[String]) -> Result<Vec<grade::FrontGrade>> {
+/// The grades a spec names with the file each was read from (canonical), the identity of a grade.
+fn grade_files_of(
+    spec: &str,
+    dirs: &[PathBuf],
+    designs: &[String],
+) -> Result<Vec<(PathBuf, grade::FrontGrade)>> {
     let path = std::path::Path::new(spec);
     if path.is_file() {
         let g = serde_json::from_str(&read(path)?)
             .with_context(|| format!("{spec} is not a stored grade"))?;
-        return Ok(vec![g]);
+        return Ok(vec![(path.canonicalize()?, g)]);
     }
     let mut out = Vec::new();
     for d in stored_designs(dirs) {
         if !designs.is_empty() && !designs.contains(&d) {
             continue;
         }
-        if let Some((_, g)) = stored_grades(dirs, &d)
+        if let Some((p, g)) = stored_grades(dirs, &d)
             .into_iter()
             .find(|(_, g)| g.commit.starts_with(spec))
         {
-            out.push(g);
+            out.push((p.canonicalize().unwrap_or(p), g));
         }
     }
     if out.is_empty() {
@@ -1228,6 +1233,30 @@ pub(crate) fn grade_summary(root: &std::path::Path, o: &Options, args: &GradeArg
     Ok(())
 }
 
+/// Compares a change with a control. A grade is the same as itself when both are one stored file;
+/// two grades of one commit from different sweeps compare.
+///
+/// # Errors
+/// The two are one file, or the grades do not compare.
+fn compare_stored(
+    change_file: Option<&std::path::Path>,
+    control_file: &std::path::Path,
+    control: &grade::FrontGrade,
+    change: &grade::FrontGrade,
+) -> Result<grade::Comparison> {
+    let control_file = control_file
+        .canonicalize()
+        .unwrap_or_else(|_| control_file.to_path_buf());
+    if change_file == Some(control_file.as_path()) {
+        bail!(
+            "{}: the control and the change are both {}: a grade does not compare with itself",
+            change.design,
+            control_file.display()
+        );
+    }
+    grade::compare(control, change)
+}
+
 /// The text of [`grade_summary`] for the commit under test `head`; the grades are stored as a
 /// side effect.
 ///
@@ -1255,10 +1284,17 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
         bail!("--record stores the grade of a sweep: it is refused with --change");
     }
     let (changes, dirty) = if let Some(spec) = &args.change {
-        (grades_of(spec, &both, &o.variants)?, false)
+        let files = grade_files_of(spec, &both, &o.variants)?;
+        (
+            files
+                .into_iter()
+                .map(|(p, g)| (Some(p), g))
+                .collect::<Vec<_>>(),
+            false,
+        )
     } else {
         let (g, dirty) = grades_from_sweep(root, o, &stamp, head)?;
-        (g, dirty)
+        (g.into_iter().map(|x| (None, x)).collect(), dirty)
     };
     if o.record {
         if dirty {
@@ -1268,25 +1304,26 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
     }
     let mut failed = Vec::new();
     let mut verdicts = Vec::new();
-    for g in &changes {
+    for (change_file, g) in &changes {
         let _ = writeln!(text, "{}", g.score_line());
         let control = match &args.control {
             Some(spec) => {
-                grades_of(spec, &both, std::slice::from_ref(&g.design)).map(|mut v| v.pop())
+                grade_files_of(spec, &both, std::slice::from_ref(&g.design)).map(|mut v| v.pop())
             }
             None => Ok(stored_grades(std::slice::from_ref(&results), &g.design)
                 .into_iter()
-                .map(|x| x.1)
-                .find(|c| c.commit != g.commit)),
+                .find(|c| c.1.commit != g.commit)),
         };
         match control {
-            Ok(Some(c)) => match grade::compare(&c, g) {
-                Ok(cmp) => {
-                    text.push_str(&cmp.report());
-                    verdicts.push(cmp.change());
+            Ok(Some((control_file, c))) => {
+                match compare_stored(change_file.as_deref(), &control_file, &c, g) {
+                    Ok(cmp) => {
+                        text.push_str(&cmp.report());
+                        verdicts.push(cmp.change());
+                    }
+                    Err(e) => failed.push(format!("{e:#}")),
                 }
-                Err(e) => failed.push(format!("{e:#}")),
-            },
+            }
             Ok(None) => text.push_str("  no stored grade to compare with\n"),
             Err(e) => failed.push(format!("{}: {e:#}", g.design)),
         }
@@ -2278,6 +2315,17 @@ pub(super) mod tests {
         assert!(e.contains("rejected --set"), "{e}");
     }
 
+    fn grades_of(
+        spec: &str,
+        dirs: &[PathBuf],
+        designs: &[String],
+    ) -> Result<Vec<grade::FrontGrade>> {
+        Ok(grade_files_of(spec, dirs, designs)?
+            .into_iter()
+            .map(|x| x.1)
+            .collect())
+    }
+
     #[test]
     fn a_grade_compared_with_itself_is_an_error() {
         let tmp = grade_root();
@@ -2291,14 +2339,22 @@ pub(super) mod tests {
         grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
         // The stamp of a grade is the second it was made in.
         std::thread::sleep(std::time::Duration::from_millis(1100));
+        let dir = tmp.path().join("target/bench/corpus/pulp/grade-sky130");
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let f = file.to_str().unwrap().to_owned();
         for args in [
             GradeArgs {
                 control: Some("abc".into()),
                 change: Some("abc".into()),
             },
             GradeArgs {
-                control: Some("abc".into()),
-                change: None,
+                control: Some(f.clone()),
+                change: Some(f.clone()),
             },
         ] {
             let e = format!(
@@ -2306,11 +2362,44 @@ pub(super) mod tests {
                 grade_text(tmp.path(), &o, &args, "abc").unwrap_err()
             );
             assert!(e.contains("does not compare with itself"), "{e}");
-            assert!(
-                e.contains("ibex.minimal") && e.contains("commit abc"),
-                "{e}"
-            );
+            assert!(e.contains("ibex.minimal"), "{e}");
         }
+    }
+
+    #[test]
+    fn two_grade_files_of_one_commit_compare_and_give_a_verdict() {
+        let tmp = grade_root();
+        let o = at_options_for(&["ibex.minimal"], &[600, 800]);
+        write_at_sweep(
+            tmp.path(),
+            "20261101T000000Z",
+            "abc",
+            vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
+        );
+        grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // The arm: the same commit, another sweep with a smaller area.
+        write_at_sweep(
+            tmp.path(),
+            "20261102T000000Z",
+            "abc",
+            vec![at_row(600, 640.0, 380.0), at_row(800, 790.0, 290.0)],
+        );
+        grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
+        let dir = tmp.path().join("target/bench/corpus/pulp/grade-sky130");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 2, "{files:?}");
+        let args = GradeArgs {
+            control: Some(files[0].to_str().unwrap().into()),
+            change: Some(files[1].to_str().unwrap().into()),
+        };
+        let t = grade_text(tmp.path(), &o, &args, "abc").unwrap();
+        assert!(t.contains("grows"), "{t}");
+        assert!(t.contains("verdict: lands"), "{t}");
     }
 
     /// Grades the commit `abc` (the control) and then `def` with the given rows, compared with

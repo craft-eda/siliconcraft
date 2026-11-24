@@ -430,7 +430,7 @@ fn front_spots(g: &FrontGrade) -> Vec<Spot> {
 /// Compares the grade of a change with that of the control.
 ///
 /// # Errors
-/// The grades are of different designs or kits, are of one commit, or have different reference points (their
+/// The grades are of different designs or kits or have different reference points (their
 /// hypervolumes would not compare).
 pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Comparison> {
     if control.design != change.design || control.kit != change.kit {
@@ -440,13 +440,6 @@ pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Compa
             control.kit,
             change.design,
             change.kit
-        );
-    }
-    if control.commit == change.commit {
-        bail!(
-            "{}: the control and the change are both of commit {}: a grade does not compare with itself",
-            control.design,
-            control.commit
         );
     }
     if control.reference != change.reference {
@@ -737,11 +730,12 @@ mod tests {
     }
 
     #[test]
-    fn a_grade_does_not_compare_with_itself() {
+    fn two_grades_of_one_commit_compare() {
         let a = hv_control();
-        let e = compare(&a, &a.clone()).unwrap_err().to_string();
-        assert!(e.contains("d.v") && e.contains("commit c0"), "{e}");
-        assert!(e.contains("does not compare with itself"), "{e}");
+        let b = grade("c0", vec![pt(600, 640.0, 400.0), pt(800, 790.0, 280.0)]);
+        let c = compare(&a, &b).unwrap();
+        assert_eq!(c.change(), Change::Grows);
+        assert!(c.report().contains("grows"), "{}", c.report());
     }
 
     #[test]
