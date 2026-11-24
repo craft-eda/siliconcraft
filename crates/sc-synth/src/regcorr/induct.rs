@@ -131,8 +131,10 @@ pub(super) fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ 
         .map(super::model::Ll::node)
 }
 
-/// The gates below the roots of `r` (and of `rep`) that the task stamped `id` has not seen yet,
-/// counted once and stamped, plus one for the obligation. A register leaf ends a cone, since the
+/// The items below the roots of `r` (and of `rep`) that the task stamped `id` has not seen yet,
+/// counted once and stamped, plus one for the obligation. An item is a gate, or a flop with an
+/// asynchronous control (its output is a multiplexer over its control, so the cone of the
+/// control is part of the cone of every reader). Any other register leaf ends a cone, since the
 /// encoder substitutes it. This is the cost with sharing inside a task.
 fn new_gates(m: &Model, stamp: &mut [u32], id: u32, rs: [Option<usize>; 2]) -> u64 {
     let mut cost = 1u64;
@@ -142,14 +144,14 @@ fn new_gates(m: &Model, stamp: &mut [u32], id: u32, rs: [Option<usize>; 2]) -> u
         .flat_map(|r| roots_of(m, r))
         .collect();
     while let Some(k) = stack.pop() {
-        if stamp[k] == id || !matches!(m.kind[k], Kind::And | Kind::Xor) {
+        if stamp[k] == id || !m.is_item(k) {
             continue;
         }
         stamp[k] = id;
         cost += 1;
-        let [a, b] = m.fan[k];
-        stack.push(a.node());
-        stack.push(b.node());
+        let [a, b] = m.item_reads(k);
+        stack.push(a);
+        stack.push(b);
     }
     cost
 }
@@ -254,6 +256,7 @@ impl<'a> Enc<'a> {
         }
         let l = match self.m.kind[k] {
             Kind::Const => !self.tru,
+            Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => self.fresh(),
             Kind::Reg => self.stored(k),
             _ => self.fresh(),
         };
@@ -563,5 +566,58 @@ fn describe(r: Rel) -> String {
                 "equal to "
             }
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_bit::{BitIr, DffSpec, Lit, SetReset};
+
+    use super::{Rel, TASK_COST, tasks};
+    use crate::regcorr::model::Model;
+
+    /// A flop with an asynchronous control that is a chain of `depth` gates, read by `readers`
+    /// plain flops: the control is part of the cone of every reader, so the cost of the task
+    /// counts its gates once and the flop that reads it, and `TASK_COST` bounds the solver.
+    #[test]
+    fn the_cone_of_an_asynchronous_control_is_in_the_cost_of_its_readers() {
+        let depth = 50u64;
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let mut ctrl = ir.add_input(m, "i0", 0).unwrap();
+        for k in 1..=depth {
+            let i = ir.add_input(m, &format!("i{k}"), 0).unwrap();
+            ctrl = ir.and(m, ctrl, i, None).unwrap();
+        }
+        let spec = |d: Lit, ctrl: Option<Lit>| DffSpec {
+            clk,
+            d,
+            en: None,
+            async_ctrl: ctrl.map(|c| (c, SetReset::Reset)),
+            sync_ctrl: None,
+        };
+        let a = ir.dff(m, spec(clk, Some(ctrl)), "a", None).unwrap().1;
+        for k in 0..3 {
+            let p = ir.dff(m, spec(a, None), &format!("p{k}"), None).unwrap().1;
+            ir.add_output(m, &format!("y{k}"), 0, p).unwrap();
+        }
+        let model = Model::new(&ir, m).unwrap();
+        let rel: Vec<Rel> = (0..model.regs.len())
+            .map(|r| {
+                if model.regs[r].asynch.is_some() {
+                    Rel::Keep
+                } else {
+                    Rel::Const(false)
+                }
+            })
+            .collect();
+        let frozen = vec![false; rel.len()];
+        let out = tasks(&model, &rel, &frozen);
+        assert_eq!(out.len(), 1, "one task");
+        // The chain of the control (`depth` gates), the flop that reads it (one item, counted
+        // once for the three readers) and one for each of the three obligations.
+        assert_eq!(out[0].1, depth + 1 + 3);
+        assert!(out[0].1 < TASK_COST);
     }
 }

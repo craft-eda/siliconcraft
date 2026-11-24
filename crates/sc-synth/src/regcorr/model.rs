@@ -62,6 +62,13 @@ pub(super) struct Reg {
     pub clk: u32,
     /// The raw asynchronous control literal and its sense, or `u32::MAX`.
     pub async_key: (u32, bool),
+    /// The output `q` is cut from its asynchronous control: the control reaches the flop
+    /// through logic that reads the flop's own `q` (a self-clearing flop, or a ring of such
+    /// flops). The readers then see a free value in every step instead of
+    /// `mux(control, value, stored)`, which keeps every relation sound and loses only the
+    /// relations that need that exact value. Set by `Model::new`, never for a flop whose
+    /// control is not on a loop.
+    pub cut: bool,
 }
 
 impl Reg {
@@ -84,9 +91,10 @@ pub(super) struct Model {
     pub reg_of: Vec<u32>,
     /// The flops.
     pub regs: Vec<Reg>,
-    /// The gates, fanins first.
+    /// The gates and the flops with an asynchronous control that is not cut, what each reads
+    /// first.
     pub order: Vec<u32>,
-    /// The position of each gate in `order`, `u32::MAX` for the others.
+    /// The position of each item in `order`, `u32::MAX` for the others.
     pub pos: Vec<u32>,
 }
 
@@ -106,8 +114,10 @@ fn lit(ix: &LocalIndex, l: Lit) -> Option<Ll> {
 }
 
 impl Model {
-    /// The model of module `m`, or `None` when the module has a loop through logic or a
-    /// literal outside it (the verifier refuses both before a pass runs, so this is a guard).
+    /// The model of module `m`, or `None` when the module has a loop through gates only or a
+    /// literal outside it (the verifier refuses both before a pass runs, so this is a guard). A
+    /// loop through the asynchronous control of a flop is not refused (the verifier does not):
+    /// the flop is cut (`Reg::cut`) and the module is modelled.
     pub(super) fn new(ir: &BitIr, m: BModuleId) -> Option<Model> {
         let ix = LocalIndex::new(ir, m);
         let n = ix.len();
@@ -153,6 +163,7 @@ impl Model {
                         async_key: info
                             .async_ctrl
                             .map_or((u32::MAX, false), |(l, sr)| (l.raw(), sr == SetReset::Set)),
+                        cut: false,
                     });
                     kind.push(Kind::Reg);
                 }
@@ -178,7 +189,10 @@ impl Model {
     pub(super) fn is_item(&self, k: usize) -> bool {
         match self.kind[k] {
             Kind::And | Kind::Xor => true,
-            Kind::Reg => self.regs[self.reg_of[k] as usize].asynch.is_some(),
+            Kind::Reg => {
+                let g = &self.regs[self.reg_of[k] as usize];
+                g.asynch.is_some() && !g.cut
+            }
             _ => false,
         }
     }
@@ -196,13 +210,31 @@ impl Model {
         }
     }
 
-    /// Orders the items (gates and flops with an asynchronous control), what they read first,
-    /// with an explicit stack; `None` on a loop. A loop through the asynchronous control of a
-    /// flop is a loop here as it is in the sign-off model.
+    /// Orders the items, what they read first. A loop through gates only is no model (`None`;
+    /// the verifier refuses it before any pass). A loop through the asynchronous control of a
+    /// flop (the control reads the flop's own `q`) is cut at one flop of the loop, the first
+    /// on the stack from the node where the loop closes: that flop gets `Reg::cut`, and the
+    /// order is made again. Each cut removes one item, so the loop ends.
     fn topo(&mut self) -> Option<()> {
+        loop {
+            match self.topo_once()? {
+                None => return Some(()),
+                Some(r) => self.regs[r].cut = true,
+            }
+        }
+    }
+
+    /// One ordering; `Some(Some(r))` is a flop of a loop that was found, `Some(None)` the
+    /// order is made.
+    #[allow(
+        clippy::option_option,
+        reason = "the outer None is a loop of gates, the inner one an order that was made"
+    )]
+    fn topo_once(&mut self) -> Option<Option<usize>> {
         let n = self.kind.len();
         let mut state = vec![0u8; n];
         let mut order = Vec::new();
+        self.pos.fill(u32::MAX);
         let mut stack: Vec<(usize, u8)> = Vec::new();
         for root in 0..n {
             if !self.is_item(root) || state[root] != 0 {
@@ -220,7 +252,15 @@ impl Model {
                                 state[c] = 1;
                                 stack.push((c, 0));
                             }
-                            1 => return None,
+                            1 => {
+                                // The loop is the stack from `c` up.
+                                let at = stack.iter().position(|&(k, _)| k == c)?;
+                                let flop = stack[at..]
+                                    .iter()
+                                    .find(|&&(k, _)| self.kind[k] == Kind::Reg)
+                                    .map(|&(k, _)| self.reg_of[k] as usize)?;
+                                return Some(Some(flop));
+                            }
                             _ => {}
                         }
                     }
@@ -233,7 +273,7 @@ impl Model {
             }
         }
         self.order = order;
-        Some(())
+        Some(None)
     }
 
     /// The registers that may be merged with each other: the same clock and the same

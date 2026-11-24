@@ -432,6 +432,8 @@ pub const SYN1116: Code = Code::error("SYN1116");
 pub const SYN1117: Code = Code::error("SYN1117");
 /// `synth.lower` copied in one `hier.mode` and the check runs in the other.
 pub const SYN1118: Code = Code::error("SYN1118");
+/// Flops of the register correspondence whose asynchronous control reads their own output.
+pub const SYN1120: Code = Code::note("SYN1120");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
 /// Register bits that joined the gate of an enable that their own enable implies.
@@ -1489,6 +1491,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1118,
         summary: "the copy that synth.lower made is not the one of hier.mode",
         explanation: "`synth.lower` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of `synth.remove_unread` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for `synth.lower`, or run `synth.lower` and the flow again. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1120,
+        summary: "flops whose asynchronous control reads their own output",
+        explanation: "Per module, the flops of the register correspondence whose asynchronous reset or set depends on logic that reads the flop's own output, directly or through a ring of such flops (a self-clearing flop, `always_ff @(posedge clk or posedge clr)` with `clr` computed from the flop). The output of such a flop shows its reset value in the step where the control is active, and the control reads the output, so the two have no order. The pass reads the output of each flop it cuts as a free value in every step instead: every relation it proves stays sound, and only the relations that need the exact value of that output are lost. The flop itself and every other flop of the module go through the pass as before. The message names the module, the count and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1201,

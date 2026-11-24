@@ -451,45 +451,71 @@ fn a_reset_that_passes_through_an_asynchronous_register_needs_no_extra_step() {
     assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["f"]);
 }
 
-/// The semantics page ("State") written out for the chain of the test above, one step at a
-/// time from every start: the stored values `(f, g, xr)` after `steps` steps with the reset
-/// active in all of them. The output `q` of a flop with an asynchronous control is the reset
-/// value while the control is active (`sc_equiv_model::seq::lower_async`).
-fn reference_chain(start: (bool, bool, bool), steps: u32) -> (bool, bool, bool) {
-    let mut st = start;
-    for _ in 0..steps {
-        let f_q = false; // rst_n is 0: f is reset at once
-        let g_q = if f_q { st.1 } else { false }; // f is 0: g is reset at once
-        // f loads 1, g holds, xr loads the output of g.
-        st = (true, g_q, g_q);
-    }
-    st
+#[test]
+fn a_reader_of_an_asynchronous_flop_sees_the_reset_value_in_the_step_of_the_reset() {
+    // `a` loads free data and is reset asynchronously by `rst_n`; `x <= a & !rst_n` reads the
+    // output of `a` in the steps where the reset is active, where it shows the reset value 0
+    // whatever `a` stored: `x` is the constant 0 in every step (the stored value of `a` is
+    // free, so no reader of the stored value could say so). The twin with a plain flop has no
+    // such constant. The simulation, the base and the induction step each need the same-step
+    // model for this: reading the stored value in any of them gives no constant.
+    let (ir, m) = module(|ir, m, [clk, rst, _en, x]| {
+        let a = dff(ir, m, "a", reset(clk, rst, x, None, SetReset::Reset));
+        let active = ir.and(m, a, rst.not(), None).unwrap();
+        let q = dff(ir, m, "xr", plain(clk, active, None));
+        vec![q, a]
+    });
+    let r = run_steps(ir, m, 1);
+    assert_eq!(r.pass.constants(), 1);
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["a"]);
+    let (ir, m) = module(|ir, m, [clk, rst, _en, x]| {
+        let a = dff(ir, m, "a", plain(clk, x, None));
+        let active = ir.and(m, a, rst.not(), None).unwrap();
+        let q = dff(ir, m, "xr", plain(clk, active, None));
+        vec![q, a]
+    });
+    let r = run_steps(ir, m, 1);
+    assert_eq!(r.pass.constants(), 0);
 }
 
 #[test]
-fn the_unroll_agrees_with_the_semantics_page_on_the_chain() {
-    // Every start of the three flops, one reset step: the reference has `g` and `xr` at 0
-    // (the claim of the pass) and `f` at 1 (no claim: it is not a constant before the reset).
-    for s in 0..8u8 {
-        let start = (s & 1 == 1, s & 2 == 2, s & 4 == 4);
-        let (_, g, xr) = reference_chain(start, 1);
-        assert!(!g && !xr, "start {start:?}");
-    }
+fn a_flop_whose_asynchronous_control_reads_its_own_output_is_cut_and_the_rest_is_swept() {
+    // `c` clears itself: `clr = c & x`, an asynchronous reset. The control and the output have
+    // no order, so the pass reads the output of `c` as a free value (`SYN1120`, one flop) and
+    // goes on: `h`, held at its reset value, and `xr`, which reads it, are still found.
     let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
         let n = never(ir, m, en, x);
-        let f = dff(
+        let h = dff(ir, m, "h", reset(clk, rst, x, Some(n), SetReset::Reset));
+        let xr = dff(ir, m, "xr", plain(clk, h, None));
+        let ph = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+        let c = dff(
             ir,
             m,
-            "f",
-            reset(clk, rst, Lit::TRUE, None, SetReset::Reset),
+            "c",
+            DffSpec {
+                clk,
+                d: x,
+                en: None,
+                async_ctrl: Some((ph, SetReset::Reset)),
+                sync_ctrl: None,
+            },
         );
-        let g = dff(ir, m, "g", reset(clk, f, x, Some(n), SetReset::Reset));
-        let q = dff(ir, m, "xr", plain(clk, g, None));
-        vec![q, f]
+        let clr = ir.and(m, c, x, None).unwrap();
+        ir.resolve_placeholders(&[(ph.node(), clr)]).unwrap();
+        vec![xr, c]
     });
     let r = run_steps(ir, m, 1);
-    // The pass keeps exactly the flop that the reference does not fix at 0.
-    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["f"]);
+    assert_eq!((r.pass.constants(), r.removed), (2, 2));
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["c"]);
+    let sweep = &r.pass.modules[0];
+    assert_eq!(sweep.async_loops, 1);
+    assert_eq!(sweep.async_loop_names.len(), 1);
+    let notes = r.pass.notes();
+    let note = notes
+        .iter()
+        .find(|d| d.code().as_str() == "SYN1120")
+        .expect("the note of the cut flop");
+    assert!(note.message.contains("1 flops"), "{}", note.message);
 }
 
 #[test]

@@ -59,6 +59,9 @@ pub(super) const STABLE: u32 = 3;
 /// The most rounds.
 pub(super) const MAX_ROUNDS: u32 = 64;
 
+/// The key bit of the input that stands for the output of a cut flop.
+const CUT_KEY: u64 = 1 << 40;
+
 /// Registers per task of the hash fold.
 const CHUNK: usize = 512;
 
@@ -106,10 +109,15 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
     let free: Vec<usize> = (0..m.kind.len())
         .filter(|&k| m.kind[k] == Kind::Free)
         .collect();
+    // The output of a flop whose control loops through it is a free value (`Reg::cut`): one more
+    // input, keyed apart from the free sources.
+    let cut: Vec<usize> = m.regs.iter().filter(|r| r.cut).map(|r| r.node).collect();
     let inputs: Vec<Input> = free
         .iter()
-        .map(|&k| Input {
-            key: k as u64,
+        .map(|&k| k as u64)
+        .chain(cut.iter().map(|&k| k as u64 | CUT_KEY))
+        .map(|key| Input {
+            key,
             role: Role::Free,
         })
         .collect();
@@ -131,6 +139,9 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
     for (r, reg) in m.regs.iter().enumerate() {
         edge[reg.node] = b.reg(r);
     }
+    for (i, &k) in cut.iter().enumerate() {
+        edge[k] = b.input(free.len() + i);
+    }
     let lit = |edge: &[Edge], l: Ll| {
         let e = edge[l.node()];
         Edge::new(e.id(), e.inv() ^ l.neg())
@@ -138,6 +149,9 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
     for &g in &m.order {
         let g = g as usize;
         if m.kind[g] == Kind::Reg {
+            if m.regs[m.reg_of[g] as usize].cut {
+                continue;
+            }
             // An asynchronous control acts on the output in the step it is active: the readers
             // see `mux(control, value, stored)`, the stored value stays the register row.
             let reg = &m.regs[m.reg_of[g] as usize];
@@ -385,6 +399,7 @@ mod tests {
                 asynch,
                 clk: (r % 2) as u32,
                 async_key: asynch.map_or((u32::MAX, false), |(l, s)| (l.0, s)),
+                cut: false,
             });
         }
         Model {

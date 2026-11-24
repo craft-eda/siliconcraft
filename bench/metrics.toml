@@ -11508,6 +11508,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.seq.async_loops"
+stage = "synth"
+label = "sweep: flops with a looping asynchronous control"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep_flat.seq.candidate_const"
 stage = "synth"
 label = "sweep_flat (old files): constant candidates of the simulation"
@@ -11575,6 +11583,14 @@ better = "none"
 key = "sweep_flat.seq.conflicts"
 stage = "synth"
 label = "sweep_flat (old files): induction solver conflicts"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.async_loops"
+stage = "synth"
+label = "sweep_flat: flops with a looping asynchronous control"
 unit = ""
 digits = 0
 better = "none"

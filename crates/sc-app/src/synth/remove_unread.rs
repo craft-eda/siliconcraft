@@ -100,6 +100,8 @@ pub struct SeqSweep {
     pub calls: u64,
     /// The conflicts of all calls.
     pub conflicts: u64,
+    /// The flops whose asynchronous control reads their own output, read as a free value.
+    pub async_loops: u32,
 }
 
 /// The counts, the relations applied and the golden side of a run of the correspondence.
@@ -151,6 +153,7 @@ fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject, flat: bool) -> Result<SeqR
         rounds: sum(|m| m.rounds),
         calls: pass.total(|m| m.calls),
         conflicts: pass.total(|m| m.conflicts),
+        async_loops: sum(|m| m.async_loops),
     };
     for d in pass.notes() {
         ctx.env.emit(d);

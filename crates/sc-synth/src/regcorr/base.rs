@@ -102,7 +102,8 @@ fn cone_regs(m: &Model, r: usize) -> Vec<u32> {
                 let r = m.reg_of[k];
                 out.push(r);
                 // The output of a flop shows its asynchronous control in the same step.
-                if let Some(c) = m.regs[r as usize].asynch {
+                let g = &m.regs[r as usize];
+                if let (Some(c), false) = (g.asynch, g.cut) {
                     stack.push(c.0.node());
                 }
             }
@@ -180,6 +181,9 @@ impl<'a> Unroll<'a> {
         }
         let l = match self.m.kind[k] {
             Kind::Const => !self.tru,
+            // A flop with an asynchronous control is an item (`cone`), so it is in `vals`; a
+            // cut flop shows a free value (`Reg::cut`).
+            Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => self.fresh(),
             Kind::Reg => self.reg_lit(t, self.m.reg_of[k]),
             _ => match self.forced.get(&(k as u32)) {
                 Some(true) => self.tru,

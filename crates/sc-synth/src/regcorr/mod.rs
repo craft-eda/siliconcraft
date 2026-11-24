@@ -63,7 +63,7 @@ use sc_kernel::{Env, Job, try_map, try_map_costed};
 use self::base::{GoldBase, Status, Want};
 use self::induct::Rel;
 use self::model::Model;
-use crate::codes::{SYN1101, SYN1102, SYN1103};
+use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120};
 use crate::runner::{Mismatch, Pass, Refinement};
 use crate::stored::{RelationKind, RelationRow};
 use crate::sweep::BitSubject;
@@ -120,6 +120,11 @@ pub struct ModuleSweep {
     pub conflicts: u64,
     /// Tasks of all rounds.
     pub tasks: u64,
+    /// Flops whose asynchronous control reads their own output: the pass reads their output as
+    /// a free value (`Reg::cut`, `SYN1120`).
+    pub async_loops: u32,
+    /// The names of the first of them.
+    pub async_loop_names: Vec<String>,
 }
 
 /// The final set of a module: the relation of each register that has one, by node ID, sorted.
@@ -240,7 +245,14 @@ pub(crate) fn analyse(
     let seed = mix(opts.seed ^ mix(u64::from(m.raw()) + 1));
     let cand = sim::candidates(&model, seed);
     let mut rel = vec![Rel::Keep; nr];
+    let cut: Vec<usize> = (0..nr).filter(|&r| model.regs[r].cut).collect();
     let mut sweep = ModuleSweep {
+        async_loops: u32::try_from(cut.len()).unwrap_or(u32::MAX),
+        async_loop_names: cut
+            .iter()
+            .take(3)
+            .filter_map(|&r| reg_name(ir, model.regs[r].id).ok())
+            .collect(),
         module: ir.module_name(m).to_owned(),
         registers: u32::try_from(nr).unwrap_or(u32::MAX),
         sim_rounds: cand.rounds,
@@ -510,8 +522,9 @@ impl RegisterCorrespondence {
         self.modules.iter().map(f).sum()
     }
 
-    /// The notes of the last run: `SYN1101` per module that lost register bits and `SYN1102`
-    /// per module with obligations that were not decided.
+    /// The notes of the last run: `SYN1101` per module that lost register bits, `SYN1102`
+    /// per module with obligations that were not decided and `SYN1120` per module with flops
+    /// whose asynchronous control reads their own output.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
@@ -536,6 +549,24 @@ impl RegisterCorrespondence {
                         "candidates": s.candidate_const + s.candidate_merge,
                         "refuted": s.refuted,
                         "rounds": s.rounds,
+                    })),
+                );
+            }
+            if s.async_loops > 0 {
+                out.push(
+                    Diagnostic::new(
+                        SYN1120,
+                        format!(
+                            "module {}: {} flops whose asynchronous control reads their own output are read as a free value (first: {})",
+                            s.module,
+                            s.async_loops,
+                            s.async_loop_names.join(", ")
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "module": s.module,
+                        "flops": s.async_loops,
+                        "names": s.async_loop_names,
                     })),
                 );
             }
