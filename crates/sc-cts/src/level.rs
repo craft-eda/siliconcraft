@@ -592,15 +592,22 @@ fn link(m: &dyn DelayModel, dc: usize) -> (f64, f64) {
     )
 }
 
-/// The point `d` from `p` in the direction from `from` to `to`, else from `p` to `to`, else
-/// along x: where the next stage of a chain stands.
-fn beside(p: Point, from: Point, to: Point, d: i64) -> Point {
+/// The direction of a chain of stages at `q` whose node is at `at` and whose stem points to
+/// `toward`: from `at` to `toward`, else from `q` to `toward`, else along x. It is taken once per
+/// chain, so the stages go one way (a direction from each stage to `toward` turns back once a
+/// stage is past it).
+fn chain_dir(at: Point, q: Point, toward: Point) -> (i64, i64) {
     let far = |a: Point, b: Point| {
         let dx = i64::from(b.x) - i64::from(a.x);
         let dy = i64::from(b.y) - i64::from(a.y);
         (dx != 0 || dy != 0).then_some((dx, dy))
     };
-    let (dx, dy) = far(from, to).or_else(|| far(p, to)).unwrap_or((1, 0));
+    far(at, toward).or_else(|| far(q, toward)).unwrap_or((1, 0))
+}
+
+/// The point `d` from `p` in the direction `(dx, dy)` (not both 0): where the next stage of a
+/// chain stands.
+fn beside(p: Point, (dx, dy): (i64, i64), d: i64) -> Point {
     // A target past `p` along the direction, so the step is a whole `d`.
     let total = dx.abs() + dy.abs();
     let k = d / total + 1;
@@ -811,14 +818,11 @@ pub(crate) fn pad_chain(
     });
     // Each stage stands the width of the cell beyond the one it drives, away from the node.
     let width = m.cells()[pad.cell].width_dbu;
+    let dir = chain_dir(at, q, toward);
     let mut p = q;
     for j in 1..pad.k {
         let a = chain[j - 1].above(m).0;
-        let next = if width > 0 {
-            beside(p, at, toward, width)
-        } else {
-            p
-        };
+        let next = if width > 0 { beside(p, dir, width) } else { p };
         let len = manhattan(p, next);
         p = next;
         let e = wire.elmore(len, a.cap);
@@ -1446,5 +1450,26 @@ mod tests {
             "{}",
             chain[2].below.cap
         );
+    }
+
+    /// A chain whose stem has no direction (the node at the point it points to) goes along x one
+    /// way: three stages 1000 units wide at 0, 1000 and 2000, not back and forth over two points.
+    #[test]
+    fn a_chain_without_a_direction_goes_one_way() {
+        let (mut m, lim) = two_cells();
+        m.wire = WireRc { r: 0.0, c: 0.001 };
+        m.cells[0].width_dbu = 1000;
+        let v = Node::leaf(0, Trr::point(Point::default()), 1.0, 0.0);
+        let (pad, _) = plan_pad(&v, 130.0, 0, 0.0, &m, &lim);
+        assert_eq!(pad.k, 3);
+        let (_, chain) = pad_chain(&v, Point::default(), Point::default(), pad, 0.0, &m);
+        let at: Vec<(i32, i32)> = chain
+            .iter()
+            .map(|n| {
+                let p = n.arc.nearest(Point::default());
+                (p.x, p.y)
+            })
+            .collect();
+        assert_eq!(at, [(0, 0), (1000, 0), (2000, 0)]);
     }
 }
