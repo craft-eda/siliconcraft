@@ -364,40 +364,11 @@ fn places(s: &Session) -> Vec<(i32, i32)> {
         .collect()
 }
 
-#[test]
-fn build_moves_no_placed_cell_and_reports_how_far_its_buffers_landed() {
-    let dir = tempfile::tempdir().unwrap();
-    let (before, ok, sink) = run(&flow_text(dir.path(), CELLS, ""));
-    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
-    let before = places(&before);
-    let dir = tempfile::tempdir().unwrap();
-    let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let (after, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
-    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
-    let after = places(&after);
-    assert!(after.len() > before.len());
-    let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
-    assert_eq!(moved, 0, "of {} cells", before.len());
-    let g = sink.0.lock().unwrap();
-    let note = g
-        .events
-        .iter()
-        .find_map(|e| match &e.body {
-            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0020" => {
-                Some(diagnostic.message.clone())
-            }
-            _ => None,
-        })
-        .expect("the note of the moves");
-    assert!(note.contains("buffers landed away"), "{note}");
-    assert!(note.contains("median"), "{note}");
-    assert!(note.contains("largest"), "{note}");
-}
-
-/// With `cts.legalize = window` the buffers go on sites with the cells around them: the cells within the window of a buffer
-/// may move to make room, so a buffer lands near its planned point even where no free gap of its
-/// width is near; no cell moves farther than the window allows, the placement stays legal, and
-/// `CTS0024` gives the moves.
+/// The buffers with no free site near their points go on sites with the cells around them: the
+/// cells within the window of a buffer may move to make room, so a buffer lands near its planned
+/// point even where no free gap of its width is near. On this design the window of one such
+/// buffer has no room while the others hold their free sites, so all of them go through the
+/// window; the placement stays legal and `CTS0024` gives the moves.
 #[test]
 fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_moves() {
     let dir = tempfile::tempdir().unwrap();
@@ -406,7 +377,7 @@ fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_
     let before = places(&before);
     let dir = tempfile::tempdir().unwrap();
     let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let knobs = format!("{CELLS}\"cts.legalize\" = \"window\"\n");
+    let knobs = CELLS.to_owned();
     let (after, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = after.db().snapshot();
@@ -415,7 +386,20 @@ fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_
     let after = places(&after);
     assert!(after.len() > before.len());
     let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
-    assert!(!codes(&sink).contains(&"CTS0025".to_owned()));
+    let fell_back: Vec<String> = sink
+        .0
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .filter_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0025" => {
+                Some(diagnostic.message.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(fell_back.is_empty(), "{fell_back:?}");
     let g = sink.0.lock().unwrap();
     let note = g
         .events
@@ -427,24 +411,27 @@ fn a_window_build_places_its_buffers_with_the_cells_around_them_and_reports_the_
             _ => None,
         })
         .expect("the note of the moves");
-    // The 21 buffers land a median 4.5 um and at most 12.7 um from their points; the note
-    // counts every placed cell that moved.
+    // The 21 buffers land a median 4.1 um and at most 21.8 um from their points (on the
+    // nearest free sites a median 36.8 um); the note counts every placed cell that moved.
     assert_eq!(
         note,
         format!(
-            "21 of 21 buffers landed away from their planned points, {moved} other cells moved to make room: median 4.5 um, largest 12.7 um (`g1363`)"
+            "21 of 21 buffers landed away from their planned points, {moved} other cells moved to make room: median 4.1 um, largest 21.8 um (`g1357`)"
         )
     );
-    assert_eq!(moved, 263);
+    assert_eq!(moved, 272);
 }
 
+/// A buffer placed with the cells around it past `cts.max_buffer_move_um` is the error
+/// `CTS0026` (not `CTS0021`, the bound of the free sites), and the build changes nothing.
 #[test]
-fn a_window_buffer_past_the_bound_is_its_own_error() {
+fn a_window_buffer_past_the_bound_is_its_own_error_that_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let knobs = format!("{CELLS}\"cts.legalize\" = \"window\"\n\"cts.max_buffer_move_um\" = 0.0\n");
+    let knobs = format!("{CELLS}\"cts.max_buffer_move_um\" = 0.0\n");
     let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let (_, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
+    let (s, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
     assert!(!ok);
+    assert!(!codes(&sink).contains(&"CTS0021".to_owned()));
     let g = sink.0.lock().unwrap();
     let e = g
         .events
@@ -460,27 +447,6 @@ fn a_window_buffer_past_the_bound_is_its_own_error() {
         e.contains("placed with the cells around it lands at ("),
         "{e}"
     );
-    assert!(e.contains("above `cts.max_buffer_move_um` = 0"), "{e}");
-}
-
-#[test]
-fn a_buffer_past_the_bound_is_an_error_that_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let knobs = format!("{CELLS}\"cts.max_buffer_move_um\" = 0.0\n");
-    let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let (s, ok, sink) = run(&flow_text(dir.path(), &knobs, &tail));
-    assert!(!ok);
-    let g = sink.0.lock().unwrap();
-    let e = g
-        .events
-        .iter()
-        .find_map(|e| match &e.body {
-            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0021" => {
-                Some(diagnostic.message.clone())
-            }
-            _ => None,
-        })
-        .expect("the error of the bound");
     assert!(e.contains("above `cts.max_buffer_move_um` = 0"), "{e}");
     assert!(e.contains("buffer `"), "{e}");
     assert!(e.contains("planned at ("), "{e}");
@@ -1271,11 +1237,11 @@ fn slew_after_gate(s: &Session, gate: &str) -> f64 {
 }
 
 /// A clock gate of the weakest size drives the buffer at the root of the tree below it. With a
-/// slew limit below what that gate gives at its output, each gate takes the smallest stronger
-/// cell that keeps the share of the limit (`CTS0022`), and the timer's slew at its loads is
-/// within the limit.
+/// slew limit of 80 ps the build puts that buffer at the gate's output, so no gate takes a
+/// stronger cell (`CTS0022`) or breaks the limit (`CTS0023`), and the timer's slew at the
+/// gate's loads is within the limit.
 #[test]
-fn a_gate_whose_output_breaks_the_slew_limit_takes_a_stronger_cell() {
+fn a_gate_drives_the_first_stage_below_it_within_the_slew_limit() {
     let dir = tempfile::tempdir().unwrap();
     let knobs = CELLS.replace("400.0", "80.0");
     let (s, r, sink) = run_report(&flow_util(
@@ -1301,14 +1267,9 @@ fn a_gate_whose_output_breaks_the_slew_limit_takes_a_stronger_cell() {
             })
             .collect()
     };
-    assert_eq!(msgs.len(), 1, "{:?}", codes(&sink));
-    assert!(
-        msgs[0].starts_with(
-            "2 clock gates take a stronger cell so that their output stage keeps 72 ps of slew; first: `cga` from `sky130_fd_sc_hd__dlclkp_1` to `sky130_fd_sc_hd__dlclkp_2` ("
-        ),
-        "{}",
-        msgs[0]
-    );
+    // The first stage below each gate stands at its output, so the weakest gate keeps the share
+    // of the limit and keeps its cell.
+    assert!(msgs.is_empty(), "{msgs:?}");
     assert!(!codes(&sink).contains(&"CTS0023".to_owned()));
     for g in ["cga", "cgb"] {
         let slew = slew_after_gate(&s, g);
@@ -1368,17 +1329,14 @@ fn gated_build(knobs: &str) -> (f64, u64) {
     )
 }
 
-/// `cts.gate_stages` reaches the builder: it adds buffers, the model skew of the tree above with the latencies of the gates' trees
-/// drops by more than half, and the built trees pass the self-check of the netlist traced
-/// again.
+/// The gate inputs get delay stages and the trees below early gates are padded, so the model
+/// skew over the trees of 36 gates of 1 to 32 registers each stays within a stage of the
+/// weakest cell, and the built trees pass the self-check of the netlist traced again.
 #[test]
 fn gate_stages_give_the_gate_inputs_delay_stages() {
-    let (skew_off, buf_off) = gated_build(CELLS);
-    let (skew_on, buf_on) = gated_build(&format!("{CELLS}\"cts.gate_stages\" = true\n"));
-    assert!(buf_on > buf_off, "buffers {buf_off} and {buf_on}");
-    // 267 ps without the stages, 74 ps with them.
-    assert!(
-        skew_on < 0.5 * skew_off,
-        "model skew {skew_off} and {skew_on}"
-    );
+    let (skew, buffers) = gated_build(CELLS);
+    // 177 ps over 148 buffers; with no stage at the gate inputs the tree above kept the 267 ps
+    // between the latencies of the gates' trees.
+    assert!(skew < 200.0, "model skew {skew} ps");
+    assert!(buffers > 0, "no buffer");
 }

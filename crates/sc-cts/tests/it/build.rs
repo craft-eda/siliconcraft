@@ -166,8 +166,6 @@ fn the_level_builder_balances_better_than_pairwise_merges() {
         cluster_size: 32,
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
-        useful_cells: false,
-        gate_stages: false,
     };
     let sinks = random_sinks(2_000, 500_000, 3);
     let input = TreeInput {
@@ -217,8 +215,6 @@ fn far_limits() -> BuildLimits {
         cluster_size: 32,
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
-        useful_cells: false,
-        gate_stages: false,
     }
 }
 
@@ -307,8 +303,6 @@ fn far_sinks_and_a_far_root_get_repeaters_within_the_limits() {
         cluster_size: 32,
         cluster_diameter_dbu: 60_000,
         max_detour_dbu: 50_000,
-        useful_cells: false,
-        gate_stages: false,
     };
     let mut sinks = Vec::new();
     for &(x, y) in &[
@@ -362,8 +356,6 @@ fn clusters_are_split_by_the_electrical_limits() {
         cluster_size: 100_000,
         cluster_diameter_dbu: i64::MAX,
         max_detour_dbu: 50_000,
-        useful_cells: false,
-        gate_stages: false,
     };
     let sinks = random_sinks(400, 200_000, 9);
     let b = sc_cts::GreedyDme
@@ -477,21 +469,6 @@ fn a_lone_far_gate_input_is_driven_by_the_chain_and_has_no_buffer_of_its_own() {
     );
 }
 
-/// Buffers on the path from the root pin to the sink `k` of the input.
-fn buffers_to(b: &Built, k: u32) -> u32 {
-    let mut at = b
-        .nodes
-        .iter()
-        .position(|n| n.kind == NodeKind::Sink(k))
-        .unwrap();
-    let mut n = 0;
-    while at != 0 {
-        n += u32::from(matches!(b.nodes[at].kind, NodeKind::Buffer(_)));
-        at = b.nodes[at].parent as usize;
-    }
-    n
-}
-
 /// A flop (sink 1, with delay stages to wait for the gate) and a far gate input (sink 0, direct,
 /// with the offset of the tree below it): the two are 2 mm apart, more than one stage drives,
 /// so they gather with repeaters at their centroid. The cluster that then joins the two
@@ -533,18 +510,88 @@ fn the_cluster_of_gathered_repeaters_at_the_top_has_no_buffer_of_its_own() {
     let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
     assert!(e.reached.iter().all(|&r| r == 1));
     assert_eq!((e.slew_over, e.cap_over), (0, 0));
-    // Root buffer, two repeaters on the 2.9 mm to the centroid, the repeater of the gate.
-    assert_eq!(
-        buffers_to(&b, 0),
-        4,
-        "buffers from the root pin to the gate input"
-    );
     // No buffer stands at the point where the two meet: the joint is a Steiner point.
+    let joint = joint_of(&b);
     assert!(
-        b.nodes
-            .iter()
-            .any(|n| matches!(n.kind, NodeKind::Steiner) && n.at.x == 872_000),
-        "the joint of the two repeaters is no buffer"
+        matches!(b.nodes[joint].kind, NodeKind::Steiner),
+        "the joint of the two repeaters is {:?}",
+        b.nodes[joint].kind
+    );
+    // Every buffer on the way to the gate drives a wire to the next node of the way, but the
+    // gate's own at its pin: no stage stands behind a hop of no length.
+    let path = path_to(&b, 0);
+    for w in path.windows(2).skip(1) {
+        if matches!(b.nodes[w[1]].kind, NodeKind::Buffer(_)) {
+            assert!(
+                b.nodes[w[0]].wire_dbu > 0,
+                "buffer {} drives node {} with no wire",
+                w[1],
+                w[0]
+            );
+        }
+    }
+}
+
+/// The nodes from sink `k` up to the root, the sink first.
+fn path_to(b: &Built, k: u32) -> Vec<usize> {
+    let mut at = b
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Sink(k))
+        .unwrap();
+    let mut out = vec![at];
+    while at != 0 {
+        at = b.nodes[at].parent as usize;
+        out.push(at);
+    }
+    out
+}
+
+/// The lowest node above both sinks of [`gate_and_flop`].
+fn joint_of(b: &Built) -> usize {
+    let flop = path_to(b, 1);
+    *path_to(b, 0).iter().find(|i| flop.contains(i)).unwrap()
+}
+
+/// A lone flop on the clock port beside a gate input whose tree below is 2.9 ns late waits for
+/// it: the flop gets delay stages for the whole offset (a whole stage is 177 ps here), and the
+/// tuning leaves the two within the longest stem of each other.
+#[test]
+fn a_lone_port_flop_waits_for_a_late_gate() {
+    let at = Point {
+        x: 2_416_000,
+        y: 14_000,
+    };
+    let (sinks, mut b) = gate_and_flop(at);
+    let (m, lim) = (model_130(), far_limits());
+    sc_cts::tune(
+        &mut b,
+        &sinks,
+        &[],
+        &m,
+        &lim,
+        sc_cts::tune::MODEL_ROUNDS,
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    check_shape(&b);
+    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert_eq!((e.slew_over, e.cap_over), (0, 0));
+    let t = sc_cts::node_times(&b, &sinks, &m);
+    let lat = |k: u32| {
+        let i = path_to(&b, k)[0];
+        t.arrival[i] + sinks[k as usize].offset_ps
+    };
+    let stages = path_to(&b, 1)
+        .iter()
+        .filter(|&&i| matches!(b.nodes[i].kind, NodeKind::Buffer(_)))
+        .count();
+    assert!(stages > 12, "{stages} buffers above the flop");
+    assert!(
+        (lat(0) - lat(1)).abs() < 5.0,
+        "gate {:.1} ps, flop {:.1} ps",
+        lat(0),
+        lat(1)
     );
 }
 
@@ -565,11 +612,14 @@ fn the_stage_above_the_joint_reaches_for_the_inputs_it_holds() {
     assert_eq!(b.over_limit, 0, "stages above a limit");
     let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
     assert_eq!((e.slew_over, e.cap_over), (0, 0));
-    assert_eq!(
-        buffers_to(&b, 0),
-        3,
-        "root buffer, one repeater, the gate's"
-    );
+    // Above the joint: the root buffer and a repeater on the 1.32 mm.
+    let joint = joint_of(&b);
+    let above = path_to(&b, 0)
+        .into_iter()
+        .skip_while(|&i| i != joint)
+        .filter(|&i| matches!(b.nodes[i].kind, NodeKind::Buffer(_)))
+        .count();
+    assert_eq!(above, 2, "buffers above the joint");
 }
 
 /// A lone flop keeps the buffer that drives its pin: only a gate input goes without.
@@ -607,11 +657,8 @@ fn a_lone_far_flop_keeps_its_own_buffer() {
 
 /// Registers and the inputs of 48 clock gates in one area, the gates with offsets (the latency
 /// of their trees) from 300 to 864 ps, more than a level of the tree apart.
-fn gated_area(gate_stages: bool) -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
-    let lim = BuildLimits {
-        gate_stages,
-        ..far_limits()
-    };
+fn gated_area() -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
+    let lim = far_limits();
     let mut sinks = group(0, 0, 96, 2.0);
     for k in 0..48 {
         let mut g = sink(500 + 2_000 * (k % 8), 500 + 2_000 * (k / 8), 2.0);
@@ -634,37 +681,48 @@ fn gated_area(gate_stages: bool) -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
     (b, sinks, lim)
 }
 
-/// The skew and buffers of [`gated_area`] under the model, with every sink reached once.
-fn gated_figures(gate_stages: bool) -> (f64, u32) {
-    let m = model_130();
-    let (b, sinks, lim) = gated_area(gate_stages);
-    let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
-    assert!(ev.reached.iter().all(|&r| r == 1));
-    (ev.skew_ps(), ev.buffers)
-}
-
-/// With gate stages a gate joins the first level that reaches its offset and gets that level's
-/// delay stages before the level is clustered, so the tree ends within about a stage of the
-/// latest sink. Without them the gates of one level are up to a whole level apart inside their
-/// clusters, and no merge above makes that up.
+/// A gate joins the first level that reaches its offset and every node of a level is padded
+/// to the latest of the level (whole stages and a stem for the rest); the tuning of `cts.build`
+/// then pads the points below the early inputs. The gate inputs have offsets 12 ps apart, which
+/// no delay stage resolves (a gate input takes whole stages, the longest stem gives about
+/// 25 ps), so the tree ends within a stage of the weakest cell and the tuning never makes it
+/// worse.
 #[test]
-fn gates_between_two_levels_get_delay_stages_before_they_are_clustered() {
+fn gates_between_two_levels_are_padded_to_their_level() {
     let m = model_130();
     let stage = m.delay(0, m.cells[0].in_cap_ff);
-    let (off, b_off) = gated_figures(false);
-    let (on, b_on) = gated_figures(true);
+    let (mut b, sinks, lim) = gated_area();
+    let built = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(built.reached.iter().all(|&r| r == 1));
+    assert!(b.stem_dbu > 0, "no stem");
+    let out = sc_cts::tune(
+        &mut b,
+        &sinks,
+        &[],
+        &m,
+        &lim,
+        sc_cts::tune::MODEL_ROUNDS,
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(ev.reached.iter().all(|&r| r == 1));
     assert!(
-        off > 2.0 * stage,
-        "without gate stages: skew {off:.1} ps, stage {stage:.1} ps"
+        ev.skew_ps() <= built.skew_ps() + 1e-9,
+        "tuned {:.2} ps, built {:.2} ps",
+        ev.skew_ps(),
+        built.skew_ps()
     );
     assert!(
-        on < 1.2 * stage,
-        "with gate stages: skew {on:.1} ps, stage {stage:.1} ps"
+        (out.skew_after_ps - ev.skew_ps()).abs() < 1e-6,
+        "the tuning reports {:.2} ps, the tree has {:.2} ps",
+        out.skew_after_ps,
+        ev.skew_ps()
     );
-    // The stages are the gates' own: at most a few per gate.
     assert!(
-        b_on > b_off && b_on <= b_off + 3 * 48,
-        "buffers {b_off} and {b_on}"
+        ev.skew_ps() < stage,
+        "skew {:.2} ps, stage {stage:.1} ps",
+        ev.skew_ps()
     );
 }
 
@@ -673,7 +731,7 @@ fn gates_between_two_levels_get_delay_stages_before_they_are_clustered() {
 #[test]
 fn gate_stages_are_the_same_at_any_thread_count() {
     let key = sc_kernel::determinism_check(|| {
-        gated_area(true)
+        gated_area()
             .0
             .nodes
             .iter()

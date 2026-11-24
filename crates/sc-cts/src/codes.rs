@@ -154,7 +154,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUFFER_MOVES,
         summary: "how far the buffers landed from their planned points",
-        explanation: "The buffers of a build go on the free sites nearest their planned points; the cells already placed stay where they are. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move and the buffer of the largest. A large move means little free room near the sinks: its stage has more wire than the build planned. `cts.max_buffer_move_um` sets a bound. Severity: note.",
+        explanation: "When the placement with the cells around them falls back (`CTS0025`), the buffers of a build or a refinement go on the free sites nearest their planned points and the cells already placed stay where they are. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move and the buffer of the largest. A large move means little free room near the sinks: its stage has more wire than the build planned. `cts.max_buffer_move_um` sets a bound. Severity: note.",
     },
     CodeInfo {
         code: BUFFER_TOO_FAR,
@@ -174,7 +174,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUFFER_MOVES_WINDOW,
         summary: "how far the buffers landed, with the cells around them moved to make room",
-        explanation: "With `cts.legalize = window` the buffers of a build or a refinement are placed with the cells around them: inside a window around each buffer the cells already placed may move to make room, and the buffer, with the larger weight, stays near its planned point. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move, the buffer of the largest and how many other cells moved. `cts.max_buffer_move_um` sets a bound. Severity: note.",
+        explanation: "The buffers of a build or a refinement are placed with the cells around them: inside a window around each buffer the cells already placed may move to make room, and the buffer, with the larger weight, stays near its planned point. The message gives how many buffers landed elsewhere, the median and the largest rectilinear move, the buffer of the largest and how many other cells moved. `cts.max_buffer_move_um` sets a bound. Severity: note.",
     },
     CodeInfo {
         code: WINDOW_FELL_BACK,

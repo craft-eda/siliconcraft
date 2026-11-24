@@ -18,6 +18,7 @@ use crate::registry::Registry;
 
 mod accept;
 mod build;
+mod close;
 mod cmd;
 mod commit;
 mod cut;

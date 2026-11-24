@@ -83,9 +83,12 @@ pub trait DelayModel: Sync {
     fn wire(&self) -> WireRc;
     /// The cells, weakest first: a builder takes the first one that meets the limits.
     fn cells(&self) -> &[CellModel];
-    /// The delay in ps of cell `i` driving `load_ff`.
+    /// The delay in ps of cell `i` driving `load_ff` on the active edge (the rising edge at
+    /// the output, which clocks the registers of a tree of buffers), at the assumed input slew
+    /// ([`DelayModel::assumed_slew`]).
     fn delay(&self, i: usize, load_ff: f64) -> f64;
-    /// The output slew in ps of cell `i` driving `load_ff`.
+    /// The worse output slew in ps of the two edges of cell `i` driving `load_ff`, at the
+    /// assumed input slew: the slew the limits are checked on.
     fn slew(&self, i: usize, load_ff: f64) -> f64;
     /// The slew a wire with Elmore delay `elmore_ps` adds at its sink.
     fn wire_slew(&self, elmore_ps: f64) -> f64;
@@ -95,15 +98,16 @@ pub trait DelayModel: Sync {
         let _ = in_slew_ps;
         self.delay(i, load_ff)
     }
-    /// The output slew in ps of cell `i` driving `load_ff` at the input slew `in_slew_ps`; a
-    /// model without input slew gives [`DelayModel::slew`].
+    /// The output slew in ps of the active edge of cell `i` driving `load_ff` at the input slew
+    /// `in_slew_ps`, the slew the next stage sees; a model without input slew gives
+    /// [`DelayModel::slew`].
     fn slew_at(&self, i: usize, load_ff: f64, in_slew_ps: f64) -> f64 {
         let _ = in_slew_ps;
         self.slew(i, load_ff)
     }
-    /// The slew in ps at the root pin of a tree, which drives its first stage: the input slew
-    /// the builders assume; 0 for a model without input slew.
-    fn root_slew(&self) -> f64 {
+    /// The input slew in ps the builders assume at a buffer whose driver is not built yet; 0
+    /// for a model without input slew.
+    fn assumed_slew(&self) -> f64 {
         0.0
     }
     /// The wire in database units that a stage from `driver` to `leaves` has once built: the
@@ -159,10 +163,12 @@ pub struct StageTable {
     pub slews: Vec<f64>,
     /// The loads in fF.
     pub loads: Vec<f64>,
-    /// The delays in ps.
+    /// The delays in ps of the active edge (the rising output).
     pub delay: Vec<f64>,
-    /// The output slews in ps.
+    /// The output slews in ps of the active edge.
     pub slew: Vec<f64>,
+    /// The worse output slew in ps of the two edges, for the limits.
+    pub worst_slew: Vec<f64>,
 }
 
 /// The segment of `axis` that `x` falls in (the first or last below or above it) and the
@@ -195,10 +201,16 @@ impl StageTable {
         self.read(&self.delay, in_slew, load)
     }
 
-    /// The output slew in ps at `in_slew` and `load`, at least 0.
+    /// The output slew in ps of the active edge at `in_slew` and `load`, at least 0.
     #[must_use]
     pub fn slew_at(&self, in_slew: f64, load: f64) -> f64 {
         self.read(&self.slew, in_slew, load).max(0.0)
+    }
+
+    /// The worse output slew in ps of the two edges at `in_slew` and `load`, at least 0.
+    #[must_use]
+    pub fn worst_slew_at(&self, in_slew: f64, load: f64) -> f64 {
+        self.read(&self.worst_slew, in_slew, load).max(0.0)
     }
 }
 
@@ -234,7 +246,7 @@ impl DelayModel for Tabled {
     }
 
     fn slew(&self, i: usize, load_ff: f64) -> f64 {
-        self.tables[i].slew_at(self.in_slew_ps, load_ff)
+        self.tables[i].worst_slew_at(self.in_slew_ps, load_ff)
     }
 
     fn wire_slew(&self, elmore_ps: f64) -> f64 {
@@ -249,7 +261,7 @@ impl DelayModel for Tabled {
         self.tables[i].slew_at(in_slew_ps, load_ff)
     }
 
-    fn root_slew(&self) -> f64 {
+    fn assumed_slew(&self) -> f64 {
         self.in_slew_ps
     }
 
@@ -285,12 +297,6 @@ pub struct BuildLimits {
     /// The most wire a merge may add beyond the distance of its two subtrees to balance
     /// them (a detour), in database units.
     pub max_detour_dbu: i64,
-    /// Whether a cell choice that aims at a delay takes only cells that are faster at the load
-    /// than every smaller cell (`cts.useful_cells`).
-    pub useful_cells: bool,
-    /// Whether a gate input joins the first level whose latest delay reaches its offset and
-    /// gets delay stages there before the level is clustered (`cts.gate_stages`).
-    pub gate_stages: bool,
 }
 
 /// Whether cell `i` drives a stage of load `load_ff` whose wire has the largest Elmore delay
@@ -346,6 +352,7 @@ mod tests {
             slews,
             loads,
             delay,
+            worst_slew: slew.iter().map(|x| x + 5.0).collect(),
             slew,
         }
     }
@@ -365,6 +372,42 @@ mod tests {
             assert!((t.delay_at(s, c) - want).abs() < 1e-9, "{s} {c}");
             let want = 20.0 + 3.0 * c + 0.1 * s;
             assert!((t.slew_at(s, c) - want).abs() < 1e-9, "{s} {c}");
+            assert!((t.worst_slew_at(s, c) - want - 5.0).abs() < 1e-9, "{s} {c}");
         }
+    }
+
+    /// The limits are checked on the worse edge, the delays are read on the active edge.
+    #[test]
+    fn the_limits_read_the_worse_edge_and_the_delays_the_active_one() {
+        let m = Tabled {
+            wire: WireRc { r: 0.0, c: 0.0 },
+            cells: vec![CellModel {
+                name: String::new(),
+                in_cap_ff: 1.0,
+                d0_ps: 0.0,
+                r_kohm: 0.0,
+                s0_ps: 0.0,
+                rs_kohm: 0.0,
+                max_cap_ff: 1.0e6,
+                area_um2: 1.0,
+            }],
+            tables: vec![table()],
+            slew_k: 1.0,
+            in_slew_ps: 100.0,
+            steiner: None,
+        };
+        // At 100 ps in and 10 fF: delay 170, active slew 60, worse slew 65.
+        assert!((m.delay(0, 10.0) - 170.0).abs() < 1e-9);
+        assert!((m.slew_at(0, 10.0, 100.0) - 60.0).abs() < 1e-9);
+        assert!((m.slew(0, 10.0) - 65.0).abs() < 1e-9);
+        let lim = BuildLimits {
+            max_slew_ps: 62.0,
+            share: 1.0,
+            skew_bound_ps: 0.0,
+            cluster_size: 1,
+            cluster_diameter_dbu: 1,
+            max_detour_dbu: 0,
+        };
+        assert!(!stage_fits(&m, &lim, 0, 10.0, 0.0));
     }
 }

@@ -29,12 +29,10 @@
 //!   level); the way to the root pin gets repeaters the same way. The repeaters of a level take
 //!   the ways (cell, and a delay stage at the node or not) that equalise their arrivals.
 //! - **Gates.** A gate input (a sink with the latency of the tree below it as offset) joins the
-//!   level whose latest delay is the closest to its offset. With
-//!   [`BuildLimits::gate_stages`] it joins the first level whose latest delay reaches its
-//!   offset and gets the delay stages of that level before the level is clustered: a cluster
-//!   holds the inputs it gets, and no merge above it can make up a stage between them. While a
-//!   single node is left and a gate still waits for a later level, that node gets a delay
-//!   buffer (the weakest cell).
+//!   first level whose latest delay reaches its offset and gets the delay stages of that level
+//!   before the level is clustered: a cluster holds the inputs it gets, and no merge above it
+//!   can make up a stage between them. While a single node is left and a gate still waits for
+//!   a later level, that node gets a delay buffer (the weakest cell).
 //! - **Fan-out top.** When the last gather leaves its repeaters at one point and the whole level
 //!   is one cluster of them, the cluster gets no buffer: the stage above drives their inputs.
 //! - **Lone input.** A bare input that is the whole tree (a gate input at the top of a gated
@@ -78,8 +76,7 @@ fn id(n: usize) -> Result<u32, Diagnostic> {
 }
 
 /// Whether cell `i` keeps the limits on a stage of `load_ff` fF behind `wire_ps` of wire delay
-/// and, with `useful_cells` of the limits, is faster there than every smaller cell that keeps
-/// them. A wide cell is taken for its
+/// and is faster there than every smaller cell that keeps them. A wide cell is taken for its
 /// drive, never for its delay: at a light load the widest cell is the slowest, and a stage that
 /// should arrive later gets delay stages of the smallest cell instead ([`balance_level`]). This
 /// is the pruning of inferior options of buffer insertion: an option with more area and no less
@@ -88,9 +85,6 @@ fn id(n: usize) -> Result<u32, Diagnostic> {
 fn useful(m: &dyn DelayModel, lim: &BuildLimits, i: usize, load_ff: f64, wire_ps: f64) -> bool {
     if !stage_fits(m, lim, i, load_ff, wire_ps) {
         return false;
-    }
-    if !lim.useful_cells {
-        return true;
     }
     let cells = m.cells();
     let d = m.delay(i, load_ff);
@@ -176,7 +170,7 @@ fn fix(nodes: &mut [Node], i: u32, at: Point, m: &dyn DelayModel) -> Item {
 
 /// The longest wire in database units to the input of the strongest cell that the strongest
 /// cell drives within the limits; 0 when there is none.
-fn stage_reach(m: &dyn DelayModel, lim: &BuildLimits) -> i64 {
+pub(crate) fn stage_reach(m: &dyn DelayModel, lim: &BuildLimits) -> i64 {
     let n = m.cells().len();
     if n == 0 {
         return 0;
@@ -263,6 +257,7 @@ fn repeater_node(
             e: [d, 0],
             sink: NONE,
             cell: u16::try_from(c).unwrap_or(NO_CELL),
+            in_slew: f64::NAN,
         },
         fits,
     )
@@ -349,6 +344,7 @@ fn way_chain(v: &Node, at: Point, q: Point, d: i64, way: Way, m: &dyn DelayModel
                 e: [0, 0],
                 sink: NONE,
                 cell: u16::try_from(j).unwrap_or(NO_CELL),
+                in_slew: f64::NAN,
             };
             let (sd, _) = dn.above(m);
             chain.push(dn);
@@ -368,6 +364,7 @@ fn way_chain(v: &Node, at: Point, q: Point, d: i64, way: Way, m: &dyn DelayModel
         e: [d, 0],
         sink: NONE,
         cell: u16::try_from(way.cell).unwrap_or(NO_CELL),
+        in_slew: f64::NAN,
     });
     chain
 }
@@ -499,59 +496,399 @@ fn gather_targets(
     Ok(Some(targets))
 }
 
-/// Delay buffers of the weakest cell on the nodes of a level from index `from` on that are
-/// behind the latest of the whole level by at least three quarters of the delay of such a
-/// stage, so the spread of a level stays below that whatever the wire of its clusters. The
-/// share is measured on the design page; half a stage overshoots, because the weaker input also
-/// changes the merge above. The chain sits at the point of the node. The first cell that keeps
-/// the limits drives each stage (the weakest in practice: the load is one buffer input). The
-/// chains are planned in parallel, one task per node, and appended in node order.
+/// How close to its target a padded node must arrive, in ps: the resolution of the search for
+/// the stem, far below the delay of a database unit of stem on any clock cell.
+pub const PAD_TOL_PS: f64 = 0.5;
+
+/// The padding of one node toward a target arrival: `k` delay stages of `cell` at the node's
+/// point, the lowest moved `stem` database units toward the parent so its output wire adds
+/// delay; with `k = 0` the node's own buffer (cell `own`) is moved instead. `arrival` is the
+/// arrival above the padding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pad {
+    pub(crate) k: usize,
+    pub(crate) cell: usize,
+    pub(crate) own: u16,
+    pub(crate) stem: i64,
+    pub(crate) arrival: f64,
+}
+
+/// The arrival above node `v` padded by `k` stages of `dc` with a stem of `stem` toward the
+/// parent (on the lowest stage, or with `k = 0` on the node's own buffer of cell `own`), with
+/// the slews passed down: the top stage sees the assumed slew, each stage below the output
+/// slew of the one above, the node the output slew of the lowest stage plus that of the stem.
+/// `None` when a stage breaks the limits.
+#[allow(clippy::too_many_arguments, reason = "one padding and the model")]
+fn pad_arrival(
+    v: &Node,
+    k: usize,
+    dc: usize,
+    own: u16,
+    stem: i64,
+    top: f64,
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+) -> Option<f64> {
+    let wire = m.wire();
+    if k == 0 {
+        if own == NO_CELL {
+            return (stem == 0).then_some(v.above(m).0.tmax);
+        }
+        let i = usize::from(own);
+        let cap = v.below.cap + wire.cap(stem);
+        let w = v.w + wire.elmore(stem, v.below.cap);
+        if !stage_fits(m, lim, i, cap, w) {
+            return None;
+        }
+        return Some(
+            v.below.tmax + wire.elmore(stem, v.below.cap) + m.delay_at(i, cap, v.slew_in(m)),
+        );
+    }
+    // The input pin the lowest stage drives: the node's buffer (of cell `own`), or the node
+    // itself (a sink).
+    let cell = if v.cell == NO_CELL { NO_CELL } else { own };
+    if cell != NO_CELL && !stage_fits(m, lim, usize::from(cell), v.below.cap, v.w) {
+        return None;
+    }
+    let pin = if cell == NO_CELL {
+        v.below.cap
+    } else {
+        m.cells()[usize::from(cell)].in_cap_ff
+    };
+    let dpin = m.cells()[dc].in_cap_ff;
+    let low_load = pin + wire.cap(stem);
+    let low_w = wire.elmore(stem, pin);
+    if !stage_fits(m, lim, dc, low_load, low_w) || (k > 1 && !stage_fits(m, lim, dc, dpin, 0.0)) {
+        return None;
+    }
+    // Slews top-down through the chain, then the delays.
+    let mut slew = top;
+    let mut t = 0.0;
+    for _ in 1..k {
+        t += m.delay_at(dc, dpin, slew);
+        slew = m.slew_at(dc, dpin, slew);
+    }
+    t += m.delay_at(dc, low_load, slew) + low_w;
+    let node_in = m.slew_at(dc, low_load, slew) + m.wire_slew(low_w);
+    let below = if cell == NO_CELL {
+        v.below.tmax
+    } else {
+        v.below.tmax + m.delay_at(usize::from(cell), v.below.cap, node_in)
+    };
+    Some(below + t)
+}
+
+/// The longest stem in database units up to `reach` for which `f` holds (`f` holds up to some
+/// length and not beyond); 0 when it does not hold at 0.
+fn longest(reach: i64, f: impl Fn(i64) -> bool) -> i64 {
+    let reach = reach.max(0);
+    if !f(0) {
+        return 0;
+    }
+    if f(reach) {
+        return reach;
+    }
+    let (mut lo, mut hi) = (0i64, reach);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if f(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The padding that brings node `v` to `target` (ps, above it): delay stages of the weakest
+/// cell and a stem (a real wire, so the timer and the router see it) that makes up the rest
+/// continuously, as wire elongation does in zero-skew merging \[@tsay93\], here on the output
+/// of a delay stage or of the node's own buffer, where a picosecond costs the least wire. A
+/// smaller cell for the node's own buffer is tried before a stem on it. Among the paddings that
+/// reach the target within [`PAD_TOL_PS`] the one with the least stem wins, then the fewest
+/// stages; when none reaches it, the latest arrival that does not pass it. A stem is at most
+/// `reach`, the longest wire the strongest cell drives within the limits, and keeps the limits.
+/// The second value is the earliest arrival past the target that a padding with no stem gives
+/// (infinite when the target is reached): the least target this node can meet.
+pub(crate) fn plan_pad(
+    v: &Node,
+    target: f64,
+    reach: i64,
+    top: f64,
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+) -> (Pad, f64) {
+    let none = Pad {
+        k: 0,
+        cell: 0,
+        own: v.cell,
+        stem: 0,
+        arrival: v.above(m).0.tmax,
+    };
+    if target - none.arrival <= PAD_TOL_PS {
+        return (none, f64::INFINITY);
+    }
+    let n = m.cells().len();
+    let mut over = f64::INFINITY;
+    let mut best: Option<Pad> = None;
+    let mut fallback = none;
+    let mut consider = |k: usize, dc: usize, own: u16| -> bool {
+        let Some(a0) = pad_arrival(v, k, dc, own, 0, top, m, lim) else {
+            return false;
+        };
+        // This many stages already pass the target: more cannot help.
+        if a0 > target + PAD_TOL_PS {
+            over = over.min(a0);
+            return true;
+        }
+        let lmax = longest(reach, |l| {
+            pad_arrival(v, k, dc, own, l, top, m, lim).is_some()
+        });
+        let stem = longest(lmax, |l| {
+            pad_arrival(v, k, dc, own, l, top, m, lim).is_some_and(|a| a <= target + PAD_TOL_PS)
+        });
+        let arrival = pad_arrival(v, k, dc, own, stem, top, m, lim).unwrap_or(a0);
+        let p = Pad {
+            k,
+            cell: dc,
+            own,
+            stem,
+            arrival,
+        };
+        if (target - arrival).abs() <= PAD_TOL_PS {
+            if best.is_none_or(|b| (p.stem, p.k, p.own) < (b.stem, b.k, b.own)) {
+                best = Some(p);
+            }
+            // Reached with no stem: more stages cannot do better.
+            return stem == 0;
+        }
+        if arrival > fallback.arrival {
+            fallback = p;
+        }
+        false
+    };
+    // The node's own buffer: each cell that serves its load, then a stem on it.
+    let owns: Vec<u16> = if v.cell == NO_CELL {
+        vec![NO_CELL]
+    } else {
+        (0..n)
+            .filter_map(|own| {
+                let own16 = u16::try_from(own).unwrap_or(NO_CELL);
+                (own16 == v.cell || useful(m, lim, own, v.below.cap, v.w)).then_some(own16)
+            })
+            .collect()
+    };
+    if v.cell != NO_CELL {
+        for &own in &owns {
+            consider(0, 0, own);
+        }
+    }
+    // Delay stages of the weakest cell that drives one buffer input within the limits, with
+    // each own cell: a faster own cell below a stage fills the gap between the longest stem
+    // and a whole stage.
+    let (dc, _) = pick_cell(m, lim, m.cells()[n - 1].in_cap_ff, 0.0);
+    for k in 1..=MAX_DELAY_LEVELS {
+        let mut done = true;
+        for &own in &owns {
+            done &= consider(k, dc, own);
+        }
+        if done {
+            break;
+        }
+    }
+    match best {
+        Some(b) => (b, f64::INFINITY),
+        None => (fallback, over),
+    }
+}
+
+/// The nodes of the padding `pad` above node `v` at `at`, lowest first (each driving the one
+/// before it), and node `v` as it then is (its input slew known, or its buffer moved up the
+/// stem, the node itself a merge point). `toward` is where the stem points.
+pub(crate) fn pad_chain(
+    v: &Node,
+    at: Point,
+    toward: Point,
+    pad: Pad,
+    top: f64,
+    m: &dyn DelayModel,
+) -> (Node, Vec<Node>) {
+    let wire = m.wire();
+    let q = step_toward(at, toward, pad.stem);
+    let stem = manhattan(at, q);
+    let mut base = *v;
+    let mut chain = Vec::new();
+    if pad.k == 0 {
+        base.cell = pad.own;
+        if stem == 0 {
+            return (base, chain);
+        }
+        chain.push(Node {
+            arc: Trr::point(q),
+            below: crate::merge::Side {
+                tmax: v.below.tmax + wire.elmore(stem, v.below.cap),
+                tmin: v.below.tmin + wire.elmore(stem, v.below.cap),
+                cap: v.below.cap + wire.cap(stem),
+            },
+            w: v.w + wire.elmore(stem, v.below.cap),
+            kids: [NONE, NONE],
+            e: [stem, 0],
+            sink: NONE,
+            cell: pad.own,
+            in_slew: v.in_slew,
+        });
+        base.cell = NO_CELL;
+        return (base, chain);
+    }
+    let dpin = m.cells()[pad.cell].in_cap_ff;
+    // Slews top-down, as `pad_arrival` reads them: `slews[j]` is the input of stage `j`, the
+    // lowest first.
+    let mut slews = vec![top; pad.k];
+    for j in (0..pad.k - 1).rev() {
+        slews[j] = m.slew_at(pad.cell, dpin, slews[j + 1]);
+    }
+    if v.cell != NO_CELL {
+        base.cell = pad.own;
+    }
+    let low_pin = if base.cell == NO_CELL {
+        v.below.cap
+    } else {
+        m.cells()[usize::from(base.cell)].in_cap_ff
+    };
+    let low_load = low_pin + wire.cap(stem);
+    let low_w = wire.elmore(stem, low_pin);
+    if v.cell != NO_CELL {
+        base.in_slew = m.slew_at(pad.cell, low_load, slews[0]) + m.wire_slew(low_w);
+    }
+    let known = |j: usize| if j + 1 == pad.k { f64::NAN } else { slews[j] };
+    let s = base.above(m).0;
+    chain.push(Node {
+        arc: Trr::point(q),
+        below: crate::merge::Side {
+            tmax: s.tmax + low_w,
+            tmin: s.tmin + low_w,
+            cap: low_load,
+        },
+        w: low_w,
+        kids: [NONE, NONE],
+        e: [stem, 0],
+        sink: NONE,
+        cell: u16::try_from(pad.cell).unwrap_or(NO_CELL),
+        in_slew: known(0),
+    });
+    for j in 1..pad.k {
+        let below = chain[j - 1].above(m).0;
+        chain.push(Node {
+            arc: Trr::point(q),
+            below,
+            w: 0.0,
+            kids: [NONE, NONE],
+            e: [0, 0],
+            sink: NONE,
+            cell: u16::try_from(pad.cell).unwrap_or(NO_CELL),
+            in_slew: known(j),
+        });
+    }
+    (base, chain)
+}
+
+/// Pads the nodes of a level from index `from` on to `target`, else the latest arrival of the
+/// whole level (each node's offset is its latest sink delay with the offsets of its sinks), so
+/// the level leaves no spread for the merges above, which cannot make up a stage between their
+/// inputs ([`plan_pad`]). The stems point at the centroid of the level, where the next level is
+/// likely to merge; `stems` adds up their wire. The paddings are planned in parallel, one task
+/// per node, and appended in node order.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the level, the target and the model"
+)]
 fn balance_level(
     nodes: &mut Vec<Node>,
     items: &mut [Item],
     from: usize,
+    target: Option<f64>,
     model: &dyn DelayModel,
     lim: &BuildLimits,
-    over: &mut u32,
+    stems: &mut i64,
 ) -> Result<(), Diagnostic> {
-    let latest = items
-        .iter()
-        .map(|x| x.sink.offset_ps)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let mut latest = target.unwrap_or_else(|| {
+        items
+            .iter()
+            .map(|x| x.sink.offset_ps)
+            .fold(f64::NEG_INFINITY, f64::max)
+    });
+    let toward = centroid(items.iter().map(|x| x.sink.at));
+    let reach = stage_reach(model, lim);
     let arena: &[Node] = nodes;
     let start = from.min(items.len());
     let items = &mut items[start..];
-    // The chain of each node, planned in parallel: each stage drives the one below it.
-    let planned = sc_kernel::try_map(items, |_, it| {
-        let mut chain: Vec<Node> = Vec::new();
-        let mut misses = 0u32;
-        let mut v = arena[it.node as usize];
-        for _ in 0..MAX_DELAY_LEVELS {
-            let (s, _) = v.above(model);
-            let (c, fits) = pick_cell(model, lim, s.cap, 0.0);
-            let added = model.delay(c, s.cap);
-            // A model without a positive delay has nothing to add.
-            if added <= 0.0 || latest - s.tmax < 0.75 * added {
-                break;
-            }
-            misses += u32::from(!fits);
-            v = Node {
-                arc: v.arc,
-                below: s,
-                w: 0.0,
-                kids: [NONE, NONE],
-                e: [0, 0],
-                sink: NONE,
-                cell: u16::try_from(c).unwrap_or(NO_CELL),
-            };
-            chain.push(v);
+    // A gate input has no buffer to slow: it meets the target as it is or with a delay stage,
+    // which is never shorter than the stage at no stem (`first`). A gate input a part of such a
+    // stage behind raises the target to where its stage ends, and every node is padded to
+    // that: the level costs the latency and leaves no spread. The raise is a fixed point over
+    // the gate inputs of the level, each raising it at most once.
+    let top = model.assumed_slew();
+    let (dc, _) = pick_cell(
+        model,
+        lim,
+        model.cells()[model.cells().len() - 1].in_cap_ff,
+        0.0,
+    );
+    let gates: Vec<(f64, f64)> = items
+        .iter()
+        .filter(|it| arena[it.node as usize].cell == NO_CELL)
+        .filter_map(|it| {
+            let v = &arena[it.node as usize];
+            let first = pad_arrival(v, 1, dc, NO_CELL, 0, top, model, lim)?;
+            Some((v.above(model).0.tmax, first))
+        })
+        .collect();
+    for _ in 0..=gates.len() {
+        let next = gates
+            .iter()
+            .filter(|&&(at, first)| latest - at > PAD_TOL_PS && latest < first - PAD_TOL_PS)
+            .map(|&(_, first)| first)
+            .fold(latest, f64::max);
+        if next <= latest {
+            break;
         }
-        Ok((chain, misses))
+        latest = next;
+    }
+    // A stem ends at the point it runs to: the budget of each node is its distance to it.
+    let planned = sc_kernel::try_map(items, |_, it| {
+        let budget = manhattan(it.sink.at, toward).min(reach);
+        Ok(plan_pad(
+            &arena[it.node as usize],
+            latest,
+            budget,
+            top,
+            model,
+            lim,
+        ))
     })?;
-    for (it, (chain, misses)) in items.iter_mut().zip(planned) {
-        *over += misses;
-        let at = it.sink.at;
-        *it = append_chain(nodes, it, chain, at, model)?;
+    let planned = sc_kernel::try_map(items, |k, it| {
+        let v = arena[it.node as usize];
+        Ok(pad_chain(
+            &v,
+            it.sink.at,
+            toward,
+            planned[k].0,
+            model.assumed_slew(),
+            model,
+        ))
+    })?;
+    for (it, (base, chain)) in items.iter_mut().zip(planned) {
+        let changed = nodes[it.node as usize] != base;
+        nodes[it.node as usize] = base;
+        *stems += chain.first().map_or(0, |c| c.e[0]);
+        *it = if !chain.is_empty() {
+            let at = chain[chain.len() - 1].arc.nearest(it.sink.at);
+            append_chain(nodes, it, chain, at, model)?
+        } else if changed {
+            fix(nodes, it.node, it.sink.at, model)
+        } else {
+            *it
+        };
     }
     Ok(())
 }
@@ -606,7 +943,6 @@ impl TreeBuilder for LevelCluster {
         });
         let mut gates = std::collections::VecDeque::from(gates);
         let mut level = 0u32;
-        let mut step = 0.0f64;
         // The last level gathered its nodes with repeaters, and the top is the one cluster of
         // them with no buffer of its own.
         let mut gathered = false;
@@ -621,11 +957,9 @@ impl TreeBuilder for LevelCluster {
             let joined = items.len();
             while let Some(&g) = gates.front() {
                 let o = nodes[g as usize].below.tmax;
-                // With gate stages a gate waits for the first level that reaches its offset:
-                // joined earlier, it would be the latest of the level and leave the other
-                // nodes behind it.
-                let reach = if lim.gate_stages { t } else { t + step / 2.0 };
-                if items.is_empty() || o <= reach {
+                // A gate waits for the first level that reaches its offset: joined earlier, it
+                // would be the latest of the level and leave the other nodes behind it.
+                if items.is_empty() || o <= t + PAD_TOL_PS {
                     let v = nodes[g as usize];
                     items.push(Item {
                         node: g,
@@ -644,14 +978,15 @@ impl TreeBuilder for LevelCluster {
             // The gates that joined behind the level get its delay stages before it is
             // clustered: a cluster holds what it gets, and no merge above can make up a stage
             // between two of its inputs.
-            if lim.gate_stages && joined > 0 && joined < items.len() {
+            if joined > 0 && joined < items.len() {
                 balance_level(
                     &mut nodes,
                     &mut items,
-                    joined,
+                    0,
+                    None,
                     model,
                     lim,
-                    &mut out.over_limit,
+                    &mut out.stem_dbu,
                 )?;
             }
             if items.len() == 1 {
@@ -669,6 +1004,33 @@ impl TreeBuilder for LevelCluster {
                     && drivable(&nodes[only.node as usize], model, lim)
                 {
                     break;
+                }
+                // A single node with its buffer that waits for a gate is padded to the offset of
+                // the gate in one go, so the gate joins it on the next pass.
+                if let Some(&g) = gates.front()
+                    && nodes[only.node as usize].cell != NO_CELL
+                {
+                    let o = nodes[g as usize].below.tmax;
+                    let before = items[0].sink.offset_ps;
+                    balance_level(
+                        &mut nodes,
+                        &mut items,
+                        0,
+                        Some(o),
+                        model,
+                        lim,
+                        &mut out.stem_dbu,
+                    )?;
+                    if items[0].sink.offset_ps > before + PAD_TOL_PS {
+                        level += 1;
+                        if level as usize > MAX_DELAY_LEVELS + 64 {
+                            return Err(Diagnostic::new(
+                                INTERNAL,
+                                "the level builder does not end",
+                            ));
+                        }
+                        continue;
+                    }
                 }
                 // A single node waits for a gate, or needs its root buffer: it gets a buffer.
                 let v = nodes[only.node as usize];
@@ -693,13 +1055,12 @@ impl TreeBuilder for LevelCluster {
                         e: [0, 0],
                         sink: NONE,
                         cell,
+                        in_slew: f64::NAN,
                     });
                     w
                 };
                 let at = only.sink.at;
-                let before = only.sink.offset_ps;
                 items[0] = fix(&mut nodes, wrapped, at, model);
-                step = items[0].sink.offset_ps - before;
                 level += 1;
                 if level as usize > MAX_DELAY_LEVELS + 64 {
                     return Err(Diagnostic::new(INTERNAL, "the level builder does not end"));
@@ -719,7 +1080,22 @@ impl TreeBuilder for LevelCluster {
                 lim: if level == 0 { lim } else { &upper },
                 job,
             };
-            let cl = clusters(&sinks, all, &cxl)?;
+            let mut cl = clusters(&sinks, all.clone(), &cxl)?;
+            // Sinks farther apart than the diameter leave clusters of one sink, each with a
+            // buffer that only adds a stage. When the diameter leaves fewer than two sinks per
+            // cluster, the leaf level is cut by the electrical limits alone, as the levels
+            // above it are.
+            if level == 0 && 2 * cl.len() > items.len() && lim.cluster_diameter_dbu < i64::MAX {
+                cl = clusters(
+                    &sinks,
+                    all,
+                    &Cx {
+                        model,
+                        lim: &upper,
+                        job,
+                    },
+                )?;
+            }
             if level == 0 {
                 out.clusters = u32::try_from(cl.len()).unwrap_or(u32::MAX);
             }
@@ -744,12 +1120,15 @@ impl TreeBuilder for LevelCluster {
                 items =
                     repeaters_toward(&mut nodes, &items, &targets, reach, model, lim, &mut over)?;
                 out.over_limit += over;
-                balance_level(&mut nodes, &mut items, 0, model, lim, &mut out.over_limit)?;
-                let t2 = items
-                    .iter()
-                    .map(|x| x.sink.offset_ps)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                step = t2 - t.max(0.0);
+                balance_level(
+                    &mut nodes,
+                    &mut items,
+                    0,
+                    None,
+                    model,
+                    lim,
+                    &mut out.stem_dbu,
+                )?;
                 level += 1;
                 gathered = true;
                 continue;
@@ -785,7 +1164,6 @@ impl TreeBuilder for LevelCluster {
             }
             let cells = level_cells(&cl, model, lim);
             let last = cl.len() == 1 && gates.is_empty();
-            let before = t;
             let mut next = Vec::with_capacity(cl.len());
             for (c, (cell, fits)) in cl.into_iter().zip(cells) {
                 out.over_limit += u32::from(!fits);
@@ -814,6 +1192,13 @@ impl TreeBuilder for LevelCluster {
                 // A cluster of one item that already has its buffer gets a buffer of this
                 // level above it, so every sink sees the same number of buffers.
                 if c.nodes.len() == 1 && nodes[root as usize].cell != NO_CELL {
+                    // The node's buffer sees the output slew of the new one.
+                    let pin = model.cells()[usize::from(nodes[root as usize].cell)].in_cap_ff;
+                    let c16 = usize::from(cell);
+                    if c16 < model.cells().len() {
+                        nodes[root as usize].in_slew =
+                            model.slew_at(c16, pin, model.assumed_slew());
+                    }
                     let v = nodes[root as usize];
                     let (s, _) = v.above(model);
                     let w = id(nodes.len())?;
@@ -825,6 +1210,7 @@ impl TreeBuilder for LevelCluster {
                         e: [0, 0],
                         sink: NONE,
                         cell,
+                        in_slew: f64::NAN,
                     });
                     root = w;
                 } else if after_gather
@@ -847,12 +1233,15 @@ impl TreeBuilder for LevelCluster {
                 next.push(fix(&mut nodes, root, at, model));
             }
             items = next;
-            balance_level(&mut nodes, &mut items, 0, model, lim, &mut out.over_limit)?;
-            let t2 = items
-                .iter()
-                .map(|x| x.sink.offset_ps)
-                .fold(f64::NEG_INFINITY, f64::max);
-            step = t2 - before.max(0.0);
+            balance_level(
+                &mut nodes,
+                &mut items,
+                0,
+                None,
+                model,
+                lim,
+                &mut out.stem_dbu,
+            )?;
             level += 1;
         }
         // A top far from the root pin: repeaters on the way, so the buffer at the pin keeps the
@@ -940,8 +1329,6 @@ mod tests {
             cluster_size: 32,
             cluster_diameter_dbu: 1,
             max_detour_dbu: 0,
-            useful_cells: true,
-            gate_stages: false,
         };
         (m, lim)
     }
@@ -951,7 +1338,7 @@ mod tests {
     /// (50 ps against 100.5 ps). The target is 110 ps; the light cluster is closer to it with
     /// cell 1, but cell 1 is wider and slower there, so it keeps cell 0 and arrives at 50 ps.
     #[test]
-    fn the_cells_of_a_level_equalise_its_delays_with_useful_cells_only() {
+    fn the_cells_of_a_level_equalise_its_delays_with_useful_cells() {
         let (m, lim) = two_cells();
         assert!(useful(&m, &lim, 1, 100.0, 0.0));
         assert!(!useful(&m, &lim, 1, 5.0, 0.0));

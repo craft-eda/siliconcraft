@@ -33,6 +33,9 @@ pub(super) struct Job {
     pub root: Point,
     pub sinks: Vec<Sink>,
     pub objs: Vec<(Obj, Role)>,
+    /// The slew at the root pin in ps where the caller knows it (the clock source); NaN for
+    /// the output of a gate, which the build sets from the gate's arc.
+    pub root_slew: f64,
 }
 
 /// A built tree with its figures under the model.
@@ -84,6 +87,7 @@ pub(super) fn jobs(
             root: t.at(0),
             sinks,
             objs,
+            root_slew: f64::NAN,
         });
     }
     let mut depth = vec![0usize; trees.len()];
@@ -104,9 +108,11 @@ pub(super) fn jobs(
     (out, depth)
 }
 
-/// The delay of the gate from its input pin `input` on the tree above to its output pin
-/// `root` (the root of the tree below), driving `load_ff`, at input slew `slew_ps`: the
-/// latest of the arcs between the two pins and both edges, from the Liberty tables.
+/// The delay and output slew of the gate from its input pin `input` on the tree above to its
+/// output pin `root` (the root of the tree below), driving `load_ff`, at input slew `slew_ps`,
+/// on the active edge (the rising output, which the tree below carries to its registers; the
+/// falling one for a gate with no rising arc), from the Liberty tables; the latest over the
+/// arcs between the two pins.
 fn gate_delay(
     d: &Design,
     lib: &PackedLib,
@@ -114,29 +120,47 @@ fn gate_delay(
     root: Obj,
     load_ff: f64,
     slew_ps: f64,
-) -> f64 {
-    let Obj::Pin(out) = root else { return 0.0 };
+) -> (f64, f64) {
+    let Obj::Pin(out) = root else {
+        return (0.0, slew_ps);
+    };
     let (Some((_, from, _)), Some((_, to, inst))) = (
         super::build::master_pin(d, input),
         super::build::master_pin(d, out),
     ) else {
-        return 0.0;
+        return (0.0, slew_ps);
     };
     let MasterRef::LibCell(cell) = d.insts.master.get(inst.raw()).to_owned() else {
-        return 0.0;
+        return (0.0, slew_ps);
     };
-    let mut worst = 0.0f64;
-    for a in lib.arcs_of(cell) {
-        if usize::from(a.from_pin) != from || usize::from(a.to_pin) != to {
-            continue;
-        }
-        for rf in Rf::ALL {
+    for rf in Rf::ALL {
+        let mut found = None::<(f64, f64)>;
+        for a in lib.arcs_of(cell) {
+            if usize::from(a.from_pin) != from || usize::from(a.to_pin) != to {
+                continue;
+            }
             if let Some(o) = Correlate.arc(lib, a, slew_ps, load_ff, rf) {
-                worst = worst.max(o.delay);
+                found =
+                    Some(found.map_or((o.delay, o.slew), |(d, s)| (d.max(o.delay), s.max(o.slew))));
             }
         }
+        if let Some(f) = found {
+            return f;
+        }
     }
-    worst
+    (0.0, slew_ps)
+}
+
+/// The slew at a gate input of `pin` fF driven by a delay stage of the weakest cell that
+/// drives a buffer input within the limits, at the assumed slew at its own input.
+fn gate_in_slew(cells: &Cells, lim: &BuildLimits, pin: f64) -> f64 {
+    use sc_cts::DelayModel as _;
+    let m = &cells.model;
+    let Some(last) = m.cells.last() else {
+        return cells.char_slew_ps;
+    };
+    let (dc, _) = sc_cts::model::pick_cell(m, lim, last.in_cap_ff, 0.0);
+    m.slew_at(dc, pin, m.assumed_slew())
 }
 
 /// The load a built tree puts on its root pin: the wire to its first node and that node.
@@ -188,18 +212,24 @@ pub(super) fn build_all(
                 let (Role::Gate, Obj::Pin(p)) = (role, obj) else {
                     continue;
                 };
-                let Some(m) = below.get(&p.raw()).and_then(|&c| made[c].as_ref()) else {
+                let Some(m) = below.get(&p.raw()).and_then(|&c| made[c].as_mut()) else {
                     continue;
                 };
                 let load = root_load(&m.built, &cells.model);
-                let g = gate_delay(
+                // The level builder drives a gate input from a delay stage of its own (it
+                // pads every gate input to its level), so the gate sees that stage's slew.
+                let pin = todo[i].sinks[k].cap_ff;
+                let (g, slew) = gate_delay(
                     &snap.design,
                     lib,
                     *p,
                     trees[m.tree].root(),
                     load,
-                    cells.char_slew_ps,
+                    gate_in_slew(cells, lim, pin),
                 );
+                // The tree below starts at the slew of the gate output.
+                m.built.root_slew_ps = slew;
+                m.ev = evaluate(&m.built, &m.sinks, &cells.model, lim.max_slew_ps);
                 offsets.push((k, g + m.ev.max_ps));
             }
             for (k, o) in offsets {
@@ -213,7 +243,7 @@ pub(super) fn build_all(
             &GreedyDme
         };
         let built = sc_kernel::try_map(&level_jobs, |_, j| {
-            let b = builder.build(
+            let mut b = builder.build(
                 &TreeInput {
                     root: j.root,
                     sinks: &j.sinks,
@@ -222,6 +252,22 @@ pub(super) fn build_all(
                 lim,
                 job,
             )?;
+            b.root_slew_ps = if j.root_slew.is_nan() {
+                cells.model.in_slew_ps
+            } else {
+                j.root_slew
+            };
+            if level_builder {
+                sc_cts::tune(
+                    &mut b,
+                    &j.sinks,
+                    &[],
+                    &cells.model,
+                    lim,
+                    sc_cts::tune::MODEL_ROUNDS,
+                    job,
+                )?;
+            }
             let ev = evaluate(&b, &j.sinks, &cells.model, lim.max_slew_ps);
             Ok((b, ev))
         })?;
