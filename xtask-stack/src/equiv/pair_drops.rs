@@ -30,10 +30,12 @@ use sc_equiv_rtl::model::ir::{Level, Model};
 use sc_equiv_rtl::model::miter::{Miter, MiterSpec, StartPair, build};
 use sc_equiv_rtl::model::rules::Rules;
 use sc_equiv_rtl::model::seq::ClockSpec;
+use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds};
 use sc_equiv_search::sat::Cnf;
-use sc_equiv_search::sim::{Candidate, SimScope, Stimulus, simulate};
+use sc_equiv_search::signature::SimScope;
+use sc_equiv_search::simulate::{SimModel, sample_from};
 use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
 
 fn diags(ds: &[sc_api::diag::Diagnostic]) -> anyhow::Error {
@@ -413,9 +415,11 @@ pub fn analyse(
     }
     // Simulation from reset of the search AIG.
     let steps = 64usize;
-    let stim = Stimulus::new(aig, 11, steps);
+    let model = SimModel::new(aig);
     let mut sim_vals: Vec<Vec<u64>> = Vec::new();
-    simulate(aig, &stim, |_, v| sim_vals.push(v.to_vec()));
+    sample_from(&model, 1, steps as u32, 11, 0, |st| {
+        sim_vals.push((0..=aig.num_vars()).map(|v| st.row(v)[0]).collect());
+    });
     let name = |v: u32| -> String {
         match aig.node(v) {
             Some(Node::Latch(id)) => red
