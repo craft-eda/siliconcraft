@@ -874,7 +874,17 @@ fn the_work_on_the_limits_follows_the_limited_pins_not_the_design() {
             .filter(|x| x.1 == "opt.repair_timing.hier.builds")
             .map(|x| f64::from_bits(x.2))
             .sum();
-        assert_eq!(builds, 1.0);
+        // A pass that is put back (`restored`) may need one new build; without one it is 1.
+        let restored = out["rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["restored"] == true)
+            .count();
+        assert!(
+            builds >= 1.0 && builds <= 1.0 + f64::from(u32::try_from(restored).unwrap()),
+            "k {k}: {builds} builds, {restored} restored: {out}"
+        );
         seen.push(metric(&m, Some(1), "opt.repair_timing.stages"));
     }
     // A pass of the worst-slack phase reads the path of one endpoint, so its stages do not grow

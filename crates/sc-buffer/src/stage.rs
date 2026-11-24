@@ -19,7 +19,8 @@ pub struct StageSink {
     pub cap_ff: f64,
     /// The library cell and pin of the sink, when it is a cell pin: the model reads the
     /// thresholds of the pin (the slew at the sink is measured between them) and its
-    /// capacitance per edge there. `None` for a port or a sink with no cell: the thresholds of
+    /// capacitance per edge there; a caller that changes `cap_ff` sets it to `None`. `None` for a
+    /// port or a sink with no cell: the thresholds of
     /// the driver and `cap_ff` for both edges.
     pub pin: Option<(LibCellId, u16)>,
 }

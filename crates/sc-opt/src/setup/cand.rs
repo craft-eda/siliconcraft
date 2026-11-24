@@ -517,6 +517,7 @@ pub fn swap_loads(
         let mut fs = f.sinks.clone();
         if let Some(k) = fs.get_mut(f.pin) {
             k.cap_ff = pb.cap_ff;
+            k.pin = None;
         }
         let Some(new) = probe_net(env, drv, f.at, &fs, f.pin, f.edge)? else {
             return Ok(None);
@@ -553,6 +554,7 @@ pub fn swap_loads(
                 && let Some(x) = fs.get_mut(k)
             {
                 x.cap_ff = pa.cap_ff;
+                x.pin = None;
             }
         }
         let Some(new) = probe_net(env, drv, sd.at, &fs, at_b, None)? else {
@@ -601,6 +603,7 @@ fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<f64, Diagnosti
     let mut fs = sd.sinks.clone();
     if let Some(x) = fs.get_mut(k) {
         x.cap_ff = pd.cap_ff;
+        x.pin = None;
     }
     let Some(new) = probe_net(env, drv, sd.at, &fs, k, None)? else {
         return Ok(0.0);
@@ -637,6 +640,7 @@ fn with_pins(
         let d = env.cells.pin_data(s, net, cand, pin)?;
         if let Some(k) = sinks.get_mut(i) {
             k.cap_ff = d.cap_ff;
+            k.pin = None;
         }
         lim = lim.min(d.max_trans_ps);
     }
@@ -696,6 +700,7 @@ fn fanin_gain(
     let mut fs = f.sinks.clone();
     if let Some(p) = fs.get_mut(f.pin) {
         p.cap_ff = cd.in_cap_ff;
+        p.pin = None;
     }
     let Some(tie_trans) = with_pins(s, env, NetRef::Path, cand, &f.ties, &mut fs) else {
         return Ok(None);

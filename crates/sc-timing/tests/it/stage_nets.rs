@@ -2,7 +2,7 @@
 //! `sc_testdata::stage_nets`, placed, in the timer of the corpus flow (`correlate`, the Steiner
 //! wire, the effective capacitance, the wire RC of the sky130 platform). The stage of each net
 //! through `StageCalc` is compared with what the timer has per edge, term by term. The model is
-//! not the timer's yet, so the test asserts the gap of each term: `EXPECTED` is today's gap,
+//! not the timer's everywhere yet, so the test asserts the gap of each term: `EXPECTED` is the gap,
 //! and a step that closes one changes its row.
 #![allow(
     clippy::unwrap_used,
@@ -265,39 +265,42 @@ pub(crate) fn gaps(nets: &[StageNet]) -> BTreeMap<(&'static str, DriverKind), f6
 }
 
 /// The gap of each term and kind of driver on [`sc_testdata::stage_nets::subset`] on the code
-/// that gives it, in ps: today's divergences of the plan (`plan-net-delay-model`, items 1 to 4
-/// and 21 to 23). A step that closes a divergence changes its rows to 0; one that moves a row
-/// by more than its tolerance fails here until the row is updated.
+/// that gives it, in ps: the divergences that remain of the plan (`plan-net-delay-model`); 0 is equality with the
+/// timer. A step that closes a divergence changes its rows to 0; one that moves a row by more
+/// than its tolerance fails here until the row is updated.
 const EXPECTED: &[(&str, DriverKind, f64)] = &[
-    ("delay", DriverKind::Buf, 111.8856),
-    ("delay", DriverKind::Inv, 169.3131),
-    ("delay", DriverKind::Nand2, 184.6104),
-    ("delay", DriverKind::Flop, 180.0506),
-    ("delay", DriverKind::Port, 0.0000),
-    ("delay", DriverKind::PortCell, 13.6681),
-    ("sink_slew", DriverKind::Buf, 8.3493),
-    ("sink_slew", DriverKind::Inv, 21.8400),
-    ("sink_slew", DriverKind::Nand2, 103.0925),
-    ("sink_slew", DriverKind::Flop, 76.2580),
-    ("sink_slew", DriverKind::Port, 4.7612),
-    ("sink_slew", DriverKind::PortCell, 18.5955),
-    ("slew", DriverKind::Buf, 8.8292),
-    ("slew", DriverKind::Inv, 28.7584),
-    ("slew", DriverKind::Nand2, 103.0932),
-    ("slew", DriverKind::Flop, 75.1723),
-    ("slew", DriverKind::Port, 0.0000),
-    ("slew", DriverKind::PortCell, 18.5919),
-    ("wire", DriverKind::Buf, 7.6893),
-    ("wire", DriverKind::Inv, 12.4593),
-    ("wire", DriverKind::Nand2, 2.1852),
-    ("wire", DriverKind::Flop, 7.5383),
-    ("wire", DriverKind::Port, 2.3698),
-    ("wire", DriverKind::PortCell, 0.2241),
+    ("delay", DriverKind::Buf, 0.0),
+    ("delay", DriverKind::Inv, 0.0),
+    ("delay", DriverKind::Nand2, 0.0),
+    ("delay", DriverKind::Flop, 0.0),
+    ("delay", DriverKind::Port, 0.0),
+    ("delay", DriverKind::PortCell, 0.0),
+    ("sink_slew", DriverKind::Buf, 0.0),
+    ("sink_slew", DriverKind::Inv, 0.0),
+    ("sink_slew", DriverKind::Nand2, 0.0),
+    ("sink_slew", DriverKind::Flop, 0.0),
+    ("sink_slew", DriverKind::Port, 0.0),
+    ("sink_slew", DriverKind::PortCell, 0.0),
+    ("slew", DriverKind::Buf, 0.0),
+    ("slew", DriverKind::Inv, 0.0),
+    ("slew", DriverKind::Nand2, 0.0),
+    ("slew", DriverKind::Flop, 0.0),
+    ("slew", DriverKind::Port, 0.0),
+    ("slew", DriverKind::PortCell, 0.0),
+    ("wire", DriverKind::Buf, 0.0),
+    ("wire", DriverKind::Inv, 0.0),
+    ("wire", DriverKind::Nand2, 0.0),
+    ("wire", DriverKind::Flop, 0.0),
+    ("wire", DriverKind::Port, 0.0),
+    ("wire", DriverKind::PortCell, 0.0),
 ];
 
 /// The tolerance of a row: 2 percent and 0.01 ps (the subset and the library are fixed, the
-/// numbers are deterministic).
+/// numbers are deterministic); a row of 0 is equality up to rounding of the last bit.
 fn agrees(got: f64, want: f64) -> bool {
+    if want == 0.0 {
+        return got.abs() <= 1e-9;
+    }
     (got - want).abs() <= 0.02 * want.abs() + 0.01
 }
 

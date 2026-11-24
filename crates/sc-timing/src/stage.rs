@@ -16,14 +16,15 @@ use sc_steiner::Lut;
 
 pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 
-use crate::delay::{ArcRec, DelayMode, PackedLib, PinThr, calc};
+use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges};
 use crate::drc::DrcIndex;
 use crate::para::{HypoPin, Placed, WireCtx, hypothetical_net_of};
-use crate::prop::fwd::{Rules, drive_resistance, resistance_over, sink_hop};
+use crate::prop::fwd::{Rules, cell_hop_with, drive_resistance, resistance_over, sink_hop};
 use crate::source::SrcPin;
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, TagId, VertexId};
 use crate::wire::Fallback;
+use crate::wire::pi::Pi;
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
@@ -496,7 +497,7 @@ impl Timer {
             return Ok(None);
         };
         let env = self.env_of(s);
-        let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
+        let drive = |rf: Rf, load: f64, _pi: Option<Pi>| -> Vec<(f64, f64)> {
             crate::prop::fwd::port_start_at(&env, v as usize, El::Late, rf, false, || load)
                 .map(|(d, s, _, _)| (d, s))
                 .into_iter()
@@ -639,6 +640,16 @@ impl Timer {
             timer: self,
             ix: self.drc_index(),
         }
+    }
+}
+
+/// The edges of the input pin that arc `rec` times: a clock-to-output arc only its clock edge,
+/// every other arc both (`prop::fwd`: `launch` and `comb`).
+fn arc_in_edges(rec: &ArcRec) -> &'static [Rf] {
+    match rec.kind {
+        LibArcKind::RisingEdge => &[Rf::Rise],
+        LibArcKind::FallingEdge => &[Rf::Fall],
+        _ => &Rf::ALL,
     }
 }
 
@@ -811,7 +822,7 @@ impl<'a> StageCalc<'a> {
         })?;
         let rec = &self.lib.arcs_of(cell)[0];
         let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
-        self.detail(&[(rec, in_slew_ps)], thr, at, sinks, tree)
+        self.detail(&[(rec, [in_slew_ps; 2])], thr, at, sinks, tree)
     }
 
     /// The estimate of the stage of a driver that is any cell: [`StageDetail::est`] of
@@ -890,21 +901,21 @@ impl<'a> StageCalc<'a> {
                 .map(|l| l.value)
         };
         let inputs = self.inputs.filter(|_| driver != sc_buffer::NO_DRIVER);
-        let arcs: Vec<(&ArcRec, f64)> = self
+        let arcs: Vec<(&ArcRec, [f64; 2])> = self
             .lib
             .arcs_of(cell)
             .iter()
             .filter(|a| a.to_pin == out_pin)
             .filter_map(|a| {
                 let slew = match inputs {
-                    Some(i) => i.timer.driver_in_slew(
+                    Some(i) => i.timer.driver_in_slews(
                         &i.ix,
                         VertexId(driver),
                         cell,
                         a.from_pin,
                         out_pin,
                     )?,
-                    None => limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0),
+                    None => [limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0); 2],
                 };
                 Some((a, slew))
             })
@@ -936,15 +947,16 @@ impl<'a> StageCalc<'a> {
         sinks: &[StageSink],
         trade: Option<(u16, u16)>,
     ) -> Result<Vec<(u16, [f64; 2])>, Diagnostic> {
-        let d = self.driver_stage_detail(cell, out_pin, driver, at, sinks)?;
+        let tree = self.stage_tree(at, sinks)?;
+        let d = self.driver_stage_detail_on(&tree, cell, out_pin, driver, at, sinks)?;
         let pins = self.lib.pins_of(cell);
         let limit = |p: u16| {
             pins.get(usize::from(p))
                 .and_then(|r| r.limits.max_transition)
                 .map(|l| l.value)
         };
+        let thr = pins.get(usize::from(out_pin)).map(|r| r.thresholds);
         let inputs = self.inputs.filter(|_| driver != sc_buffer::NO_DRIVER);
-        let calc = calc(self.mode);
         let mut out: Vec<(u16, [f64; 2])> = Vec::new();
         for a in self
             .lib
@@ -959,13 +971,13 @@ impl<'a> StageCalc<'a> {
                 Some((x, y)) if a.from_pin == y => x,
                 _ => a.from_pin,
             };
-            let slew = match inputs {
+            let slews = match inputs {
                 Some(i) => i
                     .timer
-                    .driver_in_slew(&i.ix, VertexId(driver), cell, from, out_pin),
-                None => limit(from).or_else(|| limit(out_pin)).or(Some(0.0)),
+                    .driver_in_slews(&i.ix, VertexId(driver), cell, from, out_pin),
+                None => Some([limit(from).or_else(|| limit(out_pin)).unwrap_or(0.0); 2]),
             };
-            let Some(slew) = slew else { continue };
+            let Some(slews) = slews else { continue };
             let k = if let Some(k) = out.iter().position(|o| o.0 == a.from_pin) {
                 k
             } else {
@@ -973,13 +985,58 @@ impl<'a> StageCalc<'a> {
                 out.len() - 1
             };
             for rf in Rf::ALL {
-                if let Some(o) = calc.arc(self.lib, a, slew, d.load_ff[rf.idx()], rf) {
-                    let v = &mut out[k].1[rf.idx()];
-                    *v = v.max(o.delay);
+                let pi = tree.0.as_ref().map(|nw| nw.pi[rf.idx()]);
+                for &in_rf in arc_in_edges(a) {
+                    if !out_edges(a.sense, in_rf).contains(&rf) || slews[in_rf.idx()].is_nan() {
+                        continue;
+                    }
+                    if let Some(o) = self.hop(
+                        a,
+                        thr.as_ref(),
+                        pi,
+                        d.load_ff[rf.idx()],
+                        slews[in_rf.idx()],
+                        rf,
+                    ) {
+                        let v = &mut out[k].1[rf.idx()];
+                        *v = v.max(o.delay);
+                    }
                 }
             }
         }
         Ok(out)
+    }
+
+    /// The capacitance of a sink per edge: that of its library pin when it names one, else its
+    /// `cap_ff` for both edges. The timer reads the same per-edge capacitance in the pi model, the
+    /// Elmore delays and the load.
+    fn sink_caps(&self, s: &StageSink) -> [f64; 2] {
+        match s.pin {
+            Some((c, p)) if self.lib.pins_of(c).get(usize::from(p)).is_some() => {
+                Rf::ALL.map(|rf| self.lib.pin_cap_ff(c, p, rf))
+            }
+            _ => [s.cap_ff; 2],
+        }
+    }
+
+    /// One arc of a driver at input slew `in_slew` driving edge `rf` of a stage: the timer's
+    /// `cell_hop` (the effective capacitance of the pi `pi` with `timing.net_model = ceff`, else
+    /// the table at `load`); in gain mode an explicit wire reads the table with no ideal tree, since
+    /// the stage is the tree. `None` for an edge without a table.
+    fn hop(
+        &self,
+        rec: &ArcRec,
+        thr: Option<&PinThr>,
+        pi: Option<Pi>,
+        load: f64,
+        in_slew: f64,
+        rf: Rf,
+    ) -> Option<ArcOut> {
+        let calc = calc(self.mode);
+        if self.mode == DelayMode::Gain && pi.is_some() {
+            return calc.arc_no_tree(self.lib, rec, in_slew, load, rf);
+        }
+        cell_hop_with(self.rules, self.lib, calc, rec, thr, pi, load, in_slew, rf).0
     }
 
     /// The detail of a stage over `arcs` (each with its input slew): each value the worst over
@@ -987,18 +1044,26 @@ impl<'a> StageCalc<'a> {
     /// on the tree it builds.
     fn detail(
         &self,
-        arcs: &[(&ArcRec, f64)],
+        arcs: &[(&ArcRec, [f64; 2])],
         thr: PinThr,
         at: Point,
         sinks: &[StageSink],
         tree: Option<&StageTree>,
     ) -> Result<StageDetail, Diagnostic> {
         let calc = calc(self.mode);
-        let drive = |rf: Rf, load: f64| -> Vec<(f64, f64)> {
-            arcs.iter()
-                .filter_map(|&(rec, in_slew_ps)| calc.arc(self.lib, rec, in_slew_ps, load, rf))
-                .map(|out| (out.delay, out.slew))
-                .collect()
+        let drive = |rf: Rf, load: f64, pi: Option<Pi>| -> Vec<(f64, f64)> {
+            let mut out = Vec::new();
+            for &(rec, slews) in arcs {
+                for &in_rf in arc_in_edges(rec) {
+                    if !out_edges(rec.sense, in_rf).contains(&rf) || slews[in_rf.idx()].is_nan() {
+                        continue;
+                    }
+                    if let Some(o) = self.hop(rec, Some(&thr), pi, load, slews[in_rf.idx()], rf) {
+                        out.push((o.delay, o.slew));
+                    }
+                }
+            }
+            out
         };
         // The driver resistance of the timer: the arcs into the pin at the merged slew.
         let rd = |rf: Rf, slew: f64, ctot: f64| {
@@ -1030,7 +1095,7 @@ impl<'a> StageCalc<'a> {
         thr: Option<&PinThr>,
         at: Point,
         sinks: &[StageSink],
-        drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
+        drive: impl Fn(Rf, f64, Option<Pi>) -> Vec<(f64, f64)>,
         rd: impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
     ) -> Result<StageDetail, Diagnostic> {
         let tree = self.stage_tree(at, sinks)?;
@@ -1067,7 +1132,7 @@ impl<'a> StageCalc<'a> {
                         // Every sink has its place, so the name is never read; an empty one
                         // does not allocate, in a call made once per buffer and solution.
                         name: String::new(),
-                        cap: [s.cap_ff; 2],
+                        cap: self.sink_caps(s),
                     })
                     .collect();
                 Some(hypothetical_net_of(&env, clock, "the stage", &drv, &pins)?.0)
@@ -1083,11 +1148,16 @@ impl<'a> StageCalc<'a> {
         thr: Option<&PinThr>,
         tree: &StageTree,
         sinks: &[StageSink],
-        drive: impl Fn(Rf, f64) -> Vec<(f64, f64)>,
+        drive: impl Fn(Rf, f64, Option<Pi>) -> Vec<(f64, f64)>,
         rd: impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
     ) -> StageDetail {
         let wire = tree.0.as_ref();
-        let lumped_load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let lumped_load: [f64; 2] = Rf::ALL.map(|rf| {
+            sinks
+                .iter()
+                .map(|s| self.sink_caps(s)[rf.idx()])
+                .sum::<f64>()
+        });
         let none = SinkWire {
             delay_ps: f64::NAN,
             slew_ps: f64::NAN,
@@ -1100,9 +1170,10 @@ impl<'a> StageCalc<'a> {
         };
         for rf in Rf::ALL {
             let i = rf.idx();
-            let load = wire.map_or(lumped_load, |nw| nw.pi[i].total());
+            let pi = wire.map(|nw| nw.pi[i]);
+            let load = pi.map_or(lumped_load[i], |p| p.total());
             d.load_ff[i] = load;
-            for (out_delay, out_slew) in drive(rf, load) {
+            for (out_delay, out_slew) in drive(rf, load, pi) {
                 // `f64::max` returns the other operand of a NaN: the first arc sets the value.
                 d.delay_ps[i] = d.delay_ps[i].max(out_delay);
                 d.out_slew_ps[i] = d.out_slew_ps[i].max(out_slew);

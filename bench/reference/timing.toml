@@ -3177,35 +3177,35 @@ name = "ibex.minimal"
 [stages]
 # `max` is the limit of `bench timing-correlate --stages`; `measured` the run that set it.
 [stages.limit."caller_vs_timer.delay.median_abs_ps"]
-max = 3.681
-measured = 3.496
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.delay.p95_abs_ps"]
-max = 313.423
-measured = 298.488
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.path.median_abs_ps"]
-max = 2.414
-measured = 2.290
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.path.p95_abs_ps"]
-max = 319.750
-measured = 304.514
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.sink_slew.median_abs_ps"]
-max = 4.858
-measured = 4.617
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.sink_slew.p95_abs_ps"]
-max = 82.879
-measured = 78.922
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.slew.median_abs_ps"]
-max = 1.943
-measured = 1.841
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.slew.p95_abs_ps"]
-max = 46.241
-measured = 44.030
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.wire.median_abs_ps"]
-max = 0.163
-measured = 0.146
+max = 0.010
+measured = 0.000
 [stages.limit."caller_vs_timer.wire.p95_abs_ps"]
-max = 33.256
-measured = 31.663
+max = 0.010
+measured = 0.000
 [stages.limit."sta_on_our_spef_vs_sta_on_openroad.delay.median_abs_ps"]
 max = 0.633
 measured = 0.593
@@ -3315,8 +3315,8 @@ measured = 0.388
 max = 115.325
 measured = 109.824
 [stages.limit."tree_vs_timer.path.median_abs_ps"]
-max = 5.688
-measured = 5.408
+max = 0.063
+measured = 0.051
 [stages.limit."tree_vs_timer.path.p95_abs_ps"]
-max = 213.464
-measured = 203.290
+max = 40.377
+measured = 38.445

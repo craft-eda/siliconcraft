@@ -854,22 +854,22 @@ impl Timer {
         }
     }
 
-    /// The input slew in ps that a stage estimate of the driver pin `driver` as cell `cell`
-    /// takes at the input pin `from_pin` of `cell`, which is the input pin of the same name of
-    /// the instance of `driver`: its late slew in the timer, the worse edge, where the timer has
-    /// one; else the transition limit the check applies there, the tightest of the SDC limits on
+    /// The input slews in ps, per edge of the input pin, that a stage estimate of the driver pin
+    /// `driver` as cell `cell` takes at the input pin `from_pin` of `cell`, which is the input pin
+    /// of the same name of the instance of `driver`: its late slew in the timer per edge (an edge
+    /// the timer has no slew for takes that of the other); else the transition limit the check applies there, the tightest of the SDC limits on
     /// the pin (pin, clock, design) and the Liberty limit of `from_pin` of `cell` (else of its
     /// output pin `out_pin`); else 0. `None` when the timer disabled every arc from that pin to
     /// `driver` (a constant input, a broken loop): the check sees no transition through it, so
     /// the stage has no such arc. The forward pass must be up to date.
-    pub(crate) fn driver_in_slew(
+    pub(crate) fn driver_in_slews(
         &self,
         ix: &DrcIndex<'_>,
         driver: VertexId,
         cell: LibCellId,
         from_pin: u16,
         out_pin: u16,
-    ) -> Option<f64> {
+    ) -> Option<[f64; 2]> {
         let g = &self.graph;
         let name = self.lib_pin_name(cell, from_pin);
         // The input vertex of that name, and whether any of its arcs into the driver is timed.
@@ -889,21 +889,21 @@ impl Timer {
             }
         }
         let Some((v, on)) = input else {
-            return Some(self.lib_trans(cell, from_pin, out_pin).unwrap_or(0.0));
+            return Some([self.lib_trans(cell, from_pin, out_pin).unwrap_or(0.0); 2]);
         };
         if !on {
             return None;
         }
-        let timed = Rf::ALL
+        let slews = Rf::ALL.map(|rf| {
+            self.sv[self.cur].vals.slew[crate::graph::Values::slew_ix(v.0 as usize, El::Late, rf)]
+        });
+        let worst = slews
             .iter()
-            .map(|&rf| {
-                self.sv[self.cur].vals.slew
-                    [crate::graph::Values::slew_ix(v.0 as usize, El::Late, rf)]
-            })
+            .copied()
             .filter(|s| !s.is_nan())
             .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.max(s))));
-        if let Some(s) = timed {
-            return Some(s);
+        if let Some(w) = worst {
+            return Some(slews.map(|s| if s.is_nan() { w } else { s }));
         }
         let mut clock_data = None;
         let sdc = Rf::ALL
@@ -914,10 +914,12 @@ impl Timer {
                     .map(|l| l.0)
             })
             .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.min(s))));
-        Some(match (sdc, self.lib_trans(cell, from_pin, out_pin)) {
-            (Some(a), Some(b)) => a.min(b),
-            (a, b) => a.or(b).unwrap_or(0.0),
-        })
+        Some(
+            [match (sdc, self.lib_trans(cell, from_pin, out_pin)) {
+                (Some(a), Some(b)) => a.min(b),
+                (a, b) => a.or(b).unwrap_or(0.0),
+            }; 2],
+        )
     }
 
     /// The Liberty transition limit of input pin `from_pin` of `cell`, else of its output pin
