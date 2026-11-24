@@ -292,6 +292,47 @@ fn only_scope_moves_the_named_cells_and_no_other() {
 }
 
 #[test]
+fn over_scope_places_the_named_cells_over_the_cells_not_kept() {
+    // d is planned at 2 on top of a at 1. With Scope::Over a is not seen, so d stays at 2.
+    // The kept cell k at [20, 24) is an obstacle, so e, planned at 21, goes to the nearest free
+    // place: 24 (3 away) rather than 16 (5 away).
+    let p = parts(
+        &[
+            ("a", 4, 1, 0),
+            ("k", 4, 20, 0),
+            ("d", 4, 2, 0),
+            ("e", 4, 21, 0),
+        ],
+        &[],
+        &[(0, 30)],
+    );
+    let (m, _) = model(&design(&p));
+    let mut cells = vec![false; m.objs.len()];
+    cells[obj(&m, "d")] = true;
+    cells[obj(&m, "e")] = true;
+    let mut kept = vec![false; m.objs.len()];
+    kept[obj(&m, "k")] = true;
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Over {
+            cells: &cells,
+            kept: &kept,
+        },
+    );
+    assert_eq!(at(&m, &pos, "d"), (2, 0));
+    assert_eq!(at(&m, &pos, "e"), (24, 0));
+    // The cells that are not kept and not placed stay where they are, under d.
+    assert_eq!(at(&m, &pos, "a"), (1, 0));
+    assert_eq!(at(&m, &pos, "k"), (20, 0));
+    assert_eq!(stats.cells, 2);
+    // The result overlaps a until the caller places a again.
+    assert!(!check(&m, &pos, &orient).is_legal());
+    // Scope::Only keeps a and pushes d off it, to 5.
+    let (pos, ..) = run(&m, Scope::Only(&cells));
+    assert_eq!(at(&m, &pos, "d"), (5, 0));
+}
+
+#[test]
 fn only_scope_goes_to_another_row_when_the_row_is_full() {
     // Row 0 is full around d, so d goes one row up, directly above its place.
     let p = parts(
@@ -833,6 +874,70 @@ fn flags(m: &PlaceModel, names: &[&str]) -> Vec<bool> {
         f[obj(m, n)] = true;
     }
     f
+}
+
+/// The placement of a cell that has priority: `Over` puts d on the site of its point on top of
+/// the legal b, then the window with d held moves b and its neighbours, and d stays where it
+/// was planned. The window without d held would move d instead.
+#[test]
+fn a_cell_placed_over_and_held_keeps_its_point_and_the_cell_under_it_moves() {
+    let p = parts(
+        &[
+            ("a", 4, 4, 0),
+            ("b", 4, 8, 0),
+            ("c", 4, 12, 0),
+            ("d", 4, 9, 0),
+        ],
+        &[],
+        &[(0, 24)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let (pos, orient, _) = run(
+        &m,
+        Scope::Over {
+            cells: &only,
+            kept: &none(&m),
+        },
+    );
+    assert_eq!(at(&m, &pos, "d"), (9, 0));
+    // The cells d lands on are the changed cells of the window; d is held.
+    let over = sc_place::violating_objects(&m, &pos, &orient);
+    let changed: Vec<bool> = (0..m.objs.len()).map(|i| over[i] && !only[i]).collect();
+    assert_eq!(
+        (0..m.objs.len())
+            .filter(|&i| changed[i])
+            .map(|i| m.objs.name[i].to_string())
+            .collect::<Vec<_>>(),
+        ["b", "c"]
+    );
+    let (pos, orient, _) = legalize(
+        &m,
+        &pos,
+        Scope::Window {
+            changed: &changed,
+            held: &only,
+            window: win(12, 0, 4, 12),
+        },
+        &Job::new(None),
+    )
+    .unwrap();
+    assert_eq!(at(&m, &pos, "d"), (9, 0));
+    assert_ne!(at(&m, &pos, "b"), (8, 0));
+    assert_legal(&m, &pos, &orient);
+    // Without d held, d is a cell of the window around b and gives way itself.
+    let (pos, ..) = legalize(
+        &m,
+        &m.objs.at,
+        Scope::Window {
+            changed: &only,
+            held: &none(&m),
+            window: win(12, 0, 4, 12),
+        },
+        &Job::new(None),
+    )
+    .unwrap();
+    assert_ne!(at(&m, &pos, "d"), (9, 0));
 }
 
 #[test]
