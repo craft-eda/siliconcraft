@@ -105,6 +105,10 @@ impl Candidate {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "literals a, b, c of a small example"
+)]
 mod tests {
     use super::*;
 

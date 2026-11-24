@@ -3115,3 +3115,10 @@ venue = "Advances in Cryptology, CRYPTO '87, LNCS 293"
 publisher = "Springer"
 year = 1987
 pages = "369-378"
+
+[steele14]
+authors = ["Guy L. Steele Jr.", "Doug Lea", "Christine H. Flood"]
+title = "Fast splittable pseudorandom number generators"
+venue = "ACM SIGPLAN Notices, OOPSLA 2014"
+year = 2014
+doi = "10.1145/2660193.2660195"

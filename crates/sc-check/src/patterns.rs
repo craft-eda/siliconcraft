@@ -1,13 +1,5 @@
-//! Random input patterns: 64 patterns per `u64` word, one row per input.
-
-/// The `SplitMix64` output function (Steele, Lea and Flood, OOPSLA 2014).
-const fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+//! Random input patterns: 64 patterns per `u64` word, one row per input. The word formula is
+//! `sc_sim::keyed_row`, shared with the sequential simulation.
 
 /// Input patterns: row `i` holds the values of input `i`, 64 patterns per word.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,11 +83,9 @@ pub fn keyed(seed: u64, keys: impl IntoIterator<Item = u64>, words: u32) -> Patt
     let keys = keys.into_iter();
     let mut rows = Vec::with_capacity(keys.size_hint().0 * words as usize);
     for key in keys {
-        let mut state = mix(seed ^ mix(key));
-        for _ in 0..words {
-            state = state.wrapping_add(GOLDEN);
-            rows.push(mix(state));
-        }
+        let at = rows.len();
+        rows.resize(at + words as usize, 0);
+        sc_sim::keyed_row(seed, key, &mut rows[at..]);
     }
     Patterns { words, rows }
 }
@@ -103,6 +93,7 @@ pub fn keyed(seed: u64, keys: impl IntoIterator<Item = u64>, words: u32) -> Patt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_sim::{GOLDEN, mix};
 
     #[test]
     fn same_arguments_same_patterns() {

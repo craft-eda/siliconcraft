@@ -13,8 +13,14 @@ mod count;
 mod eval;
 mod graph;
 mod prog;
+mod run;
+mod seq;
 mod simd;
+mod stim;
 
 pub use count::{Counts, RowCount};
 pub use eval::Values;
 pub use graph::{BuildError, Builder, Edge, Graph, Id, MAX_TABLE_INPUTS, Spec};
+pub use run::{Flow, Schedule, Tick, run, words_for};
+pub use seq::{Init, Input, Reg, Role, Seq, SeqBuilder};
+pub use stim::{Counter, GOLDEN, LaneBits, Source, Stimulus, keyed_row, keyed_word, mix};

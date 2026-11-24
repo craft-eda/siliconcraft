@@ -150,7 +150,7 @@ build-allow = []
 "sc-equiv-net" = ["sc-api", "sc-core", "sc-liberty", "sc-verilog"]
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-slang", "sc-worker"]
-"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-check", "sc-kernel"]
+"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-check", "sc-kernel", "sc-sim"]
 "sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel"]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
@@ -164,11 +164,10 @@ build-allow = []
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
 # the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`), `sc-bit` only
-# through `sc-check`. `sc-sim`, the shared simulation kernel, is reached
-# through `sc-check` only and is on no `allow` list: the group may not name it. Its search keeps
-# its own sequential AIG simulation (registers, resets and free values have the semantics of the
-# model), and from `sc-check` it uses `patterns` alone, so the kernel adds no use to the group,
-# only an edge below a crate it already uses. See the design page
+# through `sc-check`. `sc-sim`, the shared simulation kernel, is on the `allow` list of
+# `sc-equiv-search` for its sequential simulation (the kernel runs registers, inputs and rows
+# of words; the search chooses their semantics in its own model of the AIG), limited to the
+# paths of `[isolated.equiv.paths.sc-sim]`. See the design page
 # `design/frontend-and-synthesis/simulation-kernel`.
 [isolated.equiv.shared]
 "sc-api" = ["sc-core"]
@@ -261,8 +260,23 @@ allow = []
 why = "the Bit IR is reached through sc-check inside the search only"
 
 [isolated.equiv.paths.sc-sim]
-allow = []
-why = "the simulation kernel is reached through sc-check only; the search keeps its own sequential AIG simulation, whose registers, resets and free values have the semantics of the model"
+allow = [
+  "Counter",
+  "Edge",
+  "Flow",
+  "Init",
+  "Input",
+  "Role",
+  "Schedule",
+  "Seq",
+  "SeqBuilder",
+  "Stimulus",
+  "Tick",
+  "Values",
+  "run",
+  "words_for",
+]
+why = "the search runs its sequential simulation of the AIG on the kernel: the registers, the counter-based stimulus, the runs and the rows of values; the semantics of the model (resets, free values, x rails) stay with the search"
 
 [isolated.equiv.paths.sc-db]
 allow = []

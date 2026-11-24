@@ -5217,6 +5217,7 @@ dependencies = [
  "sc-equiv-aig",
  "sc-kernel",
  "sc-sat",
+ "sc-sim",
 ]
 
 [[package]]

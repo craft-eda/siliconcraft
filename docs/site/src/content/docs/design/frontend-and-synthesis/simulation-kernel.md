@@ -13,7 +13,8 @@ The crate `sc-sim` evaluates a levelled graph of logic nodes on rows of words. I
 - **Counts.** Ones and toggles per row for blocks of lanes that are cycles, with the last lane carried from one block to the next.
 - **Vector instructions.** `multiversion` compiles the two hot loops once for AVX-512, AVX2 and SSE4.2 and picks the best at run time. The loops are plain Rust. Builds name no target CPU.
 - **Words per row.** `W` is 16 for lanes as cycles (1024 cycles per block); the measurement is below.
-- **Who may use it.** `sc-check` does. The equivalence group does not name it (see the end of the page).
+- **Sequential runs.** A `Seq` is a graph with inputs and registers: the rows of the registers are filled from the state at each step and the next state is read back after the evaluation. A `Stimulus` makes the input words on the fly from a counter-based `Source`, and `run` steps batches of words from their initial state and shows a sink the values of each step.
+- **Who may use it.** `sc-check`, and the search of the equivalence group for its own sequential model (see the end of the page).
 
 ## Layout and evaluation
 
@@ -117,9 +118,19 @@ Peak resident memory of the process, MiB, from a module of 36 MiB: 297 (main) an
 
 The simulation is not where a check spends its time: `check_comb` on a pair of 4000-gate circuits with 16 words and the sweep on (`measure_check`, a rewritten copy against the original, so the sweep proves 828 pairs) takes 2.2 s, at one and at 16 threads (the solver is serial), with the same merged, hashed and asked counts on both trees. The simulations of that check take well under 1 ms.
 
+## Sequential runs
+
+A `Seq` is a graph whose first rows are the inputs and then the registers (the rows of a register are input rows of the graph). A step fills the input rows by a function of the input and the row, copies the state into the register rows, evaluates the graph and reads the next state from the row of each register's next-state edge, with its complement flag. Every lane is an independent run, so a row of `W` words is `W` runs side by side, and the registers keep `W` words each. The fill and the copy of a step run in parallel in chunks of rows, so the values are the same at any thread count.
+
+The words of the inputs come from a `Source` that is asked for a key, a step and a word index: `Counter` is the `SplitMix64` generator keyed by seed, key and step [@steele14], so a word does not depend on the order in which it is asked and nothing grows with inputs times steps. The formula is the one of `sc_check::patterns::keyed`, which calls it. A `Stimulus` adds the roles of the inputs: a reset input is active in all lanes for the reset steps and then inactive, except in the lanes of a minority mask where it stays random; a register starts at its reset value or, when it has none, at a source word. `lane_bits` gives the bits of one lane, for the replay of a lane as a trace.
+
+`run` cuts the words of a run into batches. A batch starts at the initial state, steps `steps` times and shows the sink the values of each step from `sample_from` on, and the end of the batch. A word is the same word of the run whatever batch it falls in, so the batch size only changes the grouping, never which lanes and steps run; `words_for` takes it from a byte budget that the caller fixes (not from the host). A sink can stop the run.
+
+Memory: the graph (24 bytes per node and the tables), 16 bytes per input and 24 per register, and per run `nodes x W x 8` bytes of values and `registers x W x 8` bytes of state, with at most two batch sizes alive. Serial: the sort of the builder (once per model), the loop over steps and levels. Everything else is parallel.
+
 ## Which crates may use it
 
-The equivalence group (`[isolated.equiv]` in `xtask/layers.toml`) owns the meaning of its verdict and shares only plumbing. The kernel is not plumbing for it: the search keeps its own sequential AIG simulation, whose registers, resets and free values have the semantics of the model, and it never uses the simulation of `sc-check`. The kernel therefore is on no `allow` list, and the group may not name it. The group reaches it only through `sc-check`, of which it uses `patterns` alone; the edge `sc-check` to `sc-sim` is on the `shared` lists (with `multiversion` on the external list), so the check of the rules passes and the rules are not weaker: a group crate that names `sc_sim` still fails.
+The equivalence group (`[isolated.equiv]` in `xtask/layers.toml`) owns the meaning of its verdict and shares only plumbing. The search names the kernel for its sequential simulation of the miter AIG, limited to the paths of `[isolated.equiv.paths.sc-sim]`: the registers, the stimulus, the runs and the values. The semantics of the model (reset values, free values, the x rails) are made by the search when it builds its `Seq`, and the kernel decides nothing: the simulation only suggests lemmas, and the certificate checks every answer. The simulation of `sc-check` and its equivalence stay out of reach (`sc_check::patterns` alone). The check of the rules is not weaker: a group crate that names a path of `sc_sim` that is not listed still fails.
 
 ## Evidence and what would change it
 

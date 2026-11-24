@@ -13,6 +13,7 @@ pub mod regreport;
 pub mod rtl;
 pub mod sat;
 pub mod signature;
+pub mod simulate;
 pub mod witness;
 pub mod xrate;
 

@@ -55,7 +55,7 @@ The checker owns the meaning of its verdict and shares only plumbing, with one e
 | `sc-equiv-net` | `sc-api`, `sc-core`, `sc-liberty`, `sc-verilog` |
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-slang`, `sc-worker` |
-| `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-sat`, `sc-check`, `sc-kernel` |
+| `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-sat`, `sc-check`, `sc-kernel`, `sc-sim` |
 | `sc-equiv` | `sc-api`, `sc-liberty`, `sc-verilog`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
@@ -72,7 +72,7 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-word`: `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
 - `sc-frontend`: no path at all.
 - `sc-bit`: no path at all.
-- `sc-sim`: no path at all.
+- `sc-sim`: `Counter`, `Edge`, `Flow`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `SeqBuilder`, `Stimulus`, `Tick`, `Values`, `run`, `words_for`.
 - `sc-db`: no path at all.
 - `sc-check`: `Patterns`, `patterns`.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
@@ -87,6 +87,7 @@ Why:
 - `sc-word`: the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers.
 - `sc-frontend`: the frontend is the code under check.
 - `sc-bit`: the Bit IR is reached through sc-check inside the search only.
+- `sc-sim`: the search runs its sequential simulation of the AIG on the kernel: the registers, the counter-based stimulus, the runs and the rows of values; the semantics of the model (resets, free values, x rails) stay with the search.
 - `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word.
 - `sc-check`: sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued.
 - `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
