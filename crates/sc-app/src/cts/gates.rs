@@ -74,7 +74,7 @@ fn larger(libs: &LibSet, cell: LibCellId) -> Vec<LibCellId> {
 
 /// The gates of the built trees whose output stage breaks the slew limit get a stronger cell
 /// (see the module). `bufs` holds per new buffer its tree, its node, its instance, its output
-/// net and its cell index.
+/// net and its cell index. Returns the gates that took another cell, in tree order.
 ///
 /// # Errors
 /// The errors of the stage estimate and of the edit.
@@ -89,7 +89,7 @@ pub(super) fn size(
     libs: &LibSet,
     e: &Edit<'_>,
     bufs: &[(usize, usize, InstId, NetId, usize)],
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<InstId>, Diagnostic> {
     let d = t.design();
     let by_node: BTreeMap<(usize, usize), (InstId, usize)> = bufs
         .iter()
@@ -178,7 +178,7 @@ pub(super) fn size(
         });
     }
     if gates.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut by_cell: BTreeMap<LibCellId, Vec<LibCellId>> = BTreeMap::new();
     for g in &gates {
@@ -295,5 +295,5 @@ pub(super) fn size(
             &e.marks,
         )?;
     }
-    Ok(())
+    Ok(resizes.iter().map(|r| r.inst).collect())
 }

@@ -15,8 +15,8 @@ use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, NetId, PinId};
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
 use sc_cts::codes::{
-    BUFFER_MOVES, BUFFER_MOVES_WINDOW, BUFFER_TOO_FAR, BUFFER_TOO_FAR_WINDOW, INTERNAL, OVER_LIMIT,
-    SELF_CHECK, WINDOW_FELL_BACK,
+    BUFFER_MOVES, BUFFER_MOVES_WINDOW, BUFFER_TOO_FAR, BUFFER_TOO_FAR_WINDOW, GATES_PLACED,
+    INTERNAL, OVER_LIMIT, SELF_CHECK, WINDOW_FELL_BACK,
 };
 use sc_cts::{CtsClusterKnobs, CtsKnobs, NodeKind};
 use sc_db::{PlaceStatus, Snapshot, Txn};
@@ -271,12 +271,14 @@ impl Placed {
 /// near its point, which a placed design has few of. A cell whose nearest free site is within
 /// the reach of the window takes that site and moves no other cell; the others go through the
 /// window with those held, else all of them through the window. When both fail or are not
-/// legal, the note `CTS0025` and the nearest free sites (`Scope::Only`). A job error is not
-/// caught.
+/// legal, the note `CTS0025` and the nearest free sites (`Scope::Only`). The cells of `keep`
+/// (clock cells placed before, one flag per object) never move for the window. A job error is
+/// not caught.
 pub(super) fn place_clock_cells(
     env: &mut sc_kernel::Env,
     model: &PlaceModel,
     only: &[bool],
+    keep: &[bool],
 ) -> Result<Placed, Diagnostic> {
     // The nearest free sites first: a cell whose free site is near enough stays there, and only
     // the others are placed with the cells around them.
@@ -300,7 +302,7 @@ pub(super) fn place_clock_cells(
     // that fails, every clock cell with the cells around them (a held free site may fill the
     // only gap a far cell's window has).
     let window = sc_place::Window::proposed(model.dbu_per_um.max(1));
-    let none = vec![false; only.len()];
+    let held_near: Vec<bool> = (0..only.len()).map(|i| near[i] || keep[i]).collect();
     let held_start: Vec<Point> = (0..only.len())
         .map(|i| {
             if near[i] {
@@ -310,8 +312,10 @@ pub(super) fn place_clock_cells(
             }
         })
         .collect();
-    let tries: [(&[Point], &[bool], &[bool]); 2] =
-        [(&held_start, &far, &near), (&model.objs.at, only, &none)];
+    let tries: [(&[Point], &[bool], &[bool]); 2] = [
+        (&held_start, &far, &held_near),
+        (&model.objs.at, only, keep),
+    ];
     let mut why = String::new();
     for (start, changed, held) in tries {
         let scope = Scope::Window {
@@ -322,7 +326,7 @@ pub(super) fn place_clock_cells(
         match sc_place::legalize(model, start, scope, &env.job) {
             Ok((mut pos, mut orient, stats)) => {
                 for i in 0..only.len() {
-                    if held[i] {
+                    if near[i] && held[i] {
                         pos[i] = free_pos[i];
                         orient[i] = free_orient[i];
                     }
@@ -361,6 +365,79 @@ pub(super) fn place_clock_cells(
         orient: free_orient,
         neighbours: None,
     })
+}
+
+/// Places the clock gates that took a wider cell (`gates.rs`) on sites, with the cells around
+/// them as the buffers are placed (`place_clock_cells`); the new buffers of the build stay where
+/// they are, and so do the other clock gates. A wider cell at the old origin overlaps its neighbours, which would leave the
+/// design illegal for every placement after the build. The note `CTS0027` gives the moves.
+fn place_resized_gates(
+    env: &mut sc_kernel::Env,
+    t: &mut Txn<'_>,
+    e: &Edit<'_>,
+    resized: &[InstId],
+    bufs: &[(usize, usize, InstId, NetId, usize)],
+) -> Result<(), Diagnostic> {
+    let _p = env.live.phase("legalize");
+    let lsnap = Snapshot {
+        design: t.design().clone(),
+        epoch: e.snap.epoch,
+    };
+    let (model, notes) = PlaceModel::build(&lsnap, &env.job)?;
+    for n in notes {
+        env.emit(n);
+    }
+    let gates: BTreeSet<InstId> = resized.iter().copied().collect();
+    // Held: the new buffers and the other clock gates, whose stages were judged where they are.
+    let mut new: BTreeSet<InstId> = bufs.iter().map(|b| b.2).collect();
+    for tr in e.a.record.trees() {
+        for i in 0..tr.len() {
+            if tr.role(i) == Role::Gate
+                && let Obj::Pin(pin) = tr.obj(i)
+                && let Some((_, _, inst)) = super::build::master_pin(&lsnap.design, pin)
+                && !gates.contains(&inst)
+            {
+                new.insert(inst);
+            }
+        }
+    }
+    let flag = |set: &BTreeSet<InstId>| -> Vec<bool> {
+        model
+            .objs
+            .src
+            .iter()
+            .map(|s| matches!(s, ObjSrc::Inst(i) if set.contains(i)))
+            .collect()
+    };
+    let (only, keep) = (flag(&gates), flag(&new));
+    let p = place_clock_cells(env, &model, &only, &keep)?;
+    for (oi, src) in model.objs.src.iter().enumerate() {
+        if let ObjSrc::Inst(inst) = src
+            && model.objs.movable[oi]
+            && p.moved(&model, oi)
+        {
+            t.place(*inst, p.pos[oi], p.orient[oi], PlaceStatus::Placed)?;
+        }
+    }
+    let moves = buffer_moves(&model, &only, &p.pos);
+    if let Some((far, name)) = moves.last() {
+        let dbu = f64::from(model.dbu_per_um.max(1));
+        #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
+        let um = far.dist as f64 / dbu;
+        let away = moves.iter().filter(|(m, _)| m.dist > 0).count();
+        let others = p.neighbours.map_or_else(
+            || "on free sites".to_owned(),
+            |n| format!("{n} other cells moved"),
+        );
+        env.emit(Diagnostic::new(
+            GATES_PLACED,
+            format!(
+                "{away} of {} clock gates that took a wider cell moved to legal sites ({others}): largest {um:.1} um (`{name}`)",
+                moves.len()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `d` is the cancel or the budget of the job.
@@ -502,7 +579,7 @@ impl Command<Ctx> for BuildCmd {
         .with_description(
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
             The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
-            The buffers are the cells of `cts.cells` (a cell is taken for its drive where it is faster than every smaller cell; delay comes from stages of small cells), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point; a buffer whose nearest free site is within the reach of the window takes it, the others are legalised with the cells around them: inside a window around each buffer the placed cells may move to make room. `CTS0024` reports the moves and the other cells that moved, and `cts.max_buffer_move_um` bounds them (`CTS0026`). When that placement fails or is not legal (`CTS0025`), the buffers go to the nearest free sites and no other cell moves; `CTS0020` then reports the moves and the bound is `CTS0021`. A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
+            The buffers are the cells of `cts.cells` (a cell is taken for its drive where it is faster than every smaller cell; delay comes from stages of small cells), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point; a buffer whose nearest free site is within the reach of the window takes it, the others are legalised with the cells around them: inside a window around each buffer the placed cells may move to make room. `CTS0024` reports the moves and the other cells that moved, and `cts.max_buffer_move_um` bounds them (`CTS0026`). When that placement fails or is not legal (`CTS0025`), the buffers go to the nearest free sites and no other cell moves; `CTS0020` then reports the moves and the bound is `CTS0021`. A clock gate whose output stage (the gate driving its loads at their legal places) breaks `cts.limit_share` of the slew limit then takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). A gate that took a wider cell is placed again like the buffers, the new buffers held (`CTS0027`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`. `buffer_levels` is the most repeaters and gates from a root to a leaf of any tree, as `cts.report` gives it.",
         )
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
@@ -512,7 +589,7 @@ impl Command<Ctx> for BuildCmd {
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
             "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0024",
-            "CTS0025", "CTS0026", "CTS0101", "PLC0605", "PLC0608", "CTR0005", "CTR0009",
+            "CTS0025", "CTS0026", "CTS0027", "CTS0101", "PLC0605", "PLC0608", "CTR0005", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -941,7 +1018,7 @@ fn edit(
             .iter()
             .map(|s| matches!(s, ObjSrc::Inst(i) if new.contains(i)))
             .collect();
-        let p = place_clock_cells(env, &model, &only)?;
+        let p = place_clock_cells(env, &model, &only, &vec![false; only.len()])?;
         for (oi, src) in model.objs.src.iter().enumerate() {
             if let ObjSrc::Inst(inst) = src
                 && model.objs.movable[oi]
@@ -968,7 +1045,10 @@ fn edit(
             })
             .fold(0.0, f64::max)
     };
-    super::gates::size(env, t, &libs, e, &bufs)?;
+    let resized = super::gates::size(env, t, &libs, e, &bufs)?;
+    if !resized.is_empty() {
+        place_resized_gates(env, t, e, &resized, &bufs)?;
+    }
     // The self-check: the netlist traced again gives the built trees.
     let again = sc_ctree::adopt_stopping_at(t.design(), e.sources, e.user.clone(), e.kept)?;
     let want = {
