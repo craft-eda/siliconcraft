@@ -305,6 +305,7 @@ fn recover_takes_the_smallest_cell_within_the_share_of_the_slack() {
         &cx,
         Pass::Recover {
             target: 160.0,
+            floor: f64::NEG_INFINITY,
             share: 0.5,
         },
     )
@@ -323,11 +324,71 @@ fn recover_takes_the_smallest_cell_within_the_share_of_the_slack() {
         &cx,
         Pass::Recover {
             target: 160.0,
+            floor: f64::NEG_INFINITY,
             share: 0.2,
         },
     )
     .unwrap();
     assert!(sets.is_empty(), "{sets:?}");
+}
+
+/// A buffer `A` (strong) drives `B1` (two sinks), `B2` (one sink) and `B3` (ten sinks), all
+/// strong, the strong cell with a pin of 20 fF and the weak one of 2 fF. `A` at 60 fF is
+/// `60 + 60 = 120` ps with a slew of 42 ps: the sinks of `B1`, `B2` and `B3` are at 204.2,
+/// 194.2 and 284.2 ps. The weak cell for `B1` (`102 + 50 + 100 + 3.3`, 255.3 ps) and for `B2`
+/// stay within the slack to 284.2, but each lightens the net of `A`, so the other gets
+/// earlier: `B2` to 175.3 ps and `B1` to 185.3 ps, below the earliest sink (194.2 ps). With
+/// the earliest latency as the floor no cell is given back; without a floor both are.
+#[test]
+fn recover_leaves_no_subtree_earlier_than_the_floor() {
+    let m = model();
+    let mut cs = cells();
+    cs[1].buf.in_cap_ff = 20.0;
+    let mut v = vec![
+        node(NONE, Kind::Root(None), p(0, 0)),
+        node(0, Kind::Buffer { cell: 1 }, p(0, 0)),
+        node(1, Kind::Buffer { cell: 1 }, p(0, 0)),
+        node(1, Kind::Buffer { cell: 1 }, p(0, 0)),
+        node(1, Kind::Buffer { cell: 1 }, p(0, 0)),
+    ];
+    for k in [2, 2, 3] {
+        v.push(leaf(k, p(0, 0)));
+    }
+    for _ in 0..10 {
+        v.push(leaf(4, p(0, 0)));
+    }
+    let t = RTree::new(v).unwrap();
+    let meas = exact(&t, &cs, &m);
+    let at = |i: usize| (meas.arr[i][0] * 10.0).round() / 10.0;
+    assert_eq!((at(5), at(7), at(8)), (204.2, 194.2, 284.2));
+    let cx = Cx {
+        tree: &t,
+        cells: &cs,
+        model: &m,
+        meas: &meas,
+        lim: LIM,
+    };
+    let f = figures(&[(&t, &meas)]);
+    assert_eq!(((f.latency_min * 10.0).round() / 10.0), 194.2);
+    let recover = |floor: f64| {
+        pass(
+            &cx,
+            Pass::Recover {
+                target: f.latency_max,
+                floor,
+                share: 1.0,
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let floored = recover(f.latency_min);
+    assert!(floored.is_empty(), "{floored:?}");
+    let nodes: Vec<(u32, u16)> = recover(f64::NEG_INFINITY)
+        .iter()
+        .map(|s| (s.node, s.cell))
+        .collect();
+    assert_eq!(nodes, [(2, 0), (3, 0)]);
 }
 
 /// A buffer away from its loads moves to their centroid: the wire delay from the buffer to the
@@ -577,6 +638,7 @@ fn the_moves_are_the_same_at_any_thread_count() {
             &cx,
             Pass::Recover {
                 target: figures(&[(&t, &meas)]).latency_max,
+                floor: f64::NEG_INFINITY,
                 share: 1.0,
             },
         )

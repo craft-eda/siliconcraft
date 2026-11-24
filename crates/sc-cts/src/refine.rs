@@ -32,8 +32,10 @@
 //!   change may leave the earliest latency below a child under the floor, unless it was there.
 //! - [`Pass::Recover`]: per net, the largest buffers first, each child takes the smallest
 //!   cell that keeps every child of the net within its share of the slack to the target
-//!   latency, and the slew and capacitance limits. Downsizing the early subtrees moves them
-//!   toward the target, so it gives back area and skew.
+//!   latency, and the slew and capacitance limits, and leaves no child's earliest latency
+//!   under the floor unless it was there (a smaller cell lightens the net, so the other
+//!   children get earlier). Downsizing the early subtrees moves them toward the target, so it
+//!   gives back area and skew.
 //! - [`Pass::Relocate`]: per net, each buffer child is tried at points on the way from its place
 //!   to the place that puts its output pin at the centroid of its loads; the point that lowers
 //!   the latest latency below the net most is taken, under the floor of `Speed` (our rule; the
@@ -209,6 +211,8 @@ pub struct Meas {
 pub struct Figures {
     /// The largest sink latency over both edges in ps.
     pub latency_max: f64,
+    /// The smallest sink latency over both edges in ps.
+    pub latency_min: f64,
     /// The largest global skew of the two edges in ps.
     pub skew: f64,
     /// The largest slew at any node in ps.
@@ -273,6 +277,7 @@ pub fn figures(trees: &[(&RTree, &Meas)]) -> Figures {
     };
     Figures {
         latency_max: hi[0].max(hi[1]).max(0.0),
+        latency_min: lo[0].min(lo[1]),
         skew: spread,
         slew_max: slew,
         track_worst,
@@ -298,10 +303,13 @@ pub enum Pass {
         /// The earliest latency a move may leave below a child.
         floor: f64,
     },
-    /// Give back area: the smallest cells within `share` of the slack to `target` (ps).
+    /// Give back area: the smallest cells within `share` of the slack to `target` (ps),
+    /// keeping every subtree's earliest latency at or above `floor` (ps) or where it was.
     Recover {
         /// The latency every sink may reach.
         target: f64,
+        /// The earliest latency a move may leave below a child, as for `Speed`.
+        floor: f64,
         /// The share of its slack a child may use.
         share: f64,
     },
@@ -714,8 +722,12 @@ impl NetCx<'_, '_> {
             Pass::Speed { floor } => {
                 self.speed(d, &base, &buf_kids, &mut ch, &mut cur, floor)?;
             }
-            Pass::Recover { target, share } => {
-                self.recover(d, &base, &buf_kids, &mut ch, &cur, target, share)?;
+            Pass::Recover {
+                target,
+                floor,
+                share,
+            } => {
+                self.recover(d, &base, &buf_kids, &mut ch, &cur, target, floor, share)?;
             }
             Pass::Relocate { points, floor } => {
                 self.relocate(d, &base, &buf_kids, &mut ch, &mut cur, points, floor)?;
@@ -801,7 +813,9 @@ impl NetCx<'_, '_> {
         Ok(())
     }
 
-    /// The smallest cells within the share of the slack, largest buffers first.
+    /// The smallest cells within the share of the slack, largest buffers first, that leave no
+    /// child earlier than `floor` unless it was there: a smaller cell lightens the net, so the
+    /// other children get earlier, and the skew is the latest against the earliest.
     #[allow(clippy::too_many_arguments, reason = "the state of one net")]
     fn recover(
         &self,
@@ -811,6 +825,7 @@ impl NetCx<'_, '_> {
         ch: &mut [Option<Choice>],
         cur: &NetEval,
         target: f64,
+        floor: f64,
         share: f64,
     ) -> Result<(), Diagnostic> {
         let cells = self.cx.cells;
@@ -848,7 +863,10 @@ impl NetCx<'_, '_> {
                 let mut t = ch.to_vec();
                 t[j] = Some(Choice { cell: k16, ..c0 });
                 let e = self.eval(d, base, &t)?;
-                if e.ok && e.sub.iter().zip(&lim).all(|(s, l)| max2(*s) <= *l + 1e-9) {
+                if e.ok
+                    && e.sub.iter().zip(&lim).all(|(s, l)| max2(*s) <= *l + 1e-9)
+                    && e.keeps(cur, floor)
+                {
                     ch[j] = t[j];
                     break;
                 }
