@@ -40,6 +40,13 @@ use sc_sim::{
 /// designs have millions of gates); a larger one runs in more batches, with the same words.
 pub const VALUES_BUDGET: usize = 256 << 20;
 
+/// The most rounds (words) of one batch. A batch of many words has a working set of
+/// `nodes x W x 8` bytes that no cache holds; measured on the cva6 miter at 1 thread (64 rounds),
+/// the simulation of the cover AIG took 14.6 s at 8 words, 17.7 s at 16 and 20.5 s at 54 (the
+/// budget), and the candidates of the search AIG 71 s, 77 s and 79 s. Like the budget, a
+/// constant: it changes the grouping of the rounds, never the words.
+pub const BATCH_WORDS: usize = 8;
+
 /// The sequential model of an AIG on the kernel.
 #[derive(Clone, Debug)]
 pub struct SimModel {
@@ -320,7 +327,7 @@ fn sample_with(
     if rounds == 0 || steps == 0 {
         return;
     }
-    let batch = words_for(model.nodes(), rounds as usize, budget);
+    let batch = words_for(model.nodes(), rounds as usize, budget).min(BATCH_WORDS);
     let sched = Schedule {
         steps: steps as usize,
         sample_from: from,
