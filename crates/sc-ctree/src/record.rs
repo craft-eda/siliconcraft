@@ -45,7 +45,7 @@ pub static CTREE: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "ctree.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the record: the state (no trees, live, or dropped with the code and message of the reason), the trees in order of their roots (pins before ports, by ID), each with its metadata (clocks, the gate input pin of the tree above, builder, scenario, skew target, knob values) and its node columns in breadth-first order (flags with the role, object, net, parent, x, y, routing rule, detour), and the user data (skew groups, balance points, exceptions, each sorted by name). The reader checks the format byte, that encoding the decoded value gives the same bytes, and that the record is in canonical form: equal column lengths, one root first, parents before children, children sorted by object, roles and flags valid, numbers finite, trees and user data sorted.",
+        doc: "A format byte (1), then the postcard encoding of the record: the state (no trees, live, or dropped with the code and message of the reason), the trees in order of their roots (pins before ports, by ID), each with its metadata (clocks, the gate input pin of the tree above, builder, scenario, skew target, knob values) and its node columns in breadth-first order (flags with the role, the stage of a repeater, object, net, parent, x, y, routing rule, detour), and the user data (skew groups, balance points, exceptions, each sorted by name). The reader checks the format byte, that encoding the decoded value gives the same bytes, and that the record is in canonical form: equal column lengths, one root first, parents before children, children sorted by object, roles and flags valid, numbers finite, trees and user data sorted.",
     }],
     load,
 };
@@ -125,8 +125,73 @@ impl Role {
 }
 
 const ROLE_MASK: u8 = 0x07;
+const STAGE_MASK: u8 = 0x38;
+const STAGE_SHIFT: u8 = 3;
 const PORT: u8 = 0x40;
 const OWNED: u8 = 0x80;
+
+/// What a repeater of a built tree is for, as the builder says it. Trees that were not
+/// built (adopted) and nodes that are not repeaters have `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Stage {
+    /// Not known: an adopted tree, or a node that is not a repeater.
+    #[default]
+    None,
+    /// A stage of the clustering, from the leaf clusters up.
+    Cluster,
+    /// A repeater of a line: the way to the top of the tree or a gathering level.
+    Line,
+    /// A delay stage that makes up the lead of a node over its level.
+    Delay,
+    /// A stage the balance of a built tree added.
+    Tune,
+    /// The buffer of the root pin.
+    Root,
+}
+
+impl Stage {
+    /// Every stage, in code order.
+    pub const ALL: [Stage; 6] = [
+        Stage::None,
+        Stage::Cluster,
+        Stage::Line,
+        Stage::Delay,
+        Stage::Tune,
+        Stage::Root,
+    ];
+
+    /// The code stored in the flags (bits 3 to 5); codes are never renumbered.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Stage::None => 0,
+            Stage::Cluster => 1,
+            Stage::Line => 2,
+            Stage::Delay => 3,
+            Stage::Tune => 4,
+            Stage::Root => 5,
+        }
+    }
+
+    /// The stage of a stored code.
+    #[must_use]
+    pub fn from_code(c: u8) -> Option<Stage> {
+        Stage::ALL.get(usize::from(c)).copied()
+    }
+
+    /// The name used in reports.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::None => "unknown",
+            Stage::Cluster => "cluster",
+            Stage::Line => "line",
+            Stage::Delay => "delay",
+            Stage::Tune => "tune",
+            Stage::Root => "root",
+        }
+    }
+}
 
 /// What a node is in the netlist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -172,6 +237,8 @@ pub struct NodeData {
     pub rule: u16,
     /// Wire added to the wire to the parent for balance, in DBU, at least 0.
     pub detour: Dbu,
+    /// What the repeater is for; `Stage::None` for any other node.
+    pub stage: Stage,
 }
 
 /// The data of a tree that is not a node.
@@ -325,8 +392,12 @@ impl Tree {
                 Obj::Port(p) => (p.raw(), PORT),
                 Obj::Point => (NONE, 0),
             };
-            t.flags
-                .push(d.role.code() | port | if d.owned { OWNED } else { 0 });
+            t.flags.push(
+                d.role.code()
+                    | port
+                    | if d.owned { OWNED } else { 0 }
+                    | (d.stage.code() << STAGE_SHIFT),
+            );
             t.obj.push(obj);
             t.net.push(d.net.map_or(NONE, NetId::raw));
             t.parent.push(if d.parent == NONE {
@@ -447,6 +518,12 @@ impl Tree {
         self.rule[i as usize]
     }
 
+    /// What the repeater `i` is for, as the builder said it.
+    #[must_use]
+    pub fn stage(&self, i: u32) -> Stage {
+        Stage::from_code((self.flags[i as usize] & STAGE_MASK) >> STAGE_SHIFT).unwrap_or_default()
+    }
+
     /// The detour of the wire from node `i` to its parent, in DBU.
     #[must_use]
     pub fn detour(&self, i: u32) -> Dbu {
@@ -494,6 +571,7 @@ impl Tree {
             at: self.at(i),
             rule: self.rule(i),
             detour: self.detour(i),
+            stage: self.stage(i),
         }
     }
 
@@ -585,6 +663,9 @@ fn check_node(i: usize, d: &NodeData) -> Result<(), String> {
     }
     if d.owned && !d.role.is_repeater() {
         return Err(format!("node {i}: only a repeater is owned"));
+    }
+    if d.stage != Stage::None && !d.role.is_repeater() {
+        return Err(format!("node {i}: only a repeater has a stage"));
     }
     Ok(())
 }
@@ -1063,8 +1144,11 @@ impl TreeBody {
             let f = self.flags[i];
             let role = Role::from_code(f & ROLE_MASK)
                 .ok_or_else(|| format!("node {i} has an unknown role"))?;
-            if f & !(ROLE_MASK | PORT | OWNED) != 0 {
-                return Err(format!("node {i} has unknown flags"));
+            // The role, stage, port and owned bits cover the byte: only a stage can be unknown.
+            let stage = Stage::from_code((f & STAGE_MASK) >> STAGE_SHIFT)
+                .ok_or_else(|| format!("node {i} has an unknown stage"))?;
+            if stage != Stage::None && !role.is_repeater() {
+                return Err(format!("node {i} has a stage and is not a repeater"));
             }
             let obj = match (self.obj[i], f & PORT != 0) {
                 (NONE, false) => Obj::Point,
@@ -1084,6 +1168,7 @@ impl TreeBody {
                 },
                 rule: self.rule[i],
                 detour: self.detour[i],
+                stage,
             });
         }
         if nodes.first().is_none_or(|d| d.parent != NONE) {

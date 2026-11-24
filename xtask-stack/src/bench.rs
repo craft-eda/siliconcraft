@@ -572,6 +572,41 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         macros: Option<PathBuf>,
     },
+    /// The clock tree of a checkpoint (a design placed and legal, before the clock trees), built and
+    /// measured in one table: skew, tracking error, latency (smallest, median, largest), buffers
+    /// and area, the latency of the latest sink of each clock split by the role of the buffers on
+    /// its way (cluster, line, delay, tune, root, gate, port), the worst clock slew, the wall
+    /// time, CPU time and peak memory of the clock tree steps and the load average. Runs
+    /// `cts.build` and `cts.refine`; with `--repair` also the setup and hold repair.
+    CtsAttr {
+        /// The checkpoint to start from.
+        #[arg(long, value_name = "FILE")]
+        checkpoint: PathBuf,
+        /// The technology kit (the clock tree data of `bench/reference/synth.toml`).
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: crate::pulp::kit::Kit,
+        /// `run.threads` of `sc`. Default: the physical cores.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// A knob (`NAME=VALUE`) after those of the kit; repeatable.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Leave out `cts.refine`: the tree as `cts.build` leaves it.
+        #[arg(long)]
+        no_refine: bool,
+        /// Also run the setup and hold repair after the tree and print their figures.
+        #[arg(long)]
+        repair: bool,
+        /// The result file. Default: `cts-attr.json` in the run folder under `out/cts-attr/`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Wall time limit of each run, in seconds. Default 3600.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+        /// Memory cap of each run, in GiB. Default 16.
+        #[arg(long, value_name = "GIB")]
+        mem_cap_gib: Option<u64>,
+    },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -1479,6 +1514,33 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     ours_only: *ours_only,
                     refine: !*no_refine,
                     macros: macros.clone(),
+                },
+            )
+            .map(|_| ());
+        }
+        Suite::CtsAttr {
+            checkpoint,
+            kit,
+            threads,
+            set,
+            no_refine,
+            repair,
+            out,
+            timeout,
+            mem_cap_gib,
+        } => {
+            return crate::cts_attr::run(
+                root,
+                &crate::cts_attr::Options {
+                    checkpoint: checkpoint.clone(),
+                    kit: *kit,
+                    threads: *threads,
+                    timeout_s: *timeout,
+                    mem_cap_gib: *mem_cap_gib,
+                    set: set.clone(),
+                    no_refine: *no_refine,
+                    repair: *repair,
+                    out: out.clone(),
                 },
             )
             .map(|_| ());

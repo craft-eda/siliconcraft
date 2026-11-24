@@ -16416,3 +16416,19 @@ better = "none"
 [[metric]]
 key = "floorplan.raw_capacity"
 ignore = true
+
+[[metric]]
+key = "cts_report.attribution"
+ignore = true
+
+[[metric]]
+key = "cts_report.attribution.*.roles"
+ignore = true
+
+[[metric]]
+key = "cts_report.attribution.*.latency_ps"
+ignore = true
+
+[[metric]]
+key = "cts_report.attribution.*.start_ps"
+ignore = true

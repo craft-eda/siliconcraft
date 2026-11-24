@@ -196,3 +196,43 @@ fn compaction_renumbers_the_record() {
     };
     assert_eq!(shape(&after), shape(&before));
 }
+
+/// The stage of a repeater is stored and kept by a round trip, and refused on a node that is not
+/// a repeater.
+#[test]
+fn the_stage_of_a_repeater_is_stored() {
+    use sc_ctree::record::{Role, Stage};
+    let (_, rec) = adopted();
+    let k = rec
+        .trees()
+        .iter()
+        .position(|t| (0..t.len()).any(|i| t.role(i).is_repeater()))
+        .expect("the sample has a repeater");
+    let t = &rec.trees()[k];
+    let mut nodes: Vec<sc_ctree::NodeData> = (0..t.len()).map(|i| t.node(i)).collect();
+    let mut n_buffers = 0;
+    for n in &mut nodes {
+        assert_eq!(n.stage, Stage::None, "an adopted tree has no stages");
+        if n.role.is_repeater() {
+            n.stage = Stage::Delay;
+            n_buffers += 1;
+        }
+    }
+    assert!(n_buffers >= 1);
+    let staged = sc_ctree::Tree::new(t.meta().clone(), &nodes).unwrap();
+    let delays = (0..staged.len())
+        .filter(|&i| staged.stage(i) == Stage::Delay)
+        .count();
+    assert_eq!(delays, n_buffers);
+    let mut trees: Vec<_> = rec.trees().to_vec();
+    trees[k] = Arc::new(staged);
+    let r2 = ClockTreeRecord::live(trees, rec.user_arc()).unwrap();
+    let back = ClockTreeRecord::from_bytes(&bytes(&r2)).unwrap();
+    assert_eq!(back, r2);
+    assert_ne!(bytes(&r2), bytes(&rec));
+    // A stage on a sink is refused.
+    let sink = nodes.iter().position(|n| n.role == Role::Sink).unwrap();
+    nodes[sink].stage = Stage::Tune;
+    let e = sc_ctree::Tree::new(t.meta().clone(), &nodes).unwrap_err();
+    assert!(e.contains("only a repeater has a stage"), "{e}");
+}

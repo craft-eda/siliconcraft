@@ -49,7 +49,9 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_kernel::Job;
 
-use crate::build::{Built, BuiltNode, NodeKind, Sink, TreeBuilder, TreeInput, embed, root_buffer};
+use crate::build::{
+    Built, BuiltNode, NodeKind, Sink, Stage, TreeBuilder, TreeInput, embed, root_buffer,
+};
 use crate::cluster::{Cluster, clusters};
 use crate::codes::INTERNAL;
 use crate::dme::{Cx, NO_CELL, NONE, Node, greedy};
@@ -258,6 +260,7 @@ fn repeater_node(
             sink: NONE,
             cell: u16::try_from(c).unwrap_or(NO_CELL),
             in_slew: f64::NAN,
+            stage: Stage::Line,
         },
         fits,
     )
@@ -345,6 +348,7 @@ fn way_chain(v: &Node, at: Point, q: Point, d: i64, way: Way, m: &dyn DelayModel
                 sink: NONE,
                 cell: u16::try_from(j).unwrap_or(NO_CELL),
                 in_slew: f64::NAN,
+                stage: Stage::Delay,
             };
             let (sd, _) = dn.above(m);
             chain.push(dn);
@@ -365,6 +369,7 @@ fn way_chain(v: &Node, at: Point, q: Point, d: i64, way: Way, m: &dyn DelayModel
         sink: NONE,
         cell: u16::try_from(way.cell).unwrap_or(NO_CELL),
         in_slew: f64::NAN,
+        stage: Stage::Line,
     });
     chain
 }
@@ -769,6 +774,7 @@ pub(crate) fn pad_chain(
             sink: NONE,
             cell: pad.own,
             in_slew: v.in_slew,
+            stage: v.stage,
         });
         base.cell = NO_CELL;
         return (base, chain);
@@ -808,6 +814,7 @@ pub(crate) fn pad_chain(
         sink: NONE,
         cell: u16::try_from(pad.cell).unwrap_or(NO_CELL),
         in_slew: known(0),
+        stage: Stage::Delay,
     });
     // Each stage stands the width of the cell beyond the one it drives, away from the node.
     let width = m.cells()[pad.cell].width_dbu;
@@ -835,6 +842,7 @@ pub(crate) fn pad_chain(
             sink: NONE,
             cell: u16::try_from(pad.cell).unwrap_or(NO_CELL),
             in_slew: known(j),
+            stage: Stage::Delay,
         });
     }
     (base, chain)
@@ -961,6 +969,7 @@ impl TreeBuilder for LevelCluster {
                 at: input.root,
                 wire_dbu: 0,
                 detour_dbu: 0,
+                stage: Stage::Cluster,
             }],
             ..Built::default()
         };
@@ -1091,6 +1100,7 @@ impl TreeBuilder for LevelCluster {
                 let cell = u16::try_from(cell).unwrap_or(NO_CELL);
                 let wrapped = if v.cell == NO_CELL {
                     nodes[only.node as usize].cell = cell;
+                    nodes[only.node as usize].stage = Stage::Delay;
                     only.node
                 } else {
                     let (s, _) = v.above(model);
@@ -1104,6 +1114,7 @@ impl TreeBuilder for LevelCluster {
                         sink: NONE,
                         cell,
                         in_slew: f64::NAN,
+                        stage: Stage::Delay,
                     });
                     w
                 };
@@ -1259,6 +1270,7 @@ impl TreeBuilder for LevelCluster {
                         sink: NONE,
                         cell,
                         in_slew: f64::NAN,
+                        stage: Stage::Delay,
                     });
                     root = w;
                 } else if after_gather
@@ -1320,6 +1332,7 @@ impl TreeBuilder for LevelCluster {
             over += u32::from(!fits);
             let at = n.arc.nearest(head.sink.at);
             head = append_chain(&mut nodes, &head, vec![n], at, model)?;
+            nodes[head.node as usize].stage = Stage::Line;
             guard += 1;
         }
         out.over_limit += over;

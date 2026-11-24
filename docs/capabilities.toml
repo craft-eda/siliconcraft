@@ -1448,7 +1448,7 @@ need = "Keep the clock trees of a design with roles and planned topology across 
 reference = "cts (TritonCTS clock tree objects)"
 status = "done"
 issues = [741]
-note = "The clock tree record follows resizes, moves and repeaters; `cts.adopt`, `cts.report`, `cts.remove`, `cts.group`, `cts.balance_point` and `cts.exclude` work on it."
+note = "The clock tree record follows resizes, moves and repeaters; `cts.adopt`, `cts.report`, `cts.remove`, `cts.group`, `cts.balance_point` and `cts.exclude` work on it. A repeater built by `cts.build` records what it is for, and `cts.report` splits the latency of the latest sink of each clock by that role."
 
 [[capability]]
 guide = "clock-tree/building-trees#checking-and-building"
