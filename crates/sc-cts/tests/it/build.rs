@@ -682,11 +682,12 @@ fn gated_area() -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
 }
 
 /// A gate joins the first level that reaches its offset and every node of a level is padded
-/// to the latest of the level (whole stages and a stem for the rest); the tuning of `cts.build`
-/// then pads the points below the early inputs. The gate inputs have offsets 12 ps apart, which
-/// no delay stage resolves (a gate input takes whole stages, the longest stem gives about
-/// 25 ps), so the tree ends within a stage of the weakest cell and the tuning never makes it
-/// worse.
+/// toward the latest of the level, never past it (whole stages and a stem for the rest); the
+/// tuning of `cts.build` then pads the points below the early inputs. The gate inputs have
+/// offsets 12 ps apart, which no delay stage resolves, so a gate input may stay early: the
+/// tree below its gate takes that up. The tuning judges the latest sink against the earliest
+/// register, never makes it worse, and leaves the registers within a stage of the weakest cell
+/// of the latest sink.
 #[test]
 fn gates_between_two_levels_are_padded_to_their_level() {
     let m = model_130();
@@ -695,6 +696,17 @@ fn gates_between_two_levels_are_padded_to_their_level() {
     let built = evaluate(&b, &sinks, &m, lim.max_slew_ps);
     assert!(built.reached.iter().all(|&r| r == 1));
     assert!(b.stem_dbu > 0, "no stem");
+    // The latest sink against the earliest register.
+    let spread = |e: &sc_cts::Evaluation| {
+        let lo = e
+            .latency
+            .iter()
+            .zip(&sinks)
+            .filter(|(_, s)| !s.direct)
+            .map(|(l, _)| *l)
+            .fold(f64::INFINITY, f64::min);
+        e.max_ps - lo
+    };
     let out = sc_cts::tune(
         &mut b,
         &sinks,
@@ -708,21 +720,21 @@ fn gates_between_two_levels_are_padded_to_their_level() {
     let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
     assert!(ev.reached.iter().all(|&r| r == 1));
     assert!(
-        ev.skew_ps() <= built.skew_ps() + 1e-9,
+        spread(&ev) <= spread(&built) + 1e-9,
         "tuned {:.2} ps, built {:.2} ps",
-        ev.skew_ps(),
-        built.skew_ps()
+        spread(&ev),
+        spread(&built)
     );
     assert!(
-        (out.skew_after_ps - ev.skew_ps()).abs() < 1e-6,
+        (out.skew_after_ps - spread(&ev)).abs() < 1e-6,
         "the tuning reports {:.2} ps, the tree has {:.2} ps",
         out.skew_after_ps,
-        ev.skew_ps()
+        spread(&ev)
     );
     assert!(
-        ev.skew_ps() < stage,
-        "skew {:.2} ps, stage {stage:.1} ps",
-        ev.skew_ps()
+        spread(&ev) < stage,
+        "spread {:.2} ps, stage {stage:.1} ps",
+        spread(&ev)
     );
 }
 

@@ -29,10 +29,14 @@
 //!   level); the way to the root pin gets repeaters the same way. The repeaters of a level take
 //!   the ways (cell, and a delay stage at the node or not) that equalise their arrivals.
 //! - **Gates.** A gate input (a sink with the latency of the tree below it as offset) joins the
-//!   first level whose latest delay reaches its offset and gets the delay stages of that level
-//!   before the level is clustered: a cluster holds the inputs it gets, and no merge above it
-//!   can make up a stage between them. While a single node is left and a gate still waits for
-//!   a later level, that node gets a delay buffer (the weakest cell).
+//!   first level whose latest delay reaches its offset: with a delay stage of its own (the
+//!   weakest cell, so the gate sees a stage's slew) when the level reaches the offset above
+//!   that stage, else bare. Before the level is clustered the nodes behind its latest are
+//!   padded toward it, never past it: a cluster holds the inputs it gets, and no merge above it
+//!   can make up a stage between them. The slowest branch sets the target and takes no delay;
+//!   what a padding falls short of is left to the tuning and, below an early gate input, to
+//!   the tree under the gate. While a single node is left and a gate still waits, that node is
+//!   padded toward the gate's offset and the gate joins it bare on the next pass.
 //! - **Fan-out top.** When the last gather leaves its repeaters at one point and the whole level
 //!   is one cluster of them, the cluster gets no buffer: the stage above drives their inputs.
 //! - **Lone input.** A bare input that is the whole tree (a gate input at the top of a gated
@@ -871,7 +875,7 @@ fn balance_level(
     lim: &BuildLimits,
     stems: &mut i64,
 ) -> Result<(), Diagnostic> {
-    let mut latest = target.unwrap_or_else(|| {
+    let latest = target.unwrap_or_else(|| {
         items
             .iter()
             .map(|x| x.sink.offset_ps)
@@ -882,38 +886,7 @@ fn balance_level(
     let arena: &[Node] = nodes;
     let start = from.min(items.len());
     let items = &mut items[start..];
-    // A gate input has no buffer to slow: it meets the target as it is or with a delay stage,
-    // which is never shorter than the stage at no stem (`first`). A gate input a part of such a
-    // stage behind raises the target to where its stage ends, and every node is padded to
-    // that: the level costs the latency and leaves no spread. The raise is a fixed point over
-    // the gate inputs of the level, each raising it at most once.
     let top = model.assumed_slew();
-    let (dc, _) = pick_cell(
-        model,
-        lim,
-        model.cells()[model.cells().len() - 1].in_cap_ff,
-        0.0,
-    );
-    let gates: Vec<(f64, f64)> = items
-        .iter()
-        .filter(|it| arena[it.node as usize].cell == NO_CELL)
-        .filter_map(|it| {
-            let v = &arena[it.node as usize];
-            let first = pad_arrival(v, 1, dc, NO_CELL, 0, top, model, lim)?;
-            Some((v.above(model).0.tmax, first))
-        })
-        .collect();
-    for _ in 0..=gates.len() {
-        let next = gates
-            .iter()
-            .filter(|&&(at, first)| latest - at > PAD_TOL_PS && latest < first - PAD_TOL_PS)
-            .map(|&(_, first)| first)
-            .fold(latest, f64::max);
-        if next <= latest {
-            break;
-        }
-        latest = next;
-    }
     // A stem ends at the point it runs to: the budget of each node is its distance to it.
     let planned = sc_kernel::try_map(items, |_, it| {
         let budget = manhattan(it.sink.at, toward).min(reach);
@@ -983,31 +956,49 @@ impl TreeBuilder for LevelCluster {
         let cx = Cx { model, lim, job };
         let mut nodes: Vec<Node> = Vec::with_capacity(2 * input.sinks.len());
         let mut items: Vec<Item> = Vec::new();
-        // Gates wait for their level, by offset (ties by index).
-        let mut gates: Vec<u32> = Vec::new();
+        // Gates wait for their level, by offset (ties by index). A gate input that joins a
+        // level behind its latest gets a delay stage of its own, the weakest cell that drives a
+        // buffer input: the gate's delay is read at the slew of such a stage (a gate input in
+        // a cluster would see the cluster's slew, up to the limit, and a slower gate), and a
+        // stage with a buffer of its own takes the parts of a stage that balance its level
+        // (a smaller or larger cell, a stem). Its offset is then that above the stage. A gate
+        // input that is the slowest branch (the single node at the top was padded toward it)
+        // joins bare: a stage there would add to the latency.
+        let top = model.assumed_slew();
+        let (dc, _) = pick_cell(
+            model,
+            lim,
+            model.cells()[model.cells().len() - 1].in_cap_ff,
+            0.0,
+        );
+        let own_stage = input.sinks.len() > 1;
+        let mut gates: Vec<(f64, f64, u32)> = Vec::new();
         for (s, k) in input.sinks.iter().enumerate() {
             let s = id(s)?;
             let i = id(nodes.len())?;
             nodes.push(Node::leaf(s, Trr::point(k.at), k.cap_ff, k.offset_ps));
             if k.direct {
-                gates.push(i);
+                let v = &nodes[i as usize];
+                let o = if own_stage {
+                    pad_arrival(v, 1, dc, NO_CELL, 0, top, model, lim).unwrap_or(k.offset_ps)
+                } else {
+                    k.offset_ps
+                };
+                gates.push((o, k.offset_ps, i));
             } else {
                 items.push(Item { node: i, sink: *k });
             }
         }
-        gates.sort_by(|&a, &b| {
-            nodes[a as usize]
-                .below
-                .tmax
-                .total_cmp(&nodes[b as usize].below.tmax)
-                .then(a.cmp(&b))
-        });
+        gates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
         let mut gates = std::collections::VecDeque::from(gates);
         let mut level = 0u32;
         // The last level gathered its nodes with repeaters, and the top is the one cluster of
         // them with no buffer of its own.
         let mut gathered = false;
         let mut fan_out_top = false;
+        // The offset of a gate that the single node at the top was padded toward: that gate
+        // joins on the next pass, even where the padding falls short of it.
+        let mut join_to = f64::NEG_INFINITY;
         loop {
             job.check()?;
             // The gates whose offset this level reaches (with gate stages) or is closest to.
@@ -1016,21 +1007,37 @@ impl TreeBuilder for LevelCluster {
                 .map(|x| x.sink.offset_ps)
                 .fold(f64::NEG_INFINITY, f64::max);
             let joined = items.len();
-            while let Some(&g) = gates.front() {
-                let o = nodes[g as usize].below.tmax;
+            while let Some(&(o, o_bare, g)) = gates.front() {
                 // A gate waits for the first level that reaches its offset: joined earlier, it
                 // would be the latest of the level and leave the other nodes behind it.
-                if items.is_empty() || o <= t + PAD_TOL_PS {
+                let staged = o <= t + PAD_TOL_PS;
+                if items.is_empty() || staged || o_bare <= t.max(join_to) + PAD_TOL_PS {
                     let v = nodes[g as usize];
-                    items.push(Item {
+                    let at = input.sinks[v.sink as usize].at;
+                    let bare = Item {
                         node: g,
                         sink: Sink {
-                            at: input.sinks[v.sink as usize].at,
+                            at,
                             cap_ff: v.below.cap,
-                            offset_ps: o,
+                            offset_ps: v.below.tmax,
                             direct: true,
                         },
-                    });
+                    };
+                    let item = match pad_arrival(&v, 1, dc, NO_CELL, 0, top, model, lim) {
+                        Some(arrival) if own_stage && staged => {
+                            let pad = Pad {
+                                k: 1,
+                                cell: dc,
+                                own: NO_CELL,
+                                stem: 0,
+                                arrival,
+                            };
+                            let (_, chain) = pad_chain(&v, at, at, pad, top, model);
+                            append_chain(&mut nodes, &bare, chain, at, model)?
+                        }
+                        _ => bare,
+                    };
+                    items.push(item);
                     gates.pop_front();
                 } else {
                     break;
@@ -1066,13 +1073,13 @@ impl TreeBuilder for LevelCluster {
                 {
                     break;
                 }
-                // A single node with its buffer that waits for a gate is padded to the offset of
-                // the gate in one go, so the gate joins it on the next pass.
-                if let Some(&g) = gates.front()
+                // A single node with its buffer that waits for a gate is padded toward the
+                // offset of the gate in one go and the gate joins it on the next pass. The
+                // gate is the slowest branch and takes no delay; what the padding falls short
+                // of is left to the tuning, which slows the faster branch.
+                if let Some(&(_, o, _)) = gates.front()
                     && nodes[only.node as usize].cell != NO_CELL
                 {
-                    let o = nodes[g as usize].below.tmax;
-                    let before = items[0].sink.offset_ps;
                     balance_level(
                         &mut nodes,
                         &mut items,
@@ -1082,16 +1089,12 @@ impl TreeBuilder for LevelCluster {
                         lim,
                         &mut out.stem_dbu,
                     )?;
-                    if items[0].sink.offset_ps > before + PAD_TOL_PS {
-                        level += 1;
-                        if level as usize > MAX_DELAY_LEVELS + 64 {
-                            return Err(Diagnostic::new(
-                                INTERNAL,
-                                "the level builder does not end",
-                            ));
-                        }
-                        continue;
+                    join_to = o;
+                    level += 1;
+                    if level as usize > MAX_DELAY_LEVELS + 64 {
+                        return Err(Diagnostic::new(INTERNAL, "the level builder does not end"));
                     }
+                    continue;
                 }
                 // A single node waits for a gate, or needs its root buffer: it gets a buffer.
                 let v = nodes[only.node as usize];
@@ -1201,7 +1204,7 @@ impl TreeBuilder for LevelCluster {
                 // No reduction: the rest is merged pair by pair with buffers per merge.
                 let mut active: Vec<u32> = items.iter().map(|x| x.node).collect();
                 active.sort_unstable();
-                for g in gates.drain(..) {
+                for (_, _, g) in gates.drain(..) {
                     active.push(g);
                 }
                 active.sort_unstable();
@@ -1484,5 +1487,64 @@ mod tests {
             })
             .collect();
         assert_eq!(at, [(0, 0), (1000, 0), (2000, 0)]);
+    }
+    /// A flop and a gate input whose tree below is 500 ps late: the gate input is the slowest
+    /// branch, so the flop waits for it and the gate input takes no delay stage: every buffer
+    /// above it also drives the flop.
+    #[test]
+    fn the_slowest_gate_input_takes_no_delay_stage() {
+        let (m, mut lim) = two_cells();
+        lim.cluster_diameter_dbu = i64::MAX;
+        let sinks = [
+            Sink {
+                at: Point::default(),
+                cap_ff: 1.0,
+                offset_ps: 0.0,
+                direct: false,
+            },
+            Sink {
+                at: Point { x: 1_000, y: 0 },
+                cap_ff: 1.0,
+                offset_ps: 500.0,
+                direct: true,
+            },
+        ];
+        let b = LevelCluster
+            .build(
+                &TreeInput {
+                    root: Point { x: 500, y: 0 },
+                    sinks: &sinks,
+                },
+                &m,
+                &lim,
+                &Job::new(None),
+            )
+            .unwrap();
+        let below = |i: usize, k: u32| {
+            let mut at = b
+                .nodes
+                .iter()
+                .position(|n| n.kind == NodeKind::Sink(k))
+                .unwrap();
+            while at != 0 {
+                if at == i {
+                    return true;
+                }
+                at = b.nodes[at].parent as usize;
+            }
+            false
+        };
+        let gate = b
+            .nodes
+            .iter()
+            .position(|n| n.kind == NodeKind::Sink(1))
+            .unwrap();
+        let mut at = b.nodes[gate].parent as usize;
+        while at != 0 {
+            if matches!(b.nodes[at].kind, NodeKind::Buffer(_)) {
+                assert!(below(at, 0), "buffer {at} drives the gate input alone");
+            }
+            at = b.nodes[at].parent as usize;
+        }
     }
 }

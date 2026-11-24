@@ -1,10 +1,15 @@
 //! The trees of `cts.build` balanced across clock gates, and placed where their buffers land.
 //!
-//! A gate input that the tree above leaves early by less than a delay stage cannot be padded
-//! there; the tree below the gate takes the difference as a floor for all its sinks
-//! (`sc_cts::tune_to`, the slow-down slack of each point \[@contango11, Section III-B\]). The
-//! trees are taken from the root trees down, the trees of one depth in parallel, one task per
-//! tree; the result is the same at any thread count.
+//! A gate input is planned at one input slew (that of a delay stage); one that a cluster drives
+//! sees the cluster's slew, and the gate and the tree below it are later by the change that
+//! the Liberty tables give for it (`Made::curves`). Two passes over the trees: from the
+//! deepest up, each tree is tuned against those changes and the trees below its gate inputs
+//! as tuned, and tells the tree above how much later it is; then from the root trees down, a
+//! gate input that the tree above leaves early (by less than a delay stage, which it cannot be
+//! padded by there) makes the tree below take the difference as a floor for all its sinks
+//! (`sc_cts::tune_to`, the slow-down slack of each point \[@contango11, Section III-B\]).
+//! The trees of one depth are tuned in parallel, one task per tree; the result is the same at
+//! any thread count.
 //!
 //! After the commit each buffer of a tree is moved to the point where it landed (`snap`), so
 //! the model figures of the build are those of the legal places.
@@ -17,7 +22,7 @@ use sc_cts::{BuildLimits, NodeKind, evaluate, node_times, tune_to};
 use sc_kernel::Job;
 
 use super::build::Cells;
-use super::commit::Made;
+use super::commit::{Made, below_change};
 
 /// Per tree of `made`: the tree above it and the index of its gate input there.
 fn parents(a: &Adopted, made: &[Made]) -> Vec<Option<(usize, usize)>> {
@@ -54,6 +59,35 @@ fn latencies(x: &Made, cells: &Cells) -> Vec<f64> {
     lat
 }
 
+/// Per sink of `x`, the change of the latency below a gate input at the slew the input gets
+/// under the model, against its offset ([`below_change`]); 0 for any other sink.
+fn corrections(x: &Made, cells: &Cells) -> Vec<f64> {
+    let mut corr = vec![0.0; x.sinks.len()];
+    if x.curves.iter().all(Vec::is_empty) {
+        return corr;
+    }
+    let t = node_times(&x.built, &x.sinks, &cells.model);
+    for (i, v) in x.built.nodes.iter().enumerate() {
+        if let NodeKind::Sink(s) = v.kind
+            && let Some(c) = x.curves.get(s as usize)
+        {
+            corr[s as usize] = below_change(c, t.slew[i]);
+        }
+    }
+    corr
+}
+
+/// The latency of each sink of `x` with the corrections of its gate inputs and `extra`.
+fn corrected(x: &Made, extra: &[f64], cells: &Cells) -> Vec<f64> {
+    let corr = corrections(x, cells);
+    latencies(x, cells)
+        .into_iter()
+        .zip(corr)
+        .zip(extra)
+        .map(|((l, c), e)| l + c + e)
+        .collect()
+}
+
 /// The largest finite value of `v`.
 fn latest(v: &[f64]) -> f64 {
     v.iter()
@@ -61,13 +95,15 @@ fn latest(v: &[f64]) -> f64 {
         .fold(f64::NEG_INFINITY, |a, &b| a.max(b))
 }
 
-/// The trees of `made` balanced across gates on the model, from the root trees down: a tree
-/// below a gate input that is early in the tree above (after that tree is tuned) is padded by
-/// the difference, so a gate input that cannot take a part of a delay stage is made up below
-/// its gate. The trees of one depth are tuned in parallel, one task per tree.
+/// The trees of `made` balanced across gates on the model in the two passes of the module: up,
+/// each tree tuned against the slews of its gate inputs and the trees below them; down, a tree
+/// below a gate input that is early in the tree above is padded by the difference, so a gate
+/// input that cannot take a part of a delay stage is made up below its gate. The trees of one
+/// depth are tuned in parallel, one task per tree.
 ///
 /// # Errors
 /// `KRN0002` and `KRN0003` from the job.
+#[allow(clippy::too_many_lines, reason = "the two passes of one balance")]
 pub(super) fn balance(
     a: &Adopted,
     made: &[Made],
@@ -91,6 +127,58 @@ pub(super) fn balance(
         depth[k] = d;
     }
     let deepest = depth.iter().copied().max().unwrap_or(0);
+    // Per tree and sink, how much later the tree below a gate input is than its offset says
+    // after that tree was tuned against its own gate inputs (pass 1); 0 for any other sink.
+    let mut later: Vec<Vec<f64>> = made.iter().map(|x| vec![0.0; x.sinks.len()]).collect();
+    let tune_one = |x: &Made, extra: &[f64], floor: f64| -> Result<Made, Diagnostic> {
+        let mut b = x.built.clone();
+        let corr: Vec<f64> = corrections(x, cells)
+            .into_iter()
+            .zip(extra)
+            .map(|(c, e)| c + e)
+            .collect();
+        tune_to(
+            &mut b,
+            &x.sinks,
+            &corr,
+            floor,
+            &cells.model,
+            lim,
+            sc_cts::tune::MODEL_ROUNDS,
+            job,
+        )?;
+        let ev = evaluate(&b, &x.sinks, &cells.model, lim.max_slew_ps);
+        Ok(Made {
+            tree: x.tree,
+            built: b,
+            ev,
+            sinks: x.sinks.clone(),
+            objs: x.objs.clone(),
+            curves: x.curves.clone(),
+        })
+    };
+    // Pass 1, the deepest trees first: each tree is tuned against the slews its gate inputs
+    // get and the trees below them as tuned, and tells the tree above how much later it is.
+    let mut first: Vec<Option<Made>> = (0..n).map(|_| None).collect();
+    for d in (0..=deepest).rev() {
+        let ids: Vec<usize> = (0..n).filter(|&k| depth[k] == d).collect();
+        let tuned = sc_kernel::try_map(&ids, |_, &k| {
+            tune_one(&made[k], &later[k], f64::NEG_INFINITY)
+        })?;
+        for (&k, t) in ids.iter().zip(tuned) {
+            if let Some((pk, s)) = parent[k] {
+                let after = latest(&corrected(&t, &later[k], cells));
+                let before = made[k].ev.max_ps;
+                if after.is_finite() && after > before {
+                    later[pk][s] = after - before;
+                }
+            }
+            first[k] = Some(t);
+        }
+    }
+    let first: Vec<Made> = first.into_iter().flatten().collect();
+    // Pass 2, from the root trees down: a tree below a gate input that is early in the tree
+    // above takes the difference as its floor.
     let mut next: Vec<Option<Made>> = (0..n).map(|_| None).collect();
     for d in 0..=deepest {
         let ids: Vec<usize> = (0..n).filter(|&k| depth[k] == d).collect();
@@ -105,36 +193,30 @@ pub(super) fn balance(
                 let Some(p) = next[pk].as_ref() else {
                     return f64::NEG_INFINITY;
                 };
-                let lp = latencies(p, cells);
+                let lp = corrected(p, &later[pk], cells);
                 let early = latest(&lp) - lp[s];
                 if early.is_finite() && early > 0.0 {
-                    latest(&latencies(&made[k], cells)) + early
+                    latest(&corrected(&first[k], &later[k], cells)) + early
                 } else {
                     f64::NEG_INFINITY
                 }
             })
             .collect();
         let tuned = sc_kernel::try_map(&ids, |j, &k| {
-            let x = &made[k];
-            let mut b = x.built.clone();
-            tune_to(
-                &mut b,
-                &x.sinks,
-                &[],
-                floors[j],
-                &cells.model,
-                lim,
-                sc_cts::tune::MODEL_ROUNDS,
-                job,
-            )?;
-            let ev = evaluate(&b, &x.sinks, &cells.model, lim.max_slew_ps);
-            Ok(Made {
-                tree: x.tree,
-                built: b,
-                ev,
-                sinks: x.sinks.clone(),
-                objs: x.objs.clone(),
-            })
+            let t = if floors[j].is_finite() {
+                tune_one(&first[k], &later[k], floors[j])?
+            } else {
+                let x = &first[k];
+                Made {
+                    tree: x.tree,
+                    built: x.built.clone(),
+                    ev: x.ev.clone(),
+                    sinks: x.sinks.clone(),
+                    objs: x.objs.clone(),
+                    curves: x.curves.clone(),
+                }
+            };
+            Ok(t)
         })?;
         for (&k, t) in ids.iter().zip(tuned) {
             next[k] = Some(t);

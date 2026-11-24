@@ -52,7 +52,10 @@ pub struct TuneOut {
     pub skew_after_ps: f64,
 }
 
-/// The latency of each sink (model plus `corr`) and its skew.
+/// The latency of each sink (model plus `corr`), the earliest and the latest. A gate input
+/// that arrives early is made up below its gate (the tree there takes the difference as its
+/// floor), so the earliest is that of the other sinks; it is that of the gate inputs only in a
+/// tree of gate inputs alone.
 fn latencies(b: &Built, sinks: &[Sink], corr: &[f64], m: &dyn DelayModel) -> (Vec<f64>, f64, f64) {
     let t = node_times(b, sinks, m);
     let mut lat = vec![f64::NAN; sinks.len()];
@@ -62,12 +65,19 @@ fn latencies(b: &Built, sinks: &[Sink], corr: &[f64], m: &dyn DelayModel) -> (Ve
             lat[s] = t.arrival[i] + sinks[s].offset_ps + corr.get(s).copied().unwrap_or(0.0);
         }
     }
-    let (lo, hi) = lat
-        .iter()
-        .filter(|x| x.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
-            (a.min(x), b.max(x))
-        });
+    let range = |gates: bool| {
+        lat.iter()
+            .zip(sinks)
+            .filter(|(x, k)| x.is_finite() && (gates || !k.direct))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (&x, _)| {
+                (a.min(x), b.max(x))
+            })
+    };
+    let (_, hi) = range(true);
+    let (lo, _) = match range(false) {
+        (lo, _) if lo.is_finite() => (lo, 0.0),
+        _ => range(true),
+    };
     (lat, lo, hi)
 }
 

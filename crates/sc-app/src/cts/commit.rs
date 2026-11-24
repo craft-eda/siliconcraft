@@ -36,6 +36,8 @@ pub(super) struct Job {
     /// The slew at the root pin in ps where the caller knows it (the clock source); NaN for
     /// the output of a gate, which the build sets from the gate's arc.
     pub root_slew: f64,
+    /// See [`Made::curves`]; filled by the build.
+    pub curves: Vec<Vec<f64>>,
 }
 
 /// A built tree with its figures under the model.
@@ -45,6 +47,32 @@ pub(super) struct Made {
     pub ev: Evaluation,
     pub sinks: Vec<Sink>,
     pub objs: Vec<(Obj, Role)>,
+    /// Per sink, for a gate input: the latency below the input (the gate's arc and the tree
+    /// below at the gate's output slew) less its offset, at the input slews of [`SLEWS`];
+    /// empty for any other sink.
+    pub curves: Vec<Vec<f64>>,
+}
+
+/// The input slews in ps at which the latency below a gate input is read: the offset is taken
+/// at one of them, the balance across gates reads the slew the input gets.
+pub(super) const SLEWS: [f64; 9] = [0.0, 50.0, 100.0, 150.0, 200.0, 300.0, 400.0, 600.0, 800.0];
+
+/// The change of the latency below a gate input of `curve` at input slew `slew` (linear
+/// between the points of [`SLEWS`], the end points held beyond them); 0 for any other sink.
+pub(super) fn below_change(curve: &[f64], slew: f64) -> f64 {
+    if curve.len() != SLEWS.len() || !slew.is_finite() {
+        return 0.0;
+    }
+    if slew <= SLEWS[0] {
+        return curve[0];
+    }
+    for k in 1..SLEWS.len() {
+        if slew <= SLEWS[k] {
+            let f = (slew - SLEWS[k - 1]) / (SLEWS[k] - SLEWS[k - 1]);
+            return curve[k - 1] + f * (curve[k] - curve[k - 1]);
+        }
+    }
+    curve[SLEWS.len() - 1]
 }
 
 /// The sinks of each adopted tree, and the depth of each tree below the root trees (a tree is
@@ -88,6 +116,7 @@ pub(super) fn jobs(
             sinks,
             objs,
             root_slew: f64::NAN,
+            curves: Vec::new(),
         });
     }
     let mut depth = vec![0usize; trees.len()];
@@ -208,6 +237,7 @@ pub(super) fn build_all(
         let ids: Vec<usize> = (0..todo.len()).filter(|&i| depth[i] == level).collect();
         for &i in &ids {
             let mut offsets = Vec::new();
+            let mut curves = vec![Vec::new(); todo[i].sinks.len()];
             for (k, (obj, role)) in todo[i].objs.iter().enumerate() {
                 let (Role::Gate, Obj::Pin(p)) = (role, obj) else {
                     continue;
@@ -227,14 +257,26 @@ pub(super) fn build_all(
                     load,
                     gate_in_slew(cells, lim, pin),
                 );
+                // The latency below the input at the other input slews, against the offset.
+                let mut curve = Vec::with_capacity(SLEWS.len());
+                for x in SLEWS {
+                    let (gx, sx) = gate_delay(&snap.design, lib, *p, trees[m.tree].root(), load, x);
+                    m.built.root_slew_ps = sx;
+                    curve.push(
+                        gx + evaluate(&m.built, &m.sinks, &cells.model, lim.max_slew_ps).max_ps,
+                    );
+                }
                 // The tree below starts at the slew of the gate output.
                 m.built.root_slew_ps = slew;
                 m.ev = evaluate(&m.built, &m.sinks, &cells.model, lim.max_slew_ps);
-                offsets.push((k, g + m.ev.max_ps));
+                let o = g + m.ev.max_ps;
+                curves[k] = curve.into_iter().map(|c| c - o).collect();
+                offsets.push((k, o));
             }
             for (k, o) in offsets {
                 todo[i].sinks[k].offset_ps = o;
             }
+            todo[i].curves = curves;
         }
         let level_jobs: Vec<&Job> = ids.iter().map(|&i| &todo[i]).collect();
         let builder: &dyn TreeBuilder = if level_builder {
@@ -278,6 +320,7 @@ pub(super) fn build_all(
                 ev,
                 sinks: std::mem::take(&mut todo[i].sinks),
                 objs: std::mem::take(&mut todo[i].objs),
+                curves: std::mem::take(&mut todo[i].curves),
             });
         }
     }
