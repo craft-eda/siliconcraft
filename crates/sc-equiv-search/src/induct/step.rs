@@ -2252,7 +2252,7 @@ pub(super) fn run_round(
 
 /// The rows of the item calls of one round.
 struct Rows<'a> {
-    run: &'a Run,
+    run: &'a Run<'a>,
     round: u32,
     reset: bool,
     ands: u64,

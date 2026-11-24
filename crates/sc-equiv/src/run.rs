@@ -2128,41 +2128,28 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         seed: cx.p.seed,
     });
     let rounds_path = cx.layout.rounds();
-    // The rows of `drops.tsv` go to the file as each round ends, from a writer thread that
-    // names them with the model; the table written below replaces the file when the loops end.
-    let (live, tx) = crate::drops::Live::new(&m.model, &m.names, &red, first);
-    let drops_path = cx.layout.drops();
-    let progress = Progress::new(move |r| {
+    // The rows of `drops.tsv` go to the file as each round ends, named with the model, on the
+    // thread of the loop; the table written below replaces the file when the loops end.
+    let live = crate::drops::Live::new(&m.model, &m.names, &red, first, &cx.layout.drops());
+    let progress = Progress::new(|r| {
         append_row(&rounds_path, r);
-        let msg = match r {
-            Row::Drop(d) => crate::drops::Msg::Drop(*d),
-            Row::Round(_) => crate::drops::Msg::Round,
-            Row::Phase(_) => return,
-        };
-        let _ = tx.send(msg);
+        match r {
+            Row::Drop(d) => live.drop_row(d),
+            Row::Round(_) => live.round_end(),
+            Row::Phase(_) => {}
+        }
     });
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "an output writer: the rows reach it in order through one channel, and it decides nothing"
-    )]
-    let staged = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || live.run(&drops_path));
-        let staged = induct_covered(
-            &red.aig,
-            &red.rails,
-            red.first,
-            paired,
-            simulated,
-            &budget,
-            cx.step_check(),
-            &cover,
-            Some(&progress),
-        );
-        // The sink holds the last sender: dropping it ends the writer.
-        drop(progress);
-        let _ = writer.join();
-        staged
-    });
+    let staged = induct_covered(
+        &red.aig,
+        &red.rails,
+        red.first,
+        paired,
+        simulated,
+        &budget,
+        cx.step_check(),
+        &cover,
+        Some(&progress),
+    );
     let stop = staged.stop;
     let mut loops: Vec<(String, &Induction)> = Vec::new();
     match &staged.paired {

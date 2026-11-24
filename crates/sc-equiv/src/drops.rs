@@ -18,9 +18,10 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::io::Write as _;
+use std::fs::File;
+use std::io::{BufWriter, Write as _};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::Mutex;
 
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::names::NameTable;
@@ -150,75 +151,60 @@ pub(crate) fn table(
     s
 }
 
-/// What the sink of the loops sends to the writer thread of [`Live`].
-pub(crate) enum Msg {
-    /// One dropped item.
-    Drop(DropProgress),
-    /// A round ended: the rows so far go to the file.
-    Round,
-}
-
-/// The sender side of [`Live`], for the sink of the loops.
-pub(crate) type Tx = SyncSender<Msg>;
-
-/// The channel of a [`Live`] writer: it holds at most this many rows in flight, so the sink
-/// waits for the writer instead of buffering.
-const IN_FLIGHT: usize = 4096;
-
-/// A writer of the rows of `drops.tsv` as the rounds end. It runs on a scoped thread (it
-/// borrows the model), reads the rows from a bounded channel and appends each to the file,
-/// flushing when a round ends. Memory: one row and the channel, not the table.
+/// A writer of the rows of `drops.tsv` as the rounds end. The sink of the loops calls it on the
+/// thread of the loop: [`Live::drop_row`] names and appends one row, [`Live::round_end`]
+/// flushes. Memory: one row and the buffer of the file, not the table; time: the rows of a
+/// round, small next to the round itself.
 pub(crate) struct Live<'a> {
-    rx: Receiver<Msg>,
     namer: Namer<'a>,
+    /// `None` after a failed write: the end of the run writes the whole file and reports it.
+    out: Mutex<Option<BufWriter<File>>>,
 }
 
 impl<'a> Live<'a> {
-    /// The writer and the sender for the sink.
+    /// A writer that replaces the file at `path` with the header.
     pub(crate) fn new(
         model: &'a Aig,
         names: &'a NameTable,
         red: &'a Reduced,
         first: Lit,
-    ) -> (Live<'a>, Tx) {
-        let (tx, rx) = sync_channel(IN_FLIGHT);
-        (
-            Live {
-                rx,
-                namer: Namer::new(model, names, red, first),
-            },
-            tx,
-        )
+        path: &Path,
+    ) -> Live<'a> {
+        let out = File::create(path).ok().and_then(|f| {
+            let mut w = BufWriter::new(f);
+            w.write_all(HEADER.as_bytes())
+                .and_then(|()| w.flush())
+                .ok()?;
+            Some(w)
+        });
+        Live {
+            namer: Namer::new(model, names, red, first),
+            out: Mutex::new(out),
+        }
     }
 
-    /// Writes the header to `path` (replacing the file) and then the rows, until every sender
-    /// is dropped. A failed write ends the writing: the end of the run writes the whole file
-    /// and reports the error.
-    pub(crate) fn run(self, path: &Path) {
-        let Ok(file) = std::fs::File::create(path) else {
-            return;
-        };
-        let mut out = std::io::BufWriter::new(file);
-        if out
-            .write_all(HEADER.as_bytes())
-            .and_then(|()| out.flush())
-            .is_err()
+    /// Appends the row of one dropped item.
+    pub(crate) fn drop_row(&self, d: &DropProgress) {
+        let label = format!("loop{}", d.loop_no);
+        let line = self.namer.dropped(&label, &d.dropped);
+        self.with(|w| writeln!(w, "{line}"));
+    }
+
+    /// A round ended: the rows so far go to the file.
+    pub(crate) fn round_end(&self) {
+        self.with(BufWriter::flush);
+    }
+
+    fn with(&self, f: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>) {
+        let mut guard = self
+            .out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(w) = guard.as_mut()
+            && f(w).is_err()
         {
-            return;
+            *guard = None;
         }
-        while let Ok(msg) = self.rx.recv() {
-            let ok = match msg {
-                Msg::Drop(d) => {
-                    let label = format!("loop{}", d.loop_no);
-                    writeln!(out, "{}", self.namer.dropped(&label, &d.dropped))
-                }
-                Msg::Round => out.flush(),
-            };
-            if ok.is_err() {
-                return;
-            }
-        }
-        let _ = out.flush();
     }
 }
 
@@ -228,8 +214,6 @@ impl<'a> Live<'a> {
     reason = "test code: a failed unwrap is the failure"
 )]
 mod tests {
-    use std::time::Duration;
-
     use sc_equiv_aig::names::{NameTable, RailMap, Side};
     use sc_equiv_aig::{Aig, Init, Lit};
     use sc_equiv_search::induct::{DropCause, Dropped};
@@ -260,19 +244,6 @@ mod tests {
         (aig, names, first)
     }
 
-    fn wait_for(path: &Path, text: &str) -> String {
-        // At most 4,000 polls of 5 ms: the writer is another thread and flushes at a round.
-        let mut got = String::new();
-        for _ in 0..4000 {
-            got = std::fs::read_to_string(path).unwrap_or_default();
-            if got.contains(text) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        got
-    }
-
     #[test]
     fn a_round_reaches_the_file_when_it_ends_and_names_an_inverted_bit() {
         let (aig, names, first) = model();
@@ -284,51 +255,46 @@ mod tests {
         let (a, b) = (lat("a"), lat("b"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("drops.tsv");
-        let (live, tx) = Live::new(&aig, &names, &red, first);
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "the writer thread of the test borrows the model; it decides nothing"
-        )]
-        std::thread::scope(|scope| {
-            let p = path.clone();
-            scope.spawn(move || live.run(&p));
-            let drop_of = |round, c| {
-                Msg::Drop(DropProgress {
-                    loop_no: 3,
-                    dropped: Dropped {
-                        round,
-                        cause: DropCause::Cti,
-                        item: DropItem::Cand(c),
-                    },
-                })
-            };
-            tx.send(drop_of(1, Candidate::Const(a, false))).unwrap();
-            tx.send(drop_of(1, Candidate::Equal(a, b))).unwrap();
-            tx.send(Msg::Round).unwrap();
-            // Round 1 is in the file while the loops still run (the sender is alive).
-            let got = wait_for(&path, "gold:a[0] !impl:b_reg[0]");
-            let rows: Vec<&str> = got.lines().collect();
-            assert_eq!(rows[0], HEADER.trim_end(), "{got}");
-            assert_eq!(rows.len(), 3, "{got}");
-            let cols: Vec<Vec<&str>> = rows[1..].iter().map(|r| r.split('\t').collect()).collect();
-            assert_eq!(&cols[0][..4], ["loop3", "1", "cti", "cand"], "{got}");
-            assert!(cols[0][5].starts_with("holds "), "{got}");
-            // `a` is stored as itself, so the lemma `a == 0` holds `!a`.
-            assert_eq!(cols[0][6], "!gold:a[0]", "{got}");
-            assert!(cols[1][5].starts_with("eq "), "{got}");
-            // `b` is named by the complement of its value: its positive literal reads `!b`.
-            assert_eq!(cols[1][6], "gold:a[0] !impl:b_reg[0]", "{got}");
-            // Round 2 follows after round 1, never before it.
-            tx.send(drop_of(2, Candidate::Const(b, true))).unwrap();
-            tx.send(Msg::Round).unwrap();
-            let got = wait_for(&path, "loop3\t2\t");
-            assert_eq!(got.lines().count(), 4, "{got}");
-            // The positive latch `b == 1` holds `b`, read through its complement name.
-            assert!(
-                got.lines().nth(3).unwrap().ends_with("\t!impl:b_reg[0]"),
-                "{got}"
-            );
-            drop(tx);
-        });
+        let live = Live::new(&aig, &names, &red, first, &path);
+        let drop_of = |round, c| DropProgress {
+            loop_no: 3,
+            dropped: Dropped {
+                round,
+                cause: DropCause::Cti,
+                item: DropItem::Cand(c),
+            },
+        };
+        live.drop_row(&drop_of(1, Candidate::Const(a, false)));
+        live.drop_row(&drop_of(1, Candidate::Equal(a, b)));
+        live.round_end();
+        // Round 1 is in the file while the writer is still alive: the loops go on.
+        let got = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<&str> = got.lines().collect();
+        assert_eq!(rows[0], HEADER.trim_end(), "{got}");
+        assert_eq!(rows.len(), 3, "{got}");
+        let cols: Vec<Vec<&str>> = rows[1..].iter().map(|r| r.split('\t').collect()).collect();
+        assert_eq!(&cols[0][..4], ["loop3", "1", "cti", "cand"], "{got}");
+        assert!(cols[0][5].starts_with("holds "), "{got}");
+        // `a` is stored as itself, so the lemma `a == 0` holds `!a`.
+        assert_eq!(cols[0][6], "!gold:a[0]", "{got}");
+        assert!(cols[1][5].starts_with("eq "), "{got}");
+        // `b` is named by the complement of its value: its positive literal reads `!b`.
+        assert_eq!(cols[1][6], "gold:a[0] !impl:b_reg[0]", "{got}");
+        // A row that is not flushed by a round end is not in the file yet.
+        live.drop_row(&drop_of(2, Candidate::Const(b, true)));
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(got.lines().count(), 3, "{got}");
+        live.round_end();
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(got.lines().count(), 4, "{got}");
+        // The positive latch `b == 1` holds `b`, read through its complement name.
+        assert!(
+            got.lines().nth(3).unwrap().starts_with("loop3\t2\t"),
+            "{got}"
+        );
+        assert!(
+            got.lines().nth(3).unwrap().ends_with("\t!impl:b_reg[0]"),
+            "{got}"
+        );
     }
 }

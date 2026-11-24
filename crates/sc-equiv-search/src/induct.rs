@@ -600,19 +600,20 @@ pub struct DropProgress {
 
 /// Where the loops report their rounds and phases ([`Row`]). The sink is called on the thread
 /// of the loop, once per round and per phase and every [`PHASE_ROW_CALLS`] calls, so a sink
-/// that appends a line to a file is bounded by the rounds and the items.
+/// that appends a line to a file is bounded by the rounds and the items. The sink may borrow
+/// from the caller (`'a`): it runs on the thread of the loop.
 #[derive(Clone)]
-pub struct Progress {
-    sink: Arc<dyn Fn(&Row) + Send + Sync>,
+pub struct Progress<'a> {
+    sink: Arc<dyn Fn(&Row) + Send + Sync + 'a>,
     loops: Arc<AtomicU32>,
     /// Whether the loops send [`Row::Drop`] rows (the second loop of a staged run, over all
     /// simulation candidates, does not: its drops are not bounded by the paired candidates).
     drops: bool,
 }
 
-impl Progress {
+impl<'a> Progress<'a> {
     /// A sink that calls `f` for every row.
-    pub fn new(f: impl Fn(&Row) + Send + Sync + 'static) -> Progress {
+    pub fn new(f: impl Fn(&Row) + Send + Sync + 'a) -> Progress<'a> {
         Progress {
             sink: Arc::new(f),
             loops: Arc::new(AtomicU32::new(0)),
@@ -622,7 +623,7 @@ impl Progress {
 
     /// The same sink and loop numbers, without the [`Row::Drop`] rows.
     #[must_use]
-    fn without_drops(&self) -> Progress {
+    fn without_drops(&self) -> Progress<'a> {
         Progress {
             drops: false,
             ..self.clone()
@@ -630,15 +631,15 @@ impl Progress {
     }
 }
 
-impl std::fmt::Debug for Progress {
+impl std::fmt::Debug for Progress<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Progress")
     }
 }
 
-struct Run {
+struct Run<'p> {
     /// The sink and the number of this loop.
-    progress: Option<(Progress, u32)>,
+    progress: Option<(Progress<'p>, u32)>,
     /// How to turn an item index into a [`DropItem`] and how many drops the sink has seen;
     /// set with the sink (one entry per candidate, the items of the loop at most).
     drop_map: RefCell<Option<DropMap>>,
@@ -655,12 +656,12 @@ struct Run {
     watchdog: Option<JoinHandle<()>>,
 }
 
-impl Run {
+impl<'p> Run<'p> {
     #[allow(
         clippy::disallowed_methods,
         reason = "wall time can only empty the result; the certificate decides. The watchdog thread only cancels the job and is joined on drop"
     )]
-    fn new(budget: SearchBudget) -> Run {
+    fn new(budget: SearchBudget) -> Run<'p> {
         let job = Job::new(Some(budget.work));
         let timed_out = Arc::new(AtomicBool::new(false));
         let (stop, rx) = channel::<()>();
@@ -726,7 +727,7 @@ impl Run {
     }
 
     /// Makes this run report its rounds to `progress`, as the next loop of it.
-    fn report_to(mut self, progress: Option<&Progress>) -> Run {
+    fn report_to(mut self, progress: Option<&Progress<'p>>) -> Run<'p> {
         self.progress = progress.map(|p| (p.clone(), p.loops.fetch_add(1, Ordering::SeqCst) + 1));
         self
     }
@@ -830,7 +831,7 @@ impl Run {
     }
 }
 
-impl Run {
+impl Run<'_> {
     /// A call with the conflict budget of `check`: the search's for [`StepCheck::Any`], where
     /// running out stops the search; the call's own for [`StepCheck::Each`], where running out
     /// is the answer [`SatResult::Exhausted`].
@@ -854,7 +855,7 @@ impl Run {
     }
 }
 
-impl Drop for Run {
+impl Drop for Run<'_> {
     fn drop(&mut self) {
         drop(self.stop.take());
         if let Some(h) = self.watchdog.take() {
