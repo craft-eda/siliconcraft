@@ -3457,7 +3457,7 @@ reference = "cts (simpler: dummy loads, level balancing, repair_clock_nets)"
 status = "in-progress"
 issues = [383]
 own = true
-note = "`cts.refine` lowers latency under a skew bound with propagated clocks, by sizing, relocation and repeaters, each pass legalised and kept or undone by the timer."
+note = "`cts.refine` lowers latency under a skew bound with propagated clocks, by sizing, relocation and repeaters, each pass legalised and kept or undone by the timer: kept when it lowers the skew over the sinks of all trees (through the clock gates), then the tracking error."
 
 [[capability]]
 guide = "clock-tree/multi-source-trees#tap-driven-distribution"

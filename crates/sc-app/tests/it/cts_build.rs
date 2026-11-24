@@ -530,11 +530,12 @@ fn refine_keeps_the_bounds_and_the_trees() {
     .concat();
     let (s, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
     assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
-    // The state returned has the least tracking error of the states the timer measured within
-    // the slew limit: the worst, then the 95th percentile.
+    // The state returned is the lowest of the states the timer measured within the slew
+    // limit: the skew over all trees, then the worst tracking error, then the 95th percentile.
     let out = output(&report, "refine");
     let track = |f: &serde_json::Value| {
         (
+            f["skew_ps"].as_f64().unwrap(),
             f["track_worst_ps"].as_f64().unwrap(),
             f["track_p95_ps"].as_f64().unwrap(),
         )
@@ -548,14 +549,22 @@ fn refine_keeps_the_bounds_and_the_trees() {
         }
         let t = track(&p["after"]);
         assert!(
-            end.0.total_cmp(&t.0).then(end.1.total_cmp(&t.1)).is_le()
+            end.0
+                .total_cmp(&t.0)
+                .then(end.1.total_cmp(&t.1))
+                .then(end.2.total_cmp(&t.2))
+                .is_le()
                 || !p["kept"].as_bool().unwrap(),
-            "the result {end:?} has more tracking error than a kept state {t:?}"
+            "the result {end:?} is above a kept state {t:?}"
         );
         seen += 1;
     }
     assert!(seen > 0);
-    // The tracking error goes down: the worst, or the worst stays and the 95th percentile.
+    // The figures go down: the skew, or the skew stays and the tracking error.
+    let (k0, k1) = (
+        metric(&sink, "cts.refine.skew_start_ps"),
+        metric(&sink, "cts.refine.skew_ps"),
+    );
     let (w0, w1) = (
         metric(&sink, "cts.refine.track_worst_start_ps"),
         metric(&sink, "cts.refine.track_worst_ps"),
@@ -566,8 +575,11 @@ fn refine_keeps_the_bounds_and_the_trees() {
     );
     assert!(w0 > 0.0, "{w0}");
     assert!(
-        w1.total_cmp(&w0).then(p1.total_cmp(&p0)).is_lt(),
-        "worst {w0} to {w1}, p95 {p0} to {p1}"
+        k1.total_cmp(&k0)
+            .then(w1.total_cmp(&w0))
+            .then(p1.total_cmp(&p0))
+            .is_lt(),
+        "skew {k0} to {k1}, worst {w0} to {w1}, p95 {p0} to {p1}"
     );
     assert!(metric(&sink, "cts.refine.passes_kept") >= 1.0);
     let bound = metric(&sink, "cts.refine.skew_bound_ps");

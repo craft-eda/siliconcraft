@@ -1,4 +1,5 @@
-//! What `cts.refine` keeps: the tracking error decides, the slew limit bounds.
+//! What `cts.refine` keeps: the skew across the trees decides, then the tracking error; the
+//! slew limit bounds.
 //!
 //! The figures come from the timer after each commit; these rules compare them. They are apart
 //! from the command so that they can be checked on hand-made figures where the tracking error
@@ -13,14 +14,21 @@ pub(super) struct Accept {
     pub slew_limit_ps: f64,
 }
 
-/// The tracking error, worst first, then the 95th percentile.
-fn track(f: &Fig) -> (f64, f64) {
-    (f.track_worst_ps, f.track_p95_ps)
+/// The figures a pass is judged by: the skew over the sinks of every tree (the latency of a sink
+/// below a gate is measured through the gate, so a pass that balances a tree below a gate
+/// against its own median but moves it against the others counts), then the tracking error,
+/// worst first, then the 95th percentile.
+fn track(f: &Fig) -> (f64, f64, f64) {
+    (f.skew_ps, f.track_worst_ps, f.track_p95_ps)
 }
 
-/// Whether `a` is a lower tracking error than `b`: the worst, then the 95th percentile.
-fn lower(a: (f64, f64), b: (f64, f64)) -> bool {
-    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt()
+/// Whether `a` is lower than `b`: the skew, then the worst tracking error, then the 95th
+/// percentile.
+fn lower(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+    a.0.total_cmp(&b.0)
+        .then(a.1.total_cmp(&b.1))
+        .then(a.2.total_cmp(&b.2))
+        .is_lt()
 }
 
 impl Accept {
@@ -29,15 +37,15 @@ impl Accept {
         (f.slew_max_ps - self.slew_limit_ps).max(0.0)
     }
 
-    /// A pass (with its sizing for area) is kept when it lowers the tracking error and leaves
-    /// the slews within the limit, or no worse than they were.
+    /// A pass (with its sizing for area) is kept when it lowers the skew, or keeps it and lowers
+    /// the tracking error, and leaves the slews within the limit, or no worse than they were.
     pub fn keeps_pass(self, before: &Fig, after: &Fig) -> bool {
         after.slew_max_ps <= self.slew_limit_ps.max(before.slew_max_ps)
             && lower(track(after), track(before))
     }
 
-    /// A pass of sizing for area is kept when it lowers the tracking error, or keeps it and
-    /// lowers the area, at no more slew above the limit.
+    /// A pass of sizing for area is kept when it lowers the skew or the tracking error (as
+    /// `keeps_pass`), or keeps both and lowers the area, at no more slew above the limit.
     pub fn keeps_area(self, cur: &Fig, new: &Fig) -> bool {
         self.over(new) <= self.over(cur)
             && (lower(track(new), track(cur))
@@ -45,10 +53,11 @@ impl Accept {
     }
 
     /// Whether `f` is a better state to return than `b`: less slew above the limit, then the
-    /// lower tracking error, then the smaller area.
+    /// lower skew, then the lower tracking error, then the smaller area.
     pub fn better(self, f: &Fig, b: &Fig) -> bool {
         self.over(f)
             .total_cmp(&self.over(b))
+            .then(f.skew_ps.total_cmp(&b.skew_ps))
             .then(f.track_worst_ps.total_cmp(&b.track_worst_ps))
             .then(f.track_p95_ps.total_cmp(&b.track_p95_ps))
             .then(f.area_um2.total_cmp(&b.area_um2))
@@ -57,11 +66,16 @@ impl Accept {
 }
 
 /// Whether a round that started at the best state `start` and ended at the best state
-/// `now` lowered the tracking error enough to run another: by at least `min_gain` of the
-/// worst error at the start, and lower at all.
+/// `now` lowered the figures enough to run another: lower at all, and the first figure that
+/// changed (the skew, else the worst tracking error) by at least `min_gain` of its value at the
+/// start.
 pub(super) fn round_lowered(start: &Fig, now: &Fig, min_gain: f64) -> bool {
-    lower(track(now), track(start))
-        && start.track_worst_ps - now.track_worst_ps >= min_gain * start.track_worst_ps
+    let (a, b) = if now.skew_ps.total_cmp(&start.skew_ps).is_eq() {
+        (start.track_worst_ps, now.track_worst_ps)
+    } else {
+        (start.skew_ps, now.skew_ps)
+    };
+    lower(track(now), track(start)) && a - b >= min_gain * a
 }
 
 #[cfg(test)]
@@ -99,6 +113,26 @@ mod tests {
         assert!(!A.keeps_pass(&before, &fig(900.0, 100.0, 50.0, 10.0, 300.0)));
         // Above the slew limit and worse than before: not kept, whatever the error.
         assert!(!A.keeps_pass(&before, &fig(1000.0, 10.0, 5.0, 10.0, 450.0)));
+    }
+
+    /// A pass that lowers the worst tracking error but widens the skew across the trees is not
+    /// kept; one that narrows the skew at a higher tracking error is. Judged by the tracking
+    /// error alone, both answers flip.
+    #[test]
+    fn a_pass_is_kept_by_the_skew_across_the_trees_first() {
+        let mut before = fig(1000.0, 100.0, 50.0, 10.0, 300.0);
+        before.skew_ps = 200.0;
+        let mut even_but_wider = fig(1000.0, 80.0, 40.0, 10.0, 300.0);
+        even_but_wider.skew_ps = 220.0;
+        let mut narrower = fig(1000.0, 110.0, 60.0, 10.0, 300.0);
+        narrower.skew_ps = 180.0;
+        assert!(!A.keeps_pass(&before, &even_but_wider));
+        assert!(A.keeps_pass(&before, &narrower));
+        assert!(A.better(&narrower, &even_but_wider));
+        assert!(!A.keeps_area(&before, &even_but_wider));
+        // 10 % off the skew: a round that counts at a margin of 5 %, not at 20 %.
+        assert!(round_lowered(&before, &narrower, 0.05));
+        assert!(!round_lowered(&before, &narrower, 0.2));
     }
 
     /// Sizing for area: kept for a lower error even at more area, or the same error and less
