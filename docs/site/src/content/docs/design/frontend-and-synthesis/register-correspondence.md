@@ -96,6 +96,23 @@ Cost, off then on, wall and CPU seconds of the step on the loaded host (the CPU 
 
 Parallel efficiency (CPU time over wall time times threads, 4 threads, taken on the same loaded host, load 30 to 100, so a lower bound on a quiet host): per module, `sweep` of snitch_cluster.minimal 0.35 and of cva6.default 0.27, `synth.check` of snitch_cluster.minimal 0.34 and of cva6.default 0.40; flat, `sweep_flat` of ibex.full 0.45 and of cvfpu.full 0.38, `synth.check` of cvfpu.full 0.36 and of ibex.full 0.90. Share of the phase wall time with one thread busy (`phases.json`): `sweep` 93 % (snitch) and 94 % (cva6), `synth.check` 83 % and 68 %, flat `synth.check` 7 % (cvfpu.full) and 6 % (ibex.full). The pass has no phase of its own, so the `sweep` and `sweep_flat` phases cover the hold and removal parts (62 of 81 s, and 4.7 of 53 s), not the correspondence, whose time is the rest of the step; its share of one-thread time is not measured. Not measured: scaling at 1 and 8 threads, and the sign-off (`equiv.netlist`) of the netlists.
 
+Cost of the same-step model of asynchronous controls (cva6.default, sky130, `bench corpus synth --buffering off`, flat `sweep_flat`; the 8 core host was at load 100 to 200 during these runs, so wall times are inflated and the CPU times and counts are the figures to read; one run each, `nice -n 10`; main is the commit the branch started from). Against main the pass finds more per module and does much more work in the flat body:
+
+| | main | async on `q` |
+|---|---|---|
+| per-module `sweep`: constants and merged proved | 233 and not read | 2062 and 129 |
+| per-module `sweep`: calls, rounds | 2142, 177 | 20848, 280 |
+| per-module `sweep`: wall and CPU at 8 threads | 63.5 s, 155 s | 60.0 s, 105 s |
+| `sweep_flat`: candidates into the induction | 24175 | 23606 |
+| `sweep_flat`: proved, refuted, undecided | 1, 24557, 0 | 0, 23308, 682 |
+| `sweep_flat`: rounds, solver calls, conflicts | 37, 5627, 26873 | 121, 337037, 399254 |
+| `sweep_flat`: wall and CPU at 8 threads | 53.0 s, 202 s | 247.4 s, 894 s |
+| `sweep_flat`: wall and CPU at 1 thread | 200.2 s, 191 s | 763.2 s, 739 s |
+| `sweep_flat`: peak resident set at 8 and 1 threads | 716 and 486 MiB | 682 and 483 MiB |
+| area of the flow, flops | 1904993 um2, 24535 | 1867973 um2, 23935 |
+
+The per-module step now proves 2062 constants where it proved 233 (the reset of `rst_uarch_n` and its caches is seen in step 0); the flat step then starts with 600 fewer flops and proves nothing, as before, but takes 3.9 times the CPU at one thread. Where the calls go: of the 337037 calls, at most 23308 end in a counterexample (every refuted obligation needs one) and 682 in the conflict budget, so at least 313047 end in a proof of an obligation that holds under the relations assumed in that round and is asked again in the next one, when the assumed set has shrunk: each of the 23606 candidates is asked 14 times before the round that drops it. On main the same 24557 drops take 5627 calls, so one counterexample dropped about 4.4 obligations of its task; here the rounds drop fewer per call (198 drops a round against 664) and so there are 3.3 times the rounds. Why a counterexample violates fewer obligations here is not measured; the multiplexer of the control in every cone is the change. The 682 undecided obligations are new (main has none in this step, and neither version has any per module); which obligations they are, and whether a larger budget would prove them, was not examined, and the budget is not raised. The calls average 1.2 conflicts. The memory bound is unchanged (threads times one task, `TASK_COST` now counts the control cones and the multiplexers of the asynchronous flops that a task reads), and the peak resident set did not grow. Parallel efficiency of the step (CPU over wall time times 8): 0.45 against 0.48 on main, on the loaded host; the share of the wall time with one thread busy was not measured. A design with no flop with an asynchronous control in the cones, or a quiet one, pays nothing: the other designs of the bench have identical areas and cell counts.
+
 The check uses the pass's representatives, so a flat design in which a register is merged into another in one instance and into a third in another passes the comparison. The base is asked on the golden side before any substitution, in the pass and in the check, so the figures above are the relations that hold from step `N` on in gold itself.
 
 ## What would change this

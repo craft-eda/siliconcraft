@@ -35,10 +35,16 @@
 //! Bounds: a task holds one solver over the cones of at most `TASK_COST` gates (shared gates
 //! counted once; one obligation can exceed it and is then a task of its own), and at most
 //! `threads` tasks run at once, so peak memory is `threads * (TASK_COST + largest cone)`.
+//! A cone includes the cone of the asynchronous control of every flop with one that it reads
+//! (the output of such a flop is a multiplexer over its control, `Enc::cone`), and `new_gates`
+//! counts those gates and the multiplexer, so `TASK_COST` bounds the solver as stated.
 //! Known cost: every round encodes the cones of every open obligation again (the substitution
 //! changes with the relations), so a design with a long chain of dependent drops pays up to
 //! `MAX_ROUNDS` rounds of the whole encoding; the retries of the caller multiply it by their
-//! number. Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
+//! number. Measured on `cva6.default` flat (design page `register-correspondence`, "Cost of the
+//! same-step model"): 121 rounds and 337037 solver calls against 37 and 5627 before the control
+//! acted on `q`, about 3.9 times the CPU of the step at one thread, 682 obligations dropped on
+//! the conflict budget where there were none. Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
 //! round, of the order of the encoding that the tasks then do in parallel) and the merge of the
 //! verdicts (one pass over the obligations).
 
