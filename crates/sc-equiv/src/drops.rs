@@ -59,15 +59,15 @@ pub(crate) fn table(
     };
     let dash = || ("-".to_owned(), "-".to_owned(), "-".to_owned());
     let lemma = |c: Candidate| -> (String, String, String) {
-        let Some(m) = red.lemma_back(c) else {
+        let Some(back) = red.lemma_back(c) else {
             return dash();
         };
-        let l = m.lemma(red.back_rails(), first);
-        let mut ex = lit(l.first).to_string();
-        for g in &l.guards {
+        let lits = back.lemma(red.back_rails(), first);
+        let mut ex = lit(lits.first).to_string();
+        for g in &lits.guards {
             let _ = write!(ex, ",{}", lit(*g));
         }
-        let (rel, nm) = match l.relation {
+        let (rel, nm) = match lits.relation {
             Candidate::Equal(a, b) => (
                 format!("eq {} {}", lit(a), lit(b)),
                 format!("{} {}", name(a), name(b)),
@@ -77,8 +77,8 @@ pub(crate) fn table(
                 format!("{} {}", name(a), name(b)),
             ),
             Candidate::Const(a, v) => {
-                let x = if v { a } else { !a };
-                (format!("holds {}", lit(x)), name(x))
+                let held = if v { a } else { !a };
+                (format!("holds {}", lit(held)), name(held))
             }
             Candidate::EqualWhen(..) | Candidate::Or2(..) | Candidate::Or3(..) => {
                 unreachable!("`lemma` gives these as an `Equal` or a `Const` with excuses")
