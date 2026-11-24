@@ -1223,6 +1223,10 @@ fn check_stored(rel: &Path, text: &str) -> Result<bool> {
             return Ok(true);
         }
     }
+    if let Ok(inside) = rel.strip_prefix(crate::timing::stage_bench::SUITE) {
+        crate::timing::stage_bench::validate(inside, text).with_context(context)?;
+        return Ok(true);
+    }
     if let Ok(inside) = rel.strip_prefix(synth_compare::SUITE) {
         synth_compare::validate(inside, text).with_context(context)?;
         return Ok(true);

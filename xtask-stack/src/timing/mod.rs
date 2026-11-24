@@ -53,6 +53,7 @@ mod rtl_trace;
 #[cfg(test)]
 pub(crate) use rtl_trace::PROGRAMS as RTL_PROGRAMS;
 pub(crate) use rtl_trace::{REPLAY_CLOCK, REPLAY_SCOPE, Trace as RtlTrace, traces as rtl_traces};
+pub(crate) mod stage_bench;
 pub mod stages;
 pub mod stats;
 pub mod steiner;
@@ -181,6 +182,13 @@ struct LimitsFile {
         reason = "named so the file has no unknown field; read elsewhere"
     )]
     power: Vec<toml::Value>,
+    /// The limits of `--stages`, read by `stage_bench.rs`.
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "named so the file has no unknown field; read elsewhere"
+    )]
+    stages: Option<toml::Value>,
     /// The entries of `--rtl-trace`, read by `rtl_error.rs`.
     #[serde(default)]
     #[allow(
@@ -1344,7 +1352,16 @@ pub fn run(
     parasitics: crate::bench::ParasiticsKind,
     power: bool,
     simulate: bool,
+    stages: Option<stage_bench::Mode>,
 ) -> Result<()> {
+    if let Some(m) = stages {
+        if power || simulate || !set.is_empty() || !corner_names.is_empty() || !names.is_empty() {
+            bail!(
+                "--stages runs the generated nets alone: drop --design, --set, --corner and --power"
+            );
+        }
+        return stage_bench::run(root, m);
+    }
     let t = make_tools(root, set, corner_names)?;
     if simulate && !power {
         bail!("--simulate is a part of --power: add --power");

@@ -303,6 +303,13 @@ impl Judge {
     /// paths. Recovery and removal checks are off: they are not endpoints.
     pub(crate) fn script(&self, def: &Path, sdc: &Path, generated: &[String]) -> String {
         let mut t = crate::cts_compare::or_read_io(&self.files, def, sdc, false);
+        // The calculator is pinned, so a new default of OpenSTA cannot move the judge: `bench
+        // timing-correlate --stages` checks that the default is this one.
+        let _ = writeln!(
+            t,
+            "set_delay_calculator {}",
+            crate::timing::stage_bench::JUDGE_CALCULATOR
+        );
         t.push_str(
             "set sta_recovery_removal_checks_enabled 0\n\
              set_cmd_units -time ps\n\

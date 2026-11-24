@@ -3173,3 +3173,151 @@ name = "ibex.minimal"
 "power/muldiv/sta_rtl/total/leakage" = 0.000401283
 "power/muldiv/sta_rtl/total/switching" = 3.036651741
 "power/muldiv/sta_rtl/total/total" = 1.455439143
+
+[stages]
+# `max` is the limit of `bench timing-correlate --stages`; `measured` the run that set it.
+[stages.limit."caller_vs_timer.delay.median_abs_ps"]
+max = 3.681
+measured = 3.496
+[stages.limit."caller_vs_timer.delay.p95_abs_ps"]
+max = 313.423
+measured = 298.488
+[stages.limit."caller_vs_timer.path.median_abs_ps"]
+max = 5.688
+measured = 5.408
+[stages.limit."caller_vs_timer.path.p95_abs_ps"]
+max = 213.464
+measured = 203.290
+[stages.limit."caller_vs_timer.sink_slew.median_abs_ps"]
+max = 38.734
+measured = 36.880
+[stages.limit."caller_vs_timer.sink_slew.p95_abs_ps"]
+max = 680.520
+measured = 648.105
+[stages.limit."caller_vs_timer.slew.median_abs_ps"]
+max = 1.943
+measured = 1.841
+[stages.limit."caller_vs_timer.slew.p95_abs_ps"]
+max = 46.241
+measured = 44.030
+[stages.limit."caller_vs_timer.wire.median_abs_ps"]
+max = 5.615
+measured = 5.339
+[stages.limit."caller_vs_timer.wire.p95_abs_ps"]
+max = 254.744
+measured = 242.604
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.delay.median_abs_ps"]
+max = 0.633
+measured = 0.593
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.delay.p95_abs_ps"]
+max = 35.008
+measured = 33.331
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.in_slew.median_abs_ps"]
+max = 0.058
+measured = 0.046
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.in_slew.p95_abs_ps"]
+max = 6.836
+measured = 6.501
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.path.median_abs_ps"]
+max = 0.518
+measured = 0.484
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.path.p95_abs_ps"]
+max = 45.308
+measured = 43.141
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.sink_slew.median_abs_ps"]
+max = 2.015
+measured = 1.910
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.sink_slew.p95_abs_ps"]
+max = 81.132
+measured = 77.259
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.slew.median_abs_ps"]
+max = 0.305
+measured = 0.281
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.slew.p95_abs_ps"]
+max = 46.177
+measured = 43.969
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.wire.median_abs_ps"]
+max = 2.075
+measured = 1.967
+[stages.limit."sta_on_our_spef_vs_sta_on_openroad.wire.p95_abs_ps"]
+max = 29.841
+measured = 28.410
+[stages.limit."timer_vs_judge.delay.median_abs_ps"]
+max = 2.190
+measured = 2.076
+[stages.limit."timer_vs_judge.delay.p95_abs_ps"]
+max = 158.854
+measured = 151.280
+[stages.limit."timer_vs_judge.in_slew.median_abs_ps"]
+max = 0.069
+measured = 0.056
+[stages.limit."timer_vs_judge.in_slew.p95_abs_ps"]
+max = 15.472
+measured = 14.725
+[stages.limit."timer_vs_judge.path.median_abs_ps"]
+max = 8.491
+measured = 8.078
+[stages.limit."timer_vs_judge.path.p95_abs_ps"]
+max = 177.098
+measured = 168.656
+[stages.limit."timer_vs_judge.sink_slew.median_abs_ps"]
+max = 11.654
+measured = 11.090
+[stages.limit."timer_vs_judge.sink_slew.p95_abs_ps"]
+max = 152.076
+measured = 144.825
+[stages.limit."timer_vs_judge.slew.median_abs_ps"]
+max = 5.276
+measured = 5.015
+[stages.limit."timer_vs_judge.slew.p95_abs_ps"]
+max = 91.620
+measured = 87.248
+[stages.limit."timer_vs_judge.wire.median_abs_ps"]
+max = 3.510
+measured = 3.333
+[stages.limit."timer_vs_judge.wire.p95_abs_ps"]
+max = 149.979
+measured = 142.828
+[stages.limit."timer_vs_sta_on_our_spef.delay.median_abs_ps"]
+max = 0.954
+measured = 0.899
+[stages.limit."timer_vs_sta_on_our_spef.delay.p95_abs_ps"]
+max = 166.723
+measured = 158.775
+[stages.limit."timer_vs_sta_on_our_spef.in_slew.median_abs_ps"]
+max = 0.019
+measured = 0.009
+[stages.limit."timer_vs_sta_on_our_spef.in_slew.p95_abs_ps"]
+max = 15.206
+measured = 14.473
+[stages.limit."timer_vs_sta_on_our_spef.path.median_abs_ps"]
+max = 6.705
+measured = 6.376
+[stages.limit."timer_vs_sta_on_our_spef.path.p95_abs_ps"]
+max = 177.607
+measured = 169.140
+[stages.limit."timer_vs_sta_on_our_spef.sink_slew.median_abs_ps"]
+max = 8.393
+measured = 7.984
+[stages.limit."timer_vs_sta_on_our_spef.sink_slew.p95_abs_ps"]
+max = 107.238
+measured = 102.122
+[stages.limit."timer_vs_sta_on_our_spef.slew.median_abs_ps"]
+max = 4.182
+measured = 3.973
+[stages.limit."timer_vs_sta_on_our_spef.slew.p95_abs_ps"]
+max = 69.102
+measured = 65.802
+[stages.limit."timer_vs_sta_on_our_spef.wire.median_abs_ps"]
+max = 0.417
+measured = 0.388
+[stages.limit."timer_vs_sta_on_our_spef.wire.p95_abs_ps"]
+max = 115.325
+measured = 109.824
+[stages.limit."tree_vs_timer.path.median_abs_ps"]
+max = 5.688
+measured = 5.408
+[stages.limit."tree_vs_timer.path.p95_abs_ps"]
+max = 213.464
+measured = 203.290
+

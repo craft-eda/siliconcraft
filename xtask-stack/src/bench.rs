@@ -629,6 +629,21 @@ pub enum Suite {
         /// of `bench/reference/timing.toml`.
         #[arg(long)]
         rtl_trace: bool,
+        /// The stage bench: generated nets (`sc_testdata::stage_nets`, sky130, 288 nets of a
+        /// fixed seed) timed by OpenROAD (its own parasitic estimate, and our SPEF), the timer
+        /// and each caller's stage model (`StageCalc`, the one-stage tree), compared per edge
+        /// and term against the limits of `[stages]` in `bench/reference/timing.toml`. Needs
+        /// `nix develop .#ref` and takes no `--design`, `--set` or `--corner`.
+        #[arg(long)]
+        stages: bool,
+        /// With `--stages`: also write the summary to `bench/results/timing-stages/` (a tree
+        /// without changes and a HEAD reachable from `origin/main`).
+        #[arg(long, requires = "stages")]
+        record: bool,
+        /// With `--stages`: print the `[stages]` limits of this run (5 percent above the
+        /// measured numbers) instead of checking them.
+        #[arg(long, requires = "stages")]
+        print_limits: bool,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1638,12 +1653,28 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             power,
             simulate,
             rtl_trace,
+            stages,
+            record,
+            print_limits,
         } => {
+            let stages = stages.then_some(crate::timing::stage_bench::Mode {
+                record: *record,
+                print_limits: *print_limits,
+            });
             if *rtl_trace {
                 let other = *power || *simulate || *parasitics != ParasiticsKind::Estimated;
                 return crate::timing::run_rtl_trace(root, designs, set, corners, other);
             }
-            return crate::timing::run(root, designs, set, corners, *parasitics, *power, *simulate);
+            return crate::timing::run(
+                root,
+                designs,
+                set,
+                corners,
+                *parasitics,
+                *power,
+                *simulate,
+                stages,
+            );
         }
     };
     if let Some(name) = contest {

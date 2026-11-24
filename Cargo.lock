@@ -8075,6 +8075,7 @@ dependencies = [
  "sc-app",
  "sc-bit",
  "sc-bookshelf",
+ "sc-buffer",
  "sc-check",
  "sc-cli",
  "sc-core",

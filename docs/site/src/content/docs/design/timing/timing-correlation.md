@@ -88,6 +88,34 @@ What the numbers show:
 - OpenSTA: `get_property <pin> slack_max` is the worst late slack of rise and fall, `INF` without a constraint; `sta::endpoints` lists the endpoints; `report_parasitic_annotation -report_unannotated` lists the drivers without parasitics; `get_lib_pins -of_objects` refuses a pin (`objects type 'Pin' is not a liberty cell`), so a cell pin's library pin is `get_lib_pins <ref_name>/<lib_pin_name>`; `get_nets -of_objects` refuses a port (`unsupported object type Port`). A net that is a bit of a bus whose name has brackets is only found in a SPEF when the brackets of the bus name are escaped and the bit is not (see [SPEF reader and writer](/design/formats-and-io/spef/)).
 - OpenROAD: `read_lef` refuses `sky130_fd_sc_hd__tapvpwrvgnd_1.lef` (LEF 5.5 with a `WELLTAP` statement), so only the LEF files of the cells in use are read, and it warns (`ORD-2056`) that the other Liberty cells have no LEF master, which the harness allows. `estimate_parasitics -placement -spef_file` writes capacitance in `PF` and resistance in `KOHM`, joins each pin to its tree with a resistor of 1e-6 kOhm, and writes some resistors from a node to itself; the comparison drops those, as they carry no current.
 
+## Stage bench
+
+`cargo xtask bench timing-correlate --stages` times independent generated nets, one driver with its wire and loads each, on every side at once, so a term of a stage is compared in isolation and not through a design. The nets come from one seeded generator (`sc_testdata::stage_nets`): 288 nets of sky130 cells, six kinds of driver (a buffer, an inverter, a NAND2 with its second input tied high, a flop from its clock pin, an input port with an input transition, and an input port with a driving cell), four spreads of the sinks (a cluster near the driver, a cluster far away, a line and points over a box, from 5 um to 2 mm), 1 to 64 sinks that are input pins of gates of several sizes, and an input transition of 20, 80, 200 or 400 ps at the driver input. The nets are written as a DEF and an SDC and nothing generated is stored.
+
+The sides are:
+
+- the judge: OpenROAD on the DEF with the platform wire RC and `estimate_parasitics -placement`, the timer of the front judge;
+- OpenROAD reading our SPEF (`io.write_spef`), so that the delay calculation (the timer against OpenSTA on the same wires) and the wire trees (OpenSTA on our wires against OpenSTA on its own) are separate columns;
+- the timer in `correlate` mode with the Steiner wire and the effective capacitance, on the DEF read with the reader of `sc-io`;
+- the stage as the buffering and repair steps ask for it: `StageCalc::driver_stage_detail` (`port_stage_detail` for a port) and `sc_buffer::tree::evaluate` of the one-stage tree.
+
+Every value is the arrival and the slew of a pin: the driver delay is the arrival at its output less that at its input, the wire delay the arrival at the sink less that at the driver output. OpenSTA puts the incremental delay of the driving cell of a port into the arc to the sinks and has arrival 0 at the port, so both sides are given in that form for the nets of a port. The terms are the driver delay and slew, the wire delay and slew at each sink, the slew at the driver input and the path from the driver to the most critical sink. The medians and 95th percentiles of the absolute errors are limits in `bench/reference/timing.toml` (`[stages]`); a step that closes a gap lowers its limits.
+
+The judge runs with `set_delay_calculator dmp_ceff_elmore`. OpenSTA of the pinned build uses that calculator when none is set (the bench runs the judge a second time with none set and fails unless every value has the same bits), so a newer build that changes its default shows up as a failure and not as a moved judge. The judge of the placed fronts (`bench corpus pnr`) pins the same calculator.
+
+| Column (absolute error in ps, median / 95th percentile) | delay | driver slew | wire delay | sink slew | path |
+|---|---|---|---|---|---|
+| stage model against the timer | 3.5 / 298 | 1.8 / 44 | 5.3 / 243 | 36.9 / 648 | 5.4 / 203 |
+| timer against OpenSTA on our SPEF | 0.9 / 159 | 4.0 / 66 | 0.4 / 110 | 8.0 / 102 | 6.4 / 169 |
+| OpenSTA on our SPEF against OpenSTA on OpenROAD's trees | 0.6 / 33 | 0.3 / 44 | 2.0 / 28 | 1.9 / 77 | 0.5 / 43 |
+| timer against the judge | 2.1 / 151 | 5.0 / 87 | 3.3 / 143 | 11.1 / 145 | 8.1 / 169 |
+
+The driver slew error against the judge is also listed per class of driver (cell and size), the cost of a stage by the number of sinks, and `rows.json` has every value. The same nets, 23 of them, run in `crates/sc-timing/tests/it/stage_nets.rs`, which asserts the gap of the stage model to the timer per term and kind of driver.
+
+The wire metrics D2M [@alpert00d2m] and PERI [@kashyap04peri] are more accurate than Elmore on the far sinks of resistive trees. They do not bring the timer closer to a judge that uses Elmore, so they stay an extension point: the wire rule of a sink is one function of the timer, and a change of it is measured on this bench and on `bench spice`. Closed forms for repeaters [@bakoglu90; @bm85] give first guesses for spacing and size, never a score.
+
+No maintained Rust crate gives the delay metrics of an RC tree (Elmore, D2M) or the effective capacitance of a driver: `cargo search` for the metric names, `effective capacitance`, `rc tree` and `interconnect delay moments` finds none. The code stays our own.
+
 ## Revisit when
 
 - The driver slew of `ceff` or the estimate model changes: the limits are then measured again (they were with the driver slew of the driving-point waveform).

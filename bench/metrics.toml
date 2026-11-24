@@ -16416,3 +16416,64 @@ better = "none"
 [[metric]]
 key = "floorplan.raw_capacity"
 ignore = true
+
+# The summary of `bench timing-correlate --stages` (`bench/results/timing-stages/`): per column and
+# term the error of one side against the other in ps. A record, not a corpus row; kept here under
+# one key scheme, `timing_stages.<column>.<term>.<statistic>`.
+[[metric]]
+key = "timing_stages.*.*.median_abs_ps"
+stage = "placement"
+label = "stage bench: median absolute error"
+unit = "ps"
+digits = 2
+better = "lower"
+change = { abs = 0.5 }
+
+[[metric]]
+key = "timing_stages.*.*.p95_abs_ps"
+stage = "placement"
+label = "stage bench: 95th percentile of the absolute error"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 5.0 }
+
+[[metric]]
+key = "timing_stages.*.*.worst_abs_ps"
+stage = "placement"
+label = "stage bench: worst absolute error"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 25.0 }
+
+[[metric]]
+key = "timing_stages.*.*.median_rel"
+stage = "placement"
+label = "stage bench: median relative error"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "timing_stages.*.*.p95_rel"
+stage = "placement"
+label = "stage bench: 95th percentile of the relative error"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.05 }
+
+[[metric]]
+key = "timing_stages.*.*.worst_rel"
+stage = "placement"
+label = "stage bench: worst relative error"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.1 }
+
+[[metric]]
+key = "timing_stages.*.*.n"
+ignore = true

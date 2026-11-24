@@ -314,4 +314,3 @@ fn print_the_gaps() {
         println!("    (\"{term}\", DriverKind::{kind:?}, {g:.4}),");
     }
 }
-

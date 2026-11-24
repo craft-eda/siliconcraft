@@ -601,6 +601,13 @@ pub fn def(nets: &[StageNet]) -> String {
         "DESIGN stage_nets ;\nUNITS DISTANCE MICRONS {DBU_PER_UM} ;"
     );
     let _ = writeln!(t, "DIEAREA ( 0 0 ) ( {DIE_DBU} {DIE_DBU} ) ;");
+    // One row, for the readers that need one; the cells are not on rows (nothing legalises
+    // them, the parasitic estimate needs places only).
+    let _ = writeln!(
+        t,
+        "ROW row0 unithd 0 0 N DO {} BY 1 STEP 460 0 ;",
+        DIE_DBU / 460
+    );
     let _ = writeln!(t, "COMPONENTS {} ;", d.insts.len());
     for i in &d.insts {
         let _ = writeln!(

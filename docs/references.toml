@@ -3074,3 +3074,36 @@ venue = "2019 Formal Methods in Computer Aided Design (FMCAD)"
 pages = "28-36"
 year = 2019
 doi = "10.23919/FMCAD.2019.8894250"
+
+[alpert00d2m]
+authors = ["Charles J. Alpert", "Anirudh Devgan", "Chandramouli Kashyap"]
+title = "A two moment RC delay metric for performance optimization"
+venue = "ISPD"
+pages = "69-74"
+year = 2000
+doi = "10.1145/332357.332377"
+
+[kashyap04peri]
+authors = ["Chandramouli V. Kashyap", "Charles J. Alpert", "Frank Liu", "Anirudh Devgan"]
+title = "Closed-Form Expressions for Extending Step Delay and Slew Metrics to Ramp Inputs for RC Trees"
+venue = "IEEE TCAD"
+volume = "23(4)"
+pages = "509-516"
+year = 2004
+doi = "10.1109/tcad.2004.825861"
+
+[bakoglu90]
+authors = ["H. B. Bakoglu"]
+title = "Circuits, Interconnections, and Packaging for VLSI"
+venue = "Addison-Wesley"
+year = 1990
+note = "ISBN 0201060086"
+
+[bm85]
+authors = ["H. B. Bakoglu", "J. D. Meindl"]
+title = "Optimal interconnection circuits for VLSI"
+venue = "IEEE Transactions on Electron Devices"
+volume = "32(5)"
+pages = "903-909"
+year = 1985
+doi = "10.1109/T-ED.1985.22046"
