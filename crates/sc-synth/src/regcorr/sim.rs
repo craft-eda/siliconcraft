@@ -7,7 +7,7 @@
 //! normalised by their value at a reference point so that a signal and its complement fall into
 //! one class \[@vaneijk00, section III\].
 //!
-//! It runs on the shared kernel `sc-sim`: the module is a [`Seq`] (the free sources are the
+//! It runs on the shared kernel `sc-sim`: the module is a [`sc_sim::Seq`] (the free sources are the
 //! inputs, the flops the registers, the next state the enable, then the synchronous, then the
 //! asynchronous control, as in [`super::base`]), and one run of `COLUMNS` words steps from the
 //! start state.
