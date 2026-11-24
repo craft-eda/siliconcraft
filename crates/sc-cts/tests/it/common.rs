@@ -87,7 +87,16 @@ pub fn sink(x: i32, y: i32, cap: f64) -> Sink {
 
 pub fn build(root: Point, sinks: &[Sink], m: &Linear, lim: &BuildLimits) -> Built {
     GreedyDme
-        .build(&TreeInput { root, sinks }, m, lim, &Job::new(None))
+        .build(
+            &TreeInput {
+                root,
+                sinks,
+                gate_root: false,
+            },
+            m,
+            lim,
+            &Job::new(None),
+        )
         .unwrap()
 }
 

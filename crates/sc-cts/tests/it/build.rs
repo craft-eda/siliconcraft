@@ -171,6 +171,7 @@ fn the_level_builder_balances_better_than_pairwise_merges() {
     let input = TreeInput {
         root: root(),
         sinks: &sinks,
+        gate_root: false,
     };
     let job = sc_kernel::Job::new(None);
     let level = LevelCluster.build(&input, &m, &lim, &job).unwrap();
@@ -245,6 +246,7 @@ fn a_lone_node_keeps_its_buffer_and_gets_the_buffer_of_the_level() {
             &TreeInput {
                 root: root(),
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -280,6 +282,7 @@ fn a_node_behind_its_level_gets_a_delay_buffer() {
             &TreeInput {
                 root: root(),
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -323,6 +326,7 @@ fn far_sinks_and_a_far_root_get_repeaters_within_the_limits() {
                     y: 9_000_000,
                 },
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -363,6 +367,7 @@ fn clusters_are_split_by_the_electrical_limits() {
             &TreeInput {
                 root: root(),
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -398,6 +403,7 @@ fn sparse_upper_levels_gather_and_keep_the_tree_shallow() {
                 &TreeInput {
                     root: at,
                     sinks: &sinks,
+                    gate_root: false,
                 },
                 &m,
                 &lim,
@@ -444,6 +450,7 @@ fn a_lone_far_gate_input_is_driven_by_the_chain_and_has_no_buffer_of_its_own() {
             &TreeInput {
                 root: at,
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -488,6 +495,7 @@ fn gate_and_flop(root: Point) -> (Vec<sc_cts::Sink>, Built) {
             &TreeInput {
                 root,
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -637,6 +645,7 @@ fn a_lone_far_flop_keeps_its_own_buffer() {
             &TreeInput {
                 root: at,
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,
@@ -671,6 +680,7 @@ fn gated_area() -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
             &TreeInput {
                 root: Point { x: 0, y: 100_000 },
                 sinks: &sinks,
+                gate_root: false,
             },
             &model_130(),
             &lim,

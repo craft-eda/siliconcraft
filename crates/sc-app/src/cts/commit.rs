@@ -467,6 +467,7 @@ pub(super) fn build_all(
                 &TreeInput {
                     root: j.root,
                     sinks: &j.sinks,
+                    gate_root: j.root_slew.is_nan(),
                 },
                 &cells.model,
                 lim,

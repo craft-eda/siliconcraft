@@ -26,8 +26,8 @@
 //!   longest wire the strongest cell drives within the limits, until the next level drives the
 //!   whole group from one point. The step with the larger reduction of nodes per level wins. A
 //!   level that cannot reduce at all always gathers (a node alone toward the centroid of the
-//!   level); the way to the root pin gets repeaters the same way. The repeaters of a level take
-//!   the ways (cell, and a delay stage at the node or not) that equalise their arrivals.
+//!   level). The repeaters of a level take the ways (cell, and a delay stage at the node or
+//!   not) that equalise their arrivals.
 //! - **Gates.** A gate input (a sink with the latency of the tree below it as offset) joins the
 //!   first level whose latest delay reaches its offset: with a delay stage of its own (the
 //!   weakest cell, so the gate sees a stage's slew) when the level reaches the offset above
@@ -42,6 +42,11 @@
 //! - **Lone input.** A bare input that is the whole tree (a gate input at the top of a gated
 //!   clock) gets no buffer of its own: the chain from the root drives it, so the clock reaches a
 //!   far gate in the fewest stages.
+//! - **Way to the root.** The top reaches the root pin through a repeated line: equal segments
+//!   of the cell and spacing with the least delay per length on the clock wire
+//!   (`best_line`), the first segment short enough for the load the top shows. The buffer at
+//!   a clock source is the fastest cell for its segment; at a gate output the first that keeps
+//!   the limits, so the gate drives the least input.
 //! - **No progress.** A level that neither clusters nor moves (no wire within the limits, or
 //!   past [`MAX_DELAY_LEVELS`] levels) is merged by greedy DME with buffering per merge
 //!   ([`crate::dme::greedy`]); the stages that still break a limit are counted.
@@ -187,26 +192,7 @@ pub(crate) fn stage_reach(m: &dyn DelayModel, lim: &BuildLimits) -> i64 {
 /// The longest wire in database units to a load of `load` fF behind `w0` ps of wire delay that
 /// the strongest cell drives within the limits; 0 when there is none.
 fn stage_reach_for(m: &dyn DelayModel, lim: &BuildLimits, load: f64, w0: f64) -> i64 {
-    let n = m.cells().len();
-    if n == 0 {
-        return 0;
-    }
-    let i = n - 1;
-    let wire = m.wire();
-    let fits = |l: i64| stage_fits(m, lim, i, load + wire.cap(l), w0 + wire.elmore(l, load));
-    if !fits(0) {
-        return 0;
-    }
-    let (mut lo, mut hi) = (0i64, 1i64 << 40);
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    lo
+    stage_reach_cell(m, lim, m.cells().len().saturating_sub(1), load, w0)
 }
 
 /// Whether the strongest cell drives what `v` holds below it (its inputs, with no buffer of its
@@ -229,45 +215,6 @@ fn step_toward(a: Point, b: Point, reach: i64) -> Point {
         x: i32::try_from(i64::from(a.x) + sx).unwrap_or(a.x),
         y: i32::try_from(i64::from(a.y) + sy).unwrap_or(a.y),
     }
-}
-
-/// The repeater for the node `v` of `it` at most `reach` from it on the way to `center`,
-/// driving its wire; its child is set when it is appended. The flag is whether its cell keeps the
-/// limits.
-fn repeater_node(
-    v: &Node,
-    it: &Item,
-    center: Point,
-    reach: i64,
-    model: &dyn DelayModel,
-    lim: &BuildLimits,
-) -> (Node, bool) {
-    let (s, w0) = v.above(model);
-    let at = step_toward(it.sink.at, center, reach);
-    let d = manhattan(it.sink.at, at);
-    let wire = model.wire();
-    let e = wire.elmore(d, s.cap);
-    let load = s.cap + wire.cap(d);
-    let wel = w0 + e;
-    let (c, fits) = pick_cell(model, lim, load, wel);
-    (
-        Node {
-            arc: Trr::point(at),
-            below: crate::merge::Side {
-                tmax: s.tmax + e,
-                tmin: s.tmin + e,
-                cap: load,
-            },
-            w: wel,
-            kids: [NONE, NONE],
-            e: [d, 0],
-            sink: NONE,
-            cell: u16::try_from(c).unwrap_or(NO_CELL),
-            in_slew: f64::NAN,
-            stage: Stage::Line,
-        },
-        fits,
-    )
 }
 
 /// Appends `chain` above the node of `it`, each node driving the one before it, and fixes the
@@ -926,6 +873,128 @@ fn balance_level(
     Ok(())
 }
 
+/// The longest wire in database units from cell `i` to a load of `load` fF behind `w0` ps of
+/// wire delay that `i` drives within the limits; 0 when there is none.
+fn stage_reach_cell(m: &dyn DelayModel, lim: &BuildLimits, i: usize, load: f64, w0: f64) -> i64 {
+    let wire = m.wire();
+    let fits = |l: i64| stage_fits(m, lim, i, load + wire.cap(l), w0 + wire.elmore(l, load));
+    if i >= m.cells().len() || !fits(0) {
+        return 0;
+    }
+    let (mut lo, mut hi) = (0i64, 1i64 << 40);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The points of the search for the spacing of a repeated line; the resolution of a search,
+/// not a choice of the build.
+const LINE_POINTS: i64 = 64;
+
+/// The delay of one stage of a long line of cell `i` at spacing `l` (database units): the
+/// stage drives `l` of wire and the input of the next stage of the line, at the input slew the
+/// line settles to (the output slew of a stage is the input slew of the next).
+fn line_stage(m: &dyn DelayModel, i: usize, l: i64) -> f64 {
+    let wire = m.wire();
+    let pin = m.cells()[i].in_cap_ff;
+    let load = pin + wire.cap(l);
+    let e = wire.elmore(l, pin);
+    let mut slew = m.assumed_slew();
+    for _ in 0..16 {
+        slew = m.slew_at(i, load, slew) + m.wire_slew(e);
+    }
+    m.delay_at(i, load, slew) + e
+}
+
+/// The repeated line with the least delay per length: per cell, the spacings up to the longest
+/// wire it drives to its own input within the limits, read at [`LINE_POINTS`] points; the cell
+/// and spacing of the least delay per database unit (ties: the smaller cell, the shorter
+/// spacing). Repeater insertion on a long wire spaces equal stages of one cell so \[@bakoglu90\];
+/// here the stage delay is read from the cell tables at the slew the line settles to. `None`
+/// when no cell drives any wire within the limits.
+pub(crate) fn best_line(m: &dyn DelayModel, lim: &BuildLimits) -> Option<(usize, i64)> {
+    let mut best: Option<(f64, usize, i64)> = None;
+    for i in 0..m.cells().len() {
+        let r = stage_reach_cell(m, lim, i, m.cells()[i].in_cap_ff, 0.0);
+        if r <= 0 {
+            continue;
+        }
+        for k in 1..=LINE_POINTS {
+            let l = (r * k / LINE_POINTS).max(1);
+            #[allow(clippy::cast_precision_loss, reason = "a length in database units")]
+            let per = line_stage(m, i, l) / l as f64;
+            if best.is_none_or(|b| per < b.0) {
+                best = Some((per, i, l));
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// The repeater of cell `c` (the fastest that keeps the limits when `c` does not) at `at`
+/// driving the wire to the node `v` of `it`; its child is set when it is appended. The flag is
+/// whether its cell keeps the limits.
+fn line_node(
+    v: &Node,
+    it: &Item,
+    at: Point,
+    c: usize,
+    model: &dyn DelayModel,
+    lim: &BuildLimits,
+) -> (Node, bool) {
+    let (s, w0) = v.above(model);
+    let d = manhattan(it.sink.at, at);
+    let wire = model.wire();
+    let e = wire.elmore(d, s.cap);
+    let load = s.cap + wire.cap(d);
+    let wel = w0 + e;
+    let (c, fits) = if stage_fits(model, lim, c, load, wel) {
+        (c, true)
+    } else {
+        fastest_cell(model, lim, load, wel)
+    };
+    (
+        Node {
+            arc: Trr::point(at),
+            below: crate::merge::Side {
+                tmax: s.tmax + e,
+                tmin: s.tmin + e,
+                cap: load,
+            },
+            w: wel,
+            kids: [NONE, NONE],
+            e: [d, 0],
+            sink: NONE,
+            cell: u16::try_from(c).unwrap_or(NO_CELL),
+            in_slew: f64::NAN,
+            stage: Stage::Line,
+        },
+        fits,
+    )
+}
+
+/// The cell with the least delay at `load_ff` among those that keep the limits (ties: the
+/// smaller), else the strongest; the flag says whether it keeps them.
+pub(crate) fn fastest_cell(
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+    load_ff: f64,
+    wire_ps: f64,
+) -> (usize, bool) {
+    let n = m.cells().len();
+    (0..n)
+        .filter(|&i| stage_fits(m, lim, i, load_ff, wire_ps))
+        .map(|i| (m.delay(i, load_ff), i))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map_or((n.saturating_sub(1), false), |(_, i)| (i, true))
+}
+
 impl TreeBuilder for LevelCluster {
     fn name(&self) -> &'static str {
         "level_cluster"
@@ -1311,39 +1380,50 @@ impl TreeBuilder for LevelCluster {
             )?;
             level += 1;
         }
-        // A top far from the root pin: repeaters on the way, so the buffer at the pin keeps the
-        // limits.
+        // The way from the top to the root pin is a repeated line: the stages of the cell and
+        // spacing with the least delay per length (`best_line`), in equal segments, the first
+        // short enough for the load the top shows; the buffer at a clock source is the fastest
+        // cell that drives its segment within the limits (at a gate output the first, so the
+        // gate drives the least input).
         let mut head = items[0];
         head.sink.at = nodes[head.node as usize].arc.nearest(input.root);
-        let reach = stage_reach(model, lim);
         let mut over = 0;
-        let mut guard = 0;
-        // The first stage above the head drives the inputs it holds, not one buffer input: its
-        // reach is shorter, and the test of the loop and the first hop use it.
-        let first = {
-            let (s, w0) = nodes[head.node as usize].above(model);
-            reach.min(stage_reach_for(model, lim, s.cap, w0))
-        };
-        while reach > 0
-            && manhattan(head.sink.at, input.root) > if guard == 0 { first } else { reach }
-            && guard < MAX_DELAY_LEVELS
-        {
-            let (n, fits) = repeater_node(
-                &nodes[head.node as usize],
-                &head,
-                input.root,
-                if guard == 0 { first } else { reach },
-                model,
-                lim,
-            );
-            over += u32::from(!fits);
-            let at = n.arc.nearest(head.sink.at);
-            head = append_chain(&mut nodes, &head, vec![n], at, model)?;
-            nodes[head.node as usize].stage = Stage::Line;
-            guard += 1;
+        let d = manhattan(head.sink.at, input.root);
+        let line = best_line(model, lim);
+        let (s0, w0) = nodes[head.node as usize].above(model);
+        let segments = line.and_then(|(c, spacing)| {
+            let first = stage_reach_cell(model, lim, c, s0.cap, w0);
+            if spacing <= 0 || first <= 0 {
+                return None;
+            }
+            let mut n = (d + spacing - 1) / spacing;
+            n = n.max(1);
+            let most = i64::try_from(MAX_DELAY_LEVELS).unwrap_or(i64::MAX);
+            while d.div_euclid(n) > first && n < most {
+                n += 1;
+            }
+            Some((c, n))
+        });
+        if let Some((c, n)) = segments {
+            let from = head.sink.at;
+            for k in 1..n {
+                let at = step_toward(from, input.root, d * k / n);
+                let (n0, fits) = line_node(&nodes[head.node as usize], &head, at, c, model, lim);
+                over += u32::from(!fits);
+                head = append_chain(&mut nodes, &head, vec![n0], at, model)?;
+                nodes[head.node as usize].stage = Stage::Line;
+            }
         }
         out.over_limit += over;
-        let top = root_buffer(&mut nodes, head.node, input.root, model, lim, &mut out)?;
+        let top = root_buffer(
+            &mut nodes,
+            head.node,
+            input.root,
+            model,
+            lim,
+            !input.gate_root,
+            &mut out,
+        )?;
         embed(&nodes, top, input.root, &mut out.nodes);
         Ok(out)
     }
@@ -1488,6 +1568,78 @@ mod tests {
             .collect();
         assert_eq!(at, [(0, 0), (1000, 0), (2000, 0)]);
     }
+
+    /// Two cells on a wire of 0.01 fF per unit and no resistance, slew limit 200 ps: the small
+    /// cell (`40 + 2 C`, slew `2 C`) drives up to 9 900 units and gets 240 ps there, 0.024 ps
+    /// per unit; the wide one (`100 + 0.1 C`, slew `0.1 C`) drives 199 900 units in 300 ps,
+    /// 0.0015 ps per unit. The line takes the wide cell at its longest spacing.
+    fn line_cells() -> (Linear, BuildLimits) {
+        let mut small = cell(40.0, 2.0);
+        small.rs_kohm = 2.0;
+        let mut wide = cell(100.0, 0.1);
+        wide.rs_kohm = 0.1;
+        wide.area_um2 = 4.0;
+        let m = Linear {
+            wire: WireRc { r: 0.0, c: 0.01 },
+            cells: vec![small, wide],
+            slew_k: 1.0,
+        };
+        let lim = BuildLimits {
+            max_slew_ps: 200.0,
+            share: 1.0,
+            skew_bound_ps: 0.0,
+            cluster_size: 32,
+            cluster_diameter_dbu: i64::MAX,
+            max_detour_dbu: 0,
+        };
+        (m, lim)
+    }
+
+    #[test]
+    fn the_line_takes_the_least_delay_per_length() {
+        let (m, lim) = line_cells();
+        assert_eq!(best_line(&m, &lim), Some((1, 199_900)));
+    }
+
+    /// One flop 500 000 units from the root: its buffer, then the line in three equal
+    /// segments of the wide cell (two repeaters and the buffer at the pin), not two hops of the
+    /// longest reach and a short third one.
+    #[test]
+    fn the_way_to_the_root_is_a_line_of_equal_segments() {
+        let (m, lim) = line_cells();
+        let sinks = [Sink {
+            at: Point::default(),
+            cap_ff: 1.0,
+            offset_ps: 0.0,
+            direct: false,
+        }];
+        let b = LevelCluster
+            .build(
+                &TreeInput {
+                    root: Point { x: 500_000, y: 0 },
+                    sinks: &sinks,
+                    gate_root: false,
+                },
+                &m,
+                &lim,
+                &Job::new(None),
+            )
+            .unwrap();
+        // From the root down: the buffer at the pin and the two repeaters, each a third of the
+        // way, all of the wide cell.
+        let line: Vec<(NodeKind, i64)> =
+            b.nodes[1..4].iter().map(|v| (v.kind, v.wire_dbu)).collect();
+        assert_eq!(
+            line,
+            [
+                (NodeKind::Buffer(1), 0),
+                (NodeKind::Buffer(1), 166_667),
+                (NodeKind::Buffer(1), 166_667),
+            ]
+        );
+        assert_eq!(b.over_limit, 0);
+    }
+
     /// A flop and a gate input whose tree below is 500 ps late: the gate input is the slowest
     /// branch, so the flop waits for it and the gate input takes no delay stage: every buffer
     /// above it also drives the flop.
@@ -1514,6 +1666,7 @@ mod tests {
                 &TreeInput {
                     root: Point { x: 500, y: 0 },
                     sinks: &sinks,
+                    gate_root: false,
                 },
                 &m,
                 &lim,

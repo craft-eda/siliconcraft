@@ -137,6 +137,7 @@ fn the_level_builder_delays_the_registers_of_a_gate() {
             &TreeInput {
                 root: p(0, 50_000),
                 sinks: &sinks,
+                gate_root: false,
             },
             &m,
             &lim,

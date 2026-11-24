@@ -49,6 +49,10 @@ pub struct TreeInput<'a> {
     pub root: Point,
     /// The sinks.
     pub sinks: &'a [Sink],
+    /// Whether the root pin is the output of a gate of the tree above. The buffer at such a
+    /// pin takes the first cell that keeps the limits, so the gate drives the least input; at
+    /// a clock source it takes the fastest.
+    pub gate_root: bool,
 }
 
 /// What a node of a built tree is.
@@ -200,15 +204,16 @@ impl TreeBuilder for GreedyDme {
             out.over_limit += u32::from(!fits);
             nodes[top as usize].cell = u16::try_from(c).unwrap_or(NO_CELL);
         }
-        let top = root_buffer(&mut nodes, top, input.root, model, lim, &mut out)?;
+        let top = root_buffer(&mut nodes, top, input.root, model, lim, false, &mut out)?;
         embed(&nodes, top, input.root, &mut out.nodes);
         Ok(out)
     }
 }
 
 /// Puts a buffer at the root pin that drives the wire to `top`, so the root (a port, or a
-/// gate of the tree above, which may be weak) drives one buffer input and no wire. Returns the
-/// new top.
+/// gate of the tree above, which may be weak) drives one buffer input and no wire: the first
+/// cell that keeps the limits, or with `fastest` the one with the least delay there. Returns
+/// the new top.
 ///
 /// # Errors
 /// `CTS0101` past 2^32 nodes.
@@ -218,6 +223,7 @@ pub(crate) fn root_buffer(
     root: Point,
     model: &dyn DelayModel,
     lim: &BuildLimits,
+    fastest: bool,
     out: &mut Built,
 ) -> Result<u32, Diagnostic> {
     let t = nodes[top as usize];
@@ -226,7 +232,11 @@ pub(crate) fn root_buffer(
     let wire = model.wire();
     let load = s.cap + wire.cap(e);
     let wel = w + wire.elmore(e, s.cap);
-    let (c, fits) = pick_cell(model, lim, load, wel);
+    let (c, fits) = if fastest {
+        crate::level::fastest_cell(model, lim, load, wel)
+    } else {
+        pick_cell(model, lim, load, wel)
+    };
     out.over_limit += u32::from(!fits);
     let d = wire.elmore(e, s.cap);
     let id = u32::try_from(nodes.len())
