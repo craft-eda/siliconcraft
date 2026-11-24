@@ -19,9 +19,10 @@ sc_api::knobs! {
         /// The most wire in um that one merge may add beyond the distance of its two subtrees
         /// to balance their delays (a detour); the skew left is reported.
         max_detour_um: f64 = 50.0, range(0.0, 1.0e9), proposed, experimental, semantic;
-        /// The farthest in um, rectilinear, that a buffer may land from its planned point; -1
-        /// is unset: no bound. The moves are reported either way (`CTS0024`, or `CTS0020` when
-        /// the buffers went to free sites); a move above the bound is `CTS0026` (`CTS0021`).
+        /// The farthest in um, rectilinear, that a clock cell may land from its planned point
+        /// where the point has no site; -1 is unset: no bound. The moves are reported either way
+        /// (`CTS0028`, or `CTS0020` when the clock cells went to free sites); a move above the
+        /// bound is `CTS0029` (`CTS0021`).
         max_buffer_move_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// The tree builder: `greedy_dme` merges clusters pair by pair with buffers per merge,
         /// `level_cluster` clusters the buffers of each level again up to the root.
