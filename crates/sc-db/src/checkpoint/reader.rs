@@ -2093,7 +2093,7 @@ mod tests {
                 mutated(base(), "dp_regions.addend_count", word_at(0, 1)),
             ),
             (
-                "dp_regions.addend_count",
+                "dp_regions.arch",
                 "is not 0 on a region that is no adder",
                 mutated(base(), "dp_regions.kind", word_at(4, 2)),
             ),
