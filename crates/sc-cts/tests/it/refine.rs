@@ -128,6 +128,7 @@ fn rcell(id: u32, area: f64) -> RCell {
             width_sites: 0,
         },
         out_pin: 1,
+        in_pin: 0,
         usable: true,
     }
 }
@@ -150,7 +151,14 @@ fn node(parent: u32, kind: Kind, at: Point) -> RNode {
 }
 
 fn leaf(parent: u32, at: Point) -> RNode {
-    node(parent, Kind::Leaf { cap_ff: 10.0 }, at)
+    node(
+        parent,
+        Kind::Leaf {
+            cap_ff: 10.0,
+            pin: None,
+        },
+        at,
+    )
 }
 
 /// The measured values of `t` under model `m`: the timer's values when the model is exact.
@@ -175,7 +183,7 @@ fn exact(t: &RTree, cells: &[RCell], m: &Model) -> Meas {
                         cap_ff: cells[usize::from(cell)].buf.in_cap_ff,
                         pin: None,
                     },
-                    Kind::Leaf { cap_ff } => StageSink {
+                    Kind::Leaf { cap_ff, .. } => StageSink {
                         at: k.at,
                         cap_ff,
                         pin: None,
@@ -646,4 +654,256 @@ fn the_moves_are_the_same_at_any_thread_count() {
         (a, b, c)
     });
     assert!(!key.0.0.is_empty() && !key.1.0.is_empty());
+}
+
+/// A model with the two edges of the timer: the fall edge is slower, reads its input slew with
+/// a larger factor and leaves with a slew half as large again; a port root is an ideal source whose wire to
+/// its sinks has a delay and a slew degradation per database unit.
+struct Edges {
+    cells: Vec<Lin>,
+    wire: f64,
+    root_wire: f64,
+    degrade: f64,
+}
+
+/// The input slew factor per edge.
+const KE: [f64; 2] = [0.1, 0.4];
+
+impl StageModel for Edges {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail_edges(cell, at, sinks, [in_slew_ps; 2])
+    }
+
+    fn stage_detail_edges(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        let c = self.cells[cell.raw() as usize];
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let mut d = StageDetail::uniform(load, 0.0, 0.0, sinks.len());
+        for e in 0..2 {
+            let fall = if e == 1 { 1.0 } else { 0.0 };
+            d.delay_ps[e] = c.d0 + c.r * load + KE[e] * in_slew_ps[e] + 20.0 * fall;
+            d.out_slew_ps[e] = (c.s0 + c.rs * load) * (1.0 + 0.5 * fall);
+            for (w, s) in d.sink[e].iter_mut().zip(sinks) {
+                w.delay_ps = self.wire * dist(at, s.at);
+                w.slew_ps = d.out_slew_ps[e];
+            }
+        }
+        Ok(d)
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        _out_pin: u16,
+        _driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail_edges(cell, at, sinks, [0.0; 2])
+    }
+
+    fn ideal_stage_detail(
+        &self,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let mut d = StageDetail::uniform(load, 0.0, 0.0, sinks.len());
+        for (e, &slew) in in_slew_ps.iter().enumerate() {
+            d.out_slew_ps[e] = slew;
+            for (w, s) in d.sink[e].iter_mut().zip(sinks) {
+                w.delay_ps = self.root_wire * dist(at, s.at);
+                w.slew_ps = slew + self.degrade * dist(at, s.at);
+            }
+        }
+        Ok(Some(d))
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+}
+
+/// The values of `t` under the model of the two edges, timed from the root at latency 0 and
+/// slew 0, stage by stage as the timer does: what a timer measures after the moves.
+fn timed(t: &RTree, cells: &[RCell], m: &Edges) -> Meas {
+    let n = t.nodes().len();
+    let mut arr = vec![[0.0; 2]; n];
+    let mut slew = vec![[0.0; 2]; n];
+    for (i, v) in t.nodes().iter().enumerate() {
+        let kids = t.kids(u32::try_from(i).unwrap());
+        if kids.is_empty() {
+            continue;
+        }
+        let sinks: Vec<StageSink> = kids
+            .iter()
+            .map(|&c| {
+                let k = &t.nodes()[c as usize];
+                match k.kind {
+                    Kind::Buffer { cell } => StageSink {
+                        at: cells[usize::from(cell)].buf.in_at(k.at),
+                        cap_ff: cells[usize::from(cell)].buf.in_cap_ff,
+                        pin: None,
+                    },
+                    Kind::Leaf { cap_ff, .. } => StageSink {
+                        at: k.at,
+                        cap_ff,
+                        pin: None,
+                    },
+                    _ => unreachable!(),
+                }
+            })
+            .collect();
+        let det = match v.kind {
+            Kind::Buffer { cell } => {
+                let b = &cells[usize::from(cell)].buf;
+                m.stage_detail_edges(b.cell, b.out_at(v.at), &sinks, slew[i])
+                    .unwrap()
+            }
+            Kind::Root(None) => m
+                .ideal_stage_detail(v.at, &sinks, slew[i])
+                .unwrap()
+                .unwrap(),
+            _ => unreachable!(),
+        };
+        for (j, &c) in kids.iter().enumerate() {
+            for e in 0..2 {
+                arr[c as usize][e] = arr[i][e] + det.delay_ps[e] + det.sink[e][j].delay_ps;
+                slew[c as usize][e] = det.sink[e][j].slew_ps;
+            }
+        }
+    }
+    Meas { arr, slew }
+}
+
+/// `t` with the buffers of `sets` changed.
+fn with(t: &RTree, sets: &[Set]) -> RTree {
+    let mut nodes = t.nodes().to_vec();
+    for s in sets {
+        nodes[s.node as usize].kind = Kind::Buffer { cell: s.cell };
+        nodes[s.node as usize].at = s.at;
+    }
+    RTree::new(nodes).unwrap()
+}
+
+/// The predicted values of every node equal those of the changed tree under the model.
+fn assert_predicts(t: &RTree, sets: &[Set], pred: &Meas, cs: &[RCell], m: &Edges) {
+    let after = timed(&with(t, sets), cs, m);
+    for i in 0..t.nodes().len() {
+        for e in 0..2 {
+            assert!(
+                (pred.arr[i][e] - after.arr[i][e]).abs() < 1e-9,
+                "node {i} edge {e}: predicted {} against {}",
+                pred.arr[i][e],
+                after.arr[i][e]
+            );
+            assert!(
+                (pred.slew[i][e] - after.slew[i][e]).abs() < 1e-9,
+                "node {i} edge {e}: predicted slew {} against {}",
+                pred.slew[i][e],
+                after.slew[i][e]
+            );
+        }
+    }
+}
+
+/// A port drives two buffers in a chain; the second drives eight buffers of two sinks each.
+fn chain() -> RTree {
+    let mut v = vec![
+        node(NONE, Kind::Root(None), p(0, 0)),
+        node(0, Kind::Buffer { cell: 0 }, p(0, 0)),
+        node(1, Kind::Buffer { cell: 0 }, p(0, 0)),
+    ];
+    for _ in 0..8 {
+        v.push(node(2, Kind::Buffer { cell: 0 }, p(0, 0)));
+    }
+    for b in 0..8 {
+        v.push(leaf(3 + b, p(0, 0)));
+        v.push(leaf(3 + b, p(0, 0)));
+    }
+    RTree::new(v).unwrap()
+}
+
+/// What the model predicts for a sizing pass is what it gives for the changed tree: per
+/// edge, with the slew of each edge read by the buffers below and the slew a change leaves
+/// two stages down. A prediction on one slew and one delay for both edges (the larger of the
+/// two) differs by the difference of the edges' slew factors times the slew change.
+#[test]
+fn speed_predicts_each_edge_with_the_slew_of_that_edge_down_the_chain() {
+    let m = Edges {
+        cells: vec![WEAK, STRONG],
+        wire: 0.0,
+        root_wire: 0.0,
+        degrade: 0.0,
+    };
+    let cs = cells();
+    let t = chain();
+    let meas = timed(&t, &cs, &m);
+    let cx = Cx {
+        tree: &t,
+        cells: &cs,
+        model: &m,
+        meas: &meas,
+        lim: LIM,
+    };
+    let (sets, pred) = pass(
+        &cx,
+        Pass::Speed {
+            floor: f64::NEG_INFINITY,
+        },
+    )
+    .unwrap();
+    assert!(!sets.is_empty(), "the pass changes nothing");
+    assert_predicts(&t, &sets, &pred, &cs, &m);
+}
+
+/// A buffer at the port that moves toward its loads changes the wire from the port to it and
+/// the slew it reads: the port is an ideal source, timed by the model as the timer times it.
+#[test]
+fn relocation_predicts_the_wire_from_a_port_root() {
+    let m = Edges {
+        cells: vec![WEAK, STRONG],
+        wire: 0.0002,
+        root_wire: 0.00001,
+        degrade: 0.0002,
+    };
+    let cs = cells();
+    let mut v = vec![
+        node(NONE, Kind::Root(None), p(0, 0)),
+        node(0, Kind::Buffer { cell: 0 }, p(0, 0)),
+    ];
+    for _ in 0..4 {
+        v.push(leaf(1, p(100_000, 0)));
+    }
+    let t = RTree::new(v).unwrap();
+    let meas = timed(&t, &cs, &m);
+    let cx = Cx {
+        tree: &t,
+        cells: &cs,
+        model: &m,
+        meas: &meas,
+        lim: LIM,
+    };
+    let (sets, pred) = pass(
+        &cx,
+        Pass::Relocate {
+            points: 4,
+            floor: f64::NEG_INFINITY,
+        },
+    )
+    .unwrap();
+    assert!(!sets.is_empty(), "the pass changes nothing");
+    assert_predicts(&t, &sets, &pred, &cs, &m);
 }

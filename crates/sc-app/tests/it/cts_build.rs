@@ -577,6 +577,44 @@ fn refine_keeps_the_bounds_and_the_trees() {
     }
 }
 
+/// The skew and the latency the model predicts for the moves of a pass are what the timer
+/// measures after them: the model times every stage per edge, a port root as an ideal source
+/// and each sink at the thresholds of its pin, as the timer does. A model on one slew for both
+/// edges, or with no wire from the port, is 20 ps off in skew on this design.
+#[test]
+fn refine_predicts_what_the_timer_measures() {
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("refine", "cts.refine", &serde_json::json!({})),
+    ]
+    .concat();
+    let (_, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
+    assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let out = output(&report, "refine");
+    let mut seen = 0;
+    for p in out["passes"].as_array().unwrap() {
+        let Some(pred) = p["predicted"].as_object() else {
+            continue;
+        };
+        let (skew, lat) = (
+            p["after"]["skew_ps"].as_f64().unwrap(),
+            p["after"]["latency_max_ps"].as_f64().unwrap(),
+        );
+        let (ps, pl) = (
+            pred["skew_ps"].as_f64().unwrap(),
+            pred["latency_max_ps"].as_f64().unwrap(),
+        );
+        assert!(
+            (ps - skew).abs() < 5.0 && (pl - lat).abs() < 5.0,
+            "{} pass: skew predicted {ps}, measured {skew}; latency predicted {pl}, measured {lat}",
+            p["pass"]
+        );
+        seen += 1;
+    }
+    assert!(seen >= 3, "{seen} passes with a prediction");
+}
+
 /// The design and the record after the build and the refinement, at `threads`.
 fn refined_at(threads: u32) -> Built {
     let dir = tempfile::tempdir().unwrap();

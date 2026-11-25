@@ -18,6 +18,15 @@
 //! further down are taken as measured. A child whose cell and place stay and whose input slew
 //! moves by less than [`SLEW_STILL_PS`] keeps its stage.
 //!
+//! **Edges.** A stage is timed as the timer times it: per edge, a buffer at the slew of each
+//! input edge (`StageModel::stage_detail_edges`), a port root as an ideal source at the slew
+//! the timer measured there (`StageModel::ideal_stage_detail`, so the wire from the port to its
+//! first buffers counts when they move), each sink at the thresholds and the capacitance of its
+//! own pin (`StageSink::pin`). The latency and slew of both edges are predicted apart: the
+//! change of an edge is added to the measured value of that edge. One delay or one slew for
+//! both edges (the larger of the two) adds the slower edge's change to the faster one, and
+//! lands the skew of a pass tens of picoseconds from the timer's.
+//!
 //! **Levels.** A pass decides the nets of one level at a time from the root down; the
 //! prediction of a level (the latencies and slews it changes) is carried down before the next
 //! level is decided, so every level of one pass decides against the same timer values and each
@@ -101,11 +110,16 @@ pub enum Kind {
         out: Point,
         /// The capacitance of its input pin in fF.
         in_cap_ff: f64,
+        /// Its input pin.
+        in_pin: u16,
     },
     /// A sink, its pin at the node's place.
     Leaf {
         /// The capacitance of the pin in fF.
         cap_ff: f64,
+        /// The library cell and pin, for a cell pin: the stage reads the thresholds and the
+        /// capacitance of each edge there, as the timer does.
+        pin: Option<(LibCellId, u16)>,
     },
 }
 
@@ -127,6 +141,8 @@ pub struct RCell {
     pub buf: BufferCell,
     /// The index of its output pin among the pins of the cell.
     pub out_pin: u16,
+    /// The index of its input pin.
+    pub in_pin: u16,
     /// Whether the refinement may give this cell to a buffer (a cell of `cts.cells`); a buffer
     /// of another cell keeps it.
     pub usable: bool,
@@ -369,10 +385,21 @@ struct Choice {
 /// One stage as the model gives it.
 #[derive(Clone, Debug, Default)]
 struct Stage {
-    delay: f64,
+    /// Per output edge, the delay of the driver.
+    delay: [f64; 2],
     load: f64,
     worst_slew: f64,
-    sinks: Vec<SinkWire>,
+    /// Per sink, per edge, the wire delay and the slew at the sink.
+    sinks: Vec<[SinkWire; 2]>,
+}
+
+/// A value of an edge no arc times is NaN in the stage detail; a change of it is none.
+fn nz(x: f64) -> f64 {
+    if x.is_nan() { 0.0 } else { x }
+}
+
+fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
 }
 
 /// What one pass reads.
@@ -389,12 +416,12 @@ pub struct Cx<'a> {
     pub lim: Limits,
 }
 
-fn max2(x: [f64; 2]) -> f64 {
-    x[0].max(x[1])
+fn finite_or_zero(x: f64) -> f64 {
+    if x.is_finite() { x } else { 0.0 }
 }
 
-fn min2(x: [f64; 2]) -> f64 {
-    x[0].min(x[1])
+fn max2(x: [f64; 2]) -> f64 {
+    x[0].max(x[1])
 }
 
 /// The predicted latencies below the children of one net for one choice.
@@ -405,11 +432,12 @@ struct NetEval {
     lo: Vec<f64>,
     /// Whether every changed stage keeps the slew and capacitance limits.
     ok: bool,
-    /// Per child, the change of its latency and its new input slew.
-    kid: Vec<(f64, f64)>,
+    /// Per child, the change of its latency and its new input slew, per edge.
+    kid: Vec<([f64; 2], [f64; 2])>,
     /// Per child whose stage was estimated again, the change of the latency and the new
-    /// input slew of each of its loads; empty for the others (their loads move with them).
-    grand: Vec<Vec<(f64, f64)>>,
+    /// input slew of each of its loads, per edge; empty for the others (their loads move with
+    /// them).
+    grand: Vec<Vec<([f64; 2], [f64; 2])>>,
 }
 
 impl NetEval {
@@ -466,30 +494,38 @@ impl Cx<'_> {
         let v = &self.tree.nodes[i as usize];
         match (&v.kind, ch) {
             (Kind::Buffer { .. }, Some(c)) => {
-                let b = &self.cells[usize::from(c.cell)].buf;
+                let r = &self.cells[usize::from(c.cell)];
                 StageSink {
-                    at: b.in_at(c.at),
-                    cap_ff: b.in_cap_ff,
-                    pin: None,
+                    at: r.buf.in_at(c.at),
+                    cap_ff: r.buf.in_cap_ff,
+                    pin: Some((r.buf.cell, r.in_pin)),
                 }
             }
             (Kind::Buffer { cell }, None) => {
-                let b = &self.cells[usize::from(*cell)].buf;
+                let r = &self.cells[usize::from(*cell)];
                 StageSink {
-                    at: b.in_at(v.at),
-                    cap_ff: b.in_cap_ff,
-                    pin: None,
+                    at: r.buf.in_at(v.at),
+                    cap_ff: r.buf.in_cap_ff,
+                    pin: Some((r.buf.cell, r.in_pin)),
                 }
             }
-            (Kind::Fixed { in_cap_ff, .. }, _) => StageSink {
+            (
+                Kind::Fixed {
+                    cell,
+                    in_cap_ff,
+                    in_pin,
+                    ..
+                },
+                _,
+            ) => StageSink {
                 at: v.at,
                 cap_ff: *in_cap_ff,
-                pin: None,
+                pin: Some((*cell, *in_pin)),
             },
-            (Kind::Leaf { cap_ff }, _) => StageSink {
+            (Kind::Leaf { cap_ff, pin }, _) => StageSink {
                 at: v.at,
                 cap_ff: *cap_ff,
-                pin: None,
+                pin: *pin,
             },
             (Kind::Root(_), _) => StageSink {
                 at: v.at,
@@ -509,13 +545,15 @@ impl Cx<'_> {
     }
 
     /// The stage of driver `d` (with choice `own` when it is a buffer) over its children, each
-    /// at `kid(j)`, at input slew `in_slew`. `None` for a port root: no cell drives it.
+    /// at `kid(j)`, at the input slew of each edge `in_slew`. The stage is timed per edge as the
+    /// timer times it: a buffer reads the slew of each input edge, a port root is an ideal
+    /// source. `None` for a root the model has no ideal source for.
     fn stage(
         &self,
         d: u32,
         own: Option<Choice>,
         kid: &dyn Fn(usize) -> Option<Choice>,
-        in_slew: f64,
+        in_slew: [f64; 2],
     ) -> Result<Option<Stage>, Diagnostic> {
         let v = &self.tree.nodes[d as usize];
         let sinks: Vec<StageSink> = self
@@ -531,7 +569,11 @@ impl Cx<'_> {
                 .driver_stage_detail(cell, pin, sc_buffer::NO_DRIVER, at, &sinks)
         };
         let detail = match &v.kind {
-            Kind::Root(None) | Kind::Leaf { .. } => return Ok(None),
+            Kind::Leaf { .. } => return Ok(None),
+            Kind::Root(None) => match self.model.ideal_stage_detail(v.at, &sinks, in_slew)? {
+                Some(d) => d,
+                None => return Ok(None),
+            },
             Kind::Root(Some((cell, pin))) => drv(*cell, *pin, v.at)?,
             Kind::Fixed {
                 cell, out_pin, out, ..
@@ -543,18 +585,27 @@ impl Cx<'_> {
                 });
                 let b = &self.cells[usize::from(c.cell)].buf;
                 self.model
-                    .stage_detail(b.cell, b.out_at(c.at), &sinks, in_slew)?
+                    .stage_detail_edges(b.cell, b.out_at(c.at), &sinks, in_slew)?
             }
         };
         let est = detail.est();
-        detail.worst_sinks(&mut st.sinks);
+        st.sinks = detail.sink[0]
+            .iter()
+            .zip(&detail.sink[1])
+            .map(|(r, f)| {
+                [r, f].map(|w| SinkWire {
+                    delay_ps: nz(w.delay_ps),
+                    slew_ps: nz(w.slew_ps),
+                })
+            })
+            .collect();
         if st.sinks.len() != sinks.len() {
             return Err(Diagnostic::new(
                 INTERNAL,
                 "the stage model gave another number of sinks than the stage has",
             ));
         }
-        st.delay = est.delay_ps;
+        st.delay = [nz(detail.delay_ps[0]), nz(detail.delay_ps[1])];
         st.load = est.load_ff;
         st.worst_slew = est.worst_slew_ps;
         Ok(Some(st))
@@ -589,14 +640,12 @@ struct NetCx<'a, 'b> {
 }
 
 impl NetCx<'_, '_> {
-    fn in_slew(&self, i: u32) -> f64 {
-        let s = max2(self.cx.meas.slew[i as usize]);
-        if s.is_finite() { s } else { 0.0 }
+    fn in_slew(&self, i: u32) -> [f64; 2] {
+        self.cx.meas.slew[i as usize].map(finite_or_zero)
     }
 
-    fn base_in_slew(&self, i: u32) -> f64 {
-        let s = max2(self.base_slew[i as usize]);
-        if s.is_finite() { s } else { 0.0 }
+    fn base_in_slew(&self, i: u32) -> [f64; 2] {
+        self.base_slew[i as usize].map(finite_or_zero)
     }
 
     /// The stage of `d` as it is (its cell after the levels above, at the input slew they
@@ -628,65 +677,78 @@ impl NetCx<'_, '_> {
         };
         let mut ok = nd.as_ref().is_none_or(|s| cx.fits(own_cell, s));
         let dd = match (&nd, &base.d) {
-            (Some(n), Some(b)) => n.delay - b.delay,
-            _ => 0.0,
+            (Some(n), Some(b)) => sub2(n.delay, b.delay),
+            _ => [0.0; 2],
         };
         let mut sub = Vec::with_capacity(kids.len());
         let mut lo = Vec::with_capacity(kids.len());
         let mut kid = Vec::with_capacity(kids.len());
         let mut grand = Vec::with_capacity(kids.len());
         for (j, &c) in kids.iter().enumerate() {
-            // Slews are the measured or predicted ones plus the change the model gives.
+            // Slews are the measured or predicted ones plus the change the model gives, per
+            // edge.
             let (dw, new_slew) = match (&nd, &base.d) {
-                (Some(n), Some(b)) => (
-                    n.sinks[j].delay_ps - b.sinks[j].delay_ps,
-                    self.in_slew(c) + n.sinks[j].slew_ps - b.sinks[j].slew_ps,
-                ),
-                _ => (0.0, self.in_slew(c)),
+                (Some(n), Some(b)) => {
+                    let cur = self.in_slew(c);
+                    let mut dw = [0.0; 2];
+                    let mut ns = cur;
+                    for e in 0..2 {
+                        dw[e] = n.sinks[j][e].delay_ps - b.sinks[j][e].delay_ps;
+                        ns[e] = cur[e] + n.sinks[j][e].slew_ps - b.sinks[j][e].slew_ps;
+                    }
+                    (dw, ns)
+                }
+                _ => ([0.0; 2], self.in_slew(c)),
             };
             let old_slew = self.base_in_slew(c);
-            let common = dd + dw;
+            let common = [dd[0] + dw[0], dd[1] + dw[1]];
             kid.push((common, new_slew));
             let mut gs = Vec::new();
             let ci = c as usize;
             let changed = ch[j] != cx.current(c);
+            let moved = (0..2).any(|e| (new_slew[e] - old_slew[e]).abs() >= SLEW_STILL_PS);
             let s = match (&cx.tree.nodes[ci].kind, &base.kids[j]) {
-                (Kind::Buffer { .. }, Some(bk))
-                    if changed || (new_slew - old_slew).abs() >= SLEW_STILL_PS =>
-                {
+                (Kind::Buffer { .. }, Some(bk)) if changed || moved => {
                     let Some(nk) = cx.stage(c, ch[j], &|_| None, new_slew)? else {
                         return Err(Diagnostic::new(INTERNAL, "a buffer has no stage"));
                     };
                     ok &= cx.fits(ch[j].map(|x| x.cell), &nk);
-                    let dc = nk.delay - bk.delay;
+                    let dc = sub2(nk.delay, bk.delay);
                     let mut m = [f64::NEG_INFINITY; 2];
                     let mut l = f64::INFINITY;
                     for (k, &g) in cx.tree.kids(c).iter().enumerate() {
-                        let dg = common + dc + nk.sinks[k].delay_ps - bk.sinks[k].delay_ps;
-                        gs.push((
-                            dg,
-                            self.base_in_slew(g) + nk.sinks[k].slew_ps - bk.sinks[k].slew_ps,
-                        ));
+                        let mut dg = [0.0; 2];
+                        let mut sg_new = self.base_in_slew(g);
+                        for e in 0..2 {
+                            dg[e] = common[e] + dc[e] + nk.sinks[k][e].delay_ps
+                                - bk.sinks[k][e].delay_ps;
+                            sg_new[e] += nk.sinks[k][e].slew_ps - bk.sinks[k][e].slew_ps;
+                        }
+                        gs.push((dg, sg_new));
                         // The delay of a buffer load at its new input slew: counted at the
                         // level below, and here for the decision.
-                        let ds = match cx.tree.nodes[g as usize].kind {
-                            Kind::Buffer { cell } => {
-                                self.slew_k[usize::from(cell)] * (gs[k].1 - self.base_in_slew(g))
+                        let mut ds = [0.0; 2];
+                        if let Kind::Buffer { cell } = cx.tree.nodes[g as usize].kind {
+                            let was = self.base_in_slew(g);
+                            for e in 0..2 {
+                                ds[e] = self.slew_k[usize::from(cell)] * (sg_new[e] - was[e]);
                             }
-                            _ => 0.0,
-                        };
-                        let sg = self.sub[g as usize];
-                        m[0] = m[0].max(sg[0] + dg + ds);
-                        m[1] = m[1].max(sg[1] + dg + ds);
-                        l = l.min(min2(self.low[g as usize]) + dg + ds);
+                        }
+                        let sgm = self.sub[g as usize];
+                        let lg = self.low[g as usize];
+                        for e in 0..2 {
+                            m[e] = m[e].max(sgm[e] + dg[e] + ds[e]);
+                            l = l.min(lg[e] + dg[e] + ds[e]);
+                        }
                     }
                     (m, l)
                 }
                 _ => {
                     let sc = self.sub[ci];
+                    let lc = self.low[ci];
                     (
-                        [sc[0] + common, sc[1] + common],
-                        min2(self.low[ci]) + common,
+                        [sc[0] + common[0], sc[1] + common[1]],
+                        (lc[0] + common[0]).min(lc[1] + common[1]),
                     )
                 }
             };
@@ -1009,7 +1071,7 @@ pub fn pass(cx: &Cx<'_>, p: Pass) -> Result<(Vec<Set>, Meas), Diagnostic> {
         };
         let res = sc_kernel::try_map(&here, |_, &d| nc.net(d, p))?;
         // The moves of this level, and their prediction carried down to the levels below.
-        let mut add = vec![0.0; tree.nodes.len()];
+        let mut add = vec![[0.0; 2]; tree.nodes.len()];
         let mut any = false;
         for (&d, (sets, e)) in here.iter().zip(res) {
             let Some(e) = e else { continue };
@@ -1017,11 +1079,11 @@ pub fn pass(cx: &Cx<'_>, p: Pass) -> Result<(Vec<Set>, Meas), Diagnostic> {
             for (j, &c) in tree.kids[d as usize].iter().enumerate() {
                 let (dc, sc) = e.kid[j];
                 add[c as usize] = dc;
-                meas.slew[c as usize] = [sc; 2];
+                meas.slew[c as usize] = sc;
                 for (k, &g) in tree.kids[c as usize].iter().enumerate() {
                     if let Some(&(dg, sg)) = e.grand[j].get(k) {
-                        add[g as usize] = dg - dc;
-                        meas.slew[g as usize] = [sg; 2];
+                        add[g as usize] = sub2(dg, dc);
+                        meas.slew[g as usize] = sg;
                     }
                 }
             }
@@ -1033,12 +1095,13 @@ pub fn pass(cx: &Cx<'_>, p: Pass) -> Result<(Vec<Set>, Meas), Diagnostic> {
             }
         }
         if any {
-            let mut acc = vec![0.0; tree.nodes.len()];
+            let mut acc = vec![[0.0; 2]; tree.nodes.len()];
             for i in 0..tree.nodes.len() {
                 let up = tree.nodes[i].parent;
-                acc[i] = add[i] + if up == NONE { 0.0 } else { acc[up as usize] };
-                meas.arr[i][0] += acc[i];
-                meas.arr[i][1] += acc[i];
+                for e in 0..2 {
+                    acc[i][e] = add[i][e] + if up == NONE { 0.0 } else { acc[up as usize][e] };
+                    meas.arr[i][e] += acc[i][e];
+                }
             }
         }
     }

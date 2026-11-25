@@ -27,6 +27,7 @@ Layer 3, see `xtask/layers.toml`. Owns the clock tree builders on plain data: si
 - Geometry is integer; a length is a whole number of database units. Delays are `f64` in ps, computed in a fixed order.
 - A built tree lists parents before children; every sink is reached once (`evaluate` counts it).
 - `evaluate` reads `Built` only, never the arena, so it checks the builders.
+- Refinement times every stage per edge as the timer does (per edge delay, slew and sink wire, a port root as an ideal source, each sink at the thresholds of its pin): `speed_predicts_each_edge_with_the_slew_of_that_edge_down_the_chain` and `relocation_predicts_the_wire_from_a_port_root` hold the prediction of a pass equal to the model's timing of the changed tree, and `refine_predicts_what_the_timer_measures` (`sc-app`) holds it within 5 ps of the timer.
 - Refinement predicts changes, never values: every latency and slew it gives is the measured one plus the change of the model, and a change at a level is counted once, at the net that decides it (a child's delay at the net of its parent; a load's slew effect only in the decision). `the_moves_are_the_same_at_any_thread_count` runs the passes at 1, 2 and 8 threads.
 
 ## Recurring mistakes

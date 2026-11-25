@@ -90,6 +90,7 @@ fn rcell(
             width_sites: 0,
         },
         out_pin: bt.out_pin,
+        in_pin: bt.in_pin,
         usable,
     })
 }
@@ -215,7 +216,7 @@ fn forests(
                     let cap = leaf.map_or(0.0, |l| l.cap_ff);
                     let mp = master_pin(d, p);
                     match (role, mp) {
-                        (r, Some((m, _, inst))) if r.is_repeater() || r == Role::Gate => {
+                        (r, Some((m, ix, inst))) if r.is_repeater() || r == Role::Gate => {
                             let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
                                 return Err(Diagnostic::new(INTERNAL, "a clock cell is a module"));
                             };
@@ -256,6 +257,7 @@ fn forests(
                                         out_pin: u16::try_from(op).unwrap_or(0),
                                         out,
                                         in_cap_ff: cap,
+                                        in_pin: u16::try_from(ix).unwrap_or(0),
                                     },
                                     at,
                                     None,
@@ -263,11 +265,22 @@ fn forests(
                                 )
                             }
                         }
-                        _ => (Kind::Leaf { cap_ff: cap }, at, None, vert),
+                        (_, mp) => {
+                            let pin = mp.and_then(|(_, ix, inst)| {
+                                let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+                                    return None;
+                                };
+                                Some((c, u16::try_from(ix).ok()?))
+                            });
+                            (Kind::Leaf { cap_ff: cap, pin }, at, None, vert)
+                        }
                     }
                 }
                 Obj::Port(port) => (
-                    Kind::Leaf { cap_ff: 0.0 },
+                    Kind::Leaf {
+                        cap_ff: 0.0,
+                        pin: None,
+                    },
                     t.at(i),
                     None,
                     timer.port_vertex(port).map(VertexId),
