@@ -2071,7 +2071,11 @@ fn margin_run(period: f64, margin: Option<f64>) -> Value {
     knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
     resizes_only(&mut c);
     if let Some(m) = margin {
-        knob(&mut c, "opt.repair_timing.setup_margin", KnobValue::Float(m));
+        knob(
+            &mut c,
+            "opt.repair_timing.setup_margin",
+            KnobValue::Float(m),
+        );
     }
     run(&reg, &mut c, 1, json!({}))
 }
