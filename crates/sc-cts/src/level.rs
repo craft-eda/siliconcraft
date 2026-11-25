@@ -457,6 +457,28 @@ fn gather_targets(
 /// the stem, far below the delay of a database unit of stem on any clock cell.
 pub const PAD_TOL_PS: f64 = 0.5;
 
+/// How [`plan_pad`] meets its target: a padding reaches it when it arrives within `tol` ps of
+/// it, past it too (`down` false), or never past it (`down` true: it rounds down, so the
+/// latest arrival of a tree, which sets the targets, never moves up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PadAim {
+    pub tol: f64,
+    pub down: bool,
+}
+
+impl PadAim {
+    /// The aim of the builders: near the target by [`PAD_TOL_PS`], either side.
+    pub(crate) const NEAR: PadAim = PadAim {
+        tol: PAD_TOL_PS,
+        down: false,
+    };
+
+    /// How far past the target an arrival may be.
+    fn over(self) -> f64 {
+        if self.down { 0.0 } else { self.tol }
+    }
+}
+
 /// The padding of one node toward a target arrival: `k` delay stages of `cell` at the node's
 /// point, the lowest moved `stem` database units toward the parent so its output wire adds
 /// delay; with `k = 0` the node's own buffer (cell `own`) is moved instead. `arrival` is the
@@ -614,7 +636,9 @@ pub(crate) fn plan_pad(
     top: f64,
     m: &dyn DelayModel,
     lim: &BuildLimits,
+    aim: PadAim,
 ) -> (Pad, f64) {
+    let (tol, over_tol) = (aim.tol, aim.over());
     let none = Pad {
         k: 0,
         cell: 0,
@@ -622,7 +646,7 @@ pub(crate) fn plan_pad(
         stem: 0,
         arrival: v.above(m).0.tmax,
     };
-    if target - none.arrival <= PAD_TOL_PS {
+    if target - none.arrival <= tol {
         return (none, f64::INFINITY);
     }
     let n = m.cells().len();
@@ -634,7 +658,7 @@ pub(crate) fn plan_pad(
             return false;
         };
         // This many stages already pass the target: more cannot help.
-        if a0 > target + PAD_TOL_PS {
+        if a0 > target + over_tol {
             over = over.min(a0);
             return true;
         }
@@ -642,7 +666,7 @@ pub(crate) fn plan_pad(
             pad_arrival(v, k, dc, own, l, top, m, lim).is_some()
         });
         let stem = longest(lmax, |l| {
-            pad_arrival(v, k, dc, own, l, top, m, lim).is_some_and(|a| a <= target + PAD_TOL_PS)
+            pad_arrival(v, k, dc, own, l, top, m, lim).is_some_and(|a| a <= target + over_tol)
         });
         let arrival = pad_arrival(v, k, dc, own, stem, top, m, lim).unwrap_or(a0);
         let p = Pad {
@@ -652,7 +676,7 @@ pub(crate) fn plan_pad(
             stem,
             arrival,
         };
-        if (target - arrival).abs() <= PAD_TOL_PS {
+        if (target - arrival).abs() <= tol && arrival <= target + over_tol {
             if best.is_none_or(|b| (p.stem, p.k, p.own) < (b.stem, b.k, b.own)) {
                 best = Some(p);
             }
@@ -845,6 +869,7 @@ fn balance_level(
             top,
             model,
             lim,
+            PadAim::NEAR,
         ))
     })?;
     let planned = sc_kernel::try_map(items, |k, it| {
@@ -1526,7 +1551,7 @@ mod tests {
         m.wire = WireRc { r: 0.0, c: 0.001 };
         m.cells[0].width_dbu = 1000;
         let v = Node::leaf(0, Trr::point(Point::default()), 1.0, 0.0);
-        let (pad, _) = plan_pad(&v, 130.0, 0, 0.0, &m, &lim);
+        let (pad, _) = plan_pad(&v, 130.0, 0, 0.0, &m, &lim, PadAim::NEAR);
         assert_eq!((pad.k, pad.cell, pad.stem), (3, 0, 0));
         assert!((pad.arrival - 130.0).abs() < 1e-9, "{}", pad.arrival);
         let toward = Point { x: 10_000, y: 0 };
@@ -1552,6 +1577,32 @@ mod tests {
         );
     }
 
+    /// A padding that rounds down never arrives past its target: with no stem a node of 1 fF
+    /// arrives at 42 ps bare and at 84 ps behind one delay stage, so a target of 83.7 ps is met
+    /// by the stage where the aim of the builders (0.5 ps either side) takes it and passes the
+    /// target by 0.3 ps, and by nothing but the bare node where the padding rounds down. A
+    /// target past the stage is met by it either way.
+    #[test]
+    fn a_padding_that_rounds_down_never_passes_its_target() {
+        let (m, lim) = two_cells();
+        let v = Node::leaf(0, Trr::point(Point::default()), 1.0, 0.0);
+        let down = PadAim {
+            tol: 0.5,
+            down: true,
+        };
+        let (near, _) = plan_pad(&v, 83.7, 0, 0.0, &m, &lim, PadAim::NEAR);
+        assert_eq!(near.arrival, 84.0);
+        let (low, _) = plan_pad(&v, 83.7, 0, 0.0, &m, &lim, down);
+        assert_eq!(low.arrival, 42.0);
+        for target in [84.0, 90.0, 120.0] {
+            let (pad, _) = plan_pad(&v, target, 0, 0.0, &m, &lim, down);
+            assert!(
+                pad.arrival <= target && pad.arrival >= 84.0,
+                "{target}: {pad:?}"
+            );
+        }
+    }
+
     /// A chain whose stem has no direction (the node at the point it points to) goes along x one
     /// way: three stages 1000 units wide at 0, 1000 and 2000, not back and forth over two points.
     #[test]
@@ -1560,7 +1611,7 @@ mod tests {
         m.wire = WireRc { r: 0.0, c: 0.001 };
         m.cells[0].width_dbu = 1000;
         let v = Node::leaf(0, Trr::point(Point::default()), 1.0, 0.0);
-        let (pad, _) = plan_pad(&v, 130.0, 0, 0.0, &m, &lim);
+        let (pad, _) = plan_pad(&v, 130.0, 0, 0.0, &m, &lim, PadAim::NEAR);
         assert_eq!(pad.k, 3);
         let (_, chain) = pad_chain(&v, Point::default(), Point::default(), pad, 0.0, &m);
         let at: Vec<(i32, i32)> = chain

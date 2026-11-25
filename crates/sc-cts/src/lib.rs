@@ -35,4 +35,4 @@ pub use geom::Trr;
 pub use knobs::{CtsClusterKnobs, CtsKnobs, CtsRefineKnobs};
 pub use level::LevelCluster;
 pub use model::{BuildLimits, CellModel, DelayModel, Linear, StageTable, Tabled, WireRc};
-pub use tune::{TuneOut, tune, tune_to};
+pub use tune::{Corr, Rule, TuneOut, below_change, sink_latencies, tune, tune_to};

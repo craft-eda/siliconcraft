@@ -575,7 +575,7 @@ fn a_lone_port_flop_waits_for_a_late_gate() {
     sc_cts::tune(
         &mut b,
         &sinks,
-        &[],
+        &sc_cts::Corr::NONE,
         &m,
         &lim,
         sc_cts::tune::MODEL_ROUNDS,
@@ -720,7 +720,7 @@ fn gates_between_two_levels_are_padded_to_their_level() {
     let out = sc_cts::tune(
         &mut b,
         &sinks,
-        &[],
+        &sc_cts::Corr::NONE,
         &m,
         &lim,
         sc_cts::tune::MODEL_ROUNDS,

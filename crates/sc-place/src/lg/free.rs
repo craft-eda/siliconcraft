@@ -151,6 +151,19 @@ impl FreeSites {
             .min_by_key(|&x| ((x - tx).abs(), x))
     }
 
+    /// The finest step a place can be moved by: the least site width of the segments, in
+    /// database units; 0 when there is no segment.
+    #[must_use]
+    pub fn site_pitch(&self) -> i64 {
+        self.layout
+            .segs
+            .iter()
+            .map(|s| i64::from(s.site_w))
+            .filter(|&p| p > 0)
+            .min()
+            .unwrap_or(0)
+    }
+
     /// Takes the place of width `w` with lower-left corner `at`; false when it is not free
     /// (outside every segment or on a place taken).
     pub fn take(&mut self, at: Point, w: i64) -> bool {

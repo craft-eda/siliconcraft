@@ -2,14 +2,22 @@
 //!
 //! A gate input is planned at one input slew (that of a delay stage); one that a cluster drives
 //! sees the cluster's slew, and the gate and the tree below it are later by the change that
-//! the Liberty tables give for it (`Made::curves`). Two passes over the trees: from the
-//! deepest up, each tree is tuned against those changes and the trees below its gate inputs
-//! as tuned, and tells the tree above how much later it is; then from the root trees down, a
-//! gate input that the tree above leaves early (by less than a delay stage, which it cannot be
-//! padded by there) makes the tree below take the difference as a floor for all its sinks
-//! (`sc_cts::tune_to`, the slow-down slack of each point \[@contango11, Section III-B\]).
+//! the Liberty tables give for it (`Made::curves`, read at the slew the input has as the tree
+//! is, in every round of the tuning). The clock is one hierarchy of ranges. A built tree below
+//! a gate input is one sink of the tree above, ending where the gate input says (its offset)
+//! plus how much later the tree below, as tuned, ends than that (`later`). Every tree has its
+//! target: the latest arrival of its own sinks, and below an early gate input, the latest
+//! arrival of the tree above less the arrival of that input, as a floor for all of its sinks
+//! (`sc_cts::tune_to`, the slow-down slack of each point \[@contango11, Section III-B\]; the
+//! range of a gate input is `[need, allow]`, `need` the delay the tree above leaves to it and
+//! `allow` its slack there, and a pad never passes it, so the latest arrival never moves up
+//! \[@chen96, pp. 231-232\]).
+//!
+//! Up, the deepest trees first, each tree is tuned to its own zero skew: the probe of its range.
+//! The tree above reads where it ends (`later`). Down, from the root trees, each tree is tuned
+//! once from its built state to its probed latest plus what the tree above leaves it (`need`).
 //! The trees of one depth are tuned in parallel, one task per tree; the result is the same at
-//! any thread count.
+//! any thread count. Each tree reports what is left ([`Residual`]).
 //!
 //! After the commit each buffer of a tree, and each sink the placement moved, is put at the
 //! point where it landed (`snap`), so the model figures of the build are those of the legal
@@ -19,10 +27,12 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_ctree::{Adopted, Obj, Role};
-use sc_cts::{BuildLimits, DelayModel, NodeKind, evaluate, node_times, tune_to};
+use sc_cts::{
+    BuildLimits, Corr, DelayModel, NodeKind, evaluate, node_times, sink_latencies, tune_to,
+};
 use sc_kernel::Job;
 
-use super::commit::{Made, below_change};
+use super::commit::Made;
 
 /// Per tree of `made`: the tree above it and the index of its gate input there.
 pub(super) fn parents(a: &Adopted, made: &[Made]) -> Vec<Option<(usize, usize)>> {
@@ -45,47 +55,20 @@ pub(super) fn parents(a: &Adopted, made: &[Made]) -> Vec<Option<(usize, usize)>>
     parent
 }
 
-/// The latency of each sink of `x` under the model (with its offset), NaN for a sink not
-/// reached.
-fn latencies(x: &Made, model: &dyn DelayModel) -> Vec<f64> {
-    let t = node_times(&x.built, &x.sinks, model);
-    let mut lat = vec![f64::NAN; x.sinks.len()];
-    for (i, v) in x.built.nodes.iter().enumerate() {
-        if let NodeKind::Sink(s) = v.kind {
-            let s = s as usize;
-            lat[s] = t.arrival[i] + x.sinks[s].offset_ps;
-        }
-    }
-    lat
-}
-
-/// Per sink of `x`, the change of the latency below a gate input at the slew the input gets
-/// under the model, against its offset ([`below_change`]); 0 for any other sink.
-fn corrections(x: &Made, model: &dyn DelayModel) -> Vec<f64> {
-    let mut corr = vec![0.0; x.sinks.len()];
-    if x.curves.iter().all(Vec::is_empty) {
-        return corr;
-    }
-    let t = node_times(&x.built, &x.sinks, model);
-    for (i, v) in x.built.nodes.iter().enumerate() {
-        if let NodeKind::Sink(s) = v.kind
-            && let Some(c) = x.curves.get(s as usize)
-        {
-            corr[s as usize] = below_change(c, t.slew[i]);
-        }
-    }
-    corr
-}
-
-/// The latency of each sink of `x` with the corrections of its gate inputs and `extra`.
+/// The latency of each sink of `x` with the change its gate input slews give the trees below
+/// them and `extra` (per sink, may be empty): the model's, with the offset, NaN for a sink
+/// not reached.
 fn corrected(x: &Made, extra: &[f64], model: &dyn DelayModel) -> Vec<f64> {
-    let corr = corrections(x, model);
-    latencies(x, model)
-        .into_iter()
-        .zip(corr)
-        .zip(extra)
-        .map(|((l, c), e)| l + c + e)
-        .collect()
+    let t = node_times(&x.built, &x.sinks, model);
+    sink_latencies(
+        &x.built,
+        &x.sinks,
+        &Corr {
+            fixed: extra,
+            curves: &x.curves,
+        },
+        &t,
+    )
 }
 
 /// The largest finite value of `v`.
@@ -95,15 +78,117 @@ fn latest(v: &[f64]) -> f64 {
         .fold(f64::NEG_INFINITY, |a, &b| a.max(b))
 }
 
-/// The trees of `made` balanced across gates on the model in the two passes of the module: up,
-/// each tree tuned against the slews of its gate inputs and the trees below them; down, a tree
-/// below a gate input that is early in the tree above is padded by the difference, so a gate
-/// input that cannot take a part of a delay stage is made up below its gate. The trees of one
-/// depth are tuned in parallel, one task per tree.
+/// A tree as tuned, with its latencies (its `later` included) and the
+/// goal its tuning aimed at: its latest latency, or the floor if that is above.
+struct Settled {
+    tree: Made,
+    lat: Vec<f64>,
+    goal: f64,
+    out: sc_cts::TuneOut,
+}
+
+/// What the balance left of one tree. `need_ps` is the delay the tree above leaves to its gate
+/// input (0 for a tree with no tree above or none left), `achieved_ps` how much later than the
+/// tree above assumed the tree ended. `residual_ps` is the slack that the tuning left at the
+/// sink furthest below its target and `resolution_ps` the finest knob of the tree: a residual
+/// within the resolution is below it, a larger one is in a gap where no knob below reaches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields are the names of the output columns, with their unit"
+)]
+pub(super) struct Residual {
+    pub need_ps: f64,
+    pub achieved_ps: f64,
+    pub residual_ps: f64,
+    pub resolution_ps: f64,
+}
+
+impl Residual {
+    /// The achieved part less the need: below 0 the tree stays early, above 0 it is late.
+    pub(super) fn miss_ps(self) -> f64 {
+        self.achieved_ps - self.need_ps
+    }
+
+    /// Whether the residual is more than the resolution: there is a gap that no knob below the
+    /// tree's points reaches.
+    pub(super) fn in_gap(self) -> bool {
+        self.residual_ps > self.resolution_ps
+    }
+}
+
+/// The tree `x` tuned from `start` against the corrections of its gate inputs (`later` and the
+/// curves) and the floor `floor` (none: its own latest), with its latencies and goal.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the tree, its start and the model"
+)]
+fn tune_one(
+    x: &Made,
+    start: &sc_cts::Built,
+    later: &[f64],
+    floor: f64,
+    model: &dyn DelayModel,
+    lim: &BuildLimits,
+    sites: Option<&dyn sc_cts::tune::Sites>,
+    job: &Job,
+) -> Result<Settled, Diagnostic> {
+    let corr = Corr {
+        fixed: later,
+        curves: &x.curves,
+    };
+    let targets = if floor.is_finite() {
+        vec![floor; x.sinks.len()]
+    } else {
+        Vec::new()
+    };
+    let mut b = start.clone();
+    let out = tune_to(
+        &mut b,
+        &x.sinks,
+        &corr,
+        &targets,
+        model,
+        lim,
+        sc_cts::tune::Rule::Resolution,
+        sc_cts::tune::MODEL_ROUNDS,
+        sites,
+        job,
+    )?;
+    let ev = evaluate(&b, &x.sinks, model, lim.max_slew_ps);
+    let t = node_times(&b, &x.sinks, model);
+    let lat = sink_latencies(&b, &x.sinks, &corr, &t);
+    let goal = latest(&lat).max(floor);
+    let tree = Made {
+        tree: x.tree,
+        built: b,
+        ev,
+        sinks: x.sinks.clone(),
+        objs: x.objs.clone(),
+        curves: x.curves.clone(),
+        gate_cell: x.gate_cell,
+        site: None,
+    };
+    Ok(Settled {
+        tree,
+        lat,
+        goal,
+        out,
+    })
+}
+
+/// The trees of `made` balanced across gates on the model (see the module). Gives the trees as
+/// tuned and what each left.
+///
+/// Up, the deepest trees first: each tree is tuned to its own zero skew, the probe of its
+/// range. The latest of the tuned tree, less the offset of its gate input, is how much later
+/// than the offset the tree below ends (`later`, read by the tree above). Down, from the root
+/// trees: the tree above is final, its gate input has `need`, the part of its latest that the
+/// tree above could not pad (below the resolution of its knobs, or with no knob), and the tree
+/// below is tuned again from its built state, once, to its probed latest plus `need`.
 ///
 /// # Errors
 /// `KRN0002` and `KRN0003` from the job.
-#[allow(clippy::too_many_lines, reason = "the two passes of one balance")]
 pub(super) fn balance(
     a: &Adopted,
     made: &[Made],
@@ -111,7 +196,7 @@ pub(super) fn balance(
     lim: &BuildLimits,
     sites: Option<&dyn sc_cts::tune::Sites>,
     job: &Job,
-) -> Result<(Vec<Made>, Vec<Floor>), Diagnostic> {
+) -> Result<(Vec<Made>, Vec<Residual>), Diagnostic> {
     let parent = parents(a, made);
     let n = made.len();
     let mut depth = vec![0usize; n];
@@ -128,127 +213,87 @@ pub(super) fn balance(
         depth[k] = d;
     }
     let deepest = depth.iter().copied().max().unwrap_or(0);
-    // Per tree and sink, how much later the tree below a gate input is than its offset says
-    // after that tree was tuned against its own gate inputs (pass 1); 0 for any other sink.
+    let at_depth =
+        |d: usize| -> Vec<usize> { (0..n).filter(|&k| depth[k] == d).collect::<Vec<usize>>() };
+    // Per tree and gate input, how much later than its offset says the tree below ends.
     let mut later: Vec<Vec<f64>> = made.iter().map(|x| vec![0.0; x.sinks.len()]).collect();
-    let tune_one = |x: &Made, extra: &[f64], floor: f64| -> Result<Made, Diagnostic> {
-        let mut b = x.built.clone();
-        let corr: Vec<f64> = corrections(x, model)
-            .into_iter()
-            .zip(extra)
-            .map(|(c, e)| c + e)
-            .collect();
-        // The target of every sink is the floor of the tree (zero skew below the gate input).
-        let targets = if floor.is_finite() {
-            vec![floor; x.sinks.len()]
-        } else {
-            Vec::new()
-        };
-        tune_to(
-            &mut b,
-            &x.sinks,
-            &corr,
-            &targets,
-            model,
-            lim,
-            sc_cts::tune::MODEL_ROUNDS,
-            sites,
-            job,
-        )?;
-        let ev = evaluate(&b, &x.sinks, model, lim.max_slew_ps);
-        Ok(Made {
-            tree: x.tree,
-            built: b,
-            ev,
-            sinks: x.sinks.clone(),
-            objs: x.objs.clone(),
-            curves: x.curves.clone(),
-            gate_cell: x.gate_cell,
-            site: None,
-        })
-    };
-    // Pass 1, the deepest trees first: each tree is tuned against the slews its gate inputs
-    // get and the trees below them as tuned, and tells the tree above how much later it is.
-    let mut first: Vec<Option<Made>> = (0..n).map(|_| None).collect();
+    let mut probe: Vec<Option<Settled>> = (0..n).map(|_| None).collect();
     for d in (0..=deepest).rev() {
-        let ids: Vec<usize> = (0..n).filter(|&k| depth[k] == d).collect();
+        let ids = at_depth(d);
         let tuned = sc_kernel::try_map(&ids, |_, &k| {
-            tune_one(&made[k], &later[k], f64::NEG_INFINITY)
+            tune_one(
+                &made[k],
+                &made[k].built,
+                &later[k],
+                f64::NEG_INFINITY,
+                model,
+                lim,
+                sites,
+                job,
+            )
         })?;
-        for (&k, t) in ids.iter().zip(tuned) {
-            if let Some((pk, s)) = parent[k] {
-                let after = latest(&corrected(&t, &later[k], model));
-                let before = made[k].ev.max_ps;
-                if after.is_finite() && after > before {
-                    later[pk][s] = after - before;
+        for (&k, s) in ids.iter().zip(tuned) {
+            if let Some((pk, g)) = parent[k] {
+                let ended = latest(&s.lat) - made[pk].sinks[g].offset_ps;
+                if ended.is_finite() {
+                    later[pk][g] = ended;
                 }
             }
-            first[k] = Some(t);
+            probe[k] = Some(s);
         }
     }
-    let first: Vec<Made> = first.into_iter().flatten().collect();
-    // Pass 2, from the root trees down: a tree below a gate input that is early in the tree
-    // above takes the difference as its floor.
-    let mut next: Vec<Option<Made>> = (0..n).map(|_| None).collect();
-    let mut floor = vec![Floor::default(); n];
+    let probe: Vec<Settled> = probe.into_iter().flatten().collect();
+    let mut fin: Vec<Option<Settled>> = (0..n).map(|_| None).collect();
+    let mut left = vec![Residual::default(); n];
     for d in 0..=deepest {
-        let ids: Vec<usize> = (0..n).filter(|&k| depth[k] == d).collect();
-        // The floor of each tree: its latest latency plus how early its gate input is in the
-        // tree above, as tuned.
-        let floors: Vec<f64> = ids
+        let ids = at_depth(d);
+        // What the tree above leaves to each tree of this depth.
+        let need: Vec<f64> = ids
             .iter()
             .map(|&k| {
                 let Some((pk, s)) = parent[k] else {
-                    return f64::NEG_INFINITY;
+                    return 0.0;
                 };
-                let Some(p) = next[pk].as_ref() else {
-                    return f64::NEG_INFINITY;
+                let Some(p) = fin[pk].as_ref() else {
+                    return 0.0;
                 };
-                let lp = corrected(p, &later[pk], model);
-                let early = latest(&lp) - lp[s];
-                if early.is_finite() && early > 0.0 {
-                    latest(&corrected(&first[k], &later[k], model)) + early
-                } else {
-                    f64::NEG_INFINITY
-                }
+                (p.goal - p.lat[s]).max(0.0)
             })
             .collect();
         let tuned = sc_kernel::try_map(&ids, |j, &k| {
-            let t = if floors[j].is_finite() {
-                tune_one(&first[k], &later[k], floors[j])?
+            let own = latest(&probe[k].lat);
+            let floor = if need[j] > 0.0 {
+                own + need[j]
             } else {
-                first[k].clone()
+                f64::NEG_INFINITY
             };
-            Ok(t)
+            tune_one(
+                &made[k],
+                &made[k].built,
+                &later[k],
+                floor,
+                model,
+                lim,
+                sites,
+                job,
+            )
         })?;
-        for ((&k, t), &f) in ids.iter().zip(tuned).zip(&floors) {
-            if f.is_finite() {
-                let was = latest(&corrected(&first[k], &later[k], model));
-                floor[k] = Floor {
-                    need_ps: f - was,
-                    achieved_ps: latest(&corrected(&t, &later[k], model)) - was,
-                };
-            }
-            next[k] = Some(t);
+        for ((&k, s), &e) in ids.iter().zip(tuned).zip(&need) {
+            left[k] = Residual {
+                need_ps: e,
+                achieved_ps: if e > 0.0 {
+                    latest(&s.lat) - latest(&probe[k].lat)
+                } else {
+                    0.0
+                },
+                residual_ps: s.out.residual_ps,
+                resolution_ps: s.out.resolution_ps,
+            };
+            fin[k] = Some(s);
         }
     }
-    Ok((next.into_iter().flatten().collect(), floor))
-}
-
-/// The floor of one tree in the balance: how much later than its latest after the first pass
-/// its gate input asks it to be (`need_ps`, 0 for a tree with no floor), and how much later
-/// the tune made it (`achieved_ps`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Floor {
-    pub need_ps: f64,
-    pub achieved_ps: f64,
-}
-
-impl Floor {
-    /// The achieved part less the need: below 0 the tree stays early, above 0 it is late.
-    pub(super) fn miss_ps(self) -> f64 {
-        self.achieved_ps - self.need_ps
-    }
+    let trees = fin.into_iter().flatten().map(|s| s.tree).collect();
+    Ok((trees, left))
 }
 
 /// The latency of each sink of each tree from its root pin under the model, with its offset
@@ -454,5 +499,37 @@ pub(super) fn snap(
             }
         }
         x.ev = evaluate(&x.built, &x.sinks, model, lim.max_slew_ps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The residual of a tree is below the resolution of its knobs or in a gap with no knob
+    /// below; a miss is what the tree achieved less what the tree above left to it.
+    #[test]
+    fn a_residual_is_below_the_resolution_or_in_a_gap() {
+        let r = |residual_ps, resolution_ps| Residual {
+            need_ps: 60.0,
+            achieved_ps: 57.5,
+            residual_ps,
+            resolution_ps,
+        };
+        assert!(!r(0.3, 0.37).in_gap());
+        assert!(!r(0.37, 0.37).in_gap());
+        assert!(r(0.38, 0.37).in_gap());
+        assert!(r(80.0, 0.04).in_gap());
+        assert!((r(0.0, 0.0).miss_ps() + 2.5).abs() < 1e-12);
+        assert!(!Residual::default().in_gap());
+    }
+
+    /// The latest of a list leaves out NaN (a sink the tree does not reach) and is the lowest
+    /// number for none.
+    #[test]
+    fn the_latest_leaves_out_a_sink_not_reached() {
+        assert_eq!(latest(&[1.0, f64::NAN, 3.0, 2.0]), 3.0);
+        assert_eq!(latest(&[f64::NAN]), f64::NEG_INFINITY);
+        assert_eq!(latest(&[]), f64::NEG_INFINITY);
     }
 }

@@ -512,9 +512,9 @@ pub struct BuildOut {
     /// The same at the legal places.
     pub model_global_skew_ps: f64,
     /// The same at the legal places with each tree below a gate moved, with the trees below
-    /// it, by the part of its floor it missed (`floor_achieved_ps` less `floor_need_ps`): the
-    /// skew if every floor were met exactly.
-    pub model_global_skew_floors_met_ps: f64,
+    /// it, by the part of its floor it missed (`achieved_ps` less `need_ps`): the
+    /// skew if every need were met exactly.
+    pub model_global_skew_needs_met_ps: f64,
 }
 
 /// The figures of one built tree.
@@ -535,10 +535,20 @@ pub struct TreeBuilt {
     /// Whether the root is the output of a gate of the tree above.
     pub gated: bool,
     /// How much later than its latest the gate input above asks the tree to be in the balance
-    /// across gates (its floor), in ps; 0 for a tree with no floor.
-    pub floor_need_ps: f64,
+    /// across gates (the delay the tree above leaves to its gate input: its `need`), in ps; 0
+    /// for a tree with none.
+    pub need_ps: f64,
     /// How much later the balance made it, in ps.
-    pub floor_achieved_ps: f64,
+    pub achieved_ps: f64,
+    /// The slack left at the sink furthest below the target of the tree after the balance, in
+    /// ps (the sinks that are gate inputs left out).
+    pub residual_ps: f64,
+    /// The finest resolution of a knob of the tree in ps: the delay that one site pitch of wire
+    /// adds on the net of a point's driver.
+    pub resolution_ps: f64,
+    /// Whether the residual is above the resolution: a gap that no knob below the points of
+    /// the tree reaches (false: the residual is below the resolution).
+    pub in_gap: bool,
     /// The mean change of the model latency of its sinks that are not gate inputs (all sinks
     /// when it has only gate inputs) from the planned places to the legal places, in ps, from
     /// the clock source (the trees above it included).
@@ -744,11 +754,11 @@ impl Command<Ctx> for BuildCmd {
             }
         };
         // Across gates on the model: a gate input its tree leaves early is made up below it.
-        let (mut made, floors) = if k.builder == "level_cluster" {
+        let (mut made, left) = if k.builder == "level_cluster" {
             super::close::balance(&a, &made, &model, &lim, Some(&sites), &ctx.env.job)?
         } else {
             let n = made.len();
-            (made, vec![super::close::Floor::default(); n])
+            (made, vec![super::close::Residual::default(); n])
         };
         super::close::take_sites(&mut made, &mut sites, &model, &lim);
         let parent = super::close::parents(&a, &made);
@@ -805,8 +815,11 @@ impl Command<Ctx> for BuildCmd {
                 model_latency_min_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.min_ps },
                 model_latency_max_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.max_ps },
                 gated: parent[k].is_some(),
-                floor_need_ps: floors[k].need_ps,
-                floor_achieved_ps: floors[k].achieved_ps,
+                need_ps: left[k].need_ps,
+                achieved_ps: left[k].achieved_ps,
+                residual_ps: left[k].residual_ps,
+                resolution_ps: left[k].resolution_ps,
+                in_gap: left[k].in_gap(),
                 snap_shift_ps,
                 snap_shift_own_ps,
                 stem_um,
@@ -840,12 +853,12 @@ impl Command<Ctx> for BuildCmd {
         if !out.model_latency_min_ps.is_finite() {
             out.model_latency_min_ps = 0.0;
         }
-        let met: Vec<f64> = floors.iter().map(|f| -f.miss_ps()).collect();
+        let met: Vec<f64> = left.iter().map(|f| -f.miss_ps()).collect();
         out.model_global_skew_balanced_ps =
             super::close::spread(&super::close::global(&made, &parent, &planned, &none));
         out.model_global_skew_ps =
             super::close::spread(&super::close::global(&made, &parent, &legal, &none));
-        out.model_global_skew_floors_met_ps =
+        out.model_global_skew_needs_met_ps =
             super::close::spread(&super::close::global(&made, &parent, &legal, &met));
         if slew_over + cap_over + over > 0 {
             ctx.env.emit(Diagnostic::new(

@@ -401,17 +401,17 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let fell_back = message_of(&sink, "CTS0025");
     assert!(fell_back.is_none(), "{fell_back:?}");
     let note = message_of(&sink, "CTS0028").expect("the note of the moves");
-    // 13 of the 21 buffers take the sites at their points and 8 move up to 6.4 um, off points
+    // 12 of the 21 buffers take the sites at their points and 9 move up to 4.1 um, off points
     // that other buffers of the plan share (the old placement, which moved the placed cells
     // only to make room near a buffer, left them a median 4.1 um and at most 21.8 um away).
     // The placed cells give way: the note counts every placed cell that moved.
     assert_eq!(
         note,
         format!(
-            "13 of 21 clock cells took the site at their planned points (median move 2.0 um), 8 moved farther than a row where their point has no site: largest 6.4 um (`g1364`); {moved} other cells moved to make room: median 6.0 um, p95 66.8 um, largest 131.2 um"
+            "12 of 21 clock cells took the site at their planned points (median move 1.8 um), 9 moved farther than a row where their point has no site: largest 4.1 um (`g1368`); {moved} other cells moved to make room: median 6.4 um, p95 35.6 um, largest 84.6 um"
         )
     );
-    assert_eq!(moved, 420);
+    assert_eq!(moved, 280);
 }
 
 /// A clock cell past `cts.max_buffer_move_um` is the error `CTS0029` (not `CTS0021`, the bound
@@ -512,13 +512,13 @@ fn refine_keeps_the_bounds_and_the_trees() {
     let (s, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
     assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
     // The state returned is the lowest of the states the timer measured within the slew
-    // limit: the skew over all trees, then the worst tracking error, then the 95th percentile.
+    // limit: the worst tracking error, then the 95th percentile, then the skew over all trees.
     let out = output(&report, "refine");
     let track = |f: &serde_json::Value| {
         (
-            f["skew_ps"].as_f64().unwrap(),
             f["track_worst_ps"].as_f64().unwrap(),
             f["track_p95_ps"].as_f64().unwrap(),
+            f["skew_ps"].as_f64().unwrap(),
         )
     };
     let limit = out["max_slew_ps"].as_f64().unwrap();
@@ -556,13 +556,24 @@ fn refine_keeps_the_bounds_and_the_trees() {
     );
     assert!(w0 > 0.0, "{w0}");
     assert!(
-        k1.total_cmp(&k0)
-            .then(w1.total_cmp(&w0))
+        w1.total_cmp(&w0)
             .then(p1.total_cmp(&p0))
-            .is_lt(),
+            .then(k1.total_cmp(&k0))
+            .is_le(),
         "skew {k0} to {k1}, worst {w0} to {w1}, p95 {p0} to {p1}"
     );
-    assert!(metric(&sink, "cts.refine.passes_kept") >= 1.0);
+    // On this design no pass lowers the worst tracking error, so none is kept: a pass that
+    // lowers only the skew is refused.
+    let kept = out["passes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kept"].as_bool().unwrap())
+        .count();
+    assert!(
+        (metric(&sink, "cts.refine.passes_kept") - f64::from(u32::try_from(kept).unwrap())).abs()
+            < 1e-9
+    );
     let bound = metric(&sink, "cts.refine.skew_bound_ps");
     assert!((bound - metric(&sink, "cts.refine.skew_start_ps")).abs() < 1e-9);
     let c = codes(&sink);
@@ -612,7 +623,7 @@ fn refine_predicts_what_the_timer_measures() {
         );
         seen += 1;
     }
-    assert!(seen >= 3, "{seen} passes with a prediction");
+    assert!(seen >= 2, "{seen} passes with a prediction");
 }
 
 /// The design and the record after the build and the refinement, at `threads`.

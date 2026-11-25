@@ -6781,9 +6781,9 @@ better = "lower"
 change = { abs = 20 }
 
 [[metric]]
-key = "cts.model_global_skew_floors_met_ps"
+key = "cts.model_global_skew_needs_met_ps"
 stage = "cts"
-label = "cts: model skew over all sinks, floors met"
+label = "cts: model skew over all sinks, needs met"
 unit = "ps"
 digits = 1
 better = "lower"

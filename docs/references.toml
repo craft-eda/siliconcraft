@@ -2348,6 +2348,7 @@ year = 2002
 doi = "10.1145/567270.567271"
 
 [chen96]
+authors = ["Y. P. Chen", "D. F. Wong"]
 title = "An Algorithm for Zero-Skew Clock Tree Routing with Buffer Insertion"
 venue = "Proc. European Design and Test Conference (ED&TC) 1996"
 pages = "230-236"

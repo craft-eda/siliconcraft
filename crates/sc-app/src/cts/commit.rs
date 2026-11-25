@@ -12,6 +12,7 @@ use sc_api::live::Live;
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_ctree::{Adopted, NodeData, Obj, Role, Tree};
+use sc_cts::tune::SLEWS;
 use sc_cts::{
     BuildLimits, Built, DelayModel, Evaluation, GreedyDme, LevelCluster, NodeKind, Sink,
     TreeBuilder, TreeInput, evaluate,
@@ -57,28 +58,6 @@ pub(super) struct Made {
     /// The buffer the gate at the root drives alone, on the site the build took for it: its
     /// node and its place. The commit puts it there and legalisation keeps it.
     pub site: Option<(usize, super::sites::OnSite)>,
-}
-
-/// The input slews in ps at which the latency below a gate input is read: the offset is taken
-/// at one of them, the balance across gates reads the slew the input gets.
-pub(super) const SLEWS: [f64; 9] = [0.0, 50.0, 100.0, 150.0, 200.0, 300.0, 400.0, 600.0, 800.0];
-
-/// The change of the latency below a gate input of `curve` at input slew `slew` (linear
-/// between the points of [`SLEWS`], the end points held beyond them); 0 for any other sink.
-pub(super) fn below_change(curve: &[f64], slew: f64) -> f64 {
-    if curve.len() != SLEWS.len() || !slew.is_finite() {
-        return 0.0;
-    }
-    if slew <= SLEWS[0] {
-        return curve[0];
-    }
-    for k in 1..SLEWS.len() {
-        if slew <= SLEWS[k] {
-            let f = (slew - SLEWS[k - 1]) / (SLEWS[k] - SLEWS[k - 1]);
-            return curve[k - 1] + f * (curve[k] - curve[k - 1]);
-        }
-    }
-    curve[SLEWS.len() - 1]
 }
 
 /// The sinks of each adopted tree, and the depth of each tree below the root trees (a tree is
@@ -452,7 +431,7 @@ pub(super) fn build_all(
                 sc_cts::tune(
                     &mut b,
                     &j.sinks,
-                    &[],
+                    &sc_cts::Corr::NONE,
                     model,
                     lim,
                     sc_cts::tune::MODEL_ROUNDS,

@@ -123,4 +123,8 @@ impl sc_cts::tune::Sites for Sites<'_> {
     fn site(&self, cell: u16, at: Point) -> Option<Point> {
         self.place(cell, at).map(|s| s.pin)
     }
+
+    fn pitch_dbu(&self) -> i64 {
+        self.free.site_pitch()
+    }
 }

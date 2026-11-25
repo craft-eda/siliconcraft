@@ -6,10 +6,10 @@
 //! latency and runs the setup and the hold repair of `opt.repair_timing`. The table has the
 //! skew and the tracking error, the latency (smallest, median, largest), the buffers and area
 //! by role, the latency of the latest sink of each clock split by the role of the buffers on its
-//! way, the trees below clock gates as `cts.build` reports them (the floor each needs in the
+//! way, the trees below clock gates as `cts.build` reports them (the need of each in the
 //! balance across gates, the part achieved and the miss, the shift of its sinks from the planned
 //! to the legal places, the stem from the gate) in one summary line with the model skew after
-//! the balance, at the legal places and with every floor met, the worst clock slew, the wall time, CPU time and peak memory of the clock tree steps
+//! the balance, at the legal places and with every need met, the worst clock slew, the wall time, CPU time and peak memory of the clock tree steps
 //! (the run less a run that only loads the checkpoint), and the load average. One JSON file has
 //! the same numbers. The fixture of its tests is the log text that the script prints.
 //!
@@ -80,7 +80,7 @@ pub(crate) struct PassRow {
 pub(crate) struct GatedRow {
     /// The root pin: the output of the gate.
     pub root: String,
-    /// How much later the gate input above asks the tree to be (its floor), in ps.
+    /// How much later the gate input above asks the tree to be (its need), in ps.
     pub need_ps: f64,
     /// How much later the balance made it.
     pub achieved_ps: f64,
@@ -96,22 +96,31 @@ pub(crate) struct GatedRow {
     pub stem_um: f64,
     /// The latest arrival at the end of that wire from the gate input, in ps.
     pub stem_ps: f64,
+    /// The slack the balance left at the sink of the tree furthest below its target, in ps.
+    #[serde(default)]
+    pub residual_ps: f64,
+    /// The finest resolution of a knob of the tree, in ps.
+    #[serde(default)]
+    pub resolution_ps: f64,
+    /// Whether the residual is above the resolution: a gap with no knob below.
+    #[serde(default)]
+    pub in_gap: bool,
 }
 
 /// The gated trees of a design in one line: counts and means of the columns of [`GatedRow`],
 /// and the model skew over all sinks after the balance, at the legal places and with every
-/// floor met exactly.
+/// need met exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub(crate) struct GatedSummary {
     pub trees: u64,
-    /// Trees with a floor (`need_ps` above 0).
-    pub floors: u64,
-    /// Means over the trees with a floor.
+    /// Trees with a need (`need_ps` above 0).
+    pub needs: u64,
+    /// Means over the trees with a need.
     pub need_mean_ps: f64,
     pub achieved_mean_ps: f64,
     pub miss_mean_ps: f64,
     pub miss_abs_mean_ps: f64,
-    /// Trees with a floor missed by more than 10 ps either way.
+    /// Trees with a need missed by more than 10 ps either way.
     pub missed_over_10: u64,
     /// Means and largest over all gated trees.
     pub snap_mean_ps: f64,
@@ -122,7 +131,22 @@ pub(crate) struct GatedSummary {
     pub stem_mean_ps: f64,
     pub skew_balanced_ps: f64,
     pub skew_snapped_ps: f64,
-    pub skew_floors_met_ps: f64,
+    pub skew_needs_met_ps: f64,
+    /// The trees whose residual is within the resolution of their knobs, and the mean of it.
+    #[serde(default)]
+    pub below_trees: u64,
+    #[serde(default)]
+    pub below_residual_mean_ps: f64,
+    /// The trees whose residual is above it (a gap with no knob below), its mean and largest.
+    #[serde(default)]
+    pub gap_trees: u64,
+    #[serde(default)]
+    pub gap_residual_mean_ps: f64,
+    #[serde(default)]
+    pub gap_residual_max_ps: f64,
+    /// The mean resolution over all trees, in ps.
+    #[serde(default)]
+    pub resolution_mean_ps: f64,
 }
 
 /// The mean of `v`; 0 for none.
@@ -141,7 +165,7 @@ pub(crate) fn summarise(rows: &[GatedRow], skews: [f64; 3]) -> GatedSummary {
     let fl: Vec<&GatedRow> = rows.iter().filter(|r| r.need_ps > 0.0).collect();
     GatedSummary {
         trees: rows.len() as u64,
-        floors: fl.len() as u64,
+        needs: fl.len() as u64,
         need_mean_ps: mean(fl.iter().map(|r| r.need_ps)),
         achieved_mean_ps: mean(fl.iter().map(|r| r.achieved_ps)),
         miss_mean_ps: mean(fl.iter().map(|r| r.miss_ps)),
@@ -154,7 +178,17 @@ pub(crate) fn summarise(rows: &[GatedRow], skews: [f64; 3]) -> GatedSummary {
         stem_mean_ps: mean(rows.iter().map(|r| r.stem_ps)),
         skew_balanced_ps: skews[0],
         skew_snapped_ps: skews[1],
-        skew_floors_met_ps: skews[2],
+        skew_needs_met_ps: skews[2],
+        below_trees: rows.iter().filter(|r| !r.in_gap).count() as u64,
+        below_residual_mean_ps: mean(rows.iter().filter(|r| !r.in_gap).map(|r| r.residual_ps)),
+        gap_trees: rows.iter().filter(|r| r.in_gap).count() as u64,
+        gap_residual_mean_ps: mean(rows.iter().filter(|r| r.in_gap).map(|r| r.residual_ps)),
+        gap_residual_max_ps: rows
+            .iter()
+            .filter(|r| r.in_gap)
+            .map(|r| r.residual_ps)
+            .fold(0.0, f64::max),
+        resolution_mean_ps: mean(rows.iter().map(|r| r.resolution_ps)),
     }
 }
 
@@ -207,12 +241,12 @@ pub(crate) fn script(checkpoint: &Path, refine: bool, repair: bool, with_cts: bo
          set b [cts.build -label cts]\n\
          kv build.buffers [dict get $b buffers]\n\
          kv build.area_um2 [dict get $b area_um2]\n\
-         foreach k {model_global_skew_balanced_ps model_global_skew_ps model_global_skew_floors_met_ps} {\n\
+         foreach k {model_global_skew_balanced_ps model_global_skew_ps model_global_skew_needs_met_ps} {\n\
          \tkv build.$k [dict get $b $k]\n\
          }\n\
          foreach t [dict get $b per_tree] {\n\
          \tif {[dict get $t gated]} {\n\
-         \t\tputs \"GATED [dict get $t floor_need_ps] [dict get $t floor_achieved_ps] [dict get $t snap_shift_ps] [dict get $t snap_shift_own_ps] [dict get $t stem_um] [dict get $t stem_ps] [dict get $t root]\"\n\
+         \t\tputs \"GATED [dict get $t need_ps] [dict get $t achieved_ps] [dict get $t snap_shift_ps] [dict get $t snap_shift_own_ps] [dict get $t stem_um] [dict get $t stem_ps] [dict get $t residual_ps] [dict get $t resolution_ps] [expr {[dict get $t in_gap] ? 1 : 0}] [dict get $t root]\"\n\
          \t}\n\
          }\n",
     );
@@ -262,10 +296,23 @@ pub(crate) fn script(checkpoint: &Path, refine: bool, repair: bool, with_cts: bo
 }
 
 /// The row of a `GATED` line (the words after the tag): need, achieved, snap, own snap, stem
-/// length and delay, then the root pin (which may hold spaces).
+/// length and delay, residual, resolution and 0 or 1 for a gap, then the root pin (which may
+/// hold spaces).
 fn gated_row(w: &[&str]) -> Result<GatedRow> {
     let num = |w: &str| -> Result<f64> { w.parse().with_context(|| format!("`{w}` is no number")) };
-    let [need, achieved, snap, snap_own, stem_um, stem_ps, root @ ..] = w else {
+    let [
+        need,
+        achieved,
+        snap,
+        snap_own,
+        stem_um,
+        stem_ps,
+        residual,
+        resolution,
+        gap,
+        root @ ..,
+    ] = w
+    else {
         bail!("a GATED line with {} words", w.len());
     };
     let (need, achieved) = (num(need)?, num(achieved)?);
@@ -278,6 +325,9 @@ fn gated_row(w: &[&str]) -> Result<GatedRow> {
         snap_own_ps: num(snap_own)?,
         stem_um: num(stem_um)?,
         stem_ps: num(stem_ps)?,
+        residual_ps: num(residual)?,
+        resolution_ps: num(resolution)?,
+        in_gap: *gap == "1",
     })
 }
 
@@ -312,7 +362,7 @@ pub(crate) fn parse(log: &str) -> Result<Table> {
                     "refine.track_p95_ps" => t.track_p95_ps = x,
                     "build.model_global_skew_balanced_ps" => skews[0] = x,
                     "build.model_global_skew_ps" => skews[1] = x,
-                    "build.model_global_skew_floors_met_ps" => skews[2] = x,
+                    "build.model_global_skew_needs_met_ps" => skews[2] = x,
                     _ => {}
                 }
             }
@@ -410,15 +460,15 @@ fn render_passes(s: &mut String, passes: &[PassRow]) {
     }
 }
 
-/// The summary of the gated trees: the floors (need, achieved, miss), the snap shift and the
-/// stem, and the model skew after the balance, at the legal places and with the floors met.
+/// The summary of the gated trees: the needs (need, achieved, miss), the snap shift and the
+/// stem, and the model skew after the balance, at the legal places and with the needs met.
 fn render_gated(s: &mut String, g: &GatedSummary) {
     let _ = writeln!(
         s,
-        "{:<22} {} trees, {} with a floor: need {:.1}, achieved {:.1}, miss {:+.1} (|miss| {:.1}, {} beyond 10 ps)",
-        "gated floors (mean ps)",
+        "{:<22} {} trees, {} with a need: need {:.1}, achieved {:.1}, miss {:+.1} (|miss| {:.1}, {} beyond 10 ps)",
+        "gated needs (mean ps)",
         g.trees,
-        g.floors,
+        g.needs,
         g.need_mean_ps,
         g.achieved_mean_ps,
         g.miss_mean_ps,
@@ -437,8 +487,19 @@ fn render_gated(s: &mut String, g: &GatedSummary) {
     );
     let _ = writeln!(
         s,
-        "{:<22} balanced {:.1}, legal {:.1}, floors met {:.1} ps",
-        "model skew", g.skew_balanced_ps, g.skew_snapped_ps, g.skew_floors_met_ps
+        "{:<22} {} trees below the resolution ({:.2} ps mean, resolution {:.2} ps mean), {} in a gap with no knob below ({:.1} ps mean, {:.1} ps largest)",
+        "gated residual",
+        g.below_trees,
+        g.below_residual_mean_ps,
+        g.resolution_mean_ps,
+        g.gap_trees,
+        g.gap_residual_mean_ps,
+        g.gap_residual_max_ps
+    );
+    let _ = writeln!(
+        s,
+        "{:<22} balanced {:.1}, legal {:.1}, needs met {:.1} ps",
+        "model skew", g.skew_balanced_ps, g.skew_snapped_ps, g.skew_needs_met_ps
     );
 }
 
@@ -763,10 +824,10 @@ SETUP -5.0 END 1.0
         let log = "\
 KV build.model_global_skew_balanced_ps 120.0
 KV build.model_global_skew_ps 150.0
-KV build.model_global_skew_floors_met_ps 90.0
-GATED 40.0 25.0 30.0 3.0 12.5 210.0 top/cg0/GCLK
-GATED 0 0 20.0 0.0 7.5 190.0 top/cg1/GCLK
-GATED 10.0 30.0 -4.0 -6.0 0.0 150.0 top/cg 2/GCLK
+KV build.model_global_skew_needs_met_ps 90.0
+GATED 40.0 25.0 30.0 3.0 12.5 210.0 0.25 0.5 0 top/cg0/GCLK
+GATED 0 0 20.0 0.0 7.5 190.0 0.5 0.5 0 top/cg1/GCLK
+GATED 10.0 30.0 -4.0 -6.0 0.0 150.0 12.0 0.25 1 top/cg 2/GCLK
 LATS 1.0
 ";
         let t = parse(log).unwrap();
@@ -779,7 +840,7 @@ LATS 1.0
             );
         }
         let g = t.gated_summary;
-        assert_eq!((g.trees, g.floors, g.missed_over_10), (3, 2, 2));
+        assert_eq!((g.trees, g.needs, g.missed_over_10), (3, 2, 2));
         assert!((g.need_mean_ps - 25.0).abs() < 1e-9);
         assert!((g.achieved_mean_ps - 27.5).abs() < 1e-9);
         // The mean miss is the mean achieved less the mean need, over the same trees.
@@ -790,14 +851,22 @@ LATS 1.0
         assert!((g.snap_own_mean_ps + 1.0).abs() < 1e-9);
         assert!((g.stem_mean_ps - 550.0 / 3.0).abs() < 1e-9);
         assert_eq!(
-            (g.skew_balanced_ps, g.skew_snapped_ps, g.skew_floors_met_ps),
+            (g.skew_balanced_ps, g.skew_snapped_ps, g.skew_needs_met_ps),
             (120.0, 150.0, 90.0)
         );
+        // Two trees end within the resolution of their knobs, one in a gap with no knob below.
+        assert_eq!((g.below_trees, g.gap_trees), (2, 1));
+        assert!((g.below_residual_mean_ps - 0.375).abs() < 1e-9);
+        assert!((g.gap_residual_mean_ps - 12.0).abs() < 1e-9);
+        assert!((g.gap_residual_max_ps - 12.0).abs() < 1e-9);
+        assert!((g.resolution_mean_ps - 1.25 / 3.0).abs() < 1e-9);
+        assert!(t.gated[2].in_gap && !t.gated[0].in_gap && !t.gated[1].in_gap);
         let s = render(&t);
         for want in [
-            "3 trees, 2 with a floor: need 25.0, achieved 27.5, miss +2.5 (|miss| 17.5, 2 beyond 10 ps)",
+            "2 trees below the resolution (0.38 ps mean, resolution 0.42 ps mean), 1 in a gap with no knob below (12.0 ps mean, 12.0 ps largest)",
+            "3 trees, 2 with a need: need 25.0, achieved 27.5, miss +2.5 (|miss| 17.5, 2 beyond 10 ps)",
             "snap +15.3 ps mean (-1.0 own), +30.0 ps max; stem 6.7 um, 183.3 ps",
-            "balanced 120.0, legal 150.0, floors met 90.0 ps",
+            "balanced 120.0, legal 150.0, needs met 90.0 ps",
         ] {
             assert!(s.contains(want), "{want:?} missing in\n{s}");
         }

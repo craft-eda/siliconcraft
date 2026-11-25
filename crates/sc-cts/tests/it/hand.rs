@@ -258,16 +258,10 @@ fn the_input_slew_of_a_buffer_comes_from_the_stage_above() {
     assert_eq!(ev.latency[0], 272.5, "{ev:?}");
 }
 
-/// Two buffers under the root buffer, one of them 50 ps early (its sink has no offset, the
-/// other's has 50 ps). The tuning slows the early buffer by its slack: a stem toward its driver
-/// (its own wire, read at its slew) or delay stages, and the skew is gone within the tolerance.
-/// The padding is real wire or real buffers: the tree has more of one of them after.
-#[test]
-fn the_tuning_slows_the_early_subtree_by_its_slack() {
-    let m = tabled(true);
-    let mut lim = crate::common::limits();
-    lim.max_slew_ps = 1000.0;
-    let mut b = sc_cts::Built {
+/// Two buffers under the root buffer, one of them 50 ps early: its sink has no offset, the
+/// other's has 50 ps.
+fn two_subtrees() -> (sc_cts::Built, [sc_cts::Sink; 2]) {
+    let b = sc_cts::Built {
         nodes: vec![
             node(NodeKind::Root, sc_cts::dme::NONE, p(300, 0), 0, 0),
             node(NodeKind::Buffer(0), 0, p(300, 0), 0, 0),
@@ -285,13 +279,35 @@ fn the_tuning_slows_the_early_subtree_by_its_slack() {
     };
     let mut sinks = [sink(110, 0, 5.0), sink(510, 0, 5.0)];
     sinks[1].offset_ps = 50.0;
+    (b, sinks)
+}
+
+/// The leveling of a build slows the early buffer by its slack: a stem toward its driver (its
+/// own wire, read at its slew) or delay stages, and the skew is gone within the tolerance of
+/// the leveling. The padding is real wire or real buffers: the tree has more of one of them
+/// after.
+#[test]
+fn the_tuning_slows_the_early_subtree_by_its_slack() {
+    let m = tabled(true);
+    let mut lim = crate::common::limits();
+    lim.max_slew_ps = 1000.0;
+    let (mut b, sinks) = two_subtrees();
     let before = evaluate(&b, &sinks, &m, 1000.0);
     assert!((before.skew_ps() - 50.0).abs() < 1e-6, "{before:?}");
     let wire0 = before.wire_dbu;
-    let out = sc_cts::tune(&mut b, &sinks, &[], &m, &lim, 8, &sc_kernel::Job::new(None)).unwrap();
+    let out = sc_cts::tune(
+        &mut b,
+        &sinks,
+        &sc_cts::Corr::NONE,
+        &m,
+        &lim,
+        8,
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
     let after = evaluate(&b, &sinks, &m, 1000.0);
     assert!(
-        after.skew_ps() <= sc_cts::tune::TUNE_TOL_PS,
+        after.skew_ps() <= sc_cts::tune::LEVEL_TOL_PS,
         "{out:?} {after:?}"
     );
     assert!(out.pads >= 1 && out.rounds >= 1, "{out:?}");
@@ -305,6 +321,92 @@ fn the_tuning_slows_the_early_subtree_by_its_slack() {
     for (i, v) in b.nodes.iter().enumerate().skip(1) {
         assert!((v.parent as usize) < i);
     }
+}
+
+/// The balance across gates stops at the resolution of the knobs, not at a fixed tolerance:
+/// what is left is below the resolution, and a pad rounds down, so the latest latency never
+/// moves up and no sink ends past it.
+#[test]
+fn the_balance_pads_down_to_the_resolution_of_the_knobs() {
+    let m = tabled(true);
+    let mut lim = crate::common::limits();
+    lim.max_slew_ps = 1000.0;
+    let (mut b, sinks) = two_subtrees();
+    let before = evaluate(&b, &sinks, &m, 1000.0);
+    let out = sc_cts::tune_to(
+        &mut b,
+        &sinks,
+        &sc_cts::Corr::NONE,
+        &[],
+        &m,
+        &lim,
+        sc_cts::Rule::Resolution,
+        8,
+        None,
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    let after = evaluate(&b, &sinks, &m, 1000.0);
+    assert!(out.pads >= 1, "{out:?}");
+    assert!(
+        out.resolution_ps >= 0.0 && out.resolution_ps.is_finite(),
+        "{out:?}"
+    );
+    assert!(
+        after.max_ps <= before.max_ps + 1e-9,
+        "the latest moved up: {before:?} {after:?}"
+    );
+    assert!(
+        out.residual_ps <= out.resolution_ps,
+        "left {} ps, resolution {} ps: {out:?}",
+        out.residual_ps,
+        out.resolution_ps
+    );
+    // The tolerance of the leveling is gone: the skew left is within the resolution too.
+    assert!(
+        after.skew_ps() <= out.resolution_ps,
+        "{} ps left: {out:?}",
+        after.skew_ps()
+    );
+}
+
+/// The correction of a gate input follows the slew the input has in the tree as it is: a
+/// curve of 0.1 ps per ps of slew gives a sink behind a slower stage a later latency by the
+/// curve at its own slew, and a sink with no curve gets none.
+#[test]
+fn the_correction_of_a_gate_input_follows_its_slew() {
+    use sc_cts::{Corr, sink_latencies};
+    let m = tabled(true);
+    let (b, sinks) = two_subtrees();
+    let curve: Vec<f64> = sc_cts::tune::SLEWS.iter().map(|s| 0.1 * s).collect();
+    let curves = vec![curve, Vec::new()];
+    let t = sc_cts::node_times(&b, &sinks, &m);
+    let plain = sink_latencies(&b, &sinks, &Corr::NONE, &t);
+    let with = sink_latencies(
+        &b,
+        &sinks,
+        &Corr {
+            fixed: &[3.0, 0.0],
+            curves: &curves,
+        },
+        &t,
+    );
+    let at = |s: usize| {
+        b.nodes
+            .iter()
+            .position(|v| matches!(v.kind, NodeKind::Sink(k) if k as usize == s))
+            .unwrap()
+    };
+    let slew = t.slew[at(0)];
+    assert!(slew > 0.0 && slew < 800.0, "{slew}");
+    assert!((with[0] - plain[0] - (3.0 + 0.1 * slew)).abs() < 1e-9);
+    assert!((with[1] - plain[1]).abs() < 1e-12);
+    // Between the points of the table the change is linear, and beyond them it is held.
+    let c = &curves[0];
+    assert!((sc_cts::below_change(c, 75.0) - 7.5).abs() < 1e-9);
+    assert_eq!(sc_cts::below_change(c, 5000.0), 80.0);
+    assert_eq!(sc_cts::below_change(c, -1.0), 0.0);
+    assert_eq!(sc_cts::below_change(&c[..3], 75.0), 0.0);
 }
 
 /// A buffer and its one sink of 5 fF planned at one point. Two cells cannot share a point, so
@@ -490,6 +592,10 @@ impl sc_cts::tune::Sites for Grid10 {
     fn site(&self, _cell: u16, at: Point) -> Option<Point> {
         Some(p(at.x.div_euclid(10) * 10, at.y.div_euclid(10) * 10))
     }
+
+    fn pitch_dbu(&self) -> i64 {
+        10
+    }
 }
 
 /// The tree below a gate (handle 3) with one buffer under the gate and two registers 1000 units
@@ -523,10 +629,11 @@ fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
     let out = sc_cts::tune_to(
         &mut b,
         &sinks,
-        &[],
+        &sc_cts::Corr::NONE,
         &[floor; 2],
         &m,
         &lim,
+        sc_cts::Rule::Resolution,
         8,
         Some(&Grid10),
         &job,
@@ -541,7 +648,19 @@ fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
     assert_eq!(b.nodes[1].wire_dbu, sc_cts::geom::manhattan(p(0, 0), at));
     // Without sites, nothing below a delay stage moves it.
     let (mut b0, _, _, _) = gated_tree();
-    sc_cts::tune_to(&mut b0, &sinks, &[], &[floor; 2], &m, &lim, 8, None, &job).unwrap();
+    sc_cts::tune_to(
+        &mut b0,
+        &sinks,
+        &sc_cts::Corr::NONE,
+        &[floor; 2],
+        &m,
+        &lim,
+        sc_cts::Rule::Resolution,
+        8,
+        None,
+        &job,
+    )
+    .unwrap();
     let got0 = evaluate(&b0, &sinks, &m, 1.0e9).max_ps;
     assert!((got0 - floor).abs() > 5.0, "{got0} against {floor}");
 }
@@ -563,10 +682,11 @@ fn the_stem_keeps_the_slew_limit_at_the_largest_input_slew_of_the_gate() {
     sc_cts::tune_to(
         &mut b,
         &sinks,
-        &[],
+        &sc_cts::Corr::NONE,
         &[floor; 2],
         &m,
         &lim,
+        sc_cts::Rule::Resolution,
         8,
         Some(&Grid10),
         &job,

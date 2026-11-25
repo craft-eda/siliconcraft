@@ -17,9 +17,12 @@
 //! A round plans the paddings of all points in parallel (one task per point, results in node
 //! order) and applies them in node order (serial, a copy per new node); the tree is then
 //! numbered again, parents before children. A round pads only the points with no point to pad
-//! above them, so the rounds go top down. Rounds stop at `rounds`, at a skew within
-//! [`TUNE_TOL_PS`], when no point is left to pad, or at a round that makes the skew grow, which
-//! is taken back. The result is the same at any thread count.
+//! above them, so the rounds go top down. A pad never passes the slack of its point (it rounds
+//! down: the latest sink, which sets the target, never moves up), and a point is padded only
+//! by more than the resolution of its knob: the delay that one site pitch of wire adds on the
+//! net of its driver (`resolutions`). Rounds stop at `rounds`, when no point has slack above
+//! its resolution, or at three rounds in a row that make the skew grow; the best round is
+//! kept. What is left is reported in [`TuneOut`]. The result is the same at any thread count.
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
@@ -30,12 +33,30 @@ use crate::build::{Built, BuiltNode, NodeKind, Sink, Stage};
 use crate::dme::{NO_CELL, NONE, Node};
 use crate::eval::{NodeTimes, node_times};
 use crate::geom::{Trr, manhattan};
-use crate::level::{pad_chain, plan_pad, stage_reach};
+use crate::level::{PadAim, pad_chain, plan_pad, stage_reach};
 use crate::merge::Side;
-use crate::model::{BuildLimits, DelayModel, Drive};
+use crate::model::{BuildLimits, DelayModel, Drive, pick_cell};
 
-/// The skew in ps below which a tree is balanced: no point is padded by less.
-pub const TUNE_TOL_PS: f64 = 2.0;
+/// The skew in ps that the leveling of a build keeps: no point is padded by less. The builders
+/// plan the gate inputs of the tree above from the latest of the trees below, and a latest that
+/// the leveling lowers by a few picoseconds more makes the level builder join a gate input
+/// behind a stage of its own and the tree 45 to 70 ps later (measured on ibex.minimal), so the
+/// leveling keeps its tolerance and the balance across gates takes the resolution.
+pub const LEVEL_TOL_PS: f64 = 2.0;
+
+/// What a tuning is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// The leveling of a build: a tree stops within [`LEVEL_TOL_PS`] of zero skew, aims at the
+    /// latest of the current round and its pads reach their target within [`crate::level::PAD_TOL_PS`] on either
+    /// side.
+    Level,
+    /// The balance across gates: a point is padded while its slack is above the resolution of
+    /// its knob, the target is the latest of the tree at the start (or the floor), and a pad
+    /// rounds down, so the latest never moves up.
+    Resolution,
+}
+
 /// The rounds of a tuning on the model alone; the bound of a loop, not a choice of the build.
 pub const MODEL_ROUNDS: u32 = 24;
 /// The rounds in a row without a better skew after which a tuning stops; the bound of a loop.
@@ -48,6 +69,76 @@ pub trait Sites: Sync {
     /// The point of the input pin of cell `cell` (an index of the model) on the free site
     /// nearest the input pin point `at`; `None` when there is none.
     fn site(&self, cell: u16, at: Point) -> Option<Point>;
+
+    /// The finest step a place moves by, in database units (the site width).
+    fn pitch_dbu(&self) -> i64;
+}
+
+/// The input slews in ps at which the latency below a gate input is read: the offset is taken
+/// at one of them, the balance across gates reads the slew the input gets.
+pub const SLEWS: [f64; 9] = [0.0, 50.0, 100.0, 150.0, 200.0, 300.0, 400.0, 600.0, 800.0];
+
+/// The change of the latency below a gate input of `curve` (the latency at each of [`SLEWS`]
+/// less the offset) at input slew `slew` (linear between the points, the end points held
+/// beyond them); 0 for a sink with no curve.
+#[must_use]
+pub fn below_change(curve: &[f64], slew: f64) -> f64 {
+    if curve.len() != SLEWS.len() || !slew.is_finite() {
+        return 0.0;
+    }
+    if slew <= SLEWS[0] {
+        return curve[0];
+    }
+    for k in 1..SLEWS.len() {
+        if slew <= SLEWS[k] {
+            let f = (slew - SLEWS[k - 1]) / (SLEWS[k] - SLEWS[k - 1]);
+            return curve[k - 1] + f * (curve[k] - curve[k - 1]);
+        }
+    }
+    curve[SLEWS.len() - 1]
+}
+
+/// What is added to the latency of each sink of a tree on top of its model time and offset: a
+/// fixed time per sink (the part of the tree below a gate input that is later than its offset
+/// says), and for a gate input the change that the Liberty tables give for the gate and the
+/// tree below it at the slew the input has in the tree as it is, so a pad that changes the
+/// slew at a gate input moves the latency below it too.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Corr<'a> {
+    /// Per sink, a time in ps; none or short for 0.
+    pub fixed: &'a [f64],
+    /// Per sink, the curve of [`below_change`] of a gate input (empty for any other sink);
+    /// none or short for no curves.
+    pub curves: &'a [Vec<f64>],
+}
+
+impl Corr<'_> {
+    /// No correction.
+    pub const NONE: Corr<'static> = Corr {
+        fixed: &[],
+        curves: &[],
+    };
+
+    /// The correction of sink `s` whose input has slew `slew`.
+    #[must_use]
+    pub fn of(&self, s: usize, slew: f64) -> f64 {
+        self.fixed.get(s).copied().unwrap_or(0.0)
+            + self.curves.get(s).map_or(0.0, |c| below_change(c, slew))
+    }
+}
+
+/// The latency of each sink under the model times `t`, with its offset and `corr` at its slew
+/// (NaN for a sink the tree does not reach).
+#[must_use]
+pub fn sink_latencies(b: &Built, sinks: &[Sink], corr: &Corr, t: &NodeTimes) -> Vec<f64> {
+    let mut lat = vec![f64::NAN; sinks.len()];
+    for (i, v) in b.nodes.iter().enumerate() {
+        if let NodeKind::Sink(s) = v.kind {
+            let s = s as usize;
+            lat[s] = t.arrival[i] + sinks[s].offset_ps + corr.of(s, t.slew[i]);
+        }
+    }
+    lat
 }
 
 /// The buffer that the root of a tree below a gate drives alone: the only leaf of the root's
@@ -150,20 +241,20 @@ pub struct TuneOut {
     pub skew_before_ps: f64,
     /// See `skew_before_ps`.
     pub skew_after_ps: f64,
+    /// The slack left at the sink furthest below its target, among the sinks that are not gate
+    /// inputs (all of them in a tree of gate inputs alone), in ps.
+    pub residual_ps: f64,
+    /// The finest resolution of a knob of the tree, in ps: the least over its points of the
+    /// delay that one site pitch of wire adds on the net of the point's driver.
+    pub resolution_ps: f64,
 }
 
 /// The latency of each sink (model plus `corr`), the earliest and the latest. A gate input
 /// that arrives early is made up below its gate (the tree there takes the difference as its
 /// floor), so the earliest is that of the other sinks; it is that of the gate inputs only in a
 /// tree of gate inputs alone.
-fn latencies(b: &Built, sinks: &[Sink], corr: &[f64], t: &NodeTimes) -> (Vec<f64>, f64, f64) {
-    let mut lat = vec![f64::NAN; sinks.len()];
-    for (i, v) in b.nodes.iter().enumerate() {
-        if let NodeKind::Sink(s) = v.kind {
-            let s = s as usize;
-            lat[s] = t.arrival[i] + sinks[s].offset_ps + corr.get(s).copied().unwrap_or(0.0);
-        }
-    }
+fn latencies(b: &Built, sinks: &[Sink], corr: &Corr, t: &NodeTimes) -> (Vec<f64>, f64, f64) {
+    let lat = sink_latencies(b, sinks, corr, t);
     let range = |gates: bool| {
         lat.iter()
             .zip(sinks)
@@ -197,13 +288,13 @@ fn is_point(b: &Built, sinks: &[Sink], i: usize) -> bool {
 pub fn tune(
     b: &mut Built,
     sinks: &[Sink],
-    corr: &[f64],
+    corr: &Corr,
     m: &dyn DelayModel,
     lim: &BuildLimits,
     rounds: u32,
     job: &Job,
 ) -> Result<TuneOut, Diagnostic> {
-    tune_to(b, sinks, corr, &[], m, lim, rounds, None, job)
+    tune_to(b, sinks, corr, &[], m, lim, Rule::Level, rounds, None, job)
 }
 
 /// [`tune`] with each sink padded to at least its target in `targets` (ps, its latency with the
@@ -228,15 +319,18 @@ pub fn tune(
 pub fn tune_to(
     b: &mut Built,
     sinks: &[Sink],
-    corr: &[f64],
+    corr: &Corr,
     targets: &[f64],
     m: &dyn DelayModel,
     lim: &BuildLimits,
+    rule: Rule,
     rounds: u32,
     sites: Option<&dyn Sites>,
     job: &Job,
 ) -> Result<TuneOut, Diagnostic> {
     let reach = stage_reach(m, lim);
+    let pitch = sites.map_or(1, |s| s.pitch_dbu().max(1));
+    let level = rule == Rule::Level;
     let floor = targets
         .iter()
         .copied()
@@ -245,6 +339,7 @@ pub fn tune_to(
     let target = |s: usize| targets.get(s).copied().unwrap_or(f64::NEG_INFINITY);
     let mut t = node_times(b, sinks, m);
     let (_, lo, hi) = latencies(b, sinks, corr, &t);
+    let hi0 = hi;
     let out = TuneOut {
         skew_before_ps: spread(lo, hi, floor),
         skew_after_ps: spread(lo, hi, floor),
@@ -254,10 +349,11 @@ pub fn tune_to(
     let mut stuck = vec![false; b.nodes.len()];
     let mut cur = out;
     let mut best = (b.clone(), out);
+    let mut best_cost = out.skew_after_ps;
     let mut worse = 0u32;
     for _ in 0..rounds {
         job.check()?;
-        if cur.skew_after_ps <= TUNE_TOL_PS || b.nodes.len() < 2 {
+        if b.nodes.len() < 2 || (level && cur.skew_after_ps <= LEVEL_TOL_PS) {
             break;
         }
         let (lat, _, hi) = latencies(b, sinks, corr, &t);
@@ -269,7 +365,7 @@ pub fn tune_to(
             if let NodeKind::Sink(s) = b.nodes[i].kind
                 && lat[s as usize].is_finite()
             {
-                let goal = hi.max(target(s as usize));
+                let goal = (if level { hi } else { hi0 }).max(target(s as usize));
                 slack[i] = slack[i].min(goal - lat[s as usize]);
             }
             let p = b.nodes[i].parent;
@@ -291,6 +387,24 @@ pub fn tune_to(
                 anc[p]
             };
         }
+        let gated = sites.and_then(|s| gate_root_buffer(b).map(|g| (g, s)));
+        // The resolution of the knob of every point with slack: below it, a point is done.
+        let mut res = resolutions(
+            b,
+            sinks,
+            m,
+            lim,
+            &t,
+            &drv,
+            &slack,
+            gated.map(|g| g.0),
+            pitch,
+        );
+        if level {
+            for r in res.iter_mut().filter(|r| r.is_finite()) {
+                *r = LEVEL_TOL_PS;
+            }
+        }
         // Top down: a round pads the points with no padded point above them, so the stage
         // above a point is settled before the point is read \[@contango11, Section III-B\].
         let delta: Vec<f64> = (0..n)
@@ -307,16 +421,15 @@ pub fn tune_to(
         let mut above = vec![false; n];
         for i in 1..n {
             let p = b.nodes[i].parent as usize;
-            above[i] = above[p] || (!stuck[p] && delta[p] > TUNE_TOL_PS);
+            above[i] = above[p] || (!stuck[p] && delta[p] > res[p]);
         }
         let todo: Vec<(usize, f64)> = (1..n)
-            .filter(|&i| !above[i] && !stuck[i] && delta[i].is_finite() && delta[i] > TUNE_TOL_PS)
+            .filter(|&i| !above[i] && !stuck[i] && delta[i].is_finite() && delta[i] > res[i])
             .map(|i| (i, delta[i]))
             .collect();
         if todo.is_empty() {
             break;
         }
-        let gated = sites.and_then(|s| gate_root_buffer(b).map(|g| (g, s)));
         let nodes = &b.nodes;
         let bb = &*b;
         let plans = sc_kernel::try_map(&todo, |_, &(i, d)| {
@@ -325,7 +438,7 @@ pub fn tune_to(
                 && g == i
             {
                 return Ok(
-                    match stem_plan(bb, sinks, corr, m, lim, s, i, d, reach, &t) {
+                    match stem_plan(bb, sinks, corr, m, lim, s, i, d, res[i] / 2.0, reach, &t) {
                         Some(q) => Ok(Plan::Stem(i, q)),
                         None => Err(i),
                     },
@@ -343,9 +456,17 @@ pub fn tune_to(
                 Some(q) => (q, manhattan(nodes[i].at, q).min(reach)),
                 None => (beyond(nodes[i].at, reach), reach),
             };
-            let (pad, _) = plan_pad(&v, target, budget, t.slew[i], m, lim);
+            let aim = if level {
+                PadAim::NEAR
+            } else {
+                PadAim {
+                    tol: res[i],
+                    down: true,
+                }
+            };
+            let (pad, _) = plan_pad(&v, target, budget, t.slew[i], m, lim, aim);
             let gain = pad.arrival - v.above(m).0.tmax;
-            Ok(if gain > TUNE_TOL_PS / 2.0 {
+            Ok(if gain > res[i] / 2.0 {
                 let (base, chain) = pad_chain(&v, nodes[i].at, toward, pad, t.slew[i], m);
                 Ok(Plan::Pad(i, base.cell, chain))
             } else {
@@ -393,7 +514,16 @@ pub fn tune_to(
         // The pads of one stage change the load of its driver and so the arrival of every
         // sink below it, the latest too; the next round reads them again. A round may make
         // the skew grow on the way; the best tree is kept.
-        if skew < best.1.skew_after_ps {
+        // The balance counts what the latest moved up by as skew, since its target is the
+        // latest at the start: pads that raise the latest by their load on a shared driver gain
+        // nothing when they raise it as much as they lower the skew.
+        let cost = if level {
+            skew
+        } else {
+            skew + (hi - hi0.max(floor)).max(0.0)
+        };
+        if cost < best_cost {
+            best_cost = cost;
             best = (b.clone(), cur);
             worse = 0;
         } else {
@@ -403,9 +533,137 @@ pub fn tune_to(
             }
         }
     }
-    let (bb, o) = best;
+    let (bb, mut o) = best;
     *b = bb;
+    // What is left: the slack of the sink furthest below its target, and the finest knob.
+    let t = node_times(b, sinks, m);
+    let (lat, _, hi) = latencies(b, sinks, corr, &t);
+    let own = sinks.iter().any(|k| !k.direct);
+    o.residual_ps = sinks
+        .iter()
+        .enumerate()
+        .filter(|(s, k)| lat[*s].is_finite() && (!own || !k.direct))
+        .map(|(s, _)| hi.max(target(s)) - lat[s])
+        .fold(0.0, f64::max);
+    let n = b.nodes.len();
+    let mut drv = vec![0usize; n];
+    for i in 1..n {
+        let p = b.nodes[i].parent as usize;
+        let buf = p != 0 && matches!(b.nodes[p].kind, NodeKind::Buffer(_));
+        drv[i] = if p == 0 || buf { p } else { drv[p] };
+    }
+    let gated = sites.and_then(|_| gate_root_buffer(b));
+    let all = vec![1.0; n];
+    let res = resolutions(b, sinks, m, lim, &t, &drv, &all, gated, pitch);
+    o.resolution_ps = res.iter().copied().fold(f64::INFINITY, f64::min);
+    if !o.resolution_ps.is_finite() {
+        o.resolution_ps = 0.0;
+    }
     Ok(o)
+}
+
+/// The resolution of the knob of each point of `b` with slack above 0, in ps (infinite for any
+/// other node): the delay that one site pitch of wire adds on the net of the point's driver,
+/// read from the stage model of `m` (the Elmore delay of the wire for a model with no stage).
+/// A point under a root that drives several points has no wire to give, so its knob is a delay
+/// stage ([`stage_ps`]). `drv` is the driver of the stage of each node, `gate_root` the buffer
+/// a gate drives alone (its knob is the gate's net).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the tree, its times and the model"
+)]
+fn resolutions(
+    b: &Built,
+    sinks: &[Sink],
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+    t: &NodeTimes,
+    drv: &[usize],
+    slack: &[f64],
+    gate_root: Option<usize>,
+    pitch: i64,
+) -> Vec<f64> {
+    sc_kernel::map_range(b.nodes.len(), |i| {
+        if i == 0 || slack[i].is_nan() || slack[i] <= 0.0 || !is_point(b, sinks, i) {
+            return f64::INFINITY;
+        }
+        knob_ps(b, sinks, m, lim, t, i, drv[i], gate_root == Some(i), pitch)
+    })
+}
+
+/// The delay of the weakest delay stage, in ps: the knob of a point that has no wire to give.
+fn stage_ps(m: &dyn DelayModel, lim: &BuildLimits) -> f64 {
+    let Some(last) = m.cells().last() else {
+        return f64::INFINITY;
+    };
+    let load = last.in_cap_ff;
+    let (dc, _) = pick_cell(m, lim, load, 0.0);
+    m.delay(dc, load)
+}
+
+/// The resolution of point `i` whose stage is driven by node `d` (see [`resolutions`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the tree, its times and the model"
+)]
+fn knob_ps(
+    b: &Built,
+    sinks: &[Sink],
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+    t: &NodeTimes,
+    i: usize,
+    d: usize,
+    gate_root: bool,
+    pitch: i64,
+) -> f64 {
+    let at_i = b.nodes[i].at;
+    let leaf = match b.nodes[i].kind {
+        NodeKind::Buffer(c) => {
+            let cm = &m.cells()[usize::from(c)];
+            sc_buffer::StageSink {
+                at: at_i,
+                cap_ff: cm.in_cap_ff,
+                pin: cm.in_pin,
+            }
+        }
+        NodeKind::Sink(s) => {
+            let k = &sinks[s as usize];
+            sc_buffer::StageSink {
+                at: at_i,
+                cap_ff: k.cap_ff,
+                pin: k.pin,
+            }
+        }
+        NodeKind::Root | NodeKind::Steiner => return f64::INFINITY,
+    };
+    let (drive, at, slew) = if gate_root {
+        (
+            Drive::Root(b.root_drive),
+            b.nodes[0].at,
+            [b.root_slew_ps, b.root_fall_slew_ps],
+        )
+    } else if let (true, NodeKind::Buffer(c)) = (d != 0, b.nodes[d].kind) {
+        (
+            Drive::Cell(usize::from(c)),
+            b.nodes[d].at,
+            [t.slew[d], t.fall_slew[d]],
+        )
+    } else {
+        return stage_ps(m, lim);
+    };
+    let time = |len: i64| -> Option<f64> {
+        let to = Point {
+            x: at.x.saturating_add(i32::try_from(len).unwrap_or(i32::MAX)),
+            y: at.y,
+        };
+        let st = m.stage(drive, at, &[sc_buffer::StageSink { at: to, ..leaf }], slew)?;
+        Some(st.delay_ps[0] + st.sink[0].first()?.delay_ps)
+    };
+    match (time(pitch), time(0)) {
+        (Some(a), Some(z)) if a.is_finite() && z.is_finite() => (a - z).max(0.0),
+        _ => m.wire().elmore(pitch, leaf.cap_ff),
+    }
 }
 
 /// The padding of one point.
@@ -437,12 +695,13 @@ const STEM_STEPS: u32 = 12;
 fn stem_plan(
     b: &Built,
     sinks: &[Sink],
-    corr: &[f64],
+    corr: &Corr,
     m: &dyn DelayModel,
     lim: &BuildLimits,
     sites: &dyn Sites,
     i: usize,
     d: f64,
+    min_gain: f64,
     reach: i64,
     t: &NodeTimes,
 ) -> Option<Point> {
@@ -532,7 +791,7 @@ fn stem_plan(
             _ => hi = mid - 1,
         }
     }
-    best.filter(|&(q, g)| g > TUNE_TOL_PS / 2.0 && q != b.nodes[i].at)
+    best.filter(|&(q, g)| g > min_gain && q != b.nodes[i].at)
         .map(|(q, _)| q)
 }
 
