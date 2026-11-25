@@ -3930,7 +3930,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // The steps that the row reads print their output.
         assert_eq!(
             OUTPUT_STEPS,
-            ["remap", TREES_LOGICAL, "drc_before", "buffer", "drc_after"]
+            [
+                "datapath",
+                "remap",
+                TREES_LOGICAL,
+                "drc_before",
+                "buffer",
+                "drc_after"
+            ]
         );
         let kit = BufferingKit {
             buffers: vec!["b1".into(), "b2".into()],
