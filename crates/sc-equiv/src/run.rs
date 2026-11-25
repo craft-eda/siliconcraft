@@ -967,7 +967,7 @@ fn flush_stats(cx: &Ctx<'_>, st: &State) {
 fn row_line(row: &Row) -> String {
     match row {
         Row::Round(r) => format!(
-            "{{\"row\":\"round\",\"loop\":{},\"round\":{},\"candidates\":{},\"sat_calls\":{},\"sweep_calls\":{},\"sweep_conflicts\":{},\"sweep_unsat\":{},\"sweep_sat\":{},\"sweep_exhausted\":{},\"kept_unsat\":{},\"kept_sat\":{},\"sat\":{},\"drops\":{},\"replayed\":{},\"kept\":{},\"cut\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
+            "{{\"row\":\"round\",\"loop\":{},\"round\":{},\"candidates\":{},\"sat_calls\":{},\"sweep_calls\":{},\"sweep_conflicts\":{},\"sweep_unsat\":{},\"sweep_sat\":{},\"sweep_exhausted\":{},\"kept_unsat\":{},\"kept_sat\":{},\"sat\":{},\"drops\":{},\"replayed\":{},\"replay_work\":{},\"kept\":{},\"cut\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
             r.loop_no,
             r.round,
             r.candidates,
@@ -982,6 +982,7 @@ fn row_line(row: &Row) -> String {
             r.sat,
             r.drops,
             r.replayed,
+            r.replay_work,
             r.kept,
             r.cut,
             r.ms,
@@ -1887,6 +1888,7 @@ fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
             ("retried", r.retried),
             ("refines", r.refines),
             ("replayed", r.replayed),
+            ("replay-work", r.replay_work),
         ] {
             st.counts
                 .push((format!("induct-{stage}-{}-{field}", k + 1), v));

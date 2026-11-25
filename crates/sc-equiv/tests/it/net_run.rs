@@ -1567,6 +1567,7 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         "kept_unsat",
         "loop",
         "ms",
+        "replay_work",
         "replayed",
         "round",
         "sat",

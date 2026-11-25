@@ -121,7 +121,8 @@ pub enum DropCause {
     Exhausted,
     /// A counterexample to induction: a solver model or a lane around one violates it.
     Cti,
-    /// A counterexample to induction that an earlier loop stored, replayed before round 1.
+    /// A counterexample to induction that an earlier loop stored, replayed at the start of a
+    /// round.
     Replay,
 }
 
@@ -292,10 +293,13 @@ pub struct RoundLog {
     /// outside the start set of its call adds it and the call is made again
     /// (`induct/step.rs`).
     pub refines: u64,
-    /// The items that stored counterexample states of earlier loops dropped before round 1
-    /// (`replay`); not part of `dropped` (those are the drops of the calls and the lanes of
-    /// the round).
+    /// The items that stored counterexample states of earlier loops dropped at the start of
+    /// the round (`replay`); not part of `dropped` (those are the drops of the calls and the
+    /// lanes of the round).
     pub replayed: u64,
+    /// The work units that the replay at the start of the round was charged (part of the work
+    /// of the loop).
+    pub replay_work: u64,
 }
 
 /// How the step case looks for a counterexample to induction.
@@ -502,8 +506,10 @@ pub struct RoundProgress {
     /// The candidates still live at the end of the round.
     pub kept: u64,
     /// The candidates the stored counterexample states of earlier loops dropped before the
-    /// round (round 1 only; not included in `drops`, subtracted in `kept`).
+    /// round (not included in `drops`, subtracted in `kept`).
     pub replayed: u64,
+    /// The work units of that replay.
+    pub replay_work: u64,
     /// Whether the budget cut the round short.
     pub cut: bool,
     /// The wall time of the round in milliseconds (a measurement).
@@ -806,6 +812,7 @@ impl<'p> Run<'p> {
                 .live
                 .saturating_sub(log.dropped.saturating_add(log.replayed)),
             replayed: log.replayed,
+            replay_work: log.replay_work,
             cut,
             ms: log.ms,
             slowest_call_us: self.slowest.get(),
@@ -963,7 +970,7 @@ fn staged_loops(
     let mut report = CoverReport::default();
     if paired.is_empty() || simulated.is_empty() {
         let all = merge_candidates(paired, simulated);
-        let (last, batches) = covered_loop(
+        let (last, batches, _) = covered_loop(
             aig,
             rails,
             first,
@@ -989,7 +996,7 @@ fn staged_loops(
         reason = "wall time only splits the hang guard; the certificate decides"
     )]
     let started = Instant::now();
-    let (one, batches) = covered_loop(
+    let (one, batches, store) = covered_loop(
         aig,
         rails,
         first,
@@ -1036,6 +1043,14 @@ fn staged_loops(
         backstop: budget.backstop.saturating_sub(started.elapsed()),
         ..*budget
     };
+    // The second loop has other items, but the states that dropped items in the first replay
+    // against them all the same. No cube is recorded (`max_ctis` 0): nothing reads them.
+    let rec = cover.zip(store).map(|(p, store)| {
+        let mut r = Recorder::new(rails, first, &CoverParams { max_ctis: 0, ..*p });
+        r.store = store;
+        r.begin(false);
+        RefCell::new(r)
+    });
     let mut last = induct_run_on(
         aig,
         rails,
@@ -1043,7 +1058,7 @@ fn staged_loops(
         &merge_candidates(seeds, simulated),
         &rest,
         check,
-        None,
+        rec.as_ref(),
         None,
         progress.map(Progress::without_drops).as_ref(),
         sim,
@@ -1089,13 +1104,14 @@ fn covered_loop(
     report: &mut CoverReport,
     progress: Option<&Progress>,
     sim: &SimCache,
-) -> (Induction, Vec<Induction>) {
+) -> (Induction, Vec<Induction>, Option<CtiStore>) {
     let Some(cover) = cover else {
         return (
             induct_run_on(
                 aig, rails, first, cands, budget, check, None, None, progress, sim,
             ),
             Vec::new(),
+            None,
         );
     };
     #[allow(
@@ -1208,7 +1224,8 @@ fn covered_loop(
     }
     rec.borrow().report_to(report, batch);
     let result = loops.remove(best.unwrap_or(loops.len().saturating_sub(1)));
-    (result, loops)
+    let store = std::mem::take(&mut rec.borrow_mut().store);
+    (result, loops, Some(store))
 }
 
 /// Decides at the end of a probe's round, from all the CTIs recorded so far, whether the probe
@@ -1955,12 +1972,13 @@ fn reduced_rounds(
         };
         let mut result = Ok(());
         let mut before = alive.to_vec();
-        // The states that dropped items in earlier loops, before the first calls of this one.
-        if round == 1
-            && let Some(r) = rec
-        {
+        // The states that dropped items in earlier loops and in earlier rounds of this one,
+        // before the calls of the round: a drop of the loop may have made one valid.
+        if let Some(r) = rec {
+            let work0 = run.work();
             let (d, stop) = replay(run, lanes.sim, cx.aig, cx.items, alive, &r.borrow().store);
             log.replayed = d;
+            log.replay_work = run.work().saturating_sub(work0);
             out.drops.replayed += d;
             result = stop;
             note_drops(out, &before, alive, out.rounds, DropCause::Replay);
@@ -2349,8 +2367,8 @@ fn lanes_drop(
     dropped
 }
 
-/// Replays the states of `store` (counterexamples to induction of earlier loops) against the
-/// live items of a new loop before its first round, and drops what they refute.
+/// Replays the states of `store` (counterexamples to induction of earlier loops and rounds) against the
+/// live items of a loop at the start of each of its rounds, and drops what they refute.
 ///
 /// A stored state refutes an item as in `lanes_drop`: it counts only if every live item holds
 /// in it (the hypotheses, new clauses included) and its successor under the stored inputs of
@@ -2358,7 +2376,7 @@ fn lanes_drop(
 /// under any subset of the live items, so the greatest fixed point of the loop does not change;
 /// the loop starts nearer to it. A drop shrinks the hypotheses, so a state that was not valid
 /// before may count after it: the waves run again until a whole pass drops nothing. An item
-/// whose call ran out in an earlier loop was never stored, and is called again.
+/// whose call ran out was never stored, and is called again.
 ///
 /// This is Houdini \[@houdini01\] with the counterexample simulation of signal correspondence
 /// \[@vaneijk00; @mishchenko08\]; keeping the states across loops is our bookkeeping.
@@ -4795,6 +4813,116 @@ mod tests {
         assert!(kept > 400, "{kept}");
     }
 
+    /// A loop that has the stored states of earlier loops replays at every round, not only the
+    /// first: a state that a drop of the loop has made valid drops its items at the next round.
+    #[test]
+    fn stored_states_are_replayed_at_every_round() {
+        let mut later = 0u64;
+        for seed in 0..400 {
+            let (aig, first, rails, c) = random_design(seed);
+            let rec = RefCell::new(Recorder::new(&rails, first, &params()));
+            let half = &c[..c.len() / 2];
+            let _ = induct_rec(&aig, &rails, first, half, &budget(), UNLIMITED, Some(&rec));
+            let with = induct_rec(&aig, &rails, first, &c, &budget(), UNLIMITED, Some(&rec));
+            let plain = induct_with(&aig, &rails, first, c.clone(), &budget(), UNLIMITED);
+            assert_eq!(
+                (&plain.lemmas, &plain.proves),
+                (&with.lemmas, &with.proves),
+                "seed {seed}"
+            );
+            later += with.log.iter().skip(1).map(|l| l.replayed).sum::<u64>();
+        }
+        assert!(later > 0, "no round after the first replayed");
+    }
+
+    /// The second loop of a staged run replays the states that the covered first loop stored.
+    #[test]
+    fn the_second_loop_of_a_staged_run_replays_the_states_of_the_first() {
+        let mut replayed = 0u64;
+        for seed in 0..400 {
+            let (aig, first, rails, c) = random_design(seed);
+            let (paired, simulated) = c.split_at(c.len() / 2);
+            let staged = staged_loops(
+                &aig,
+                &rails,
+                first,
+                paired.to_vec(),
+                simulated.to_vec(),
+                &budget(),
+                UNLIMITED,
+                Some(&params()),
+                None,
+                &SimCache::new(),
+            );
+            assert_eq!(staged.stop, None, "seed {seed}");
+            // Only the runs that have a second loop count.
+            if staged.paired.is_some() && !staged.last.log.is_empty() {
+                replayed += staged.last.drops.replayed;
+            }
+        }
+        assert!(replayed > 0, "the second loop replayed nothing");
+    }
+
+    /// The replay at every round, the store of the second loop and the drops of calls that run
+    /// out of conflicts are the same at any thread count, drops and their causes included.
+    #[test]
+    fn the_reuse_across_loops_is_the_same_at_one_and_four_threads() {
+        let limited = StepCheck::Each {
+            conflicts: 2,
+            lanes: true,
+        };
+        let go = || {
+            let mut out = Vec::new();
+            for seed in 0..60 {
+                let (aig, first, rails, c) = random_design(seed);
+                for check in [UNLIMITED, limited] {
+                    let staged = staged_loops(
+                        &aig,
+                        &rails,
+                        first,
+                        c[..c.len() / 2].to_vec(),
+                        c[c.len() / 2..].to_vec(),
+                        &budget(),
+                        check,
+                        Some(&params()),
+                        None,
+                        &SimCache::new(),
+                    );
+                    let loops: Vec<&Induction> = std::iter::once(&staged.last)
+                        .chain(staged.paired.iter())
+                        .chain(staged.batches.iter())
+                        .collect();
+                    for l in loops {
+                        let rows: Vec<(u64, u64, u64, u64, u64)> = l
+                            .log
+                            .iter()
+                            .map(|r| (r.live, r.calls, r.dropped, r.replayed, r.replay_work))
+                            .collect();
+                        out.push((
+                            l.lemmas.clone(),
+                            l.proves.clone(),
+                            l.work,
+                            l.drops,
+                            l.dropped.clone(),
+                            rows,
+                        ));
+                    }
+                }
+            }
+            out
+        };
+        let one = sc_kernel::run_at(1, go).unwrap_or_else(|e| panic!("{}", e.message));
+        let four = sc_kernel::run_at(4, go).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(one, four);
+        assert!(one.iter().any(|x| x.3.replayed > 0));
+        assert!(
+            one.iter()
+                .any(|x| x.4.iter().any(|d| d.cause == DropCause::Exhausted)),
+            "no call ran out of conflicts"
+        );
+        assert!(one.iter().any(|x| x.5.iter().any(|r| r.4 > 0)));
+    }
+
     #[test]
     fn a_first_that_stays_set_takes_the_plain_encoding() {
         // `first` stays 1, so no step after reset has it 0: the reduced model's argument
@@ -5507,20 +5635,22 @@ mod tests {
         assert_eq!(a.batches.len(), 0);
         assert!(a.paired.is_none());
         assert_eq!((a.stop, a.last.stopped), (None, None));
-        assert_eq!((a.last.rounds, a.last.work), (plain.rounds, plain.work));
+        // The same rounds; the states of round 1 are replayed at round 2, one unit.
+        assert_eq!((a.last.rounds, a.last.work), (plain.rounds, plain.work + 1));
         assert_eq!(a.last.drops, plain.drops);
         assert_eq!((a.last.lemmas, a.last.proves), (Vec::new(), Vec::new()));
         // With room for a third slot the final loop records nothing new: same run, same report.
         let b = run_chain(&d, vec![d.xb], 3, 16);
         assert_eq!(b.cover, report(2, 1, 0, 0));
         assert_eq!(b.batches.len(), 0);
-        assert_eq!((b.last.rounds, b.last.work), (plain.rounds, plain.work));
+        assert_eq!((b.last.rounds, b.last.work), (plain.rounds, plain.work + 1));
         // The continuation records the CTI of the claim that fails after the first drop; the
         // slots are used up, so no clause is made of it.
         let c = run_chain(&d, vec![d.xb, d.xc], 2, 16);
         assert_eq!(c.cover, report(2, 2, 0, 0));
         assert_eq!(c.batches.len(), 0);
-        assert_eq!((c.last.rounds, c.last.work), (3, 12));
+        // Three rounds: 12 units of calls and one of replay at each of rounds 2 and 3.
+        assert_eq!((c.last.rounds, c.last.work), (3, 14));
         // With room: the clauses are made over the cube recorded after the probe's (3 pairs, none
         // from the probe's cube), a later loop keeps the claim, and the probe's loop and the
         // later one are two entries (the go-on is one).
@@ -5528,7 +5658,7 @@ mod tests {
         assert_eq!(d4.cover, report(3, 2, 3, 0));
         assert_eq!(d4.batches.len(), 1);
         assert!(d4.batches[0].lemmas.contains(&d.xc));
-        assert_eq!((d4.last.rounds, d4.last.work), (3, 12));
+        assert_eq!((d4.last.rounds, d4.last.work), (3, 14));
         // The recorder of the final loop has its own room: with room for one CTI per loop the
         // continuation still records the CTI of the second claim.
         let e = run_chain(&d, vec![d.xb, d.xc], 4, 1);
@@ -5569,7 +5699,7 @@ mod tests {
     }
 
     /// The rows of a loop that replays add up: the replayed drops of the rows are those of the
-    /// loop, only round 1 replays, and the items that a round keeps are those the next one
+    /// loop, and the items that a round keeps are those the next one
     /// starts with (`kept = live - dropped - replayed`).
     #[test]
     fn the_rows_of_a_loop_that_replays_add_up() {
@@ -5602,7 +5732,6 @@ mod tests {
                 with.log.iter().map(|x| x.replayed).sum::<u64>(),
                 "seed {seed}"
             );
-            assert!(with.log.iter().skip(1).all(|x| x.replayed == 0), "{seed}");
             // The row of a round adds up, and the next round starts with what it keeps.
             let rows = rows.lock().unwrap();
             assert_eq!(rows.len(), with.log.len(), "seed {seed}");
