@@ -134,27 +134,62 @@ pub fn claim(root: &Path, target: &Path, members: &[String]) -> Result<()> {
 }
 
 /// Names the tree at `root` in the target folder `target` when the folder names no tree yet,
-/// and returns the tree it names otherwise (the file is then left as it is).
+/// and returns the tree it names otherwise (the file is then left as it is). An empty file
+/// names no tree and is written.
 ///
 /// This is for a folder that one tree owns by setup, such as the target folder of the GitHub
 /// runner: it lies outside the checkout, the runner checks out every run into the same tree,
-/// and the folder may hold a build made before it was claimed, which [`claim`] refuses. `root`
-/// need not exist yet; it is written as given when it cannot be canonicalised.
+/// and the folder may hold a build and name no tree, which [`claim`] refuses. `root` need not
+/// exist yet: the name is [`resolved`], the form that [`claim`] compares once it exists.
 ///
 /// # Errors
 /// When the folder or the file cannot be made or read.
 pub fn name_unclaimed(target: &Path, root: &Path) -> Result<Option<String>> {
     std::fs::create_dir_all(target).with_context(|| target.display().to_string())?;
     let file = target.join(TARGET_OWNER);
-    match std::fs::read_to_string(&file) {
-        Ok(text) => return Ok(Some(text.trim_end_matches('\n').to_owned())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| file.display().to_string()),
+    let ours = format!("{}\n", resolved(root).display());
+    let first = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file);
+    match first {
+        Ok(mut f) => {
+            f.write_all(ours.as_bytes())
+                .with_context(|| file.display().to_string())?;
+            Ok(None)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let text =
+                std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+            let named = text.trim_end_matches('\n');
+            if named.trim().is_empty() {
+                std::fs::write(&file, &ours).with_context(|| file.display().to_string())?;
+                return Ok(None);
+            }
+            Ok(Some(named.to_owned()))
+        }
+        Err(e) => Err(e).with_context(|| file.display().to_string()),
     }
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    std::fs::write(&file, format!("{}\n", root.display()))
-        .with_context(|| file.display().to_string())?;
-    Ok(None)
+}
+
+/// `path` with its longest existing ancestor canonicalised and the rest appended: the path
+/// that `canonicalize` gives once the missing folders exist, if none of them is a link.
+#[must_use]
+pub fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut base = path;
+    loop {
+        if let Ok(found) = base.canonicalize() {
+            return rest.iter().rev().fold(found, |p, name| p.join(name));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                base = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 /// Whether `target` holds a build record of a workspace package other than the driver.
@@ -285,6 +320,29 @@ mod tests {
 
         let named = checkout.canonicalize().unwrap().display().to_string();
         assert_eq!(name_unclaimed(&folder, &other).unwrap(), Some(named));
+        claim(&checkout, &folder, &members()).unwrap();
+    }
+
+    /// A fresh runner: its checkout does not exist yet and its home is reached through a
+    /// symbolic link. The name is the resolved path, so the claim passes once the checkout
+    /// exists. An empty file names no tree and is written. Mutation: writing `root` as given
+    /// fails the claim.
+    #[test]
+    fn a_missing_checkout_under_a_linked_home_is_named_by_its_resolved_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let home = dir.path().join("home");
+        std::os::unix::fs::symlink(&real, &home).unwrap();
+        let checkout = home.join("runner/_work/sc/sc");
+        let folder = dir.path().join("ci-target");
+        record(&folder, "debug", "sc-core-0123456789abcdef");
+        std::fs::write(folder.join(TARGET_OWNER), "\n").unwrap();
+        assert_eq!(name_unclaimed(&folder, &checkout).unwrap(), None);
+        let named = std::fs::read_to_string(folder.join(TARGET_OWNER)).unwrap();
+        let want = real.canonicalize().unwrap().join("runner/_work/sc/sc");
+        assert_eq!(named.trim_end(), want.display().to_string());
+        std::fs::create_dir_all(&checkout).unwrap();
         claim(&checkout, &folder, &members()).unwrap();
     }
 

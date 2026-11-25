@@ -33,7 +33,14 @@ cargo xtask donor install                       # keeps the donor at origin/main
 
 `cargo xtask donor install` writes the user units `siliconcraft-donor.service` and `.timer`. The service runs `nix` from its own `PATH`: the user and default Nix profiles, `/run/current-system/sw/bin` (NixOS) and the system folders. Install refuses when none of them holds `nix`, because the unit would then fail at every tick with exit 127 and the donor would stay at its old commit. After a change to the unit text, run `cargo xtask donor install` again on each host.
 
-`cargo xtask worktree create` warns when the donor build is more than one day behind `origin/main` (committer times): one line `worktree: warning: the donor <path> is stale: it built <commit> <age> ago, <n> commits and <time> behind origin/main; last refresh error: <error>`. The built commit is the one in `target/.donor-built` (the donor `HEAD` when no build finished). The error is the result, the end time and the last line of output of the last failed run of `siliconcraft-donor.service`, from systemd (`none recorded` when the last run succeeded). The worktree is still created; its first build compiles what changed since the donor's commit.
+`cargo xtask worktree create` warns when the donor build is more than one day behind the local `origin/main` (committer times, after its fetch), in one of two forms:
+
+```text
+worktree: warning: the donor <path> is stale: it built <commit> <age> ago, <n> commits and <time> behind origin/main; last refresh error: <error>; new worktrees build the difference
+worktree: warning: the donor <path> is stale: it has no finished build (HEAD <commit>), <n> commits and <time> behind origin/main; last refresh error: <error>; new worktrees build the difference
+```
+
+The built commit is the one in `target/.donor-built`; the second form names the donor `HEAD` when that file is missing or empty. `<age>` is the time since the build finished, `<n>` is `?` when the commit is unknown in the checkout, and `<time>` and `<age>` are whole hours below two days and whole days above. `<error>` is `siliconcraft-donor.service <result> at <end time>, last output: <line>` for a failed last run of the unit, from systemd (the line is the last one its processes wrote to the journal), and `none recorded` when the last run succeeded. The worktree is still created; its first build compiles what changed since the donor's commit.
 
 ## Build hosts
 
@@ -75,7 +82,7 @@ RestartSec=1
 WantedBy=default.target
 ```
 
-A client that started its own server while the service was down holds the port; `ExecStartPre` asks it to stop (it finishes its compiles for up to 10 s) before the service binds, and `Restart=always` with no start limit retries a start that loses that race. `SCCACHE_START_SERVER` is unset for `--stop-server`, which refuses to run with it. A server that hangs with clients waiting and no compiler running does not fail, so `dev` keeps a timer (`sccache-watchdog.timer`, every 30 s, host only) that restarts the service when a client has waited more than 60 s with no compiler in the service.
+A client that started its own server while the service was down holds the port; `ExecStartPre` asks it to stop (it finishes its compiles for up to 10 s) before the service binds, and `Restart=always` with no start limit retries a start that loses that race. `SCCACHE_START_SERVER` is unset for `--stop-server`, which refuses to run with it. A server that hangs with clients waiting and no compiler running does not fail, so `Restart=always` does not restart it. The `sccache.service` unit and the config file are host setup: no command generates them.
 
 The GitHub runner is a user unit too: `cargo xtask runner install [--target-dir DIR]` (`dev` uses `--target-dir /build/ci/target`). Its jobs use the host's sccache service (`Wants=sccache.service`, no port or cache of their own). The target folder is outside the runner's checkout (`_work/siliconcraft/siliconcraft`, which `actions/checkout` reuses for every run), so `install` names that checkout in the folder (`sc-source-tree`) when it names no tree yet, and the target claim of `cargo xtask ci` accepts the build already in it. The unit has a hard memory limit only (`MemoryMax=20G`, `OOMPolicy=continue`): at the limit the kernel ends the largest process and the job fails with that. A soft limit (`MemoryHigh`) would throttle the job instead: the runner stops answering GitHub ("lost communication") and systemd-oomd kills the whole unit.
 

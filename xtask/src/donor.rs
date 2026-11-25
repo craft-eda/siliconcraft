@@ -342,7 +342,12 @@ fn install(donor: &Path) -> Result<()> {
     // A unit that cannot start `nix` fails every ten minutes with exit 127 and the donor stays
     // at its old commit; refuse to install it.
     let Some(nix) = nix_dir(UNIT_PATH, &home) else {
-        bail!("no `nix` in the PATH of the unit ({UNIT_PATH}); the refresh could not start");
+        let searched = UNIT_PATH.replace("%h", &home.display().to_string());
+        bail!(
+            "no `nix` in the folders of the unit's PATH ({searched}), so the refresh could not \
+             start; put `nix` in one of them, or add its folder to `UNIT_PATH` in \
+             xtask/src/donor.rs"
+        );
     };
     eprintln!("donor: the unit runs nix from {}", nix.display());
     let dir = home.join(".config/systemd/user");

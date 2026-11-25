@@ -166,13 +166,19 @@ fn expand(target_dir: &str, home: &Path) -> PathBuf {
 fn name_checkout(p: &Paths, home: &Path, target_dir: &str, repo: &str) -> Result<()> {
     let target = expand(target_dir, home);
     let tree = checkout(p, repo);
+    let ours = crate::claim::resolved(&tree).display().to_string();
     match crate::claim::name_unclaimed(&target, &tree)? {
-        None => eprintln!(
-            "runner: {} names the checkout {}",
+        None => eprintln!("runner: {} names the checkout {ours}", target.display()),
+        Some(named) if named == ours => {
+            eprintln!("runner: {} names the checkout {ours}", target.display());
+        }
+        Some(named) => eprintln!(
+            "runner: warning: {} names the source tree {named}, not the runner checkout {ours}: \
+             every job will fail the target claim of `cargo xtask ci`; remove {} if no other \
+             tree builds there, or pass another --target-dir",
             target.display(),
-            tree.display()
+            target.join(crate::claim::TARGET_OWNER).display()
         ),
-        Some(named) => eprintln!("runner: {} names {named}, kept", target.display()),
     }
     Ok(())
 }

@@ -238,9 +238,12 @@ pub fn donor_of(dir: &Path) -> Result<Option<PathBuf>> {
     Ok((out.status.success() && !value.is_empty()).then(|| PathBuf::from(value)))
 }
 
-/// A donor whose build is more than this many seconds behind `origin/main` (committer times)
-/// makes `create` warn.
+/// A donor whose build is more than this many seconds behind the local `origin/main`
+/// (committer times) makes `create` warn.
 pub const STALE_SECONDS: i64 = 24 * 3600;
+
+/// The seconds that `systemctl` and `journalctl` may take for the warning.
+const SYSTEMD_SECONDS: u64 = 5;
 
 /// The seconds since the Unix epoch. Only the age in the warning reads it.
 #[allow(clippy::disallowed_methods)]
@@ -269,11 +272,19 @@ fn span(seconds: i64) -> String {
     }
 }
 
-/// The warning for a donor whose build is more than [`STALE_SECONDS`] behind `origin/main` of
-/// `repo`, or `None`. It names the built commit (`target/.donor-built`; the donor `HEAD` when
-/// no build finished), the age of the build, how far it is behind, and the last refresh error
-/// that `last_error` reports. `now` is the Unix time. A commit time that git cannot give means
-/// no warning: the clone has already said what it could not do.
+/// The warning for a donor whose build is more than [`STALE_SECONDS`] behind the local
+/// `origin/main` of `repo` (committer times, after the fetch of `create`), or `None`. Its two
+/// forms:
+///
+/// - `the donor <path> is stale: it built <commit> <age> ago, <n> commits and <time> behind
+///   origin/main; last refresh error: <error>; new worktrees build the difference`
+/// - the same with `it has no finished build (HEAD <commit>)` in place of `it built <commit>
+///   <age> ago`, when `target/.donor-built` is missing or empty.
+///
+/// `<commit>` is 10 hex digits, `<age>` the time since the marker was written, `<n>` is `?`
+/// when the commit is unknown in `repo`, and `<error>` is what `last_error` reports or `none
+/// recorded`. `now` is the Unix time. No `origin/main`, or a commit time that git cannot give,
+/// means no warning: the clone has already said what it could not do.
 pub fn stale_donor(
     repo: &Path,
     donor: &Path,
@@ -284,9 +295,16 @@ pub fn stale_donor(
     let built = fs::read_to_string(&marker)
         .ok()
         .map(|m| m.trim().to_owned())
-        .filter(|m| !m.is_empty());
+        .filter(|m| !m.is_empty())
+        .and_then(|c| {
+            let written = fs::metadata(&marker).ok()?;
+            Some((
+                c,
+                FileTime::from_last_modification_time(&written).unix_seconds(),
+            ))
+        });
     let commit = match &built {
-        Some(c) => c.clone(),
+        Some((c, _)) => c.clone(),
         None => git(donor, &["rev-parse", "HEAD"]).ok()?.trim().to_owned(),
     };
     let main = commit_time(repo, "origin/main")?;
@@ -295,60 +313,59 @@ pub fn stale_donor(
         return None;
     }
     let short: String = commit.chars().take(10).collect();
-    let what = if built.is_some() {
-        let age = fs::metadata(&marker)
-            .ok()
-            .map(|m| FileTime::from_last_modification_time(&m).unix_seconds());
-        match age {
-            Some(t) => format!("it built {short} {} ago", span(now - t)),
-            None => format!("it built {short}"),
-        }
-    } else {
-        format!("it has no finished build (HEAD {short})")
+    let what = match &built {
+        Some((_, written)) => format!("it built {short} {} ago", span(now - written)),
+        None => format!("it has no finished build (HEAD {short})"),
     };
     let commits = git(
         repo,
         &["rev-list", "--count", &format!("{commit}..origin/main")],
     )
-    .ok()
-    .map_or_else(String::new, |n| format!("{} commits and ", n.trim()));
+    .map_or_else(|_| "?".to_owned(), |n| n.trim().to_owned());
     let error = last_error().unwrap_or_else(|| "none recorded".to_owned());
     Some(format!(
-        "the donor {} is stale: {what}, {commits}{} behind origin/main; last refresh error: \
-         {error}; new worktrees build the difference",
+        "the donor {} is stale: {what}, {commits} commits and {} behind origin/main; last \
+         refresh error: {error}; new worktrees build the difference",
         donor.display(),
         span(behind)
     ))
 }
 
-/// The last failed run of the refresh unit (`cargo xtask donor install`): its result, end
-/// time and last line of output, from systemd. `None` when it succeeded or systemd cannot say.
-fn last_refresh_error() -> Option<String> {
-    let unit = format!("{}.service", crate::donor::UNIT);
-    let out = |program: &str, args: &[&str]| -> Option<String> {
-        let o = Command::new(program)
-            .args(args)
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        o.status
-            .success()
-            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-    };
-    let show = out(
-        "systemctl",
-        &[
-            "--user",
-            "show",
-            &unit,
-            "-p",
-            "Result",
-            "-p",
-            "ExecMainExitTimestamp",
-            "-p",
-            "LoadState",
-        ],
-    )?;
+/// The standard output of `program args`, trimmed, when it succeeds within `seconds`; the
+/// process is killed after that. The clock only decides when to stop waiting.
+#[allow(clippy::disallowed_methods)]
+fn output_within(program: &str, args: &[&str], seconds: u64) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                child.stdout.take()?.read_to_string(&mut out).ok()?;
+                return status.success().then(|| out.trim().to_owned());
+            }
+            Ok(None) if start.elapsed() < Duration::from_secs(seconds) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// The result and end time of the last run of a unit from the output of `systemctl show -p
+/// LoadState -p Result -p ExecMainExitTimestamp`, when that run failed. `None` for a unit
+/// that is not loaded or whose last run succeeded.
+fn failed_run(show: &str) -> Option<(String, String)> {
     let field = |key: &str| {
         show.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
@@ -358,18 +375,40 @@ fn last_refresh_error() -> Option<String> {
     if field("LoadState") != "loaded" || field("Result") == "success" {
         return None;
     }
+    Some((field("Result"), field("ExecMainExitTimestamp")))
+}
+
+/// The last failed run of the refresh unit (`cargo xtask donor install`), from systemd:
+/// `<unit> <result> at <end time>, last output: <line>`, where the line is the last line the
+/// unit's processes wrote to the journal. `None` when the last run succeeded or systemd cannot
+/// say within [`SYSTEMD_SECONDS`].
+fn last_refresh_error() -> Option<String> {
+    let unit = format!("{}.service", crate::donor::UNIT);
+    let show = output_within(
+        "systemctl",
+        &[
+            "--user",
+            "show",
+            &unit,
+            "-p",
+            "LoadState",
+            "-p",
+            "Result",
+            "-p",
+            "ExecMainExitTimestamp",
+        ],
+        SYSTEMD_SECONDS,
+    )?;
+    let (result, at) = failed_run(&show)?;
     let filter = format!("_SYSTEMD_USER_UNIT={unit}");
-    let line = out(
+    let line = output_within(
         "journalctl",
         &["--user", &filter, "-n", "1", "-o", "cat", "--no-pager"],
+        SYSTEMD_SECONDS,
     )
     .filter(|l| !l.is_empty())
-    .unwrap_or_else(|| "no output".to_owned());
-    Some(format!(
-        "{unit} {} at {}: {line}",
-        field("Result"),
-        field("ExecMainExitTimestamp")
-    ))
+    .unwrap_or_else(|| "none".to_owned());
+    Some(format!("{unit} {result} at {at}, last output: {line}"))
 }
 
 /// What the clone did.
@@ -1062,6 +1101,45 @@ mod tests {
         assert!(
             warning.contains("last refresh error: none recorded"),
             "{warning}"
+        );
+    }
+
+    /// Without `origin/main` in the checkout there is no warning.
+    #[test]
+    fn no_origin_main_gives_no_warning() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("mkdir");
+        vcs(&repo, &["init", "-q", "-b", "main"]);
+        commit_at(&repo, "old", 1_000_000_000);
+        git(tmp.path(), &["clone", "-q", "repo", "donor"]).expect("clone");
+        let donor = tmp.path().join("donor");
+        assert_eq!(
+            stale_donor(&repo, &donor, 2_000_000_000, &|| Some("e".to_owned())),
+            None
+        );
+    }
+
+    /// The fields of `systemctl show`: a unit that is not loaded and a successful last run
+    /// give nothing; a failed run gives its result and end time.
+    #[test]
+    fn a_failed_run_is_read_from_systemctl_show() {
+        assert_eq!(
+            failed_run("LoadState=not-found\nResult=success\nExecMainExitTimestamp=\n"),
+            None
+        );
+        assert_eq!(
+            failed_run("LoadState=loaded\nResult=success\nExecMainExitTimestamp=Wed\n"),
+            None
+        );
+        assert_eq!(
+            failed_run(
+                "LoadState=loaded\nResult=exit-code\nExecMainExitTimestamp=Wed 2026-11-25 04:33:30 CET"
+            ),
+            Some((
+                "exit-code".to_owned(),
+                "Wed 2026-11-25 04:33:30 CET".to_owned()
+            ))
         );
     }
 
