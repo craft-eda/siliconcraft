@@ -372,6 +372,9 @@ pub const SYN0921: Code = Code::note("SYN0921");
 pub const SYN0922: Code = Code::note("SYN0922");
 /// An arithmetic region lost the roles of operand bits that nothing reads.
 pub const SYN0923: Code = Code::note("SYN0923");
+/// `logic_opt.keep_mux` on or `logic_opt.region_cuts` off in a module with adder regions: the
+/// tag can be lost and the adder rewritten.
+pub const SYN0924: Code = Code::warning("SYN0924");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: `synth.lower`
 // makes the Bit IR it inlines.
@@ -1351,6 +1354,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0923,
         summary: "an arithmetic region lost the roles of operand bits that nothing reads",
         explanation: "A pass removed the node of an operand bit or of the carry-in of an arithmetic region because nothing reads it: only outputs that nothing reads needed it, as the top bits of a product wider than the bits the design keeps. The region stays an adder of the operand bits left and loses the roles of those bits. The message names the region and the number of roles. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0924,
+        summary: "an adder region can lose its tag in logic optimisation",
+        explanation: "`synth.logic_opt` runs no job of an arithmetic region (an adder, a carry chain or the final adder of a counter tree), so the architecture that `synth.lower` built stays. That holds only while the region is a job of its own. With `logic_opt.keep_mux` on, groups of gates that read each other across a frozen shape can become one job with no tag, and with `logic_opt.region_cuts` off every gate is in one job with no tag. The adder is then optimised as plain logic and its architecture is lost. The message names the module and the knob. Leave `logic_opt.keep_mux` off and `logic_opt.region_cuts` on for a design with adders. Severity: warning.",
     },
     CodeInfo {
         code: SYN1002,
