@@ -8,7 +8,11 @@
 //! that can take a delay: a buffer (a smaller cell, its buffer moved up the wire toward its
 //! driver, or delay stages in front of it with a stem) and a gate input (delay stages with a
 //! stem); the sinks of one stage keep the skew of their stage. The paddings are those of the
-//! level builder (`level::plan_pad`), read at the slew the model gives at the point.
+//! level builder (`level::plan_pad`), read at the slew the model gives at the point. The buffer
+//! a clock gate drives alone is padded by its stem on the gate's own net instead (the gate
+//! drives that wire, the continuous knob of a gated tree), each length on a free site of the
+//! placement and timed there ([`Sites`]); delay that a stem cannot give passes to the points
+//! below it.
 //!
 //! A round plans the paddings of all points in parallel (one task per point, results in node
 //! order) and applies them in node order (serial, a copy per new node); the tree is then
@@ -19,6 +23,8 @@
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
+
+use sc_core::geom::Point;
 
 use crate::build::{Built, BuiltNode, NodeKind, Sink, Stage};
 use crate::dme::{NO_CELL, NONE, Node};
@@ -34,6 +40,72 @@ pub const TUNE_TOL_PS: f64 = 2.0;
 pub const MODEL_ROUNDS: u32 = 24;
 /// The rounds in a row without a better skew after which a tuning stops; the bound of a loop.
 const WORSE_ROUNDS: u32 = 3;
+
+/// The free sites of the placement, for the buffer that a clock gate drives alone (the root
+/// buffer of a tree below a gate): its delay and the gate's are computed from the place it
+/// will have, so that place must be a site that legalisation leaves it on.
+pub trait Sites: Sync {
+    /// The point of the input pin of cell `cell` (an index of the model) on the free site
+    /// nearest the input pin point `at`; `None` when there is none.
+    fn site(&self, cell: u16, at: Point) -> Option<Point>;
+}
+
+/// The buffer that the root of a tree below a gate drives alone: the only leaf of the root's
+/// stage, when it is a buffer and the root has a driver of its own (`Built::root_drive`).
+#[must_use]
+pub fn gate_root_buffer(b: &Built) -> Option<usize> {
+    b.root_drive?;
+    let mut on = vec![false; b.nodes.len()];
+    let mut leaf = None;
+    if let Some(r) = on.first_mut() {
+        *r = true;
+    }
+    for i in 1..b.nodes.len() {
+        let p = b.nodes[i].parent as usize;
+        if p >= i || !on[p] {
+            continue;
+        }
+        match b.nodes[i].kind {
+            NodeKind::Steiner => on[i] = true,
+            NodeKind::Buffer(_) if leaf.is_none() => leaf = Some(i),
+            NodeKind::Buffer(_) | NodeKind::Sink(_) | NodeKind::Root => return None,
+        }
+    }
+    leaf
+}
+
+/// Puts node `i` (a buffer) at `at`, its wire from its parent and to its children the
+/// rectilinear distance plus their planned detour.
+pub fn move_node(b: &mut Built, i: usize, at: Point) {
+    if b.nodes[i].at == at {
+        return;
+    }
+    b.nodes[i].at = at;
+    for j in 1..b.nodes.len() {
+        let p = b.nodes[j].parent as usize;
+        if j == i || p == i {
+            let pa = b.nodes[p].at;
+            let v = &mut b.nodes[j];
+            v.wire_dbu = manhattan(pa, v.at) + v.detour_dbu;
+        }
+    }
+}
+
+/// Puts the buffer that the gate of `b` drives alone ([`gate_root_buffer`]) on the free site
+/// of `sites` nearest its point; false when there is no such buffer or no site.
+pub fn root_on_site(b: &mut Built, sites: &dyn Sites) -> bool {
+    let Some(i) = gate_root_buffer(b) else {
+        return false;
+    };
+    let NodeKind::Buffer(c) = b.nodes[i].kind else {
+        return false;
+    };
+    let Some(q) = sites.site(c, b.nodes[i].at) else {
+        return false;
+    };
+    move_node(b, i, q);
+    true
+}
 
 /// What a tuning did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -103,11 +175,20 @@ pub fn tune(
     rounds: u32,
     job: &Job,
 ) -> Result<TuneOut, Diagnostic> {
-    tune_to(b, sinks, corr, f64::NEG_INFINITY, m, lim, rounds, job)
+    tune_to(b, sinks, corr, &[], m, lim, rounds, None, job)
 }
 
-/// [`tune`] with every sink padded to at least `floor` (ps, its latency with the correction):
-/// the tree below a gate input that arrives early in the tree above takes the difference.
+/// [`tune`] with each sink padded to at least its target in `targets` (ps, its latency with the
+/// correction; one per sink, or none): the tree below a gate input that arrives early in the
+/// tree above takes the difference. The slack of a sink is the larger of its target and the
+/// latest latency less its own latency, so a pad aims at the target itself; the judge of a
+/// round reads the latest target as the floor of the tree (the targets of a tree below a gate
+/// are one value today; useful skew gives each sink its own).
+///
+/// With `sites`, the buffer that a gate drives alone ([`gate_root_buffer`]) is padded by its
+/// stem: it moves away from the gate on free sites, which loads the gate's own output net
+/// (the gate's delay grows with that wire) within the slew limit share; the delay is that of
+/// the site it lands on.
 ///
 /// # Errors
 /// `KRN0002` and `KRN0003` from `job`.
@@ -120,13 +201,20 @@ pub fn tune_to(
     b: &mut Built,
     sinks: &[Sink],
     corr: &[f64],
-    floor: f64,
+    targets: &[f64],
     m: &dyn DelayModel,
     lim: &BuildLimits,
     rounds: u32,
+    sites: Option<&dyn Sites>,
     job: &Job,
 ) -> Result<TuneOut, Diagnostic> {
     let reach = stage_reach(m, lim);
+    let floor = targets
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let target = |s: usize| targets.get(s).copied().unwrap_or(f64::NEG_INFINITY);
     let mut t = node_times(b, sinks, m);
     let (_, lo, hi) = latencies(b, sinks, corr, &t);
     let out = TuneOut {
@@ -145,15 +233,16 @@ pub fn tune_to(
             break;
         }
         let (lat, _, hi) = latencies(b, sinks, corr, &t);
-        let hi = hi.max(floor);
         let n = b.nodes.len();
-        // Slow-down slack of every node: the least of the sinks below it.
+        // Slow-down slack of every node: the least of the sinks below it; a sink's is its
+        // target (the latest latency, or a floor above it) less its latency.
         let mut slack = vec![f64::INFINITY; n];
         for i in (0..n).rev() {
             if let NodeKind::Sink(s) = b.nodes[i].kind
                 && lat[s as usize].is_finite()
             {
-                slack[i] = slack[i].min(hi - lat[s as usize]);
+                let goal = hi.max(target(s as usize));
+                slack[i] = slack[i].min(goal - lat[s as usize]);
             }
             let p = b.nodes[i].parent;
             if p != NONE {
@@ -199,15 +288,28 @@ pub fn tune_to(
         if todo.is_empty() {
             break;
         }
+        let gated = sites.and_then(|s| gate_root_buffer(b).map(|g| (g, s)));
         let nodes = &b.nodes;
+        let bb = &*b;
         let plans = sc_kernel::try_map(&todo, |_, &(i, d)| {
+            // The buffer a gate drives alone takes its delay from its stem on the gate's net.
+            if let Some((g, s)) = gated
+                && g == i
+            {
+                return Ok(
+                    match stem_plan(bb, sinks, corr, m, lim, s, i, d, reach, &t) {
+                        Some(q) => Ok(Plan::Stem(i, q)),
+                        None => Err(i),
+                    },
+                );
+            }
             let v = point_node(&nodes[i], sinks, &t.load, &t.slew, i);
             let target = v.above(m).0.tmax + d;
-            // The stem runs up the wire toward the node above. Under the root there is none: the
-            // root's wire keeps its length (a stem away from the root pin, which loads the
-            // gate there, measured worse; see the design page), and a delay stage there stands
-            // at the point it pads. Under a buffer it may run on past it, and the buffer's stage
-            // takes the longer wire.
+            // The stem runs up the wire toward the node above. Under a root that drives several
+            // points there is none: the root's net is shared by its points, so a stem of one
+            // moves the others, and a delay stage there stands at the point it pads (the one
+            // point under a gate takes its stem above). Under a buffer it may run on past it,
+            // and the buffer's stage takes the longer wire.
             let (toward, budget) = match toward_of(nodes, i) {
                 _ if drv[i] == 0 => (nodes[i].at, 0),
                 Some(q) => (q, manhattan(nodes[i].at, q).min(reach)),
@@ -217,7 +319,7 @@ pub fn tune_to(
             let gain = pad.arrival - v.above(m).0.tmax;
             Ok(if gain > TUNE_TOL_PS / 2.0 {
                 let (base, chain) = pad_chain(&v, nodes[i].at, toward, pad, t.slew[i], m);
-                Ok((i, base.cell, chain))
+                Ok(Plan::Pad(i, base.cell, chain))
             } else {
                 Err(i)
             })
@@ -226,8 +328,14 @@ pub fn tune_to(
         let mut any = false;
         for plan in plans {
             match plan {
-                Ok((i, own, chain)) => {
+                Ok(Plan::Pad(i, own, chain)) => {
                     apply(b, i, own, &chain, &mut added);
+                    any = true;
+                }
+                Ok(Plan::Stem(i, q)) => {
+                    added.stem_dbu += manhattan(b.nodes[i].at, q);
+                    added.pads += 1;
+                    move_node(b, i, q);
                     any = true;
                 }
                 Err(i) => stuck[i] = true,
@@ -270,6 +378,130 @@ pub fn tune_to(
     let (bb, o) = best;
     *b = bb;
     Ok(o)
+}
+
+/// The padding of one point.
+enum Plan {
+    /// Its own cell and a chain of delay stages (see [`apply`]).
+    Pad(usize, u16, Vec<Node>),
+    /// The buffer a gate drives alone, moved to a new place on a free site.
+    Stem(usize, Point),
+}
+
+/// Bisection steps of the stem search: the stem length is found to the reach over 2^12.
+const STEM_STEPS: u32 = 12;
+
+/// The place of the buffer `i` that a gate drives alone that slows the latest sink below it by
+/// at most `d` ps and by as much as can be, with a stem of at most `reach` from the gate's
+/// output pin toward the buffer's children (the direction its stage leaves lie in), each
+/// length put on the free site nearest it (`sites`) and timed there by the model. A place
+/// whose slew at the buffer input is above the share of the slew limit is not taken. `None`
+/// when no place gains more than half the tolerance.
+///
+/// The delay grows with the stem: the gate drives the wire, and the buffer's own net gets
+/// shorter by as much, which costs less (a buffer drives a wire with a few times less delay
+/// per length than a gate). The search is a bisection on the length.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the tree, its target and the model"
+)]
+fn stem_plan(
+    b: &Built,
+    sinks: &[Sink],
+    corr: &[f64],
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+    sites: &dyn Sites,
+    i: usize,
+    d: f64,
+    reach: i64,
+    t: &NodeTimes,
+) -> Option<Point> {
+    let NodeKind::Buffer(c) = b.nodes[i].kind else {
+        return None;
+    };
+    let n = b.nodes.len();
+    // The sinks below `i`, and the latest of them (least slack).
+    let mut under = vec![false; n];
+    under[i] = true;
+    for j in i + 1..n {
+        let p = b.nodes[j].parent as usize;
+        if p < j {
+            under[j] = under[p];
+        }
+    }
+    let (lat, _, _) = latencies(b, sinks, corr, t);
+    let mut worst: Option<(f64, usize)> = None;
+    for (j, v) in b.nodes.iter().enumerate() {
+        if let NodeKind::Sink(s) = v.kind
+            && under[j]
+            && lat[s as usize].is_finite()
+            && worst.is_none_or(|w| lat[s as usize] > w.0)
+        {
+            worst = Some((lat[s as usize], s as usize));
+        }
+    }
+    let (l0, ws) = worst?;
+    let root = b.nodes[0].at;
+    // The direction of the stem: toward the children of the buffer, else to the right.
+    let kids: Vec<Point> = b
+        .nodes
+        .iter()
+        .filter(|v| v.parent as usize == i)
+        .map(|v| v.at)
+        .collect();
+    let (mut dx, mut dy) = (0i64, 0i64);
+    for k in &kids {
+        dx += i64::from(k.x) - i64::from(root.x);
+        dy += i64::from(k.y) - i64::from(root.y);
+    }
+    if dx == 0 && dy == 0 {
+        dx = 1;
+    }
+    let len = dx.abs() + dy.abs();
+    let along = |l: i64| -> Point {
+        let x = i64::from(root.x)
+            + i64::try_from(i128::from(dx) * i128::from(l) / i128::from(len)).unwrap_or(0);
+        let y = i64::from(root.y)
+            + i64::try_from(i128::from(dy) * i128::from(l) / i128::from(len)).unwrap_or(0);
+        Point {
+            x: i32::try_from(x).unwrap_or(root.x),
+            y: i32::try_from(y).unwrap_or(root.y),
+        }
+    };
+    let slew_max = lim.max_slew_ps * lim.share;
+    // The gain of the buffer at the site nearest the stem of length `l`, if that place keeps
+    // the slew limit.
+    let gain_at = |l: i64| -> Option<(Point, f64)> {
+        let q = sites.site(c, along(l))?;
+        let mut x = b.clone();
+        move_node(&mut x, i, q);
+        let tx = node_times(&x, sinks, m);
+        if tx.slew[i] > slew_max || tx.fall_slew[i] > slew_max {
+            return None;
+        }
+        let (lx, _, _) = latencies(&x, sinks, corr, &tx);
+        Some((q, lx[ws] - l0))
+    };
+    let (mut lo, mut hi) = (0i64, reach.max(0));
+    let mut best: Option<(Point, f64)> = None;
+    for _ in 0..STEM_STEPS {
+        if hi < lo {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2;
+        match gain_at(mid) {
+            Some((q, g)) if g <= d => {
+                if best.is_none_or(|bq| g > bq.1) {
+                    best = Some((q, g));
+                }
+                lo = mid + 1;
+            }
+            _ => hi = mid - 1,
+        }
+    }
+    best.filter(|&(q, g)| g > TUNE_TOL_PS / 2.0 && q != b.nodes[i].at)
+        .map(|(q, _)| q)
 }
 
 /// Where the stem of point `i` points: the first node above it at another place; `None` when

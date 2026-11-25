@@ -109,6 +109,7 @@ pub(super) fn balance(
     made: &[Made],
     model: &dyn DelayModel,
     lim: &BuildLimits,
+    sites: Option<&dyn sc_cts::tune::Sites>,
     job: &Job,
 ) -> Result<(Vec<Made>, Vec<Floor>), Diagnostic> {
     let parent = parents(a, made);
@@ -137,14 +138,21 @@ pub(super) fn balance(
             .zip(extra)
             .map(|(c, e)| c + e)
             .collect();
+        // The target of every sink is the floor of the tree (zero skew below the gate input).
+        let targets = if floor.is_finite() {
+            vec![floor; x.sinks.len()]
+        } else {
+            Vec::new()
+        };
         tune_to(
             &mut b,
             &x.sinks,
             &corr,
-            floor,
+            &targets,
             model,
             lim,
             sc_cts::tune::MODEL_ROUNDS,
+            sites,
             job,
         )?;
         let ev = evaluate(&b, &x.sinks, model, lim.max_slew_ps);
@@ -156,6 +164,7 @@ pub(super) fn balance(
             objs: x.objs.clone(),
             curves: x.curves.clone(),
             gate_cell: x.gate_cell,
+            site: None,
         })
     };
     // Pass 1, the deepest trees first: each tree is tuned against the slews its gate inputs
@@ -354,6 +363,37 @@ pub(super) fn root_stage(x: &Made, model: &dyn DelayModel) -> (i64, f64) {
         }
     }
     (wire, at)
+}
+
+/// Takes a site for the buffer each gate drives alone, tree by tree in record order: the free
+/// site nearest the point the balance left it at (the site it was timed on, unless the buffer
+/// of another tree took it first), so no two of them share a site. A buffer that moves is
+/// timed again. Serial: one search of the free sites per gate, edit-sized next to the build.
+pub(super) fn take_sites(
+    made: &mut [Made],
+    sites: &mut super::sites::Sites<'_>,
+    model: &dyn DelayModel,
+    lim: &BuildLimits,
+) {
+    for x in made.iter_mut() {
+        let Some(i) = sc_cts::tune::gate_root_buffer(&x.built) else {
+            continue;
+        };
+        let NodeKind::Buffer(c) = x.built.nodes[i].kind else {
+            continue;
+        };
+        let Some(s) = sites.place(c, x.built.nodes[i].at) else {
+            continue;
+        };
+        if !sites.take(c, s) {
+            continue;
+        }
+        if s.pin != x.built.nodes[i].at {
+            sc_cts::tune::move_node(&mut x.built, i, s.pin);
+            x.ev = evaluate(&x.built, &x.sinks, model, lim.max_slew_ps);
+        }
+        x.site = Some((i, s));
+    }
 }
 
 /// The trees of `made` with each buffer and sink at the place where the commit `landed` it, so

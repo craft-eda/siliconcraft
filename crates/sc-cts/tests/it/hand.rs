@@ -422,3 +422,141 @@ fn a_timed_model_gives_each_edge_its_own_arrival_and_passes_the_slew_down() {
     assert_eq!(ev.worst_slew_ps, 75.0);
     assert_eq!(ev.slew_over, 1);
 }
+
+/// A model whose gate at the root (handle 3) slows by 0.1 ps per database unit of the wire it
+/// drives (from its pin to the leaves of its stage, rectilinear), on top of 30 ps, and whose
+/// buffers slow by 0.01 ps per unit, on top of 50 ps; the leaves of a stage get no wire delay
+/// and the output slew of the driver.
+struct GateLoaded(sc_cts::Linear);
+
+impl sc_cts::DelayModel for GateLoaded {
+    fn wire(&self) -> WireRc {
+        self.0.wire
+    }
+    fn cells(&self) -> &[sc_cts::CellModel] {
+        &self.0.cells
+    }
+    fn delay(&self, i: usize, load_ff: f64) -> f64 {
+        sc_cts::DelayModel::delay(&self.0, i, load_ff)
+    }
+    fn slew(&self, i: usize, load_ff: f64) -> f64 {
+        sc_cts::DelayModel::slew(&self.0, i, load_ff)
+    }
+    fn wire_slew(&self, elmore_ps: f64) -> f64 {
+        self.0.wire_slew(elmore_ps)
+    }
+    fn stage(
+        &self,
+        drive: sc_cts::model::Drive,
+        at: Point,
+        leaves: &[sc_buffer::StageSink],
+        _in_slew_ps: [f64; 2],
+    ) -> Option<sc_buffer::StageDetail> {
+        #[allow(clippy::cast_precision_loss, reason = "a test length")]
+        let wire = leaves
+            .iter()
+            .map(|l| sc_cts::geom::manhattan(at, l.at))
+            .sum::<i64>() as f64;
+        let d = match drive {
+            sc_cts::model::Drive::Root(Some(3)) => 30.0 + 0.1 * wire,
+            sc_cts::model::Drive::Root(_) => 0.0,
+            sc_cts::model::Drive::Cell(_) => 50.0 + 0.01 * wire,
+        };
+        let sink = || {
+            leaves
+                .iter()
+                .map(|_| sc_buffer::SinkWire {
+                    delay_ps: 0.0,
+                    slew_ps: 40.0,
+                })
+                .collect::<Vec<_>>()
+        };
+        Some(sc_buffer::StageDetail {
+            load_ff: [1.0; 2],
+            delay_ps: [d; 2],
+            out_slew_ps: [40.0; 2],
+            sink: [sink(), sink()],
+        })
+    }
+}
+
+/// Free sites every 10 database units in x and y.
+struct Grid10;
+
+impl sc_cts::tune::Sites for Grid10 {
+    fn site(&self, _cell: u16, at: Point) -> Option<Point> {
+        Some(p(at.x.div_euclid(10) * 10, at.y.div_euclid(10) * 10))
+    }
+}
+
+/// The tree below a gate (handle 3) with one buffer under the gate and two registers 1000 units
+/// to the right; a floor 40 ps above its latest.
+fn gated_tree() -> (sc_cts::Built, [sc_cts::Sink; 2], GateLoaded, f64) {
+    let mut b = sc_cts::Built {
+        nodes: vec![
+            node(NodeKind::Root, sc_cts::dme::NONE, p(0, 0), 0, 0),
+            node(NodeKind::Buffer(0), 0, p(0, 0), 0, 0),
+            node(NodeKind::Sink(0), 1, p(1000, 0), 1000, 0),
+            node(NodeKind::Sink(1), 1, p(1000, 100), 1100, 0),
+        ],
+        ..sc_cts::Built::default()
+    };
+    b.root_drive = Some(3);
+    let sinks = [sink(1000, 0, 1.0), sink(1000, 100, 1.0)];
+    let m = GateLoaded(model(WIRE));
+    let before = evaluate(&b, &sinks, &m, 1.0e9).max_ps;
+    (b, sinks, m, before + 40.0)
+}
+
+/// The buffer a gate drives alone takes a floor finer than a delay stage by its stem: it moves
+/// away from the gate on free sites, and the gate drives the longer wire. Without the sites the
+/// point under the gate takes no stem, and a stage is too coarse for 40 ps.
+#[test]
+fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
+    let mut lim = limits();
+    lim.max_slew_ps = 1.0e9;
+    let job = sc_kernel::Job::new(None);
+    let (mut b, sinks, m, floor) = gated_tree();
+    let out = sc_cts::tune_to(
+        &mut b,
+        &sinks,
+        &[],
+        &[floor; 2],
+        &m,
+        &lim,
+        8,
+        Some(&Grid10),
+        &job,
+    )
+    .unwrap();
+    let got = evaluate(&b, &sinks, &m, 1.0e9).max_ps;
+    assert!((got - floor).abs() <= 2.0, "{got} against {floor}, {out:?}");
+    // On a site, toward the registers, and the tree has no new buffer.
+    let at = b.nodes[1].at;
+    assert!(at.x > 0 && at.x % 10 == 0 && at.y % 10 == 0, "{at:?}");
+    assert_eq!(b.nodes.len(), 4);
+    assert_eq!(b.nodes[1].wire_dbu, sc_cts::geom::manhattan(p(0, 0), at));
+    // Without sites, nothing below a delay stage moves it.
+    let (mut b0, _, _, _) = gated_tree();
+    sc_cts::tune_to(&mut b0, &sinks, &[], &[floor; 2], &m, &lim, 8, None, &job).unwrap();
+    let got0 = evaluate(&b0, &sinks, &m, 1.0e9).max_ps;
+    assert!((got0 - floor).abs() > 5.0, "{got0} against {floor}");
+}
+
+/// The buffer a gate drives alone goes to the free site nearest its point; a tree with several
+/// leaves under the gate has none.
+#[test]
+fn the_buffer_a_gate_drives_alone_is_put_on_a_site() {
+    let (mut b, _, _, _) = gated_tree();
+    b.nodes[1].at = p(7, 13);
+    assert_eq!(sc_cts::tune::gate_root_buffer(&b), Some(1));
+    assert!(sc_cts::tune::root_on_site(&mut b, &Grid10));
+    assert_eq!(b.nodes[1].at, p(0, 10));
+    assert_eq!(b.nodes[1].wire_dbu, 10);
+    assert_eq!(b.nodes[2].wire_dbu, 1010);
+    b.root_drive = None;
+    assert_eq!(sc_cts::tune::gate_root_buffer(&b), None);
+    b.root_drive = Some(3);
+    b.nodes[2].parent = 0;
+    assert_eq!(sc_cts::tune::gate_root_buffer(&b), None);
+}

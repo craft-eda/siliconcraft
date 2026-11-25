@@ -54,6 +54,9 @@ pub(super) struct Made {
     /// The cell the gate at the root of this tree takes to drive the tree with no root buffer
     /// (see `drive_without_buffer`); `None` when the gate keeps its cell.
     pub gate_cell: Option<LibCellId>,
+    /// The buffer the gate at the root drives alone, on the site the build took for it: its
+    /// node and its place. The commit puts it there and legalisation keeps it.
+    pub site: Option<(usize, super::sites::OnSite)>,
 }
 
 /// The input slews in ps at which the latency below a gate input is read: the offset is taken
@@ -311,6 +314,7 @@ pub(super) fn build_all(
     job: &sc_kernel::Job,
     level_builder: bool,
     live: &Live,
+    sites: Option<&dyn sc_cts::tune::Sites>,
 ) -> Result<Vec<Made>, Diagnostic> {
     let trees = a.record.trees();
     // The tree below each gate input pin.
@@ -363,6 +367,10 @@ pub(super) fn build_all(
             built.root_drive = own.and_then(|c| roots.get(p, c));
             built.root_slew_ps = in_slew;
             built.root_fall_slew_ps = in_slew;
+            // The buffer the gate drives alone is timed on the free site nearest its point.
+            if let Some(s) = sites {
+                sc_cts::tune::root_on_site(&mut built, s);
+            }
             let now = evaluate(&built, &m.sinks, model, lim.max_slew_ps).max_ps;
             // No root buffer where the gate, or a stronger cell for it, drives the top of the
             // tree within the limits and the sinks get less latency.
@@ -463,6 +471,7 @@ pub(super) fn build_all(
                 objs: std::mem::take(&mut todo[i].objs),
                 curves: std::mem::take(&mut todo[i].curves),
                 gate_cell: None,
+                site: None,
             });
         }
     }

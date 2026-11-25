@@ -27,6 +27,7 @@ mod gates;
 mod model;
 mod network;
 mod refine;
+mod sites;
 #[cfg(test)]
 mod tests;
 pub mod tiles;

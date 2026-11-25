@@ -2542,6 +2542,15 @@ pages = "67-74"
 year = 2017
 doi = "10.1145/3036669.3036671"
 
+[ewetz18]
+authors = ["Rickard Ewetz", "Cheng-Kok Koh"]
+title = "Scalable Construction of Clock Trees With Useful Skew and High Timing Quality"
+venue = "IEEE TCAD"
+volume = "38(6)"
+pages = "1161-1174"
+year = 2019
+doi = "10.1109/TCAD.2018.2834437"
+
 [roy14]
 authors = ["Subhendu Roy", "Pavlos M. Mattheakis", "Laurent Masse-Navette", "David Z. Pan"]
 title = "Clock Tree Resynthesis for Multi-Corner Multi-Mode Timing Closure"

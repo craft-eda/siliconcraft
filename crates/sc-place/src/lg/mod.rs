@@ -29,9 +29,11 @@
 //! describe it.
 
 mod abacus;
+mod free;
 mod segments;
 mod window;
 
+pub use free::FreeSites;
 pub use window::{MAX_ROWS, Window};
 
 use sc_api::diag::Diagnostic;
