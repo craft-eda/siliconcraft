@@ -3,12 +3,12 @@
 use std::cmp::{Ordering, Reverse};
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{BufferCell, StageEst, StageModel, StageSink};
+use sc_buffer::{BufferCell, StageDetail, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 
 use super::dirs::{Dir, Dirs};
-use super::stage::{CellData, Class, Env, Limits, NetRef, Stage};
+use super::stage::{CellData, Class, Env, Limits, NetRef, Next, Stage};
 
 /// Fixed point units of time: femtoseconds per picosecond.
 pub const FS_PER_PS: i64 = 1000;
@@ -246,11 +246,40 @@ fn within(lim: &Limits, est: StageEst, fanout: f64, sink_trans: f64, share: f64)
         && fanout <= lim.max_fanout
 }
 
-/// A stage seen by the model: its estimate and the delay on the path: the cell delay plus the wire
-/// delay to the path sink on the edge of the path (the larger over the two edges without one).
+/// A stage seen by the model: its detail, its estimate and the delay on the path: the cell delay
+/// plus the wire delay to the path sink on the edge of the path (the larger over the two edges
+/// without one).
 struct Probe {
     est: StageEst,
     path_ps: f64,
+    detail: StageDetail,
+}
+
+/// The delay on the path of a stage detail: the cell delay plus the wire delay to sink
+/// `path_sink` on `edge` (the larger over the two edges without one); `None` when no edge has a
+/// finite delay.
+fn path_of(d: &StageDetail, path_sink: usize, edge: Option<usize>) -> Option<f64> {
+    let mut path = f64::NAN;
+    for e in 0..2 {
+        if edge.is_some_and(|k| k != e) {
+            continue;
+        }
+        let wire = d.sink[e]
+            .get(path_sink)
+            .map_or(0.0, |w| w.delay_ps)
+            .max(0.0);
+        let v = d.delay_ps[e] + wire;
+        if v.is_finite() {
+            path = path.max(v);
+        }
+    }
+    path.is_finite().then_some(path)
+}
+
+/// The slew at sink `i` of a stage per edge (NaN for an edge with none): what the stage behind
+/// the sink reads at its path pin.
+fn slews_at(d: &StageDetail, i: usize) -> [f64; 2] {
+    [0, 1].map(|e| d.sink[e].get(i).map_or(f64::NAN, |w| w.slew_ps))
 }
 
 /// The probe of the stage of a driver; `None` when the model has no delay for the cell on either
@@ -270,24 +299,46 @@ fn probe(
     edge: Option<usize>,
 ) -> Result<Option<Probe>, Diagnostic> {
     let d = model.driver_stage_detail(cell, out_pin, driver, at, sinks)?;
-    let mut path = f64::NAN;
-    for e in 0..2 {
-        if edge.is_some_and(|k| k != e) {
-            continue;
-        }
-        let wire = d.sink[e]
-            .get(path_sink)
-            .map_or(0.0, |w| w.delay_ps)
-            .max(0.0);
-        let v = d.delay_ps[e] + wire;
-        if v.is_finite() {
-            path = path.max(v);
-        }
-    }
-    Ok(path.is_finite().then(|| Probe {
+    Ok(path_of(&d, path_sink, edge).map(|path_ps| Probe {
         est: d.est(),
-        path_ps: path,
+        path_ps,
+        detail: d,
     }))
+}
+
+/// The delay on the path through the stage behind the path sink when its path pin has the slews
+/// `in_slew` (per edge, NaN: the timer's): the arc of the path pin of its cell and the wire to
+/// its path sink. `None` when the model cannot give it.
+fn next_ps(
+    env: &Env<'_>,
+    n: &Next,
+    in_slew: [f64; 2],
+) -> Result<Option<f64>, Diagnostic> {
+    let d = env.model.driver_arc_detail(
+        n.cell, n.out_pin, n.driver, n.at, &n.sinks, n.in_pin, in_slew,
+    )?;
+    Ok(path_of(&d, n.crit, n.edge))
+}
+
+/// The change in ps of the path delay through the stage behind the path sink when the stage in
+/// front goes from the detail `old` to `new` (the slews they give at the path sink, at the index
+/// `old_at` and `new_at` of their sinks): a gain
+/// is positive; 0 without such a stage or when the model gives no delay for it.
+fn next_gain(
+    s: &Stage,
+    env: &Env<'_>,
+    (old, old_at): (&StageDetail, usize),
+    (new, new_at): (&StageDetail, usize),
+) -> Result<f64, Diagnostic> {
+    let Some(n) = &s.next else {
+        return Ok(0.0);
+    };
+    let a = next_ps(env, n, slews_at(old, old_at))?;
+    let b = next_ps(env, n, slews_at(new, new_at))?;
+    Ok(match (a, b) {
+        (Some(a), Some(b)) => a - b,
+        _ => 0.0,
+    })
 }
 
 fn claims(s: &Stage) -> Claims {
@@ -304,7 +355,7 @@ fn all_sinks(s: &Stage) -> Vec<StageSink> {
         .map(|k| StageSink {
             at: k.at,
             cap_ff: k.cap_ff,
-            pin: None,
+            pin: k.pin,
         })
         .collect()
 }
@@ -392,11 +443,18 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         // A flop: the stage in front of its data pin sees the larger pin, and the setup time of
         // the data pin changes with the cell.
         let seq = if s.setup_pin.is_some() {
-            dnet_gain(s, env, cand)? + env.cells.setup_gain_ps(s, cand).unwrap_or(0.0)
+            let dn = dnet_gain(s, env, cand)?;
+            dn.gain_ps
+                + env
+                    .cells
+                    .setup_gain_ps(s, cand, dn.slew_now, dn.slew_new)
+                    .unwrap_or(0.0)
         } else {
             0.0
         };
-        let gain = d_cur - new.path_ps + fan + seq;
+        // The slew of the new cell at the path sink changes the stage behind it.
+        let behind = next_gain(s, env, (&now.detail, s.crit), (&new.detail, s.crit))?;
+        let gain = d_cur - new.path_ps + fan + seq + behind;
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
             area_fp(cd.area_um2 - cur.area_um2, env.site_um2),
@@ -422,7 +480,7 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         });
     }
 
-    splits(s, env, &cur.limits, d_cur, &mut out)?;
+    splits(s, env, &cur.limits, &now, &mut out)?;
     out.sort_by(rank);
     Ok(out)
 }
@@ -432,7 +490,7 @@ fn splits(
     s: &Stage,
     env: &Env<'_>,
     cur_limits: &Limits,
-    d_cur: f64,
+    now: &Probe,
     out: &mut Vec<Candidate>,
 ) -> Result<(), Diagnostic> {
     let moved: Vec<u32> = s
@@ -444,7 +502,7 @@ fn splits(
         .collect();
     if !moved.is_empty() {
         for b in env.buffers {
-            if let Some(c) = split(s, env, cur_limits, &moved, b, d_cur)? {
+            if let Some(c) = split(s, env, cur_limits, &moved, b, now)? {
                 out.push(c);
             }
         }
@@ -465,10 +523,12 @@ fn probe_net(
 ) -> Result<Option<Probe>, Diagnostic> {
     let (cell, out_pin, driver, port) = drv;
     match port {
-        Some(p) => Ok(env
-            .cells
-            .port_estimate(p, at, sinks)?
-            .map(|est| Probe { est, path_ps: 0.0 })),
+        // The port stage: the delay of its driving cell and the wire to the path sink.
+        Some(p) => Ok(env.cells.port_detail(p, at, sinks)?.map(|d| Probe {
+            est: d.est(),
+            path_ps: path_of(&d, path_sink, edge).unwrap_or(0.0),
+            detail: d,
+        })),
         None => probe(env.model, cell, out_pin, driver, at, sinks, path_sink, edge),
     }
 }
@@ -517,7 +577,7 @@ pub fn swap_loads(
         let mut fs = f.sinks.clone();
         if let Some(k) = fs.get_mut(f.pin) {
             k.cap_ff = pb.cap_ff;
-            k.pin = None;
+            k.pin = Some((s.cell, b));
         }
         let Some(new) = probe_net(env, drv, f.at, &fs, f.pin, f.edge)? else {
             return Ok(None);
@@ -554,7 +614,7 @@ pub fn swap_loads(
                 && let Some(x) = fs.get_mut(k)
             {
                 x.cap_ff = pa.cap_ff;
-                x.pin = None;
+                x.pin = Some((s.cell, a));
             }
         }
         let Some(new) = probe_net(env, drv, sd.at, &fs, at_b, None)? else {
@@ -575,12 +635,29 @@ pub fn swap_loads(
     Ok(Some(out))
 }
 
+/// What a flop's larger data pin does to the net in front of it.
+struct DnetGain {
+    /// The delay in ps that the stage in front of the data pin gains when the driver becomes the
+    /// new cell (negative for a larger pin).
+    gain_ps: f64,
+    /// The worse slew over the edges at the data pin now, in ps.
+    slew_now: f64,
+    /// The same with the pin of the new cell.
+    slew_new: f64,
+}
+
 /// The delay in ps that the stage in front of the data pin of a sequential driver gains when the
-/// driver becomes `cand` (negative for a larger pin); 0 for a combinational driver or a net that
-/// cannot be read.
-fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<f64, Diagnostic> {
+/// driver becomes `cand` (negative for a larger pin), with the slews at the pin before and after:
+/// the setup time is read at the slew the net gives. Zeros for a combinational driver or a net
+/// that cannot be read.
+fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<DnetGain, Diagnostic> {
+    let none = DnetGain {
+        gain_ps: 0.0,
+        slew_now: 0.0,
+        slew_new: 0.0,
+    };
     let Some(dp) = s.setup_pin else {
-        return Ok(0.0);
+        return Ok(none);
     };
     let Some((i, sd)) = s
         .sides
@@ -588,27 +665,37 @@ fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<f64, Diagnosti
         .enumerate()
         .find(|(_, sd)| sd.pins.iter().any(|p| p.1 == dp))
     else {
-        return Ok(0.0);
+        return Ok(none);
     };
     let Some(k) = sd.pins.iter().find(|p| p.1 == dp).map(|p| p.0) else {
-        return Ok(0.0);
+        return Ok(none);
     };
     let Some(pd) = env.cells.pin_data(s, NetRef::Side(i), cand, dp) else {
-        return Ok(0.0);
+        return Ok(none);
     };
     let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
     let Some(old) = probe_net(env, drv, sd.at, &sd.sinks, k, None)? else {
-        return Ok(0.0);
+        return Ok(none);
     };
     let mut fs = sd.sinks.clone();
     if let Some(x) = fs.get_mut(k) {
         x.cap_ff = pd.cap_ff;
-        x.pin = None;
+        x.pin = Some((cand, dp));
     }
     let Some(new) = probe_net(env, drv, sd.at, &fs, k, None)? else {
-        return Ok(0.0);
+        return Ok(none);
     };
-    Ok(old.path_ps - new.path_ps)
+    let worst = |d: &StageDetail| {
+        slews_at(d, k)
+            .into_iter()
+            .filter(|v| v.is_finite())
+            .fold(0.0, f64::max)
+    };
+    Ok(DnetGain {
+        gain_ps: old.path_ps - new.path_ps,
+        slew_now: worst(&old.detail),
+        slew_new: worst(&new.detail),
+    })
 }
 
 /// The estimate of the stage in front of each side input now; `None` when one cannot be judged.
@@ -640,7 +727,7 @@ fn with_pins(
         let d = env.cells.pin_data(s, net, cand, pin)?;
         if let Some(k) = sinks.get_mut(i) {
             k.cap_ff = d.cap_ff;
-            k.pin = None;
+            k.pin = Some((cand, pin));
         }
         lim = lim.min(d.max_trans_ps);
     }
@@ -700,7 +787,7 @@ fn fanin_gain(
     let mut fs = f.sinks.clone();
     if let Some(p) = fs.get_mut(f.pin) {
         p.cap_ff = cd.in_cap_ff;
-        p.pin = None;
+        p.pin = Some((cand, s.in_pin));
     }
     let Some(tie_trans) = with_pins(s, env, NetRef::Path, cand, &f.ties, &mut fs) else {
         return Ok(None);
@@ -731,7 +818,7 @@ fn split(
     lim: &Limits,
     moved: &[u32],
     b: &BufferCell,
-    d_cur: f64,
+    now: &Probe,
 ) -> Result<Option<Candidate>, Diagnostic> {
     let n = i64::try_from(moved.len()).unwrap_or(i64::MAX);
     let (mut sx, mut sy) = (0_i64, 0_i64);
@@ -761,7 +848,7 @@ fn split(
         let sk = StageSink {
             at: k.at,
             cap_ff: k.cap_ff,
-            pin: None,
+            pin: k.pin,
         };
         if is_moved[i] {
             moved_sinks.push(sk);
@@ -791,15 +878,37 @@ fn split(
     {
         return Ok(None);
     }
-    let be = env
+    // The buffer is timed at the slew its own input pin gets from the driver stage, not at the
+    // worst slew of that stage.
+    let buf_at = kept.len() - 1;
+    let in_slew = slews_at(&np.detail, buf_at)
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(0.0, f64::max);
+    let bd = env
         .model
-        .estimate(b.cell, b.out_at(origin), &moved_sinks, new.worst_slew_ps)?;
-    // A moved sink gets the delay of the buffer: it must not become worse than the path.
-    if moved
-        .iter()
-        .any(|&i| s.sinks[i as usize].slack_ps - be.delay_ps < s.slack_ps)
-    {
-        return Ok(None);
+        .stage_detail(b.cell, b.out_at(origin), &moved_sinks, in_slew)?;
+    let be = bd.est();
+    // A moved sink is reached through the driver, its wire to the buffer, the buffer and its wire
+    // to the sink: it must not end worse than the path. The change of its arrival is the whole
+    // difference to the stage as it is, per edge.
+    for (j, &i) in moved.iter().enumerate() {
+        let i = i as usize;
+        let mut worse = 0.0_f64;
+        for e in 0..2 {
+            let wire = |d: &StageDetail, k: usize| d.sink[e].get(k).map_or(0.0, |w| w.delay_ps);
+            let old = now.detail.delay_ps[e] + wire(&now.detail, i);
+            let new = np.detail.delay_ps[e]
+                + wire(&np.detail, buf_at)
+                + bd.delay_ps[e]
+                + wire(&bd, j);
+            if old.is_finite() && new.is_finite() {
+                worse = worse.max(new - old);
+            }
+        }
+        if s.sinks[i].slack_ps - worse < s.slack_ps {
+            return Ok(None);
+        }
     }
     let blim = Limits {
         max_cap_ff: b.out_max_cap,
@@ -809,9 +918,12 @@ fn split(
     if !within(&blim, be, moved_fo, s.sink_trans_ps, env.limit_share) {
         return Ok(None);
     }
-    let (Some(gain_fs), Some(area)) =
-        (to_fs(d_cur - np.path_ps), area_fp(b.area_um2, env.site_um2))
-    else {
+    // The path pin keeps its place among the kept sinks; the slew it gets changes the stage behind.
+    let behind = next_gain(s, env, (&now.detail, s.crit), (&np.detail, kept_crit))?;
+    let (Some(gain_fs), Some(area)) = (
+        to_fs(now.path_ps - np.path_ps + behind),
+        area_fp(b.area_um2, env.site_um2),
+    ) else {
         return Ok(None);
     };
     if gain_fs <= 0 {

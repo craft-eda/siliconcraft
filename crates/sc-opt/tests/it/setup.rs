@@ -8,7 +8,7 @@ use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::LibSet;
 use sc_opt::setup::{
     AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, FanLoad, Kind, Limits,
-    Move, NetRef, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score, swap_loads,
+    Move, NetRef, Next, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score, swap_loads,
 };
 
 use crate::common::{cell, libset};
@@ -22,6 +22,15 @@ struct Linear {
     no_arc: Option<LibCellId>,
     /// The delay of the falling edge is this many times that of the rising edge.
     fall_x: f64,
+    /// The slew at the output is `res * load` instead of the load.
+    slew_by_res: bool,
+    /// The delay of a buffer stage grows by this much per ps of its input slew.
+    slew_k: f64,
+    /// Each sink has a slew of the output plus this much per fF of its own capacitance.
+    sink_k: f64,
+    /// The delay of the stage behind through its path pin is `8 + next_k * the slew at the pin`
+    /// (a model that reads the slew of the path pin, as the timer does).
+    next_k: f64,
 }
 
 impl Linear {
@@ -30,6 +39,10 @@ impl Linear {
         Linear {
             no_arc: None,
             fall_x: 1.0,
+            slew_by_res: false,
+            slew_k: 0.0,
+            sink_k: 0.0,
+            next_k: 0.0,
             params: vec![
                 p("INV1", 10.0, 2.0),
                 p("INV2", 12.0, 1.0),
@@ -50,18 +63,43 @@ impl StageModel for Linear {
         c: LibCellId,
         _at: Point,
         sinks: &[StageSink],
-        _in_slew_ps: f64,
+        in_slew_ps: f64,
     ) -> Result<StageDetail, Diagnostic> {
         let (_, d0, res) = *self.params.iter().find(|p| p.0 == c).unwrap();
         let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
         let delay = if self.no_arc == Some(c) {
             f64::NAN
         } else {
-            d0 + res * load
+            d0 + res * load + self.slew_k * in_slew_ps
         };
-        let mut d = StageDetail::uniform(load, delay, load, sinks.len());
+        let slew = if self.slew_by_res { res * load } else { load };
+        let mut d = StageDetail::uniform(load, delay, slew, sinks.len());
+        for e in 0..2 {
+            for (w, k) in d.sink[e].iter_mut().zip(sinks) {
+                w.slew_ps += self.sink_k * k.cap_ff;
+            }
+        }
         d.delay_ps[1] *= self.fall_x;
         Ok(d)
+    }
+
+    fn driver_arc_detail(
+        &self,
+        _c: LibCellId,
+        _out_pin: u16,
+        _driver: u32,
+        _at: Point,
+        sinks: &[StageSink],
+        _from_pin: u16,
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        let slew = if in_slew_ps[0].is_nan() { 0.0 } else { in_slew_ps[0] };
+        Ok(StageDetail::uniform(
+            1.0,
+            8.0 + self.next_k * slew,
+            1.0,
+            sinks.len(),
+        ))
     }
 
     fn driver_stage_detail(
@@ -84,6 +122,10 @@ struct Lib {
     pins: Vec<(u16, f64)>,
     /// The setup time of the data pin of a cell.
     setups: Vec<(LibCellId, f64)>,
+    /// The setup time grows by this much per ps of the data slew.
+    setup_slew_k: f64,
+    /// The delay of an input port with its driving cell, per fF of its load.
+    port_ps_per_ff: f64,
 }
 
 impl Cells for Lib {
@@ -102,24 +144,26 @@ impl Cells for Lib {
         })
     }
 
-    fn setup_gain_ps(&self, s: &Stage, to: LibCellId) -> Option<f64> {
+    fn setup_gain_ps(&self, s: &Stage, to: LibCellId, now: f64, new: f64) -> Option<f64> {
         let at = |c: LibCellId| self.setups.iter().find(|p| p.0 == c).map(|p| p.1);
-        Some(at(s.cell)? - at(to)?)
+        Some(at(s.cell)? + self.setup_slew_k * now - at(to)? - self.setup_slew_k * new)
     }
 
-    fn port_estimate(
+    fn port_detail(
         &self,
         _port: PortId,
         _at: Point,
         sinks: &[StageSink],
-    ) -> Result<Option<StageEst>, Diagnostic> {
-        // A port with a drive of 1 ps/fF: the slew is the load.
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        // A port with a drive of 1 ps/fF: the slew is the load, and the delay of its driving
+        // cell is 0.
         let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
-        Ok(Some(StageEst {
-            load_ff: load,
-            delay_ps: 0.0,
-            worst_slew_ps: load,
-        }))
+        Ok(Some(StageDetail::uniform(
+            load,
+            self.port_ps_per_ff * load,
+            load,
+            sinks.len(),
+        )))
     }
 }
 
@@ -139,6 +183,8 @@ fn lib(libs: &LibSet, inv2_limits: Limits) -> Lib {
     Lib {
         pins: Vec::new(),
         setups: Vec::new(),
+        setup_slew_k: 0.0,
+        port_ps_per_ff: 0.0,
         data: vec![
             d("INV1", 1.0, 1.0, Limits::NONE),
             d("INV2", 1.5, 3.0, inv2_limits),
@@ -154,6 +200,7 @@ fn sink(cap: f64, slack: f64) -> Sink {
         cap_ff: cap,
         fanout: 1.0,
         slack_ps: slack,
+        pin: None,
     }
 }
 
@@ -175,6 +222,7 @@ fn stage(libs: &LibSet, drv: &str, sinks: Vec<Sink>) -> Stage {
         sink_trans_ps: f64::INFINITY,
         fanin: None,
         sides: Vec::new(),
+        next: None,
         edge: None,
         restrict: None,
         setup_pin: None,
@@ -817,4 +865,101 @@ fn the_data_pin_of_a_flop_counts_in_the_gain_of_a_larger_cell() {
     // 5 ps to 2 ps, a gain of 3 ps.
     assert_eq!(gain(None), 10000);
     assert_eq!(gain(Some(1)), 10000 - 6000 + 3000);
+}
+
+fn next_stage(libs: &LibSet) -> Next {
+    Next {
+        cell: cell(libs, "BUF1"),
+        out_pin: 1,
+        driver: 9,
+        at: AT,
+        sinks: vec![StageSink {
+            at: AT,
+            cap_ff: 1.0,
+            pin: None,
+        }],
+        in_pin: 0,
+        crit: 0,
+        edge: None,
+    }
+}
+
+#[test]
+fn the_gain_counts_the_slew_the_stage_behind_the_path_sink_gets() {
+    let mut f = fix(Limits::NONE, &[]);
+    f.model.slew_by_res = true;
+    f.model.next_k = 0.5;
+    let gain = |next: bool| {
+        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+        if next {
+            s.next = Some(next_stage(&f.libs));
+        }
+        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs
+    };
+    // Load 12 fF: INV1 34 ps and a slew of 24 ps, INV2 24 ps and 12 ps: 10 ps. The stage behind
+    // reads 12 ps less at its path pin, half of it in delay: 6 ps more.
+    assert_eq!(gain(false), 10_000);
+    assert_eq!(gain(true), 16_000);
+}
+
+#[test]
+fn a_port_in_front_of_the_path_pin_counts_its_own_delay() {
+    let mut f = fix(Limits::NONE, &[]);
+    f.lib.port_ps_per_ff = 0.5;
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    let mut fi = fanin(&f.libs, 1.0);
+    fi.port = Some(PortId::new(0));
+    s.fanin = Some(fi);
+    // The port drives 1 + 2 = 3 fF now and 3 + 2 = 5 fF with the INV2 pin: 1 ps more.
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs, 9_000);
+}
+
+#[test]
+fn the_buffer_of_a_split_is_timed_at_the_slew_of_its_own_pin() {
+    let mut f = fix(Limits::NONE, &["BUF2"]);
+    f.model.slew_k = 1.0;
+    f.model.sink_k = 1.0;
+    let s = stage(
+        &f.libs,
+        "INV1",
+        vec![
+            sink(1.0, -10.0),
+            sink(10.0, -10.0),
+            sink(1.0, 15.0),
+            sink(1.0, 15.0),
+        ],
+    );
+    // Kept: 1 + 10 + 1 (buffer) = 12 fF; the slew at the 10 fF sink is 12 + 10 = 22 ps, at the
+    // buffer pin 13 ps. The buffer has 6 + 2 + 13 = 21 ps (35 at the worst slew). The driver goes
+    // from 36 ps (13 fF) to 34 ps, so the moved sinks are 19 ps later, within the 25 ps they
+    // have; at the worst slew the buffer alone is 30 ps.
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let split = c.iter().find(|c| c.mv.kind() == Kind::Split).unwrap();
+    assert_eq!(split.gain_fs, 2_000);
+}
+
+#[test]
+fn a_moved_sink_pays_for_the_change_of_the_driver_stage_too() {
+    let f = fix(Limits::NONE, &["BUF1"]);
+    // The driver goes from 10 + 2 * 14 = 38 ps to 10 + 2 * 5 = 20 ps; the buffer is 5 + 3 * 10 =
+    // 35 ps: the moved sink ends 17 ps later and has 20 ps, where the buffer delay alone (35 ps)
+    // would refuse it.
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(10.0, 10.0)]);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert!(c.iter().any(|c| c.mv.kind() == Kind::Split));
+}
+
+#[test]
+fn the_setup_time_of_a_flop_is_read_at_the_slew_the_net_gives() {
+    let mut f = fix(Limits::NONE, &[]);
+    let (inv1, inv2) = (cell(&f.libs, "INV1"), cell(&f.libs, "INV2"));
+    f.lib.setups = vec![(inv1, 5.0), (inv2, 2.0)];
+    f.lib.setup_slew_k = 0.5;
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    s.sides = vec![side(&f.libs, 1.0, 100.0)];
+    s.setup_pin = Some(1);
+    // The side net has 3 fF (slew 3 ps) now and 5 fF (5 ps) with the INV2 pin: 10 ps stage gain,
+    // 6 ps lost in front, the setup time 3 ps less and 1 ps more for the 2 ps of slew.
+    let g = candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs;
+    assert_eq!(g, 10_000 - 6_000 + 3_000 - 1_000);
 }

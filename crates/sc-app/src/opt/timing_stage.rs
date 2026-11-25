@@ -6,12 +6,14 @@
 //! sinks, their slack and the limits of the net) and the net of its fan-in stage.
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{StageEst, StageSink};
+use sc_buffer::{StageDetail, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
-use sc_opt::setup::{CellData, Cells, Class, FanIn, Limits, NetRef, PinData, Side, Sink, Stage};
+use sc_opt::setup::{
+    CellData, Cells, Class, FanIn, Limits, NetRef, Next, PinData, Side, Sink, Stage,
+};
 use sc_timing::drc::{DrcIndex, DrcReady, GenericLimits, NetKind, NetLimits, SinkLimit};
 use sc_timing::path::PointKind;
 use sc_timing::types::{El, VertexId};
@@ -153,12 +155,10 @@ pub(super) struct Extra {
     pub setup: Option<SetupRead>,
 }
 
-/// What the setup time of a flop is read from.
+/// What the setup time of a flop is read from (the data slews come from the stages).
 pub(super) struct SetupRead {
     /// The data pin of the cell.
     pub d_pin: u16,
-    /// The late data slew at the pin in ps.
-    pub d_slew_ps: f64,
     /// The late clock slew at the clock pin of the stage in ps.
     pub clk_slew_ps: f64,
 }
@@ -293,6 +293,7 @@ impl Reader<'_> {
                     .tr
                     .slack(VertexId(v), El::Late)
                     .map_or(f64::INFINITY, |s| s[0].min(s[1])),
+                pin: s.pin,
             })
             .collect();
         let Some(net) = self
@@ -327,7 +328,7 @@ impl Reader<'_> {
             .then(|| data_pin(self.libs.master(out.cell)))
             .flatten()
             .and_then(|dp| {
-                let &(_, v, _) = side_pins.iter().find(|p| p.2 == dp)?;
+                side_pins.iter().find(|p| p.2 == dp)?;
                 let late = |v: u32| {
                     let s = self
                         .tr
@@ -339,7 +340,6 @@ impl Reader<'_> {
                 };
                 Some(SetupRead {
                     d_pin: dp,
-                    d_slew_ps: late(v)?,
                     clk_slew_ps: late(pv[rq.input].0)?,
                 })
             });
@@ -360,6 +360,7 @@ impl Reader<'_> {
             sink_trans_ps: sink_trans(&nl),
             fanin,
             sides,
+            next: self.next(pv, pe, rq),
             edge: pe.get(rq.output).copied(),
             restrict: None,
             setup_pin: setup.as_ref().map(|s| s.d_pin),
@@ -377,6 +378,36 @@ impl Reader<'_> {
                 setup,
             },
         )))
+    }
+
+    /// The stage behind the path sink: the cell the path enters at `pv[rq.sink]` and leaves
+    /// through the pin after it, when the path goes on through a plain cell. `None` for a sink
+    /// that is a port, an endpoint or a pin of a sequential cell.
+    fn next(&self, pv: &[VertexId], pe: &[usize], rq: Req) -> Option<Next> {
+        let (vin, vout, vnext) = (
+            *pv.get(rq.sink)?,
+            *pv.get(rq.sink + 1)?,
+            *pv.get(rq.sink + 2)?,
+        );
+        let (ii, inp) = self.leaf(vin, PinDirection::Input)?;
+        let (io, out) = self.leaf(vout, PinDirection::Output)?;
+        if ii != io || self.libs.master(out.cell).seq.is_some() {
+            return None;
+        }
+        let flat = self.tr.vertex_net(vout)?;
+        let ns = self.drc.net_stage(flat, self.at)?;
+        let crit = ns.sink_vertex.iter().position(|&v| v == vnext.0)?;
+        let at = out.at.or(ns.at)?;
+        Some(Next {
+            cell: out.cell,
+            out_pin: out.lib_pin,
+            driver: vout.0,
+            at,
+            sinks: ns.sinks,
+            in_pin: inp.lib_pin,
+            crit,
+            edge: pe.get(rq.sink + 1).copied(),
+        })
     }
 
     /// The stages in front of the side input pins `pins` (graph net, vertex, pin of the cell),
@@ -562,23 +593,29 @@ impl Cells for StageCells<'_> {
         })
     }
 
-    fn setup_gain_ps(&self, stage: &Stage, to: LibCellId) -> Option<f64> {
+    fn setup_gain_ps(
+        &self,
+        stage: &Stage,
+        to: LibCellId,
+        d_slew_now: f64,
+        d_slew_new: f64,
+    ) -> Option<f64> {
         let st = self.extra.setup.as_ref()?;
         let t = self.rd.tr.timer();
         let sc = sc_timing::Scenario(0);
-        let now = t.setup_ps(sc, stage.cell, st.d_pin, st.d_slew_ps, st.clk_slew_ps)?;
-        let new = t.setup_ps(sc, to, st.d_pin, st.d_slew_ps, st.clk_slew_ps)?;
+        let now = t.setup_ps(sc, stage.cell, st.d_pin, d_slew_now, st.clk_slew_ps)?;
+        let new = t.setup_ps(sc, to, st.d_pin, d_slew_new, st.clk_slew_ps)?;
         Some(now - new)
     }
 
-    fn port_estimate(
+    fn port_detail(
         &self,
         port: PortId,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<Option<StageEst>, Diagnostic> {
+    ) -> Result<Option<StageDetail>, Diagnostic> {
         let tr = &self.rd.tr;
-        tr.port_stage_estimate(
+        tr.port_stage_detail(
             sc_timing::Scenario(0),
             port,
             at,

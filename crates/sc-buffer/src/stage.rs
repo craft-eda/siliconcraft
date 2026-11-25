@@ -211,6 +211,31 @@ pub trait StageModel: Sync {
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic>;
 
+    /// The stage of the driver as [`StageModel::driver_stage_detail`], read through one input
+    /// pin: only the arcs from `from_pin` count (the arc of the path), and the input slew of
+    /// each input edge is `in_slew_ps[edge]` when that is not NaN (the slew the stage in front
+    /// of the pin would give), else the one the model has for the pin. A model with no arcs per
+    /// pin ignores both and gives the stage of `driver_stage_detail`.
+    ///
+    /// # Errors
+    /// As [`StageModel::driver_stage_detail`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage and the pin it is read through"
+    )]
+    fn driver_arc_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        _from_pin: u16,
+        _in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.driver_stage_detail(cell, out_pin, driver, at, sinks)
+    }
+
     /// The detail of the stage of a top-level input port `port` (the model's handle of the port)
     /// driving `sinks` from `at`, with the drive the design-rule check gives the port; `None`
     /// for a model that has no ports, or a port that is no vertex of its graph. The root of a

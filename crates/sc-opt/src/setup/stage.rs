@@ -1,7 +1,7 @@
 //! The input of the candidate generator: one stage of a path and what it needs to know.
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::{BufferCell, Sizes, StageEst, StageModel, StageSink};
+use sc_buffer::{BufferCell, Sizes, StageDetail, StageModel, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 
@@ -31,6 +31,9 @@ pub struct Sink {
     pub fanout: f64,
     /// The worst setup slack through the pin in ps.
     pub slack_ps: f64,
+    /// The library cell and pin of the sink, when it is a cell pin: the model reads its
+    /// thresholds and its capacitance per edge ([`StageSink::pin`]).
+    pub pin: Option<(LibCellId, u16)>,
 }
 
 /// The limits of a driver pin, `f64::INFINITY` for none.
@@ -81,6 +84,29 @@ pub struct FanIn {
     pub sink_trans_ps: f64,
     /// The edge (0 rise, 1 fall) its output has on the path, which is the edge at the path pin
     /// of the stage's driver; `None` for the worse of the two.
+    pub edge: Option<usize>,
+}
+
+/// The stage behind the path sink: the cell the path enters there and leaves through its output
+/// pin. A change of the slew at the path sink changes the delay of the arc of the path pin of
+/// that cell, which the gain of a move on the stage in front counts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Next {
+    /// Its cell.
+    pub cell: LibCellId,
+    /// Its output pin.
+    pub out_pin: u16,
+    /// The model's handle of its driver pin.
+    pub driver: u32,
+    /// Where its output pin is.
+    pub at: Point,
+    /// Its load pins.
+    pub sinks: Vec<StageSink>,
+    /// The input pin of the cell that the path enters (the arc that is read).
+    pub in_pin: u16,
+    /// The index in `sinks` of the pin the path goes on to.
+    pub crit: usize,
+    /// The edge (0 rise, 1 fall) of its output pin on the path; `None` for the worse of the two.
     pub edge: Option<usize>,
 }
 
@@ -147,6 +173,8 @@ pub struct Stage {
     /// The stages in front of the other input pins of the driver that have a cell, one per net
     /// and not the net of the path pin.
     pub sides: Vec<Side>,
+    /// The stage behind the path sink, if the path goes on through a cell.
+    pub next: Option<Next>,
     /// The edge (0 rise, 1 fall) of the output pin on the path; `None` for the worse of the two.
     pub edge: Option<usize>,
     /// The only cells the driver may become (a repair buffer stays within the buffer list);
@@ -200,23 +228,31 @@ pub trait Cells: Sync {
     /// `stage`, with the transition limit that the net's limits give it; `None` when the cell
     /// has no such pin (a driver that gets it is not proposed).
     fn pin_data(&self, stage: &Stage, net: NetRef, cell: LibCellId, pin: u16) -> Option<PinData>;
-    /// The setup time of the data pin of a sequential `stage` that the driver gives up, less that
-    /// of `to`, in ps (a positive value is a gain); `None` when there is none to read. Only asked
-    /// for a stage with a [`Stage::setup_pin`].
-    fn setup_gain_ps(&self, _stage: &Stage, _to: LibCellId) -> Option<f64> {
+    /// The setup time of the data pin of a sequential `stage` at the data slew `d_slew_now` that
+    /// the driver has, less that of `to` at the data slew `d_slew_new` the net in front of the pin
+    /// has with the pin of `to`, in ps (a positive value is a gain); `None` when there is none to
+    /// read. Only asked for a stage with a [`Stage::setup_pin`].
+    fn setup_gain_ps(
+        &self,
+        _stage: &Stage,
+        _to: LibCellId,
+        _d_slew_now: f64,
+        _d_slew_new: f64,
+    ) -> Option<f64> {
         None
     }
-    /// The stage of an input port that drives `sinks` from `at`, as the check computes it; `None`
-    /// when the port is not in the timing graph.
+    /// The stage of an input port that drives `sinks` from `at`, as the check computes it: its
+    /// delay is that of the driving cell of the port, 0 without one, and the wire delays and
+    /// slews are the timer's; `None` when the port is not in the timing graph.
     ///
     /// # Errors
     /// What the timer reports.
-    fn port_estimate(
+    fn port_detail(
         &self,
         port: PortId,
         at: Point,
         sinks: &[StageSink],
-    ) -> Result<Option<StageEst>, Diagnostic>;
+    ) -> Result<Option<StageDetail>, Diagnostic>;
 }
 
 /// The parts every stage shares.

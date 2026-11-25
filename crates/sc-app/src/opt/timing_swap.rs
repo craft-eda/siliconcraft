@@ -58,7 +58,7 @@ pub(super) fn best_swap(
         .map(|k| StageSink {
             at: k.at,
             cap_ff: k.cap_ff,
-            pin: None,
+            pin: k.pin,
         })
         .collect();
     let delays = env

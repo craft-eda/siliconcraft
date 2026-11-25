@@ -935,7 +935,38 @@ impl<'a> StageCalc<'a> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
-        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, None)
+        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, None, None)
+    }
+
+    /// [`StageCalc::driver_stage_detail`] through one input pin: only the arcs from `from_pin`,
+    /// each input edge at `in_slew_ps[edge]` when that is not NaN, else at the slew the model has
+    /// there ([`sc_buffer::StageModel::driver_arc_detail`]).
+    ///
+    /// # Errors
+    /// As [`StageCalc::driver_stage_detail`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage and the pin it is read through"
+    )]
+    pub fn driver_arc_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        from_pin: u16,
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.driver_stage_detail_in(
+            cell,
+            out_pin,
+            driver,
+            at,
+            sinks,
+            None,
+            Some((from_pin, in_slew_ps)),
+        )
     }
 
     /// [`StageCalc::driver_stage_detail`] on the tree of the stage ([`StageCalc::stage_tree`],
@@ -952,9 +983,13 @@ impl<'a> StageCalc<'a> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
-        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, Some(tree))
+        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, Some(tree), None)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage, its tree and the arc selection"
+    )]
     fn driver_stage_detail_in(
         &self,
         cell: LibCellId,
@@ -963,6 +998,7 @@ impl<'a> StageCalc<'a> {
         at: Point,
         sinks: &[StageSink],
         tree: Option<&StageTree>,
+        arc: Option<(u16, [f64; 2])>,
     ) -> Result<StageDetail, Diagnostic> {
         let pins = self.lib.pins_of(cell);
         let limit = |p: u16| {
@@ -975,7 +1011,7 @@ impl<'a> StageCalc<'a> {
             .lib
             .arcs_of(cell)
             .iter()
-            .filter(|a| a.to_pin == out_pin)
+            .filter(|a| a.to_pin == out_pin && arc.is_none_or(|(p, _)| a.from_pin == p))
             .filter_map(|a| {
                 let slew = match inputs {
                     Some(i) => i.timer.driver_in_slews(
@@ -990,6 +1026,11 @@ impl<'a> StageCalc<'a> {
                         [limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0); 2]
                     }
                     None => return None,
+                };
+                // The slew the stage in front would give replaces the model's, per edge.
+                let slew = match arc {
+                    Some((_, o)) => [0, 1].map(|e| if o[e].is_nan() { slew[e] } else { o[e] }),
+                    None => slew,
                 };
                 Some((a, slew))
             })
@@ -1432,6 +1473,19 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         StageCalc::driver_stage_detail(self, cell, out_pin, driver, at, sinks)
     }
 
+    fn driver_arc_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        from_pin: u16,
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        StageCalc::driver_arc_detail(self, cell, out_pin, driver, at, sinks, from_pin, in_slew_ps)
+    }
+
     fn driver_pin_delays(
         &self,
         cell: LibCellId,
@@ -1537,6 +1591,21 @@ impl sc_buffer::StageModel for PlacedStage<'_> {
         sinks: &[StageSink],
     ) -> Result<StageDetail, Diagnostic> {
         sc_buffer::StageModel::driver_stage_detail(&self.calc, cell, out_pin, driver, at, sinks)
+    }
+
+    fn driver_arc_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+        from_pin: u16,
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        StageCalc::driver_arc_detail(
+            &self.calc, cell, out_pin, driver, at, sinks, from_pin, in_slew_ps,
+        )
     }
 
     fn port_stage_detail(

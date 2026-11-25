@@ -21,4 +21,4 @@ pub use cand::{
     candidates, rank, score, swap_loads,
 };
 pub use dirs::{Dir, Dirs};
-pub use stage::{CellData, Cells, Class, Env, FanIn, Limits, NetRef, PinData, Side, Sink, Stage};
+pub use stage::{CellData, Cells, Class, Env, FanIn, Limits, NetRef, Next, PinData, Side, Sink, Stage};

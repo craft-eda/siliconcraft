@@ -323,7 +323,7 @@ impl Planner<'_> {
         let s = [sc_buffer::StageSink {
             at: sink_at,
             cap_ff: sink.cap_ff,
-            pin: None,
+            pin: Some((sink.cell, sink.lib_pin)),
         }];
         let late = self.model.stage_estimate(b.cell, at, &s, in_slew).ok()?;
         let early = self.early.stage_estimate(b.cell, at, &s, in_slew).ok()?;
