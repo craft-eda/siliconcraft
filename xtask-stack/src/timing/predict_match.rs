@@ -97,6 +97,8 @@ impl<'a> Graph<'a> {
             return 0;
         }
         let net = &self.r.nets[n];
+        // A loop reads 0 at its second visit.
+        d[n] = Some(0);
         let x = if matches!(net.kind, DriverKind::Sequential | DriverKind::Other) {
             0
         } else {
@@ -217,6 +219,10 @@ fn sink_keys(g: &Graph<'_>) -> BTreeMap<(String, String, usize), (usize, usize)>
 
 /// Matches the pins of the prediction `p` with those of the reference `r`.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "drivers, sinks and endpoints matched in one pass over each side"
+)]
 pub fn match_sides(prd: &Reading, rfr: &Reading) -> Matching {
     let (gp, gr) = (Graph::new(prd), Graph::new(rfr));
     let depth = gp.depths();
@@ -308,23 +314,33 @@ pub fn match_sides(prd: &Reading, rfr: &Reading) -> Matching {
     );
     out.swapped = Class::of(swapped);
     // Endpoints by name.
-    let re: BTreeMap<&str, f64> = rfr.endpoints.iter().map(|(n, s)| (n.as_str(), *s)).collect();
-    let pe: BTreeMap<&str, f64> = prd.endpoints.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+    // An endpoint listed twice keeps its worst slack.
+    let worst = |x: &Reading| -> BTreeMap<String, f64> {
+        let mut m: BTreeMap<String, f64> = BTreeMap::new();
+        for (n, s) in &x.endpoints {
+            let e = m.entry(n.clone()).or_insert(*s);
+            if *s < *e {
+                *e = *s;
+            }
+        }
+        m
+    };
+    let (re, pe) = (worst(rfr), worst(prd));
     let mut only = Vec::new();
     for (n, s) in &pe {
         match re.get(n) {
-            Some(rs) => out.endpoints.push(((*n).to_owned(), *s, *rs)),
-            None => only.push((*n).to_owned()),
+            Some(rs) => out.endpoints.push((n.clone(), *s, *rs)),
+            None => only.push(n.clone()),
         }
     }
-    only.extend(re.keys().filter(|n| !pe.contains_key(*n)).map(|n| (*n).to_owned()));
+    only.extend(re.keys().filter(|n| !pe.contains_key(*n)).cloned());
     out.only_endpoints = Class::of(only);
     out
 }
 
 /// The registered share of the worst slack that `map.critical = wns_range` takes
 /// (`CRITICAL_RANGE_DEFAULT`).
-pub const CRITICAL_RANGE: f64 = 0.1;
+pub const CRITICAL_RANGE: f64 = sc_synth::knobs::CRITICAL_RANGE_DEFAULT;
 
 /// The selector of the critical set: the slacks within `range` times the magnitude of the worst
 /// slack above it (`Critical::WnsRange` with the epsilon `range * |wns|`), with a worst slack
@@ -412,8 +428,8 @@ fn error_measures(v: &[f64], m: &mut Measures) {
     }
 }
 
-/// The primary measures of a matching. `sinks_only` leaves the driver pins out of the pin
-/// measures: a sink is what a decision reads.
+/// The primary measures of a matching. The pin measures leave the driver pins out: a sink is
+/// what a decision reads.
 #[must_use]
 pub fn measures(m: &Matching) -> Measures {
     let mut out = Measures::default();
@@ -426,13 +442,20 @@ pub fn measures(m: &Matching) -> Measures {
     out.endpoints = ep.len();
     let (ps, rs): (Vec<f64>, Vec<f64>) = ep.iter().map(|(_, a, b)| (*a, *b)).unzip();
     out.rho_endpoints = spearman(&ps, &rs);
-    let (cp, cr) = (critical_set(&ps, CRITICAL_RANGE), critical_set(&rs, CRITICAL_RANGE));
+    let (cp, cr) = (
+        critical_set(&ps, CRITICAL_RANGE),
+        critical_set(&rs, CRITICAL_RANGE),
+    );
     let both = cp.iter().zip(&cr).filter(|(a, b)| **a && **b).count();
     let either = cp.iter().zip(&cr).filter(|(a, b)| **a || **b).count();
     out.critical_overlap = share(both, either);
     let pred_viol = ps.iter().filter(|s| **s < 0.0).count();
     let ref_viol = rs.iter().filter(|s| **s < 0.0).count();
-    let both_viol = ps.iter().zip(&rs).filter(|(a, b)| **a < 0.0 && **b < 0.0).count();
+    let both_viol = ps
+        .iter()
+        .zip(&rs)
+        .filter(|(a, b)| **a < 0.0 && **b < 0.0)
+        .count();
     out.violators_ref = ref_viol;
     out.violator_precision = share(both_viol, pred_viol);
     out.violator_recall = share(both_viol, ref_viol);
@@ -563,6 +586,8 @@ fn cone_ok(
     if guard > same.len() {
         return false;
     }
+    // A loop counts as changed: the net is in progress.
+    cone[n] = Some(false);
     let ok = same[n]
         && g.r.nets[n].sinks.iter().all(|s| {
             outs.get(instance(s)).is_none_or(|o| {
@@ -610,7 +635,10 @@ pub fn drift(before: &Reading, after: &Reading) -> Drift {
         .collect();
     let mut outs: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in after.nets.iter().enumerate() {
-        outs.entry(instance(&n.driver)).or_default().push(i);
+        // The cone ends at a register: its output belongs to the next stage.
+        if n.kind != DriverKind::Sequential {
+            outs.entry(instance(&n.driver)).or_default().push(i);
+        }
     }
     let mut cone: Vec<Option<bool>> = vec![None; after.nets.len()];
     let (pb, pa) = (sink_index(before), sink_index(after));
@@ -651,7 +679,12 @@ pub fn drift(before: &Reading, after: &Reading) -> Drift {
 #[must_use]
 pub fn shift_summary(v: &[f64]) -> (usize, Option<f64>, Option<f64>, Option<f64>) {
     let abs: Vec<f64> = v.iter().map(|x| x.abs()).collect();
-    (v.len(), median(v), quantile(&abs, 0.95), quantile(&abs, 1.0))
+    (
+        v.len(),
+        median(v),
+        quantile(&abs, 0.95),
+        quantile(&abs, 1.0),
+    )
 }
 
 /// The error measures per driver cell family (`family`), the families with the most samples
@@ -662,7 +695,10 @@ pub fn by_family(m: &Matching, limit: usize) -> Vec<(String, Measures)> {
     let med = median(&all);
     let mut groups: BTreeMap<String, Vec<&Pair>> = BTreeMap::new();
     for p in m.pairs.iter().filter(|p| !p.driver && !p.cell.is_empty()) {
-        groups.entry(family(&p.cell).to_owned()).or_default().push(p);
+        groups
+            .entry(family(&p.cell).to_owned())
+            .or_default()
+            .push(p);
     }
     let mut rows: Vec<(String, Vec<f64>)> = groups
         .into_iter()
@@ -843,7 +879,10 @@ mod tests {
         r.endpoints = vec![("z/D".into(), 1.0)];
         let m = match_sides(&prediction(), &r);
         assert_eq!(m.endpoints, vec![]);
-        assert_eq!(m.only_endpoints.first, vec!["q/D".to_owned(), "z/D".to_owned()]);
+        assert_eq!(
+            m.only_endpoints.first,
+            vec!["q/D".to_owned(), "z/D".to_owned()]
+        );
     }
 
     #[test]
@@ -852,7 +891,10 @@ mod tests {
         let c = critical_set(&[-100.0, -95.0, -90.0, -89.0, f64::INFINITY, f64::NAN], 0.1);
         assert_eq!(c, vec![true, true, true, false, false, false]);
         // A met design still has a set: wns 10, bound 11.
-        assert_eq!(critical_set(&[10.0, 11.0, 12.0], 0.1), vec![true, true, false]);
+        assert_eq!(
+            critical_set(&[10.0, 11.0, 12.0], 0.1),
+            vec![true, true, false]
+        );
     }
 
     fn matching(pairs: &[(f64, f64)], eps: &[(f64, f64)]) -> Matching {
@@ -908,7 +950,13 @@ mod tests {
         // (predicted, reference) endpoint slacks: two found, one false alarm, one missed.
         let m = measures(&matching(
             &[],
-            &[(-1.0, -1.0), (-2.0, -3.0), (-4.0, 5.0), (6.0, -7.0), (8.0, 9.0)],
+            &[
+                (-1.0, -1.0),
+                (-2.0, -3.0),
+                (-4.0, 5.0),
+                (6.0, -7.0),
+                (8.0, 9.0),
+            ],
         ));
         assert_eq!(m.violators_ref, 3);
         assert_eq!(m.violator_precision, Some(2.0 / 3.0));
@@ -937,7 +985,10 @@ mod tests {
         assert_eq!(bin(Axis::Fanout, 63), "16-63");
         assert_eq!(bin(Axis::Fanout, 64), "64+");
         assert_eq!(family("sky130_fd_sc_hd__nand2_4"), "sky130_fd_sc_hd__nand2");
-        assert_eq!(family("sky130_fd_sc_hd__tapvpwrvgnd"), "sky130_fd_sc_hd__tapvpwrvgnd");
+        assert_eq!(
+            family("sky130_fd_sc_hd__tapvpwrvgnd"),
+            "sky130_fd_sc_hd__tapvpwrvgnd"
+        );
     }
 
     #[test]
@@ -988,6 +1039,35 @@ mod tests {
         assert_eq!(sorted(&d.nothing_changed), vec![0.5, 0.5]);
         let (n, med, p95, worst) = shift_summary(&d.all);
         assert_eq!((n, med, p95, worst), (5, Some(0.5), Some(10.0), Some(10.0)));
+    }
+
+    #[test]
+    fn loops_end_the_cone_and_the_depth_walk() {
+        let pin = |r: f64| PinTimes {
+            arrival: [1.0, 1.0],
+            slack: 0.0,
+            required: r,
+        };
+        // A register feeding a gate that feeds the register back, and a ring of two gates.
+        let nets = || {
+            vec![
+                net("f/Q", DriverKind::Sequential, &["g/A"]),
+                net("g/Y", DriverKind::Logic, &["f/D"]),
+                net("a/Y", DriverKind::Logic, &["b/A"]),
+                net("b/Y", DriverKind::Logic, &["a/A"]),
+            ]
+        };
+        let rd = Reading {
+            nets: nets(),
+            pins: vec![pin(1.0); 8],
+            ..Reading::default()
+        };
+        let d = drift(&rd, &rd);
+        // The cone stops at the register, so g/A and f/D are unchanged downstream; the ring
+        // is a loop and counts as changed.
+        assert_eq!(d.downstream_unchanged.len(), 2, "{d:?}");
+        let m = match_sides(&rd, &rd);
+        assert_eq!(m.pairs.iter().filter(|p| p.driver).count(), 4);
     }
 
     #[test]

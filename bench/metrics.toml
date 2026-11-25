@@ -16578,7 +16578,7 @@ ignore = true
 # The summary of `bench timing-correlate --predict` (`bench/results/timing-predict/`): how well a
 # synthesis-time timing model predicts the placed result, per design and model. A record, not a
 # corpus row; one key scheme, `timing_predict.<design>.<cell rule>.<wire rule>.<buffer rule>.
-# <class>.<measure>`, the class `all`, `depth_<bin>` or `fanout_<bin>`.
+# <class>.<measure>`, the class `all`, `depth_<bin>`, `fanout_<bin>` or `family_<cell family>`.
 [[metric]]
 key = "timing_predict.*.*.*.*.all.rho_endpoints"
 stage = "synth"

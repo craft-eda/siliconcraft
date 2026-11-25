@@ -856,7 +856,9 @@ mod keep_steps_tests {
     fn synthesis_steps_pass_and_others_are_named() {
         let ok = ["uniquify".to_owned(), "remap".to_owned()];
         assert_eq!(checked_keep_steps(&ok).unwrap(), ok.to_vec());
-        let err = checked_keep_steps(&["remapp".to_owned()]).unwrap_err().to_string();
+        let err = checked_keep_steps(&["remapp".to_owned()])
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("remapp") && err.contains("uniquify"), "{err}");
     }
 }

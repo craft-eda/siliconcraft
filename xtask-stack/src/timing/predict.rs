@@ -50,6 +50,9 @@ pub(crate) const DESIGNS: [(&str, u64); 3] = [
 /// The steps of the flow whose checkpoints the runs keep for this bench: the netlist the
 /// timing remap starts from and the one it ends with.
 pub(crate) const KEEP: [&str; 2] = ["uniquify", "remap"];
+/// The last step of a `--front-at` run: the placed, legal result. A run that stopped earlier
+/// has no reference.
+const LAST_STEP: &str = "front_grt";
 /// The step whose checkpoint is the prediction's netlist.
 const PRED_STEP: &str = "remap";
 
@@ -65,7 +68,7 @@ struct Model {
     placement: Placement,
 }
 
-/// The candidates that run today (plan 3.4, S0): the NLDM tables with no wire and no buffering;
+/// The candidates: the NLDM tables with no wire and no buffering;
 /// the gain mode (the judge of the timing remap) with no wire; the buffered-net model with no
 /// wire; and the gain mode on the Steiner wires of the trial placement.
 const MODELS: [Model; 4] = [
@@ -216,7 +219,7 @@ pub(crate) fn find_run(logs: &Path, variant: &str, ps: u64) -> Result<Run> {
                     .strip_prefix("run-")
                     .map(str::to_owned)
             })
-            .filter(|s| !KEEP.contains(&s.as_str()))
+            .filter(|s| s == LAST_STEP)
             .collect();
         steps.sort();
         for step in steps {
@@ -232,7 +235,7 @@ pub(crate) fn find_run(logs: &Path, variant: &str, ps: u64) -> Result<Run> {
         }
     }
     bail!(
-        "no kept checkpoints of `{PRED_STEP}` and of the last step under {}: start the run with \
+        "no kept checkpoints of `{PRED_STEP}` and of `{LAST_STEP}` (a run that stopped earlier has none) under {}: start the run with \
          `bench corpus pnr --front-at {ps} --variant {variant} --keep-steps {}`",
         base.display(),
         KEEP.join(",")
@@ -282,6 +285,9 @@ fn read_one(
     threads: usize,
 ) -> Result<(Reading, Cost)> {
     let scratch = tempfile::tempdir()?;
+    // The peak of the resident set is read from `VmHWM`, which only grows: reset it so each
+    // reading reports its own peak (a failed write leaves the peak so far).
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
     let started = std::time::Instant::now();
     let (cpu0, _) = process_usage();
     let clock = || started.elapsed().as_secs_f64();
@@ -298,6 +304,9 @@ fn read_one(
     .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let (cpu1, rss) = process_usage();
     let reading = r.into_iter().next().context("no reading")?;
+    if reading.nets.is_empty() {
+        bail!("the timer read no data net");
+    }
     Ok((
         reading,
         Cost {
@@ -608,10 +617,7 @@ pub(crate) fn render(d: &DesignRecord) -> String {
             );
         }
     }
-    for (title, pick) in [
-        ("depth", true),
-        ("fanout", false),
-    ] {
+    for (title, pick) in [("depth", true), ("fanout", false)] {
         let _ = writeln!(s, "  error after the median ratio (p95) by {title}:");
         for (id, c) in &d.candidates {
             let m = if pick { &c.by_depth } else { &c.by_fanout };
@@ -698,6 +704,16 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
         .copied()
         .filter(|(d, _)| mode.designs.is_empty() || mode.designs.iter().any(|x| x == d))
         .collect();
+    if let Some(x) = mode
+        .designs
+        .iter()
+        .find(|x| !DESIGNS.iter().any(|(d, _)| d == x))
+    {
+        bail!(
+            "{x} is not a design of this bench: {}",
+            DESIGNS.map(|(d, _)| d).join(", ")
+        );
+    }
     if designs.is_empty() {
         bail!(
             "no such design; the designs are {}",
@@ -758,6 +774,9 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
                     let matching = match_sides(&pred, &refr);
                     write_rows(&dir.join(format!("rows-{id}.jsonl")), &matching)?;
                     rec.matched_drivers = matching.pairs.iter().filter(|p| p.driver).count();
+                    if rec.matched_drivers == 0 {
+                        bail!("{design}: no driver pin of the two netlists has the same name");
+                    }
                     rec.matched_sinks = matching.pairs.iter().filter(|p| !p.driver).count();
                     rec.swapped_sinks = unmatched(&matching.swapped);
                     rec.only_pred_sinks = unmatched(&matching.only_pred_sinks);
@@ -779,7 +798,9 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
             // The drift of the required time, with the models that need no placement.
             for m in MODELS.iter().filter(|m| m.placement == Placement::None) {
                 let id = m.id();
-                let Some(after) = preds.get(&id) else { continue };
+                let Some(after) = preds.get(&id) else {
+                    continue;
+                };
                 match read_one(uniq, &run.sets, &m.candidate(), mode.threads) {
                     Ok((before, _)) => {
                         let d = drift(&before, after);
@@ -886,8 +907,17 @@ fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathB
             keep_steps: KEEP.iter().map(|s| (*s).to_owned()).collect(),
             macro_def: None,
             macro_placer: None,
-            timing_steps: Vec::new(),
-            buffer_order: crate::pulp::pnr::resolve_order(None, Corpus::Pulp, Flow::Ours, kit, false),
+            timing_steps: crate::pulp::pnr::TIMING_STEPS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            buffer_order: crate::pulp::pnr::resolve_order(
+                None,
+                Corpus::Pulp,
+                Flow::Ours,
+                kit,
+                false,
+            ),
             rtl_trace: None,
             summary: None,
         },
@@ -904,7 +934,11 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join(format!("{s}.sckpt")), b"x").unwrap();
         }
-        std::fs::write(base.join("sets.txt"), "--set\nwire.signal_c_ff_per_um=0.172\n--set\nrun.threads=4\n").unwrap();
+        std::fs::write(
+            base.join("sets.txt"),
+            "--set\nwire.signal_c_ff_per_um=0.172\n--set\nrun.threads=4\n",
+        )
+        .unwrap();
     }
 
     #[test]
@@ -927,7 +961,9 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("--keep-steps uniquify,remap"), "{e}");
-        let e = find_run(tmp.path(), "nothing", 8000).unwrap_err().to_string();
+        let e = find_run(tmp.path(), "nothing", 8000)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("no sets.txt"), "{e}");
     }
 
@@ -947,7 +983,12 @@ mod tests {
         );
         // A model with a wire takes positions; one without takes none.
         for m in &MODELS {
-            assert_eq!(m.placement == Placement::None, m.timing_wire == "none", "{}", m.id());
+            assert_eq!(
+                m.placement == Placement::None,
+                m.timing_wire == "none",
+                "{}",
+                m.id()
+            );
         }
     }
 
@@ -1004,7 +1045,12 @@ mod tests {
                 drift: BTreeMap::from([(
                     "nldm.none.none".to_owned(),
                     DriftRecord {
-                        all: ShiftStat { n: 3, median_ps: Some(1.5), p95_abs_ps: Some(9.0), worst_abs_ps: Some(9.5) },
+                        all: ShiftStat {
+                            n: 3,
+                            median_ps: Some(1.5),
+                            p95_abs_ps: Some(9.0),
+                            worst_abs_ps: Some(9.5),
+                        },
                         ..DriftRecord::default()
                     },
                 )]),
@@ -1018,14 +1064,17 @@ mod tests {
         let text = serde_json::to_string(&r).unwrap();
         let name = format!("{TARGET}/{}.json", r.id);
         assert_eq!(validate(Path::new(&name), &text).unwrap(), r);
-        let e = validate(Path::new("x/y.json"), &text).unwrap_err().to_string();
+        let e = validate(Path::new("x/y.json"), &text)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("its content names"), "{e}");
     }
 
     #[test]
     fn every_key_of_a_record_is_in_the_metric_registry() {
-        let reg = crate::bench_metrics::Registry::parse(include_str!("../../../bench/metrics.toml"))
-            .unwrap();
+        let reg =
+            crate::bench_metrics::Registry::parse(include_str!("../../../bench/metrics.toml"))
+                .unwrap();
         let ks = keys(&sample());
         assert!(ks.len() > 10);
         for (k, _) in ks {
@@ -1036,9 +1085,10 @@ mod tests {
     #[test]
     fn the_table_names_the_classes_and_the_failures() {
         let mut r = sample();
-        r.designs[0]
-            .failed
-            .insert("gain_line.trial_steiner.ideal_tree".into(), "SYN0705: no trial".into());
+        r.designs[0].failed.insert(
+            "gain_line.trial_steiner.ideal_tree".into(),
+            "SYN0705: no trial".into(),
+        );
         r.designs[0].only_pred_sinks = Unmatched {
             count: 2,
             first: vec!["b/A".into()],

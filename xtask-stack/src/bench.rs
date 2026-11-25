@@ -683,7 +683,7 @@ pub enum Suite {
         /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
         /// none. `--design` picks designs from those three; `--record` writes
         /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
-        #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace"])]
+        #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics"])]
         predict: bool,
         /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
         /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
@@ -1747,7 +1747,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         record: *record,
                         sweep: sweep.clone(),
                         designs: designs.clone(),
-                        threads: threads.unwrap_or_else(|| usize::try_from(crate::pulp::physical_cores()).unwrap_or(1)),
+                        threads: threads.unwrap_or_else(|| {
+                            usize::try_from(crate::pulp::physical_cores()).unwrap_or(1)
+                        }),
                     },
                 );
             }

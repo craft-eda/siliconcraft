@@ -10,7 +10,7 @@
 //! match pins of two checkpoints by instance path and through buffers and inverter pairs.
 //!
 //! Work and memory: one timer at a time, the database, one trial overlay shared by the
-//! candidates that ask for it, and per candidate 40 bytes per pin plus the flat name of every
+//! candidates that ask for it, and per candidate 32 bytes per pin plus the flat name of every
 //! pin. The reads walk every pin serially (as `reference`). The code reads no clock: the caller
 //! passes `now`. Nothing here is a pass and nothing changes the database.
 
@@ -199,13 +199,9 @@ pub fn read_many(
             _ => &committed,
         };
         let (mut t, _) = match c.placement {
-            Placement::None => Timer::new_buffered(
-                &snap,
-                &tk,
-                &wk,
-                model.as_ref().map(|m| &m.0),
-                &ctx.env.job,
-            )?,
+            Placement::None => {
+                Timer::new_buffered(&snap, &tk, &wk, model.as_ref().map(|m| &m.0), &ctx.env.job)?
+            }
             _ => Timer::new_placed(
                 &snap,
                 at,
