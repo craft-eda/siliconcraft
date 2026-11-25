@@ -445,7 +445,64 @@ struct State {
     latency_min_ps: f64,
 }
 
-fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
+/// The figures the model gives for the trees the committed design has now, against those of
+/// `prior`: the measured values of `prior` plus the change of the model's times from the tree
+/// before to the tree after, with every cell at the place it has on its site. `None` when a
+/// tree has other nodes than before (repeaters were added).
+fn predict_legal(
+    r: &Run,
+    prior: &State,
+    forests: &[Forest],
+) -> Result<Option<Figures>, Diagnostic> {
+    if prior.forests.len() != forests.len() {
+        return Ok(None);
+    }
+    let model = r
+        .timer
+        .stage_calc(sc_timing::Scenario(0), StageWire::Clock)?;
+    let cells = &r.table.cells;
+    let mut pm = Vec::with_capacity(forests.len());
+    for (k, after) in forests.iter().enumerate() {
+        let before = &prior.forests[k];
+        if before.objs.len() != after.objs.len() {
+            return Ok(None);
+        }
+        let index: std::collections::HashMap<Obj, usize> = after
+            .objs
+            .iter()
+            .enumerate()
+            .map(|(i, &o)| (o, i))
+            .collect();
+        let Some(map) = before
+            .objs
+            .iter()
+            .map(|o| index.get(o).copied())
+            .collect::<Option<Vec<usize>>>()
+        else {
+            return Ok(None);
+        };
+        let root = prior.meas[k].slew[0];
+        let tb = sc_cts::refine::model_times(&before.tree, cells, &model, root)?;
+        let ta = sc_cts::refine::model_times(&after.tree, cells, &model, root)?;
+        pm.push(sc_cts::refine::predict_from_times(
+            &prior.meas[k],
+            &tb,
+            &ta,
+            &map,
+        ));
+    }
+    let pairs: Vec<(&RTree, &Meas)> = prior.forests.iter().map(|f| &f.tree).zip(&pm).collect();
+    Ok(Some(figures(&pairs)))
+}
+
+/// The trees, their times and figures after the edits so far. With `prior` (the state before
+/// a pass) also the figures the model predicts for the cells where the legaliser put them,
+/// made before the timer reads the clock times.
+fn measure(
+    ctx: &mut Ctx,
+    r: &mut Run,
+    prior: Option<&State>,
+) -> Result<(State, Option<Figures>), Diagnostic> {
     let snap = ctx.db.snapshot();
     let place = DesignPlacement::of(ctx.db.id(), &snap);
     r.timer.sync(&ctx.db, &place, &mut r.para, &ctx.env.job)?;
@@ -458,6 +515,10 @@ fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
             )
         })?;
     let forests = forests(&snap.design, rec, &r.timer, &place, &mut r.table)?;
+    let predicted = match prior {
+        Some(p) => predict_legal(r, p, &forests)?,
+        None => None,
+    };
     let mut meas = Vec::with_capacity(forests.len());
     let mut fig = Fig::default();
     // One read for the pins of every tree: the clock times are brought up to date once.
@@ -524,12 +585,15 @@ fn measure(ctx: &mut Ctx, r: &mut Run) -> Result<State, Diagnostic> {
     fig.slew_max_ps = slew_max;
     fig.track_worst_ps = track_worst;
     fig.track_p95_ps = track_p95;
-    Ok(State {
-        forests,
-        meas,
-        fig,
-        latency_min_ps: latency_min,
-    })
+    Ok((
+        State {
+            forests,
+            meas,
+            fig,
+            latency_min_ps: latency_min,
+        },
+        predicted,
+    ))
 }
 
 /// The moves of one pass over every tree.
@@ -921,7 +985,7 @@ impl Command<Ctx> for RefineCmd {
             marks: timer_marks,
             blocked: std::cell::RefCell::default(),
         };
-        let mut st = measure(ctx, &mut r)?;
+        let mut st = measure(ctx, &mut r, None)?.0;
         let start = st.fig;
         let bound = if rk.max_skew_ps < 0.0 {
             start.skew_ps
@@ -1001,14 +1065,15 @@ impl Command<Ctx> for RefineCmd {
                 let at_start = st.clone();
                 commit(ctx, &r, &st, &moves)?;
                 let mut commits = 1;
-                st = measure(ctx, &mut r)?;
+                let legal;
+                (st, legal) = measure(ctx, &mut r, Some(&at_start))?;
                 let first = out.passes.len();
                 out.passes.push(PassOut {
                     round,
                     pass: name.to_owned(),
                     moves: n,
                     kept: false,
-                    predicted: pred.map(Predicted::of),
+                    predicted: legal.or(pred).map(Predicted::of),
                     after: st.fig,
                 });
                 // Sizing for area alone is judged as each sizing for area after a pass: undone
@@ -1038,14 +1103,14 @@ impl Command<Ctx> for RefineCmd {
                         break;
                     }
                     commit(ctx, &r, &st, &moves)?;
-                    let new = measure(ctx, &mut r)?;
+                    let (new, legal) = measure(ctx, &mut r, Some(&st))?;
                     let good = acc.keeps_area(&st.fig, &new.fig);
                     out.passes.push(PassOut {
                         round,
                         pass: "recover".to_owned(),
                         moves: n,
                         kept: good,
-                        predicted: pred.map(Predicted::of),
+                        predicted: legal.or(pred).map(Predicted::of),
                         after: new.fig,
                     });
                     if good {

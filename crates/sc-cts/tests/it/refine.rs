@@ -6,7 +6,8 @@ use sc_buffer::{BufferCell, BuildKnobs, SinkWire, StageDetail, StageEst, StageMo
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_cts::refine::{
-    Cx, Kind, Limits, Meas, NONE, Pass, RCell, RNode, RTree, Set, SplitCx, figures, pass, split,
+    Cx, Kind, Limits, Meas, NONE, Pass, RCell, RNode, RTree, Set, SplitCx, figures, model_times,
+    pass, predict_from_times, split,
 };
 use sc_steiner::{Lut, SteinerKnobs};
 
@@ -906,4 +907,72 @@ fn relocation_predicts_the_wire_from_a_port_root() {
     .unwrap();
     assert!(!sets.is_empty(), "the pass changes nothing");
     assert_predicts(&t, &sets, &pred, &cs, &m);
+}
+
+/// The legaliser puts a moved buffer on a site beside its planned place, and the wire to its
+/// loads changes with it. The values predicted from the planned tree miss that; the model's
+/// times of the legal tree, added to the measured values of the tree before, are those of the
+/// legal tree.
+#[test]
+fn the_prediction_from_the_legal_tree_counts_the_place_the_legaliser_gave() {
+    let m = Edges {
+        cells: vec![WEAK, STRONG],
+        wire: 0.0002,
+        root_wire: 0.00001,
+        degrade: 0.0002,
+    };
+    let cs = cells();
+    let mut v = vec![
+        node(NONE, Kind::Root(None), p(0, 0)),
+        node(0, Kind::Buffer { cell: 0 }, p(0, 0)),
+    ];
+    for _ in 0..4 {
+        v.push(leaf(1, p(100_000, 0)));
+    }
+    let t = RTree::new(v).unwrap();
+    let meas = timed(&t, &cs, &m);
+    let cx = Cx {
+        tree: &t,
+        cells: &cs,
+        model: &m,
+        meas: &meas,
+        lim: LIM,
+    };
+    let (sets, planned) = pass(
+        &cx,
+        Pass::Relocate {
+            points: 4,
+            floor: f64::NEG_INFINITY,
+        },
+    )
+    .unwrap();
+    assert!(!sets.is_empty(), "the pass changes nothing");
+    // The buffer lands 40 um off its planned place.
+    let mut moved = sets.clone();
+    moved[0].at = Point {
+        x: moved[0].at.x - 40_000,
+        y: moved[0].at.y + 3_000,
+    };
+    let legal = with(&t, &moved);
+    let before = model_times(&t, &cs, &m, meas.slew[0]).unwrap();
+    let after = model_times(&legal, &cs, &m, meas.slew[0]).unwrap();
+    let map: Vec<usize> = (0..t.nodes().len()).collect();
+    let predicted = predict_from_times(&meas, &before, &after, &map);
+    let exact = timed(&legal, &cs, &m);
+    let mut gap = 0.0f64;
+    for i in 0..t.nodes().len() {
+        for e in 0..2 {
+            assert!(
+                (predicted.arr[i][e] - exact.arr[i][e]).abs() < 1e-9,
+                "node {i} edge {e}: {} against {}",
+                predicted.arr[i][e],
+                exact.arr[i][e]
+            );
+            gap = gap.max((planned.arr[i][e] - exact.arr[i][e]).abs());
+        }
+    }
+    assert!(
+        gap > 1.0,
+        "the planned place already gives the legal values: {gap}"
+    );
 }

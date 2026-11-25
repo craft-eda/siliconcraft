@@ -1117,6 +1117,85 @@ pub fn pass(cx: &Cx<'_>, p: Pass) -> Result<(Vec<Set>, Meas), Diagnostic> {
     Ok((out, meas))
 }
 
+/// The latency and slew of every node of a tree as the stage model times it, per edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Times {
+    /// The latency at the input pin of each node, relative to the root's output pin.
+    pub arr: Vec<[f64; 2]>,
+    /// The slew at the input pin of each node.
+    pub slew: Vec<[f64; 2]>,
+}
+
+/// Times `tree` stage by stage from the root, at the slew `root_slew` of its output pin: the
+/// stages of one depth in parallel, each at the slew the stage above gives it. The memory is
+/// the stages of one depth.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn model_times(
+    tree: &RTree,
+    cells: &[RCell],
+    model: &dyn StageModel,
+    root_slew: [f64; 2],
+) -> Result<Times, Diagnostic> {
+    let none = Meas {
+        arr: Vec::new(),
+        slew: Vec::new(),
+    };
+    let cx = Cx {
+        tree,
+        cells,
+        model,
+        meas: &none,
+        lim: Limits {
+            max_slew_ps: f64::INFINITY,
+            share: 1.0,
+        },
+    };
+    let n = tree.nodes.len();
+    let mut t = Times {
+        arr: vec![[0.0; 2]; n],
+        slew: vec![[0.0; 2]; n],
+    };
+    t.slew[0] = root_slew.map(finite_or_zero);
+    let top = tree.depth.iter().copied().max().unwrap_or(0);
+    let mut levels: Vec<Vec<u32>> = vec![Vec::new(); top as usize + 1];
+    for d in tree.nets() {
+        levels[tree.depth[d as usize] as usize].push(d);
+    }
+    for here in levels {
+        let stages = sc_kernel::try_map(&here, |_, &d| {
+            cx.stage(d, None, &|_| None, t.slew[d as usize])
+        })?;
+        for (&d, st) in here.iter().zip(stages) {
+            let Some(st) = st else { continue };
+            for (j, &c) in tree.kids(d).iter().enumerate() {
+                for e in 0..2 {
+                    t.arr[c as usize][e] =
+                        t.arr[d as usize][e] + st.delay[e] + st.sinks[j][e].delay_ps;
+                    t.slew[c as usize][e] = st.sinks[j][e].slew_ps;
+                }
+            }
+        }
+    }
+    Ok(t)
+}
+
+/// The values a tree gets when the model times a changed tree: the measured values of the tree
+/// before plus the change of the model's times, per edge. `map[i]` is the node of `after` that
+/// is node `i` of `before`. A value the timer did not give (NaN) stays out.
+#[must_use]
+pub fn predict_from_times(meas: &Meas, before: &Times, after: &Times, map: &[usize]) -> Meas {
+    let mut out = meas.clone();
+    for (i, &j) in map.iter().enumerate() {
+        for e in 0..2 {
+            out.arr[i][e] += after.arr[j][e] - before.arr[i][e];
+            out.slew[i][e] += after.slew[j][e] - before.slew[i][e];
+        }
+    }
+    out
+}
+
 /// What the split pass needs beyond the pass context.
 pub struct SplitCx<'a> {
     /// The knobs of the dynamic program (its step, the share of the limits, the Steiner
