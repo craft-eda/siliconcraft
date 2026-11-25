@@ -2,7 +2,8 @@
 //!
 //! The runner runs natively on the host as a systemd user unit, next to the
 //! runners of other repositories. Caches persist between runs:
-//! `CARGO_HOME` (registry), `CARGO_TARGET_DIR` (build output) and sccache.
+//! `CARGO_HOME` (registry), `CARGO_TARGET_DIR` (build output) and the sccache
+//! of the host (its user service `sccache.service`, page `contributing`).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -21,8 +22,8 @@ pub const SHA256_LINUX_X64: &str =
     "08e9ccb3604d2462c24b5e33604dc30810296ca15cc65f23cffd4317eb144c37";
 const NAME: &str = "siliconcraft";
 const LABEL: &str = "siliconcraft-nix";
-const SCCACHE_SIZE: &str = "50G";
-const SCCACHE_PORT: u16 = 4237;
+/// The target folder of the jobs when `install` names none.
+const TARGET_DIR: &str = "%h/.cache/siliconcraft-ci/target";
 /// The runner is a .NET program that checks host libraries with `ldd`; inside
 /// `nix develop` that finds the wrong `ldd`, so it runs with the host `PATH`.
 const HOST_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -30,7 +31,13 @@ const HOST_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 #[derive(Subcommand)]
 pub enum Action {
     /// Download, register and start the runner (idempotent).
-    Install,
+    Install {
+        /// The cargo target folder of the jobs (`CARGO_TARGET_DIR`); `%h` is the home
+        /// folder. It lies outside the checkout, so `install` names the runner's checkout in
+        /// it when it names no tree yet (`sc-source-tree`).
+        #[arg(long, default_value = TARGET_DIR)]
+        target_dir: String,
+    },
     /// Show the service state and the registration on GitHub.
     Status,
     /// Stop the runner and remove its registration.
@@ -41,7 +48,7 @@ pub fn run(action: &Action) -> Result<()> {
     let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
     let paths = Paths::new(&home);
     match action {
-        Action::Install => install(&paths),
+        Action::Install { target_dir } => install(&paths, &home, target_dir),
         Action::Status => status(),
         Action::Uninstall => uninstall(&paths),
     }
@@ -91,7 +98,7 @@ fn token(repo: &str, kind: &str) -> Result<String> {
     )
 }
 
-fn install(p: &Paths) -> Result<()> {
+fn install(p: &Paths, home: &Path, target_dir: &str) -> Result<()> {
     if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
         bail!("the runner install supports linux x86_64 only");
     }
@@ -129,7 +136,8 @@ fn install(p: &Paths) -> Result<()> {
     if let Some(parent) = p.unit.parent() {
         fs::create_dir_all(parent)?;
     }
-    let unit = unit_file();
+    let unit = unit_file(target_dir);
+    name_checkout(p, home, target_dir, &repo)?;
     let changed = fs::read_to_string(&p.unit).ok().as_deref() != Some(unit.as_str());
     fs::write(&p.unit, &unit)?;
     cmd::run("systemctl", &["--user", "daemon-reload"])?;
@@ -139,6 +147,34 @@ fn install(p: &Paths) -> Result<()> {
         cmd::run("systemctl", &["--user", "restart", &unit_name()])?;
     }
     status()
+}
+
+/// The checkout of the jobs: `actions/checkout` puts it at `_work/<name>/<name>` in the
+/// runner folder and checks every run out into it.
+fn checkout(p: &Paths, repo: &str) -> PathBuf {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    p.dir.join("_work").join(name).join(name)
+}
+
+/// `target_dir` with `%h` replaced by the home folder.
+fn expand(target_dir: &str, home: &Path) -> PathBuf {
+    PathBuf::from(target_dir.replace("%h", &home.display().to_string()))
+}
+
+/// Names the runner's checkout in its target folder, so that the claim of `cargo xtask ci`
+/// accepts a folder that holds a build made before it was claimed (`claim::name_unclaimed`).
+fn name_checkout(p: &Paths, home: &Path, target_dir: &str, repo: &str) -> Result<()> {
+    let target = expand(target_dir, home);
+    let tree = checkout(p, repo);
+    match crate::claim::name_unclaimed(&target, &tree)? {
+        None => eprintln!(
+            "runner: {} names the checkout {}",
+            target.display(),
+            tree.display()
+        ),
+        Some(named) => eprintln!("runner: {} names {named}, kept", target.display()),
+    }
+    Ok(())
 }
 
 fn download(dir: &Path) -> Result<()> {
@@ -200,28 +236,30 @@ fn uninstall(p: &Paths) -> Result<()> {
     Ok(())
 }
 
-fn unit_file() -> String {
+fn unit_file(target_dir: &str) -> String {
     format!(
         "[Unit]
 Description=GitHub Actions runner for {NAME}
 After=network-online.target
+# The jobs compile through the sccache server of the host (page `contributing`).
+Wants=sccache.service
+After=sccache.service
 
 [Service]
 WorkingDirectory=%h/actions-runner-{NAME}
 Environment=PATH=/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=CARGO_HOME=%h/actions-runner-{NAME}/cargo-home
-Environment=CARGO_TARGET_DIR=%h/.cache/{NAME}-ci/target
-Environment=SCCACHE_DIR=%h/.cache/{NAME}-ci/sccache
+Environment=CARGO_TARGET_DIR={target_dir}
 Environment=npm_config_store_dir=%h/.cache/{NAME}-ci/pnpm-store
-Environment=SCCACHE_CACHE_SIZE={SCCACHE_SIZE}
-# sccache runs one server per user; a separate port keeps this cache apart
-# from the other runners and interactive shells.
-Environment=SCCACHE_SERVER_PORT={SCCACHE_PORT}
 ExecStart=%h/actions-runner-{NAME}/run.sh
-MemoryHigh=16G
+# A hard limit only. A job above `MemoryHigh` is throttled, not stopped: the runner then
+# stops answering GitHub (\"lost communication\") and systemd-oomd kills the whole unit. At
+# `MemoryMax` the kernel kills the largest process, the job fails with that and the runner
+# goes on (`OOMPolicy=continue`).
 MemoryMax=20G
 MemorySwapMax=0
+OOMPolicy=continue
 Restart=always
 RestartSec=10
 # Jobs run as the owner. Hide credentials and the other runners from them.
@@ -241,4 +279,44 @@ WantedBy=default.target
 fn path_str(p: &Path) -> Result<&str> {
     p.to_str()
         .with_context(|| format!("path is not UTF-8: {}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The unit sets the target folder it is given, uses the sccache service of the host (no
+    /// port, folder or size of its own) and has a hard memory limit only. Mutation: putting
+    /// `MemoryHigh` back fails the last check.
+    #[test]
+    fn the_unit_uses_the_given_target_and_the_host_sccache() {
+        let unit = unit_file("/build/ci/target");
+        assert!(unit.contains("Environment=CARGO_TARGET_DIR=/build/ci/target\n"));
+        assert!(unit.contains("Wants=sccache.service\n"));
+        assert!(unit.contains("After=sccache.service\n"));
+        assert!(!unit.contains("SCCACHE_"), "{unit}");
+        assert!(unit.contains("MemoryMax=20G\n"));
+        assert!(unit.contains("OOMPolicy=continue\n"));
+        assert!(!unit.contains("MemoryHigh="), "{unit}");
+    }
+
+    /// The checkout of the jobs is `_work/<name>/<name>`, and `install` names it in a target
+    /// folder given with `%h`, which `claim` then accepts with an old build in it.
+    #[test]
+    fn install_names_the_checkout_in_the_target_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let p = Paths::new(home.path());
+        let tree = checkout(&p, "owner/siliconcraft");
+        assert_eq!(
+            tree,
+            home.path()
+                .join("actions-runner-siliconcraft/_work/siliconcraft/siliconcraft")
+        );
+        std::fs::create_dir_all(&tree).unwrap();
+        let target = home.path().join(".cache/ci/target");
+        std::fs::create_dir_all(target.join("debug/.fingerprint/sc-core-0123456789abcdef"))
+            .unwrap();
+        name_checkout(&p, home.path(), "%h/.cache/ci/target", "owner/siliconcraft").unwrap();
+        crate::claim::claim(&tree, &target, &["sc-core".to_owned()]).unwrap();
+    }
 }

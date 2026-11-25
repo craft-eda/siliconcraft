@@ -133,6 +133,30 @@ pub fn claim(root: &Path, target: &Path, members: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Names the tree at `root` in the target folder `target` when the folder names no tree yet,
+/// and returns the tree it names otherwise (the file is then left as it is).
+///
+/// This is for a folder that one tree owns by setup, such as the target folder of the GitHub
+/// runner: it lies outside the checkout, the runner checks out every run into the same tree,
+/// and the folder may hold a build made before it was claimed, which [`claim`] refuses. `root`
+/// need not exist yet; it is written as given when it cannot be canonicalised.
+///
+/// # Errors
+/// When the folder or the file cannot be made or read.
+pub fn name_unclaimed(target: &Path, root: &Path) -> Result<Option<String>> {
+    std::fs::create_dir_all(target).with_context(|| target.display().to_string())?;
+    let file = target.join(TARGET_OWNER);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => return Ok(Some(text.trim_end_matches('\n').to_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| file.display().to_string()),
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    std::fs::write(&file, format!("{}\n", root.display()))
+        .with_context(|| file.display().to_string())?;
+    Ok(None)
+}
+
 /// Whether `target` holds a build record of a workspace package other than the driver.
 fn built_workspace_crate(target: &Path, members: &[String]) -> bool {
     let mut profiles = Vec::new();
@@ -234,6 +258,34 @@ mod tests {
         );
         let refused = claim(&one, &triple, &members()).unwrap_err().to_string();
         assert!(refused.contains("names no source tree"), "{refused}");
+    }
+
+    /// The target folder of the GitHub runner: outside the runner's checkout, holding a build
+    /// made before claims existed. The claim refuses it until `runner install` names the
+    /// checkout; then the claim of that checkout passes and another tree is still refused. A
+    /// folder that already names a tree keeps its name. Mutation: writing nothing in
+    /// `name_unclaimed` fails the second claim.
+    #[test]
+    fn a_runner_folder_with_an_old_build_passes_once_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let (checkout, other) = (dir.path().join("checkout"), dir.path().join("other"));
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let folder = dir.path().join("ci-target");
+        record(&folder, "debug", "sc-core-0123456789abcdef");
+        let refused = claim(&checkout, &folder, &members())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("names no source tree"), "{refused}");
+
+        assert_eq!(name_unclaimed(&folder, &checkout).unwrap(), None);
+        claim(&checkout, &folder, &members()).unwrap();
+        let refused = claim(&other, &folder, &members()).unwrap_err().to_string();
+        assert!(refused.contains("builds the source tree"), "{refused}");
+
+        let named = checkout.canonicalize().unwrap().display().to_string();
+        assert_eq!(name_unclaimed(&folder, &other).unwrap(), Some(named));
+        claim(&checkout, &folder, &members()).unwrap();
     }
 
     /// A folder inside the tree names that tree on every claim, and another tree that points
